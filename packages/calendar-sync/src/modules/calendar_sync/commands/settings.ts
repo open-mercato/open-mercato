@@ -6,6 +6,7 @@ import {
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
 } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -97,7 +98,17 @@ const authorizeSettingsReplay = async ({
     throw forbidden()
   }
 
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
   ensureTenantScope(ctx, tenantIdRes.value)
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) {
+    throw forbidden()
+  }
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
+    throw forbidden()
+  }
   ensureOrganizationScope(ctx, orgIdRes.value)
 
   if (operation === 'redo') {

@@ -238,7 +238,7 @@ export const updateOtelExportSettingsCommand: CommandHandler<
     const parsedTarget = readStoredSettings(targetState)
     if (requestsContentExport(targetState)) {
       await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
-      if (operation === 'redo' && parsedTarget) {
+      if (parsedTarget) {
         const contentError = resolveOtelExportContentError(parsedTarget, resolveOtelExportDeployment())
         if (contentError) throw new CrudHttpError(422, { error: contentError })
       }

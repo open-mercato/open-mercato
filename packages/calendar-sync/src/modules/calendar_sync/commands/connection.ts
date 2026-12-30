@@ -206,9 +206,17 @@ async function evaluateConnectionReplayAccess(params: {
   const finalOrgRes = resolveConsistentNullableId([orgIdRes.value, liveOrgId])
   if (!finalOrgRes.ok) return false
 
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
   } catch {
+    return false
+  }
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
     return false
   }
   if (finalOrgRes.value !== null) {
@@ -218,12 +226,6 @@ async function evaluateConnectionReplayAccess(params: {
       return false
     }
   } else {
-    if (
-      ctx.organizationScope
-      && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
-    ) {
-      return false
-    }
     const allowedUnrestricted = ctx.auth?.isSuperAdmin === true
       || (ctx.organizationScope
         ? ctx.organizationScope.allowedIds === null

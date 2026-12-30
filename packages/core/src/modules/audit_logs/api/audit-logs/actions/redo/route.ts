@@ -144,7 +144,10 @@ export async function POST(req: Request) {
   // bound to that same tenant. A caller whose tenantId is null (tenant-less global
   // account or unscoped API key) must never redo a tenant-scoped row. Mirrors the
   // hardened undo route (issue #2685, ported in #2931).
-  if (log.tenantId && log.tenantId !== (auth.tenantId ?? null)) {
+  const actorTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
+    ? auth.tenantId.trim()
+    : null
+  if (log.tenantId && log.tenantId !== actorTenantId) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
   const preflightCtx: CommandRuntimeContext = {
@@ -164,25 +167,30 @@ export async function POST(req: Request) {
       logEntry: log,
       em,
     })
-    scopeAllowed = rbac
-      ? await isAuditReplayScopeAuthorized({
-          em,
-          rbac,
-          auth,
-          log,
-          scope,
-          organizationId: scopedOrgId,
-          canReplayTenant: canRedoTenant,
-          selfFeature: 'audit_logs.redo_self',
-          tenantFeature: 'audit_logs.redo_tenant',
-          targetOrganizationId: resolvedScope.organizationId,
-          isTenantWide: resolvedScope.isTenantWide,
-          personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
-          includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
-          recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
-          useEntityManager: false,
-        })
-      : false
+    if (resolvedScope.tenantId !== null && resolvedScope.tenantId !== actorTenantId) {
+      scopeAllowed = false
+    } else {
+      scopeAllowed = rbac
+        ? await isAuditReplayScopeAuthorized({
+            em,
+            rbac,
+            auth,
+            log,
+            scope,
+            organizationId: scopedOrgId,
+            canReplayTenant: canRedoTenant,
+            selfFeature: 'audit_logs.redo_self',
+            tenantFeature: 'audit_logs.redo_tenant',
+            targetTenantId: resolvedScope.tenantId,
+            targetOrganizationId: resolvedScope.organizationId,
+            isTenantWide: resolvedScope.isTenantWide,
+            personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
+            includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
+            recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
+            useEntityManager: false,
+          })
+        : false
+    }
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Redo preflight rejected', { err, logId: log.id })
@@ -245,12 +253,14 @@ export async function POST(req: Request) {
         selfFeature: 'audit_logs.redo_self',
         tenantFeature: 'audit_logs.redo_tenant',
         unavailableMessage: 'Redo target not available',
+        targetTenantId: txScope.tenantId,
         targetOrganizationId: txScope.organizationId,
         isTenantWide: txScope.isTenantWide,
         personalNullOrgSelfReplay: txScope.personalNullOrgSelfReplay,
         includeDeletedOrganization: txScope.includeDeletedOrganization,
         recordedParentOrganizationId: txScope.recordedParentOrganizationId,
       })
+      return { resolvedScope: txScope }
     }
     const contextRecord = log.contextJson && typeof log.contextJson === 'object' ? (log.contextJson as Record<string, unknown>) : null
     const cacheAliasesRaw = Array.isArray(contextRecord?.cacheAliases as unknown[])

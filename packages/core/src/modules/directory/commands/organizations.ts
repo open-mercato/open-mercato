@@ -7,8 +7,7 @@ import type {
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { conflict, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -209,7 +208,7 @@ async function narrowAllowedIdsByManageFeature(
 }
 
 async function resolveOrganizationActorScope(ctx: CommandRuntimeContext): Promise<OrganizationActorScope> {
-  if (ctx.systemActor === true) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
+  if (ctx.systemActor === true && !ctx.auth) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
   const tenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
   const isSuperAdmin = await resolveIsSuperAdmin(ctx)
   if (isSuperAdmin) return { isUnrestricted: true, tenantId, allowedOrganizationIds: null }
@@ -273,7 +272,7 @@ async function resolveLockedOrganizationActorScope(
   targetTenantId: string,
   options?: { readOnly?: boolean },
 ): Promise<OrganizationActorScope> {
-  if (ctx.systemActor === true) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
+  if (ctx.systemActor === true && !ctx.auth) return { isUnrestricted: true, tenantId: null, allowedOrganizationIds: null }
   const tenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
   if (!ctx.auth?.sub) throw notFound()
 
@@ -468,6 +467,26 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>
 }
 
+function resolveReplayInputRecord(
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): Record<string, unknown> | null {
+  const direct = asRecord(input)
+  if (direct) {
+    if ('__redoInput' in direct) {
+      const nested = asRecord(direct.__redoInput)
+      if (nested) return nested
+    }
+    if (Object.keys(direct).length > 0) return direct
+  }
+  const payload = asRecord(logEntry.commandPayload)
+  if (payload && '__redoInput' in payload) {
+    const stored = asRecord(payload.__redoInput)
+    if (stored) return stored
+  }
+  return direct
+}
+
 function readSnapshotStringField(snapshot: unknown, field: string): string | null {
   const record = asRecord(snapshot)
   if (!record) return null
@@ -652,25 +671,63 @@ async function verifyOrganizationReplayAccess(
       if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
       throw forbidden('Forbidden')
     }
-    await assertOrganizationReplayAccess(
-      effectiveEm,
-      ctx,
-      snapshot,
-      tenantId,
-      snapshot.parentId,
-      snapshot.childParents ?? [],
-      false,
-      scope,
-    )
-    if (operation === 'redo') {
-      const inputRecord = asRecord(input)
-      const explicitParentId = inputRecord ? toOptionalString(inputRecord.parentId) : null
-      const explicitChildIds = inputRecord && Array.isArray(inputRecord.childIds)
+    if (operation === 'undo') {
+      await assertOrganizationReplayAccess(
+        effectiveEm,
+        ctx,
+        snapshot,
+        tenantId,
+        snapshot.parentId,
+        snapshot.childParents ?? [],
+        false,
+        scope,
+      )
+      return
+    }
+    if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
+    const inputRecord = resolveReplayInputRecord(input, logEntry)
+    await assertOrganizationReplayTargetInScope(effectiveEm, scope, tenantId, snapshot.id, snapshot.parentId)
+    const explicitInputId = inputRecord ? toOptionalString(inputRecord.id) : null
+    if (explicitInputId && explicitInputId !== snapshot.id) {
+      assertOrganizationIdsInScope(scope, [explicitInputId])
+    }
+    const parentProvided = inputRecord !== null && inputRecord.parentId !== undefined
+    const explicitParentId = parentProvided ? toOptionalString(inputRecord.parentId) : null
+    if (parentProvided) {
+      const current = await findOneWithDecryption(
+        effectiveEm,
+        Organization,
+        buildOrganizationUndoTargetFilter(snapshot.id, tenantId),
+        { refresh: true },
+        { tenantId, organizationId: snapshot.id },
+      )
+      assertOrganizationIdsInScope(scope, [current?.parentId ?? null, explicitParentId])
+    }
+    if (inputRecord !== null && inputRecord.childIds !== undefined) {
+      const rawChildIds = Array.isArray(inputRecord.childIds)
         ? inputRecord.childIds.map((entry) => toOptionalString(entry)).filter((entry): entry is string => entry !== null)
         : []
-      if (explicitParentId || explicitChildIds.length) {
-        assertOrganizationIdsInScope(scope, [explicitParentId, ...explicitChildIds])
-      }
+      const normalizedChildIds = normalizeChildIds(rawChildIds, [snapshot.id, parentProvided ? explicitParentId ?? '' : ''])
+      const currentChildren = await findWithDecryption(
+        effectiveEm,
+        Organization,
+        { tenant: tenantId, parentId: snapshot.id, deletedAt: null },
+        undefined,
+        { tenantId, organizationId: snapshot.id },
+      )
+      const desiredChildren = new Set(normalizedChildIds)
+      await assertHierarchyAssignmentsInScope(
+        effectiveEm,
+        scope,
+        tenantId,
+        [
+          ...normalizedChildIds.map((childId) => ({ childId, parentId: snapshot.id })),
+          ...currentChildren
+            .filter((child) => !desiredChildren.has(String(child.id)))
+            .map((child) => ({ childId: String(child.id), parentId: null })),
+        ],
+        new Set<string>([snapshot.id]),
+      )
     }
     return
   }
@@ -689,7 +746,7 @@ async function verifyOrganizationReplayAccess(
     before,
     tenantId,
     operation === 'redo' ? null : before.parentId,
-    before.childParents ?? [],
+    operation === 'redo' ? [] : (before.childParents ?? []),
     operation === 'redo',
     scope,
   )

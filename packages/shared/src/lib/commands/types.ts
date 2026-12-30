@@ -5,6 +5,7 @@ import { randomUUID } from 'crypto'
 import type { AuthContext } from '../auth/server'
 import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { TransactionLifetime } from './transaction-lifetime'
+import type { ResolvedReplayScope } from './replay-authorization'
 
 /**
  * Bulk-import / backfill deferral flags. When a command runs under a context that
@@ -107,7 +108,7 @@ export type CommandRuntimeContext = {
     operation: CommandReplayOperation
     logEntry: CommandUndoLogEntry
     transactionalEm: EntityManager
-  }) => Promise<void> | void
+  }) => Promise<{ resolvedScope?: ResolvedReplayScope } | void> | { resolvedScope?: ResolvedReplayScope } | void
   /**
    * On-behalf-of attribution for non-human principals (Agent Identity &
    * On-Behalf-Of, Wave 4 P2). When an agent runs on behalf of a human, the

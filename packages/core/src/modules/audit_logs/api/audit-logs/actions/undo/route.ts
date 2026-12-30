@@ -158,7 +158,10 @@ export async function POST(req: Request) {
   // tenant, never across tenants, so a tenant-scoped target always requires a caller
   // bound to that same tenant. A caller whose tenantId is null (tenant-less global
   // account or unscoped API key) must never undo a tenant-scoped row (issue #2685).
-  if (target.tenantId && target.tenantId !== (auth.tenantId ?? null)) {
+  const actorTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
+    ? auth.tenantId.trim()
+    : null
+  if (target.tenantId && target.tenantId !== actorTenantId) {
     return undoTokenUnavailableResponse()
   }
   const scopedOrgId = canUndoTenant ? organizationId ?? null : singleOrganizationId
@@ -179,25 +182,30 @@ export async function POST(req: Request) {
       logEntry: target,
       em,
     })
-    scopeAllowed = rbac
-      ? await isAuditReplayScopeAuthorized({
-          em,
-          rbac,
-          auth,
-          log: target,
-          scope,
-          organizationId: scopedOrgId,
-          canReplayTenant: canUndoTenant,
-          selfFeature: 'audit_logs.undo_self',
-          tenantFeature: 'audit_logs.undo_tenant',
-          targetOrganizationId: resolvedScope.organizationId,
-          isTenantWide: resolvedScope.isTenantWide,
-          personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
-          includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
-          recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
-          useEntityManager: false,
-        })
-      : false
+    if (resolvedScope.tenantId !== null && resolvedScope.tenantId !== actorTenantId) {
+      scopeAllowed = false
+    } else {
+      scopeAllowed = rbac
+        ? await isAuditReplayScopeAuthorized({
+            em,
+            rbac,
+            auth,
+            log: target,
+            scope,
+            organizationId: scopedOrgId,
+            canReplayTenant: canUndoTenant,
+            selfFeature: 'audit_logs.undo_self',
+            tenantFeature: 'audit_logs.undo_tenant',
+            targetTenantId: resolvedScope.tenantId,
+            targetOrganizationId: resolvedScope.organizationId,
+            isTenantWide: resolvedScope.isTenantWide,
+            personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
+            includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
+            recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
+            useEntityManager: false,
+          })
+        : false
+    }
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Undo preflight rejected', { err, logId: target.id })
@@ -271,12 +279,14 @@ export async function POST(req: Request) {
         selfFeature: 'audit_logs.undo_self',
         tenantFeature: 'audit_logs.undo_tenant',
         unavailableMessage,
+        targetTenantId: txScope.tenantId,
         targetOrganizationId: txScope.organizationId,
         isTenantWide: txScope.isTenantWide,
         personalNullOrgSelfReplay: txScope.personalNullOrgSelfReplay,
         includeDeletedOrganization: txScope.includeDeletedOrganization,
         recordedParentOrganizationId: txScope.recordedParentOrganizationId,
       })
+      return { resolvedScope: txScope }
     }
     await commandBus.undo(undoToken, ctx)
     return NextResponse.json({ ok: true, logId: target.id })

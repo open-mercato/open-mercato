@@ -11,7 +11,7 @@ import {
 import { resolveOperationLookupScope } from '@open-mercato/shared/lib/commands/operation-recovery'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { conflict, CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'

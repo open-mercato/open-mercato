@@ -1858,7 +1858,7 @@ const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerRe
   },
   authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
     const result = await evaluateStrictOwnerTimerReplayAccess({
-      checkProjectAccess: false,
+      checkProjectAccess: operation === 'undo',
       operation,
       input,
       ctx,

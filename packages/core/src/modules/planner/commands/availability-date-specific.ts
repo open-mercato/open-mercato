@@ -8,7 +8,7 @@ import type {
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest, CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseAvailabilityRuleWindow } from '@open-mercato/core/modules/planner/lib/availabilitySchedule'
 import { warnOnUnresolvableTimeZone, zonedDateKey, zonedDayBounds, zonedWallTimeToInstant } from '@open-mercato/core/modules/planner/lib/availabilityTimezone'
@@ -323,21 +323,25 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
     const subjectType = readNonEmptyString(snapshot.subjectType)
     const subjectId = readNonEmptyString(snapshot.subjectId)
     if (!subjectType || !subjectId) continue
-    subjects.set(`${subjectType}:${subjectId}`, {
+    const subjectTenantId = readNonEmptyString(snapshot.tenantId) ?? defaultTenantId
+    const subjectOrgId = readNonEmptyString(snapshot.organizationId) ?? defaultOrgId
+    subjects.set(`${subjectTenantId}:${subjectOrgId}:${subjectType}:${subjectId}`, {
       subjectType,
       subjectId,
-      tenantId: readNonEmptyString(snapshot.tenantId) ?? defaultTenantId,
-      organizationId: readNonEmptyString(snapshot.organizationId) ?? defaultOrgId,
+      tenantId: subjectTenantId,
+      organizationId: subjectOrgId,
     })
   }
   const inputSubjectType = readNonEmptyString(redoInput?.subjectType)
   const inputSubjectId = readNonEmptyString(redoInput?.subjectId)
   if (inputSubjectType && inputSubjectId) {
-    subjects.set(`${inputSubjectType}:${inputSubjectId}`, {
+    const subjectTenantId = inputTenantId ?? defaultTenantId
+    const subjectOrgId = inputOrgId ?? defaultOrgId
+    subjects.set(`${subjectTenantId}:${subjectOrgId}:${inputSubjectType}:${inputSubjectId}`, {
       subjectType: inputSubjectType,
       subjectId: inputSubjectId,
-      tenantId: inputTenantId ?? defaultTenantId,
-      organizationId: inputOrgId ?? defaultOrgId,
+      tenantId: subjectTenantId,
+      organizationId: subjectOrgId,
     })
   }
   if (subjects.size === 0) {
@@ -378,11 +382,13 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
       const subjectType = readNonEmptyString(rule.subjectType)
       const subjectId = readNonEmptyString(rule.subjectId)
       if (subjectType && subjectId) {
-        subjects.set(`${subjectType}:${subjectId}`, {
+        const subjectTenantId = readNonEmptyString(rule.tenantId) ?? defaultTenantId
+        const subjectOrgId = readNonEmptyString(rule.organizationId) ?? defaultOrgId
+        subjects.set(`${subjectTenantId}:${subjectOrgId}:${subjectType}:${subjectId}`, {
           subjectType,
           subjectId,
-          tenantId: readNonEmptyString(rule.tenantId) ?? defaultTenantId,
-          organizationId: readNonEmptyString(rule.organizationId) ?? defaultOrgId,
+          tenantId: subjectTenantId,
+          organizationId: subjectOrgId,
         })
       }
     }

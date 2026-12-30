@@ -3,11 +3,9 @@ import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
-  CommandReplayOperation,
   CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
@@ -16,7 +14,7 @@ import {
   buildChanges,
   requireId,
 } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'

@@ -845,4 +845,110 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       commandRegistry.unregister(unexpectedCommandId)
     }
   })
+
+  it('rejects a null-log.tenantId row whose resolveScope returns a cross-tenant targetTenantId (M2)', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const commandId = 'test.redo.cross_tenant_resolved_scope'
+    commandRegistry.register({
+      id: commandId,
+      execute: async () => undefined,
+      undo: async () => undefined,
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: () => ({ tenantId: 'tenant-other', organizationId: null, tenantWide: true }),
+      },
+    })
+    try {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+        isSuperAdmin: true,
+      })
+      mockLogs.findById.mockResolvedValue({
+        id: 'log-null-tenant',
+        commandId,
+        actorUserId: 'user-1',
+        tenantId: null,
+        organizationId: null,
+        resourceKind: 'test.item',
+        resourceId: 'item-1',
+        executionState: 'undone',
+        commandPayload: { __redoInput: {} },
+        contextJson: null,
+      })
+
+      const res = await POST(makeRequest({ logId: 'log-null-tenant' }))
+      expect(res.status).toBe(400)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+    } finally {
+      commandRegistry.unregister(commandId)
+    }
+  })
+
+  it('requires live global superadmin when resolveScope returns tenantId: null on a backfilled tenant row and returns resolvedScope from replayTransactionGuard (M2, m5)', async () => {
+    const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const commandId = 'test.redo.global_resolved_scope'
+    commandRegistry.register({
+      id: commandId,
+      execute: async () => undefined,
+      undo: async () => undefined,
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: () => ({ tenantId: null, organizationId: null, tenantWide: true }),
+      },
+    })
+    try {
+      ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+        sub: 'user-1',
+        tenantId: 'tenant-1',
+        orgId: 'org-1',
+      })
+      const log = {
+        id: 'log-backfilled',
+        commandId,
+        actorUserId: 'user-1',
+        tenantId: 'tenant-1',
+        organizationId: null,
+        resourceKind: 'test.global',
+        resourceId: 'global-1',
+        executionState: 'undone',
+        commandPayload: { __redoInput: {} },
+        contextJson: null,
+      }
+      mockLogs.findById.mockResolvedValue(log)
+      mockLogs.latestUndoneForActor.mockResolvedValue(log)
+      mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['audit_logs.redo_self'], organizations: null })
+
+      const deniedRes = await POST(makeRequest({ logId: 'log-backfilled' }))
+      expect(deniedRes.status).toBe(400)
+      expect(mockCommandBus.execute).not.toHaveBeenCalled()
+
+      // Live global superadmin passes and replayTransactionGuard returns { resolvedScope }
+      mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+      mockRbac.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+      let guardOutput: unknown
+      mockCommandBus.execute.mockImplementationOnce(async (_cmd, options) => {
+        guardOutput = await options.ctx.replayTransactionGuard?.({
+          operation: 'redo',
+          logEntry: options.redoLogEntry,
+          transactionalEm: mockReplayEm,
+        })
+        return { logEntry: null }
+      })
+      const okRes = await POST(makeRequest({ logId: 'log-backfilled' }))
+      expect(okRes.status).toBe(200)
+      expect(guardOutput).toEqual({
+        resolvedScope: expect.objectContaining({
+          tenantId: null,
+          organizationId: null,
+          isTenantWide: true,
+        }),
+      })
+    } finally {
+      commandRegistry.unregister(commandId)
+    }
+  })
 })

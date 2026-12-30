@@ -262,7 +262,7 @@ registerCommand(createTodoCommand);
 | Option | Behavior |
 | --- | --- |
 | `features` | Declarative ACL requirement for both `undo` and `redo`: a flat array (`['a', 'b']`) requires **all** listed features (AND); a nested array (`[['a'], ['b', 'c']]`) requires all features in **at least one** inner set (OR of ANDs). |
-| `selfUndoFeatures` | Optional override used when the caller undoes their own action-log entry (useful for split `create`/`delete` ACLs so a user with `create` can undo their own create while undoing another actor's create requires `delete`). |
+| `selfUndoFeatures` | Optional additional feature set unioned (OR) with `undoFeatures ?? features` when the caller undoes their own action-log entry (useful for split `create`/`delete` ACLs so a user with either `create` or `delete` can undo their own create, while undoing another actor's create requires `delete`). |
 | `undoFeatures` / `redoFeatures` | Per-operation overrides (or standalone pair instead of `features`) when `undo` and `redo` require different ACL features. |
 | `requireSuperAdmin: true` | Requires live tenant-wide `isSuperAdmin === true` from RBAC; may be used alone or combined with feature requirements. |
 | `tenantWide: true` | Requires unrestricted tenant-wide access. Set it on every command that writes records belonging to the whole tenant, regardless of the organization stored on the log entry. |

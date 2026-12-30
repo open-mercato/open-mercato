@@ -9,6 +9,7 @@ import {
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -151,6 +152,15 @@ async function evaluateEventLinkReplayAccess(params: {
     logEntry.organizationId,
   ])
   if (!tenantIdRes.ok || !tenantIdRes.value || !orgIdRes.ok || !orgIdRes.value) {
+    return false
+  }
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
     return false
   }
 

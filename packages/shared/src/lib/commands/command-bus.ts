@@ -53,7 +53,11 @@ import {
 } from '../crud/form-sections/extension-sinks'
 import { getCrudFormSectionManifest } from '../crud/form-sections/manifest'
 import { CrudHttpError, forbidden, isCrudHttpError } from '../crud/errors'
-import { enforceCommandReplayAuthorization, type ReplayRbacService } from './replay-authorization'
+import {
+  enforceCommandReplayAuthorization,
+  type ReplayRbacService,
+  type ResolvedReplayScope,
+} from './replay-authorization'
 import { getAmbientAuditCorrelation } from './auditCorrelationScope'
 import {
   getTelemetryRuntime,
@@ -737,8 +741,8 @@ export class CommandBus {
           const coreOptions = { ...options, input: mutationInput, ctx }
           if (source && history && invocation.mode !== 'execute') {
             await handler.stabilizeReplay?.({ operation: invocation.mode, input: mutationInput, ctx, logEntry: source })
-            await this.runReplayTransactionGuard(ctx, invocation.mode, source, transaction)
-            await this.enforceReplayAuthorization(handler, invocation.mode, source, ctx, transaction)
+            const preResolvedScope = await this.runReplayTransactionGuard(ctx, invocation.mode, source, transaction)
+            await this.enforceReplayAuthorization(handler, invocation.mode, source, ctx, transaction, preResolvedScope)
             await handler.authorizeReplay?.({ operation: invocation.mode, input: mutationInput, ctx, logEntry: source })
             const claimed = invocation.mode === 'undo' ? await history.claimForUndo(source.id, transaction) : await history.claimForRedo(source.id, transaction)
             if (!claimed) throw new Error('[internal] Recovery replay source is already claimed')
@@ -1487,7 +1491,7 @@ export class CommandBus {
               logEntry: atomicSourceLog,
             })
           }
-          await this.runReplayTransactionGuard(
+          const preResolvedScope = await this.runReplayTransactionGuard(
             transactionalBaseOptions.ctx,
             'redo',
             atomicSourceLog,
@@ -1497,7 +1501,7 @@ export class CommandBus {
           effectiveOptions = prepared.effectiveOptions
           interceptorMetadata = prepared.metadata
           userFeatures = prepared.userFeatures
-          await this.enforceReplayAuthorization(handler, 'redo', atomicSourceLog, effectiveOptions.ctx, replayEm)
+          await this.enforceReplayAuthorization(handler, 'redo', atomicSourceLog, effectiveOptions.ctx, replayEm, preResolvedScope)
           if (handler.authorizeReplay) {
             await handler.authorizeReplay({
               operation: 'redo',
@@ -1869,11 +1873,11 @@ export class CommandBus {
               logEntry: log,
             })
           }
-          await this.runReplayTransactionGuard(replayCtx, 'undo', log, replayEm)
+          const preResolvedScope = await this.runReplayTransactionGuard(replayCtx, 'undo', log, replayEm)
           const prepared = await runBeforeUndoInterceptors(replayCtx)
           undoInterceptorMetadata = prepared.metadata
           userFeatures = prepared.userFeatures
-          await this.enforceReplayAuthorization(handler, 'undo', log, replayCtx, replayEm)
+          await this.enforceReplayAuthorization(handler, 'undo', log, replayCtx, replayEm, preResolvedScope)
           if (handler.authorizeReplay) {
             await handler.authorizeReplay({
               operation: 'undo',
@@ -2100,6 +2104,7 @@ export class CommandBus {
     logEntry: CommandUndoLogEntry,
     ctx: CommandRuntimeContext,
     transactionalEm?: EntityManager,
+    preResolvedScope?: ResolvedReplayScope,
   ): Promise<void> {
     let replayEm: EntityManager | undefined = transactionalEm ?? ctx.transactionalEm
     if (!replayEm && !(ctx.systemActor === true && !ctx.auth) && ctx.auth && handler.replayAuthorization) {
@@ -2122,7 +2127,7 @@ export class CommandBus {
             || typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
           ),
         )
-        const hasResolveScope = 'resolveScope' in policy && typeof policy.resolveScope === 'function'
+        const hasResolveScope = !preResolvedScope && 'resolveScope' in policy && typeof policy.resolveScope === 'function'
         if (rbacRequiresEm || hasResolveScope) {
           try {
             const rootEm = ctx.container.resolve('em') as EntityManager | undefined
@@ -2172,6 +2177,7 @@ export class CommandBus {
       logEntry,
       ctx,
       em: replayEm,
+      preResolvedScope,
     })
   }
 
@@ -2180,17 +2186,18 @@ export class CommandBus {
     operation: 'undo' | 'redo',
     logEntry: CommandUndoLogEntry,
     transactionalEm?: EntityManager,
-  ): Promise<void> {
-    if (!ctx.replayTransactionGuard) return
+  ): Promise<ResolvedReplayScope | undefined> {
+    if (!ctx.replayTransactionGuard) return undefined
     if (transactionalEm) {
-      await ctx.replayTransactionGuard({ operation, logEntry, transactionalEm })
-      return
+      const result = await ctx.replayTransactionGuard({ operation, logEntry, transactionalEm })
+      return result && typeof result === 'object' ? result.resolvedScope : undefined
     }
     const requestEm = ctx.container.resolve('em') as EntityManager
     const guardEm = typeof requestEm.fork === 'function' ? requestEm.fork() : requestEm
     await withAtomicFlush(guardEm, [async () => {
       await ctx.replayTransactionGuard!({ operation, logEntry, transactionalEm: guardEm })
     }], { transaction: true, label: `${logEntry.commandId}.${operation}.request-guard` })
+    return undefined
   }
 
   private async claimRedoSource(

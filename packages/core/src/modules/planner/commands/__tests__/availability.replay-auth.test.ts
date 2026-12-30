@@ -73,10 +73,12 @@ function makeRuleSnapshot(overrides: Record<string, unknown> = {}) {
 
 function makeHarness(options: {
   access?: AvailabilityWriteAccess | null
+  resolveAccess?: (ctx: { organizationId?: string | null; selectedOrganizationId?: string | null }) => AvailabilityWriteAccess
   liveRule?: Record<string, unknown> | null
   liveRules?: Array<Record<string, unknown>>
   liveRuleSet?: Record<string, unknown> | null
   manageAvailability?: boolean
+  allowedOrganizationIds?: string[]
 } = {}) {
   const defaultAccess: AvailabilityWriteAccess = {
     canManageAll: false,
@@ -87,14 +89,38 @@ function makeHarness(options: {
     organizationId: ORG_A,
   }
   const access = options.access === undefined ? defaultAccess : options.access
-  const resolveAvailabilityWriteAccess = jest.fn(async () => access)
+  const resolveAvailabilityWriteAccess = jest.fn(
+    async (accessCtx: { organizationId?: string | null; selectedOrganizationId?: string | null }) =>
+      options.resolveAccess ? options.resolveAccess(accessCtx) : access,
+  )
+
+  const matchesFilterValue = (recordValue: unknown, expected: unknown): boolean => {
+    if (expected === undefined) return true
+    if (expected && typeof expected === 'object' && '$in' in expected) {
+      const values = (expected as { $in?: unknown[] }).$in
+      return Array.isArray(values) ? values.includes(recordValue) : true
+    }
+    if (expected === null) return recordValue == null
+    return recordValue === expected
+  }
+  const matchesWhere = (record: Record<string, unknown>, where?: Record<string, unknown>): boolean => {
+    if (!where) return true
+    for (const key of ['id', 'tenantId', 'organizationId', 'kind', 'subjectType', 'subjectId', 'deletedAt'] as const) {
+      if (key in where && !matchesFilterValue(record[key], where[key])) {
+        return false
+      }
+    }
+    return true
+  }
 
   const em = {
     findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
       if (where?.id === RULE_SET_ID) return options.liveRuleSet ?? null
       return options.liveRule ?? null
     }),
-    find: jest.fn(async () => options.liveRules ?? []),
+    find: jest.fn(async (_entity: unknown, where?: Record<string, unknown>) =>
+      (options.liveRules ?? []).filter((rule) => matchesWhere(rule, where)),
+    ),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => data),
     persist: jest.fn(),
     flush: jest.fn(async () => undefined),
@@ -116,6 +142,7 @@ function makeHarness(options: {
     flushOrmEntityChanges: jest.fn(async () => undefined),
   }
 
+  const allowedOrganizationIds = options.allowedOrganizationIds ?? [ORG_A]
   const ctx = {
     container: {
       hasRegistration: (key: string) =>
@@ -141,12 +168,12 @@ function makeHarness(options: {
       isSuperAdmin: false,
     },
     selectedOrganizationId: ORG_A,
-    organizationIds: [ORG_A],
+    organizationIds: allowedOrganizationIds,
     organizationScope: {
       tenantId: TENANT_A,
       selectedId: ORG_A,
-      filterIds: [ORG_A],
-      allowedIds: [ORG_A],
+      filterIds: allowedOrganizationIds,
+      allowedIds: allowedOrganizationIds,
     },
   } as unknown as CommandRuntimeContext
 
@@ -300,6 +327,19 @@ describe('planner availability replay authorization', () => {
         ctx: blockedHarness.ctx,
         logEntry,
       })).rejects.toMatchObject({ status: 403 })
+      expect(blockedHarness.em.find).toHaveBeenCalledTimes(2)
+      expect(blockedHarness.em.find).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({ id: { $in: [beforeSnap.id, afterSnap.id] } }),
+      )
+      await expect(blockedHarness.em.find.mock.results[0]?.value).resolves.toEqual([])
+      expect(blockedHarness.em.find).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        expect.objectContaining({ kind: 'unavailability' }),
+        undefined,
+      )
 
       // Allowed when caller has canManageUnavailability
       const unavailHarness = makeHarness({
@@ -512,7 +552,17 @@ describe('planner availability replay authorization', () => {
       commandPayload: { undo: { before: [unavailSnap], after: [unavailSnap] } },
     }
 
-    const noUnavailHarness = makeHarness({ manageAvailability: true, manageUnavailability: false, liveRule: unavailSnap })
+    const noUnavailHarness = makeHarness({
+      access: {
+        canManageAll: false,
+        canManageSelf: true,
+        canManageUnavailability: false,
+        memberId: SELF_MEMBER_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+      },
+      liveRule: unavailSnap,
+    })
     for (const handler of [createRule, updateRule, deleteRule]) {
       await expect(handler.authorizeReplay!({
         operation: 'undo',
@@ -527,6 +577,33 @@ describe('planner availability replay authorization', () => {
       ctx: noUnavailHarness.ctx,
       logEntry: weeklyLog,
     })).rejects.toMatchObject({ status: 403 })
+
+    // Positive control: same logs succeed when canManageUnavailability is true
+    const withUnavailHarness = makeHarness({
+      access: {
+        canManageAll: false,
+        canManageSelf: true,
+        canManageUnavailability: true,
+        memberId: SELF_MEMBER_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+      },
+      liveRule: unavailSnap,
+    })
+    for (const handler of [createRule, updateRule, deleteRule]) {
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: withUnavailHarness.ctx,
+        logEntry: singleLog,
+      })).resolves.toBeUndefined()
+    }
+    await expect(weeklyHandler.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx: withUnavailHarness.ctx,
+      logEntry: weeklyLog,
+    })).resolves.toBeUndefined()
 
     const noResolverHarness = makeHarness({ access: null })
     for (const handler of [createRule, updateRule, deleteRule]) {
@@ -543,5 +620,97 @@ describe('planner availability replay authorization', () => {
       ctx: noResolverHarness.ctx,
       logEntry: weeklyLog,
     })).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('checks write access for every organization when a date-specific or weekly replay spans two organizations for the same subject', async () => {
+    const orgASnap = makeRuleSnapshot({
+      id: RULE_ID,
+      organizationId: ORG_A,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+      rrule: DATE_SPECIFIC_RRULE,
+    })
+    const orgBSnap = makeRuleSnapshot({
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      organizationId: ORG_B,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+      rrule: DATE_SPECIFIC_RRULE,
+    })
+    const multiOrgLog: CommandUndoLogEntry = {
+      id: 'log-multi-org-same-subject',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        undo: {
+          before: [orgASnap],
+          after: [orgBSnap],
+        },
+      },
+    }
+
+    for (const handler of [replaceDateSpecific, replaceWeekly]) {
+      // Authorized in ORG_B but unauthorized in ORG_A -> must be denied (ORG_A check not overwritten by ORG_B)
+      const orgADenied = makeHarness({
+        allowedOrganizationIds: [ORG_A, ORG_B],
+        resolveAccess: (accessCtx) => ({
+          canManageAll: false,
+          canManageSelf: accessCtx.organizationId === ORG_B,
+          canManageUnavailability: false,
+          memberId: accessCtx.organizationId === ORG_B ? SELF_MEMBER_ID : null,
+          tenantId: TENANT_A,
+          organizationId: accessCtx.organizationId ?? null,
+        }),
+      })
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: orgADenied.ctx,
+        logEntry: multiOrgLog,
+      })).rejects.toMatchObject({ status: 403 })
+
+      // Authorized in ORG_A but unauthorized in ORG_B -> must also be denied
+      const orgBDenied = makeHarness({
+        allowedOrganizationIds: [ORG_A, ORG_B],
+        resolveAccess: (accessCtx) => ({
+          canManageAll: false,
+          canManageSelf: accessCtx.organizationId === ORG_A,
+          canManageUnavailability: false,
+          memberId: accessCtx.organizationId === ORG_A ? SELF_MEMBER_ID : null,
+          tenantId: TENANT_A,
+          organizationId: accessCtx.organizationId ?? null,
+        }),
+      })
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: orgBDenied.ctx,
+        logEntry: multiOrgLog,
+      })).rejects.toMatchObject({ status: 403 })
+
+      // Authorized in BOTH ORG_A and ORG_B -> succeeds and checks both orgs
+      const bothAllowed = makeHarness({
+        allowedOrganizationIds: [ORG_A, ORG_B],
+        resolveAccess: (accessCtx) => ({
+          canManageAll: false,
+          canManageSelf: true,
+          canManageUnavailability: false,
+          memberId: SELF_MEMBER_ID,
+          tenantId: TENANT_A,
+          organizationId: accessCtx.organizationId ?? null,
+        }),
+      })
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: bothAllowed.ctx,
+        logEntry: multiOrgLog,
+      })).resolves.toBeUndefined()
+      const checkedOrgs = bothAllowed.resolveAvailabilityWriteAccess.mock.calls.map(
+        ([callCtx]) => callCtx.organizationId,
+      )
+      expect(checkedOrgs).toEqual(expect.arrayContaining([ORG_A, ORG_B]))
+      expect(checkedOrgs).toHaveLength(2)
+    }
   })
 })

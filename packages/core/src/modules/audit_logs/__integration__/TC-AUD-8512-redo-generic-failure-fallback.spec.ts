@@ -37,13 +37,11 @@ async function clickRedoAndExpectBanner(
   page: Page,
   redoName: RegExp,
   expectedBanner: string,
-  beforeClick: () => Promise<void>,
 ) {
   await page.goto(AUDIT_LOGS_PATH)
   const redoButton = page.getByRole('button', { name: redoName })
   await expect(redoButton).toHaveCount(1, { timeout: 30_000 })
   await expect(redoButton).toBeEnabled()
-  await beforeClick()
   const redoResponse = page.waitForResponse((response) =>
     new URL(response.url()).pathname === '/api/audit_logs/audit-logs/actions/redo'
     && response.request().method() === 'POST',
@@ -113,24 +111,14 @@ test.describe('TC-AUD-8512: translated generic redo failure in the browser', () 
 
       originalCommandId = (await readLogState(logId))?.commandId ?? null
       expect(originalCommandId, 'stored command id of the undone log').toBeTruthy()
+      expect(await setOwnedUndoneCommandId(logId, actor.userId, UNREGISTERED_COMMAND_ID)).toBe(1)
 
-      await clickRedoAndExpectBanner(page, /^Redo this action:/, 'Redo failed', async () => {
-        expect(await setOwnedUndoneCommandId(logId!, actor!.userId, UNREGISTERED_COMMAND_ID)).toBe(1)
-      })
+      await clickRedoAndExpectBanner(page, /^Redo this action:/, 'Redo failed')
       expect(await readLogState(logId)).toEqual({ commandId: UNREGISTERED_COMMAND_ID, executionState: 'undone' })
 
-      // Restoring the command id lets the next page load show the Redo button again before
-      // swapping it to an unregistered id right before clicking in Polish.
-      expect(await setOwnedUndoneCommandId(logId, actor.userId, originalCommandId!)).toBe(1)
       await actor.openSession(page, { locale: 'pl' })
-      await clickRedoAndExpectBanner(page, /^Ponów:/, 'Nie udało się przywrócić operacji', async () => {
-        expect(await setOwnedUndoneCommandId(logId!, actor!.userId, UNREGISTERED_COMMAND_ID)).toBe(1)
-      })
+      await clickRedoAndExpectBanner(page, /^Ponów:/, 'Nie udało się przywrócić operacji')
       expect(await readLogState(logId)).toEqual({ commandId: UNREGISTERED_COMMAND_ID, executionState: 'undone' })
-
-      // On reload, an unregistered command fails closed and hides the Redo button.
-      await page.goto(AUDIT_LOGS_PATH)
-      await expect(page.getByRole('button', { name: /^Ponów:/ })).toHaveCount(0)
     } finally {
       if (logId && originalCommandId && actor) {
         await setOwnedUndoneCommandId(logId, actor.userId, originalCommandId)

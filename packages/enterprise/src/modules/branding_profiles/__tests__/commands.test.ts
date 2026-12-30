@@ -824,32 +824,42 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
   it('rejects cross-tenant save and reset commands before checking tenant-wide access', async () => {
     const saveHandler = saveBrandingProfileCommand
     const resetHandler = resetBrandingProfileCommand
+    const resolveFeatureOrganizationAccess = jest.fn().mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: () => [],
+    })
+    const resolve = jest.fn((token: string) => {
+      if (token === 'em') return { findOne: jest.fn().mockResolvedValue(null) }
+      if (token === 'rbacService') {
+        return { resolveFeatureOrganizationAccess }
+      }
+      throw new Error(`Unexpected token: ${token}`)
+    })
     const crossTenantCtx = {
-      container: {
-        resolve: jest.fn((token: string) => {
-          if (token === 'em') return { findOne: jest.fn().mockResolvedValue(null) }
-          if (token === 'rbacService') {
-            return {
-              resolveFeatureOrganizationAccess: jest.fn().mockResolvedValue({
-                unrestricted: true,
-                filterOrganizationIds: () => [],
-              }),
-            }
-          }
-          throw new Error(`Unexpected token: ${token}`)
-        }),
-      },
+      container: { resolve },
       auth: { sub: 'user-1', tenantId: TENANT_A, orgId: null, isSuperAdmin: false },
       organizationScope: { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null },
       selectedOrganizationId: null,
       organizationIds: null,
-    } as any
+    } as unknown as CommandRuntimeContext
 
     await expect(
-      saveHandler.execute({ tenantId: TENANT_B, primaryColor: '#112233' }, crossTenantCtx),
+      saveHandler.execute(
+        {
+          tenantId: TENANT_B,
+          productName: null,
+          primaryColor: '#112233',
+          accentColor: null,
+          applyToLogin: true,
+          applyToPortal: true,
+        },
+        crossTenantCtx,
+      ),
     ).rejects.toMatchObject({ status: 404 })
     await expect(
       resetHandler.execute({ tenantId: TENANT_B }, crossTenantCtx),
     ).rejects.toMatchObject({ status: 404 })
+    expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
   })
 })

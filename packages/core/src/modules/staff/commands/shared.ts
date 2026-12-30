@@ -206,19 +206,34 @@ export function normalizeStaffReplayId(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value))
+}
+
+function isNonEmptyPlainRecord(value: unknown): value is Record<string, unknown> {
+  return isPlainRecord(value) && Object.keys(value).length > 0
+}
+
 export function resolveStaffReplayInputRecord(
   logEntry: { commandPayload?: unknown } | null | undefined,
   input?: unknown,
 ): Record<string, unknown> | null {
-  if (input && typeof input === 'object' && !Array.isArray(input)) {
-    return input as Record<string, unknown>
+  if (isNonEmptyPlainRecord(input)) {
+    if ('__redoInput' in input) {
+      if (isNonEmptyPlainRecord(input.__redoInput)) {
+        return input.__redoInput
+      }
+    } else {
+      const keys = Object.keys(input)
+      const isPureUndoEnvelope = keys.length === 1 && keys[0] === 'undo'
+      if (!isPureUndoEnvelope) {
+        return input
+      }
+    }
   }
   const commandPayload = logEntry?.commandPayload
-  if (commandPayload && typeof commandPayload === 'object' && !Array.isArray(commandPayload)) {
-    const storedRedoInput = (commandPayload as Record<string, unknown>).__redoInput
-    if (storedRedoInput && typeof storedRedoInput === 'object' && !Array.isArray(storedRedoInput)) {
-      return storedRedoInput as Record<string, unknown>
-    }
+  if (isPlainRecord(commandPayload) && isNonEmptyPlainRecord(commandPayload.__redoInput)) {
+    return commandPayload.__redoInput
   }
   return null
 }

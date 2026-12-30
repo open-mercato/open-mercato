@@ -693,5 +693,249 @@ describe('calendar_sync replay authorization (#13937)', () => {
       }
       await expect(updateEventLinkCommand.authorizeReplay!({ operation: 'redo', input: mismatchedRedoInput as never, ctx: activeOwnerCtx, logEntry })).rejects.toMatchObject({ status: 403 })
     })
+
+    it('rejects promote redo when input externalEventId mismatches logEntry.__redoInput or __redoInput is malformed', async () => {
+      const OTHER_EXTERNAL_EVENT_ID = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+      const em = createMockEm({
+        externalEvent: {
+          id: EXTERNAL_EVENT_ID,
+          connectionId: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          ownerUserId: OWNER_ID,
+          isPrivate: false,
+        },
+        connection: {
+          id: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          userId: OWNER_ID,
+          shareEventDetails: true,
+          deletedAt: null,
+        },
+      })
+      const ownerCtx = createCtx({
+        userId: OWNER_ID,
+        em,
+        rbacService: createRbacService(['calendar_sync.view', 'customers.interactions.manage']),
+      })
+      const promoteLog: CommandUndoLogEntry = {
+        resourceId: INTERACTION_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { after: { interactionId: INTERACTION_ID, tenantId: TENANT_A, organizationId: ORG_A, created: true } },
+          __redoInput: { externalEventId: EXTERNAL_EVENT_ID },
+        },
+      }
+
+      await expect(
+        promoteCommand.authorizeReplay!({
+          operation: 'redo',
+          input: { externalEventId: OTHER_EXTERNAL_EVENT_ID },
+          ctx: ownerCtx,
+          logEntry: promoteLog,
+        }),
+      ).rejects.toMatchObject({ status: 403 })
+
+      const malformedLog: CommandUndoLogEntry = {
+        ...promoteLog,
+        commandPayload: {
+          undo: { after: { interactionId: INTERACTION_ID, tenantId: TENANT_A, organizationId: ORG_A, created: true } },
+          __redoInput: { externalEventId: 'not-a-uuid' },
+        },
+      }
+      await expect(
+        promoteCommand.authorizeReplay!({
+          operation: 'redo',
+          input: { externalEventId: EXTERNAL_EVENT_ID },
+          ctx: ownerCtx,
+          logEntry: malformedLog,
+        }),
+      ).rejects.toMatchObject({ status: 403 })
+    })
+
+    it('denies tenant-less superadmin (auth.tenantId === null, isSuperAdmin === true) on undo in all 4 commands', async () => {
+      const em = createMockEm({
+        connection: {
+          id: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          userId: OWNER_ID,
+          shareEventDetails: true,
+          deletedAt: null,
+        },
+        eventLink: {
+          id: LINK_ID,
+          interactionId: INTERACTION_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          isPrivate: false,
+          deletedAt: null,
+          connection: {
+            id: CONN_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            userId: OWNER_ID,
+            shareEventDetails: true,
+            deletedAt: null,
+          },
+        },
+        externalEvent: {
+          id: EXTERNAL_EVENT_ID,
+          connectionId: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          ownerUserId: OWNER_ID,
+          isPrivate: false,
+        },
+      })
+      const tenantlessSuperAdmin = createCtx({
+        userId: OWNER_ID,
+        tenantId: null,
+        orgId: ORG_A,
+        selectedId: ORG_A,
+        allowedIds: [ORG_A],
+        filterIds: [ORG_A],
+        isSuperAdmin: true,
+        em,
+      })
+
+      const connectionLog: CommandUndoLogEntry = {
+        resourceId: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { before: { id: CONN_ID, tenantId: TENANT_A, organizationId: ORG_A, userId: OWNER_ID } },
+        },
+      }
+      const settingsLog: CommandUndoLogEntry = {
+        resourceId: SETTINGS_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { before: { id: SETTINGS_ID, tenantId: TENANT_A, organizationId: ORG_A, autoCreateEnabled: false, autoCreateExcludedDomains: [], autoCreateMaxAttendees: 15 } },
+        },
+      }
+      const eventLinkLog: CommandUndoLogEntry = {
+        resourceId: LINK_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { before: { id: LINK_ID, tenantId: TENANT_A, organizationId: ORG_A, connectionId: CONN_ID, interactionId: INTERACTION_ID } },
+        },
+      }
+      const promoteLog: CommandUndoLogEntry = {
+        resourceId: INTERACTION_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { after: { interactionId: INTERACTION_ID, tenantId: TENANT_A, organizationId: ORG_A, created: true } },
+          __redoInput: { externalEventId: EXTERNAL_EVENT_ID },
+        },
+      }
+
+      await expect(updateConnectionCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: tenantlessSuperAdmin, logEntry: connectionLog })).rejects.toMatchObject({ status: 403 })
+      await expect(updateSettingsCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: tenantlessSuperAdmin, logEntry: settingsLog })).rejects.toMatchObject({ status: 403 })
+      await expect(updateEventLinkCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: tenantlessSuperAdmin, logEntry: eventLinkLog })).rejects.toMatchObject({ status: 403 })
+      await expect(promoteCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: tenantlessSuperAdmin, logEntry: promoteLog })).rejects.toMatchObject({ status: 403 })
+    })
+
+    it.each([
+      { label: 'selectionRejected: true', scopeOverrides: { selectionRejected: true } },
+      { label: 'explicitly empty allowedIds: []', scopeOverrides: { allowedIds: [] as string[], filterIds: [] as string[] } },
+    ])('denies non-null-org undo with $label even for isSuperAdmin: true in all 4 commands', async ({ scopeOverrides }) => {
+      const em = createMockEm({
+        connection: {
+          id: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          userId: OWNER_ID,
+          shareEventDetails: true,
+          deletedAt: null,
+        },
+        eventLink: {
+          id: LINK_ID,
+          interactionId: INTERACTION_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          isPrivate: false,
+          deletedAt: null,
+          connection: {
+            id: CONN_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            userId: OWNER_ID,
+            shareEventDetails: true,
+            deletedAt: null,
+          },
+        },
+        externalEvent: {
+          id: EXTERNAL_EVENT_ID,
+          connectionId: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          ownerUserId: OWNER_ID,
+          isPrivate: false,
+        },
+      })
+      const blockedSuperAdmin = createCtx({
+        userId: OWNER_ID,
+        tenantId: TENANT_A,
+        orgId: ORG_A,
+        selectedId: ORG_A,
+        isSuperAdmin: true,
+        em,
+        ...scopeOverrides,
+      })
+
+      const connectionLog: CommandUndoLogEntry = {
+        resourceId: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { before: { id: CONN_ID, tenantId: TENANT_A, organizationId: ORG_A, userId: OWNER_ID } },
+        },
+      }
+      const settingsLog: CommandUndoLogEntry = {
+        resourceId: SETTINGS_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { before: { id: SETTINGS_ID, tenantId: TENANT_A, organizationId: ORG_A, autoCreateEnabled: false, autoCreateExcludedDomains: [], autoCreateMaxAttendees: 15 } },
+        },
+      }
+      const eventLinkLog: CommandUndoLogEntry = {
+        resourceId: LINK_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { before: { id: LINK_ID, tenantId: TENANT_A, organizationId: ORG_A, connectionId: CONN_ID, interactionId: INTERACTION_ID } },
+        },
+      }
+      const promoteLog: CommandUndoLogEntry = {
+        resourceId: INTERACTION_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: { after: { interactionId: INTERACTION_ID, tenantId: TENANT_A, organizationId: ORG_A, created: true } },
+          __redoInput: { externalEventId: EXTERNAL_EVENT_ID },
+        },
+      }
+
+      await expect(updateConnectionCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: blockedSuperAdmin, logEntry: connectionLog })).rejects.toMatchObject({ status: 403 })
+      await expect(updateSettingsCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: blockedSuperAdmin, logEntry: settingsLog })).rejects.toMatchObject({ status: 403 })
+      await expect(updateEventLinkCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: blockedSuperAdmin, logEntry: eventLinkLog })).rejects.toMatchObject({ status: 403 })
+      await expect(promoteCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: blockedSuperAdmin, logEntry: promoteLog })).rejects.toMatchObject({ status: 403 })
+    })
   })
 })

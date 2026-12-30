@@ -653,11 +653,9 @@ function createScheduleReplayScopeResolver(
     )
 
     if (sources.length === 0) {
-      // Without a live row or snapshots the scope is unknown, so require tenant-wide access.
+      // Without a live row or snapshots the scope is unknown, so fail closed to global scope.
       return {
-        tenantId: typeof logEntry?.tenantId === 'string' && logEntry.tenantId.trim().length > 0
-          ? logEntry.tenantId.trim()
-          : null,
+        tenantId: null,
         organizationId: null,
         tenantWide: true,
       }
@@ -671,9 +669,26 @@ function createScheduleReplayScopeResolver(
       }
     }
 
-    const resolvedTenantId = sources.find(
-      (source) => typeof source.tenantId === 'string' && source.tenantId.trim().length > 0,
-    )?.tenantId?.trim() ?? null
+    const distinctTenantIds = new Set<string>()
+    for (const source of sources) {
+      const normalized = typeof source.tenantId === 'string' ? source.tenantId.trim() : ''
+      if (!normalized) {
+        return {
+          tenantId: null,
+          organizationId: null,
+          tenantWide: true,
+        }
+      }
+      distinctTenantIds.add(normalized)
+    }
+    if (distinctTenantIds.size !== 1) {
+      return {
+        tenantId: null,
+        organizationId: null,
+        tenantWide: true,
+      }
+    }
+    const [resolvedTenantId] = distinctTenantIds
 
     if (
       sources.some(

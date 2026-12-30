@@ -3,7 +3,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
-import { evaluateCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
+import {
+  enforceCommandReplayAuthorization,
+  evaluateCommandReplayAuthorization,
+} from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   assertCommandFeatures,
@@ -618,7 +621,7 @@ describe('wms command target-organization feature guard (#13929)', () => {
     expect(em.flush).not.toHaveBeenCalled()
   })
 
-  it('checks target-organization features in authorizeReplay before undoing configuration, ASN, and putaway commands', async () => {
+  it('checks target-organization features via replayAuthorization before undoing configuration, ASN, and putaway commands and enforces scope in authorizeReplay', async () => {
     const cases = [
       ['wms.warehouses.update', 'wms.manage_warehouses'],
       ['wms.warehouses.delete', 'wms.manage_warehouses'],
@@ -628,7 +631,7 @@ describe('wms command target-organization feature guard (#13929)', () => {
 
     for (const [commandId, feature] of cases) {
       const userHasAllFeatures = grantOnlyInOrg(ORG_B, [feature])
-      const { ctx } = createCtx({
+      const { ctx, em } = createCtx({
         rbac: { userHasAllFeatures },
         selectedOrganizationId: ORG_B,
         organizationIds: [ORG_A, ORG_B],
@@ -641,22 +644,46 @@ describe('wms command target-organization feature guard (#13929)', () => {
       })
       const handler = commandRegistry.get(commandId)!
       expect(typeof handler.authorizeReplay).toBe('function')
+      const logEntry = {
+        commandPayload: {
+          undo: { before: { id: RECORD_ID, tenantId: TENANT, organizationId: ORG_A } },
+        },
+      } as never
+
       await expect(
-        handler.authorizeReplay!({
+        enforceCommandReplayAuthorization({
+          handler,
           operation: 'undo',
           ctx: ctx as never,
-          input: {},
-          logEntry: {
-            commandPayload: {
-              undo: { before: { id: RECORD_ID, tenantId: TENANT, organizationId: ORG_A } },
-            },
-          } as never,
+          logEntry,
+          em,
         }),
       ).rejects.toMatchObject({ status: 403 })
       expect(userHasAllFeatures).toHaveBeenCalledWith(USER, [feature], {
         tenantId: TENANT,
         organizationId: ORG_A,
       })
+
+      // Scope boundary is still enforced directly by authorizeReplay (without duplicating RBAC lookup)
+      const outOfScopeCtx = createCtx({
+        rbac: { userHasAllFeatures: grantOnly([feature]) },
+        selectedOrganizationId: ORG_B,
+        organizationIds: [ORG_B],
+        organizationScope: {
+          tenantId: TENANT,
+          selectedId: ORG_B,
+          allowedIds: [ORG_B],
+          filterIds: [ORG_B],
+        },
+      })
+      await expect(
+        handler.authorizeReplay!({
+          operation: 'undo',
+          ctx: outOfScopeCtx.ctx as never,
+          input: {},
+          logEntry,
+        }),
+      ).rejects.toMatchObject({ status: 403 })
     }
   })
 
@@ -782,7 +809,16 @@ describe('wms command target-organization feature guard (#13929)', () => {
       })
       expect(nullOrgScope).toEqual({ tenantId: TENANT, organizationId: null })
 
-      // Both undo and redo evaluate via transactional RBAC in ORG_A (ignoring cached userHasAllFeatures=true)
+      // M17: Never substitutes ctx.auth.tenantId when logEntry.tenantId is explicitly null
+      const nullTenantScope = await policy.resolveScope!({
+        operation: 'undo',
+        ctx,
+        logEntry: { tenantId: null, organizationId: null },
+        em,
+      })
+      expect(nullTenantScope).toEqual({ tenantId: null, organizationId: null })
+
+      // Both undo and redo evaluate and enforce via transactional RBAC in ORG_A (ignoring cached userHasAllFeatures=true)
       for (const operation of ['undo', 'redo'] as const) {
         const evalResult = await evaluateCommandReplayAuthorization({
           handler: { id: handler.id, replayAuthorization: handler.replayAuthorization },
@@ -795,11 +831,12 @@ describe('wms command target-organization feature guard (#13929)', () => {
         expect(evalResult.resolvedScope?.organizationId).toBe(ORG_A)
 
         await expect(
-          handler.authorizeReplay!({
+          enforceCommandReplayAuthorization({
+            handler: { id: handler.id, replayAuthorization: handler.replayAuthorization },
             operation,
-            ctx: ctx as never,
-            input: {},
             logEntry: snapshotLog as never,
+            ctx: ctx as never,
+            em,
           }),
         ).rejects.toMatchObject({ status: 403 })
       }

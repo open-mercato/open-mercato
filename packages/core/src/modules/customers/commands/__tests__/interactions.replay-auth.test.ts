@@ -21,6 +21,13 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+const loadCustomFieldSnapshotMock = jest.fn(async () => ({}))
+
+jest.mock('@open-mercato/shared/lib/commands/customFieldSnapshots', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/commands/customFieldSnapshots'),
+  loadCustomFieldSnapshot: (...args: unknown[]) => loadCustomFieldSnapshotMock(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(async (em: { findOne: (...args: unknown[]) => unknown }, entity: unknown, where: unknown) => {
     return em.findOne(entity, where)
@@ -94,6 +101,15 @@ function makeInteractionState(overrides: Partial<Record<string, unknown>> = {}) 
 }
 
 function makeEm(liveRow: Record<string, unknown> | null): EntityManager {
+  const hydratedLiveRow = liveRow
+    ? {
+        deletedAt: null,
+        ...liveRow,
+        entity: 'entity' in liveRow
+          ? liveRow.entity
+          : (liveRow.entityId ? { id: liveRow.entityId, kind: liveRow.entityKind ?? null } : null),
+      }
+    : null
   const em = {
     fork: jest.fn(() => em),
     findOne: jest.fn(async (entityClass: unknown, where: Record<string, unknown>) => {
@@ -103,7 +119,7 @@ function makeEm(liveRow: Record<string, unknown> | null): EntityManager {
         where.tenantId === TENANT_ID &&
         where.organizationId === ORG_ID
       ) {
-        return liveRow
+        return hydratedLiveRow
       }
       return null
     }),
@@ -339,6 +355,7 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
   it('enforces author-only visibility-only email update for customers.email.compose', async () => {
     const updateHandler = getHandler('customers.interactions.update')
     const rbac = makeRbac(['customers.email.compose'])
+    loadCustomFieldSnapshotMock.mockResolvedValue({ tag: 'vip' })
 
     const beforeEmail = makeInteractionState({ interactionType: 'email', authorUserId: AUTHOR_ID, visibility: 'private' })
     const afterEmail = makeInteractionState({ interactionType: 'email', authorUserId: AUTHOR_ID, visibility: 'public' })
@@ -351,7 +368,14 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
     })
 
     await expect(updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: visibilityOnlyLog })).resolves.toBeUndefined()
-    await expect(updateHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx, logEntry: visibilityOnlyLog })).resolves.toBeUndefined()
+    await expect(
+      updateHandler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: INTERACTION_ID, visibility: 'public' },
+        ctx,
+        logEntry: visibilityOnlyLog,
+      }),
+    ).resolves.toBeUndefined()
     expect(
       (await evaluateCommandReplayAuthorization({
         handler: updateHandler,
@@ -370,6 +394,41 @@ describe('customers.interactions.*, customers.activities.*, and customers.todos.
     // Non-author denied
     const otherCtx = makeCtx(em, rbac, { sub: OTHER_USER_ID })
     await expect(updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx: otherCtx, logEntry: visibilityOnlyLog })).rejects.toMatchObject({ status: 403 })
+
+    // Soft-deleted live email denied
+    const softDeletedCtx = makeCtx(makeEm({ ...afterEmail, deletedAt: new Date('2026-12-01T00:00:00Z') }), rbac)
+    await expect(updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx: softDeletedCtx, logEntry: visibilityOnlyLog })).rejects.toMatchObject({ status: 403 })
+    await expect(
+      updateHandler.authorizeReplay!({ operation: 'redo', input: { id: INTERACTION_ID, visibility: 'public' }, ctx: softDeletedCtx, logEntry: visibilityOnlyLog }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Hard-deleted (null) live email denied
+    const hardDeletedCtx = makeCtx(makeEm(null), rbac)
+    await expect(updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx: hardDeletedCtx, logEntry: visibilityOnlyLog })).rejects.toMatchObject({ status: 403 })
+    await expect(
+      updateHandler.authorizeReplay!({ operation: 'redo', input: { id: INTERACTION_ID, visibility: 'public' }, ctx: hardDeletedCtx, logEntry: visibilityOnlyLog }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Live email with non-visibility drift (title edited later by a manager) denied
+    const driftedTitleCtx = makeCtx(makeEm({ ...afterEmail, title: 'Manager updated title' }), rbac)
+    await expect(updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx: driftedTitleCtx, logEntry: visibilityOnlyLog })).rejects.toMatchObject({ status: 403 })
+    await expect(
+      updateHandler.authorizeReplay!({ operation: 'redo', input: { id: INTERACTION_ID, visibility: 'public' }, ctx: driftedTitleCtx, logEntry: visibilityOnlyLog }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Live email with custom field drift denied
+    loadCustomFieldSnapshotMock.mockResolvedValueOnce({ tag: 'manager-changed' })
+    await expect(updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: visibilityOnlyLog })).rejects.toMatchObject({ status: 403 })
+
+    // Redo input attempting to touch a non-visibility field denied
+    await expect(
+      updateHandler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: INTERACTION_ID, visibility: 'public', body: 'Tampered body' },
+        ctx,
+        logEntry: visibilityOnlyLog,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
 
     // Non-visibility-only change (title also changed) denied
     const titleAlsoChangedLog = makeLogEntry('customers.interactions.update', {

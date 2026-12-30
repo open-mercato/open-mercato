@@ -15,7 +15,7 @@ import {
   type PlannerAvailabilityWeeklyReplaceInput,
 } from '../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { badRequest, CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertAvailabilityWriteAccess } from '../api/access'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import {
@@ -222,25 +222,32 @@ async function authorizeWeeklyAvailabilityReplay(params: {
   for (const tenantId of tenantIds) ensureTenantScope(ctx, tenantId)
   for (const organizationId of organizationIds) ensureOrganizationScope(ctx, organizationId)
 
+  const defaultTenantId = Array.from(tenantIds)[0]
   const defaultOrgId = Array.from(organizationIds)[0]
-  const subjects = new Map<string, { subjectType: string; subjectId: string; organizationId: string }>()
+  const subjects = new Map<string, { subjectType: string; subjectId: string; tenantId: string; organizationId: string }>()
   for (const snapshot of allSnapshots) {
     const subjectType = readNonEmptyString(snapshot.subjectType)
     const subjectId = readNonEmptyString(snapshot.subjectId)
     if (!subjectType || !subjectId) continue
-    subjects.set(`${subjectType}:${subjectId}`, {
+    const subjectTenantId = readNonEmptyString(snapshot.tenantId) ?? defaultTenantId
+    const subjectOrgId = readNonEmptyString(snapshot.organizationId) ?? defaultOrgId
+    subjects.set(`${subjectTenantId}:${subjectOrgId}:${subjectType}:${subjectId}`, {
       subjectType,
       subjectId,
-      organizationId: readNonEmptyString(snapshot.organizationId) ?? defaultOrgId,
+      tenantId: subjectTenantId,
+      organizationId: subjectOrgId,
     })
   }
   const inputSubjectType = readNonEmptyString(redoInput?.subjectType)
   const inputSubjectId = readNonEmptyString(redoInput?.subjectId)
   if (inputSubjectType && inputSubjectId) {
-    subjects.set(`${inputSubjectType}:${inputSubjectId}`, {
+    const subjectTenantId = inputTenantId ?? defaultTenantId
+    const subjectOrgId = inputOrgId ?? defaultOrgId
+    subjects.set(`${subjectTenantId}:${subjectOrgId}:${inputSubjectType}:${inputSubjectId}`, {
       subjectType: inputSubjectType,
       subjectId: inputSubjectId,
-      organizationId: inputOrgId ?? defaultOrgId,
+      tenantId: subjectTenantId,
+      organizationId: subjectOrgId,
     })
   }
   if (subjects.size === 0) {
@@ -280,10 +287,13 @@ async function authorizeWeeklyAvailabilityReplay(params: {
       const subjectType = readNonEmptyString(rule.subjectType)
       const subjectId = readNonEmptyString(rule.subjectId)
       if (subjectType && subjectId) {
-        subjects.set(`${subjectType}:${subjectId}`, {
+        const subjectTenantId = readNonEmptyString(rule.tenantId) ?? defaultTenantId
+        const subjectOrgId = readNonEmptyString(rule.organizationId) ?? defaultOrgId
+        subjects.set(`${subjectTenantId}:${subjectOrgId}:${subjectType}:${subjectId}`, {
           subjectType,
           subjectId,
-          organizationId: readNonEmptyString(rule.organizationId) ?? defaultOrgId,
+          tenantId: subjectTenantId,
+          organizationId: subjectOrgId,
         })
       }
     }

@@ -9,7 +9,6 @@ import {
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ensureChannelInboxRecipient, isChannelInboxRecipientEligible } from '../lib/channelInboxRecipient'
 import { Message, MessageChannelInboxState, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent, type MessagesEventId } from '../events'

@@ -5,10 +5,18 @@ import {
   resolveEffectiveReplayScope,
   type ReplayRbacService,
 } from '../replay-authorization'
+import { CommandBus } from '../command-bus'
+import { commandRegistry } from '../registry'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '../types'
 import { CrudHttpError } from '../../crud/errors'
+import {
+  applyAclFeatureOverrides,
+  resetModuleContractOverridesForTests,
+} from '../../../modules/overrides'
+import type { EntityManager } from '@mikro-orm/postgresql'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
+const OTHER_TENANT_ID = '99999999-9999-4999-8999-999999999999'
 const ORG_A_ID = '22222222-2222-4222-8222-222222222222'
 const ORG_B_ID = '33333333-3333-4333-8333-333333333333'
 const PARENT_ORG_ID = '44444444-4444-4444-8444-444444444444'
@@ -748,11 +756,18 @@ describe('replay-authorization evaluator', () => {
         organizations: [ORG_B_ID],
       })),
     }
-    const removedFeatureOverrideRbac: ReplayRbacService = {
+    const directFeatureRbac: ReplayRbacService = {
       loadAclWithEntityManager: jest.fn(async () => ({
         isSuperAdmin: false,
-        features: ['directory.organizations.view'],
+        features: ['directory.organizations.manage'],
         organizations: [ORG_B_ID],
+      })),
+    }
+    const superAdminRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async () => ({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
       })),
     }
 
@@ -772,12 +787,281 @@ describe('replay-authorization evaluator', () => {
       em: fakeEm,
     })).allowed).toBe(true)
 
-    expect((await evaluateCommandReplayAuthorization({
+    try {
+      applyAclFeatureOverrides({ 'directory.organizations.manage': null })
+
+      for (const rbac of [globalWildcardRbac, moduleWildcardRbac, directFeatureRbac, superAdminRbac]) {
+        const result = await evaluateCommandReplayAuthorization({
+          handler,
+          operation: 'undo',
+          logEntry: makeLog({ organizationId: ORG_B_ID }),
+          ctx: makeContext({}, rbac),
+          em: fakeEm,
+        })
+        expect(result.allowed).toBe(false)
+        expect(result.reason).toBe('missing_features')
+      }
+    } finally {
+      resetModuleContractOverridesForTests()
+    }
+  })
+
+  test('denies cross-tenant replay with tenant_mismatch for global superadmins, tenant-less superadmins, and multi-tenant callers (B1)', async () => {
+    const rbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn(async () => ({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })),
+      userHasAllFeaturesWithEntityManager: jest.fn(async () => true),
+      resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+        unrestricted: true,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((o) => o.id),
+      })),
+    }
+    const handler: Pick<CommandHandler, 'id' | 'replayAuthorization'> = {
+      id: 'auth.roles.update',
+      replayAuthorization: {
+        features: ['auth.roles.manage'],
+        tenantWide: true,
+      },
+    }
+    const tenantBLog = makeLog({ tenantId: OTHER_TENANT_ID, organizationId: null })
+
+    // (a) Global superadmin signed into TENANT_A replaying a TENANT_B log
+    const superAdminTenantA = await evaluateCommandReplayAuthorization({
       handler,
       operation: 'undo',
-      logEntry: makeLog({ organizationId: ORG_B_ID }),
-      ctx: makeContext({}, removedFeatureOverrideRbac),
+      logEntry: tenantBLog,
+      ctx: makeContext({
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_A_ID, isSuperAdmin: true } as CommandRuntimeContext['auth'],
+      }, rbac),
       em: fakeEm,
-    })).allowed).toBe(false)
+    })
+    expect(superAdminTenantA.allowed).toBe(false)
+    expect(superAdminTenantA.reason).toBe('tenant_mismatch')
+
+    // (b) Tenant-less superadmin (auth.tenantId: null) replaying a TENANT_B log
+    const tenantlessSuperAdmin = await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: tenantBLog,
+      ctx: makeContext({
+        auth: { sub: USER_ID, tenantId: null, orgId: null, isSuperAdmin: true } as CommandRuntimeContext['auth'],
+      }, rbac),
+      em: fakeEm,
+    })
+    expect(tenantlessSuperAdmin.allowed).toBe(false)
+    expect(tenantlessSuperAdmin.reason).toBe('tenant_mismatch')
+
+    // (c) Multi-tenant caller signed into TENANT_A replaying a TENANT_B log
+    const multiTenantCaller = await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'redo',
+      logEntry: tenantBLog,
+      ctx: makeContext({
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_A_ID, isSuperAdmin: false } as CommandRuntimeContext['auth'],
+      }, rbac),
+      em: fakeEm,
+    })
+    expect(multiTenantCaller.allowed).toBe(false)
+    expect(multiTenantCaller.reason).toBe('tenant_mismatch')
+    expect(rbac.loadAclWithEntityManager).not.toHaveBeenCalled()
+    expect(rbac.userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+  })
+
+  test('enforces live global superadmin whenever resolvedScope.tenantId is null, even with non-null organizationId or personalNullOrgSelfReplay (M1)', async () => {
+    const loadAclWithEntityManager = jest.fn(async () => ({
+      isSuperAdmin: false,
+      features: ['test.manage', 'communication_channels.connect_user_channel'],
+      organizations: [ORG_A_ID],
+    }))
+    const userHasAllFeaturesWithEntityManager = jest.fn(async () => true)
+    const rbac: ReplayRbacService = {
+      loadAclWithEntityManager,
+      userHasAllFeaturesWithEntityManager,
+    }
+
+    // (a) resolvedScope.tenantId === null paired with non-null organizationId
+    const nullTenantWithOrgHandler: Pick<CommandHandler, 'id' | 'replayAuthorization'> = {
+      id: 'test.global.with_org',
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: () => ({
+          tenantId: null,
+          organizationId: ORG_A_ID,
+        }),
+      },
+    }
+    const nullTenantWithOrgResult = await evaluateCommandReplayAuthorization({
+      handler: nullTenantWithOrgHandler,
+      operation: 'undo',
+      logEntry: makeLog({ tenantId: null, organizationId: ORG_A_ID }),
+      ctx: makeContext({}, rbac),
+      em: fakeEm,
+    })
+    expect(nullTenantWithOrgResult.allowed).toBe(false)
+    expect(nullTenantWithOrgResult.reason).toBe('missing_features')
+    expect(nullTenantWithOrgResult.resolvedScope?.tenantId).toBeNull()
+    expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+    expect(loadAclWithEntityManager).toHaveBeenCalledWith(fakeEm, USER_ID, {
+      tenantId: null,
+      organizationId: null,
+      tenantWide: true,
+    })
+
+    // (b) resolvedScope.tenantId === null with personalNullOrgSelfReplay: true
+    const nullTenantPersonalPolicy = {
+      features: ['communication_channels.connect_user_channel'],
+      resolveScope: () => ({
+        tenantId: null,
+        organizationId: null,
+        personalNullOrgSelfReplay: true,
+      }),
+    }
+    const effectiveScope = await resolveEffectiveReplayScope({
+      policy: nullTenantPersonalPolicy,
+      operation: 'undo',
+      ctx: makeContext({}, rbac),
+      logEntry: makeLog({ tenantId: null, organizationId: null, actorUserId: USER_ID }),
+      em: fakeEm,
+    })
+    expect(effectiveScope.tenantId).toBeNull()
+    expect(effectiveScope.personalNullOrgSelfReplay).toBe(false)
+    expect(effectiveScope.isTenantWide).toBe(true)
+
+    const nullTenantPersonalResult = await evaluateCommandReplayAuthorization({
+      handler: {
+        id: 'communication_channels.channel.delete',
+        replayAuthorization: nullTenantPersonalPolicy,
+      },
+      operation: 'undo',
+      logEntry: makeLog({ tenantId: null, organizationId: null, actorUserId: USER_ID }),
+      ctx: makeContext({}, rbac),
+      em: fakeEm,
+    })
+    expect(nullTenantPersonalResult.allowed).toBe(false)
+    expect(nullTenantPersonalResult.reason).toBe('missing_features')
+    expect(nullTenantPersonalResult.resolvedScope?.tenantId).toBeNull()
+    expect(userHasAllFeaturesWithEntityManager).not.toHaveBeenCalled()
+  })
+
+  test('reuses replayTransactionGuard resolvedScope once on the same atomic replay transaction and re-resolves on legacy replay (m5)', async () => {
+    const atomicCommandId = 'test.atomic.reuse_scope'
+    const legacyCommandId = 'test.legacy.no_reuse_scope'
+    const atomicResolveScope = jest.fn(() => ({ tenantId: TENANT_ID, organizationId: ORG_A_ID }))
+    const legacyResolveScope = jest.fn(() => ({ tenantId: TENANT_ID, organizationId: ORG_A_ID }))
+
+    const atomicHandler: CommandHandler = {
+      id: atomicCommandId,
+      atomicReplay: true,
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: atomicResolveScope,
+      },
+      execute: async () => ({ ok: true }),
+      undo: async () => undefined,
+      redo: async () => ({ ok: true }),
+    }
+    const legacyHandler: CommandHandler = {
+      id: legacyCommandId,
+      replayAuthorization: {
+        features: ['test.manage'],
+        resolveScope: legacyResolveScope,
+      },
+      execute: async () => ({ ok: true }),
+      undo: async () => undefined,
+      redo: async () => ({ ok: true }),
+    }
+
+    const createMockEm = () => {
+      let activeTx = false
+      const em = {
+        isInTransaction: () => activeTx,
+        begin: jest.fn(async () => {
+          activeTx = true
+        }),
+        commit: jest.fn(async () => {
+          activeTx = false
+        }),
+        rollback: jest.fn(async () => {
+          activeTx = false
+        }),
+        flush: jest.fn(async () => undefined),
+        fork: () => createMockEm(),
+      }
+      return em as unknown as EntityManager
+    }
+
+    const rbac: ReplayRbacService = {
+      userHasAllFeaturesWithEntityManager: jest.fn(async () => true),
+    }
+    const atomicLog = makeLog({ id: 'log-atomic', commandId: atomicCommandId, undoToken: 'tok-atomic' })
+    const legacyLog = makeLog({ id: 'log-legacy', commandId: legacyCommandId, undoToken: 'tok-legacy' })
+    const actionLogService = {
+      findByUndoToken: jest.fn(async (tok: string) => (tok === 'tok-atomic' ? atomicLog : legacyLog)),
+      claimForUndo: jest.fn(async () => true),
+      releaseUndoClaim: jest.fn(async () => true),
+      markUndone: jest.fn(async () => undefined),
+      claimForRedo: jest.fn(async () => true),
+      releaseRedoClaim: jest.fn(async () => true),
+      log: jest.fn(async () => ({ id: 'log-new', commandId: atomicCommandId, undoToken: 'tok-new' })),
+    }
+
+    const makeBusCtx = (handler: CommandHandler): CommandRuntimeContext => {
+      const rootEm = createMockEm()
+      const container = {
+        hasRegistration: (name: string) => ['em', 'rbacService', 'actionLogService'].includes(name),
+        resolve: (name: string, options?: { allowUnregistered?: boolean }) => {
+          if (name === 'em') return rootEm
+          if (name === 'rbacService') return rbac
+          if (name === 'actionLogService') return actionLogService
+          if (options?.allowUnregistered) return undefined
+          throw new Error(`Not registered: ${name}`)
+        },
+      } as unknown as CommandRuntimeContext['container']
+      const ctx: CommandRuntimeContext = {
+        container,
+        auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_A_ID } as CommandRuntimeContext['auth'],
+        organizationScope: null,
+        selectedOrganizationId: ORG_A_ID,
+        organizationIds: [ORG_A_ID],
+      }
+      ctx.replayTransactionGuard = async ({ operation, logEntry, transactionalEm }) => {
+        const resolvedScope = await resolveEffectiveReplayScope({
+          policy: handler.replayAuthorization,
+          operation,
+          ctx,
+          logEntry,
+          em: transactionalEm,
+        })
+        return { resolvedScope }
+      }
+      return ctx
+    }
+
+    commandRegistry.register(atomicHandler)
+    commandRegistry.register(legacyHandler)
+    const bus = new CommandBus()
+    try {
+      await bus.undo('tok-atomic', makeBusCtx(atomicHandler))
+      expect(atomicResolveScope).toHaveBeenCalledTimes(1)
+
+      atomicResolveScope.mockClear()
+      await bus.execute(atomicCommandId, {
+        input: {},
+        ctx: makeBusCtx(atomicHandler),
+        redoLogEntry: atomicLog,
+      })
+      expect(atomicResolveScope).toHaveBeenCalledTimes(1)
+
+      // Legacy replay runs replayTransactionGuard in its own transaction, so resolveScope
+      // must NOT be reused across transactions (1 in guard + 1 in enforceReplayAuthorization).
+      await bus.undo('tok-legacy', makeBusCtx(legacyHandler))
+      expect(legacyResolveScope).toHaveBeenCalledTimes(2)
+    } finally {
+      commandRegistry.unregister(atomicCommandId)
+      commandRegistry.unregister(legacyCommandId)
+    }
   })
 })

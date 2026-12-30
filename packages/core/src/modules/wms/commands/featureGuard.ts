@@ -1,5 +1,4 @@
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { enforceCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
@@ -192,7 +191,7 @@ export function withRequiredFeatures<TInput, TResult>(
       resolveScope: ({ ctx, logEntry }) => {
         const target = extractReplayTargetScope(logEntry)
         return {
-          tenantId: target.tenantId ?? ctx.auth?.tenantId ?? null,
+          tenantId: target.tenantId ?? (logEntry?.tenantId === undefined ? normalizeScopeId(ctx.auth?.tenantId) : null),
           organizationId: target.organizationId ?? null,
         }
       },
@@ -209,31 +208,19 @@ export function withRequiredFeatures<TInput, TResult>(
       return prepare.call(handler, input, ctx)
     }
   }
-  if ((handler.undo || handler.redo) && !handler.authorizeReplay) {
-    guarded.authorizeReplay = async ({ operation, ctx, logEntry }) => {
+  const originalAuthorizeReplay = handler.authorizeReplay
+  if (handler.undo || handler.redo || originalAuthorizeReplay) {
+    guarded.authorizeReplay = async (args) => {
+      const { ctx, logEntry } = args
       if (!ctx.auth && ctx.systemActor === true) return
       const target = extractReplayTargetScope(logEntry)
       if (ctx.auth) {
         if (target.tenantId) ensureTenantScope(ctx, target.tenantId)
         if (target.organizationId) ensureOrganizationScope(ctx, target.organizationId)
       }
-      const em = ctx.transactionalEm ?? (() => {
-        try {
-          return ctx.container?.resolve?.('em')
-        } catch {
-          return undefined
-        }
-      })()
-      await enforceCommandReplayAuthorization({
-        handler: {
-          id: guarded.id,
-          replayAuthorization: guarded.replayAuthorization,
-        },
-        operation,
-        logEntry,
-        ctx,
-        em,
-      })
+      if (originalAuthorizeReplay) {
+        await originalAuthorizeReplay.call(handler, args)
+      }
     }
   }
   return guarded

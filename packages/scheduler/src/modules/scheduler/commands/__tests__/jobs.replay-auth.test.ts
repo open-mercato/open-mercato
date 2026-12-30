@@ -502,13 +502,163 @@ describe('scheduler.jobs replay authorization (issue #13903)', () => {
         em: orgEm,
       })
       expect(orgScope).toEqual({ tenantId: TENANT_A, organizationId: ORG_B, tenantWide: false })
+
+      // M16: sources.length === 0 with backfilled logEntry.tenantId fails closed to global scope
+      const emptyEm = makeEm(null)
+      const emptyLogEntry = {
+        resourceId: JOB_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        commandPayload: {},
+        snapshotBefore: null,
+        snapshotAfter: null,
+      } as unknown as CommandUndoLogEntry
+      const emptyCtx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, emptyEm)
+      const emptyScope = await policy.resolveScope!({
+        operation: 'undo',
+        ctx: emptyCtx,
+        logEntry: emptyLogEntry,
+        em: emptyEm,
+      })
+      expect(emptyScope).toEqual({ tenantId: null, organizationId: null, tenantWide: true })
+      const emptyEvaluated = await evaluateCommandReplayAuthorization({
+        handler: commands[kind],
+        operation: 'undo',
+        logEntry: emptyLogEntry,
+        ctx: emptyCtx,
+        em: emptyEm,
+        rbacService: {
+          userHasAllFeatures: jest.fn(async () => true),
+          loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: ['scheduler.jobs.manage'], organizations: [ORG_A] })),
+        },
+      })
+      expect(emptyEvaluated.allowed).toBe(false)
+      expect(emptyEvaluated.resolvedScope).toMatchObject({
+        tenantId: null,
+        organizationId: null,
+        isTenantWide: true,
+      })
+
+      // M16: conflicting tenantIds across sources (e.g. live row vs snapshot) fails closed to global scope
+      const conflictEm = makeEm(makeSnapshot({ scopeType: 'organization', tenantId: TENANT_B, organizationId: ORG_B }))
+      const conflictLogEntry = makeLogEntry(kind, { scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_A })
+      const conflictCtx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, conflictEm)
+      const conflictScope = await policy.resolveScope!({
+        operation: 'undo',
+        ctx: conflictCtx,
+        logEntry: conflictLogEntry,
+        em: conflictEm,
+      })
+      expect(conflictScope).toEqual({ tenantId: null, organizationId: null, tenantWide: true })
+      const conflictEvaluated = await evaluateCommandReplayAuthorization({
+        handler: commands[kind],
+        operation: 'undo',
+        logEntry: conflictLogEntry,
+        ctx: conflictCtx,
+        em: conflictEm,
+        rbacService: {
+          userHasAllFeatures: jest.fn(async () => true),
+          loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: ['scheduler.jobs.manage'], organizations: [ORG_A] })),
+        },
+      })
+      expect(conflictEvaluated.allowed).toBe(false)
+      expect(conflictEvaluated.resolvedScope).toMatchObject({
+        tenantId: null,
+        organizationId: null,
+        isTenantWide: true,
+      })
     }
   })
 
-  describe.each(commandKinds)('scheduler.jobs.%s replay preview matches enforcement', (kind) => {
+  describe.each(commandKinds)('scheduler.jobs.%s declarative replayAuthorization + target-level authorizeReplay enforcement', (kind) => {
     const orgJob = { scopeType: 'organization', tenantId: TENANT_A, organizationId: ORG_A }
     const queueJob = { ...orgJob, targetType: 'queue', targetQueue: 'gated-queue', targetCommand: null }
     const unlistedCommandJob = { ...orgJob, targetType: 'command', targetCommand: 'fixture.unlisted' }
+
+    it('denies in evaluateCommandReplayAuthorization when missing scheduler.jobs.manage, non-superadmin targets system job, or org-restricted admin targets tenant job', async () => {
+      const handler = loadCommands()[kind]
+
+      // 1. Missing scheduler.jobs.manage
+      const orgEm = makeEm(makeSnapshot(orgJob))
+      const orgCtx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, orgEm)
+      const orgLog = makeLogEntry(kind, orgJob)
+      const missingManageRbac: ReplayRbacService = {
+        userHasAllFeatures: jest.fn(async () => false),
+      }
+      for (const operation of operations) {
+        const res = await evaluateCommandReplayAuthorization({
+          handler,
+          operation,
+          logEntry: orgLog,
+          ctx: orgCtx,
+          em: orgEm,
+          rbacService: missingManageRbac,
+        })
+        expect(res.allowed).toBe(false)
+        expect(res.reason).toBe('missing_features')
+      }
+
+      // 2. Non-superadmin targeting system-scoped job
+      const systemJob = { scopeType: 'system', tenantId: null, organizationId: null }
+      const systemEm = makeEm(makeSnapshot(systemJob))
+      const systemCtx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, systemEm)
+      const systemLog = makeLogEntry(kind, systemJob)
+      const nonSuperAdminRbac: ReplayRbacService = {
+        userHasAllFeatures: jest.fn(async () => true),
+        loadAcl: jest.fn(async () => ({
+          isSuperAdmin: false,
+          features: ['scheduler.jobs.manage'],
+          organizations: null,
+        })),
+      }
+      for (const operation of operations) {
+        const res = await evaluateCommandReplayAuthorization({
+          handler,
+          operation,
+          logEntry: systemLog,
+          ctx: systemCtx,
+          em: systemEm,
+          rbacService: nonSuperAdminRbac,
+        })
+        expect(res.allowed).toBe(false)
+        expect(res.reason).toBe('missing_features')
+        expect(res.resolvedScope).toMatchObject({
+          tenantId: null,
+          organizationId: null,
+          isTenantWide: true,
+        })
+      }
+
+      // 3. Org-restricted admin targeting tenant-scoped job
+      const tenantJob = { scopeType: 'tenant', tenantId: TENANT_A, organizationId: null }
+      const tenantEm = makeEm(makeSnapshot(tenantJob))
+      const tenantCtx = makeCtx({ sub: 'admin-1', isSuperAdmin: false, tenantId: TENANT_A, orgId: ORG_A }, tenantEm)
+      const tenantLog = makeLogEntry(kind, tenantJob)
+      const orgRestrictedRbac: ReplayRbacService = {
+        userHasAllFeatures: jest.fn(async () => true),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: () => [ORG_A],
+        })),
+      }
+      for (const operation of operations) {
+        const res = await evaluateCommandReplayAuthorization({
+          handler,
+          operation,
+          logEntry: tenantLog,
+          ctx: tenantCtx,
+          em: tenantEm,
+          rbacService: orgRestrictedRbac,
+        })
+        expect(res.allowed).toBe(false)
+        expect(res.reason).toBe('missing_features')
+        expect(res.resolvedScope).toMatchObject({
+          tenantId: TENANT_A,
+          organizationId: null,
+          isTenantWide: true,
+        })
+      }
+    })
 
     it.each([
       { label: 'queue target without its required feature', job: queueJob, grantedQueueFeatures: false, allowed: false },

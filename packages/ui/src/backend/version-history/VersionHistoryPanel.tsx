@@ -17,12 +17,25 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('ui')
 
-function resolveReplayErrorReason(err: unknown, forbiddenFallback: string): string | undefined {
+function resolveReplayErrorReason(
+  err: unknown,
+  forbiddenFallback: string,
+  genericFallback?: string,
+): string | undefined {
   if (!(err instanceof Error)) return undefined
   const status = (err as Error & { status?: unknown }).status
   if (typeof status !== 'number') return undefined
   const message = err.message?.trim() ?? ''
-  if (status === 403 && (!message || message.toLowerCase() === 'forbidden' || message.startsWith('[internal]'))) {
+  const normalizedGenericFallback = genericFallback?.trim() ?? ''
+  if (
+    status === 403 && (
+      !message
+      || message.toLowerCase() === 'forbidden'
+      || message.startsWith('[internal]')
+      || (normalizedGenericFallback.length > 0 && message === normalizedGenericFallback)
+      || /^request failed \(403\)$/i.test(message)
+    )
+  ) {
     return forbiddenFallback
   }
   return message ? message : undefined
@@ -116,6 +129,7 @@ export function VersionHistoryPanel({
 
   const handleUndo = React.useCallback(async (token: string | null) => {
     if (!token) return
+    const genericFallback = t('audit_logs.error.undo')
     setUndoingToken(token)
     setActionError(null)
     try {
@@ -123,7 +137,7 @@ export function VersionHistoryPanel({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ undoToken: token }),
-      }, { errorMessage: t('audit_logs.error.undo') })
+      }, { errorMessage: genericFallback })
       markUndoSuccess(token)
       if (typeof window !== 'undefined') {
         window.location.reload()
@@ -134,7 +148,8 @@ export function VersionHistoryPanel({
         resolveReplayErrorReason(
           err,
           t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change."),
-        ) ?? t('audit_logs.error.undo'),
+          genericFallback,
+        ) ?? genericFallback,
       )
     } finally {
       setUndoingToken(null)
@@ -143,6 +158,7 @@ export function VersionHistoryPanel({
 
   const handleRedo = React.useCallback(async (logId: string | null) => {
     if (!logId) return
+    const genericFallback = t('audit_logs.error.redo')
     setRedoingId(logId)
     setActionError(null)
     try {
@@ -150,7 +166,7 @@ export function VersionHistoryPanel({
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ logId }),
-      }, { errorMessage: t('audit_logs.error.redo') })
+      }, { errorMessage: genericFallback })
       markRedoConsumed(logId)
       if (typeof window !== 'undefined') {
         window.location.reload()
@@ -161,7 +177,8 @@ export function VersionHistoryPanel({
         resolveReplayErrorReason(
           err,
           t('audit_logs.error.redo_forbidden', "You don't have permission to redo this change."),
-        ) ?? t('audit_logs.error.redo'),
+          genericFallback,
+        ) ?? genericFallback,
       )
     } finally {
       setRedoingId(null)

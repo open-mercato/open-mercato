@@ -24,7 +24,7 @@ import {
 } from '@open-mercato/shared/modules/messages/compose-payload'
 import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
 import { resolveComposeSourceChannelType } from '../lib/composeSourceChannelType'
-import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { ensureChannelInboxRecipient, isChannelInboxRecipientEligible } from '../lib/channelInboxRecipient'
 import {
   Message,
   MessageChannelInboxState,
@@ -882,7 +882,7 @@ async function evaluateUpdateDraftReplayAccess(params: {
       if (hasEmailDelivery && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
         return false
       }
-      if (isSending && effectiveSenderChannelId) {
+      if (effectiveVisibility === 'public' || Boolean(effectiveSenderChannelId)) {
         const targetThreadId = liveMessage?.threadId ?? liveMessage?.id ?? after?.message.threadId ?? after?.message.id ?? before?.message.threadId ?? before?.message.id ?? null
         if (targetThreadId && !(await canPostToChannelThread(ctx, messageScope, targetThreadId))) {
           return false
@@ -965,6 +965,17 @@ async function evaluateDeleteForActorReplayAccess(params: {
       messageId,
     })
     if (!state || normalizeMessageOwnerId(state.recipientUserId) !== normalizedActorUserId) return false
+    const eligible = await isChannelInboxRecipientEligible(
+      ctx.container,
+      em,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        userId: actorUserId,
+      },
+      messageId,
+    )
+    if (!eligible) return false
     return true
   }
 

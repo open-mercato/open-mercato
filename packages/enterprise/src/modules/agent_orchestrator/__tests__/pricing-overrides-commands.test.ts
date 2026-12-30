@@ -1,10 +1,12 @@
 import { LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   createPricingOverrideCommand,
   retirePricingOverrideCommand,
 } from '../commands/pricing'
+import * as agentInvokeAccess from '../lib/access/agentInvokeAccess'
 import { fakeOrganizationsConnection, fakeResolveFeatureOrganizationAccess } from './support/tenantWideRbac'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -125,6 +127,40 @@ describe('price override commands: tenant-wide authority', () => {
       await expect(
         command.authorizeReplay!({ operation: 'undo', input: undefined as never, ctx: ctxOf(full.container), logEntry: undoLogEntry(OVERRIDE_ID) }),
       ).resolves.toBeUndefined()
+    }
+  })
+
+  it('fails closed and reports telemetry error when legacy tenant super-admin check throws', async () => {
+    const { container } = makeContainer()
+    const reportedError = new Error('acl store unavailable')
+    const reporter = jest.fn()
+    const unregister = registerTelemetryErrorReporter(reporter)
+    const loadAclSpy = jest.spyOn(agentInvokeAccess, 'loadInvokerAcl').mockRejectedValueOnce(reportedError)
+    const legacyLogEntry = {
+      tenantId: TENANT,
+      organizationId: null,
+      commandPayload: { undo: { id: OVERRIDE_ID, tenantId: TENANT, organizationId: null } },
+    } as unknown as CommandUndoLogEntry
+
+    try {
+      await expect(
+        retirePricingOverrideCommand.authorizeReplay!({
+          operation: 'undo',
+          input: undefined as never,
+          ctx: ctxOf(container),
+          logEntry: legacyLogEntry,
+        }),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(reporter).toHaveBeenCalledWith(
+        reportedError,
+        expect.objectContaining({
+          module: 'agent_orchestrator',
+          code: 'agent_orchestrator.pricing.legacy_superadmin_check_failed',
+        }),
+      )
+    } finally {
+      loadAclSpy.mockRestore()
+      unregister()
     }
   })
 })

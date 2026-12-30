@@ -44,6 +44,7 @@ import {
   resolveEffectiveReplayScope,
 } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import {
@@ -108,8 +109,41 @@ function roleSnapshot(overrides: Record<string, unknown> = {}) {
 
 function makeHarness(
   initial: Partial<ReplayState> = {},
-  options: { featureAllowed?: boolean; actorSuperAdmin?: boolean } = {},
+  options: {
+    featureAllowed?: boolean
+    actorSuperAdmin?: boolean
+    actorTenantId?: string | null
+    actorOrganizationId?: string | null
+    actorFeatures?: string[]
+    actorOrganizations?: string[] | null
+  } = {},
 ) {
+  const actorTenantId = options.actorTenantId !== undefined ? options.actorTenantId : tenantA
+  const actorOrganizationId = options.actorOrganizationId !== undefined ? options.actorOrganizationId : organizationA
+  const actorSuperAdmin = options.actorSuperAdmin ?? false
+  const actorFeatures = options.actorFeatures ?? (
+    options.featureAllowed === false
+      ? []
+      : ['auth.users.*', 'auth.roles.manage', 'auth.acl.manage']
+  )
+  const actorOrganizations = options.actorOrganizations !== undefined ? options.actorOrganizations : null
+  const hasAllActorFeatures = (
+    required: string[],
+    scope?: { tenantId?: string | null; organizationId?: string | null },
+  ): boolean => {
+    if (options.featureAllowed === false && options.actorFeatures === undefined) return false
+    if (actorSuperAdmin) return true
+    const scopeAllowed = actorOrganizations === null
+      || actorOrganizations.includes('__all__')
+      || (scope?.organizationId
+        ? actorOrganizations.includes(scope.organizationId)
+        : actorOrganizations.length > 0)
+    return authorizeFeatures(required, {
+      grantedFeatures: actorFeatures,
+      unrestricted: actorSuperAdmin,
+      scopeAllowed,
+    })
+  }
   const state: ReplayState = {
     user: null,
     role: null,
@@ -225,23 +259,30 @@ function makeHarness(
     getReference: jest.fn((_entity: unknown, id: string) => ({ id })),
   }
   const rbacService = {
-    userHasAllFeatures: jest.fn(async () => options.featureAllowed ?? true),
-    userHasAllFeaturesWithEntityManager: jest.fn(async () => options.featureAllowed ?? true),
+    userHasAllFeatures: jest.fn(
+      async (
+        _userId: string,
+        required: string[],
+        scope?: { tenantId?: string | null; organizationId?: string | null },
+      ) => hasAllActorFeatures(required, scope),
+    ),
+    userHasAllFeaturesWithEntityManager: jest.fn(
+      async (
+        _em: unknown,
+        _userId: string,
+        required: string[],
+        scope?: { tenantId?: string | null; organizationId?: string | null },
+      ) => hasAllActorFeatures(required, scope),
+    ),
     loadAcl: jest.fn(async () => ({
-      isSuperAdmin: options.actorSuperAdmin ?? false,
-      features:
-        options.featureAllowed === false
-          ? []
-          : ['auth.users.*', 'auth.roles.manage', 'auth.acl.manage'],
-      organizations: null,
+      isSuperAdmin: actorSuperAdmin,
+      features: actorFeatures,
+      organizations: actorOrganizations,
     })),
     loadAclWithEntityManager: jest.fn(async () => ({
-      isSuperAdmin: options.actorSuperAdmin ?? false,
-      features:
-        options.featureAllowed === false
-          ? []
-          : ['auth.users.*', 'auth.roles.manage', 'auth.acl.manage'],
-      organizations: null,
+      isSuperAdmin: actorSuperAdmin,
+      features: actorFeatures,
+      organizations: actorOrganizations,
     })),
     invalidateUserCache: jest.fn(async () => undefined),
   }
@@ -278,17 +319,19 @@ function makeHarness(
     container: container as CommandRuntimeContext['container'],
     auth: {
       sub: actorId,
-      tenantId: tenantA,
-      orgId: organizationA,
+      tenantId: actorTenantId,
+      orgId: actorOrganizationId,
     } as CommandRuntimeContext['auth'],
-    organizationScope: {
-      tenantId: tenantA,
-      selectedId: organizationA,
-      filterIds: [organizationA],
-      allowedIds: null,
-    },
-    selectedOrganizationId: organizationA,
-    organizationIds: [organizationA],
+    organizationScope: actorTenantId
+      ? {
+          tenantId: actorTenantId,
+          selectedId: actorOrganizationId,
+          filterIds: actorOrganizationId ? [actorOrganizationId] : null,
+          allowedIds: actorOrganizations,
+        }
+      : null,
+    selectedOrganizationId: actorOrganizationId,
+    organizationIds: actorOrganizations ?? (actorOrganizationId ? [actorOrganizationId] : null),
   }
   return {
     state,
@@ -1386,7 +1429,7 @@ describe('auth command replay authorization', () => {
       expect(evaluated).toEqual({ allowed: true, reason: 'custom' })
     })
 
-    it('auth.roles.* resolveScope is tenant-wide, denies org-restricted manager, allows unrestricted admin and cross-tenant superadmin', async () => {
+    it('auth.roles.* resolveScope is tenant-wide, denies org-restricted manager, allows unrestricted admin and same-tenant superadmin, and denies cross-tenant superadmin', async () => {
       const updateRole = commandRegistry.get('auth.roles.update') as CommandHandler
 
       const roleLog = {
@@ -1458,36 +1501,60 @@ describe('auth command replay authorization', () => {
       })
       expect(unrestrictedResult.allowed).toBe(true)
 
-      // 4. Global superadmin allowed for cross-tenant CommandBus replay
-      const superHarness = makeHarness(
+      // 4a. Global superadmin in the SAME tenant is allowed
+      const sameTenantSuperHarness = makeHarness(
         { role: { id: roleId, name: 'Tenant B Role', tenantId: tenantB } },
-        { actorSuperAdmin: true },
+        { actorSuperAdmin: true, actorTenantId: tenantB },
       )
-      const superRbac = {
-        ...superHarness.rbacService,
+      const sameTenantSuperRbac = {
+        ...sameTenantSuperHarness.rbacService,
         resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
           unrestricted: true,
           filterOrganizationIds: (c: readonly { id: string }[]) => c.map((x) => x.id),
         })),
       }
-      const superResult = await evaluateCommandReplayAuthorization({
+      const sameTenantSuperResult = await evaluateCommandReplayAuthorization({
         handler: updateRole,
         operation: 'undo',
         logEntry: roleLog,
-        ctx: superHarness.ctx,
-        em: superHarness.em,
-        rbacService: superRbac,
+        ctx: sameTenantSuperHarness.ctx,
+        em: sameTenantSuperHarness.em,
+        rbacService: sameTenantSuperRbac,
       })
-      expect(superResult.allowed).toBe(true)
+      expect(sameTenantSuperResult.allowed).toBe(true)
+
+      // 4b. Global superadmin signed into tenantA (or null) replaying a tenantB role is DENIED (tenant_mismatch)
+      for (const foreignActorTenantId of [tenantA, null] as const) {
+        const crossTenantSuperHarness = makeHarness(
+          { role: { id: roleId, name: 'Tenant B Role', tenantId: tenantB } },
+          { actorSuperAdmin: true, actorTenantId: foreignActorTenantId },
+        )
+        const crossTenantSuperRbac = {
+          ...crossTenantSuperHarness.rbacService,
+          resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: (c: readonly { id: string }[]) => c.map((x) => x.id),
+          })),
+        }
+        const crossTenantSuperResult = await evaluateCommandReplayAuthorization({
+          handler: updateRole,
+          operation: 'undo',
+          logEntry: roleLog,
+          ctx: crossTenantSuperHarness.ctx,
+          em: crossTenantSuperHarness.em,
+          rbacService: crossTenantSuperRbac,
+        })
+        expect(crossTenantSuperResult.allowed).toBe(false)
+        expect(crossTenantSuperResult.reason).toBe('tenant_mismatch')
+      }
     })
 
     it('denies non-superadmin with null actor tenantId when undoing hard-deleted auth.roles.delete', async () => {
       const deleteRole = commandRegistry.get('auth.roles.delete') as CommandHandler
       const harness = makeHarness(
         { role: null },
-        { actorFeatures: ['auth.roles.create', 'auth.roles.delete'], actorSuperAdmin: false },
+        { actorFeatures: ['auth.roles.manage'], actorSuperAdmin: false, actorTenantId: null },
       )
-      harness.ctx.auth = { ...harness.ctx.auth!, tenantId: null }
       harness.ctx.transactionalEm = harness.em
       const deleteRoleLog = {
         id: 'log-role-delete-null-tenant',
@@ -1512,7 +1579,7 @@ describe('auth command replay authorization', () => {
       ).rejects.toMatchObject({ status: 404 })
     })
 
-    it('allows multi-org non-superadmin with selectedOrganizationId !== auth.orgId to replay auth.users.update in selected org', async () => {
+    it('allows multi-org non-superadmin with selectedOrganizationId !== auth.orgId to replay auth.users.update in selected org and denies when org is omitted from ACL', async () => {
       const updateUser = commandRegistry.get('auth.users.update') as CommandHandler
       const targetUser = userSnapshot({
         id: userId,
@@ -1555,6 +1622,33 @@ describe('auth command replay authorization', () => {
       await expect(
         updateUser.authorizeReplay!({ operation: 'undo', input: {}, ctx: harness.ctx, logEntry }),
       ).resolves.toBeUndefined()
+      expect(harness.rbacService.userHasAllFeaturesWithEntityManager).toHaveBeenCalledWith(
+        harness.em,
+        actorId,
+        ['auth.users.edit'],
+        expect.objectContaining({ organizationId: organizationB }),
+      )
+
+      const deniedHarness = makeHarness(
+        { user: targetUser },
+        {
+          actorTenantId: tenantA,
+          actorOrganizationId: organizationA,
+          actorFeatures: ['auth.users.edit'],
+          actorOrganizations: [organizationA],
+        },
+      )
+      deniedHarness.ctx.transactionalEm = deniedHarness.em
+      deniedHarness.ctx.selectedOrganizationId = organizationB
+      deniedHarness.ctx.organizationScope = {
+        tenantId: tenantA,
+        selectedId: organizationB,
+        filterIds: [organizationB],
+        allowedIds: [organizationA, organizationB],
+      }
+      await expect(
+        updateUser.authorizeReplay!({ operation: 'undo', input: {}, ctx: deniedHarness.ctx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
     })
   })
 })

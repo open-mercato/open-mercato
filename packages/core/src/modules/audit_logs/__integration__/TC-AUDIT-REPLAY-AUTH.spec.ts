@@ -942,7 +942,7 @@ test.describe('TC-AUDIT-REPLAY-AUTH: End-to-end audit replay authorization harde
 
       // Non-superadmin tenant admin holding feature_toggles.global.manage + audit_logs.undo_tenant is denied
       const nonSaUndo = await undoByToken(request, nonSuperAdminToken, createOp.undoToken)
-      expect([400, 403]).toContain(nonSaUndo.status())
+      expect(nonSaUndo.status()).toBe(403)
 
       // Superadmin succeeds on undo and redo
       const undoneLogId = await undoOk(request, superadminToken, createOp.undoToken, 'superadmin undo of global toggle')

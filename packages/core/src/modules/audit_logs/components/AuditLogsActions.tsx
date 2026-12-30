@@ -33,12 +33,25 @@ function AuditLogRowActions({ children }: { items: RowActionItem[]; children: Re
  * offline or aborted request would put a raw "Failed to fetch" into the operator's
  * banner; those keep the generic fallback instead.
  */
-function resolveReplayErrorReason(err: unknown, forbiddenFallback: string): string | undefined {
+function resolveReplayErrorReason(
+  err: unknown,
+  forbiddenFallback: string,
+  genericFallback?: string,
+): string | undefined {
   if (!(err instanceof Error)) return undefined
   const status = (err as Error & { status?: unknown }).status
   if (typeof status !== 'number') return undefined
   const message = err.message?.trim() ?? ''
-  if (status === 403 && (!message || message.toLowerCase() === 'forbidden' || message.startsWith('[internal]'))) {
+  const normalizedGenericFallback = genericFallback?.trim() ?? ''
+  if (
+    status === 403 && (
+      !message
+      || message.toLowerCase() === 'forbidden'
+      || message.startsWith('[internal]')
+      || (normalizedGenericFallback.length > 0 && message === normalizedGenericFallback)
+      || /^request failed \(403\)$/i.test(message)
+    )
+  ) {
     return forbiddenFallback
   }
   return message ? message : undefined
@@ -155,13 +168,14 @@ export function AuditLogsActions({
     if (!token) return
     const operationOwner = getOperationStorageKey()
     if (item.tenantId && !operationOwner) return
+    const genericFallback = t('audit_logs.error.undo')
     setUndoingToken(token)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/undo', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ undoToken: token }),
-      }, { errorMessage: t('audit_logs.error.undo') })
+      }, { errorMessage: genericFallback })
       markUndoSuccess(token)
       await onRefresh()
       flash(t('audit_logs.actions.undo_success', describeAction(item)), 'success')
@@ -175,6 +189,7 @@ export function AuditLogsActions({
         resolveReplayErrorReason(
           err,
           t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change."),
+          genericFallback,
         ),
       )
     } finally {
@@ -185,13 +200,14 @@ export function AuditLogsActions({
   const handleRedo = React.useCallback(async (item: ActionLogItem) => {
     const logId = item.id
     if (!logId) return
+    const genericFallback = t('audit_logs.error.redo')
     setRedoingId(logId)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/redo', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ logId }),
-      }, { errorMessage: t('audit_logs.error.redo') })
+      }, { errorMessage: genericFallback })
       markRedoConsumed(logId)
       await onRefresh()
       flash(t('audit_logs.actions.redo_success', describeAction(item)), 'success')
@@ -201,6 +217,7 @@ export function AuditLogsActions({
         resolveReplayErrorReason(
           err,
           t('audit_logs.error.redo_forbidden', "You don't have permission to redo this change."),
+          genericFallback,
         ),
       )
     } finally {

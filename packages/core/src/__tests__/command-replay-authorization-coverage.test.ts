@@ -21,10 +21,12 @@ const SOURCE_IGNORE = [
 
 const COVERAGE_CEILING = 0
 const ACL_CEILING = 0
+const CUSTOM_POLICY_CEILING = 6
 const CORE_PARITY_ALLOWLIST_CEILING = 14
 const NON_CORE_PARITY_ALLOWLIST_CEILING = 0
 const MULTI_ROUTE_OR_CEILING = 25
 const ROUTELESS_COMMAND_CEILING = 10
+const UNRESOLVED_API_COMMAND_BUS_DISPATCH_CEILING = 13
 
 type FeatureGroups = readonly (readonly string[])[]
 
@@ -85,6 +87,7 @@ type CustomSourceEntry = {
   companionDeletePath?: string
   companionCreatePath?: string
   splitDeleteFeatures?: readonly string[]
+  expectDeny?: true
 }
 
 type RoutelessExpectation = {
@@ -106,38 +109,319 @@ const STRICT_DELETE_CREATE_COMMANDS = new Set([
 ])
 
 /**
- * Bounded allowlist of undoable commands permitted to declare OR-of-ANDs feature
- * requirements. Every entry MUST declare an `authorizeReplay` hook enforcing the
- * narrower per-record / per-source rule.
+ * Bounded allowlist of undoable commands permitted to declare `{ custom: true }`
+ * replayAuthorization. Every entry MUST declare an `authorizeReplay` hook.
  */
-const MULTI_ROUTE_OR_ALLOWLIST: ReadonlyArray<[string, { reason: string }]> = [
-  ['customers.activities.create', { reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records' }],
-  ['customers.activities.delete', { reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records' }],
-  ['customers.activities.update', { reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records' }],
-  ['customers.interactions.create', { reason: 'Multi-route (interactions/todos/activities/inbox-actions); authorizeReplay restricts activities.manage & inbox_ops.replies.send to matching source/author' }],
-  ['customers.interactions.delete', { reason: 'Multi-route (interactions/todos/activities); authorizeReplay restricts activities.manage to adapter:activity non-task records' }],
-  ['customers.interactions.update', { reason: 'Multi-route (interactions/todos/activities/visibility); authorizeReplay restricts activities.manage to adapter:activity and email.compose to author visibility-only edits' }],
-  ['customers.labels.assign', { reason: 'Target-kind dependent (company vs person); authorizeReplay resolves live CustomerEntity.kind and enforces matching manage feature + label ownership' }],
-  ['customers.labels.unassign', { reason: 'Target-kind dependent (company vs person); authorizeReplay resolves live CustomerEntity.kind and enforces matching manage feature + label ownership' }],
-  ['devices.user_devices.deactivate', { reason: 'Self-service (devices.manage) vs admin (devices.admin); authorizeReplay requires devices.admin for non-self targets' }],
-  ['devices.user_devices.register', { reason: 'Self-service (devices.manage) vs admin (devices.admin); authorizeReplay requires devices.admin for non-self targets' }],
-  ['devices.user_devices.update', { reason: 'Self-service (devices.manage) vs admin (devices.admin); authorizeReplay requires devices.admin for non-self targets' }],
-  ['sales.document-addresses.create', { reason: 'Target documentKind dependent (order vs quote); authorizeReplay enforces matching sales.{orders,quotes}.manage' }],
-  ['sales.document-addresses.delete', { reason: 'Target documentKind dependent (order vs quote); authorizeReplay enforces matching sales.{orders,quotes}.manage' }],
-  ['sales.document-addresses.update', { reason: 'Target documentKind dependent (order vs quote); authorizeReplay enforces matching sales.{orders,quotes}.manage' }],
-  ['sales.notes.create', { reason: 'Target contextType dependent (order/quote/invoice/credit_memo); authorizeReplay enforces matching sales.<kind>.manage' }],
-  ['sales.notes.delete', { reason: 'Target contextType dependent (order/quote/invoice/credit_memo); authorizeReplay enforces matching sales.<kind>.manage' }],
-  ['sales.notes.update', { reason: 'Target contextType dependent (order/quote/invoice/credit_memo); authorizeReplay enforces matching sales.<kind>.manage' }],
-  ['staff.leave-requests.create', { reason: 'Manager vs self-service leave request; authorizeReplay enforces staff.leave_requests.manage or own memberId' }],
-  ['staff.leave-requests.delete', { reason: 'Manager vs self-service leave request; authorizeReplay enforces staff.leave_requests.manage or own memberId' }],
-  ['staff.leave-requests.update', { reason: 'Manager vs self-service leave request; authorizeReplay enforces staff.leave_requests.manage or own memberId' }],
-  ['staff.team-members.create', { reason: 'Multi-route (team-members + team-members/self); authorizeReplay enforces staff.manage_team or self-profile creation' }],
-  ['staff.timesheets.time_entries.create', { reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access' }],
-  ['staff.timesheets.time_entries.delete', { reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access' }],
-  ['staff.timesheets.time_entries.start_timer', { reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access' }],
-  ['staff.timesheets.time_entries.update', { reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access' }],
+const CUSTOM_POLICY_ALLOWLIST: ReadonlyArray<[string, { reason: string }]> = [
+  ['auth.users.update', { reason: 'Supports both self-profile updates and admin auth.users.edit; authorizeReplay enforces target-aware access' }],
+  ['planner.availability.create', { reason: 'Dynamic-auth availability write; authorizeReplay enforces assertAvailabilityWriteAccess' }],
+  ['planner.availability.date-specific.replace', { reason: 'Dynamic-auth date-specific availability write; authorizeReplay enforces assertAvailabilityWriteAccess' }],
+  ['planner.availability.delete', { reason: 'Dynamic-auth availability delete; authorizeReplay enforces assertAvailabilityWriteAccess' }],
+  ['planner.availability.update', { reason: 'Dynamic-auth availability update; authorizeReplay enforces assertAvailabilityWriteAccess' }],
+  ['planner.availability.weekly.replace', { reason: 'Dynamic-auth weekly availability write; authorizeReplay enforces assertAvailabilityWriteAccess' }],
 ]
 
+const CUSTOM_POLICY_SET = new Set(CUSTOM_POLICY_ALLOWLIST.map(([commandId]) => commandId))
+
+/**
+ * Bounded allowlist of `/api/` files with genuinely dynamic `commandBus.execute(...)`
+ * calls whose command ID cannot be statically resolved from AST.
+ */
+const UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST: ReadonlyArray<[string, { reason: string; expectedCalls?: number }]> = [
+  [
+    'apps/mercato/src/modules/example/api/command-recovery-fixture/route.ts',
+    {
+      reason: 'QA command-recovery fixture dynamically dispatches fixture command IDs; undoable command is registered in CUSTOM_ROUTE_SOURCE_INVENTORY',
+      expectedCalls: 2,
+    },
+  ],
+  [
+    'packages/core/src/modules/audit_logs/api/audit-logs/actions/redo/route.ts',
+    {
+      reason: 'Audit log redo endpoint dynamically replays log.commandId through the commandBus replay authorization gate',
+    },
+  ],
+  [
+    'packages/core/src/modules/business_rules/api/write.ts',
+    {
+      reason: 'Shared business_rules write helper taking commandId parameter; all 9 concrete routes are parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/core/src/modules/messages/api/[id]/conversation/archive/route.ts',
+    {
+      reason: 'Shared helper runConversationArchiveMutation dispatches non-undoable messages.conversation.{archive,unarchive}_for_actor via commandId parameter',
+    },
+  ],
+  [
+    'packages/core/src/modules/messages/api/[id]/conversation/read/route.ts',
+    {
+      reason: 'Shared helper runConversationReadMutation dispatches non-undoable messages.conversation.mark_{read,unread}_for_actor via commandId parameter',
+    },
+  ],
+  [
+    'packages/core/src/modules/staff/api/timesheets/tags/entry-assignments/route.ts',
+    {
+      reason: 'Shared helper dispatches staff.timesheets.tags.{assign,unassign}_entry via commandId parameter; both commands are parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/core/src/modules/staff/api/timesheets/tags/task-assignments/route.ts',
+    {
+      reason: 'Shared helper dispatches staff.timesheets.tags.{assign,unassign}_task via commandId parameter; both commands are parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/core/src/modules/wms/api/inventory/helpers.ts',
+    {
+      reason: 'Shared WMS inventory action helper taking options.commandId for non-undoable inventory adjustment commands',
+    },
+  ],
+  [
+    'packages/create-app/template/src/modules/example/api/command-recovery-fixture/route.ts',
+    {
+      reason: 'Create-app template mirror of example/api/command-recovery-fixture/route.ts dynamically dispatching fixture command IDs',
+      expectedCalls: 2,
+    },
+  ],
+  [
+    'packages/documents/src/modules/documents/api/[id]/archive/route.ts',
+    {
+      reason: 'Shared helper runDocumentLifecycleRoute dispatches documents.document.{archive,unarchive} via commandId parameter; both routes are parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/documents/src/modules/documents/api/[id]/favorite/route.ts',
+    {
+      reason: 'Shared helper runFavoriteToggle dispatches non-undoable documents.favorite.{create,delete} via commandId parameter',
+    },
+  ],
+  [
+    'packages/documents/src/modules/documents/api/[id]/watch/route.ts',
+    {
+      reason: 'Shared helper runWatchToggle dispatches non-undoable documents.watch.{create,delete} via commandId parameter',
+    },
+  ],
+  [
+    'packages/enterprise/src/modules/security/api/sudo/_shared.ts',
+    {
+      reason: 'Shared helper executeSudoConfigMutation dispatches non-undoable security.sudo.config.{create,update,delete} (all declaring { deny: true }) via commandId parameter',
+    },
+  ],
+]
+
+/**
+ * Bounded allowlist of undoable commands permitted to declare OR-of-ANDs feature
+ * requirements. Every entry MUST declare an `authorizeReplay` hook enforcing the
+ * narrower per-record / per-source rule, and every declared OR branch MUST be
+ * explicitly pinned in `allowedGroups`.
+ */
+const MULTI_ROUTE_OR_ALLOWLIST: ReadonlyArray<[string, { reason: string; allowedGroups: FeatureGroups }]> = [
+  [
+    'customers.activities.create',
+    {
+      reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records',
+      allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage']],
+    },
+  ],
+  [
+    'customers.activities.delete',
+    {
+      reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records',
+      allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage']],
+    },
+  ],
+  [
+    'customers.activities.update',
+    {
+      reason: 'Deprecated bridge reusing customers.interactions authorizeReplay to restrict customers.activities.manage to adapter:activity records',
+      allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage']],
+    },
+  ],
+  [
+    'customers.interactions.create',
+    {
+      reason: 'Multi-route (interactions/todos/activities/inbox-actions); authorizeReplay restricts activities.manage & inbox_ops.replies.send to matching source/author',
+      allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage'], ['inbox_ops.replies.send']],
+    },
+  ],
+  [
+    'customers.interactions.delete',
+    {
+      reason: 'Multi-route (interactions/todos/activities); authorizeReplay restricts activities.manage to adapter:activity non-task records',
+      allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage']],
+    },
+  ],
+  [
+    'customers.interactions.update',
+    {
+      reason: 'Multi-route (interactions/todos/activities/visibility); authorizeReplay restricts activities.manage to adapter:activity and email.compose to author visibility-only edits',
+      allowedGroups: [['customers.interactions.manage'], ['customers.activities.manage'], ['customers.email.compose']],
+    },
+  ],
+  [
+    'customers.labels.assign',
+    {
+      reason: 'Target-kind dependent (company vs person); authorizeReplay resolves live CustomerEntity.kind and enforces matching manage feature + label ownership',
+      allowedGroups: [['customers.companies.manage'], ['customers.people.manage']],
+    },
+  ],
+  [
+    'customers.labels.unassign',
+    {
+      reason: 'Target-kind dependent (company vs person); authorizeReplay resolves live CustomerEntity.kind and enforces matching manage feature + label ownership',
+      allowedGroups: [['customers.companies.manage'], ['customers.people.manage']],
+    },
+  ],
+  [
+    'devices.user_devices.deactivate',
+    {
+      reason: 'Self-service (devices.manage) vs admin (devices.admin); authorizeReplay requires devices.admin for non-self targets',
+      allowedGroups: [['devices.manage'], ['devices.admin']],
+    },
+  ],
+  [
+    'devices.user_devices.register',
+    {
+      reason: 'Self-service (devices.manage) vs admin (devices.admin); authorizeReplay requires devices.admin for non-self targets',
+      allowedGroups: [['devices.manage'], ['devices.admin']],
+    },
+  ],
+  [
+    'devices.user_devices.update',
+    {
+      reason: 'Self-service (devices.manage) vs admin (devices.admin); authorizeReplay requires devices.admin for non-self targets',
+      allowedGroups: [['devices.manage'], ['devices.admin']],
+    },
+  ],
+  [
+    'sales.document-addresses.create',
+    {
+      reason: 'Target documentKind dependent (order vs quote); authorizeReplay enforces matching sales.{orders,quotes}.manage',
+      allowedGroups: [['sales.orders.manage'], ['sales.quotes.manage']],
+    },
+  ],
+  [
+    'sales.document-addresses.delete',
+    {
+      reason: 'Target documentKind dependent (order vs quote); authorizeReplay enforces matching sales.{orders,quotes}.manage',
+      allowedGroups: [['sales.orders.manage'], ['sales.quotes.manage']],
+    },
+  ],
+  [
+    'sales.document-addresses.update',
+    {
+      reason: 'Target documentKind dependent (order vs quote); authorizeReplay enforces matching sales.{orders,quotes}.manage',
+      allowedGroups: [['sales.orders.manage'], ['sales.quotes.manage']],
+    },
+  ],
+  [
+    'sales.notes.create',
+    {
+      reason: 'Target contextType dependent (order/quote/invoice/credit_memo); authorizeReplay enforces matching sales.<kind>.manage',
+      allowedGroups: [
+        ['sales.orders.manage'],
+        ['sales.quotes.manage'],
+        ['sales.invoices.manage'],
+        ['sales.credit_memos.manage'],
+      ],
+    },
+  ],
+  [
+    'sales.notes.delete',
+    {
+      reason: 'Target contextType dependent (order/quote/invoice/credit_memo); authorizeReplay enforces matching sales.<kind>.manage',
+      allowedGroups: [
+        ['sales.orders.manage'],
+        ['sales.quotes.manage'],
+        ['sales.invoices.manage'],
+        ['sales.credit_memos.manage'],
+      ],
+    },
+  ],
+  [
+    'sales.notes.update',
+    {
+      reason: 'Target contextType dependent (order/quote/invoice/credit_memo); authorizeReplay enforces matching sales.<kind>.manage',
+      allowedGroups: [
+        ['sales.orders.manage'],
+        ['sales.quotes.manage'],
+        ['sales.invoices.manage'],
+        ['sales.credit_memos.manage'],
+      ],
+    },
+  ],
+  [
+    'staff.leave-requests.create',
+    {
+      reason: 'Manager vs self-service leave request; authorizeReplay enforces staff.leave_requests.manage or own memberId',
+      allowedGroups: [
+        ['staff.leave_requests.manage'],
+        ['staff.leave_requests.send'],
+        ['staff.my_leave_requests.send'],
+      ],
+    },
+  ],
+  [
+    'staff.leave-requests.delete',
+    {
+      reason: 'Manager vs self-service leave request; authorizeReplay enforces staff.leave_requests.manage or own memberId',
+      allowedGroups: [
+        ['staff.leave_requests.manage'],
+        ['staff.leave_requests.send'],
+        ['staff.my_leave_requests.send'],
+      ],
+    },
+  ],
+  [
+    'staff.leave-requests.update',
+    {
+      reason: 'Manager vs self-service leave request; authorizeReplay enforces staff.leave_requests.manage or own memberId',
+      allowedGroups: [
+        ['staff.leave_requests.manage'],
+        ['staff.leave_requests.send'],
+        ['staff.my_leave_requests.send'],
+      ],
+    },
+  ],
+  [
+    'staff.team-members.create',
+    {
+      reason: 'Multi-route (team-members + team-members/self); authorizeReplay enforces staff.manage_team or self-profile creation',
+      allowedGroups: [['staff.manage_team'], ['staff.leave_requests.send']],
+    },
+  ],
+  [
+    'staff.timesheets.time_entries.create',
+    {
+      reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access',
+      allowedGroups: [['staff.timesheets.manage_own'], ['staff.timesheets.manage_all']],
+    },
+  ],
+  [
+    'staff.timesheets.time_entries.delete',
+    {
+      reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access',
+      allowedGroups: [['staff.timesheets.manage_own'], ['staff.timesheets.manage_all']],
+    },
+  ],
+  [
+    'staff.timesheets.time_entries.start_timer',
+    {
+      reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access',
+      allowedGroups: [['staff.timesheets.manage_own'], ['staff.timesheets.manage_all']],
+    },
+  ],
+  [
+    'staff.timesheets.time_entries.update',
+    {
+      reason: 'Own vs all time entries; authorizeReplay enforces staff.timesheets.manage_all or owner + project access',
+      allowedGroups: [['staff.timesheets.manage_own'], ['staff.timesheets.manage_all']],
+    },
+  ],
+]
+
+const MULTI_ROUTE_OR_MAP = new Map(MULTI_ROUTE_OR_ALLOWLIST)
 const MULTI_ROUTE_OR_SET = new Set(MULTI_ROUTE_OR_ALLOWLIST.map(([commandId]) => commandId))
 
 /**
@@ -312,6 +596,10 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   ],
   'catalog.categories.create': [
     { path: 'packages/core/src/modules/catalog/lib/bulkCreateCategories.ts', kind: 'non-route' },
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
+  'catalog.categories.update': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
   ],
   'catalog.category_suggestions.accept': [
     { path: 'packages/core/src/modules/catalog/api/category-suggestions/[id]/accept/route.ts', method: 'POST', kind: 'route' },
@@ -320,18 +608,39 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   'catalog.category_suggestions.reject': [
     { path: 'packages/core/src/modules/catalog/api/category-suggestions/[id]/reject/route.ts', method: 'POST', kind: 'route' },
   ],
+  'catalog.offers.create': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
+  'catalog.offers.delete': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
+  'catalog.offers.update': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
+  'catalog.optionSchemas.create': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
+  'catalog.optionSchemas.update': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
   'catalog.prices.create': [
     { path: 'packages/core/src/modules/catalog/inbox-actions.ts', kind: 'indirect-dispatcher' },
     { path: 'packages/product-configurator/src/modules/product_configurator/lib/seeds.ts', kind: 'non-route' },
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
   ],
+  'catalog.prices.delete': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
   'catalog.prices.update': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
   ],
   'catalog.products.create': [
     { path: 'packages/core/src/modules/catalog/inbox-actions.ts', kind: 'indirect-dispatcher' },
     { path: 'packages/core/src/modules/catalog/lib/bulkCreateProducts.ts', kind: 'non-route' },
     { path: 'packages/product-configurator/src/modules/product_configurator/lib/seeds.ts', kind: 'non-route' },
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
   ],
   'catalog.products.delete': [
@@ -339,13 +648,16 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
     { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/delete-imported-products.ts', kind: 'non-route' },
   ],
   'catalog.products.update': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
   ],
   'catalog.variants.create': [
     { path: 'packages/core/src/modules/catalog/inbox-actions.ts', kind: 'indirect-dispatcher' },
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
   ],
   'catalog.variants.update': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
   ],
   'checkout.link.create': [
@@ -757,6 +1069,9 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   'resources.resourceTags.unassign': [
     { path: 'packages/core/src/modules/resources/api/resources/tags/unassign/route.ts', method: 'POST', kind: 'route' },
   ],
+  'sales.channels.create': [
+    { path: 'packages/sync-akeneo/src/modules/sync_akeneo/lib/catalog-importer.ts', kind: 'non-route' },
+  ],
   'sales.credit_memos.create': [
     { path: 'packages/core/src/modules/warranty_claims/commands/claims.ts', kind: 'non-route' },
   ],
@@ -809,10 +1124,10 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
     { path: 'packages/core/src/modules/staff/api/leave-requests/reject/route.ts', method: 'POST', kind: 'route' },
   ],
   'staff.support_tickets.create_from_portal': [
-    { path: 'packages/core/src/modules/staff/api/portal/support-tickets/route.ts', method: 'POST', kind: 'public-route' },
+    { path: 'packages/core/src/modules/staff/api/portal/support-tickets/route.ts', method: 'POST', kind: 'public-route', expectDeny: true },
   ],
   'staff.support_tickets.portal_message': [
-    { path: 'packages/core/src/modules/staff/api/portal/support-tickets/[id]/messages/route.ts', method: 'POST', kind: 'public-route' },
+    { path: 'packages/core/src/modules/staff/api/portal/support-tickets/[id]/messages/route.ts', method: 'POST', kind: 'public-route', expectDeny: true },
   ],
   'staff.support.routing_rules.create_fallback_project': [
     { path: 'packages/core/src/modules/staff/api/timesheets/support-routing-rules/fallback-project/route.ts', method: 'POST', kind: 'route' },
@@ -1025,6 +1340,7 @@ type RepoIndex = {
   makeCrudLinks: MakeCrudLink[]
   makeCrudFiles: Set<string>
   customDispatches: Map<string, Set<string>>
+  unresolvedApiCommandBusDispatches: Array<{ file: string; line: number; text: string }>
   declaredAclFeatures: Set<string>
   routeMetadataCache: Map<string, Record<string, RouteMethodMeta>>
 }
@@ -1210,6 +1526,38 @@ function evalFeatureReq(
   return { ok: true, isNested: false, groups: [items] }
 }
 
+function collectObjectProps(
+  obj: ts.ObjectLiteralExpression,
+  ctx: FileContext,
+  depth = 0,
+): { ok: true; props: Map<string, ts.ObjectLiteralElementLike> } | { ok: false; reason: string } {
+  if (depth > 8) return { ok: false, reason: 'spread-depth-exceeded' }
+  const props = new Map<string, ts.ObjectLiteralElementLike>()
+  for (const prop of obj.properties) {
+    if (ts.isSpreadAssignment(prop)) {
+      let sub: ts.Expression | undefined = unwrap(prop.expression)
+      let hops = depth
+      while (sub && ts.isIdentifier(sub) && ctx.consts.has(sub.text)) {
+        if (hops >= 8) return { ok: false, reason: 'spread-depth-exceeded' }
+        sub = unwrap(ctx.consts.get(sub.text))
+        hops += 1
+      }
+      if (!sub || !ts.isObjectLiteralExpression(sub)) {
+        return { ok: false, reason: `unresolved-spread:${prop.expression.getText()}` }
+      }
+      const nested = collectObjectProps(sub, ctx, hops + 1)
+      if (!nested.ok) return nested
+      for (const [k, v] of nested.props) {
+        props.set(k, v)
+      }
+    } else {
+      const name = getPropName(prop)
+      if (name) props.set(name, prop)
+    }
+  }
+  return { ok: true, props }
+}
+
 function evalReplayAuth(node: ts.Node | undefined, ctx: FileContext, depth = 0): ParsedPolicy | null {
   if (!node || depth > 8 || !ts.isExpression(node)) return null
   const u = unwrap(node)
@@ -1220,24 +1568,11 @@ function evalReplayAuth(node: ts.Node | undefined, ctx: FileContext, depth = 0):
   if (!ts.isObjectLiteralExpression(u)) {
     return { kind: 'unresolved', reason: `non-object:${ts.SyntaxKind[u.kind]}` }
   }
-  const props = new Map<string, ts.ObjectLiteralElementLike>()
-  for (const prop of u.properties) {
-    if (ts.isSpreadAssignment(prop)) {
-      const spreadExpr = unwrap(prop.expression)
-      if (spreadExpr && ts.isIdentifier(spreadExpr) && ctx.consts.has(spreadExpr.text)) {
-        const sub = unwrap(ctx.consts.get(spreadExpr.text))
-        if (sub && ts.isObjectLiteralExpression(sub)) {
-          for (const subProp of sub.properties) {
-            const name = getPropName(subProp)
-            if (name) props.set(name, subProp)
-          }
-        }
-      }
-    } else {
-      const name = getPropName(prop)
-      if (name) props.set(name, prop)
-    }
+  const collected = collectObjectProps(u, ctx, depth)
+  if (!collected.ok) {
+    return { kind: 'unresolved', reason: collected.reason }
   }
+  const { props } = collected
   const initOf = (name: string): ts.Expression | ts.ObjectLiteralElementLike | undefined => {
     const prop = props.get(name)
     if (!prop) return undefined
@@ -1394,7 +1729,7 @@ function buildRepoIndex(): RepoIndex {
   // Pass 0: index exported string constants, string maps, and string arrays
   for (const file of sourceFiles) {
     const text = readFileSync(resolve(repoRoot, file), 'utf8')
-    if (!/export\s+const\s+/.test(text)) continue
+    if (!/export\s+(?:const\s+|\{)/.test(text)) continue
     const sf = ts.createSourceFile(
       file,
       text,
@@ -1416,6 +1751,34 @@ function buildRepoIndex(): RepoIndex {
     const sMap = new Map<string, string>()
     const oMap = new Map<string, Map<string, string>>()
     const aMap = new Map<string, string[]>()
+    const indexExportedBinding = (exportName: string, init: ts.Expression): void => {
+      const strVal = evalLocalString(init, localConsts)
+      if (strVal !== null) {
+        sMap.set(exportName, strVal)
+      } else if (ts.isArrayLiteralExpression(init)) {
+        const items: string[] = []
+        let allStrings = true
+        for (const el of init.elements) {
+          const sv = evalLocalString(el, localConsts)
+          if (sv === null) {
+            allStrings = false
+            break
+          }
+          items.push(sv)
+        }
+        if (allStrings && items.length > 0) aMap.set(exportName, items)
+      } else if (ts.isObjectLiteralExpression(init)) {
+        const props = new Map<string, string>()
+        for (const prop of init.properties) {
+          const pn = getPropName(prop)
+          if (pn && ts.isPropertyAssignment(prop)) {
+            const pv = evalLocalString(prop.initializer, localConsts)
+            if (pv !== null) props.set(pn, pv)
+          }
+        }
+        if (props.size > 0) oMap.set(exportName, props)
+      }
+    }
     for (const stmt of sf.statements) {
       if (
         ts.isVariableStatement(stmt) &&
@@ -1425,32 +1788,20 @@ function buildRepoIndex(): RepoIndex {
           if (!ts.isIdentifier(decl.name) || !decl.initializer) continue
           const init = unwrap(decl.initializer)
           if (!init) continue
-          const strVal = evalLocalString(init, localConsts)
-          if (strVal !== null) {
-            sMap.set(decl.name.text, strVal)
-          } else if (ts.isArrayLiteralExpression(init)) {
-            const items: string[] = []
-            let allStrings = true
-            for (const el of init.elements) {
-              const sv = evalLocalString(el, localConsts)
-              if (sv === null) {
-                allStrings = false
-                break
-              }
-              items.push(sv)
-            }
-            if (allStrings && items.length > 0) aMap.set(decl.name.text, items)
-          } else if (ts.isObjectLiteralExpression(init)) {
-            const props = new Map<string, string>()
-            for (const prop of init.properties) {
-              const pn = getPropName(prop)
-              if (pn && ts.isPropertyAssignment(prop)) {
-                const pv = evalLocalString(prop.initializer, localConsts)
-                if (pv !== null) props.set(pn, pv)
-              }
-            }
-            if (props.size > 0) oMap.set(decl.name.text, props)
-          }
+          indexExportedBinding(decl.name.text, init)
+        }
+      } else if (
+        ts.isExportDeclaration(stmt) &&
+        !stmt.isTypeOnly &&
+        !stmt.moduleSpecifier &&
+        stmt.exportClause &&
+        ts.isNamedExports(stmt.exportClause)
+      ) {
+        for (const el of stmt.exportClause.elements) {
+          if (el.isTypeOnly) continue
+          const localName = (el.propertyName ?? el.name).text
+          const init = localConsts.get(localName)
+          if (init) indexExportedBinding(el.name.text, init)
         }
       }
     }
@@ -1911,6 +2262,8 @@ function buildRepoIndex(): RepoIndex {
   // Pass 3: scan all custom commandBus.execute(...) and executeCommand(...) dispatches
   const makeCrudLinkedPairs = new Set(makeCrudLinks.map((link) => `${link.file}::${link.commandId}`))
   const customDispatches = new Map<string, Set<string>>()
+  const unresolvedApiCommandBusDispatches: Array<{ file: string; line: number; text: string }> = []
+  const COMMAND_BUS_RECEIVER_RE = /commandBus|cmdBus|\bbus\b/i
   for (const file of sourceFiles) {
     const text = readFileSync(resolve(repoRoot, file), 'utf8')
     if (
@@ -1954,14 +2307,30 @@ function buildRepoIndex(): RepoIndex {
           expr.name.text === 'execute' &&
           node.arguments.length >= 1
         ) {
-          recordDispatch(evalStringCtx(node.arguments[0], ctx))
+          const resolvedCmdId = evalStringCtx(node.arguments[0], ctx)
+          if (resolvedCmdId !== null) {
+            recordDispatch(resolvedCmdId)
+          } else if (
+            file.includes('/api/') &&
+            COMMAND_BUS_RECEIVER_RE.test(expr.expression.getText(sf))
+          ) {
+            const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+            unresolvedApiCommandBusDispatches.push({
+              file,
+              line,
+              text: node.getText(sf).slice(0, 140),
+            })
+          }
         } else if (
           expr &&
           ts.isIdentifier(expr) &&
           expr.text === 'executeCommand' &&
-          node.arguments.length >= 2
+          node.arguments.length >= 1
         ) {
-          recordDispatch(evalStringCtx(node.arguments[1], ctx))
+          const resolvedCmdId =
+            evalStringCtx(node.arguments[0], ctx) ??
+            (node.arguments.length >= 2 ? evalStringCtx(node.arguments[1], ctx) : null)
+          recordDispatch(resolvedCmdId)
         }
       }
       ts.forEachChild(node, visitExec)
@@ -1981,6 +2350,7 @@ function buildRepoIndex(): RepoIndex {
     makeCrudLinks,
     makeCrudFiles,
     customDispatches,
+    unresolvedApiCommandBusDispatches,
     declaredAclFeatures,
     routeMetadataCache,
   }
@@ -2048,7 +2418,7 @@ function checkOperationParity(params: {
   routeFeatures: readonly string[]
   companionCreateFeatures?: readonly string[] | null
   companionDeleteFeatures?: readonly string[] | null
-  allowMultiRouteOr: boolean
+  allowedMultiRouteOrGroups?: FeatureGroups
 }): string[] {
   const {
     commandId,
@@ -2057,7 +2427,7 @@ function checkOperationParity(params: {
     routeFeatures,
     companionCreateFeatures,
     companionDeleteFeatures,
-    allowMultiRouteOr,
+    allowedMultiRouteOrGroups,
   } = params
   if (policy.kind !== 'declarative') {
     return [`non-declarative policy (${policy.kind})`]
@@ -2072,12 +2442,22 @@ function checkOperationParity(params: {
     if (!policy.requireSuperAdmin && !allowStricter && !acceptsRouteFeatures(groups, expected)) {
       issues.push(`${label} rejects route features [${expected.join(', ')}]`)
     }
-    if (!allowMultiRouteOr) {
+    if (!allowedMultiRouteOrGroups) {
       if (!hasNoWeakerAlternative(groups, expected)) {
         issues.push(`${label} allows weaker OR alternative than [${expected.join(', ')}]`)
       }
-    } else if (groups && !groups.some((group) => isSuperset(group, expected))) {
-      issues.push(`${label} has no OR branch covering all route features [${expected.join(', ')}]`)
+    } else if (groups) {
+      if (!groups.some((group) => isSuperset(group, expected))) {
+        issues.push(`${label} has no OR branch covering all route features [${expected.join(', ')}]`)
+      }
+      for (const group of groups) {
+        if (
+          !isSuperset(group, expected) &&
+          !allowedMultiRouteOrGroups.some((allowed) => setsEqual(group, allowed))
+        ) {
+          issues.push(`${label} declares unpinned weaker OR branch [${group.join(', ')}] outside MULTI_ROUTE_OR_ALLOWLIST.allowedGroups`)
+        }
+      }
     }
   }
 
@@ -2130,6 +2510,11 @@ describe('command replayAuthorization CI guard', () => {
 
   it('requires every undoable/redoable CommandHandler to declare a valid replayAuthorization (COVERAGE_CEILING = 0)', () => {
     assertGuardAllowlist('command-replay-authorization-coverage', COVERAGE_CEILING, [])
+    assertGuardAllowlist(
+      'command-replay-authorization-custom-policy',
+      CUSTOM_POLICY_CEILING,
+      [...CUSTOM_POLICY_ALLOWLIST],
+    )
     expect(index.unparsedRegistrations).toEqual([])
 
     const undoable = index.commands.filter((cmd) => cmd.isUndoableCandidate)
@@ -2144,6 +2529,7 @@ describe('command replayAuthorization CI guard', () => {
     expect(index.commandsById.has('forms.submission.start')).toBe(false)
 
     const violations: string[] = []
+    const actualCustomCommands = new Set<string>()
     for (const cmd of undoable) {
       const loc = `${cmd.id} (${cmd.file}:${cmd.line})`
       if (cmd.id.startsWith('<unresolved@')) {
@@ -2159,6 +2545,10 @@ describe('command replayAuthorization CI guard', () => {
         continue
       }
       if (cmd.policy.kind === 'custom') {
+        actualCustomCommands.add(cmd.id)
+        if (!CUSTOM_POLICY_SET.has(cmd.id)) {
+          violations.push(`${loc}: { custom: true } outside CUSTOM_POLICY_ALLOWLIST`)
+        }
         if (!cmd.hasAuthorizeReplay) {
           violations.push(`${loc}: { custom: true } requires handler.authorizeReplay`)
         }
@@ -2180,6 +2570,20 @@ describe('command replayAuthorization CI guard', () => {
         Boolean(cmd.policy.redoFeatures)
       if (!hasUndoAuth || !hasRedoAuth) {
         violations.push(`${loc}: declarative replayAuthorization must cover both undo and redo`)
+      }
+    }
+
+    for (const [commandId] of CUSTOM_POLICY_ALLOWLIST) {
+      const records = index.commandsById.get(commandId)
+      if (!records || records.length === 0) {
+        violations.push(`${commandId}: stale CUSTOM_POLICY_ALLOWLIST entry (not an undoable command)`)
+        continue
+      }
+      if (!actualCustomCommands.has(commandId)) {
+        violations.push(`${commandId}: stale CUSTOM_POLICY_ALLOWLIST entry (does not declare { custom: true })`)
+      }
+      if (!records.every((rec) => rec.hasAuthorizeReplay)) {
+        violations.push(`${commandId}: CUSTOM_POLICY_ALLOWLIST entry MUST declare authorizeReplay`)
       }
     }
 
@@ -2233,7 +2637,7 @@ describe('command replayAuthorization CI guard', () => {
       }
     }
 
-    for (const [commandId] of MULTI_ROUTE_OR_ALLOWLIST) {
+    for (const [commandId, { allowedGroups }] of MULTI_ROUTE_OR_ALLOWLIST) {
       const records = index.commandsById.get(commandId)
       if (!records || records.length === 0) {
         errors.push(`${commandId}: allowlist entry does not match any undoable command`)
@@ -2244,6 +2648,31 @@ describe('command replayAuthorization CI guard', () => {
       }
       if (!actualOrCommands.has(commandId)) {
         errors.push(`${commandId}: stale MULTI_ROUTE_OR_ALLOWLIST entry (no OR-of-ANDs requirement)`)
+      }
+      const matchedAllowedBranchIndexes = new Set<number>()
+      for (const rec of records) {
+        if (rec.policy?.kind !== 'declarative') continue
+        for (const key of ['features', 'selfUndoFeatures', 'undoFeatures', 'redoFeatures'] as const) {
+          const groups = rec.policy[key]
+          if (!groups) continue
+          for (const branch of groups) {
+            const matchIdx = allowedGroups.findIndex((allowed) => setsEqual(branch, allowed))
+            if (matchIdx === -1) {
+              errors.push(
+                `${commandId} [${key}] (${rec.file}): OR branch [${branch.join(', ')}] is not permitted by MULTI_ROUTE_OR_ALLOWLIST.allowedGroups`,
+              )
+            } else {
+              matchedAllowedBranchIndexes.add(matchIdx)
+            }
+          }
+        }
+      }
+      for (let i = 0; i < allowedGroups.length; i += 1) {
+        if (!matchedAllowedBranchIndexes.has(i)) {
+          errors.push(
+            `${commandId}: stale MULTI_ROUTE_OR_ALLOWLIST.allowedGroups branch [${allowedGroups[i].join(', ')}] is not declared by command`,
+          )
+        }
       }
     }
 
@@ -2292,7 +2721,7 @@ describe('command replayAuthorization CI guard', () => {
             routeFeatures,
             companionCreateFeatures: postFeats,
             companionDeleteFeatures: deleteFeats,
-            allowMultiRouteOr: MULTI_ROUTE_OR_SET.has(link.commandId),
+            allowedMultiRouteOrGroups: MULTI_ROUTE_OR_MAP.get(link.commandId)?.allowedGroups,
           })
         }
 
@@ -2322,10 +2751,67 @@ describe('command replayAuthorization CI guard', () => {
       Object.keys(ROUTELESS_COMMAND_INVENTORY).length,
       ROUTELESS_COMMAND_CEILING,
     )
+    assertGuardAllowlist(
+      'command-replay-authorization-unresolved-api-dispatch',
+      UNRESOLVED_API_COMMAND_BUS_DISPATCH_CEILING,
+      [...UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST],
+    )
 
     const errors: string[] = []
     const registeredSourcePairs = new Set<string>()
     const customCoveredCommands = new Set<string>()
+
+    const verifyNonStandardEntryPolicies = (
+      commandId: string,
+      entry: CustomSourceEntry,
+      records: ParsedCommand[],
+    ): void => {
+      for (const rec of records) {
+        if (!rec.policy) {
+          errors.push(
+            `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): missing replayAuthorization`,
+          )
+          continue
+        }
+        if (rec.policy.kind === 'unresolved') {
+          errors.push(
+            `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): unresolved replayAuthorization (${rec.policy.reason})`,
+          )
+          continue
+        }
+        if (rec.policy.kind === 'custom') {
+          if (!CUSTOM_POLICY_SET.has(commandId)) {
+            errors.push(
+              `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): { custom: true } policy is outside CUSTOM_POLICY_ALLOWLIST`,
+            )
+          }
+          if (!rec.hasAuthorizeReplay) {
+            errors.push(
+              `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): { custom: true } policy requires authorizeReplay`,
+            )
+          }
+          continue
+        }
+        if (rec.policy.kind === 'deny') {
+          if (!entry.expectDeny) {
+            errors.push(
+              `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): unexpected { deny: true } policy (add expectDeny: true only if explicitly expected)`,
+            )
+          }
+          continue
+        }
+        if (entry.expectDeny) {
+          errors.push(
+            `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): stale expectDeny: true on non-deny policy (${rec.policy.kind})`,
+          )
+        }
+        if (rec.policy.errors.length > 0) {
+          errors.push(
+            `CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}] @ ${entry.path} (${entry.kind}, ${rec.file}): invalid replayAuthorization (${rec.policy.errors.join(', ')})`,
+          )
+        }
+      }
+    }
 
     // 1. Validate every entry in CUSTOM_ROUTE_SOURCE_INVENTORY
     for (const [commandId, entries] of Object.entries(CUSTOM_ROUTE_SOURCE_INVENTORY)) {
@@ -2344,6 +2830,7 @@ describe('command replayAuthorization CI guard', () => {
         }
 
         if (entry.kind === 'non-route' || entry.kind === 'indirect-dispatcher' || entry.kind === 'route-helper') {
+          verifyNonStandardEntryPolicies(commandId, entry, records)
           continue
         }
 
@@ -2355,6 +2842,7 @@ describe('command replayAuthorization CI guard', () => {
           if (methodMeta && methodMeta.requireAuth === true && methodMeta.features && methodMeta.features.length > 0) {
             errors.push(`${commandId} @ ${entry.path} [${method}]: tagged public-route but declares requireAuth: true with requireFeatures`)
           }
+          verifyNonStandardEntryPolicies(commandId, entry, records)
           continue
         }
 
@@ -2365,6 +2853,7 @@ describe('command replayAuthorization CI guard', () => {
           if (!records.every((rec) => rec.hasAuthorizeReplay)) {
             errors.push(`${commandId} @ ${entry.path} [${method}]: dynamic-route entry MUST declare authorizeReplay`)
           }
+          verifyNonStandardEntryPolicies(commandId, entry, records)
           continue
         }
 
@@ -2418,7 +2907,7 @@ describe('command replayAuthorization CI guard', () => {
             routeFeatures,
             companionCreateFeatures,
             companionDeleteFeatures,
-            allowMultiRouteOr: MULTI_ROUTE_OR_SET.has(commandId),
+            allowedMultiRouteOrGroups: MULTI_ROUTE_OR_MAP.get(commandId)?.allowedGroups,
           })
           for (const issue of parityIssues) {
             errors.push(`${commandId} @ ${entry.path} [${method}] (${rec.file}): ${issue}`)
@@ -2433,6 +2922,32 @@ describe('command replayAuthorization CI guard', () => {
         if (!registeredSourcePairs.has(`${commandId}::${file}`)) {
           errors.push(`Unregistered custom dispatcher: ${commandId} dispatched by ${file} — register in CUSTOM_ROUTE_SOURCE_INVENTORY`)
         }
+      }
+    }
+
+    // 2b. Fail CI if ANY `/api/` file calls commandBus.execute(...) with an unresolved dynamic command ID outside UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST
+    const unresolvedApiAllowlistMap = new Map(UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST)
+    const unresolvedCountByFile = new Map<string, number>()
+    for (const dispatch of index.unresolvedApiCommandBusDispatches) {
+      if (unresolvedApiAllowlistMap.has(dispatch.file)) {
+        unresolvedCountByFile.set(dispatch.file, (unresolvedCountByFile.get(dispatch.file) ?? 0) + 1)
+      } else {
+        errors.push(
+          `Unresolved API commandBus.execute(...) dispatch at ${dispatch.file}:${dispatch.line}: ${dispatch.text}`,
+        )
+      }
+    }
+    for (const [file, meta] of UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST) {
+      const actual = unresolvedCountByFile.get(file) ?? 0
+      const expected = meta.expectedCalls ?? 1
+      if (actual === 0) {
+        errors.push(
+          `Stale UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST entry: ${file} has no unresolved API commandBus.execute(...) dispatch`,
+        )
+      } else if (actual !== expected) {
+        errors.push(
+          `UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST[${file}]: expected ${expected} unresolved API commandBus.execute(...) call(s), found ${actual}`,
+        )
       }
     }
 
@@ -2493,5 +3008,74 @@ describe('command replayAuthorization CI guard', () => {
     }
 
     expect(errors.sort((a, b) => a.localeCompare(b))).toEqual([])
+  })
+
+  it('evalReplayAuth resolves recursive spreads and fails closed on unresolvable or over-deep spreads', () => {
+    const parsePolicy = (source: string): ParsedPolicy | null => {
+      const sf = ts.createSourceFile('synthetic.ts', source, ts.ScriptTarget.Latest, true)
+      const ctx = collectFileContext(
+        'synthetic.ts',
+        sf,
+        new Set(['synthetic.ts']),
+        new Map(),
+        new Map(),
+        new Map(),
+      )
+      return evalReplayAuth(ctx.consts.get('policy'), ctx)
+    }
+
+    expect(
+      parsePolicy(`
+        const base = { features: ['a.manage'] }
+        const mid = { ...base, undoFeatures: ['a.delete'] }
+        const policy = { ...mid, ...{ redoFeatures: ['a.redo'] } }
+      `),
+    ).toEqual({
+      kind: 'declarative',
+      requireSuperAdmin: false,
+      tenantWide: false,
+      hasResolveScope: false,
+      features: [['a.manage']],
+      undoFeatures: [['a.delete']],
+      redoFeatures: [['a.redo']],
+      errors: [],
+    })
+
+    expect(
+      parsePolicy(`
+        const policy = { ...unknownExternalPolicy, features: ['a.manage'] }
+      `),
+    ).toEqual({
+      kind: 'unresolved',
+      reason: 'unresolved-spread:unknownExternalPolicy',
+    })
+
+    expect(
+      parsePolicy(`
+        const policy = { ...buildDynamicPolicy() }
+      `),
+    ).toEqual({
+      kind: 'unresolved',
+      reason: 'unresolved-spread:buildDynamicPolicy()',
+    })
+
+    expect(
+      parsePolicy(`
+        const l0 = { features: ['a.manage'] }
+        const l1 = { ...l0 }
+        const l2 = { ...l1 }
+        const l3 = { ...l2 }
+        const l4 = { ...l3 }
+        const l5 = { ...l4 }
+        const l6 = { ...l5 }
+        const l7 = { ...l6 }
+        const l8 = { ...l7 }
+        const l9 = { ...l8 }
+        const policy = { ...l9 }
+      `),
+    ).toEqual({
+      kind: 'unresolved',
+      reason: 'spread-depth-exceeded',
+    })
   })
 })

@@ -92,6 +92,7 @@ export type ReplayAuthorizationDenialReason =
   | 'missing_policy'
   | 'denied_policy'
   | 'missing_custom_hook'
+  | 'tenant_mismatch'
   | 'missing_rbac_service'
   | 'invalid_feature_requirement'
   | 'superadmin_required'
@@ -206,6 +207,7 @@ export async function resolveEffectiveReplayScope(args: {
 
   const personalNullOrgSelfReplay = Boolean(
     rawScope.personalNullOrgSelfReplay === true
+    && rawScope.tenantId !== null
     && rawScope.organizationId === null
     && !policyTenantWide
     && rawScope.tenantWide !== true
@@ -405,6 +407,10 @@ export async function evaluateCommandReplayAuthorization(
     logEntry,
     em,
   })
+  const actorTenantId = normalizeScopeId(auth.tenantId)
+  if (resolvedScope.tenantId !== null && actorTenantId !== resolvedScope.tenantId) {
+    return { allowed: false, reason: 'tenant_mismatch', resolvedScope }
+  }
 
   // 6. Resolve RBAC service
   const rbac = resolveRbacService(args.rbacService, ctx)
@@ -463,44 +469,42 @@ export async function evaluateCommandReplayAuthorization(
 
   if (featureSets !== null) {
     let featureAllowed = false
-    if (resolvedScope.isTenantWide) {
-      if (!resolvedScope.tenantId) {
-        // I1: tenant-less / global rows (e.g. feature_toggles.global.*, content.legal_document_domains.*)
-        if (!globalSuperAdminVerified) {
-          const globalAcl = await loadLiveAcl(rbac, em, userId, {
-            tenantId: null,
-            organizationId: null,
-            tenantWide: true,
-          })
-          globalSuperAdminVerified = Boolean(globalAcl?.isSuperAdmin === true)
-        }
-        if (globalSuperAdminVerified) {
-          const hasFeatureMethod = (
-            typeof rbac.userHasAllFeaturesWithEntityManager === 'function'
-            || typeof rbac.userHasAllFeatures === 'function'
-          )
-          for (const featureSet of featureSets) {
-            const passed = hasFeatureMethod
-              ? await checkLiveFeatures(rbac, em, userId, featureSet, {
-                  tenantId: null,
-                  organizationId: null,
-                })
-              : authorizeFeatures(featureSet, { grantedFeatures: ['*'], unrestricted: true })
-            if (passed) {
-              featureAllowed = true
-              break
-            }
+    if (!resolvedScope.tenantId) {
+      // I1: tenant-less / global rows (e.g. feature_toggles.global.*, content.legal_document_domains.*)
+      if (!globalSuperAdminVerified) {
+        const globalAcl = await loadLiveAcl(rbac, em, userId, {
+          tenantId: null,
+          organizationId: null,
+          tenantWide: true,
+        })
+        globalSuperAdminVerified = Boolean(globalAcl?.isSuperAdmin === true)
+      }
+      if (globalSuperAdminVerified) {
+        const hasFeatureMethod = (
+          typeof rbac.userHasAllFeaturesWithEntityManager === 'function'
+          || typeof rbac.userHasAllFeatures === 'function'
+        )
+        for (const featureSet of featureSets) {
+          const passed = hasFeatureMethod
+            ? await checkLiveFeatures(rbac, em, userId, featureSet, {
+                tenantId: null,
+                organizationId: null,
+              })
+            : authorizeFeatures(featureSet, { grantedFeatures: ['*'], unrestricted: true })
+          if (passed) {
+            featureAllowed = true
+            break
           }
         }
-      } else {
-        featureAllowed = await checkLiveTenantWideFeatures(
-          rbac,
-          em,
-          userId,
-          featureSets,
-          resolvedScope.tenantId,
-        )
       }
+    } else if (resolvedScope.isTenantWide) {
+      featureAllowed = await checkLiveTenantWideFeatures(
+        rbac,
+        em,
+        userId,
+        featureSets,
+        resolvedScope.tenantId,
+      )
     } else if (resolvedScope.includeDeletedOrganization) {
       const targetAcl = await loadLiveAcl(rbac, em, userId, {
         tenantId: resolvedScope.tenantId,

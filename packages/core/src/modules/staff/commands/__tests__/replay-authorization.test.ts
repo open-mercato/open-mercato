@@ -6,10 +6,12 @@ import {
   StaffLeaveRequest,
   StaffTeamMember,
   StaffTimeEntry,
+  StaffTimeProject,
   StaffTimeProjectMember,
   StaffTimeTask,
   StaffTimeTaskComment,
 } from '../../data/entities'
+import { resolveStaffReplayInputRecord } from '../shared'
 
 import '../index'
 
@@ -41,6 +43,7 @@ interface StoreFixture {
   teamMembers?: EntityRecord[]
   leaveRequests?: EntityRecord[]
   timeEntries?: EntityRecord[]
+  timeProjects?: EntityRecord[]
   timeTasks?: EntityRecord[]
   taskComments?: EntityRecord[]
   projectMembers?: EntityRecord[]
@@ -77,6 +80,7 @@ function createFakeEm(fixture: StoreFixture) {
     if (entity === StaffTeamMember) return fixture.teamMembers ?? []
     if (entity === StaffLeaveRequest) return fixture.leaveRequests ?? []
     if (entity === StaffTimeEntry) return fixture.timeEntries ?? []
+    if (entity === StaffTimeProject) return fixture.timeProjects ?? []
     if (entity === StaffTimeTask) return fixture.timeTasks ?? []
     if (entity === StaffTimeTaskComment) return fixture.taskComments ?? []
     if (entity === StaffTimeProjectMember) return fixture.projectMembers ?? []
@@ -1267,14 +1271,14 @@ describe('staff commands replay authorization', () => {
       await expectDenied({ commandId: 'staff.timesheets.tasks.release', operation: 'redo', logEntry: releaseLog, ...nonAssigneeManager })
     })
 
-    it('denies API keys on staff.team-members.create and staff.leave-requests.{create,update,delete} and contrasts start_timer_existing vs stop_timer after project removal', async () => {
+    it('enforces API key rules on staff.team-members.create and staff.leave-requests.{create,update,delete} and checks project access on stop_timer undo vs redo', async () => {
       const leaveId = '99999999-9999-4999-8999-999999999998'
       const apiKeyFixture: StoreFixture = {
         teamMembers: [
-          { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+          { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, isActive: true, deletedAt: null },
         ],
         leaveRequests: [
-          { id: leaveId, memberId: MEMBER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
+          { id: leaveId, member: { id: MEMBER_OWNER }, tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null },
         ],
         timeEntries: [
           {
@@ -1287,11 +1291,11 @@ describe('staff commands replay authorization', () => {
           },
         ],
       }
-      const apiKeyEnv = buildCtx({
+      const apiKeyLeaveEnv = buildCtx({
         userId: `api_key:${USER_OWNER}`,
         isApiKey: true,
         featuresByUser: {
-          [`api_key:${USER_OWNER}`]: ['staff.team_members.manage', 'staff.leave_requests.manage', 'staff.leave_requests.send'],
+          [`api_key:${USER_OWNER}`]: ['staff.leave_requests.manage', 'staff.leave_requests.send'],
         },
         fixture: apiKeyFixture,
       })
@@ -1302,11 +1306,32 @@ describe('staff commands replay authorization', () => {
         organizationId: ORG_ID,
         resourceId: MEMBER_OWNER,
         commandPayload: {
-          undo: { after: { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID } },
+          undo: { after: { id: MEMBER_OWNER, userId: USER_OWNER, tenantId: TENANT_ID, organizationId: ORG_ID, isActive: true } },
           __redoInput: { displayName: 'Owner', userId: USER_OWNER },
         },
       }
-      await expectDenied({ commandId: 'staff.team-members.create', operation: 'undo', logEntry: teamMemberLog, ...apiKeyEnv })
+      // API key with staff.leave_requests.send (no staff.manage_team) is denied on staff.team-members.create
+      await expectDenied({ commandId: 'staff.team-members.create', operation: 'undo', logEntry: teamMemberLog, ...apiKeyLeaveEnv })
+      await expectDenied({ commandId: 'staff.team-members.create', operation: 'redo', logEntry: teamMemberLog, ...apiKeyLeaveEnv })
+
+      // Non-API-key positive control on the exact same teamMemberLog with staff.leave_requests.send succeeds
+      const nonApiKeySelfEnv = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.leave_requests.send'] },
+        fixture: apiKeyFixture,
+      })
+      await expectAuthorized({ commandId: 'staff.team-members.create', operation: 'undo', logEntry: teamMemberLog, ...nonApiKeySelfEnv })
+      await expectAuthorized({ commandId: 'staff.team-members.create', operation: 'redo', logEntry: teamMemberLog, ...nonApiKeySelfEnv })
+
+      // API key with real staff.manage_team feature is allowed on staff.team-members.create
+      const apiKeyManageTeamEnv = buildCtx({
+        userId: `api_key:${USER_OWNER}`,
+        isApiKey: true,
+        featuresByUser: { [`api_key:${USER_OWNER}`]: ['staff.manage_team'] },
+        fixture: apiKeyFixture,
+      })
+      await expectAuthorized({ commandId: 'staff.team-members.create', operation: 'undo', logEntry: teamMemberLog, ...apiKeyManageTeamEnv })
+      await expectAuthorized({ commandId: 'staff.team-members.create', operation: 'redo', logEntry: teamMemberLog, ...apiKeyManageTeamEnv })
 
       const leaveLogBase = {
         tenantId: TENANT_ID,
@@ -1325,10 +1350,12 @@ describe('staff commands replay authorization', () => {
         'staff.leave-requests.update',
         'staff.leave-requests.delete',
       ] as const) {
-        await expectDenied({ commandId, operation: 'undo', logEntry: { ...leaveLogBase, commandId }, ...apiKeyEnv })
+        await expectDenied({ commandId, operation: 'undo', logEntry: { ...leaveLogBase, commandId }, ...apiKeyLeaveEnv })
+        await expectDenied({ commandId, operation: 'redo', logEntry: { ...leaveLogBase, commandId }, ...apiKeyLeaveEnv })
       }
 
-      // Project removal denies start_timer_existing (checkProjectAccess: true) while allowing stop_timer (checkProjectAccess: false)
+      // Project removal denies start_timer_existing undo and stop_timer undo (reopening timer),
+      // while still allowing stop_timer redo (stopping already-running timer).
       const removedFromProjectEnv = buildCtx({
         userId: USER_OWNER,
         featuresByUser: { [USER_OWNER]: ['staff.timesheets.manage_own'] },
@@ -1356,7 +1383,158 @@ describe('staff commands replay authorization', () => {
         commandId: 'staff.timesheets.time_entries.stop_timer',
       }
       await expectDenied({ commandId: 'staff.timesheets.time_entries.start_timer_existing', operation: 'undo', logEntry: startTimerLog, ...removedFromProjectEnv })
-      await expectAuthorized({ commandId: 'staff.timesheets.time_entries.stop_timer', operation: 'undo', logEntry: stopTimerLog, ...removedFromProjectEnv })
+      await expectDenied({ commandId: 'staff.timesheets.time_entries.stop_timer', operation: 'undo', logEntry: stopTimerLog, ...removedFromProjectEnv })
+      await expectAuthorized({ commandId: 'staff.timesheets.time_entries.stop_timer', operation: 'redo', logEntry: stopTimerLog, ...removedFromProjectEnv })
+    })
+
+    describe('staff.timesheets.time_projects.update money/budget replay gate', () => {
+      const baseProject = {
+        id: PROJECT_A,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        name: 'Apollo',
+        customerId: null,
+        customerSnapshot: null,
+        code: 'APL',
+        description: null,
+        projectType: null,
+        color: null,
+        status: 'active',
+        ownerUserId: null,
+        costCenter: null,
+        startDate: null,
+        hourlyRate: '100.00',
+        currencyCode: 'USD',
+        billableByDefault: true,
+        budgetKind: 'hours',
+        budgetValue: '50.00',
+        budgetWarnAtPercent: 80,
+        defaultAssigneeStaffMemberId: null,
+        deletedAt: null,
+      }
+
+      it.each([
+        { label: 'hourlyRate', patch: { hourlyRate: '150.00' } },
+        { label: 'budgetKind', patch: { budgetKind: 'amount' } },
+        { label: 'budgetValue', patch: { budgetValue: '100.00' } },
+        { label: 'budgetWarnAtPercent', patch: { budgetWarnAtPercent: 90 } },
+      ])('denies projects.manage-only caller when undo/redo touches $label and allows with staff.timesheets.rates.view', async ({ patch }) => {
+        const afterProject = { ...baseProject, ...patch }
+        const fixture: StoreFixture = { timeProjects: [afterProject] }
+        const logEntry: CommandUndoLogEntry = {
+          commandId: 'staff.timesheets.time_projects.update',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          resourceId: PROJECT_A,
+          commandPayload: {
+            undo: { before: baseProject, after: afterProject },
+            __redoInput: { id: PROJECT_A, ...patch },
+          },
+        }
+
+        const manageOnly = buildCtx({
+          userId: USER_MANAGER,
+          featuresByUser: { [USER_MANAGER]: ['staff.timesheets.projects.manage'] },
+          fixture,
+        })
+        await expectDenied({ commandId: 'staff.timesheets.time_projects.update', operation: 'undo', logEntry, ...manageOnly })
+        await expectDenied({
+          commandId: 'staff.timesheets.time_projects.update',
+          operation: 'redo',
+          logEntry,
+          input: { id: PROJECT_A, ...patch },
+          ...manageOnly,
+        })
+
+        const withRates = buildCtx({
+          userId: USER_MANAGER,
+          featuresByUser: { [USER_MANAGER]: ['staff.timesheets.projects.manage', 'staff.timesheets.rates.view'] },
+          fixture,
+        })
+        await expectAuthorized({ commandId: 'staff.timesheets.time_projects.update', operation: 'undo', logEntry, ...withRates })
+        await expectAuthorized({
+          commandId: 'staff.timesheets.time_projects.update',
+          operation: 'redo',
+          logEntry,
+          input: { id: PROJECT_A, ...patch },
+          ...withRates,
+        })
+      })
+
+      it('allows projects.manage-only caller on non-money edits (including equivalent decimals) and denies undo if live money drifted', async () => {
+        const renamedProject = { ...baseProject, name: 'Apollo Renamed', hourlyRate: '100', budgetValue: '50' }
+        const logEntry: CommandUndoLogEntry = {
+          commandId: 'staff.timesheets.time_projects.update',
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          resourceId: PROJECT_A,
+          commandPayload: {
+            undo: { before: baseProject, after: { ...baseProject, name: 'Apollo Renamed' } },
+            __redoInput: { id: PROJECT_A, name: 'Apollo Renamed' },
+          },
+        }
+
+        const manageOnly = buildCtx({
+          userId: USER_MANAGER,
+          featuresByUser: { [USER_MANAGER]: ['staff.timesheets.projects.manage'] },
+          fixture: { timeProjects: [renamedProject] },
+        })
+        await expectAuthorized({ commandId: 'staff.timesheets.time_projects.update', operation: 'undo', logEntry, ...manageOnly })
+        await expectAuthorized({
+          commandId: 'staff.timesheets.time_projects.update',
+          operation: 'redo',
+          logEntry,
+          input: { id: PROJECT_A, name: 'Apollo Renamed' },
+          ...manageOnly,
+        })
+
+        // If a manager with rates.view later changed live hourlyRate, undoing the old rename would overwrite it -> 403
+        const driftedEnv = buildCtx({
+          userId: USER_MANAGER,
+          featuresByUser: { [USER_MANAGER]: ['staff.timesheets.projects.manage'] },
+          fixture: { timeProjects: [{ ...renamedProject, hourlyRate: '225.00' }] },
+        })
+        await expectDenied({ commandId: 'staff.timesheets.time_projects.update', operation: 'undo', logEntry, ...driftedEnv })
+      })
+    })
+
+    describe('resolveStaffReplayInputRecord', () => {
+      it('unwraps { __redoInput, undo } envelopes and falls back past empty {} / pure { undo } objects', () => {
+        expect(
+          resolveStaffReplayInputRecord(
+            { commandPayload: {} },
+            { __redoInput: { id: 'x' }, undo: { before: {} } },
+          ),
+        ).toEqual({ id: 'x' })
+
+        expect(
+          resolveStaffReplayInputRecord(
+            { commandPayload: { __redoInput: { id: 'from-log' }, undo: { before: {} } } },
+            {},
+          ),
+        ).toEqual({ id: 'from-log' })
+
+        expect(
+          resolveStaffReplayInputRecord(
+            { commandPayload: { __redoInput: { id: 'from-log' }, undo: { before: {} } } },
+            { undo: { before: {} } },
+          ),
+        ).toEqual({ id: 'from-log' })
+
+        expect(
+          resolveStaffReplayInputRecord(
+            { commandPayload: { undo: { before: {} } } },
+            { undo: { before: {} } },
+          ),
+        ).toBeNull()
+
+        expect(
+          resolveStaffReplayInputRecord(
+            { commandPayload: { __redoInput: { id: 'from-log' } } },
+            { id: 'direct-input' },
+          ),
+        ).toEqual({ id: 'direct-input' })
+      })
     })
   })
 })

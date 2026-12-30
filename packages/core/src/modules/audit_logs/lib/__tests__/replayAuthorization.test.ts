@@ -1,7 +1,11 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { authorizeAuditReplayWithEntityManager, isAuditReplayOrganizationAllowed } from '../replayAuthorization'
+import {
+  authorizeAuditReplayWithEntityManager,
+  isAuditReplayOrganizationAllowed,
+  isAuditReplayScopeAuthorized,
+} from '../replayAuthorization'
 
 const actorId = '11111111-1111-4111-8111-111111111111'
 
@@ -581,6 +585,77 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
           personalNullOrgSelfReplay: true,
         }),
       ).toBe(false)
+    })
+
+    it('rejects a null-log.tenantId row when resolvedScope targetTenantId belongs to another tenant (M2)', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.tenantId = null
+      harness.log.organizationId = null
+      harness.input.targetTenantId = 'other-tenant'
+      harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })
+
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+      await expect(
+        isAuditReplayScopeAuthorized({
+          em: harness.em,
+          rbac: {
+            loadAclWithEntityManager: harness.loadAclWithEntityManager,
+            userHasAllFeaturesWithEntityManager: harness.userHasAllFeaturesWithEntityManager,
+            resolveFeatureOrganizationAccessWithEntityManager: harness.resolveFeatureOrganizationAccessWithEntityManager,
+          },
+          auth: harness.input.auth,
+          log: harness.log,
+          scope: { filterIds: ['parent'], allowedIds: null },
+          organizationId: 'parent',
+          canReplayTenant: true,
+          selfFeature: harness.input.selfFeature,
+          tenantFeature: harness.input.tenantFeature,
+          targetTenantId: 'other-tenant',
+          targetOrganizationId: null,
+          isTenantWide: true,
+          useEntityManager: true,
+        }),
+      ).resolves.toBe(false)
+    })
+
+    it('requires live global superadmin when resolvedScope targetTenantId is null even if log.tenantId was backfilled (M2)', async () => {
+      const harness = createReplayHarness(action)
+      harness.log.tenantId = 'tenant'
+      harness.log.organizationId = 'parent'
+      harness.input.targetTenantId = null
+      harness.input.targetOrganizationId = 'parent'
+      harness.input.isTenantWide = false
+      harness.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: false,
+        features: [`audit_logs.${action}_self`, `audit_logs.${action}_tenant`],
+        organizations: null,
+      })
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: true,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
+      })
+
+      // Non-superadmin must be denied even with non-null targetOrganizationId and unrestricted tenant role
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+      expect(harness.loadAclWithEntityManager).toHaveBeenCalledWith(harness.em, actorId, {
+        tenantId: null,
+        organizationId: null,
+        tenantWide: true,
+      })
+
+      // Live global superadmin succeeds
+      harness.loadAclWithEntityManager.mockResolvedValue({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })
+      await expect(harness.authorize()).resolves.toBeUndefined()
     })
   })
 })

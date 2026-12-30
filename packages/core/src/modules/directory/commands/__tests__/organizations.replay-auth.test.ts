@@ -659,4 +659,238 @@ describe('directory.organizations replay authorization', () => {
       createHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx: fullCtx, logEntry: snapshotAfterOnlyLog }),
     ).resolves.toBeUndefined()
   })
+
+  it('allows org-restricted manager to redo name-only update after a historical child is soft-deleted or moved out of scope', async () => {
+    const parent = makeOrg(PARENT_ORG)
+    const deletedHistoricalChild = makeOrg(CHILD_ORG, {
+      parentId: null,
+      deletedAt: new Date('2026-10-01T00:00:00.000Z'),
+    })
+    const movedHistoricalChild = makeOrg(OTHER_ORG, {
+      parentId: ROOT_ORG,
+      deletedAt: null,
+    })
+    const { ctx } = makeContext({
+      orgs: [parent, deletedHistoricalChild, movedHistoricalChild],
+      allowedIds: [PARENT_ORG],
+      aclOrganizations: [PARENT_ORG],
+      managedOrganizationIds: [PARENT_ORG],
+    })
+    const nameOnlyUpdateLog: CommandUndoLogEntry = {
+      id: 'log-update-name-only',
+      commandId: 'directory.organizations.update',
+      resourceId: PARENT_ORG,
+      tenantId: TENANT_A,
+      commandPayload: {
+        __redoInput: { id: PARENT_ORG, name: 'Renamed Parent' },
+        undo: {
+          before: {
+            id: PARENT_ORG,
+            tenantId: TENANT_A,
+            name: 'Original Parent',
+            parentId: null,
+            childParents: [
+              { childId: CHILD_ORG, parentId: PARENT_ORG },
+              { childId: OTHER_ORG, parentId: PARENT_ORG },
+            ],
+          },
+          after: {
+            id: PARENT_ORG,
+            tenantId: TENANT_A,
+            name: 'Renamed Parent',
+            parentId: null,
+            childParents: [
+              { childId: CHILD_ORG, parentId: PARENT_ORG },
+              { childId: OTHER_ORG, parentId: PARENT_ORG },
+            ],
+          },
+        },
+      },
+    }
+
+    await expect(
+      updateHandler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: PARENT_ORG, name: 'Renamed Parent' },
+        ctx,
+        logEntry: nameOnlyUpdateLog,
+      }),
+    ).resolves.toBeUndefined()
+
+    // Also succeeds when input is omitted and resolved from commandPayload.__redoInput
+    await expect(
+      updateHandler.authorizeReplay!({
+        operation: 'redo',
+        input: {},
+        ctx,
+        logEntry: nameOnlyUpdateLog,
+      }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('allows org-restricted manager to redo delete after a historical child is soft-deleted or moved out of scope', async () => {
+    const target = makeOrg(PARENT_ORG, { parentId: null })
+    const deletedHistoricalChild = makeOrg(CHILD_ORG, {
+      parentId: null,
+      deletedAt: new Date('2026-10-01T00:00:00.000Z'),
+    })
+    const movedHistoricalChild = makeOrg(OTHER_ORG, {
+      parentId: ROOT_ORG,
+      deletedAt: null,
+    })
+    const { ctx } = makeContext({
+      orgs: [target, deletedHistoricalChild, movedHistoricalChild],
+      allowedIds: [PARENT_ORG],
+      aclOrganizations: [PARENT_ORG],
+      managedOrganizationIds: [PARENT_ORG],
+    })
+    const deleteLog: CommandUndoLogEntry = {
+      id: 'log-delete-historical-children',
+      commandId: 'directory.organizations.delete',
+      resourceId: PARENT_ORG,
+      tenantId: TENANT_A,
+      commandPayload: {
+        undo: {
+          before: {
+            id: PARENT_ORG,
+            tenantId: TENANT_A,
+            name: 'Parent',
+            parentId: null,
+            childParents: [
+              { childId: CHILD_ORG, parentId: PARENT_ORG },
+              { childId: OTHER_ORG, parentId: PARENT_ORG },
+            ],
+          },
+        },
+      },
+    }
+
+    await expect(
+      deleteHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx, logEntry: deleteLog }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('denies org-restricted manager redoing update that changes parentId or childIds to an out-of-scope organization', async () => {
+    const parent = makeOrg(PARENT_ORG, { parentId: null })
+    const child = makeOrg(CHILD_ORG, { parentId: PARENT_ORG })
+    const outOfScopeOrg = makeOrg(OTHER_ORG, { parentId: null })
+    const { ctx } = makeContext({
+      orgs: [parent, child, outOfScopeOrg],
+      allowedIds: [PARENT_ORG, CHILD_ORG],
+      aclOrganizations: [PARENT_ORG, CHILD_ORG],
+      managedOrganizationIds: [PARENT_ORG, CHILD_ORG],
+    })
+    const baseUpdateLog: CommandUndoLogEntry = {
+      id: 'log-update-hierarchy-redo',
+      commandId: 'directory.organizations.update',
+      resourceId: PARENT_ORG,
+      tenantId: TENANT_A,
+      commandPayload: {
+        undo: {
+          before: {
+            id: PARENT_ORG,
+            tenantId: TENANT_A,
+            name: 'Parent',
+            parentId: null,
+            childParents: [{ childId: CHILD_ORG, parentId: PARENT_ORG }],
+          },
+          after: {
+            id: PARENT_ORG,
+            tenantId: TENANT_A,
+            name: 'Parent',
+            parentId: null,
+            childParents: [{ childId: CHILD_ORG, parentId: PARENT_ORG }],
+          },
+        },
+      },
+    }
+
+    await expect(
+      updateHandler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: PARENT_ORG, parentId: OTHER_ORG },
+        ctx,
+        logEntry: baseUpdateLog,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      updateHandler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: PARENT_ORG, childIds: [CHILD_ORG, OTHER_ORG] },
+        ctx,
+        logEntry: baseUpdateLog,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('does not bypass org-hierarchy or tenant checks when ctx.systemActor is true alongside non-null ctx.auth', async () => {
+    const otherOrg = makeOrg(OTHER_ORG, { parentId: null })
+    const foreignOrg = makeOrg(CHILD_ORG, { tenant: { id: TENANT_B }, parentId: null })
+    const { ctx } = makeContext({
+      orgs: [makeOrg(PARENT_ORG), otherOrg, foreignOrg],
+      allowedIds: [PARENT_ORG],
+      aclOrganizations: [PARENT_ORG],
+      managedOrganizationIds: [PARENT_ORG],
+    })
+    ctx.systemActor = true
+
+    const outOfScopeLog: CommandUndoLogEntry = {
+      id: 'log-system-actor-with-auth-org',
+      commandId: 'directory.organizations.update',
+      resourceId: OTHER_ORG,
+      tenantId: TENANT_A,
+      commandPayload: {
+        undo: {
+          before: {
+            id: OTHER_ORG,
+            tenantId: TENANT_A,
+            name: 'Other',
+            parentId: null,
+            childParents: [],
+          },
+          after: {
+            id: OTHER_ORG,
+            tenantId: TENANT_A,
+            name: 'Other Renamed',
+            parentId: null,
+            childParents: [],
+          },
+        },
+      },
+    }
+    const foreignTenantLog: CommandUndoLogEntry = {
+      id: 'log-system-actor-with-auth-tenant',
+      commandId: 'directory.organizations.delete',
+      resourceId: CHILD_ORG,
+      tenantId: TENANT_B,
+      commandPayload: {
+        undo: {
+          before: {
+            id: CHILD_ORG,
+            tenantId: TENANT_B,
+            name: 'Foreign',
+            parentId: null,
+            childParents: [],
+          },
+        },
+      },
+    }
+
+    // resolveLockedOrganizationActorScope via authorizeReplay must NOT bypass checks
+    await expect(
+      updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: outOfScopeLog }),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      deleteHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: foreignTenantLog }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // resolveOrganizationActorScope via prepare must NOT bypass org-hierarchy or tenant checks
+    await expect(
+      updateHandler.prepare!({ id: OTHER_ORG, name: 'Hijacked' }, ctx),
+    ).rejects.toMatchObject({ status: 404 })
+    await expect(
+      deleteHandler.prepare!({ body: { id: CHILD_ORG }, query: {} }, ctx),
+    ).rejects.toMatchObject({ status: 404 })
+  })
 })

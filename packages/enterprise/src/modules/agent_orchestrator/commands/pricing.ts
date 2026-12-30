@@ -10,6 +10,8 @@ import {
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../lib/access/invokeDenial'
 import { AgentModelPriceSchedule } from '../data/entities'
@@ -29,6 +31,7 @@ export const RETIRE_PRICING_OVERRIDE_COMMAND_ID = 'agent_orchestrator.pricing.ov
 export const PRICING_OVERRIDE_RESOURCE_KIND = 'agent_orchestrator.price_override'
 export const PRICING_OVERRIDE_WRITE_FEATURES = ['agent_orchestrator.pricing.manage'] as const
 const RESOURCE_KIND = PRICING_OVERRIDE_RESOURCE_KIND
+const logger = createLogger('agent_orchestrator').child({ component: 'pricing-commands' })
 
 const createInputSchema = pricingOverrideCreateSchema.and(
   z.object({
@@ -92,7 +95,15 @@ async function hasLegacyTenantSuperAdminAccess(ctx: CommandRuntimeContext, tenan
   try {
     const acl = await loadInvokerAcl(ctx.container, invokerFromAuth(ctx.auth), { tenantId, organizationId: null })
     return acl.isSuperAdmin === true
-  } catch {
+  } catch (error) {
+    logger.warn('Failed to verify legacy tenant super admin access for price override', {
+      tenantId,
+      err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.pricing.legacy_superadmin_check_failed',
+    })
     return false
   }
 }

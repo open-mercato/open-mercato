@@ -5,6 +5,7 @@ import { actionLogBelongsToAuth, registerCommand } from '@open-mercato/shared/li
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
   CommandUndoLogEntry,
   ReplayRbacService,
 } from '@open-mercato/shared/lib/commands'
@@ -224,18 +225,64 @@ function normalizeForDeepComparison(value: unknown): unknown {
   return value
 }
 
-function isVisibilityOnlyInteractionDiff(before: InteractionSnapshot, after: InteractionSnapshot): boolean {
-  if (!before?.interaction || !after?.interaction) return false
-  const { visibility: beforeVisibility, ...beforeRest } = before.interaction
-  const { visibility: afterVisibility, ...afterRest } = after.interaction
-  if ((beforeVisibility ?? null) === (afterVisibility ?? null)) return false
-  if (!isDeepStrictEqual(normalizeForDeepComparison(beforeRest), normalizeForDeepComparison(afterRest))) {
+function interactionNonVisibilityFieldsEqual(left: InteractionSnapshot, right: InteractionSnapshot): boolean {
+  if (!left?.interaction || !right?.interaction) return false
+  const { visibility: _leftVisibility, ...leftRest } = left.interaction
+  const { visibility: _rightVisibility, ...rightRest } = right.interaction
+  if (!isDeepStrictEqual(normalizeForDeepComparison(leftRest), normalizeForDeepComparison(rightRest))) {
     return false
   }
   return isDeepStrictEqual(
-    normalizeForDeepComparison(before.custom ?? {}),
-    normalizeForDeepComparison(after.custom ?? {}),
+    normalizeForDeepComparison(left.custom ?? {}),
+    normalizeForDeepComparison(right.custom ?? {}),
   )
+}
+
+function isVisibilityOnlyInteractionDiff(before: InteractionSnapshot, after: InteractionSnapshot): boolean {
+  if (!before?.interaction || !after?.interaction) return false
+  if ((before.interaction.visibility ?? null) === (after.interaction.visibility ?? null)) return false
+  return interactionNonVisibilityFieldsEqual(before, after)
+}
+
+function resolveInteractionRedoInput(
+  logEntry: CommandUndoLogEntry,
+  input?: unknown,
+): Record<string, unknown> | null {
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const record = input as Record<string, unknown>
+    const keys = Object.keys(record)
+    if (keys.length > 0) {
+      if ('__redoInput' in record) {
+        const nested = record.__redoInput
+        if (nested && typeof nested === 'object' && !Array.isArray(nested) && Object.keys(nested).length > 0) {
+          return nested as Record<string, unknown>
+        }
+      } else if (!(keys.length === 1 && keys[0] === 'undo')) {
+        return record
+      }
+    }
+  }
+  const commandPayload = logEntry.commandPayload
+  if (commandPayload && typeof commandPayload === 'object' && !Array.isArray(commandPayload)) {
+    const stored = (commandPayload as Record<string, unknown>).__redoInput
+    if (stored && typeof stored === 'object' && !Array.isArray(stored) && Object.keys(stored).length > 0) {
+      return stored as Record<string, unknown>
+    }
+  }
+  return null
+}
+
+function isVisibilityOnlyRedoInput(
+  redoInput: Record<string, unknown> | null,
+  expectedId: string,
+): boolean {
+  if (!redoInput) return true
+  for (const [key, value] of Object.entries(redoInput)) {
+    if (value === undefined) continue
+    if (key !== 'id' && key !== 'visibility') return false
+  }
+  if (redoInput.id !== undefined && redoInput.id !== expectedId) return false
+  return true
 }
 
 type ReplayInteractionState = {
@@ -247,12 +294,14 @@ type ReplayInteractionState = {
 async function evaluateInteractionReplayAccess(
   kind: InteractionReplayPolicyKind,
   params: {
+    operation: CommandReplayOperation
+    input?: unknown
     ctx: CommandRuntimeContext
     logEntry: CommandUndoLogEntry
     em: EntityManager
   },
 ): Promise<boolean> {
-  const { ctx, logEntry, em } = params
+  const { operation, input, ctx, logEntry, em } = params
   if (ctx.systemActor === true && !ctx.auth) return true
   const actorSub = readNonEmptyString(ctx.auth?.sub)
   if (!ctx.auth || !actorSub) return false
@@ -307,7 +356,7 @@ async function evaluateInteractionReplayAccess(
         em,
         CustomerInteraction,
         { id: interactionId, tenantId, organizationId },
-        undefined,
+        { populate: ['entity'] },
         scope,
       )
     : null
@@ -348,15 +397,24 @@ async function evaluateInteractionReplayAccess(
   if (
     kind === 'update' &&
     ctx.auth.isApiKey !== true &&
+    liveRow !== null &&
+    liveRow.deletedAt == null &&
     beforeSnapshot !== null &&
     afterSnapshot !== null &&
     beforeState !== null &&
     afterState !== null &&
     states.every((state) => state.interactionType === 'email' && state.authorUserId === actorSub) &&
     isVisibilityOnlyInteractionDiff(beforeSnapshot, afterSnapshot) &&
+    (operation !== 'redo' || isVisibilityOnlyRedoInput(resolveInteractionRedoInput(logEntry, input), liveRow.id)) &&
     (await hasLiveInteractionReplayFeatures(ctx, em, ['customers.email.compose'], scope))
   ) {
-    return true
+    const liveSnapshot = await buildInteractionSnapshot(em, liveRow)
+    if (
+      interactionNonVisibilityFieldsEqual(liveSnapshot, beforeSnapshot) &&
+      interactionNonVisibilityFieldsEqual(liveSnapshot, afterSnapshot)
+    ) {
+      return true
+    }
   }
 
   if (
@@ -389,6 +447,8 @@ export async function authorizeInteractionReplay(
   kind: InteractionReplayPolicyKind,
 ): Promise<void> {
   const allowed = await evaluateInteractionReplayAccess(kind, {
+    operation: params.operation,
+    input: params.input,
     ctx: params.ctx,
     logEntry: params.logEntry,
     em: resolveReplayEm(params.ctx),
@@ -568,22 +628,10 @@ async function prepareInteractionSnapshot(id: string, ctx: CommandRuntimeContext
   return snapshot ? { before: snapshot } : {}
 }
 
-async function loadInteractionSnapshot(
+async function buildInteractionSnapshot(
   em: EntityManager,
-  id: string,
-  ctx?: CommandRuntimeContext,
-  lockForUpdate = false,
-): Promise<InteractionSnapshot | null> {
-  const interaction = lockForUpdate && ctx
-    ? await findInteractionForWrite(em, ctx, { id }, true)
-    : await findOneWithDecryption(
-      em,
-      CustomerInteraction,
-      { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
-      { populate: ['entity'] },
-    )
-  if (!interaction) return null
-  if (ctx) await ensureInteractionMutationAccess(ctx, em, interaction)
+  interaction: CustomerInteraction,
+): Promise<InteractionSnapshot> {
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: INTERACTION_ENTITY_ID,
     recordId: interaction.id,
@@ -632,6 +680,25 @@ async function loadInteractionSnapshot(
     },
     custom,
   }
+}
+
+async function loadInteractionSnapshot(
+  em: EntityManager,
+  id: string,
+  ctx?: CommandRuntimeContext,
+  lockForUpdate = false,
+): Promise<InteractionSnapshot | null> {
+  const interaction = lockForUpdate && ctx
+    ? await findInteractionForWrite(em, ctx, { id }, true)
+    : await findOneWithDecryption(
+      em,
+      CustomerInteraction,
+      { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
+      { populate: ['entity'] },
+    )
+  if (!interaction) return null
+  if (ctx) await ensureInteractionMutationAccess(ctx, em, interaction)
+  return buildInteractionSnapshot(em, interaction)
 }
 
 async function setInteractionCustomFields(

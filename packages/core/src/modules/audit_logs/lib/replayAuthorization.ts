@@ -34,6 +34,7 @@ export type ReplayAuthorizationInput = {
   selfFeature: string
   tenantFeature: string
   unavailableMessage: string
+  targetTenantId?: string | null
   targetOrganizationId?: string | null
   isTenantWide?: boolean
   personalNullOrgSelfReplay?: boolean
@@ -51,6 +52,7 @@ export type AuditReplayScopeCheckInput = {
   canReplayTenant: boolean
   selfFeature: string
   tenantFeature: string
+  targetTenantId?: string | null
   targetOrganizationId?: string | null
   isTenantWide?: boolean
   personalNullOrgSelfReplay?: boolean
@@ -236,7 +238,27 @@ export async function isAuditReplayScopeAuthorized(
 ): Promise<boolean> {
   if (isExplicitlyEmptyOrganizationScope(input.scope)) return false
 
-  const tenantId = normalizeScopeString(input.auth.tenantId)
+  const actorTenantId = normalizeScopeString(input.auth.tenantId)
+  const effectiveTargetTenantId = input.targetTenantId !== undefined
+    ? normalizeScopeString(input.targetTenantId)
+    : (input.log.tenantId !== undefined
+        ? normalizeScopeString(input.log.tenantId)
+        : actorTenantId)
+  if (effectiveTargetTenantId !== null && effectiveTargetTenantId !== actorTenantId) {
+    return false
+  }
+
+  const tenantId = effectiveTargetTenantId
+  const useEntityManager = input.useEntityManager === true
+  if (!tenantId) {
+    return isLiveGlobalSuperAdmin({
+      rbac: input.rbac,
+      em: input.em,
+      useEntityManager,
+      userId: input.auth.sub,
+    })
+  }
+
   const effectiveTargetOrganizationId = input.targetOrganizationId !== undefined
     ? normalizeScopeString(input.targetOrganizationId)
     : normalizeScopeString(input.log.organizationId)
@@ -245,24 +267,15 @@ export async function isAuditReplayScopeAuthorized(
   )
   const effectivePersonalNullOrgSelfReplay = Boolean(
     input.personalNullOrgSelfReplay === true
+    && !effectiveTargetOrganizationId
     && input.isTenantWide !== true
     && actionLogBelongsToAuth(input.log, input.auth),
   )
   const effectiveIsTenantWide = !effectivePersonalNullOrgSelfReplay && Boolean(
     input.isTenantWide === true || !effectiveTargetOrganizationId,
   )
-  const useEntityManager = input.useEntityManager === true
 
   if (input.includeDeletedOrganization === true) {
-    if (!tenantId) {
-      return isLiveGlobalSuperAdmin({
-        rbac: input.rbac,
-        em: input.em,
-        useEntityManager,
-        userId: input.auth.sub,
-      })
-    }
-
     const access = await resolveCombinedAuditFeatureAccess({
       rbac: input.rbac,
       em: input.em,
@@ -334,15 +347,6 @@ export async function isAuditReplayScopeAuthorized(
   }
 
   if (effectiveIsTenantWide) {
-    if (!tenantId) {
-      return isLiveGlobalSuperAdmin({
-        rbac: input.rbac,
-        em: input.em,
-        useEntityManager,
-        userId: input.auth.sub,
-      })
-    }
-
     const access = await resolveCombinedAuditFeatureAccess({
       rbac: input.rbac,
       em: input.em,
@@ -445,7 +449,15 @@ export async function authorizeAuditReplayWithEntityManager(
   if (log.actorUserId && !actionLogBelongsToAuth(log, input.auth) && !canReplayTenant) {
     throw unavailable()
   }
-  if (log.tenantId && log.tenantId !== (input.auth.tenantId ?? null)) {
+  const actorTenantId = normalizeScopeString(input.auth.tenantId)
+  const logTenantId = normalizeScopeString(log.tenantId)
+  if (logTenantId !== null && logTenantId !== actorTenantId) {
+    throw unavailable()
+  }
+  const effectiveTargetTenantId = input.targetTenantId !== undefined
+    ? normalizeScopeString(input.targetTenantId)
+    : (log.tenantId !== undefined ? logTenantId : actorTenantId)
+  if (effectiveTargetTenantId !== null && effectiveTargetTenantId !== actorTenantId) {
     throw unavailable()
   }
 
@@ -470,6 +482,7 @@ export async function authorizeAuditReplayWithEntityManager(
     canReplayTenant,
     selfFeature: input.selfFeature,
     tenantFeature: input.tenantFeature,
+    targetTenantId: input.targetTenantId,
     targetOrganizationId: input.targetOrganizationId,
     isTenantWide: input.isTenantWide,
     personalNullOrgSelfReplay: input.personalNullOrgSelfReplay,

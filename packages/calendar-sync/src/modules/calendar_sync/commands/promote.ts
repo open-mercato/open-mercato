@@ -10,6 +10,7 @@ import {
   type CommandRuntimeContext,
   type CommandUndoLogEntry,
 } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -68,9 +69,24 @@ function readStoredPromoteInput(
     logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
       ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
       : null
-  const candidate = operation === 'redo' ? (input ?? fromLog) : fromLog
-  const parsed = calendarExternalEventPromoteSchema.safeParse(candidate)
-  return parsed.success ? parsed.data : null
+  let parsedLog: PromoteCommandInput | null = null
+  if (fromLog !== null && fromLog !== undefined) {
+    const logResult = calendarExternalEventPromoteSchema.safeParse(fromLog)
+    if (!logResult.success) return null
+    parsedLog = logResult.data
+  }
+  if (operation !== 'redo') {
+    return parsedLog
+  }
+  let parsedInput: PromoteCommandInput | null = null
+  if (input !== null && input !== undefined) {
+    const inputResult = calendarExternalEventPromoteSchema.safeParse(input)
+    if (!inputResult.success) return null
+    parsedInput = inputResult.data
+  }
+  const consistent = resolveConsistentId([parsedInput?.externalEventId, parsedLog?.externalEventId])
+  if (!consistent.ok) return null
+  return parsedInput ?? parsedLog
 }
 
 function resolveConsistentId(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
@@ -110,6 +126,15 @@ async function evaluatePromoteReplayAccess(params: {
   }
   const tenantId = tenantIdRes.value
   const organizationId = orgIdRes.value
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
+  if (!actorTenantId || actorTenantId !== tenantId) return false
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
+    return false
+  }
 
   try {
     ensureTenantScope(ctx, tenantId)
