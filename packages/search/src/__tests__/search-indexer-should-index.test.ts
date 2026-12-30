@@ -41,8 +41,18 @@ function makeModuleConfigs(entity: Partial<SearchEntityConfig>): SearchModuleCon
 function makeQueryEngine(items: Record<string, unknown>[]): QueryEngine {
   return {
     query: jest.fn(async (_entity, opts) => {
-      const wantedId = (opts?.filters as { id?: string } | undefined)?.id
-      const matched = wantedId ? items.filter((item) => item.id === wantedId) : items
+      const idFilter = (opts?.filters as { id?: string | { $in?: string[]; $gt?: string } } | undefined)?.id
+      let matched = items
+      if (typeof idFilter === 'string') {
+        matched = items.filter((item) => item.id === idFilter)
+      } else if (idFilter && typeof idFilter === 'object') {
+        if (Array.isArray(idFilter.$in)) {
+          const wanted = new Set(idFilter.$in)
+          matched = items.filter((item) => typeof item.id === 'string' && wanted.has(item.id))
+        } else if (typeof idFilter.$gt === 'string') {
+          matched = items.filter((item) => typeof item.id === 'string' && item.id > idFilter.$gt!)
+        }
+      }
       return { items: matched, total: matched.length } as QueryResult
     }),
   }
