@@ -342,11 +342,14 @@ The unified AI runtime picks the first configured provider from `llmProviderRegi
 At least one MUST be set, else the runtime throws `AiModelFactoryError` (`code: 'no_provider_configured'`) on first invocation. Full matrix: `/framework/ai-assistant/overview`.
 
 **baseURL override hierarchy** (highest to lowest priority for a given call):
-1. `baseUrlOverride` on `runAiAgentText` / `runAiAgentObject` — programmatic callers only (R6: no HTTP exposure before Phase 4a).
-2. `<MODULE>_AI_BASE_URL` env (e.g. `CATALOG_AI_BASE_URL`) — module-scoped override.
-3. `AiAgentDefinition.defaultBaseUrl` — agent-level default.
-4. `<PROVIDER>_BASE_URL` env (e.g. `OPENAI_BASE_URL`, `OPENROUTER_BASE_URL`) — preset env override.
-5. Preset `baseURL` (e.g. `https://openrouter.ai/api/v1`) — hard-coded default.
+1. `requestOverride.baseURL` (HTTP dispatcher) — gated by `allowRuntimeOverride !== false`.
+2. `baseUrlOverride` on `runAiAgentText` / `runAiAgentObject` — programmatic callers only.
+3. `agentOverride.baseURL` (per-agent DB row) — gated by `allowRuntimeOverride !== false`.
+4. `AiAgentDefinition.defaultBaseUrl` — agent-level default.
+5. `tenantOverride.baseURL` (org/tenant DB default) — gated by `allowRuntimeOverride !== false`.
+6. `<MODULE>_AI_BASE_URL` env (e.g. `CATALOG_AI_BASE_URL`) — module-scoped override.
+7. `<PROVIDER>_BASE_URL` env (e.g. `OPENAI_BASE_URL`, `OPENROUTER_BASE_URL`) — preset env override.
+8. Preset `baseURL` (e.g. `https://openrouter.ai/api/v1`) — hard-coded default.
 
 Process-wide defaults (Phase 0 of spec
 `2026-04-27-ai-agents-provider-model-baseurl-overrides`):
@@ -367,7 +370,7 @@ Per-module overrides (Phase 1 of the same spec — agent-default provider + per-
 
 Azure is a **native** Responses-API adapter, not an OpenAI-compatible preset: [`apps/docs/docs/framework/ai-assistant/settings.mdx`](../../apps/docs/docs/framework/ai-assistant/settings.mdx#azure-openai-native-responses-api-adapter).
 
-All new callers MUST use `createModelFactory(container)` from `@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory` — never inline provider SDK calls (`createAnthropic`, `createOpenAI`, `createGoogleGenerativeAI`). The factory enforces the resolution order (caller override → `OM_AI_<MODULE>_MODEL` → `agentDefaultModel` → `OM_AI_MODEL` → provider default) and throws the documented `AiModelFactoryError` codes when misconfigured. See **Model Resolution** below.
+All new callers MUST use `createModelFactory(container)` from `@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory` — never inline provider SDK calls (`createAnthropic`, `createOpenAI`, `createGoogleGenerativeAI`). The factory enforces the "most specific wins" resolution order (`requestOverride` → `callerOverride` → per-agent DB `agentOverride` → `agentDefaultModel` → org/tenant DB `tenantOverride` → `OM_AI_<MODULE>_MODEL` → `OM_AI_MODEL` → provider default) and throws the documented `AiModelFactoryError` codes when misconfigured. See **Model Resolution** below.
 
 Operator-defined allowlist (Phase 1780-5) — the ULTIMATE constraint that clips every other source. When set, the settings UI and chat-UI `<ModelPicker>` only offer the allowed values, the dispatcher rejects out-of-allowlist `?provider=`/`?model=` params with typed 400 errors, and the model-factory swaps to a safe pair (with `console.warn` and an `allowlistFallback` resolution field) whenever an agent default, tenant override, or higher-priority source is blocked.
 
@@ -480,29 +483,29 @@ and the agent-runtime's inline `resolveAgentModel`. Do NOT reintroduce ad-hoc
 `createAnthropic` / `createOpenAI` / `createGoogleGenerativeAI` lookups in new
 modules — route them through the factory instead.
 
-Resolution order (highest precedence first):
+Resolution order ("most specific wins", highest precedence first):
 
-1. `callerOverride` (non-empty string) — typically `runAiAgentText({ modelOverride })`.
-2. `OM_AI_<MODULE>_MODEL` env variable (uppercased from `moduleId`) —
-   e.g. `OM_AI_INBOX_OPS_MODEL`, `OM_AI_CATALOG_MODEL`. Internal convention;
-   no need to enumerate each one in `.env.example`.
-3. `agentDefaultModel` (typically `AiAgentDefinition.defaultModel`).
-4. `OM_AI_MODEL` env (Phase 0 of spec
+1. `requestOverride` (HTTP query params `?provider=` / `?model=` / `?baseUrl=`) — gated by `allowRuntimeOverride !== false`.
+2. `callerOverride` / `providerOverride` / `baseUrlOverride` — programmatic per-call overrides (e.g. `runAiAgentText({ modelOverride })`).
+3. `agentOverride` — per-agent DB row (`AiAgentRuntimeOverride` with `agentId !== null`), gated by `allowRuntimeOverride !== false`.
+4. `agentDefaultModel` / `agentDefaultProvider` / `agentDefaultBaseUrl` — explicitly pinned on the agent definition (including UI-defined agents).
+5. `tenantOverride` — org/tenant DB default (`AiAgentRuntimeOverride` with `agentId: null`), gated by `allowRuntimeOverride !== false`.
+6. `OM_AI_<MODULE>_MODEL` / `OM_AI_<MODULE>_PROVIDER` env variables (uppercased from `moduleId`, with legacy `<MODULE>_AI_*` fallbacks) — e.g. `OM_AI_INBOX_OPS_MODEL`, `OM_AI_CATALOG_MODEL`.
+7. `OM_AI_MODEL` / `OM_AI_PROVIDER` env (Phase 0 of spec
    `2026-04-27-ai-agents-provider-model-baseurl-overrides`). Plain id
    uses the resolved provider; slash-qualified id (`openai/gpt-5-mini`)
    consumes the provider axis at the same step.
-5. The configured provider's own default (`llmProvider.defaultModel`).
+8. The configured provider's own default (`llmProvider.defaultModel`).
 
-The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigured`. Phase 1 generalizes the seed walk so every model-axis source contributes a slash hint and plain-provider sources sit between them (highest priority first):
+The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigured` in the same 8-tier order (slash-prefix hint beats plain provider at the same tier):
 
-1. Slash-prefix from `callerOverride` (Phase 1).
-2. `providerOverride` — request-time provider override on `runAiAgentText` / `runAiAgentObject` (Phase 1).
-3. Slash-prefix from `OM_AI_<MODULE>_MODEL` (legacy `<MODULE>_AI_MODEL`) (Phase 1).
-4. `OM_AI_<MODULE>_PROVIDER` env (legacy `<MODULE>_AI_PROVIDER`) (Phase 1).
-5. Slash-prefix from `agentDefaultModel` (Phase 1).
-6. `agentDefaultProvider` — `AiAgentDefinition.defaultProvider` (Phase 1).
-7. Slash-prefix from `OM_AI_MODEL` (Phase 0).
-8. `OM_AI_PROVIDER` env (Phase 0).
+1. Slash-prefix from `requestOverride.modelId` / `requestOverride.providerId` (gated by `allowRuntimeOverride`).
+2. Slash-prefix from `callerOverride` / `providerOverride`.
+3. Slash-prefix from `agentOverride.modelId` / `agentOverride.providerId` (gated by `allowRuntimeOverride`).
+4. Slash-prefix from `agentDefaultModel` / `agentDefaultProvider`.
+5. Slash-prefix from `tenantOverride.modelId` / `tenantOverride.providerId` (gated by `allowRuntimeOverride`).
+6. Slash-prefix from `OM_AI_<MODULE>_MODEL` / `OM_AI_<MODULE>_PROVIDER` (legacy `<MODULE>_AI_*`).
+7. Slash-prefix from `OM_AI_MODEL` / `OM_AI_PROVIDER`.
 
 Provider-only preferences can fall through when the named provider is registered but unconfigured. Provider/model pairs are atomic: slash-qualified model ids and same-source provider/model settings fail closed when their provider is unconfigured, instead of sending a provider-specific model id to a different provider.
 

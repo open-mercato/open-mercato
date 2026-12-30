@@ -241,15 +241,16 @@ export class AiPendingAction {
 }
 
 /**
- * Per-tenant runtime override row that controls which provider, model, and
- * base URL the AI runtime uses for a given agent (or all agents when
- * `agent_id` is null).
+ * Org/tenant-scoped runtime override row that controls which provider, model,
+ * and base URL the AI runtime uses for a specific agent (`agent_id` set) or as
+ * the default for the `(tenant_id, organization_id)` scope (`agent_id` null).
  *
- * Resolution at query time: a non-null `agent_id` row takes precedence over
- * a null `agent_id` (tenant-wide) row for the same `(tenant_id,
- * organization_id)` scope. All value columns are nullable — an admin can
- * override just the provider, just the model, or any subset. A null value
- * means "inherit from the next source in the factory resolution chain."
+ * Precedence follows "most specific wins": a per-agent row (`agent_id` set)
+ * overrides an agent's declared `defaultProvider`/`defaultModel`, whereas the
+ * scope default row (`agent_id` null) applies beneath explicit agent defaults
+ * and above module/global env defaults. All value columns are nullable — an
+ * admin can override just the provider, just the model, or any subset. A null
+ * value means "inherit from the next source in the factory resolution chain."
  *
  * Soft-delete via `deleted_at` so the unique partial index and audit trail
  * remain intact across upsert operations.

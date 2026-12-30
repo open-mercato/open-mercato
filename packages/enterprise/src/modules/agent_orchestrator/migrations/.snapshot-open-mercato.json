@@ -7312,6 +7312,23 @@
           "enumItems": [],
           "mappedType": "json"
         },
+        "input_attachments": {
+          "name": "input_attachments",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "input_tokens": {
           "name": "input_tokens",
           "type": "int",
