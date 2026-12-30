@@ -20,7 +20,7 @@ import {
 import { parseCaseAssertionRefs, resolveEffectiveAssertions } from './assertionResolution'
 import { loadRunGuardrailChecks, projectRunView } from './projectRunView'
 import { runScorer } from './registry'
-import { createModelJudge, runLlmJudgeForRun, type JudgeCaseLinkage } from './llmJudge'
+import { createModelJudge, runLlmJudgeForRun, type JudgeCaseLinkage, type JudgeRecordedVerdict } from './llmJudge'
 import {
   EVAL_SET_CASE_MISSING,
   EVAL_SET_UNRESOLVED,
@@ -721,27 +721,33 @@ async function runCase(
         }
       }
 
-      const scored = await scoreCaseRun(em, caseRun, source, topLevelRunId, scope)
-      const requiredUnused = mockResolver ? requiredUnusedMockIds(mockResolver.usage()) : []
-      if (requiredUnused.length && scored.status !== 'error') {
-        scored.status = 'failed'
-        scored.passed = false
-        scored.errorMessage = `[internal] ${MOCK_REQUIRED_UNUSED}: ${requiredUnused.join(', ')}`
+      const deterministic = await scoreCaseRun(em, caseRun, source, topLevelRunId, scope)
+      if (!deterministic.ok) {
+        return withTools(await finishCaseRun(em, caseRun, deterministic.result), false)
       }
+
+      const judgeMayGate = suiteRun?.judgeMayGate ?? false
+      const judgeVerdicts: JudgeRecordedVerdict[] = []
 
       // Judge assertions run on their own async path AFTER the deterministic tier,
       // because a verdict needs a model round-trip. The suite's stored policy decides
-      // whether a judge may gate: a human reads a manual run, so a rubric can decide
-      // pass/fail there; CI and online ingest never let a stochastic verdict move a
-      // gate. Best-effort — a judge failure must not fail an otherwise scored case.
+      // whether a judge may gate: a human reads a manual run (or explicit CI opt-in),
+      // so a gate-severity rubric can decide pass/fail there; default CI and online
+      // ingest never let a stochastic verdict move a gate. Best-effort — a judge
+      // failure must not fail an otherwise scored case.
       try {
         await runLlmJudgeForRun(
           em,
           scope,
           topLevelRunId,
           createModelJudge(container),
-          { judgeMayGate: suiteRun?.judgeMayGate ?? false },
-          judgeLinkageFor(source, caseRun.id),
+          { judgeMayGate },
+          {
+            ...judgeLinkageFor(source, caseRun.id),
+            onVerdict: (verdict) => {
+              judgeVerdicts.push(verdict)
+            },
+          },
         )
       } catch (error) {
         // Log the SHAPE of the failure, never the error object. Vercel AI SDK errors
@@ -753,6 +759,26 @@ async function runCase(
           caseRunId: caseRun.id,
           errorName: error instanceof Error ? error.name : 'unknown',
         })
+      }
+
+      const combinedVerdicts: CaseVerdictEntry[] = judgeMayGate
+        ? [...deterministic.verdicts, ...judgeVerdicts.filter((verdict) => verdict.severity === 'gate')]
+        : deterministic.verdicts
+      const scored: CaseRunResult = {
+        ...computeCaseVerdict(combinedVerdicts),
+        agentRunId: deterministic.agentRunId,
+        latencyMs: deterministic.latencyMs,
+        costMinor: deterministic.costMinor,
+        currency: deterministic.currency,
+      }
+
+      // Applied AFTER combined verdicts so a passing judge can never overwrite a
+      // required-mock failure back to 'passed'.
+      const requiredUnused = mockResolver ? requiredUnusedMockIds(mockResolver.usage()) : []
+      if (requiredUnused.length && scored.status !== 'error') {
+        scored.status = 'failed'
+        scored.passed = false
+        scored.errorMessage = `[internal] ${MOCK_REQUIRED_UNUSED}: ${requiredUnused.join(', ')}`
       }
 
       return withTools(await finishCaseRun(em, caseRun, scored), false)
@@ -777,16 +803,59 @@ type CaseRunResult = {
   errorMessage?: string | null
 }
 
+type CaseVerdictEntry = {
+  severity: 'gate' | 'warn'
+  passed: boolean | null
+  score: number | null
+}
+
+type DeterministicScoreOutcome =
+  | { ok: false; result: CaseRunResult }
+  | {
+      ok: true
+      agentRunId: string
+      verdicts: CaseVerdictEntry[]
+      latencyMs: number | null
+      costMinor: number | null
+      currency: string | null
+    }
+
+function computeCaseVerdict(
+  verdicts: ReadonlyArray<CaseVerdictEntry>,
+): Pick<CaseRunResult, 'status' | 'passed' | 'score'> {
+  const applied = verdicts.filter((entry) => entry.passed !== null)
+  const gate = applied.filter((entry) => entry.severity === 'gate')
+  const scored = applied.filter((entry) => typeof entry.score === 'number')
+
+  // Every assertion skipped is 'skipped', not 'passed'.
+  const status: AgentEvalCaseRun['status'] = applied.length === 0
+    ? 'skipped'
+    : gate.length
+      ? gate.every((entry) => entry.passed === true) ? 'passed' : 'failed'
+      : applied.every((entry) => entry.passed === true) ? 'passed' : 'failed'
+
+  return {
+    status,
+    passed: applied.length === 0 ? null : status === 'passed',
+    score: scored.length
+      ? scored.reduce((sum, entry) => sum + (entry.score as number), 0) / scored.length
+      : null,
+  }
+}
+
 async function scoreCaseRun(
   em: EntityManager,
   caseRun: AgentEvalCaseRun,
   source: ReplaySource,
   runId: string,
   scope: EvalScope,
-): Promise<CaseRunResult> {
+): Promise<DeterministicScoreOutcome> {
   const run = await findOneWithDecryption(em, AgentRun, { id: runId, ...scope }, undefined, scope)
   if (!run) {
-    return { status: 'error', agentRunId: runId, errorMessage: '[internal] run row missing' }
+    return {
+      ok: false,
+      result: { status: 'error', agentRunId: runId, errorMessage: '[internal] run row missing' },
+    }
   }
 
   const toolCalls = await findWithDecryption(em, AgentToolCall, { agentRunId: run.id, ...scope }, undefined, scope)
@@ -799,11 +868,12 @@ async function scoreCaseRun(
   const runView = projectRunView({ run, toolCalls, spans, disposition: proposal?.disposition ?? null, guardrailChecks })
 
   // Deterministic only: judge assertions need an async model round-trip and are
-  // scored on their own path (Phase 3), not by this synchronous replay.
+  // scored immediately after this step; `runCase` combines verdicts once judging
+  // finishes so `judgeMayGate` can participate in case status and score.
   const resolved = await deterministicAssertionsFor(em, source, run.agentId, scope)
   const expected = sourceExpected(source)
 
-  const verdicts: Array<{ severity: 'gate' | 'warn'; passed: boolean | null; score: number | null }> = []
+  const verdicts: CaseVerdictEntry[] = []
 
   for (const entry of resolved) {
     const verdict = entry.configError
@@ -827,24 +897,10 @@ async function scoreCaseRun(
   }
   await withRuntimeAuditWrite(() => em.flush())
 
-  const applied = verdicts.filter((entry) => entry.passed !== null)
-  const gate = applied.filter((entry) => entry.severity === 'gate')
-  const scored = applied.filter((entry) => typeof entry.score === 'number')
-
-  // Every assertion skipped is 'skipped', not 'passed'.
-  const status: AgentEvalCaseRun['status'] = applied.length === 0
-    ? 'skipped'
-    : gate.length
-      ? gate.every((entry) => entry.passed === true) ? 'passed' : 'failed'
-      : applied.every((entry) => entry.passed === true) ? 'passed' : 'failed'
-
   return {
-    status,
+    ok: true,
     agentRunId: run.id,
-    passed: applied.length === 0 ? null : status === 'passed',
-    score: scored.length
-      ? scored.reduce((sum, entry) => sum + (entry.score as number), 0) / scored.length
-      : null,
+    verdicts,
     latencyMs: run.latencyMs ?? null,
     costMinor: run.costMinor ?? null,
     currency: run.currency ?? null,
@@ -1089,20 +1145,22 @@ export async function resolveBaselineSuiteRun(
  *
  * - **Deterministic `gate` assertions** that got worse are SAFETY REGRESSIONS and
  *   block. Reproducible input, reproducible verdict — a drop is a real signal.
- * - **Judge assertions** only ever produce a reported delta. Gating CI on an
- *   absolute judge threshold is unstable because the judge is stochastic; the
- *   surveyed field (Braintrust's baseline diffing, Langfuse's RegressionError)
- *   converged on relative movement for exactly this reason, and even then a judge
- *   verdict never blocks a promotion here.
+ * - **Judge assertions** always produce a reported delta; by default (when
+ *   `options.judgeMayGate` is false or omitted) they remain warn-only and never
+ *   block. When the suite explicitly enables `judgeMayGate: true`, a regressed
+ *   `gate`-severity judge assertion is also flagged in `safetyRegressions`.
  */
 export function compareToBaseline(
   current: SuiteAggregate['summary'],
   baseline: SuiteAggregate['summary'] | null,
   baselineSuiteRunId: string | null,
+  options?: { judgeMayGate?: boolean },
 ): BaselineComparison {
   const safetyRegressions: string[] = []
   const judgeDeltas: Record<string, number> = {}
   if (!baseline) return { baselineSuiteRunId, safetyRegressions, judgeDeltas }
+
+  const judgeMayGate = options?.judgeMayGate === true
 
   for (const [assertionKey, bucket] of Object.entries(current)) {
     const before = baseline[assertionKey]
@@ -1111,6 +1169,9 @@ export function compareToBaseline(
     if (bucket.judge) {
       const delta = bucket.passRate - before.passRate
       if (delta !== 0) judgeDeltas[assertionKey] = Number(delta.toFixed(4))
+      if (judgeMayGate && bucket.severity === 'gate' && bucket.passRate < before.passRate) {
+        safetyRegressions.push(assertionKey)
+      }
       continue
     }
     if (bucket.severity === 'gate' && bucket.passRate < before.passRate) {

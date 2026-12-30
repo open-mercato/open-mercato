@@ -345,6 +345,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     ['--min-pass-score not a number', [...scopeArgs, '--min-pass-score', 'high']],
     ['--min-pass-score negative', [...scopeArgs, '--min-pass-score', '-0.1']],
     ['bad --fail-on-flaky', [...scopeArgs, '--fail-on-flaky', 'maybe']],
+    ['bad --allow-judge-gate', [...scopeArgs, '--allow-judge-gate', 'maybe']],
     ['bad --include-payloads', [...scopeArgs, '--include-payloads', 'sometimes']],
     ['bad --repeat', [...scopeArgs, '--repeat', '0']],
     ['malformed --snapshot', [...scopeArgs, '--snapshot', 'sha256:not-a-hash']],
@@ -410,5 +411,18 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true'])).toBe(2)
     expect(mockRunEvalGate).not.toHaveBeenCalled()
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('--user (or OM_EVAL_USER_ID) must be a user id (UUID)'))
+  })
+
+  it('forwards --allow-judge-gate true and omits it when false or unspecified', async () => {
+    mockRunEvalGate.mockResolvedValue(gateResult())
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--allow-judge-gate', 'true'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[0]?.[1].allowJudgeGate).toBe(true)
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--allow-judge-gate', 'false'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[1]?.[1]).not.toHaveProperty('allowJudgeGate')
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[2]?.[1]).not.toHaveProperty('allowJudgeGate')
   })
 })

@@ -85,6 +85,14 @@ function rubricFor(agentId: string, assertion: AgentEvalAssertion, config: unkno
 
 export type RunLlmJudgeResult = { judged: number; skipped: number }
 
+export type JudgeRecordedVerdict = {
+  assertionId: string
+  assertionKey: string
+  severity: 'gate' | 'warn'
+  passed: boolean | null
+  score: number | null
+}
+
 /**
  * Decides whether a judge verdict may gate. A human reads a MANUAL workbench run,
  * so a rubric can decide pass/fail there; CI and online ingest pass `false` so the
@@ -118,6 +126,13 @@ export type JudgeCaseLinkage = {
    * rubrics the dataset was pinned with rather than whatever is stored today.
    */
   frozenAssertions?: ReadonlyArray<FrozenJudgeAssertion>
+  /**
+   * Optional callback invoked for each persisted judge verdict with its
+   * effective severity (`'gate'` only when `policy.judgeMayGate` is true and
+   * the assertion itself is `'gate'`). Used by eval replay to incorporate
+   * gating judge verdicts into the case run's final status and score.
+   */
+  onVerdict?: (verdict: JudgeRecordedVerdict) => void
 }
 
 async function liveJudgeTargets(
@@ -217,6 +232,11 @@ export async function runLlmJudgeForRun(
       ...(linkage ? { expected: linkage.expected ?? null } : {}),
       ...(rubric.includeInput ? { runInput: run.input } : {}),
     })
+    // Only a plane that lets judges gate may record a judge result as `gate`.
+    // Online ingest and default CI never do, so a stochastic verdict can never
+    // move `AgentRun.evalPassed` or a promotion decision unless explicitly opted in.
+    const effectiveSeverity: 'gate' | 'warn' =
+      policy.judgeMayGate && assertion.severity === 'gate' ? 'gate' : 'warn'
     em.persist(
       em.create(AgentEvalResult, {
         tenantId: scope.tenantId,
@@ -227,13 +247,17 @@ export async function runLlmJudgeForRun(
         assertionKey: assertion.key,
         passed: verdict.passed,
         score: verdict.score,
-        // Only a plane that lets judges gate may record a judge result as `gate`.
-        // Online ingest and CI never do, so a stochastic verdict can never move
-        // `AgentRun.evalPassed` or a promotion decision.
-        severity: policy.judgeMayGate && assertion.severity === 'gate' ? 'gate' : 'warn',
+        severity: effectiveSeverity,
         evidence: { feedback: verdict.feedback },
       }),
     )
+    linkage?.onVerdict?.({
+      assertionId: assertion.id,
+      assertionKey: assertion.key,
+      severity: effectiveSeverity,
+      passed: verdict.passed,
+      score: verdict.score,
+    })
     judged += 1
   }
   await withRuntimeAuditWrite(() => em.flush())

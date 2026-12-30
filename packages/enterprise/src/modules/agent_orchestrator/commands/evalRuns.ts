@@ -360,7 +360,9 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
       : null
     const baselineRun = pinnedBaseline ?? (await resolveBaselineSuiteRun(em, suiteRun, scope))
     const baselineSummary = baselineRun ? (await aggregateSuiteRun(em, baselineRun.id, scope)).summary : null
-    const comparison = compareToBaseline(aggregate.summary, baselineSummary, baselineRun?.id ?? null)
+    const comparison = compareToBaseline(aggregate.summary, baselineSummary, baselineRun?.id ?? null, {
+      judgeMayGate: suiteRun.judgeMayGate,
+    })
     const agentVersion = await resolveSuiteAgentVersion(em, scope, suiteRun.id)
 
     // Guarded transition: the terminal check above ran outside this transaction,

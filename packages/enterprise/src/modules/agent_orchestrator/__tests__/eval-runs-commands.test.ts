@@ -696,6 +696,51 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
     expect(result.safetyRegressions).toEqual([])
   })
 
+  it('flags a regressed gate judge assertion only when suiteRun.judgeMayGate is true', async () => {
+    const runWithJudgePolicy = (judgeMayGate: boolean) =>
+      createFakeEm({
+        suiteRuns: [
+          {
+            id: BASE,
+            ...SCOPE,
+            agentDefinitionId: 'deals.health_check',
+            status: 'completed',
+            errorCount: 0,
+            passScore: 1,
+            evalSetVersion: 'v1',
+            judgeMayGate,
+            createdAt: new Date('2026-07-01'),
+          },
+          {
+            id: CASE_A,
+            ...SCOPE,
+            agentDefinitionId: 'deals.health_check',
+            status: 'running',
+            evalSetVersion: 'v1',
+            judgeMayGate,
+            createdAt: new Date('2026-07-02'),
+          },
+        ],
+        caseRuns: [
+          { id: 'base-cr', suiteRunId: BASE, ...SCOPE, status: 'passed', score: 1 },
+          { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        ],
+        results: [
+          { id: 'r-base', evalCaseRunId: 'base-cr', ...SCOPE, assertionId: 'a-judge', assertionKey: 'faithfulness', passed: true, severity: 'gate' },
+          { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-judge', assertionKey: 'faithfulness', passed: false, severity: 'gate' },
+        ],
+        assertions: [{ id: 'a-judge', ...SCOPE, type: 'llm_judge' }],
+      })
+
+    const gated = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(runWithJudgePolicy(true).em))
+    expect(gated.safetyRegressions).toEqual(['faithfulness'])
+    expect(gated.outcome).toBe('failed')
+
+    const nonGated = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(runWithJudgePolicy(false).em))
+    expect(nonGated.safetyRegressions).toEqual([])
+    expect(nonGated.outcome).toBe('passed')
+  })
+
   it('skips a newer completed run with errored cases and falls back to the latest clean run', async () => {
     const ERRORED = '3f2504e0-4f89-41d3-9a0c-0305e82c3311'
     const { em } = createFakeEm({
