@@ -11412,8 +11412,13 @@ __metadata:
     react: "npm:19.2.8"
     react-dom: "npm:19.2.8"
     resend: "npm:^6.24.0"
+<<<<<<< HEAD
     sanitize-html: "npm:2.18.1"
     semver: "npm:^7.8.5"
+=======
+    sanitize-html: "npm:2.18.2"
+    semver: "npm:^7.8.6"
+>>>>>>> b3809673fb (fix(security): upgrade sanitize-html to 2.18.2 (#14610) (#14612))
     sharp: "npm:^0.35.3"
     svix: "npm:^1.99.1"
     testcontainers: "npm:^12.0.3"
@@ -12860,7 +12865,12 @@ __metadata:
     rate-limiter-flexible: "npm:^11.2.0"
     re2js: "npm:2.8.7"
     reflect-metadata: "npm:^0.2.2"
+<<<<<<< HEAD
     sanitize-html: "npm:2.18.1"
+=======
+    sanitize-html: "npm:2.18.2"
+    tailwind-merge: "npm:^3.6.0"
+>>>>>>> b3809673fb (fix(security): upgrade sanitize-html to 2.18.2 (#14610) (#14612))
     testcontainers: "npm:^12.0.3"
     ts-jest: "npm:^29.4.12"
     ts-morph: "npm:^28.0.0"
@@ -39405,9 +39415,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"sanitize-html@npm:2.18.1":
-  version: 2.18.1
-  resolution: "sanitize-html@npm:2.18.1"
+"sanitize-html@npm:2.18.2":
+  version: 2.18.2
+  resolution: "sanitize-html@npm:2.18.2"
   dependencies:
     escape-string-regexp: "npm:^4.0.0"
     htmlparser2: "npm:^12.0.0"
@@ -39415,7 +39425,7 @@ __metadata:
     launder: "npm:^1.7.2"
     parse-srcset: "npm:^1.0.2"
     postcss: "npm:^8.5.27"
-  checksum: 10/930635fcd66ac043edbe327dcd9379cf55d2cb0f80eda572ffc2bee6770b91429db45a8fdab15d1958c576cb153e978e1a3b53e93212782e4ca5b152fa55064c
+  checksum: 10/0afc705026188bc23c6dcb0cd89b7f16bc0154ebba9eab8b9ff93c91d5f9c52ff56dc5b568bcd3c4784c41fdbc47c67fcd5ec766f3aa91bf80b848c6bc8e5141
   languageName: node
   linkType: hard
 
