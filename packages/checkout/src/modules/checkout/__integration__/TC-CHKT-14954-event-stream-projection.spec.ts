@@ -151,10 +151,12 @@ test.describe('TC-CHKT-14954: checkout browser SSE payload projection', () => {
       await setUserAclVisibility(request, superadminToken, {
         userId: observerUserId,
         organizations: [organizationId],
+        features: ['customers.people.view'],
       })
       const observerToken = await getAuthToken(request, observerEmail, observerPassword)
 
       foreignOrgId = await createOrganizationFixture(request, superadminToken, {
+        tenantId,
         name: `Checkout SSE Foreign Org ${suffix}`,
       })
       const foreignEmail = `chkt-sse-foreign-${suffix}@example.test`
@@ -168,6 +170,7 @@ test.describe('TC-CHKT-14954: checkout browser SSE payload projection', () => {
       await setUserAclVisibility(request, superadminToken, {
         userId: foreignUserId,
         organizations: [foreignOrgId],
+        features: ['customers.people.view'],
       })
       const foreignToken = await getAuthToken(request, foreignEmail, foreignPassword)
 

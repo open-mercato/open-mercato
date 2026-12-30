@@ -165,10 +165,12 @@ test.describe('TC-WC-14954: warranty_claims browser SSE payload projection', () 
       await setUserAclVisibility(request, superadminToken, {
         userId: observerUserId,
         organizations: [organizationId],
+        features: ['customers.people.view'],
       })
       const observerToken = await getAuthToken(request, observerEmail, observerPassword)
 
       foreignOrgId = await createOrganizationFixture(request, superadminToken, {
+        tenantId,
         name: `WC SSE Foreign Org ${suffix}`,
       })
       const foreignEmail = `wc-sse-foreign-${suffix}@example.test`
@@ -182,6 +184,7 @@ test.describe('TC-WC-14954: warranty_claims browser SSE payload projection', () 
       await setUserAclVisibility(request, superadminToken, {
         userId: foreignUserId,
         organizations: [foreignOrgId],
+        features: ['customers.people.view'],
       })
       const foreignToken = await getAuthToken(request, foreignEmail, foreignPassword)
 
