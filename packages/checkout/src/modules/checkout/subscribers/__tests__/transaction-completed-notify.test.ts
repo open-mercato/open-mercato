@@ -120,6 +120,7 @@ describe('checkout transaction-completed-notify subscriber', () => {
         },
         sourceEntityType: 'checkout:checkout_transaction',
         sourceEntityId: 'txn-1',
+        groupKey: 'txn-1',
         linkHref: '/backend/checkout/transactions/txn-1',
       }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },

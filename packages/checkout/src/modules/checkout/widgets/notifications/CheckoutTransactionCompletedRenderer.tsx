@@ -23,7 +23,15 @@ export function CheckoutTransactionCompletedRenderer({
 
   const amount = notification.bodyVariables?.amount ?? ''
   const currency = notification.bodyVariables?.currency ?? ''
-  const bodyText = notification.body?.trim() ?? ''
+  const rawBodyText = notification.body?.trim() ?? ''
+  const bodyText = rawBodyText.includes('{customerName}')
+    ? (amount
+      ? t('checkout.notifications.transaction.completed.bodyAnonymous', 'A customer paid {amount} {currency}.', {
+        amount,
+        currency,
+      })
+      : '')
+    : rawBodyText
   const viewAction = actions.find((action) => action.id === 'view') ?? actions[0] ?? null
 
   const handleView = async () => {

@@ -20,6 +20,23 @@ import { formatCheckoutNotificationAmount, resolveCheckoutPayerDisplayName } fro
 
 const logger = createLogger('checkout').child({ component: 'transaction-completed-notify' })
 const ANONYMOUS_COMPLETED_BODY_KEY = 'checkout.notifications.transaction.completed.bodyAnonymous'
+const FEATURE_AUTHORIZATION_BATCH_SIZE = 200
+
+async function filterUsersByOrganizationFeaturesBatched(
+  rbacService: Pick<RbacService, 'filterUsersByOrganizationFeatures'>,
+  userIds: string[],
+  scope: { tenantId: string; organizationId: string },
+  requiredFeatures: string[],
+): Promise<string[]> {
+  const uniqueUserIds = Array.from(new Set(userIds))
+  const allowedUserIds: string[] = []
+  for (let offset = 0; offset < uniqueUserIds.length; offset += FEATURE_AUTHORIZATION_BATCH_SIZE) {
+    const chunk = uniqueUserIds.slice(offset, offset + FEATURE_AUTHORIZATION_BATCH_SIZE)
+    const allowed = await rbacService.filterUsersByOrganizationFeatures(chunk, scope, requiredFeatures)
+    allowedUserIds.push(...allowed)
+  }
+  return allowedUserIds
+}
 
 export const metadata = {
   event: 'checkout.transaction.completed',
@@ -76,6 +93,7 @@ export default async function handle(payload: CompletedPayload) {
       const baseOptions = {
         sourceEntityType: 'checkout:checkout_transaction',
         sourceEntityId: payload.transactionId,
+        groupKey: payload.transactionId,
         linkHref: `/backend/checkout/transactions/${payload.transactionId}`,
       }
       const anonymousTypeDef = {
@@ -116,7 +134,8 @@ export default async function handle(payload: CompletedPayload) {
         const candidateUserIds = await getRecipientUserIdsForFeature(db, payload.tenantId, 'checkout.view')
         if (candidateUserIds.length > 0) {
           const rbacService = container.resolve('rbacService') as Pick<RbacService, 'filterUsersByOrganizationFeatures'>
-          const viewAllowed = await rbacService.filterUsersByOrganizationFeatures(
+          const viewAllowed = await filterUsersByOrganizationFeaturesBatched(
+            rbacService,
             candidateUserIds,
             scope,
             ['checkout.view'],
@@ -124,7 +143,7 @@ export default async function handle(payload: CompletedPayload) {
           const piiAllowed = new Set<string>([
             ...piiNotifications.map((notification) => notification.recipientUserId),
             ...(viewAllowed.length > 0
-              ? await rbacService.filterUsersByOrganizationFeatures(viewAllowed, scope, ['checkout.viewPii'])
+              ? await filterUsersByOrganizationFeaturesBatched(rbacService, viewAllowed, scope, ['checkout.viewPii'])
               : []),
           ])
           const nonPiiUserIds = viewAllowed.filter((userId) => !piiAllowed.has(userId))

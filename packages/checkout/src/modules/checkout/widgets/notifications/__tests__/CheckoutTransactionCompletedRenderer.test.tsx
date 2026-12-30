@@ -72,4 +72,27 @@ describe('CheckoutTransactionCompletedRenderer', () => {
 
     expect(getByText('49.99 USD')).toBeTruthy()
   })
+
+  it('replaces an unresolved legacy {customerName} placeholder with the anonymous localized copy', () => {
+    const { getByText, queryByText } = renderWithProviders(
+      <CheckoutTransactionCompletedRenderer
+        notification={buildNotification({
+          body: '{customerName} paid 15.50 USD.',
+          bodyVariables: { amount: '15.50', currency: 'USD' },
+        })}
+        onAction={jest.fn(async () => ({}))}
+        onDismiss={jest.fn(async () => undefined)}
+        actions={[]}
+      />,
+      {
+        locale: 'en',
+        dict: {
+          'checkout.notifications.transaction.completed.bodyAnonymous': 'A customer paid {amount} {currency}.',
+        },
+      },
+    )
+
+    expect(getByText('A customer paid 15.50 USD.')).toBeTruthy()
+    expect(queryByText(/\{customerName\}/)).toBeNull()
+  })
 })

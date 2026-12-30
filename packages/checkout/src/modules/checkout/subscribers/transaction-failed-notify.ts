@@ -52,6 +52,7 @@ export default async function handle(payload: FailedPayload) {
         },
         sourceEntityType: 'checkout:checkout_transaction',
         sourceEntityId: payload.transactionId,
+        groupKey: payload.transactionId,
         linkHref: `/backend/checkout/transactions/${payload.transactionId}`,
       })
       await notificationService.createForFeature(input, {
