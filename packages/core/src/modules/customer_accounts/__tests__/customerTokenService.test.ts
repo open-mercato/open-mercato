@@ -1,4 +1,4 @@
-import { CustomerUserPasswordReset } from '../data/entities'
+import { CustomerUserEmailVerification, CustomerUserPasswordReset } from '../data/entities'
 import { CustomerTokenService } from '../services/customerTokenService'
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/tokenGenerator', () => ({
@@ -123,6 +123,29 @@ describe('CustomerTokenService – atomic token consumption', () => {
       const result = await service.verifyEmailToken('abc', 'email_verification')
 
       expect(result).toBeNull()
+    })
+
+    it('locks the user row before consuming an email_verification token to prevent deadlocks', async () => {
+      const { em, db, lockQuery, calls } = createEm({ findOneResult: validRecord, knexUpdateResult: 1 })
+      const service = new CustomerTokenService(em)
+
+      const result = await service.verifyEmailToken('abc', 'email_verification', 'tenant-1')
+
+      expect(result).toEqual({ userId: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(db.selectFrom).toHaveBeenCalledWith('customer_users')
+      expect(lockQuery.where).toHaveBeenCalledWith('id', '=', 'user-1')
+      expect(lockQuery.where).toHaveBeenCalledWith('tenant_id', '=', 'tenant-1')
+      expect(lockQuery.where).toHaveBeenCalledWith('organization_id', '=', 'org-1')
+      expect(lockQuery.forUpdate).toHaveBeenCalled()
+      expect(calls).toEqual(['lock-user', 'consume-token'])
+    })
+
+    it('does not consume an email_verification token if the owner no longer matches the scope', async () => {
+      const { em, db, lockQuery } = createEm({ findOneResult: validRecord, knexUpdateResult: 1 })
+      lockQuery.executeTakeFirst.mockResolvedValueOnce(undefined)
+
+      await expect(new CustomerTokenService(em).verifyEmailToken('abc', 'email_verification', 'tenant-1')).resolves.toBeNull()
+      expect(db.updateTable).not.toHaveBeenCalled()
     })
 
     it('returns null when tenant does not match', async () => {
@@ -264,5 +287,61 @@ describe('CustomerTokenService.createPasswordReset', () => {
     expect(em.persist).not.toHaveBeenCalled()
     expect(em.lock).not.toHaveBeenCalled()
     expect(em.findOne).not.toHaveBeenCalled()
+  })
+})
+
+describe('CustomerTokenService.createEmailVerification', () => {
+  it('inserts without extra transaction or deletion by default', async () => {
+    const em = {
+      transactional: jest.fn(),
+      nativeDelete: jest.fn(),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'ver-default', ...data })),
+      persist: jest.fn(() => em),
+      flush: jest.fn(async () => undefined),
+    }
+    const service = new CustomerTokenService(em as unknown as ConstructorParameters<typeof CustomerTokenService>[0])
+    const createdAt = new Date('2026-01-01T00:00:00.000Z')
+
+    const rawToken = await service.createEmailVerification('user-1', 'tenant-1', createdAt)
+
+    expect(rawToken).toBe('raw-token')
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.create).toHaveBeenCalledWith(CustomerUserEmailVerification, expect.objectContaining({
+      user: 'user-1',
+      token: 'hashed-raw-token',
+      purpose: 'email_verification',
+      createdAt,
+    }))
+  })
+
+  it('inserts the new verification link and retires earlier unused ones in one transaction when replaceUnused is true', async () => {
+    const calls: string[] = []
+    const tx = {
+      nativeDelete: jest.fn(async () => { calls.push('delete'); return 1 }),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ id: 'ver-new', ...data })),
+      persist: jest.fn(() => tx),
+      flush: jest.fn(async () => { calls.push('insert') }),
+    }
+    const em = {
+      transactional: jest.fn(async (work: (trx: typeof tx) => Promise<unknown>) => work(tx)),
+      nativeDelete: jest.fn(),
+      persist: jest.fn(),
+    }
+    const service = new CustomerTokenService(em as unknown as ConstructorParameters<typeof CustomerTokenService>[0])
+
+    const rawToken = await service.createEmailVerification('user-1', 'tenant-1', new Date(), undefined, { replaceUnused: true })
+
+    expect(rawToken).toBe('raw-token')
+    expect(em.transactional).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual(['insert', 'delete'])
+    expect(tx.nativeDelete).toHaveBeenCalledWith(CustomerUserEmailVerification, {
+      user: 'user-1',
+      purpose: 'email_verification',
+      usedAt: null,
+      id: { $ne: 'ver-new' },
+    })
+    expect(em.nativeDelete).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
   })
 })

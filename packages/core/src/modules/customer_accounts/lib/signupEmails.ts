@@ -27,7 +27,6 @@ export type CustomerExistingAccountEmailInput = {
   tenantId: string
   organizationId: string
   email: string
-  locale?: Locale
 }
 
 export function resolvePortalLoginUrl(baseUrl: string, organizationSlug?: string | null): string {

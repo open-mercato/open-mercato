@@ -171,6 +171,23 @@ function createInMemorySignupStore() {
     },
     getKysely() {
       return {
+        selectFrom() {
+          const scope = new Map<string, string>()
+          const lockQuery = {
+            select: () => lockQuery,
+            where(column: string, operator: string, value: string) {
+              if (operator === '=') scope.set(column, value)
+              return lockQuery
+            },
+            forUpdate: () => lockQuery,
+            async executeTakeFirst() {
+              const user = usersById.get(scope.get('id') ?? '')
+              if (!user || user.tenantId !== scope.get('tenant_id') || user.organizationId !== scope.get('organization_id')) return undefined
+              return { id: user.id }
+            },
+          }
+          return lockQuery
+        },
         updateTable(tableName: string) {
           if (tableName !== 'customer_user_email_verifications') {
             throw new Error(`unsupported table ${tableName}`)

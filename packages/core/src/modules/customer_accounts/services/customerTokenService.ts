@@ -124,10 +124,11 @@ export class CustomerTokenService {
     if (record.expiresAt.getTime() < Date.now()) return null
 
     const user = record.user as CustomerUser
-    if (tenantId && user?.tenantId !== tenantId) return null
-    if (purpose === 'magic_link' && !(await isCustomerTenantActive(em, user?.tenantId))) return null
+    if (!user || (tenantId && user.tenantId !== tenantId)) return null
+    if (purpose === 'magic_link' && !(await isCustomerTenantActive(em, user.tenantId))) return null
 
     await beforeConsume?.(user.tenantId)
+    if (purpose === 'email_verification' && !await lockCustomerForPasswordChange(em, user)) return null
 
     const db = getKysely(em)
     const updateResult = await db
