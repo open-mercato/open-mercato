@@ -11,7 +11,7 @@ jest.mock('@modelcontextprotocol/sdk/server/streamableHttp.js', () => ({
   StreamableHTTPServerTransport: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: async () => ({ resolve: jest.fn() }),
+  createRequestContainer: async () => ({ dispose: jest.fn().mockResolvedValue(undefined), resolve: jest.fn() }),
 }))
 jest.mock('@open-mercato/shared/lib/db/mikro', () => ({ getOrm: jest.fn() }))
 jest.mock('../api-endpoint-index', () => ({ loadRichOpenApiSpec: jest.fn() }))

@@ -231,7 +231,10 @@ async function resolveMutationGate(
 ): Promise<ToolExecutionResult | null> {
   const channel = options.channel ?? 'agent'
   if (channel === 'agent' || channel === 'external-runtime') return null
-  const mutationMode = options.mutationMode ?? 'direct'
+  const mutationMode = options.mutationMode ?? 'deny'
+  if (tool.mcp?.explicitDirectOnly && (mutationMode !== 'direct' || options.explicitDirectMode !== true)) {
+    return buildMutationRequiresApprovalResult(tool.name)
+  }
   if (mutationMode === 'direct') return null
   if (mutationMode === 'approval') {
     if (isRefusedInApprovalMode(tool, mutationMode)) return buildRefusedInApprovalModeResult(tool.name)

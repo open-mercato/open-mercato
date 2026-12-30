@@ -183,7 +183,7 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
     }
   })
 
-  test('renders weekly occurrences at the same event-local wall time across Warsaw daylight saving', async ({ page, request }) => {
+  test('renames a later weekly occurrence without moving the series across Warsaw daylight saving', async ({ page, request }) => {
     let token: string | null = null
     let personId: string | null = null
     let interactionId: string | null = null
@@ -191,8 +191,9 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
     try {
       token = await getAuthToken(request, 'admin')
       personId = await createPersonFixture(request, token, { firstName: 'TimezoneDst', lastName: String(Date.now()), displayName: 'QA TimezoneDst contact' })
+      const participants = [{ userId: getTokenScope(token).userId, status: 'accepted', rsvpStatus: 'accepted' }]
       const created = await apiRequest(request, 'POST', '/api/customers/interactions', {
-        token, data: { entityId: personId, interactionType: 'meeting', title,
+        token, data: { entityId: personId, interactionType: 'meeting', title, status: 'waiting', participants,
           scheduledAt: '2026-03-22T08:00:00Z', durationMinutes: 60, timezone: 'Europe/Warsaw',
           recurrenceRule: 'FREQ=WEEKLY;BYDAY=SU;COUNT=3' },
       })
@@ -213,6 +214,23 @@ test.describe('TC-CAL-014: explicit event timezone persistence and calendar rend
       await page.getByRole('button', { name: 'Edit', exact: true }).click()
       await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Time zone', exact: true })).toHaveText('Europe/Warsaw')
       await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Starts', exact: true })).toContainText('09:00')
+      const editor = page.getByRole('dialog', { name: 'Edit entire series' })
+      const renamed = `${title} updated`
+      await editor.getByRole('textbox', { name: 'Title', exact: true }).fill(renamed)
+      const [saved] = await Promise.all([
+        page.waitForResponse((response) => new URL(response.url()).pathname === '/api/customers/interactions' && response.request().method() === 'PUT'),
+        editor.getByRole('button', { name: 'Save event', exact: true }).click(),
+      ])
+      expect(saved.ok()).toBe(true)
+      const patch = saved.request().postDataJSON() as Record<string, unknown>
+      for (const key of ['date', 'time', 'scheduledAt', 'timezone', 'durationMinutes', 'recurrenceRule', 'recurrenceEnd', 'status', 'participants']) {
+        expect(patch).not.toHaveProperty(key)
+      }
+      await expect(editor).toBeHidden()
+      expect(await readInteraction(request, token, personId, interactionId)).toMatchObject({
+        title: renamed, status: 'waiting', participants, scheduledAt: '2026-03-22T08:00:00.000Z',
+        timezone: 'Europe/Warsaw', durationMinutes: 60, recurrenceRule: 'FREQ=WEEKLY;BYDAY=SU;COUNT=3',
+      })
     } finally {
       await deleteEntityIfExists(request, token, '/api/customers/interactions', interactionId)
       await deleteEntityIfExists(request, token, '/api/customers/people', personId)

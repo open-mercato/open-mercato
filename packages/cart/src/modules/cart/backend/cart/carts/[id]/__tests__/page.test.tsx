@@ -2,8 +2,15 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import CartAdminDetailPage from '../page'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  registerCoreInjectionTables,
+  registerCoreInjectionWidgets,
+} from '@open-mercato/shared/modules/widgets/injection-loader'
+import CartAdminDetailPage, {
+  type CartAdminDetailResponse,
+  type CartDetailInjectionContext,
+} from '../page'
 import { metadata } from '../page.meta'
 
 const CART_ID = '2f9c0b9e-3b7d-4d8f-a8a2-0c4bbf5f1d01'
@@ -425,5 +432,181 @@ describe('CartAdminDetailPage', () => {
     apiCallMock.mockResolvedValue({ ok: false, status: 500, result: { error: 'boom' } })
     render(<CartAdminDetailPage params={{ id: CART_ID }} />)
     expect(await screen.findByTestId('error-message')).toHaveTextContent('Failed to load the cart.')
+  })
+
+  describe('detail injection spots (#8421)', () => {
+    const ACTION_WIDGET_ID = 'example.injection.cart-header-action'
+    const MANAGE_ACTION_WIDGET_ID = 'example.injection.cart-manage-action'
+    const SECTION_WIDGET_ID = 'example.injection.cart-detail-section'
+
+    beforeEach(() => {
+      registerCoreInjectionWidgets([
+        {
+          moduleId: 'example',
+          key: 'example:cart-header-action',
+          widgetId: ACTION_WIDGET_ID,
+          source: 'app',
+          loader: async () => ({
+            metadata: { id: ACTION_WIDGET_ID, title: 'Cart header action', features: ['cart.carts.view'] },
+            Widget: ({ context, disabled }: { context: CartDetailInjectionContext; disabled?: boolean }) => (
+              <button
+                type="button"
+                data-testid="cart-injected-header-action"
+                disabled={disabled}
+                onClick={() => context.reload()}
+              >
+                Action for {context.cartId} ({context.cart.kind})
+              </button>
+            ),
+          }),
+        },
+        {
+          moduleId: 'example',
+          key: 'example:cart-manage-action',
+          widgetId: MANAGE_ACTION_WIDGET_ID,
+          source: 'app',
+          loader: async () => ({
+            metadata: { id: MANAGE_ACTION_WIDGET_ID, title: 'Cart manage action', features: ['cart.carts.manage'] },
+            Widget: ({ context }: { context: CartDetailInjectionContext }) => (
+              <button type="button" data-testid="cart-injected-manage-action">
+                Manage {context.cartId}
+              </button>
+            ),
+          }),
+        },
+        {
+          moduleId: 'example',
+          key: 'example:cart-detail-section',
+          widgetId: SECTION_WIDGET_ID,
+          source: 'app',
+          loader: async () => ({
+            metadata: { id: SECTION_WIDGET_ID, title: 'Cart detail section', features: ['cart.carts.view'] },
+            Widget: ({
+              context,
+              data,
+              disabled,
+            }: {
+              context: CartDetailInjectionContext
+              data?: CartAdminDetailResponse
+              disabled?: boolean
+            }) => (
+              <output data-testid="cart-injected-section" data-disabled={String(Boolean(disabled))}>
+                Section {context.resourceKind}:{context.resourceId} lines={data?.cart?.lines.length ?? 0}
+              </output>
+            ),
+          }),
+        },
+      ])
+      registerCoreInjectionTables([
+        {
+          moduleId: 'example',
+          table: {
+            'detail:cart.cart:header-actions': [ACTION_WIDGET_ID, MANAGE_ACTION_WIDGET_ID],
+            'detail:cart.cart:sections': [SECTION_WIDGET_ID],
+          },
+        },
+      ])
+    })
+
+    afterEach(() => {
+      cleanup()
+      registerCoreInjectionTables([])
+      registerCoreInjectionWidgets([])
+    })
+
+    it('mounts registered header-action and section widgets after load, remounts on cart switch, and forwards reload', async () => {
+      grantedFeatures = ['cart.carts.view']
+      let resolveFirst!: (value: unknown) => void
+      apiCallMock.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+
+      const view = render(<CartAdminDetailPage params={{ id: CART_ID }} />)
+      expect(screen.queryByTestId('cart-injected-header-action')).toBeNull()
+      expect(screen.queryByTestId('cart-injected-section')).toBeNull()
+
+      resolveFirst({
+        ok: true,
+        status: 200,
+        result: makeDetail({
+          lines: [{ id: 'line-1', name: 'Bolt', quantity: '1', lineTotals: { grossAmount: 10 }, unitPriceOverride: null }],
+        }),
+      })
+
+      expect(await screen.findByTestId('cart-injected-header-action')).toHaveTextContent(`Action for ${CART_ID} (basket)`)
+      expect(await screen.findByTestId('cart-injected-section')).toHaveTextContent(`Section cart.cart:${CART_ID} lines=1`)
+      // Re-price is hidden for view-only users, and manage-gated injected widgets stay excluded.
+      expect(screen.queryByRole('button', { name: 'Re-price' })).toBeNull()
+      expect(screen.queryByTestId('cart-injected-manage-action')).toBeNull()
+
+      mockDetail(makeDetail({ id: CART_ID }))
+      apiCallMock.mockClear()
+      fireEvent.click(screen.getByTestId('cart-injected-header-action'))
+      await waitFor(() => expect(apiCallMock).toHaveBeenCalledWith(`/api/cart/carts/${CART_ID}`))
+
+      let resolveSecond!: (value: unknown) => void
+      apiCallMock.mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve }))
+      view.rerender(<CartAdminDetailPage params={{ id: TARGET_ID }} />)
+      expect(screen.queryByTestId('cart-injected-header-action')).toBeNull()
+      expect(screen.queryByTestId('cart-injected-section')).toBeNull()
+
+      resolveSecond({
+        ok: true,
+        status: 200,
+        result: makeDetail({ id: TARGET_ID, kind: 'proposal', proposedToCartId: CART_ID }),
+      })
+
+      expect(await screen.findByTestId('cart-injected-header-action')).toHaveTextContent(`Action for ${TARGET_ID} (proposal)`)
+      expect(await screen.findByTestId('cart-injected-section')).toHaveTextContent(`Section cart.cart:${TARGET_ID} lines=0`)
+    })
+
+    it('renders manage-gated injected header actions alongside Re-price when cart.carts.manage is granted', async () => {
+      grantedFeatures = ['cart.carts.view', 'cart.carts.manage']
+      mockDetail(makeDetail())
+      await renderReady()
+      expect(await screen.findByTestId('cart-injected-header-action')).toBeInTheDocument()
+      expect(await screen.findByTestId('cart-injected-manage-action')).toHaveTextContent(`Manage ${CART_ID}`)
+      expect(screen.getByRole('button', { name: 'Re-price' })).toBeEnabled()
+    })
+
+    it('mounts injection spots when the route cartId uses uppercase UUID casing', async () => {
+      grantedFeatures = ['cart.carts.view']
+      mockDetail(makeDetail())
+      render(<CartAdminDetailPage params={{ id: CART_ID.toUpperCase() }} />)
+      expect(await screen.findByTestId('cart-injected-header-action')).toHaveTextContent(`Action for ${CART_ID} (basket)`)
+      expect(await screen.findByTestId('cart-injected-section')).toHaveTextContent(`Section cart.cart:${CART_ID} lines=0`)
+    })
+
+    it('disables injected header actions and sections while Re-price is in flight', async () => {
+      grantedFeatures = ['cart.carts.view', 'cart.carts.manage']
+      mockDetail(makeDetail())
+      let resolveReprice!: (value: unknown) => void
+      apiCallOrThrowMock.mockImplementationOnce(() => new Promise((resolve) => { resolveReprice = resolve }))
+      await renderReady()
+
+      const injectedAction = await screen.findByTestId('cart-injected-header-action')
+      const injectedSection = await screen.findByTestId('cart-injected-section')
+      expect(injectedAction).toBeEnabled()
+      expect(injectedSection).toHaveAttribute('data-disabled', 'false')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Re-price' }))
+      await waitFor(() => {
+        expect(injectedAction).toBeDisabled()
+        expect(injectedSection).toHaveAttribute('data-disabled', 'true')
+      })
+
+      resolveReprice({ ok: true, status: 200, result: {} })
+      await waitFor(() => {
+        expect(injectedAction).toBeEnabled()
+        expect(injectedSection).toHaveAttribute('data-disabled', 'false')
+      })
+    })
+
+    it.each([403, 404, 500])('keeps injection spots unmounted after a %i response', async (status) => {
+      grantedFeatures = ['cart.*']
+      apiCallMock.mockResolvedValue({ ok: false, status, result: { error: `Error ${status}` } })
+      render(<CartAdminDetailPage params={{ id: CART_ID }} />)
+      await waitFor(() => expect(screen.queryByTestId('loading')).not.toBeInTheDocument())
+      expect(screen.queryByTestId('cart-injected-header-action')).toBeNull()
+      expect(screen.queryByTestId('cart-injected-section')).toBeNull()
+    })
   })
 })

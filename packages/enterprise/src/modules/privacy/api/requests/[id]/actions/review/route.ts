@@ -1,9 +1,8 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { DATA_EXIT_ACTION_REQUIRED_FEATURE, DATA_EXIT_SUBJECT_ACTIONS } from '../../../../../../../lib/data-exit-subject-contract'
+import { DATA_EXIT_SUBJECT_ACTIONS } from '../../../../../../../lib/data-exit-subject-contract'
 import { privacyActionReviewSchema } from '../../../../../data/validators'
 import {
-  actorHasFeature,
   executePrivacyCommand,
   handlePrivacyRouteError,
   jsonNoStore,
@@ -32,13 +31,6 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
   const parsed = privacyActionReviewSchema.safeParse(jsonBody.body)
   if (!parsed.success) {
     return privacyApiError('validation_failed', 422, { fieldErrors: parsed.error.flatten().fieldErrors })
-  }
-
-  if (parsed.data.action) {
-    const requiredModeFeature = DATA_EXIT_ACTION_REQUIRED_FEATURE[parsed.data.action]
-    if (!actorHasFeature(ctx.actor, requiredModeFeature)) {
-      return privacyApiError('forbidden', 403, { missingFeature: requiredModeFeature })
-    }
   }
 
   const guardScope = await resolveRequestGuardScope(ctx, id)

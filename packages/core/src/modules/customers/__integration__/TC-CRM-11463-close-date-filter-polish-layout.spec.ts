@@ -134,6 +134,10 @@ test('TC-CRM-11463: Polish close-date filter keeps Clear, Cancel, and Apply insi
       label: 'crm-11463-polish-filter',
     })
     await actor.openSession(page, { locale: 'pl' })
+    const notice = page.getByRole('region', { name: 'Informacja o Enterprise i RODO' })
+    await page.addLocatorHandler(notice, async () => {
+      await notice.getByRole('button', { name: 'Zamknij' }).click()
+    })
 
     for (const viewport of [
       { label: 'desktop 1280px', width: 1280, height: 800 },
@@ -155,6 +159,11 @@ test('TC-CRM-11463: Polish close-date filter keeps Clear, Cancel, and Apply insi
       await popover.getByLabel('Od', { exact: true }).fill('2026-12-01')
       await popover.getByLabel('Do', { exact: true }).fill('2027-03-01')
 
+      if (viewport.width === 375) {
+        const filters = page.getByRole('group').filter({ has: closeDateTrigger })
+        await filters.evaluate((row) => row.scrollTo({ left: 0, behavior: 'instant' }))
+        await expect(closeDateTrigger).not.toBeInViewport()
+      }
       await expectFooterContainedWithoutOverlap(popover, viewport.label)
       await test.info().attach(`close-date-filter-${viewport.width}`, {
         body: await popover.screenshot(),
@@ -164,6 +173,7 @@ test('TC-CRM-11463: Polish close-date filter keeps Clear, Cancel, and Apply insi
       await popover.getByRole('button', { name: 'Zastosuj', exact: true }).click()
       await expect(popover).toBeHidden()
 
+      await closeDateTrigger.scrollIntoViewIfNeeded()
       await closeDateTrigger.click()
       await expect(popover).toBeVisible()
       await expect(popover.getByLabel('Od', { exact: true })).toHaveValue('2026-12-01')

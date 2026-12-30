@@ -13,8 +13,15 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { flash } from '@open-mercato/ui/backend/FlashMessages'
 
 const DEFINITION_ID = '11111111-1111-4111-8111-111111111111'
+
+jest.mock('../../../../components/useDefinitionWriteAccess', () => ({ useDefinitionWriteAccess: () => true }))
+jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
+  ...jest.requireActual('@open-mercato/ui/backend/FlashMessages'),
+  flash: jest.fn(),
+}))
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn(), push: jest.fn(), refresh: jest.fn() }),
@@ -59,17 +66,25 @@ const LOADED_DEFINITION = {
 
 type ApiCallArgs = [string, RequestInit | undefined]
 const apiCalls: ApiCallArgs[] = []
+let serverMetadata: Record<string, unknown> | null = LOADED_DEFINITION.metadata
+let serverDraft: { definition: unknown; metadata?: Record<string, unknown> | null; updatedAt?: string } | undefined
+let rejectExecutionChange = false
 
 const apiCallMock = jest.fn(async (url: string, init?: RequestInit) => {
   apiCalls.push([url, init])
+  if (url.endsWith('/draft')) {
+    if (init?.method === 'PUT') serverDraft = JSON.parse(String(init.body))
+    if (init?.method === 'DELETE') serverDraft = undefined
+    return { ok: true, status: 200, result: { data: serverDraft } }
+  }
   if (init?.method === 'PUT' && url.includes('/api/workflows/definitions/')) {
+    if (rejectExecutionChange) {
+      return { ok: false, status: 403, result: { code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED', error: 'Server fallback' } }
+    }
     return { ok: true, status: 200, result: { data: { id: DEFINITION_ID } } }
   }
-  if (url.endsWith('/draft')) {
-    return { ok: true, status: 200, result: { data: undefined } }
-  }
   if (url === `/api/workflows/definitions/${DEFINITION_ID}`) {
-    return { ok: true, status: 200, result: { data: LOADED_DEFINITION } }
+    return { ok: true, status: 200, result: { data: { ...LOADED_DEFINITION, metadata: serverMetadata } } }
   }
   return { ok: true, status: 200, result: { data: null } }
 })
@@ -148,13 +163,18 @@ describe('workflow definition metadata drawer', () => {
     window.localStorage.clear()
     apiCalls.length = 0
     apiCallMock.mockClear()
+    serverMetadata = LOADED_DEFINITION.metadata
+    serverDraft = undefined
+    rejectExecutionChange = false
+    jest.mocked(flash).mockClear()
   })
 
-  async function renderLoaded() {
-    await act(async () => {
-      renderWithProviders(<VisualEditorPage />)
-    })
+  afterEach(() => { jest.useRealTimers() })
+
+  async function renderLoaded(dict: Record<string, string> = {}, locale = 'en') {
+    const view = renderWithProviders(<VisualEditorPage />, { dict, locale })
     await waitFor(() => expect(screen.getByTestId('canvas')).toBeTruthy())
+    return view
   }
 
   async function openDrawer() {
@@ -192,6 +212,67 @@ describe('workflow definition metadata drawer', () => {
       fireEvent.keyDown(drawer(), { key: 'Escape' })
     })
     await waitFor(() => expect(document.querySelector('[data-slot="drawer-content"]')).toBeNull())
+  })
+
+  test.each([
+    { initial: null, category: 'Restock review' },
+    { initial: { category: 'Restock review' }, category: '' },
+  ])('restores a category-only edit after reload, including clearing the last field ($category)', async ({ initial, category }) => {
+    jest.useFakeTimers()
+    serverMetadata = initial
+    const first = await renderLoaded()
+    await openDrawer()
+    await type('category', category)
+    await act(async () => {
+      fireEvent.keyDown(drawer(), { key: 'Escape' })
+      await jest.advanceTimersByTimeAsync(2100)
+    })
+    expect(serverDraft?.metadata).toEqual(category ? { category } : {})
+    first.unmount()
+
+    await renderLoaded()
+    const restore = await screen.findByRole('button', { name: 'Restore draft' })
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeTruthy()
+    await act(async () => { fireEvent.click(restore) })
+    await openDrawer()
+    expect(field('category').value).toBe(category)
+    await act(async () => { await jest.advanceTimersByTimeAsync(2100) })
+    expect(apiCalls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1)
+  })
+
+  test('uses the selected application language for the restore prompt and the saved draft age', async () => {
+    jest.useFakeTimers()
+    const dict = {
+      'workflows.visualEditor.draft.bannerTitle': 'Wersja robocza ({time})',
+      'workflows.visualEditor.draft.saved': 'Zapisano {time}',
+    }
+    const first = await renderLoaded(dict, 'pl')
+    await openDrawer()
+    await type('category', 'Restock review')
+    await act(async () => {
+      fireEvent.keyDown(drawer(), { key: 'Escape' })
+      await jest.advanceTimersByTimeAsync(2100)
+    })
+    expect(screen.getByText('Zapisano teraz')).toBeTruthy()
+    first.unmount()
+
+    if (!serverDraft) throw new Error('[internal] Expected an autosaved draft')
+    serverDraft.updatedAt = new Date(Date.now() - 17_000).toISOString()
+    await renderLoaded(dict, 'pl')
+    expect(await screen.findByText('Wersja robocza (17 sekund temu)')).toBeTruthy()
+  })
+
+  test('translates a refused execution edit and keeps the personal draft', async () => {
+    rejectExecutionChange = true
+    const message = 'Tylko autor może zmienić sposób wykonania.'
+    await renderLoaded({ 'workflows.errors.executionAuthorRequired': message })
+    await openDrawer()
+    await act(async () => { fireEvent.click(field('enabled')) })
+    await act(async () => { fireEvent.keyDown(drawer(), { key: 'Enter', metaKey: true }) })
+    await waitFor(() => expect(flash).toHaveBeenCalledWith(message, 'error'))
+    const put = apiCalls.find(([url, init]) => init?.method === 'PUT' && url.endsWith(DEFINITION_ID))
+    expect(put?.[1]?.headers).toMatchObject({ 'x-om-forbidden-redirect': '0' })
+    expect(apiCalls.some(([, init]) => init?.method === 'DELETE')).toBe(false)
   })
 
   test('every edited field reaches the save payload, and pass-through keys survive', async () => {

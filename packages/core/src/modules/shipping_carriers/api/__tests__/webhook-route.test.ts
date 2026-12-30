@@ -10,9 +10,15 @@ import {
   CredentialsEncryptionUnavailableError,
 } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 
 const mockResolve = jest.fn()
-const mockRateLimiterService = { trustProxyDepth: 1, consume: jest.fn() }
+const mockRateLimiterService: {
+  trustProxyDepth: number
+  consume: jest.Mock
+  get?: jest.Mock
+  reward?: jest.Mock
+} = { trustProxyDepth: 1, consume: jest.fn() }
 const mockCredentialsService = { resolve: jest.fn() }
 const mockQueue = { enqueue: jest.fn() }
 
@@ -50,6 +56,9 @@ function createMockRequest(body: string, headers: Record<string, string> = {}): 
 describe('shipping carrier webhook route security', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    resetUntrustedAdmissionState(mockRateLimiterService)
+    delete mockRateLimiterService.get
+    delete mockRateLimiterService.reward
     mockRateLimiterService.consume.mockResolvedValue({
       allowed: true,
       remainingPoints: 59,
@@ -397,5 +406,291 @@ describe('shipping carrier webhook route security', () => {
 
     expect(response.status).toBe(401)
     expect(mockQueue.enqueue).not.toHaveBeenCalled()
+  })
+
+  describe('rate-limit isolation when no trusted client IP exists (#13897)', () => {
+    const acceptedEvent = {
+      eventType: 'shipment.delivered',
+      eventId: 'evt_1',
+      idempotencyKey: 'evt_1',
+      data: { shipmentId: 'ship_valid', status: 'delivered' },
+      timestamp: new Date('2026-01-01T00:00:00Z'),
+    }
+    let warnSpy: jest.SpyInstance
+
+    function installStatefulRateLimiter(trustProxyDepth: number) {
+      const counts = new Map<string, number>()
+      mockRateLimiterService.trustProxyDepth = trustProxyDepth
+      mockRateLimiterService.consume.mockImplementation(
+        async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+          const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+          const nextCount = (counts.get(bucketKey) ?? 0) + 1
+          counts.set(bucketKey, nextCount)
+          const allowed = nextCount <= config.points
+          return {
+            allowed,
+            remainingPoints: Math.max(0, config.points - nextCount),
+            msBeforeNext: allowed ? 0 : config.duration * 1000,
+            consumedPoints: nextCount,
+          }
+        },
+      )
+      mockRateLimiterService.get = jest.fn(
+        async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+          const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+          const consumed = counts.get(bucketKey)
+          if (!consumed) return null
+          const remainingPoints = Math.max(0, config.points - consumed)
+          return {
+            allowed: remainingPoints > 0,
+            remainingPoints,
+            msBeforeNext: remainingPoints > 0 ? 0 : config.duration * 1000,
+            consumedPoints: consumed,
+          }
+        },
+      )
+      mockRateLimiterService.reward = jest.fn(
+        async (key: string, points: number, config: { points: number; duration: number; keyPrefix?: string }) => {
+          const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+          const nextCount = Math.max(0, (counts.get(bucketKey) ?? 0) - points)
+          counts.set(bucketKey, nextCount)
+          return {
+            allowed: true,
+            remainingPoints: Math.max(0, config.points - nextCount),
+            msBeforeNext: 0,
+            consumedPoints: nextCount,
+          }
+        },
+      )
+      return counts
+    }
+
+    beforeEach(() => {
+      warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    })
+
+    afterEach(() => {
+      mockRateLimiterService.trustProxyDepth = 1
+      warnSpy.mockRestore()
+    })
+
+    test('accepts a valid webhook at trustProxyDepth=0 after 60+ unsigned requests and isolates other carriers', async () => {
+      const counts = installStatefulRateLimiter(0)
+      const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') {
+          throw new Error('bad signature')
+        }
+        return acceptedEvent
+      })
+      ;(getShippingAdapter as jest.Mock).mockImplementation((provider: string) => {
+        if (provider === 'shippo' || provider === 'inpost') {
+          return { verifyWebhook }
+        }
+        return undefined
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { carrierShipmentId?: string }) => {
+          if (where.carrierShipmentId === 'ship_valid') {
+            return [{ id: 'shipment_valid', organizationId: 'org_1', tenantId: 'tenant_1' }]
+          }
+          return []
+        },
+      )
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(
+          createMockRequest('{"shipmentId":"ship_valid"}', {
+            'x-forwarded-for': `198.51.100.${(attempt % 200) + 1}`,
+          }),
+          { params: { provider: 'shippo' } },
+        )
+        expect(res.status).toBe(401)
+      }
+
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      verifyWebhook.mockClear()
+      const throttledUnsigned = await POST(
+        createMockRequest('{"shipmentId":"ship_valid"}'),
+        { params: { provider: 'shippo' } },
+      )
+      expect(throttledUnsigned.status).toBe(429)
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(verifyWebhook).not.toHaveBeenCalled()
+
+      const otherCarrier = await POST(
+        createMockRequest('{"shipmentId":"ship_missing"}'),
+        { params: { provider: 'inpost' } },
+      )
+      expect(otherCarrier.status).toBe(401)
+
+      const validRes = await POST(
+        createMockRequest('{"shipmentId":"ship_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(validRes.status).toBe(202)
+      expect(mockQueue.enqueue).toHaveBeenCalledTimes(1)
+      expect(counts.has('shipping_carriers:webhook:shippo:unknown')).toBe(false)
+    })
+
+    test('isolates verified shipment buckets across tenants at trustProxyDepth=0', async () => {
+      installStatefulRateLimiter(0)
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({
+        verifyWebhook: jest.fn().mockResolvedValue(acceptedEvent),
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { carrierShipmentId?: string }) => {
+          if (where.carrierShipmentId === 'ship_a') {
+            return [{ id: 'shipment_a', organizationId: 'org_a', tenantId: 'tenant_a' }]
+          }
+          if (where.carrierShipmentId === 'ship_b') {
+            return [{ id: 'shipment_b', organizationId: 'org_b', tenantId: 'tenant_b' }]
+          }
+          return []
+        },
+      )
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(createMockRequest('{"shipmentId":"ship_a"}'), { params: { provider: 'shippo' } })
+        expect(res.status).toBe(202)
+      }
+
+      const throttledA = await POST(createMockRequest('{"shipmentId":"ship_a"}'), { params: { provider: 'shippo' } })
+      expect(throttledA.status).toBe(429)
+      expect(mockQueue.enqueue).toHaveBeenCalledTimes(60)
+
+      const tenantB = await POST(createMockRequest('{"shipmentId":"ship_b"}'), { params: { provider: 'shippo' } })
+      expect(tenantB.status).toBe(202)
+      expect(mockQueue.enqueue).toHaveBeenCalledTimes(61)
+    })
+
+    test('still enforces pre-body IP rate limiting when trustProxyDepth=1 and client IP is present', async () => {
+      installStatefulRateLimiter(1)
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook: jest.fn() })
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([])
+
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const res = await POST(
+          createMockRequest('{"shipmentId":"ship_1"}', { 'x-forwarded-for': '203.0.113.10' }),
+          { params: { provider: 'shippo' } },
+        )
+        expect(res.status).toBe(401)
+      }
+
+      ;(findWithDecryption as jest.Mock).mockClear()
+      const limited = await POST(
+        createMockRequest('{"shipmentId":"ship_1"}', { 'x-forwarded-for': '203.0.113.10' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(limited.status).toBe(429)
+      expect(findWithDecryption).not.toHaveBeenCalled()
+
+      const otherIp = await POST(
+        createMockRequest('{"shipmentId":"ship_1"}', { 'x-forwarded-for': '203.0.113.11' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(otherIp.status).toBe(401)
+    })
+
+    test('does not charge the unverified bucket during a 503 key outage at trustProxyDepth=0', async () => {
+      const counts = installStatefulRateLimiter(0)
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook: jest.fn() })
+      mockCredentialsService.resolve.mockRejectedValue(new CredentialsEncryptionUnavailableError('tenant_1', 'no-dek'))
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([
+        { id: 'shipment_1', organizationId: 'org_1', tenantId: 'tenant_1' },
+      ])
+
+      const response = await POST(createMockRequest('{"shipmentId":"ship_1"}'), { params: { provider: 'shippo' } })
+
+      expect(response.status).toBe(503)
+      expect(counts.size).toBe(0)
+    })
+
+    test('bounds pre-verification DB and verification work under distinct invalid floods and concurrent spikes at trustProxyDepth=0', async () => {
+      installStatefulRateLimiter(0)
+      const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { carrierShipmentId?: string }) => {
+          if (where.carrierShipmentId === 'ship_valid') {
+            return [{ id: 'shipment_valid', organizationId: 'org_1', tenantId: 'tenant_1' }]
+          }
+          return []
+        },
+      )
+
+      for (let i = 0; i < 60; i += 1) {
+        const res = await POST(createMockRequest(JSON.stringify({ shipmentId: `unknown_${i}` })), { params: { provider: 'shippo' } })
+        expect(res.status).toBe(401)
+      }
+
+      const validRes = await POST(
+        createMockRequest('{"shipmentId":"ship_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(validRes.status).toBe(202)
+
+      for (let i = 0; i < 10; i += 1) {
+        const res = await POST(createMockRequest(JSON.stringify({ shipmentId: `novel_${i}` })), { params: { provider: 'shippo' } })
+        expect(res.status).toBe(429)
+      }
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      verifyWebhook.mockClear()
+      for (let i = 0; i < 5; i += 1) {
+        const blocked = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: `blocked_${i}` })),
+          { params: { provider: 'shippo' } },
+        )
+        expect(blocked.status).toBe(429)
+      }
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(verifyWebhook).not.toHaveBeenCalled()
+    })
+
+    test('caps concurrent in-flight carrier verification work at trustProxyDepth=0', async () => {
+      installStatefulRateLimiter(0)
+      const resolvers: Array<() => void> = []
+      const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+      ;(findWithDecryption as jest.Mock).mockImplementation(async () => new Promise((resolve) => {
+        resolvers.push(() => resolve([]))
+      }))
+
+      const inflight = Array.from({ length: 8 }, (_, idx) =>
+        POST(createMockRequest(JSON.stringify({ shipmentId: `concurrent_${idx}` })), { params: { provider: 'shippo' } }),
+      )
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(findWithDecryption).toHaveBeenCalledTimes(8)
+
+      const overflow = await POST(
+        createMockRequest(JSON.stringify({ shipmentId: 'concurrent_overflow' })),
+        { params: { provider: 'shippo' } },
+      )
+      expect(overflow.status).toBe(429)
+      expect(overflow.headers.get('retry-after')).toBe('1')
+      expect(findWithDecryption).toHaveBeenCalledTimes(8)
+
+      while (resolvers.length > 0) resolvers.shift()?.()
+      const responses = await Promise.all(inflight)
+      expect(responses.every((res) => res.status === 401)).toBe(true)
+
+      ;(findWithDecryption as jest.Mock).mockResolvedValueOnce([
+        { id: 'shipment_valid', organizationId: 'org_1', tenantId: 'tenant_1' },
+      ])
+      const validAfterBurst = await POST(
+        createMockRequest('{"shipmentId":"ship_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(validAfterBurst.status).toBe(202)
+    })
   })
 })

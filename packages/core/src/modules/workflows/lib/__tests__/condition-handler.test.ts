@@ -496,7 +496,7 @@ describe('WAIT_FOR_CONDITION', () => {
       expect(result.outcome).toBe('timed_out')
       expect(stepInstance.status).toBe('FAILED')
       expect(instance.status).toBe('PAUSED')
-      expect(mockEmitWorkflowsEvent).not.toHaveBeenCalled()
+      expect(mockEmitWorkflowsEvent.mock.calls.map(([id]) => id)).toEqual(['workflows.step.changed'])
       expect(mockLogWorkflowEvent).toHaveBeenCalledWith(
         mockEm,
         expect.objectContaining({ eventType: 'CONDITION_TIMED_OUT' })
@@ -943,6 +943,7 @@ describe('WAIT_FOR_CONDITION', () => {
       expect(result.outcome).toBe('met')
       expect(stepInstance.status).toBe('COMPLETED')
       expect(mockEmitWorkflowsEvent.mock.calls.map(([id]) => id)).toEqual([
+        'workflows.step.changed',
         'workflows.instance.milestone_reached',
         'workflows.instance.resumed',
       ])
@@ -1099,7 +1100,7 @@ describe('WAIT_FOR_CONDITION', () => {
         organizationId,
       })
       expect(won.outcome).toBe('met')
-      expect(instance.status).toBe('RUNNING')
+      expect(instance.status).toBe('PAUSED')
       expect(stepInstance.status).toBe('COMPLETED')
       expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
       expect(mockExecuteWorkflow).not.toHaveBeenCalled()

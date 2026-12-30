@@ -39,6 +39,10 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
         INBOX_OPS_WEBHOOK_SECRET: WEBHOOK_SECRET,
         CACHE_STRATEGY: 'memory',
         CACHE_PROVIDER: '',
+        RATE_LIMIT_ENABLED: 'true',
+        RATE_LIMIT_STRATEGY: 'memory',
+        OM_RATE_LIMIT_PROVIDER: '',
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '1',
       },
     })
   })
@@ -161,33 +165,24 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
         expect(elapsedMs).toBeLessThan(2000)
       }
 
-      // 3. Exhaust the unverified admission quota (default 10/min) and verify
-      // subsequent requests return 429 BEFORE JSON or recipient parsing.
-      let hitRateLimit = false
-      for (let attempt = 0; attempt < 15; attempt++) {
+      const admissionHeaders = {
+        'x-forwarded-for': '192.0.2.10',
+        'content-type': 'application/json',
+        'x-webhook-timestamp': timestamp,
+        'x-webhook-signature': hexSig,
+      }
+      const perSourceLimit = 10
+      for (let attempt = 1; attempt <= perSourceLimit + 1; attempt++) {
         const res = await request.post(targetUrl, {
-          headers: {
-            'content-type': 'application/json',
-            'x-webhook-timestamp': timestamp,
-            'x-webhook-signature': '00',
-          },
+          headers: admissionHeaders,
           data: JSON.stringify({ to: `probe-${attempt}@example.test` }),
         })
-        if (res.status() === 429) {
-          hitRateLimit = true
-          break
-        }
-        expect(res.status()).toBe(400)
+        expect(res.status(), `per-source admission attempt ${attempt}`).toBe(attempt <= perSourceLimit ? 400 : 429)
       }
-      expect(hitRateLimit, 'unverified admission rate limit should engage within 15 attempts').toBe(true)
 
       // Malformed JSON must return 429 (rate limit checked before JSON.parse), never 400 Invalid JSON.
       const rateLimitedMalformed = await request.post(targetUrl, {
-        headers: {
-          'content-type': 'application/json',
-          'x-webhook-timestamp': timestamp,
-          'x-webhook-signature': hexSig,
-        },
+        headers: admissionHeaders,
         data: '{not-valid-json',
       })
       expect(rateLimitedMalformed.status()).toBe(429)
@@ -196,11 +191,7 @@ test.describe('TC-INBOX-020: inbound webhook ReDoS and pre-parse admission rate-
       // 32,000-space payload while rate-limited also returns 429 immediately.
       const rateLimitedStart = performance.now()
       const rateLimitedSpaces = await request.post(targetUrl, {
-        headers: {
-          'content-type': 'application/json',
-          'x-webhook-timestamp': timestamp,
-          'x-webhook-signature': '00',
-        },
+        headers: admissionHeaders,
         data: dosSpacesBody,
       })
       const rateLimitedElapsedMs = performance.now() - rateLimitedStart

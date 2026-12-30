@@ -24,8 +24,7 @@
  *     `pageContext` (the picker is intentionally page-agnostic; per-page
  *     triggers continue to embed `<AiChat>` directly with their own context).
  *   - Binds a global keyboard shortcut (default Cmd/Ctrl+L) that opens the
- *     picker. Cmd+K stays reserved for global search; Cmd+J stays reserved
- *     for the legacy OpenCode command palette. Browsers normally use
+ *     picker. Cmd+K stays reserved for global search. Browsers normally use
  *     Cmd/Ctrl+L for "focus address bar"; we `preventDefault()` so the
  *     launcher wins when an Open Mercato page has focus.
  */
@@ -928,18 +927,18 @@ function AiProviderSetupPanel({ t }: AiProviderSetupPanelProps) {
               <p className="mt-1 text-xs leading-5 text-status-warning-text/90">
                 {t(
                   'ai_assistant.launcher.setup.body',
-                  'AI assistants are installed, but no provider key is configured. Set OPENCODE_PROVIDER and one matching API key in your .env file, then restart the app.',
+                  'AI assistants are installed, but no provider key is configured. Set OM_AI_PROVIDER and one matching API key in your .env file, then restart the app.',
                 )}
               </p>
             </div>
-            <div className="rounded-md border border-status-warning-border/70 bg-background/80 p-3 font-mono text-[11px] leading-5 text-foreground">
-              <div>OPENCODE_PROVIDER=anthropic</div>
+            <div className="rounded-md border border-status-warning-border/70 bg-background/80 p-3 font-mono text-xs leading-5 text-foreground">
+              <div>OM_AI_PROVIDER=anthropic</div>
               <div>ANTHROPIC_API_KEY=...</div>
               <div className="mt-2 text-muted-foreground"># or</div>
-              <div>OPENCODE_PROVIDER=openai</div>
+              <div>OM_AI_PROVIDER=openai</div>
               <div>OPENAI_API_KEY=...</div>
               <div className="mt-2 text-muted-foreground"># or</div>
-              <div>OPENCODE_PROVIDER=google</div>
+              <div>OM_AI_PROVIDER=google</div>
               <div>GOOGLE_GENERATIVE_AI_API_KEY=...</div>
             </div>
             <div className="flex flex-wrap gap-2">

@@ -5,13 +5,14 @@
  * - GET /api/workflows/tasks - List user tasks
  */
 
+import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
 import { WORKFLOW_LIST_MAX_OFFSET, WORKFLOW_LIST_OFFSET_ERROR } from '../../data/pagination'
 import type { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { UserTask } from '../../data/entities'
@@ -59,11 +60,11 @@ export const metadata = {
  * - limit: Number of results (default 50)
  * - offset: Pagination offset (default 0)
  */
-export async function GET(request: NextRequest) {
+export async function GET(request: NextRequest, context?: WorkflowRouteAuth) {
   try {
     const container = await createRequestContainer()
     const em = container.resolve('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -123,7 +124,8 @@ export async function GET(request: NextRequest) {
 
     if (overdue) {
       where.dueDate = { $lt: new Date() }
-      where.status = { $in: ['PENDING', 'IN_PROGRESS'] }
+      const openStatuses = ['PENDING', 'IN_PROGRESS']
+      where.status = { $in: status ? status.split(',').map(value => value.trim()).filter(value => openStatuses.includes(value)) : openStatuses }
     }
 
     if (myTasks) {
@@ -167,15 +169,11 @@ export async function GET(request: NextRequest) {
       where.$and = [...(Array.isArray(where.$and) ? where.$and : []), ...visibilityConditions]
     }
 
-    const [tasks, total] = await em.findAndCount(
-      UserTask,
-      where,
-      {
+    const [tasks, total] = await findAndCountWithDecryption(em, UserTask, where, {
         orderBy: { createdAt: 'DESC', id: 'DESC' },
         limit,
         offset,
-      }
-    )
+      }, { tenantId, organizationId: orgFilter.organizationIds?.length === 1 ? orgFilter.organizationIds[0] : null })
 
     // The `WHERE` above IS the predicate, so for an ordinary caller this drops
     // nothing and `total` stays the count of what they may see. It runs because

@@ -44,7 +44,7 @@ export type DimensionWriter = (typeof DIMENSION_WRITERS)[number]
  */
 export const setJournalEntryLineDimensionSchema = z
   .object({
-    journalEntryLineId: z.uuid('[internal] journalEntryLineId must be a UUID'),
+    journalEntryLineId: z.uuid('[internal] journalEntryLineId must be a UUID').toLowerCase(),
     dimensionType: z.enum(DIMENSION_TYPES, '[internal] dimensionType is not one of DIMENSION_TYPES'),
     writer: z.enum(DIMENSION_WRITERS, '[internal] writer is not one of DIMENSION_WRITERS'),
     dimensionIds: z

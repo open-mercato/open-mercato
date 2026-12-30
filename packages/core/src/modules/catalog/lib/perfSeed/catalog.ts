@@ -1,13 +1,20 @@
-import { createHash } from 'node:crypto'
 import {
+  buildManifestBase,
+  canonicalJson,
+  computeManifestChecksum,
+  createRng,
   formatAnchorDate,
+  type PerfManifestBase,
+  type PerfTier,
+  type Rng,
+} from '@open-mercato/shared/lib/perfSeed'
+import {
   offerIdsForProduct,
   planProduct,
   serviceIdForIndex,
   variantIdsForProduct,
   variantSku,
 } from './generator'
-import { createRng, type Rng } from './prng'
 import {
   NO_MATCH_TERMS,
   PRODUCT_BRANDS,
@@ -16,6 +23,8 @@ import {
   type ProductBucket,
 } from './profile'
 import type { GeneratorContext, ManifestCounts } from './types'
+
+export { canonicalJson }
 
 export type UniqueSearchTerm = {
   term: string
@@ -61,21 +70,8 @@ export type PerfCatalog = {
   }
 }
 
-export type PerfManifest = {
-  version: 1
+export type PerfManifest = PerfManifestBase<ManifestCounts> & {
   suite: 'catalog'
-  profile: string
-  tier: string
-  seed: number
-  anchor: string
-  scale: number
-  tenantId: string
-  organizationId: string
-  checksum: string
-  counts: ManifestCounts
-  startedAt: string
-  finishedAt: string
-  durationMs: number
 }
 
 const UNIQUE_TERM_LIMIT = 50
@@ -115,37 +111,16 @@ function topTerms(map: Map<string, number>, limit: number): string[] {
     .map(([term]) => term)
 }
 
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
-  }
-  return JSON.stringify(value)
-}
-
 export function manifestChecksum(input: {
   suite: string
   profile: string
-  tier: string
+  tier: PerfTier
   seed: number
   anchor: string
   scale: number
   counts: ManifestCounts
 }): string {
-  return createHash('sha256')
-    .update(
-      canonicalJson({
-        suite: input.suite,
-        profile: input.profile,
-        tier: input.tier,
-        seed: input.seed,
-        anchor: input.anchor,
-        scale: input.scale,
-        counts: input.counts,
-      }),
-    )
-    .digest('hex')
+  return computeManifestChecksum(input)
 }
 
 export function buildManifest(
@@ -153,31 +128,20 @@ export function buildManifest(
   counts: ManifestCounts,
   timing: { startedAt: string; finishedAt: Date },
 ): PerfManifest {
-  const anchor = formatAnchorDate(ctx.anchor)
-  const startedMs = Date.parse(timing.startedAt)
   return {
-    version: 1,
-    suite: 'catalog',
-    profile: ctx.profile.id,
-    tier: ctx.tier,
-    seed: ctx.seed,
-    anchor,
-    scale: ctx.scale,
-    tenantId: ctx.scope.tenantId,
-    organizationId: ctx.scope.organizationId,
-    checksum: manifestChecksum({
+    ...buildManifestBase({
       suite: 'catalog',
       profile: ctx.profile.id,
       tier: ctx.tier,
       seed: ctx.seed,
-      anchor,
+      anchor: formatAnchorDate(ctx.anchor),
       scale: ctx.scale,
+      scope: ctx.scope,
       counts,
+      startedAt: timing.startedAt,
+      finishedAt: timing.finishedAt,
     }),
-    counts,
-    startedAt: timing.startedAt,
-    finishedAt: timing.finishedAt.toISOString(),
-    durationMs: Number.isFinite(startedMs) ? Math.max(0, timing.finishedAt.getTime() - startedMs) : 0,
+    suite: 'catalog',
   }
 }
 

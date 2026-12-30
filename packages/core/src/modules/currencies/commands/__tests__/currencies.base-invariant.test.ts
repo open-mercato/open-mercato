@@ -231,6 +231,35 @@ describe('currencies base-currency invariant (exactly one live base per tenant/o
     jest.resetModules()
   })
 
+  it('guards currency identity and retirement, including undo, under the exclusive lock', async () => {
+    const rows = [makeCurrency(EUR_ID, 'EUR', true), makeCurrency(USD_ID, 'USD', false)]
+    const { ctx, em } = buildEnv(rows)
+    const { create, update, delete: remove } = loadCommands()
+    const rename = await run(update, { id: EUR_ID, code: 'PLN' }, ctx)
+    const created = await run(create, { organizationId: ORG, tenantId: TENANT, code: 'GBP', name: 'Pound' }, ctx)
+    const { registerBaseCurrencyChangeGuard, unregisterBaseCurrencyChangeGuard } = await import('../../lib/baseCurrencyFence')
+    const checkReference = jest.fn(async () => {
+      expect((em.isInTransaction as jest.Mock)()).toBe(true)
+      return { status: 409, code: 'in_use', messageKey: 'test', messageFallback: 'In use' }
+    })
+    registerBaseCurrencyChangeGuard({ id: 'test', check: async () => null, checkReference })
+    try {
+      await expectStatus(run(update, { id: EUR_ID, code: 'CAD' }, ctx), 409)
+      await expectStatus(run(update, { id: EUR_ID, decimalPlaces: 4 }, ctx), 409)
+      await expectStatus(undo(update, rename, ctx), 409)
+      await expectStatus(run(remove, { id: USD_ID, organizationId: ORG, tenantId: TENANT }, ctx), 409)
+      await expectStatus(undo(create, created, ctx), 409)
+      await run(update, { id: EUR_ID, name: 'New name', code: 'PLN', decimalPlaces: 2 }, ctx)
+      expect(checkReference).toHaveBeenCalledTimes(5)
+      expect(checkReference).toHaveBeenCalledWith(em, { id: EUR_ID, isBase: true, organizationId: ORG, tenantId: TENANT })
+      expect(checkReference).toHaveBeenCalledWith(em, { id: USD_ID, isBase: false, organizationId: ORG, tenantId: TENANT })
+      expect(rows[0]).toMatchObject({ code: 'PLN', decimalPlaces: 2, name: 'New name' })
+      expect(rows.every((row) => !row.deletedAt)).toBe(true)
+    } finally {
+      unregisterBaseCurrencyChangeGuard('test')
+    }
+  })
+
   it('create-as-base: undo restores the demoted base, redo re-demotes it, undo again restores it', async () => {
     const rows = [makeCurrency(EUR_ID, 'EUR', true)]
     const { ctx } = buildEnv(rows)

@@ -146,6 +146,31 @@ describe('dbMigrate discharges query-index reindex declarations', () => {
     }
   })
 
+  it('applies existing migrations without writing temporary entity modules into package sources', async () => {
+    const module = { id: 'alpha', dir: createTempModule('alpha') }
+    const resolver = createMockResolver([module])
+    resolver.loadEnabledModules = () => [{ id: 'alpha', from: '@open-mercato/core' }]
+    stubOrmsFor({ alpha: { pending: ['Migration20260901120000_reindex_alpha'] } })
+    const writeFile = fs.writeFileSync.bind(fs)
+    const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, data, options) => {
+      if (String(file).includes('.mercato-db-generate-')) {
+        throw Object.assign(new Error('[internal] Package sources are read-only'), { code: 'EACCES' })
+      }
+      writeFile(file, data, options)
+    })
+
+    try {
+      await expect(dbMigrate(resolver)).resolves.toBeUndefined()
+
+      expect(ormCloses).toEqual(['alpha'])
+      expect(collectQueryIndexReindexEntityTypes.mock.calls[0][0]).toEqual([
+        expect.objectContaining({ moduleId: 'alpha', name: 'Migration20260901120000_reindex_alpha' }),
+      ])
+    } finally {
+      writeSpy.mockRestore()
+    }
+  })
+
   it('queues a reindex for the migrations it applied, after every module closed its ORM', async () => {
     const moduleA = { id: 'alpha', dir: createTempModule('alpha') }
     const moduleB = { id: 'beta', dir: createTempModule('beta') }

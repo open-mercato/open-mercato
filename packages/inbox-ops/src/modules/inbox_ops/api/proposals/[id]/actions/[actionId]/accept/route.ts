@@ -1,3 +1,5 @@
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { guardInboxMutation } from '../../../../../mutation'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
@@ -25,6 +27,12 @@ export async function POST(req: Request) {
     const resolved = await resolveActionAndProposal(new URL(req.url), ctx)
     if (isErrorResponse(resolved)) return resolved
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal_action', resolved.action.id)
+    if (!guard.ok) return guard.response
+    await enforceCommandOptimisticLockWithGuards(ctx.container, {
+      resourceKind: 'inbox_ops.action', resourceId: resolved.action.id,
+      current: resolved.action.updatedAt ?? null, request: req,
+    })
     const entities = resolveCrossModuleEntities(ctx.container)
     const result = await executeAction(resolved.action, toExecutionContext(ctx, entities))
 
@@ -35,10 +43,11 @@ export async function POST(req: Request) {
       )
     }
 
+    await guard.runAfterSuccess()
     const freshAction = await findOneWithDecryption(
       ctx.em,
       InboxProposalAction,
-      { id: resolved.action.id, deletedAt: null },
+      { id: resolved.action.id, ...ctx.scope, deletedAt: null },
       { refresh: true },
       ctx.scope,
     )
@@ -46,7 +55,7 @@ export async function POST(req: Request) {
     const freshProposal = await findOneWithDecryption(
       ctx.em,
       InboxProposal,
-      { id: resolved.proposal.id, deletedAt: null },
+      { id: resolved.proposal.id, ...ctx.scope, deletedAt: null },
       { refresh: true },
       ctx.scope,
     )

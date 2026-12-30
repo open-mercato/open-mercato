@@ -173,8 +173,11 @@ describe('Workflow list pagination boundaries', () => {
   }
 
   test('retains authentication and feature gates on all four list endpoints', () => {
-    expect(definitionsMetadata).toMatchObject({ requireAuth: true, requireFeatures: ['workflows.definitions.view'] })
-    for (const metadata of [instancesMetadata, instanceEventsMetadata, eventsMetadata]) {
+    expect(definitionsMetadata.GET).toMatchObject({ requireAuth: true, requireFeatures: ['workflows.definitions.view'] })
+    expect(eventsMetadata).toMatchObject({ requireAuth: true, requireFeatures: ['workflows.events.view'] })
+    expect(instancesMetadata.POST).toMatchObject({ requireAuth: true, requireFeatures: ['workflows.instances.create'] })
+    expect(definitionsMetadata.POST).toMatchObject({ requireAuth: true, requireFeatures: ['workflows.definitions.create'] })
+    for (const metadata of [instancesMetadata.GET, instanceEventsMetadata]) {
       expect(metadata).toMatchObject({ requireAuth: true, requireFeatures: ['workflows.instances.view'] })
     }
   })
@@ -227,9 +230,9 @@ describe('Workflow list pagination boundaries', () => {
       expect.objectContaining(scopedWhere),
       expect.objectContaining({ limit: 50, offset: 0 }),
     )
-    expect(mockEm.find).toHaveBeenCalledWith(WorkflowInstance, expect.objectContaining(scopedWhere))
+    expect(mockEm.find).toHaveBeenCalledWith(WorkflowInstance, expect.objectContaining(scopedWhere), undefined)
     expect(mockRbacService.userHasAllFeatures).toHaveBeenCalledWith(
-      'pagination-user', ['workflows.instances.view'], { tenantId, organizationId },
+      'pagination-user', ['workflows.events.view'], { tenantId, organizationId },
     )
   })
 
@@ -263,7 +266,7 @@ describe('Workflow list pagination boundaries', () => {
 
     expect(response.status).toBe(200)
     expect(mockEm.findOne).toHaveBeenCalledWith(
-      WorkflowInstance, expect.objectContaining({ id: instanceId, ...scopedWhere }),
+      WorkflowInstance, expect.objectContaining({ id: instanceId, ...scopedWhere }), undefined,
     )
     expect(mockEm.findAndCount).toHaveBeenCalledWith(
       WorkflowEvent,

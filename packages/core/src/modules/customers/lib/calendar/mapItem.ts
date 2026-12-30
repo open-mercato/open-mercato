@@ -9,11 +9,11 @@ import type {
 } from '../../components/calendar/types'
 import { categoryOf } from './categories'
 import { participantActorKey } from './participantIdentity'
+import { isTerminalInteractionStatus } from '../interactionStatus'
 
-function narrowStatus(status: string): CalendarItemStatus {
-  if (status === 'done') return 'done'
+export function calendarDisplayStatus(status: string): CalendarItemStatus {
   if (status === 'canceled') return 'canceled'
-  return 'planned'
+  return isTerminalInteractionStatus(status) ? 'done' : 'planned'
 }
 
 export function detectPlatform(location: string | null): CalendarPlatform | null {
@@ -75,7 +75,7 @@ export function mapInteractionToCalendarItem(
     title: payload.title ?? '',
     interactionType: payload.interactionType,
     category: categoryOf(payload.interactionType),
-    status: narrowStatus(payload.status),
+    status: calendarDisplayStatus(payload.status),
     ...timing,
     location,
     meetingUrl,

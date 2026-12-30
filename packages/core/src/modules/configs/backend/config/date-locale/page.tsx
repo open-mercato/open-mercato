@@ -7,6 +7,7 @@ import { FormHeader } from '@open-mercato/ui/backend/forms/FormHeader'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError, type CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
@@ -79,22 +80,30 @@ export default function DateLocaleSettingsPage() {
   const canManage = hasFeature(chromePayload?.grantedFeatures, 'configs.date_locale.manage')
 
   const [data, setData] = React.useState<DateLocaleResponse | null>(null)
-  const [loadError, setLoadError] = React.useState<string | null>(null)
+  const [hasLoadError, setHasLoadError] = React.useState(false)
+  const loadRequestRef = React.useRef(0)
 
   const load = React.useCallback(async () => {
-    setLoadError(null)
+    const requestId = ++loadRequestRef.current
+    setHasLoadError(false)
     try {
       const payload = await readApiResultOrThrow<DateLocaleResponse>(`/api/${API_PATH}`, undefined, {
         errorMessage: t('configs.dateLocale.errors.load', 'Failed to load date and time settings.'),
       })
+      if (loadRequestRef.current !== requestId) return
       setData(payload)
     } catch {
-      setLoadError(t('configs.dateLocale.errors.load', 'Failed to load date and time settings.'))
+      if (loadRequestRef.current !== requestId) return
+      setData(null)
+      setHasLoadError(true)
     }
   }, [t])
 
   React.useEffect(() => {
     void load()
+    return () => {
+      loadRequestRef.current += 1
+    }
   }, [load, scopeVersion])
 
   const sourceLabel = React.useCallback(
@@ -300,8 +309,15 @@ export default function DateLocaleSettingsPage() {
   return (
     <Page>
       <PageBody>
-        {loadError ? (
-          <ErrorMessage label={loadError} />
+        {hasLoadError ? (
+          <ErrorMessage
+            label={t('configs.dateLocale.errors.load', 'Failed to load date and time settings.')}
+            action={(
+              <Button type="button" variant="outline" size="sm" onClick={() => { void load() }}>
+                {t('configs.dateLocale.retry', 'Retry')}
+              </Button>
+            )}
+          />
         ) : !data || !initialValues ? (
           <LoadingMessage label={t('configs.dateLocale.loading', 'Loading date and time settings…')} />
         ) : (

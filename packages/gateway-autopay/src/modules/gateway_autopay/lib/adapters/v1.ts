@@ -15,7 +15,7 @@ import type {
   UnifiedPaymentStatus,
 } from '@open-mercato/shared/modules/payment_gateways/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { padDecimalPlaces, resolveExactDecimal, roundDecimal } from '@open-mercato/shared/lib/decimal'
+import { countDecimalPlaces, padDecimalPlaces, parseDecimal, resolveExactDecimal, roundDecimal } from '@open-mercato/shared/lib/decimal'
 import { buildLaunchPath, createLaunchGrant, readHttpUrl, resolveLaunchUrl } from '../launch'
 import {
   buildSessionRequest,
@@ -25,7 +25,7 @@ import {
   sanitizeOrderId,
   type AutopayCredentials,
 } from '../autopay-client'
-import { mapAutopayStatus, interpretAutopayTransactionStatus, type AutopayExactStatusInterpretation } from '../status-map'
+import { mapAutopayStatus, interpretAutopayTransactionStatus, type AutopayTransactionRecord } from '../status-map'
 
 function resolveCredentials(raw: Record<string, unknown>): AutopayCredentials {
   const serviceId = raw.serviceId
@@ -68,12 +68,22 @@ function readGatewayId(metadata: Record<string, unknown> | undefined): string | 
   return typeof value === 'string' && value ? value : undefined
 }
 
-async function resolveStatusInterpretation(
-  credentials: AutopayCredentials,
+function verifiedSettlement(
+  transactions: AutopayTransactionRecord[],
   orderId: string,
-): Promise<AutopayExactStatusInterpretation> {
-  const { transactions } = await queryTransactionStatus(credentials, { orderId })
-  return interpretAutopayTransactionStatus(transactions)
+  expectedAmount?: GetStatusInput['expectedAmount'],
+) {
+  const interpretation = interpretAutopayTransactionStatus(transactions)
+  if (interpretation.status !== 'captured') return interpretation
+  const received = parseDecimal(interpretation.amountReceivedExact)
+  const matches = transactions.every((attempt) => attempt.orderID === orderId)
+    && !interpretation.anomaly
+    && interpretation.currencyCode === AUTOPAY_CURRENCY
+    && received && received.gt(0) && countDecimalPlaces(received) <= AUTOPAY_AMOUNT_DECIMAL_PLACES
+    && (expectedAmount === undefined
+      || (expectedAmount?.currency.code === AUTOPAY_CURRENCY && received.eq(expectedAmount.amount)))
+  if (matches) return interpretation
+  return { ...interpretation, status: 'pending' as const, anomaly: interpretation.anomaly ?? 'settlement_mismatch' }
 }
 
 /**
@@ -94,7 +104,8 @@ async function resolveRefundRemoteId(
   const provided = input.metadata?.remoteId
   if (typeof provided === 'string' && provided) return provided
 
-  const interpretation = await resolveStatusInterpretation(credentials, input.sessionId)
+  const { transactions } = await queryTransactionStatus(credentials, { orderId: input.sessionId })
+  const interpretation = interpretAutopayTransactionStatus(transactions)
   if (interpretation.status !== 'captured' || !interpretation.matchedRemoteId) {
     const { t } = await resolveTranslations()
     throw new Error(t(
@@ -221,7 +232,8 @@ export const autopayAdapterV1: GatewayAdapter = {
       // machine cannot walk back from (cancelled -> captured is rejected),
       // permanently hiding a payment that actually went through. Reconcile
       // against the real current state instead of trusting the label.
-      const interpretation = await resolveStatusInterpretation(credentials, input.sessionId)
+      const { transactions } = await queryTransactionStatus(credentials, { orderId: input.sessionId })
+      const interpretation = verifiedSettlement(transactions, input.sessionId)
       if (interpretation.status === 'captured') {
         return {
           status: 'captured',
@@ -229,6 +241,9 @@ export const autopayAdapterV1: GatewayAdapter = {
             reason: result.reason,
             messageId: result.messageId,
             reconciledAfterPartialCancel: true,
+            amountReceived: interpretation.amountReceivedExact,
+            currencyCode: interpretation.currencyCode,
+            remoteId: interpretation.matchedRemoteId,
           },
         }
       }
@@ -251,7 +266,7 @@ export const autopayAdapterV1: GatewayAdapter = {
   async getStatus(input: GetStatusInput): Promise<GatewayPaymentStatus> {
     const credentials = resolveCredentials(input.credentials)
     const { transactions, reason } = await queryTransactionStatus(credentials, { orderId: input.sessionId })
-    const interpretation = interpretAutopayTransactionStatus(transactions)
+    const interpretation = verifiedSettlement(transactions, input.sessionId, input.expectedAmount)
 
     return {
       status: interpretation.status,
@@ -263,6 +278,7 @@ export const autopayAdapterV1: GatewayAdapter = {
       providerData: {
         remoteId: interpretation.matchedRemoteId,
         anomaly: interpretation.anomaly,
+        ...(interpretation.anomaly ? { reconciliationRequired: true } : {}),
         transactionCount: transactions.length,
         reason,
       },

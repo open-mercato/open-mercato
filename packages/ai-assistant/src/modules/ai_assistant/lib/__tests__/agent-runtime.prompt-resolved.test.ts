@@ -106,7 +106,7 @@ const objectOutput = { schemaName: 'Product', schema: z.object({ name: z.string(
 const overrideRow = { id: 'override-1', version: 3, sections: { role: 'Be concise.' } }
 
 function buildContainer() {
-  const entityManager = {}
+  const entityManager = { findOne: async () => null }
   return {
     resolve: (name: string) => {
       if (name === 'em') return entityManager

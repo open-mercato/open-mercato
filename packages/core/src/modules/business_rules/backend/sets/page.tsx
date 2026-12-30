@@ -2,17 +2,19 @@
 
 import * as React from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { DataTable } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
-import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { readApiResultOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { useRuleListMutation } from '../../components/useRuleListMutation'
+import { useQuery } from '@tanstack/react-query'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
@@ -41,18 +43,19 @@ type RuleSetsResponse = {
 export default function RuleSetsListPage() {
   const [page, setPage] = React.useState(1)
   const [pageSize] = React.useState(20)
-  const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const t = useT()
-  const router = useRouter()
-  const queryClient = useQueryClient()
+  const chrome = useBackendChromePolicy()
+  const canManage = chrome.state === 'ready' && hasFeature(chrome.features ?? [], 'business_rules.manage_sets')
+  const orgScopeVersion = useOrganizationScopeVersion()
+  const mutateRecord = useRuleListMutation('sets', orgScopeVersion, canManage)
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
 
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['business-rules', 'sets', filterValues, page],
-    queryFn: async () => {
+  React.useEffect(() => { setPage(1) }, [orgScopeVersion])
+
+  const { data: collection, isLoading, error } = useQuery({
+    queryKey: ['business-rules', 'sets', orgScopeVersion, filterValues, page],
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams()
       params.set('page', page.toString())
       params.set('pageSize', pageSize.toString())
@@ -61,69 +64,36 @@ export default function RuleSetsListPage() {
 
       if (filterValues.enabled) params.set('enabled', filterValues.enabled as string)
       if (filterValues.search) params.set('search', filterValues.search as string)
+      if (typeof filterValues.setId === 'string' && filterValues.setId.trim()) params.set('setId', filterValues.setId.trim())
 
-      const result = await apiCall<RuleSetsResponse>(
-        `/api/business_rules/sets?${params.toString()}`
+      return readApiResultOrThrow<RuleSetsResponse>(
+        '/api/business_rules/sets?' + params.toString(),
+        { signal },
+        { errorMessage: t('business_rules.sets.messages.loadFailed') },
       )
-
-      if (!result.ok) {
-        throw new Error('Failed to fetch rule sets')
-      }
-
-      const response = result.result
-      if (response) {
-        setTotal(response.total || 0)
-        setTotalPages(response.totalPages || 1)
-        setTotalIsCapped(response?.totalIsCapped === true)
-      }
-
-      return response?.items || []
     },
   })
+  const data = collection?.items ?? []
+  const total = collection?.total ?? 0
+  const totalPages = collection?.totalPages || 1
+  const totalIsCapped = collection?.totalIsCapped === true
 
   const handleDelete = async (id: string, setName: string) => {
+    if (!canManage) return
     const confirmed = await confirm({
       title: t('business_rules.sets.confirm.delete', { name: setName }),
       variant: 'destructive',
     })
     if (!confirmed) return
 
-    const record = (data || []).find((item) => item.id === id)
-    const result = await withScopedApiRequestHeaders(
-      buildOptimisticLockHeader(record?.updatedAt),
-      () => apiCall(`/api/business_rules/sets?id=${id}`, {
-        method: 'DELETE',
-      }),
-    )
-
-    if (result.ok) {
-      flash(t('business_rules.sets.messages.deleted'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets'] })
-    } else {
-      flash(t('business_rules.sets.messages.deleteFailed'), 'error')
-    }
+    const record = data.find((item) => item.id === id)
+    if (record) await mutateRecord(record, { action: 'delete' })
   }
 
   const handleToggleEnabled = async (id: string, currentEnabled: boolean) => {
-    const record = (data || []).find((item) => item.id === id)
-    const result = await withScopedApiRequestHeaders(
-      buildOptimisticLockHeader(record?.updatedAt),
-      () => apiCall('/api/business_rules/sets', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id,
-          enabled: !currentEnabled,
-        }),
-      }),
-    )
-
-    if (result.ok) {
-      flash(t('business_rules.sets.messages.updated'), 'success')
-      queryClient.invalidateQueries({ queryKey: ['business-rules', 'sets'] })
-    } else {
-      flash(t('business_rules.sets.messages.updateFailed'), 'error')
-    }
+    if (!canManage) return
+    const record = data.find((item) => item.id === id)
+    if (record) await mutateRecord(record, { action: 'setEnabled', enabled: !currentEnabled })
   }
 
   const handleFiltersApply = React.useCallback((values: FilterValues) => {
@@ -148,6 +118,11 @@ export default function RuleSetsListPage() {
       placeholder: t('business_rules.sets.filters.searchPlaceholder'),
     },
     {
+      id: 'setId',
+      type: 'text',
+      label: t('business_rules.sets.fields.setId'),
+    },
+    {
       id: 'enabled',
       type: 'select',
       label: t('business_rules.filters.status'),
@@ -164,13 +139,15 @@ export default function RuleSetsListPage() {
       id: 'setId',
       header: t('business_rules.sets.fields.setId'),
       accessorKey: 'setId',
-      cell: ({ row }) => (
+      cell: ({ row }) => canManage ? (
         <Link
           href={`/backend/sets/${row.original.id}`}
           className="font-mono text-sm text-primary hover:underline"
         >
           {row.original.setId}
         </Link>
+      ) : (
+        <span className="font-mono text-sm">{row.original.setId}</span>
       ),
     },
     {
@@ -192,9 +169,16 @@ export default function RuleSetsListPage() {
       id: 'enabled',
       header: t('business_rules.sets.fields.enabled'),
       accessorKey: 'enabled',
-      cell: ({ row }) => (
-        <button
-          onClick={() => handleToggleEnabled(row.original.id, row.original.enabled)}
+      cell: ({ row }) => canManage ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-pressed={row.original.enabled}
+          onClick={(event) => {
+            event.stopPropagation()
+            void handleToggleEnabled(row.original.id, row.original.enabled)
+          }}
           className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium cursor-pointer ${
             row.original.enabled
               ? 'bg-status-success-bg text-status-success-text hover:bg-status-success-bg/80'
@@ -203,10 +187,15 @@ export default function RuleSetsListPage() {
           title={t('business_rules.sets.actions.toggleEnabled')}
         >
           {row.original.enabled ? t('common.yes') : t('common.no')}
-        </button>
+        </Button>
+      ) : (
+        <BooleanIcon value={row.original.enabled} trueLabel={t('common.yes')} falseLabel={t('common.no')} />
       ),
     },
-    {
+  ]
+
+  if (canManage) {
+    columns.push({
       id: 'actions',
       header: '',
       cell: ({ row }) => (
@@ -231,24 +220,25 @@ export default function RuleSetsListPage() {
           ]}
         />
       ),
-    },
-  ]
+    })
+  }
 
   return (
     <Page>
       <PageBody>
         <DataTable
-        title={t('business_rules.sets.list.title')}
-        titleHeadingLevel={1}
-          actions={(
+          title={t('business_rules.sets.list.title')}
+          titleHeadingLevel={1}
+          disableRowClick={!canManage}
+          actions={canManage ? (
             <Button asChild>
               <Link href="/backend/sets/create">
                 {t('business_rules.sets.actions.create')}
               </Link>
             </Button>
-          )}
+          ) : undefined}
           columns={columns}
-          data={data || []}
+          data={data}
           filters={filters}
           filterValues={filterValues}
           onFiltersApply={handleFiltersApply}
@@ -258,7 +248,7 @@ export default function RuleSetsListPage() {
           emptyState={(
             <ListEmptyState
               entityName={t('business_rules.sets.list.title')}
-              createHref="/backend/sets/create"
+              createHref={canManage ? '/backend/sets/create' : undefined}
               createLabel={t('business_rules.sets.actions.create')}
             />
           )}

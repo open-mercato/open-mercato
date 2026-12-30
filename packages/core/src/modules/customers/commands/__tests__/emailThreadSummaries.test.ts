@@ -489,7 +489,7 @@ describe('customers.email_thread_summaries.create — scope enforcement', () => 
 
     await expect(
       execute(harness, { ctx: { auth: { sub: USER_ID, tenantId: OTHER_TENANT_ID, orgId: ORGANIZATION_ID } as CommandRuntimeContext['auth'] } }),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: 404 })
 
     expect(harness.rootEm.fork).not.toHaveBeenCalled()
     expect(harness.forkedEm.transactional).not.toHaveBeenCalled()

@@ -52,13 +52,13 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () =>
 }))
 
 function makeRequest() {
-  return new Request('http://localhost/api/inbox_ops/proposals/proposal-1/actions/action-1/accept', {
+  return new Request('http://localhost/api/inbox_ops/proposals/11111111-1111-4111-8111-111111111111/actions/22222222-2222-4222-8222-222222222222/accept', {
     method: 'POST',
   })
 }
 
 const freshActionFixture = {
-  id: 'action-1',
+  id: '22222222-2222-4222-8222-222222222222',
   status: 'executed',
   createdEntityId: 'order-1',
   createdEntityType: 'sales_order',
@@ -67,7 +67,7 @@ const freshActionFixture = {
 }
 
 const freshProposalFixture = {
-  id: 'proposal-1',
+  id: '11111111-1111-4111-8111-111111111111',
   status: 'partial',
 }
 
@@ -96,7 +96,7 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
   }
 
   it('surfaces a publication warning after successful execution', async () => {
-    setupActionAndProposal({ id: 'action-1', status: 'pending' }, { id: 'proposal-1' })
+    setupActionAndProposal({ id: '22222222-2222-4222-8222-222222222222', status: 'pending' }, { id: '11111111-1111-4111-8111-111111111111' })
     const warning = 'Action committed. Retry to finish reconciliation.'
     mockExecuteAction.mockResolvedValueOnce({ success: true, warning })
     expect(await (await POST(makeRequest())).json()).toMatchObject({ ok: true, warning })
@@ -104,14 +104,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
 
   it('accepts a pending action and returns enriched response', async () => {
     const pendingAction = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
     } as unknown as InboxProposalAction
 
     const activeProposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -123,13 +123,13 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
     expect(payload.action).toEqual(expect.objectContaining({
-      id: 'action-1',
+      id: '22222222-2222-4222-8222-222222222222',
       status: 'executed',
       createdEntityId: 'order-1',
       createdEntityType: 'sales_order',
     }))
     expect(payload.proposal).toEqual(expect.objectContaining({
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       status: 'partial',
     }))
     expect(mockExecuteAction).toHaveBeenCalledWith(
@@ -144,14 +144,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
 
   it('emits operation metadata for undoable command-backed actions', async () => {
     const pendingAction = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
     } as unknown as InboxProposalAction
 
     const activeProposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -189,14 +189,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
 
   it('allows retrying a failed action and delegates execution', async () => {
     const failedAction = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'failed',
     } as unknown as InboxProposalAction
 
     const activeProposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -207,14 +207,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
 
     expect(response.status).toBe(200)
     expect(payload.ok).toBe(true)
-    expect(payload.action.id).toBe('action-1')
+    expect(payload.action.id).toBe('22222222-2222-4222-8222-222222222222')
     expect(mockExecuteAction).toHaveBeenCalledTimes(1)
   })
 
   it('returns 409 when proposal has been superseded', async () => {
     const failedAction = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'failed',
     } as unknown as InboxProposalAction
@@ -254,14 +254,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
 
   it('returns execution error when engine reports failure', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'pending',
     } as unknown as InboxProposalAction
 
     const activeProposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 
@@ -284,14 +284,14 @@ describe('POST /api/inbox_ops/proposals/[id]/actions/[actionId]/accept', () => {
 
   it('returns 409 from engine when action was already processed', async () => {
     const action = {
-      id: 'action-1',
-      proposalId: 'proposal-1',
+      id: '22222222-2222-4222-8222-222222222222',
+      proposalId: '11111111-1111-4111-8111-111111111111',
       actionType: 'create_order',
       status: 'executed',
     } as unknown as InboxProposalAction
 
     const activeProposal = {
-      id: 'proposal-1',
+      id: '11111111-1111-4111-8111-111111111111',
       isActive: true,
     } as unknown as InboxProposal
 

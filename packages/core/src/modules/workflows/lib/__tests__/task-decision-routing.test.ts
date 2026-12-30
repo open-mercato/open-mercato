@@ -216,7 +216,7 @@ function makeEm(task: Row) {
     context: { orderId: 'order-1' },
     status: 'PAUSED',
   }
-  const stepInstance: Row = { id: STEP_INSTANCE_ID, stepId: 'review', status: 'ACTIVE' }
+  const stepInstance: Row = { id: STEP_INSTANCE_ID, stepId: 'review', stepType: 'USER_TASK', status: 'ACTIVE' }
   const events: Row[] = []
 
   const findOne = jest.fn(async (entity: { name?: string }, where: unknown) => {
@@ -245,7 +245,7 @@ function makeEm(task: Row) {
   const persist = jest.fn(() => ({ flush }))
 
   return {
-    em: { findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
+    em: { transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) }, findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
     task,
     instance,
     events,
@@ -334,6 +334,9 @@ describe('completeUserTask with a decision', () => {
 
   test('a decision whose route no longer leaves this step falls back instead of stranding the run', async () => {
     const { em } = makeEm(makeTask())
+    ;(transitionHandler.findValidTransitions as jest.Mock).mockResolvedValueOnce([
+      { isValid: true, transition: { transitionId: 't_default', toStepId: 'fulfil' } },
+    ] as never)
     ;(findDefinitionForInstance as jest.Mock).mockResolvedValue({
       id: 'def-1',
       tenantId: TENANT,

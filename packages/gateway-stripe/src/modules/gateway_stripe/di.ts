@@ -7,6 +7,10 @@ import {
   registerPaymentGatewayDescriptor,
   registerWebhookHandler,
 } from '@open-mercato/shared/modules/payment_gateways/types'
+import {
+  integrationCredentialsValidatorKey,
+  type EffectiveCredentialsValidator,
+} from '@open-mercato/core/modules/integrations/lib/credentials-field-validation'
 import { stripeHealthCheck } from './lib/health'
 import { stripeAdapterV20250224Acacia } from './lib/adapters/v2025-02-24.acacia'
 import { stripeAdapterV20241218 } from './lib/adapters/v2024-12-18'
@@ -120,6 +124,23 @@ function registerWithActivation(container: AppContainer, activate: (callback: ()
 
   container.register({
     stripeHealthCheck: asValue(stripeHealthCheck),
+    [integrationCredentialsValidatorKey('gateway_stripe')]: asValue<EffectiveCredentialsValidator>((credentials) => {
+      if (Object.keys(credentials).length === 0) return { credentials: {} }
+      const publishableKey = typeof credentials.publishableKey === 'string' ? credentials.publishableKey.trim() : ''
+      const secretKey = typeof credentials.secretKey === 'string' ? credentials.secretKey.trim() : ''
+      const webhookSecret = typeof credentials.webhookSecret === 'string' ? credentials.webhookSecret.trim() : ''
+      if (!publishableKey || !secretKey || !webhookSecret) {
+        return { errorKey: 'gateway_stripe.credentials.errors.requiredFields' }
+      }
+      return {
+        credentials: {
+          ...credentials,
+          publishableKey,
+          secretKey,
+          webhookSecret,
+        },
+      }
+    }),
   })
 }
 

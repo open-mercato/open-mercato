@@ -182,6 +182,8 @@ import { metadata as workInboxMetadata } from '../page.meta'
 const TASK_ROW = {
   id: 'task-1',
   kind: 'user_task',
+  canClaim: true,
+  canRelease: false,
   moduleId: 'workflows',
   title: 'Approve order',
   description: 'Approve the pending sales order',
@@ -298,7 +300,21 @@ describe('Work Inbox page', () => {
     expect(screen.getByTestId('cell-task-1-title').textContent).toContain('workflows.tasks.overdue')
   })
 
+  test('never offers workflow task mutations for a different provider or a denied task', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(listResult([
+      { ...DISPOSITION_ROW, canClaim: true, canRelease: true },
+      { ...TASK_ROW, canClaim: false },
+    ]))
+    render(<WorkInboxPage />)
+    await waitFor(() => expect(screen.getByTestId('row-task-1')).toBeTruthy())
+    expect(screen.queryByTestId('action-claim')).toBeNull()
+    expect(screen.queryByTestId('action-unclaim')).toBeNull()
+  })
+
   test('claims a role-queued item and releases a claimed one', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue(listResult([
+      TASK_ROW, { ...TASK_ROW, id: 'task-2', status: 'IN_PROGRESS', claimedBy: 'user-1', canClaim: false, canRelease: true },
+    ]))
     render(<WorkInboxPage />)
 
     await waitFor(() => expect(screen.getByTestId('action-claim')).toBeTruthy())
@@ -312,7 +328,7 @@ describe('Work Inbox page', () => {
 
     await waitFor(() =>
       expect(
-        (apiCall as jest.Mock).mock.calls.some((call) => call[0] === '/api/workflows/tasks/disposition-1/unclaim'),
+        (apiCall as jest.Mock).mock.calls.some((call) => call[0] === '/api/workflows/tasks/task-2/unclaim'),
       ).toBe(true),
     )
   })

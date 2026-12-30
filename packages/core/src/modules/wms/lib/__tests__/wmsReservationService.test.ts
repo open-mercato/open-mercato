@@ -628,13 +628,9 @@ describe('WmsReservationService scope enforcement', () => {
 
     await service.reserveInTransaction(em, createCtx(em), makeReserveInput({ quantity: 4 }))
 
-    const scopedEntities = [Warehouse, InventoryBalance, InventoryReservation]
+    const scopedEntities = [Warehouse, InventoryBalance, InventoryReservation, InventoryMovement]
     const movementLookups = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryMovement)
     expect(movementLookups.length).toBeGreaterThan(0)
-    for (const call of movementLookups) {
-      expect(call[2]).toMatchObject({ tenantId: TENANT })
-      expect(call[2]).not.toHaveProperty('organizationId')
-    }
     const scopedCalls = [...findOneWithDecryption.mock.calls, ...findWithDecryption.mock.calls].filter(
       (call) => scopedEntities.includes(call[1]),
     )

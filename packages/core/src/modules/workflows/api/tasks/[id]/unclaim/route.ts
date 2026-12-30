@@ -11,14 +11,14 @@
  * separate authority.
  */
 
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { toRouteErrorResponse } from '@open-mercato/shared/lib/crud/route-error-response'
 import { NextRequest, NextResponse } from 'next/server'
-import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { workflowRouteAuth, type WorkflowRouteAuth, resolveWorkflowOrganizationId } from '../../../../lib/route-context'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { TaskHandlerService } from '../../../../lib/task-handler'
 import { gateTaskAction, TASK_NOT_FOUND_BODY } from '../../../../lib/task-visibility-request'
@@ -27,6 +27,7 @@ import { serializeUserTask } from '../../serialize'
 import { UserTask } from '../../../../data/entities'
 import {
   workflowsTag,
+  workflowUuidPathSchema,
   userTaskClaimResponseSchema,
   workflowErrorSchema,
 } from '../../../openapi'
@@ -41,12 +42,13 @@ export const metadata = {
 
 export async function POST(
   request: NextRequest,
-  { params }: { params: { id: string } }
+  context: { params: { id: string } } & WorkflowRouteAuth
 ) {
   try {
+    const { params } = context
     const container = await createRequestContainer()
     const em = container.resolve<EntityManager>('em')
-    const auth = await getAuthFromRequest(request)
+    const auth = await workflowRouteAuth(request, context)
 
     if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -54,7 +56,7 @@ export async function POST(
 
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
     const tenantId = auth.tenantId
-    const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
+    const organizationId = await resolveWorkflowOrganizationId(scope, auth)
 
     if (!tenantId || !organizationId) {
       return NextResponse.json(
@@ -85,7 +87,7 @@ export async function POST(
     const taskHandler = container.resolve<TaskHandlerService>('taskHandler')
     await taskHandler.releaseUserTask(em, params.id, auth.sub, { tenantId, organizationId })
 
-    const task = await em.findOne(UserTask, { id: params.id, tenantId, organizationId })
+    const task = await findOneWithDecryption(em, UserTask, { id: params.id, tenantId, organizationId }, undefined, { tenantId, organizationId })
 
     if (!task) {
       return NextResponse.json({ error: 'Task not found after release' }, { status: 500 })
@@ -121,6 +123,7 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Release user task',
   methods: {
     POST: {
+      pathParams: workflowUuidPathSchema,
       summary: 'Release a claimed task back to its role queue',
       description:
         'Clears the caller\'s claim and returns the task to PENDING so another holder of the queued role can pick it up. Refused when the task is claimed by somebody else or is no longer in progress.',

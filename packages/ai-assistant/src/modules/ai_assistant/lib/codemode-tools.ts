@@ -14,7 +14,7 @@ import { z } from 'zod'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { registerMcpTool } from './tool-registry'
 import type { AiToolDefinition, McpToolContext } from './types'
-import { createSandbox } from './sandbox'
+import { createSandbox, DEFAULT_MAX_OUTPUT_SIZE_BYTES } from './sandbox'
 import { truncateResult } from './truncate'
 import { applyContextScopeToQuery, applyContextScopeToBody } from './scope-injection'
 import { hasRequiredFeatures } from './auth'
@@ -887,19 +887,24 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
         let mutationCallCount = 0
 
         const result = await (async () => {
+          const executionAbortController = new AbortController()
           try {
-            const apiRequestFn = createApiRequestFn(ctx, (normalizedMethod) => {
-              apiCallCount++
-              if (apiCallCount > maxApiCalls) {
-                throw new Error(`API call limit exceeded (max ${maxApiCalls})`)
-              }
-              if (isUnsafeHttpMethod(normalizedMethod)) {
-                mutationCallCount++
-                if (mutationCallCount > CODE_MODE_MAX_MUTATION_CALLS) {
-                  throw new Error(`Mutation API call limit exceeded (max ${CODE_MODE_MAX_MUTATION_CALLS})`)
+            const apiRequestFn = createApiRequestFn(
+              ctx,
+              (normalizedMethod) => {
+                apiCallCount++
+                if (apiCallCount > maxApiCalls) {
+                  throw new Error(`API call limit exceeded (max ${maxApiCalls})`)
                 }
-              }
-            })
+                if (isUnsafeHttpMethod(normalizedMethod)) {
+                  mutationCallCount++
+                  if (mutationCallCount > CODE_MODE_MAX_MUTATION_CALLS) {
+                    throw new Error(`Mutation API call limit exceeded (max ${CODE_MODE_MAX_MUTATION_CALLS})`)
+                  }
+                }
+              },
+              { signal: executionAbortController.signal }
+            )
 
             const context = {
               tenantId: ctx.tenantId,
@@ -909,11 +914,12 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
 
             const sandbox = createSandbox(
               { api: { request: apiRequestFn }, context },
-              { maxApiCalls }
+              { maxApiCalls, abortController: executionAbortController }
             )
 
             return await sandbox.execute(input.code)
           } finally {
+            executionAbortController.abort()
             slot.release()
           }
         })()
@@ -946,12 +952,57 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
   )
 }
 
+async function readResponseTextWithCap(
+  response: Response,
+  maxBytes: number
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const contentLengthHeader = response.headers?.get?.('content-length')
+  if (contentLengthHeader) {
+    const declaredLength = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel?.()
+      return { ok: false, error: `API response exceeded maximum size of ${maxBytes} bytes` }
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let totalBytes = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value) {
+          totalBytes += value.byteLength
+          if (totalBytes > maxBytes) {
+            await reader.cancel()
+            return { ok: false, error: `API response exceeded maximum size of ${maxBytes} bytes` }
+          }
+          chunks.push(value)
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)))
+    return { ok: true, text: merged.toString('utf8') }
+  }
+
+  const text = await response.text()
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    return { ok: false, error: `API response exceeded maximum size of ${maxBytes} bytes` }
+  }
+  return { ok: true, text }
+}
+
 /**
  * Create the api.request() function for the execute sandbox.
  */
 export function createApiRequestFn(
   ctx: McpToolContext,
-  onCall: (normalizedMethod: string) => void
+  onCall: (normalizedMethod: string) => void,
+  options?: { signal?: AbortSignal; maxResponseBytes?: number }
 ): (params: {
   method: string
   path: string
@@ -963,18 +1014,20 @@ export function createApiRequestFn(
     process.env.NEXT_PUBLIC_APP_URL ||
     process.env.APP_URL ||
     'http://localhost:3000'
+  const expectedBaseOrigin = new URL(baseUrl).origin
+  const maxResponseBytes = options?.maxResponseBytes ?? DEFAULT_MAX_OUTPUT_SIZE_BYTES
 
   return async (params) => {
     const { method, path, query, body } = params
     const callStart = Date.now()
     const normalizedMethod = String(method ?? '').toUpperCase()
     onCall(normalizedMethod)
-    const apiPath = normalizeApiRequestPath(path)
-    const authorization = await authorizeCodeModeApiRequest(ctx, normalizedMethod, apiPath)
+    const rawPath = String(path ?? '')
+    const authorization = await authorizeCodeModeApiRequest(ctx, normalizedMethod, rawPath)
 
     if (!authorization.allowed) {
       const callDuration = Date.now() - callStart
-      logger.warn('api.request blocked by Code Mode RBAC', { method: normalizedMethod, path: apiPath, statusCode: authorization.statusCode, durationMs: callDuration })
+      logger.warn('api.request blocked by Code Mode RBAC', { method: normalizedMethod, path: rawPath, statusCode: authorization.statusCode, durationMs: callDuration })
       return {
         success: false,
         statusCode: authorization.statusCode,
@@ -983,16 +1036,39 @@ export function createApiRequestFn(
       }
     }
 
-    let url = `${baseUrl}${apiPath}`
+    const apiPath = normalizeApiRequestPath(rawPath)
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(apiPath, baseUrl)
+    } catch {
+      return {
+        success: false,
+        statusCode: 403,
+        error: `Code Mode rejected unsafe API path: ${normalizedMethod} ${rawPath}`,
+      }
+    }
+
+    if (
+      parsedUrl.origin !== expectedBaseOrigin
+      || parsedUrl.pathname !== apiPath
+      || parsedUrl.hash !== ''
+      || parsedUrl.search !== ''
+    ) {
+      return {
+        success: false,
+        statusCode: 403,
+        error: `Code Mode rejected unsafe API path: ${normalizedMethod} ${rawPath}`,
+      }
+    }
 
     // Build query parameters — scope is enforced from ctx for every method, not only
     // GET, so AI-supplied tenantId/organizationId can never survive (see scope-injection).
     const queryParams = applyContextScopeToQuery(query, ctx)
 
-    if (Object.keys(queryParams).length > 0) {
-      const separator = url.includes('?') ? '&' : '?'
-      url += separator + new URLSearchParams(queryParams).toString()
+    for (const [key, value] of Object.entries(queryParams)) {
+      parsedUrl.searchParams.set(key, value)
     }
+    const url = parsedUrl.toString()
 
     // Build request body with context-enforced scope
     let requestBody: Record<string, unknown> | undefined
@@ -1015,6 +1091,7 @@ export function createApiRequestFn(
       body: requestBody ? JSON.stringify(requestBody) : undefined,
       redirect: 'manual',
       timeoutMs: resolveAiApiRequestTimeoutMs(),
+      ...(options?.signal ? { signal: options.signal } : {}),
     })
 
     if (response.status >= 300 && response.status < 400) {
@@ -1026,7 +1103,15 @@ export function createApiRequestFn(
       }
     }
 
-    const responseText = await response.text()
+    const bodyRead = await readResponseTextWithCap(response, maxResponseBytes)
+    if (!bodyRead.ok) {
+      return {
+        success: false,
+        statusCode: 502,
+        error: bodyRead.error,
+      }
+    }
+    const responseText = bodyRead.text
     const data = tryParseJson(responseText)
     const callDuration = Date.now() - callStart
 
@@ -1197,32 +1282,43 @@ const DOUBLE_DOT_SEGMENTS = new Set(['..', '.%2e', '%2e.', '%2e%2e'])
  * request can resolve to a different endpoint than the one that was authorized.
  */
 export function isUnsafeApiRequestPath(path: string): boolean {
-  const [rawPath] = String(path ?? '').split('?')
-
-  // The WHATWG URL parser strips ASCII tab/newline/carriage-return from the URL
-  // before parsing, so a smuggled `.<TAB>.` segment collapses to `..` on the
-  // wire even though the literal segment never equals a dot segment here. Raw
-  // control characters never appear in legitimate REST paths, so reject them.
-  if (/[\u0000-\u001f]/.test(rawPath)) {
+  const rawPath = String(path ?? '')
+  if (rawPath.length === 0) {
     return true
   }
 
-  // http(s) URLs treat backslashes as path separators, so they can smuggle
-  // separators past the segment-based authorizer.
-  if (rawPath.includes('\\')) {
+  // Reject ASCII control characters, whitespace, backslashes, query delimiters,
+  // and URL fragments (`#`). Query params must be passed via `query` so scope
+  // injection cannot be bypassed or dropped into a fragment (`AI-08`).
+  if (/[\u0000-\u0020\u007f\\?#]/.test(rawPath)) {
     return true
   }
 
-  // Percent-encoded separators never appear in legitimate REST paths and let
-  // the literal-'/' segment split desync from the parsed request URL.
-  if (/%2f/i.test(rawPath) || /%5c/i.test(rawPath)) {
+  // Reject percent-encoded separators, query delimiters, and fragment delimiters
+  // that could desync segment-based RBAC from the WHATWG URL parser.
+  if (/%(?:2f|5c|3f|23)/i.test(rawPath)) {
     return true
   }
 
-  return rawPath.split('/').some((segment) => {
+  for (const segment of rawPath.split('/')) {
     const lowered = segment.toLowerCase()
-    return SINGLE_DOT_SEGMENTS.has(lowered) || DOUBLE_DOT_SEGMENTS.has(lowered)
-  })
+    if (SINGLE_DOT_SEGMENTS.has(lowered) || DOUBLE_DOT_SEGMENTS.has(lowered)) {
+      return true
+    }
+    try {
+      const decoded = decodeURIComponent(segment)
+      if (decoded === '.' || decoded === '..') {
+        return true
+      }
+      if (/[\u0000-\u0020\u007f/\\?#]/.test(decoded)) {
+        return true
+      }
+    } catch {
+      return true
+    }
+  }
+
+  return false
 }
 
 function isPathParameterSegment(segment: string): boolean {

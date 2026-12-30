@@ -93,6 +93,8 @@ export function resolveReturnOutcome(status: UnifiedPaymentStatus, targets: Retu
   }
   if (status === 'unknown') return { kind: 'unconfirmed', shopUrl: targets.successUrl }
   if (targets.successUrl) return { kind: 'redirect', url: targets.successUrl }
+  if (status === 'refunded') return { kind: 'not_completed', shopUrl: null }
+  if (status === 'partially_refunded') return { kind: 'unconfirmed', shopUrl: null }
   return { kind: status === 'pending' ? 'pending' : 'settled', shopUrl: null }
 }
 
