@@ -1,27 +1,46 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
+  createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
-  deleteRoleIfExists,
-  deleteUserIfExists,
+  deleteOrganizationIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  deleteGeneralEntityIfExists,
+  expectId,
+  getTokenContext,
+  readJsonSafe,
+} from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = { dependsOnModules: ['search'] }
 
 test('TC-SEARCH-10610: an organization-scoped maintenance role cannot recreate the tenant index and can see only authorized reindex progress', async ({ request }) => {
-  const operator = await getAuthToken(request, 'admin')
-  const { tenantId, organizationId } = getTokenContext(operator)
+  const operator = await getAuthToken(request, 'superadmin')
   const roleName = `qa-index-maintenance-${randomUUID()}`
   const email = `${roleName}@example.test`
   const password = `QaIndexMaintenance!${randomUUID()}`
+  let tenantId: string | null = null
+  let organizationId: string | null = null
+  let otherOrganizationId: string | null = null
   let roleId: string | null = null
   let userId: string | null = null
   try {
+    const tenantResponse = await apiRequest(request, 'POST', '/api/directory/tenants', {
+      token: operator,
+      data: { name: roleName },
+    })
+    expect(tenantResponse.status()).toBe(201)
+    tenantId = expectId((await readJsonSafe<{ id?: string }>(tenantResponse))?.id, 'Tenant fixture should include id')
+    organizationId = await createOrganizationFixture(request, operator, {
+      name: `${roleName}-authorized`, tenantId,
+    })
+    otherOrganizationId = await createOrganizationFixture(request, operator, {
+      name: `${roleName}-other`, tenantId,
+    })
     roleId = await createRoleFixture(request, operator, { name: roleName, tenantId })
     await setRoleAclFeatures(request, operator, {
       roleId,
@@ -29,16 +48,21 @@ test('TC-SEARCH-10610: an organization-scoped maintenance role cannot recreate t
       organizations: [organizationId],
     })
     userId = await createUserFixture(request, operator, {
-      email, password, name: roleName, roles: [roleName], organizationId,
+      email, password, name: roleName, roles: [roleId], organizationId,
     })
-    const token = await getAuthToken(request, email, password)
+    const token = await withCredentialIsolatedRequest((actorRequest) => getAuthToken(actorRequest, email, password))
+    const actorContext = getTokenContext(token)
+    expect(actorContext.tenantId).toBe(tenantId)
+    expect(actorContext.organizationId).toBe(organizationId)
+    const headers = { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` }
     const result = await apiRequest(request, 'POST', '/api/search/reindex', {
       token,
+      headers,
       data: { action: 'recreate' },
     })
     expect(result.status()).toBe(403)
 
-    for (const jobOrganization of [randomUUID(), null, organizationId]) {
+    for (const jobOrganization of [otherOrganizationId, null, organizationId]) {
       const jobId = randomUUID()
       const currentJobs = () => withClient(async (client) => (await client.query(
         `select id, organization_id, started_at, heartbeat_at, processed_count, total_count, status
@@ -62,6 +86,7 @@ test('TC-SEARCH-10610: an organization-scoped maintenance role cannot recreate t
         expect(fixture).toHaveLength(1)
         const conflict = await apiRequest(request, 'POST', '/api/search/reindex', {
           token,
+          headers,
           data: { action: 'clear' },
         })
         expect(conflict.status()).toBe(409)
@@ -84,7 +109,13 @@ test('TC-SEARCH-10610: an organization-scoped maintenance role cannot recreate t
       }
     }
   } finally {
-    await deleteUserIfExists(request, operator, userId)
-    await deleteRoleIfExists(request, operator, roleId)
+    const headers = tenantId && organizationId
+      ? { Cookie: `om_selected_tenant=${tenantId}; om_selected_org=${organizationId}` }
+      : undefined
+    await deleteGeneralEntityIfExists(request, operator, '/api/auth/users', userId, { headers })
+    await deleteGeneralEntityIfExists(request, operator, '/api/auth/roles', roleId, { headers })
+    await deleteOrganizationIfExists(request, operator, otherOrganizationId)
+    await deleteOrganizationIfExists(request, operator, organizationId)
+    await deleteGeneralEntityIfExists(request, operator, '/api/directory/tenants', tenantId)
   }
 })
