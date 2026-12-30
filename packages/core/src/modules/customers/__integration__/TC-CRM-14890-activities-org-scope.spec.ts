@@ -288,14 +288,34 @@ test('TC-CRM-14890: customers legacy activities route enforces authorized organi
 
     // 3c. Non-superadmin unrestricted actor (organizations: null, homeOrg = homeOrgId) under __all__
     // reads across orgs and creates an activity on personOtherId (derived from entity org, not auth.orgId).
-    const unrestrictedAllOrgsGetRes = await apiRequest(request, 'GET', '/api/customers/activities?page=1&pageSize=100', {
-      token: unrestrictedActorToken,
-      headers: selectAllOrgs,
-    })
+    const unrestrictedAllOrgsGetRes = await apiRequest(
+      request,
+      'GET',
+      '/api/customers/activities?page=1&pageSize=100&sortField=createdAt&sortDir=desc',
+      {
+        token: unrestrictedActorToken,
+        headers: selectAllOrgs,
+      },
+    )
     expect(unrestrictedAllOrgsGetRes.status(), 'unrestricted GET under __all__ should return 200').toBe(200)
     const unrestrictedAllOrgsIds = ((await readJsonSafe<{ items?: ActivityItem[] }>(unrestrictedAllOrgsGetRes))?.items ?? []).map((item) => item.id)
     expect(unrestrictedAllOrgsIds).toContain(seededHomeActivityId)
     expect(unrestrictedAllOrgsIds).toContain(createdOtherActivityId)
+
+    const unrestrictedHomeEntityActivities = await listActivitiesForEntity(
+      request,
+      unrestrictedActorToken,
+      personHomeId,
+      selectAllOrgs,
+    )
+    expect(unrestrictedHomeEntityActivities.map((item) => item.id)).toContain(seededHomeActivityId)
+    const unrestrictedOtherEntityActivities = await listActivitiesForEntity(
+      request,
+      unrestrictedActorToken,
+      personOtherId,
+      selectAllOrgs,
+    )
+    expect(unrestrictedOtherEntityActivities.map((item) => item.id)).toContain(createdOtherActivityId)
 
     const unrestrictedAllOrgsPostRes = await apiRequest(request, 'POST', '/api/customers/activities', {
       token: unrestrictedActorToken,
