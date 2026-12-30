@@ -1,5 +1,9 @@
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { isSelectionRejectedByFeatureScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { AwilixContainer } from 'awilix'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -11,12 +15,99 @@ import { reportErrorSafely } from './report-error-safely'
 
 type SettingsVersion = { updatedAt?: string }
 
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+
+export type ValidatedWorkflowSettingsScope = {
+  tenantId: string
+  organizationId: string | null
+  organizationScope: OrganizationScope
+}
+
+export type WorkflowSettingsWriteScope = {
+  sub: string
+  tenantId: string
+  organizationId: string | null
+  organizationScope?: OrganizationScope | null
+}
+
+function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  return null
+}
+
+async function forbiddenSettingsResponse(): Promise<NextResponse> {
+  const { translate } = await resolveTranslations()
+  return NextResponse.json(
+    { error: translate('api.errors.forbidden', 'Forbidden') },
+    { status: 403 },
+  )
+}
+
+export async function validateWorkflowSettingsScope(
+  request: Request,
+  authTenantId: string,
+  organizationScope: OrganizationScope,
+): Promise<ValidatedWorkflowSettingsScope | { response: NextResponse }> {
+  if (
+    !organizationScope.tenantId
+    || organizationScope.tenantId !== authTenantId
+    || (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0)
+  ) {
+    return { response: await forbiddenSettingsResponse() }
+  }
+
+  if (organizationScope.selectionRejected === true) {
+    if (isSelectionRejectedByFeatureScope(organizationScope)) {
+      return { response: await forbiddenSettingsResponse() }
+    }
+    const { translate } = await resolveTranslations()
+    const headers = request.method.toUpperCase() === 'GET'
+      ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+      : undefined
+    return {
+      response: NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422, ...(headers ? { headers } : {}) },
+      ),
+    }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return { response: await forbiddenSettingsResponse() }
+  }
+
+  const organizationId = deriveScopeOrganizationId(organizationScope)
+  if (
+    organizationId !== null
+    && (
+      (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(organizationId))
+      || (Array.isArray(organizationScope.filterIds) && !organizationScope.filterIds.includes(organizationId))
+    )
+  ) {
+    return { response: await forbiddenSettingsResponse() }
+  }
+
+  return {
+    tenantId: organizationScope.tenantId,
+    organizationId,
+    organizationScope,
+  }
+}
+
 export function reportSettingsUnavailable(error: unknown): null {
   reportErrorSafely(error, { module: 'workflows', code: 'workflows.settings_service_unavailable' })
   return null
 }
 
-async function settingsUnavailable() {
+export async function settingsUnavailable() {
   const { translate } = await resolveTranslations()
   return NextResponse.json(
     { error: translate('workflows.settings.unavailable', 'Workflow settings are unavailable. Try again later.') },
@@ -93,7 +184,7 @@ export async function canWriteWorkflowSettings(
 export async function writeWorkflowSettings(
   container: AwilixContainer | null,
   request: Request,
-  auth: { sub: string; tenantId: string; orgId?: string | null },
+  auth: WorkflowSettingsWriteScope,
   features: readonly string[],
   key: string,
   payload: Record<string, unknown>,
@@ -110,7 +201,12 @@ export async function writeWorkflowSettings(
     const guard = await runRouteMutationGuards({
       container,
       req: request,
-      auth: { tenantId, userId: auth.sub, organizationId: auth.orgId ?? null },
+      auth: {
+        tenantId,
+        userId: auth.sub,
+        organizationId: auth.organizationId,
+        ...(auth.organizationScope !== undefined ? { organizationScope: auth.organizationScope } : {}),
+      },
       input: { resourceKind, resourceId: tenantId, operation: 'update', mutationPayload: payload },
     })
     if (!guard.ok) return guard.response
@@ -137,7 +233,12 @@ export async function writeWorkflowSettings(
     await guard.runAfterSuccess()
     return NextResponse.json(respond(result, version))
   } catch (error) {
-    if (isCrudHttpError(error) && error.status !== 503) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error) && error.status !== 503) {
+      return NextResponse.json(error.body, {
+        status: error.status,
+        ...(error.headers ? { headers: error.headers } : {}),
+      })
+    }
     reportErrorSafely(error, { module: 'workflows', code: 'workflows.settings_write_failed' })
     return settingsUnavailable()
   }

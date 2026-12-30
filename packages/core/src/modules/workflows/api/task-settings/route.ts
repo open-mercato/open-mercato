@@ -19,7 +19,14 @@
  */
 
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { readWorkflowSettings, reportSettingsUnavailable, writeWorkflowSettings } from '../../lib/settings-write'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  readWorkflowSettings,
+  reportSettingsUnavailable,
+  settingsUnavailable,
+  validateWorkflowSettingsScope,
+  writeWorkflowSettings,
+} from '../../lib/settings-write'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { workflowRouteAuth, type WorkflowRouteAuth } from '../../lib/route-context'
@@ -51,13 +58,47 @@ const putBodySchema = z.object({
 
 const putResponseSchema = settingsResponseSchema.extend({ ok: z.boolean() })
 
-export async function GET(request: Request, context?: WorkflowRouteAuth) {
+async function resolveTaskSettingsContext(request: Request, context?: WorkflowRouteAuth) {
   const auth = await workflowRouteAuth(request, context)
-  if (!auth || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  const authTenantId = typeof auth?.tenantId === 'string' ? auth.tenantId.trim() : ''
+  if (!auth?.sub || !authTenantId) {
+    return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
   }
+
   const container = await createRequestContainer().catch(reportSettingsUnavailable)
-  const { value, updatedAt } = await readWorkflowSettings(container, auth.tenantId, TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY)
+  if (!container) {
+    return { response: await settingsUnavailable() }
+  }
+
+  let organizationScope
+  try {
+    organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request })
+  } catch (error) {
+    reportSettingsUnavailable(error)
+    return { response: await settingsUnavailable() }
+  }
+
+  const validated = await validateWorkflowSettingsScope(request, authTenantId, organizationScope)
+  if ('response' in validated) return { response: validated.response }
+
+  return {
+    auth,
+    container,
+    tenantId: validated.tenantId,
+    organizationId: validated.organizationId,
+    organizationScope: validated.organizationScope,
+  }
+}
+
+export async function GET(request: Request, context?: WorkflowRouteAuth) {
+  const resolved = await resolveTaskSettingsContext(request, context)
+  if ('response' in resolved) return resolved.response
+
+  const { value, updatedAt } = await readWorkflowSettings(
+    resolved.container,
+    resolved.tenantId,
+    TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,
+  )
   return NextResponse.json({
     taskPermissionsBusinessContext: parseBooleanFromUnknown(value) ?? TASK_PERMISSIONS_BUSINESS_CONTEXT_DEFAULT,
     updatedAt,
@@ -65,10 +106,8 @@ export async function GET(request: Request, context?: WorkflowRouteAuth) {
 }
 
 export async function PUT(request: Request, context?: WorkflowRouteAuth) {
-  const auth = await workflowRouteAuth(request, context)
-  if (!auth || !auth.tenantId) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  const resolved = await resolveTaskSettingsContext(request, context)
+  if ('response' in resolved) return resolved.response
 
   let body: unknown
   try {
@@ -85,11 +124,15 @@ export async function PUT(request: Request, context?: WorkflowRouteAuth) {
     )
   }
 
-  const container = await createRequestContainer().catch(reportSettingsUnavailable)
   return writeWorkflowSettings(
-    container,
+    resolved.container,
     request,
-    { sub: auth.sub, tenantId: auth.tenantId, orgId: auth.orgId },
+    {
+      sub: resolved.auth.sub,
+      tenantId: resolved.tenantId,
+      organizationId: resolved.organizationId,
+      organizationScope: resolved.organizationScope,
+    },
     metadata.PUT.requireFeatures,
     TASK_PERMISSIONS_BUSINESS_CONTEXT_KEY,
     parsed.data,
@@ -113,6 +156,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Current settings', schema: settingsResponseSchema },
         { status: 401, description: 'Missing authentication', schema: workflowErrorSchema },
+        { status: 403, description: 'Forbidden or empty organization scope', schema: workflowErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: workflowErrorSchema },
+        { status: 503, description: 'Settings storage unavailable', schema: workflowErrorSchema },
       ],
     },
     PUT: {
@@ -126,6 +172,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 409, description: 'The settings were changed since they were loaded', schema: workflowErrorSchema },
         { status: 401, description: 'Missing authentication', schema: workflowErrorSchema },
         { status: 403, description: 'Management access to all organizations is required', schema: workflowErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: workflowErrorSchema },
         { status: 503, description: 'Settings storage unavailable', schema: workflowErrorSchema },
       ],
     },
