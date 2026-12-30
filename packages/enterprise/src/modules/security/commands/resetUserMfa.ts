@@ -1,6 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanManageUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { z } from 'zod'
@@ -49,6 +52,11 @@ registerCommand({
       isSuperAdmin,
     }
     const em = ctx.container.resolve<EntityManager>('em')
+<<<<<<< HEAD
+=======
+    const rbacService = ctx.container.resolve<RbacService>('rbacService')
+    let allowedOrganizationIds: string[] | null | undefined = undefined
+>>>>>>> 6a7689bd4b (fix(security): prevent lower-privileged roles from resetting MFA of stronger users (#14607))
     if (!isSuperAdmin) {
       const target = scope.tenantId
         ? await findOneWithDecryption(
@@ -70,12 +78,22 @@ registerCommand({
     }
     await assertActorCanModifySuperAdminUserTarget({
       em,
-      rbacService: ctx.container.resolve<RbacService>('rbacService'),
+      rbacService,
       requireBoundRbac: true,
       actorUserId: ctx.auth.sub,
       tenantId: ctx.auth.tenantId ?? null,
       organizationId: ctx.auth.orgId ?? null,
       targetUserId: parsed.data.userId,
+    })
+    await assertActorCanManageUserTarget({
+      em,
+      rbacService,
+      requireBoundRbac: true,
+      actorUserId: ctx.auth.sub,
+      targetUserId: parsed.data.userId,
+      targetWhere: !isSuperAdmin && tenantId
+        ? { id: parsed.data.userId, tenantId, deletedAt: null }
+        : undefined,
     })
     try {
       await mfaAdminService.resetUserMfa(
