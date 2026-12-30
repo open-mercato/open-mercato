@@ -44,7 +44,6 @@
   "packages/core/src/modules/perspectives/api/[tableId]/roles/[roleId]/route.ts": "Legacy role perspective endpoint outside #13899 scope.",
   "packages/core/src/modules/perspectives/api/[tableId]/route.ts": "Legacy perspective listing endpoint outside #13899 scope.",
   "packages/core/src/modules/planner/api/access.ts": "Legacy planner access helper outside #13899 scope.",
-  "packages/core/src/modules/progress/api/jobs/route.ts": "Legacy progress jobs route outside #13899 scope.",
   "packages/core/src/modules/shipping_carriers/api/providers/route.ts": "Legacy shipping carrier providers listing route outside #13899 scope.",
   "packages/core/src/modules/workflows/api/command-settings/route.ts": "Legacy workflow command-settings route outside #13899 scope.",
   "packages/core/src/modules/workflows/api/task-settings/route.ts": "Legacy workflow task-settings route outside #13899 scope.",
