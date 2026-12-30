@@ -43,6 +43,11 @@ export type GrantShape = {
 export type TenantOrganization = { id: string; ancestorIds: string[] }
 
 type AccessScopeRbac = Pick<RbacService, 'loadAcl' | 'resolveFeatureOrganizationAccess' | 'invalidateUserCache' | 'invalidateTenantCache'> & {
+  userHasAllFeatures?: (
+    userId: string,
+    required: string[],
+    scope: { tenantId: string | null; organizationId: string | null },
+  ) => Promise<boolean>
   resolveFeatureRestrictionScope?: (
     userId: string,
     required: readonly string[],
@@ -268,8 +273,8 @@ export async function invalidateGrantCaches(
   const rbacService = tryResolve<AccessScopeRbac>(container, 'rbacService')
   if (!rbacService) return
   if (input.userId) {
-    await rbacService.invalidateAccessScopeCache?.({ userId: input.userId })
-    await rbacService.invalidateUserCache(input.userId)
+    await rbacService.invalidateAccessScopeCache?.({ userId: input.userId, tenantId: input.tenantId })
+    await rbacService.invalidateUserCache(input.userId, input.tenantId)
     return
   }
   if (input.tenantId) {

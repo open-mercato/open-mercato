@@ -1,6 +1,10 @@
 {
   "routes": {
     "/api/customers/deals/reopen": "Loads the deal by the body id, then runs customers.deals.reopen, which the declared command binding checks (404 outside scope, 403 when not writable) before any change.",
+    "/api/customers/deals/timeline": "Projected by enterprise API interceptor access_scopes.deal-timeline.field-masking (createTimelineFieldAfter), which masks governed fields per deal company and clears amounts when aggregates are unreadable.",
+    "/api/eudr/product-mappings": "Queries catalog:catalog_product only for fields: ['id'] to resolve search product IDs inside an EudrProductMapping makeCrudRoute; does not return product rows.",
+    "/api/eudr/product-mappings/suggestions": "Reads catalog:catalog_product mapping metadata (id, title, name, sku, hs_code) with accessSubject for EUDR commodity suggestions; catalog:catalog_product has no field binding.",
+    "/api/eudr/product-mappings/suggestions/apply": "Snapshots catalog:catalog_product mapping metadata (title, name, sku, hs_code) when applying EUDR suggestions; catalog:catalog_product has no field binding.",
     "/api/inbox_ops/proposals/[id]/actions/[actionId]/complete": "Checks only the existence of a freshly created linked entity id (fields: ['id']) when marking an inbox proposal action executed; does not return product fields.",
     "/api/sync_akeneo/custom-fields": "Reads custom field definitions keyed by the product entity id, never product rows."
   },

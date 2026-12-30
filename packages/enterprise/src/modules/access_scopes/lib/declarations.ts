@@ -73,6 +73,11 @@ export type AccessScopeFieldBinding = {
   fields: readonly string[]
   derived?: Readonly<Record<string, AccessScopeDerivedField>>
   sensitivity?: Readonly<Record<string, AccessScopeFieldSensitivityLevel>>
+  /**
+   * Read feature required to reveal protected values on field-only entities that
+   * do not declare a relationship binding with `recordFeatures.read`.
+   */
+  readFeature?: string
 }
 
 export type AccessScopeBinding =

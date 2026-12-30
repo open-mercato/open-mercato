@@ -55,6 +55,7 @@ export const accessScopes: AccessScopeDeclarations = {
     ...PRODUCT_CHILDREN.map((entityId) => defineParentBinding({ entityId, parent: { entityId: PRODUCT, column: 'product_id' } })),
     defineFieldBinding({
       entityId: DEAL,
+      readFeature: 'customers.deals.view',
       fields: ['value_amount', 'probability', 'description'],
       derived: { weighted_value: { derivedFrom: ['value_amount', 'probability'] } },
       sensitivity: { value_amount: 'confidential', weighted_value: 'confidential' },

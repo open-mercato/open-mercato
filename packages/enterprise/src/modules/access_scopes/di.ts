@@ -56,6 +56,7 @@ export function isDefaultRbacService(candidate: unknown): boolean {
 
 type AccessScopeCacheOwner = {
   invalidateAccessScopeCache?: (input: { userId?: string | null; tenantId?: string | null }) => Promise<void>
+  invalidateUserCache?: (userId: string, tenantId?: string | null) => Promise<void>
 }
 
 export function createAccessScopeGrantSync(scope: AppContainer): AccessScopeGrantSync {
@@ -63,6 +64,9 @@ export function createAccessScopeGrantSync(scope: AppContainer): AccessScopeGran
     const rbacService = tryResolve<AccessScopeCacheOwner>(scope, 'rbacService')
     if (typeof rbacService?.invalidateAccessScopeCache === 'function') {
       await rbacService.invalidateAccessScopeCache(input)
+    }
+    if (typeof rbacService?.invalidateUserCache === 'function') {
+      await rbacService.invalidateUserCache(input.userId, input.tenantId)
     }
   })
 }

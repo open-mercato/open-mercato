@@ -16,6 +16,7 @@ import {
   extractCommandIds,
   extractIndexedEntityIds,
   findUnboundIndexedChildren,
+  findUncoveredQueryEngineRoutes,
   findUncoveredRouteReads,
   findUnmappedCommands,
   listModuleRoots,
@@ -83,6 +84,10 @@ describe('access scope coverage of the repository', () => {
 
   it('(c) indexed child entities of a bound parent carry a parent binding', () => {
     expect(findUnboundIndexedChildren(input)).toEqual([])
+  })
+
+  it('(d) route files calling queryEngine.query on a bound entity project rows or are exempted', () => {
+    expect(findUncoveredQueryEngineRoutes(input)).toEqual([])
   })
 
   it('exemptions do not outlive the files they cover', () => {
@@ -167,6 +172,27 @@ describe('access scope coverage detectors on fixture declarations', () => {
       bindings: [...(bound.bindings ?? []), defineParentBinding({ entityId: NOTE, parent: { entityId: DEAL, column: 'deal_id' } })],
     }
     expect(findUnboundIndexedChildren(fixtureInput(withParent))).toEqual([])
+  })
+
+  it('(d) fails when a route calls queryEngine.query on a bound entity without projectRows or exemption', () => {
+    const directQueryRoute = {
+      path: 'packages/fixture/src/modules/fixture_crm/api/deals/report/route.ts',
+      source: "export async function GET() { return queryEngine.query('fixture_crm:fixture_deal', { accessSubject }) }",
+    }
+    const projectedQueryRoute = {
+      path: 'packages/fixture/src/modules/fixture_crm/api/deals/projected/route.ts',
+      source: "export async function GET() { const res = await queryEngine.query('fixture_crm:fixture_deal', { accessSubject }); return recordAccess.projectRows('fixture_crm:fixture_deal', res.items) }",
+    }
+    const withQueries: CoverageInput = {
+      ...fixtureInput(bound),
+      routeFiles: [directQueryRoute, projectedQueryRoute],
+    }
+    expect(findUncoveredQueryEngineRoutes(withQueries)).toEqual(['/api/fixture_crm/deals/report queries fixture_crm:fixture_deal without projectRows'])
+    const exempted: CoverageInput = {
+      ...withQueries,
+      exemptions: { ...emptyExemptions, routes: { '/api/fixture_crm/deals/report': 'Projected by interceptor' } },
+    }
+    expect(findUncoveredQueryEngineRoutes(exempted)).toEqual([])
   })
 
   it('reports exemptions that no longer match a file', () => {

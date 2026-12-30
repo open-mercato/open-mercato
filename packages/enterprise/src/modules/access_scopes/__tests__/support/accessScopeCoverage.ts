@@ -22,6 +22,8 @@ export type CoverageInput = {
 
 const DIRECT_READ_PATTERN = /\bfindWithDecryption\b|\bfindOneWithDecryption\b|\bfindAndCountWithDecryption\b|\bem\.find|\bgetKysely\b|\.execute\(/
 const ACCESS_PATTERN = /\bresolveRouteRecordReadGuard\(|\bcreateRecordReadGuard\(|\bgetRecordAccess\(|\baccessSubject\s*:|\bmakeCrudRoute\s*(?:<[^>]*>)?\(/
+const QUERY_ENGINE_PATTERN = /\b(?:queryEngine|qe)\.query\s*(?:<[^>]*>)?\(/
+const PROJECT_ROWS_PATTERN = /\bprojectRows\(|\bprojectRecord\(/
 const MODULE_PATH_PATTERN = /(?:^|\/)modules\/([a-z0-9_]+)\//
 
 function moduleOfPath(filePath: string): string | null {
@@ -89,6 +91,16 @@ function matchesExemption(key: string, exemptions: Record<string, string>): bool
   return Object.keys(exemptions).some((pattern) => pattern.endsWith('.*') && key.startsWith(pattern.slice(0, -1)))
 }
 
+function allBoundEntities(entries: readonly AccessScopeDeclarationEntry[]): Set<string> {
+  const bound = new Set<string>()
+  for (const { declarations } of entries) {
+    for (const binding of declarations.bindings ?? []) {
+      bound.add(binding.entityId)
+    }
+  }
+  return bound
+}
+
 export function findUncoveredRouteReads(input: CoverageInput): string[] {
   const bound = rowBoundEntities(input.entries)
   if (bound.size === 0) return []
@@ -100,6 +112,28 @@ export function findUncoveredRouteReads(input: CoverageInput): string[] {
     if (!DIRECT_READ_PATTERN.test(file.source) || ACCESS_PATTERN.test(file.source)) continue
     for (const entityId of bound) {
       if (referencesEntity(file.source, entityId)) offenders.push(`${url} reads ${entityId}`)
+    }
+  }
+  return sorted(offenders)
+}
+
+/**
+ * Enforces the S5 contract (H9c): `QueryEngine` runs `validateQuery`, not `projectRows`.
+ * Every route calling `queryEngine.query(...)` on a bound entity must project rows
+ * (`projectRows`/`projectRecord`), use `makeCrudRoute` (without extra direct queries),
+ * or carry a documented exemption in `access-scopes-coverage.exemptions.json`.
+ */
+export function findUncoveredQueryEngineRoutes(input: CoverageInput): string[] {
+  const bound = allBoundEntities(input.entries)
+  if (bound.size === 0) return []
+  const declaredRoutes = new Set(input.entries.flatMap(({ declarations }) => (declarations.routes ?? []).map((route) => route.path)))
+  const offenders: string[] = []
+  for (const file of input.routeFiles) {
+    const url = routeUrlOfFile(file.path)
+    if (!url || declaredRoutes.has(url) || matchesExemption(url, input.exemptions.routes)) continue
+    if (!QUERY_ENGINE_PATTERN.test(file.source) || PROJECT_ROWS_PATTERN.test(file.source)) continue
+    for (const entityId of bound) {
+      if (referencesEntity(file.source, entityId)) offenders.push(`${url} queries ${entityId} without projectRows`)
     }
   }
   return sorted(offenders)

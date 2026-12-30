@@ -18,12 +18,26 @@ export type RestrictionsEditorProps = {
   onChange: (rows: ScopeRestrictionRow[]) => void
   disabled: boolean
   canManage: boolean
+  dimensionLabels?: Record<string, string>
+  restrictionValueLabels?: Record<string, Record<string, string>>
 }
 
-export function RestrictionsEditor({ idPrefix, rows, onChange, disabled, canManage }: RestrictionsEditorProps) {
+export function RestrictionsEditor({
+  idPrefix,
+  rows,
+  onChange,
+  disabled,
+  canManage,
+  dimensionLabels,
+  restrictionValueLabels,
+}: RestrictionsEditorProps) {
   const t = useT()
-  const { items, isLoading, loadFailed } = useScopeDimensions()
-  const labels = React.useMemo(() => new Map(items.map((item) => [item.code, dimensionLabel(item, t)])), [items, t])
+  const { items, isLoading, loadFailed } = useScopeDimensions(canManage)
+  const labels = React.useMemo(() => {
+    const map = new Map<string, string>(Object.entries(dimensionLabels ?? {}))
+    for (const item of items) map.set(item.code, dimensionLabel(item, t))
+    return map
+  }, [dimensionLabels, items, t])
   const available = React.useMemo(() => {
     const used = new Set(rows.map((row) => row.code))
     return items
@@ -48,7 +62,7 @@ export function RestrictionsEditor({ idPrefix, rows, onChange, disabled, canMana
         {t('access_scopes.restrictions.hint', 'Limit records by data dimensions. A dimension that is not listed keeps the access of the other grants.')}
       </p>
       {rows.map((row) => (
-        <div key={row.key} className="space-y-2 rounded-md border border-border p-3" data-testid="access-scope-restriction">
+        <div key={row.key} className="space-y-2 rounded-md bg-muted/40 p-3" data-testid="access-scope-restriction">
           <div className="flex flex-wrap items-center gap-2">
             <span className="min-w-0 flex-1 text-sm font-medium">{labels.get(row.code) ?? row.code}</span>
             <SegmentedControl
@@ -81,6 +95,8 @@ export function RestrictionsEditor({ idPrefix, rows, onChange, disabled, canMana
               value={row.values}
               onChange={(values) => patchRow(row.key, { values })}
               disabled={disabled}
+              canSearch={canManage}
+              initialLabels={restrictionValueLabels?.[row.code]}
             />
           ) : (
             <p className="text-xs text-muted-foreground">

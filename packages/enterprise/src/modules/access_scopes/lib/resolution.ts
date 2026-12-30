@@ -88,8 +88,46 @@ export function hasUnrestrictedSuperAdminGrant(grants: readonly ResolvedGrant[])
   return grants.some(isUnrestrictedSuperAdminGrant)
 }
 
+export function isWildcardFeature(feature: string): boolean {
+  return feature === '*' || feature.endsWith('.*')
+}
+
 export function patternsCoverFeature(feature: string, patterns: readonly string[]): boolean {
   return hasAllFeatures([feature], [...patterns])
+}
+
+export function intersectFeatureLists(left: readonly string[], right: readonly string[]): string[] {
+  const rightList = [...right]
+  const leftList = [...left]
+  return uniqueInOrder([
+    ...leftList.filter((feature) => hasAllFeatures([feature], rightList)),
+    ...rightList.filter((feature) => hasAllFeatures([feature], leftList)),
+  ])
+}
+
+export function collectNarrowerGrantPatterns(grants: readonly ResolvedGrant[], wildcard: string): string[] {
+  if (!isWildcardFeature(wildcard)) return []
+  const narrower = new Set<string>()
+  const consider = (pattern: string) => {
+    if (pattern !== wildcard && patternsCoverFeature(pattern, [wildcard])) narrower.add(pattern)
+  }
+  for (const grant of grants) {
+    for (const feature of grant.features) consider(feature)
+    for (const pattern of grant.featurePatterns ?? []) consider(pattern)
+  }
+  return Array.from(narrower)
+}
+
+export function collectConcreteGrantFeatures(grants: readonly ResolvedGrant[], wildcard: string): string[] {
+  const concrete = new Set<string>()
+  const consider = (pattern: string) => {
+    if (!isWildcardFeature(pattern) && patternsCoverFeature(pattern, [wildcard])) concrete.add(pattern)
+  }
+  for (const grant of grants) {
+    for (const feature of grant.features) consider(feature)
+    for (const pattern of grant.featurePatterns ?? []) consider(pattern)
+  }
+  return Array.from(concrete)
 }
 
 export function grantCoversFeature(grant: ResolvedGrant, feature: string): boolean {
@@ -125,14 +163,11 @@ export function grantCoversOrganization(
   return grantOpensAllOrganizations(grant) || grantOrganizations(grant, options).includes(organizationId)
 }
 
-export function explainOrganizationsForFeature(
+function explainOrganizationsForFeatureSingle(
   grants: readonly ResolvedGrant[],
   feature: string,
   options: ResolutionOptions,
 ): FeatureOrganizationExplanation {
-  if (hasUnrestrictedSuperAdminGrant(grants)) {
-    return { unrestrictedSuperAdmin: true, covering: [], surviving: [], replacingApplied: false, organizations: null }
-  }
   const { covering, surviving } = splitCoveringGrants(grants, feature)
   const replacingApplied = surviving.some((grant) => grant.replacesGeneral)
   const organizations: OrganizationScope = surviving.length === 0
@@ -143,12 +178,64 @@ export function explainOrganizationsForFeature(
   return { unrestrictedSuperAdmin: false, covering, surviving, replacingApplied, organizations }
 }
 
+export function explainOrganizationsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  options: ResolutionOptions,
+): FeatureOrganizationExplanation {
+  if (hasUnrestrictedSuperAdminGrant(grants)) {
+    return { unrestrictedSuperAdmin: true, covering: [], surviving: [], replacingApplied: false, organizations: null }
+  }
+  const base = explainOrganizationsForFeatureSingle(grants, feature, options)
+  if (!isWildcardFeature(feature) || base.covering.length === 0) return base
+  const narrower = collectNarrowerGrantPatterns(grants, feature)
+  if (narrower.length === 0) return base
+  const narrowerExplanations = narrower.map((pattern) => explainOrganizationsForFeatureSingle(grants, pattern, options))
+  return {
+    ...base,
+    replacingApplied: base.replacingApplied || narrowerExplanations.some((entry) => entry.replacingApplied),
+    organizations: intersectOrganizationScopes([base.organizations, ...narrowerExplanations.map((entry) => entry.organizations)]),
+  }
+}
+
+export function isFeatureAllowedInScope(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  organizationId: string | null,
+  tenantWide: boolean,
+  options: ResolutionOptions,
+): boolean {
+  if (tenantWide) return resolveOrganizationsForFeature(grants, feature, options) === null
+  return isOrganizationAllowedForFeatures(grants, [feature], organizationId, options)
+}
+
+export function isWildcardCarvedInScope(
+  grants: readonly ResolvedGrant[],
+  wildcard: string,
+  organizationId: string | null,
+  tenantWide: boolean,
+  options: ResolutionOptions,
+): boolean {
+  if (!isWildcardFeature(wildcard)) return false
+  const narrower = collectNarrowerGrantPatterns(grants, wildcard)
+  return narrower.some((pattern) => !isFeatureAllowedInScope(grants, pattern, organizationId, tenantWide, options))
+}
+
 export function resolveOrganizationsForFeature(
   grants: readonly ResolvedGrant[],
   feature: string,
   options: ResolutionOptions,
 ): OrganizationScope {
   return explainOrganizationsForFeature(grants, feature, options).organizations
+}
+
+export function resolveBaseOrganizationsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  options: ResolutionOptions,
+): OrganizationScope {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return null
+  return explainOrganizationsForFeatureSingle(grants, feature, options).organizations
 }
 
 export function intersectOrganizationScopes(scopes: readonly OrganizationScope[]): OrganizationScope {
@@ -202,11 +289,10 @@ export type FeatureRestrictionExplanation = {
   dimensions: DimensionRestrictionExplanation[]
 }
 
-export function explainRestrictionsForFeature(
+function explainRestrictionsForFeatureSingle(
   grants: readonly ResolvedGrant[],
   feature: string,
 ): FeatureRestrictionExplanation {
-  if (hasUnrestrictedSuperAdminGrant(grants)) return { unrestrictedSuperAdmin: true, dimensions: [] }
   const surviving = selectSurvivingGrants(grants, feature)
   const dimensions = uniqueInOrder(surviving.flatMap((grant) => Object.keys(grant.restrictions)))
   return {
@@ -218,6 +304,36 @@ export function explainRestrictionsForFeature(
       const values = uniqueInOrder(contributors.flatMap((contribution) => contribution.values))
       const unrestricted = values.includes(ACCESS_SCOPE_ALL)
       return { dimension, unrestricted, values: unrestricted ? [] : values, contributors }
+    }),
+  }
+}
+
+export function explainRestrictionsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+): FeatureRestrictionExplanation {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return { unrestrictedSuperAdmin: true, dimensions: [] }
+  const base = explainRestrictionsForFeatureSingle(grants, feature)
+  if (!isWildcardFeature(feature)) return base
+  const narrower = collectNarrowerGrantPatterns(grants, feature)
+  if (narrower.length === 0) return base
+  const narrowerExplanations = narrower.map((pattern) => explainRestrictionsForFeatureSingle(grants, pattern))
+  const allExplanations = [base, ...narrowerExplanations]
+  const intersected = intersectRestrictionScopes(allExplanations.map(restrictionScopeFromExplanation))
+  const allDimensions = uniqueInOrder([
+    ...base.dimensions.map((entry) => entry.dimension),
+    ...Object.keys(intersected),
+  ])
+  return {
+    unrestrictedSuperAdmin: false,
+    dimensions: allDimensions.map((dimension) => {
+      const contributors = allExplanations.flatMap(
+        (entry) => entry.dimensions.find((item) => item.dimension === dimension)?.contributors ?? [],
+      )
+      if (!(dimension in intersected)) {
+        return { dimension, unrestricted: true, values: [], contributors }
+      }
+      return { dimension, unrestricted: false, values: [...intersected[dimension]], contributors }
     }),
   }
 }

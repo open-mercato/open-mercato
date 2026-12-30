@@ -7,7 +7,12 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { AccessScopeReportingClosure, AccessScopeReportingLine } from '../data/entities'
 import type { AccessScopeReportingLineItem } from '../data/validators'
-import { buildAccessScopeTenantCacheTag, buildAccessScopeUserCacheTag } from '../lib/cacheTags'
+import {
+  ACCESS_SCOPE_ALL_CACHE_TAG,
+  buildAccessScopeTenantCacheTag,
+  buildAccessScopeUserCacheTag,
+} from '../lib/cacheTags'
+import { runInAccessScopeCacheTenant } from './cacheContext'
 import {
   ACCESS_SCOPE_REPORTING_CYCLE,
   ACCESS_SCOPE_REPORTING_DEPTH_EXCEEDED,
@@ -240,7 +245,7 @@ export function createReportingReachLoader(deps: {
     const cache = deps.resolveCache?.() ?? null
     const cacheKey = buildReportingReachCacheKey(tenantId, userId)
     if (cache) {
-      const cached = await cache.get(cacheKey)
+      const cached = await runInAccessScopeCacheTenant(tenantId, () => cache.get(cacheKey))
       if (isReportingReach(cached)) return cached
     }
     const caps = await readReportingCaps(deps.resolveConfig?.() ?? null, tenantId)
@@ -259,10 +264,10 @@ export function createReportingReachLoader(deps: {
     }
     const reach: ReportingReach = { depthCap: caps.depth, cappedDescendantIds }
     if (cache) {
-      await cache.set(cacheKey, reach, {
+      await runInAccessScopeCacheTenant(tenantId, () => cache.set(cacheKey, reach, {
         ttl: deps.ttlMs ?? DEFAULT_TTL_MS,
-        tags: [buildAccessScopeTenantCacheTag(tenantId), buildAccessScopeUserCacheTag(userId)],
-      })
+        tags: [buildAccessScopeTenantCacheTag(tenantId), buildAccessScopeUserCacheTag(userId), ACCESS_SCOPE_ALL_CACHE_TAG],
+      }))
     }
     return reach
   }

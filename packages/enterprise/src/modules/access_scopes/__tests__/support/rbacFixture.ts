@@ -15,8 +15,17 @@ export type UserRow = { id: string; tenantId: string; organizationId: string | n
 export type UserAclRow = { user: string; tenantId: string; isSuperAdmin: boolean; featuresJson: string[]; organizationsJson: string[] | null; deletedAt: null }
 export type UserRoleRow = { id: string; user: string; role: { id: string; tenantId: string; name?: string }; deletedAt: null }
 export type RoleAclRow = { role: { id: string }; tenantId: string; isSuperAdmin: boolean; featuresJson: string[]; organizationsJson: string[] | null; deletedAt: null }
-export type OrganizationRow = { id: string; tenant: string; ancestorIds: string[]; name?: string }
-export type ApiKeyRow = { id: string; tenantId: string; organizationId: string | null; rolesJson: string[]; sessionUserId: string | null; expiresAt: null; deletedAt: null }
+export type OrganizationRow = { id: string; tenant: string; ancestorIds: string[]; name?: string; deletedAt?: Date | null }
+export type ApiKeyRow = {
+  id: string
+  tenantId: string
+  organizationId: string | null
+  rolesJson: string[]
+  sessionUserId: string | null
+  actingUserId?: string | null
+  expiresAt: Date | null
+  deletedAt: Date | null
+}
 export type GrantRow = {
   id?: string
   tenantId: string
@@ -50,8 +59,13 @@ export function idOf(value: unknown): unknown {
 
 export function matchesValue(expected: unknown, actual: unknown): boolean {
   if (expected === undefined) return true
-  if (expected && typeof expected === 'object' && '$in' in (expected as Where)) {
-    return ((expected as { $in: unknown[] }).$in).includes(actual)
+  if (expected && typeof expected === 'object') {
+    if ('$in' in (expected as Where)) {
+      return ((expected as { $in: unknown[] }).$in).includes(actual)
+    }
+    if ('id' in (expected as Where)) {
+      return (expected as Where).id === actual
+    }
   }
   return expected === actual
 }
@@ -68,17 +82,44 @@ export function createEm(data: Dataset): EntityManager {
         && matchesValue(where.isSuperAdmin, row.isSuperAdmin)
       )) ?? null
     }
-    if (entity === ApiKey) return data.apiKeys.find((row) => row.id === where.id) ?? null
+    if (entity === ApiKey) return data.apiKeys.find((row) => row.id === where.id && (where.deletedAt === undefined || row.deletedAt === where.deletedAt)) ?? null
+    if (entity === Organization) {
+      return data.organizations.find((row) => (
+        row.id === idOf(where.id)
+        && matchesValue(where.tenant, row.tenant)
+        && (where.deletedAt === undefined || (row.deletedAt ?? null) === where.deletedAt)
+      )) ?? null
+    }
+    if (entity === AccessScopeGrant) {
+      return data.grants.find((row) => (
+        matchesValue(where.tenantId, row.tenantId)
+        && (where.deletedAt === undefined || row.deletedAt === where.deletedAt)
+      )) ?? null
+    }
     return null
   }
   const find = async (entity: unknown, where: Where) => {
+    if (entity === User) {
+      return data.users.filter((row) => (
+        matchesValue(where.id, row.id)
+        && matchesValue(where.tenantId, row.tenantId)
+        && (where.deletedAt === undefined || row.deletedAt === where.deletedAt)
+      ))
+    }
+    if (entity === UserAcl) {
+      return data.userAcls.filter((row) => (
+        matchesValue(where.user, row.user)
+        && matchesValue(where.tenantId, row.tenantId)
+        && (where.deletedAt === undefined || row.deletedAt === where.deletedAt)
+      )).map((row) => ({ ...row, user: { id: row.user } }))
+    }
     if (entity === UserRole) {
       const roleFilter = (where.role ?? {}) as Where
       return data.userRoles.filter((row) => (
-        row.user === idOf(where.user)
+        matchesValue(where.user, row.user)
         && matchesValue(roleFilter.tenantId, row.role.tenantId)
         && matchesValue(roleFilter.id, row.role.id)
-      ))
+      )).map((row) => ({ ...row, user: { id: row.user } }))
     }
     if (entity === RoleAcl) {
       const roleFilter = (where.role ?? {}) as Where
@@ -89,10 +130,22 @@ export function createEm(data: Dataset): EntityManager {
       ))
     }
     if (entity === Organization) {
-      return data.organizations.filter((row) => row.tenant === where.tenant && matchesValue(where.id, row.id))
+      return data.organizations.filter((row) => (
+        row.tenant === where.tenant
+        && matchesValue(where.id, row.id)
+        && (where.deletedAt === undefined || (row.deletedAt ?? null) === where.deletedAt)
+      ))
     }
     if (entity === AccessScopeGrant) {
       const alternatives = (where.$or ?? []) as Where[]
+      if (alternatives.length === 0) {
+        return data.grants.filter((row) => (
+          row.tenantId === where.tenantId
+          && matchesValue(where.subjectKind, row.subjectKind)
+          && matchesValue(where.subjectId, row.subjectId)
+          && matchesValue(where.roleId, row.roleId ?? null)
+        ))
+      }
       return data.grants.filter((row) => (
         row.tenantId === where.tenantId
         && alternatives.some((alternative) => (

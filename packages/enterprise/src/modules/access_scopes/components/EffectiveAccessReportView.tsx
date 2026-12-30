@@ -100,11 +100,11 @@ function GrantRow({
       ? { label: t('access_scopes.effectiveAccess.effect.otherCompanies', 'Applies to other companies'), variant: 'warning' }
       : { label: t('access_scopes.effectiveAccess.effect.decides', 'Decides'), variant: 'success' }
   return (
-    <li className="space-y-1 rounded-md border border-border p-3" data-testid="effective-access-grant">
+    <li className="space-y-1 rounded-md bg-muted/40 p-3" data-testid="effective-access-grant">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-medium">
           {originLabel(grant.origin)}
-          {grant.subjectLabel ? <span className="text-muted-foreground">{` · ${grant.subjectLabel}`}</span> : null}
+          {grant.subjectLabel ? <span className="text-muted-foreground">{` — ${grant.subjectLabel}`}</span> : null}
         </div>
         <StatusBadge variant={effect.variant}>{effect.label}</StatusBadge>
       </div>
@@ -129,7 +129,7 @@ function DimensionRow({ dimension }: { dimension: AccessScopeEffectiveAccessDime
   const originLabel = useOriginLabel()
   const label = dimension.label ?? (dimension.labelKey ? t(dimension.labelKey, dimension.code) : dimension.code)
   return (
-    <li className="space-y-2 rounded-md border border-border p-3" data-testid="effective-access-dimension">
+    <li className="space-y-2 rounded-md bg-muted/40 p-3" data-testid="effective-access-dimension">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-sm font-medium">{label}</div>
         <StatusBadge variant={dimension.unrestricted ? 'success' : 'info'}>
@@ -147,7 +147,7 @@ function DimensionRow({ dimension }: { dimension: AccessScopeEffectiveAccessDime
         {dimension.grants.map((grant, index) => (
           <li key={grant.grantId ?? `${grant.origin}:${grant.subjectId ?? ''}:${index}`} className="text-xs text-muted-foreground">
             {originLabel(grant.origin)}
-            {grant.subjectLabel ? ` · ${grant.subjectLabel}` : ''}
+            {grant.subjectLabel ? ` — ${grant.subjectLabel}` : ''}
             {': '}
             {grant.values.includes(ACCESS_SCOPE_ALL)
               ? t('access_scopes.effectiveAccess.dimensionAll', 'All values')
@@ -186,12 +186,12 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
         </StatusBadge>
         <span className="text-sm text-muted-foreground">
           {report.organizationId
-            ? t('access_scopes.effectiveAccess.summaryOrganization', '{user} · {feature} · in {organization}', {
+            ? t('access_scopes.effectiveAccess.summaryOrganization', '{user} — {feature} — in {organization}', {
               user: report.userLabel,
               feature: report.feature,
               organization: organizationName(report.organizationId),
             })
-            : t('access_scopes.effectiveAccess.summaryAnyOrganization', '{user} · {feature} · in any company', {
+            : t('access_scopes.effectiveAccess.summaryAnyOrganization', '{user} — {feature} — in any company', {
               user: report.userLabel,
               feature: report.feature,
             })}

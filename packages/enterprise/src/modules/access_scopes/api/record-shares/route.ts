@@ -8,6 +8,7 @@ import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/mo
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createCrudOpenApiFactory } from '@open-mercato/shared/lib/openapi/crud'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -30,8 +31,12 @@ import {
   sharingBindingOf,
   type RecordShareListFilter,
 } from '../../services/recordShares'
+import { createGranteeDirectoryDeps, listShareGrantees } from '../../services/recordShareGrantees'
+import type { AccessScopeRecordShareItem } from '../../data/validators'
 import { ACCESS_SCOPE_RECORD_SHARE_RESOURCE_KIND, type RecordShareChangeResult } from '../../commands/recordShares'
-import type { ReadableRecordFilter } from '../../services/readableListing'
+import { getAccessScopeEntityBindings } from '../../lib/registry'
+import type { OrganizationScope } from '../../lib/resolution'
+import type { ReadableRecordFilter, ReadableRowKey } from '../../services/readableListing'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
@@ -60,13 +65,95 @@ async function invalidInput(issues: z.ZodIssue[]): Promise<NextResponse> {
   })
 }
 
+type OrganizationScopeRbac = {
+  resolveFeatureOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: OrganizationScope }>
+}
+
+async function resolveFeatureOrganizations(
+  container: RequestContainer,
+  auth: RouteAuth,
+  features: readonly string[],
+): Promise<OrganizationScope> {
+  const rbac = tryResolve<OrganizationScopeRbac>(container, 'rbacService')
+  if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return null
+  const resolved = await rbac.resolveFeatureOrganizationScope(auth.sub, features, { tenantId: auth.tenantId ?? null })
+  return resolved.organizations
+}
+
 function readableRecordFilter(
   container: RequestContainer,
   auth: RouteAuth,
-): ReadableRecordFilter | undefined {
-  const guard = createRecordReadGuard(container, buildAccessSubject({ auth, requiredFeatures: [], effectiveOrganizationId: null }))
-  if (!guard.isActive) return undefined
-  return (entityId, recordIds) => guard.filterIds(entityId, recordIds)
+  extraFeatures: readonly string[],
+): ReadableRecordFilter {
+  const orgScopeCache = new Map<string, OrganizationScope>()
+  return async (entityId: string, recordIds: readonly string[], rows?: readonly ReadableRowKey[]) => {
+    const binding = getAccessScopeEntityBindings(entityId)?.relationship
+    if (!binding) return []
+    const readFeature = binding.recordFeatures?.read
+    const scopeFeatures = Array.from(new Set([...(readFeature ? [readFeature] : []), ...extraFeatures]))
+    let allowedOrgs = orgScopeCache.get(entityId)
+    if (allowedOrgs === undefined) {
+      allowedOrgs = await resolveFeatureOrganizations(container, auth, scopeFeatures)
+      orgScopeCache.set(entityId, allowedOrgs)
+    }
+    if (allowedOrgs !== null && allowedOrgs.length === 0) return []
+    let candidateIds = [...recordIds]
+    if (allowedOrgs !== null && rows) {
+      const allowedSet = new Set(allowedOrgs)
+      const orgAllowedIds = new Set<string>()
+      for (const row of rows) {
+        if (row.organizationId && allowedSet.has(row.organizationId)) orgAllowedIds.add(row.recordId)
+      }
+      candidateIds = candidateIds.filter((id) => orgAllowedIds.has(id))
+      if (candidateIds.length === 0) return []
+    }
+    const guard = createRecordReadGuard(container, buildAccessSubject({
+      auth,
+      requiredFeatures: readFeature ? [readFeature] : [],
+      effectiveOrganizationId: null,
+    }))
+    if (!guard.isActive) return candidateIds
+    return guard.filterIds(entityId, candidateIds)
+  }
+}
+
+async function enrichShareGranteeLabels(
+  container: RequestContainer,
+  tenantId: string,
+  items: readonly AccessScopeRecordShareItem[],
+): Promise<AccessScopeRecordShareItem[]> {
+  if (items.length === 0) return []
+  const byKind: Record<'user' | 'team' | 'role', string[]> = { user: [], team: [], role: [] }
+  for (const item of items) {
+    const list = byKind[item.granteeKind]
+    if (!list.includes(item.granteeId)) list.push(item.granteeId)
+  }
+  const labels = new Map<string, string>()
+  try {
+    const deps = createGranteeDirectoryDeps(container)
+    for (const kind of ['user', 'team', 'role'] as const) {
+      const ids = byKind[kind]
+      if (ids.length === 0) continue
+      const resolved = await listShareGrantees(
+        deps,
+        { tenantId, organizationIds: null },
+        { kind, ids, pageSize: ids.length },
+      )
+      for (const entry of resolved) {
+        labels.set(`${kind}:${entry.id}`, entry.label)
+      }
+    }
+  } catch {
+    // Label enrichment is best-effort; items still carry granteeId fallback.
+  }
+  return items.map((item) => ({
+    ...item,
+    granteeLabel: labels.get(`${item.granteeKind}:${item.granteeId}`) ?? null,
+  }))
 }
 
 export async function GET(req: Request) {
@@ -86,6 +173,7 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const env = createRecordShareEnvironment(container, auth)
   let filter: RecordShareListFilter
+  let listExtraFeatures: string[] = [RECORD_SHARES_VIEW_FEATURE]
   if (query.data.recordId && query.data.entityId) {
     const binding = sharingBindingOf(query.data.entityId)
     if (!binding) {
@@ -113,25 +201,50 @@ export async function GET(req: Request) {
       })
     }
     if (query.data.sharedWithMe) {
-      filter = { kind: 'grantees', grantees: await env.callerGrantees(callerUserId, auth.tenantId), entityId: query.data.entityId }
+      const allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, [RECORD_SHARES_VIEW_FEATURE])
+      filter = {
+        kind: 'grantees',
+        grantees: await env.callerGrantees(callerUserId, auth.tenantId),
+        entityId: query.data.entityId,
+        allowedOrganizationIds,
+      }
     } else {
       const granteeKind = query.data.granteeKind
       const granteeId = query.data.granteeId
       if (!granteeKind || !granteeId) return invalidInput([])
       const self = granteeKind === 'user' && granteeId === callerUserId
-      if (!self && !(await env.hasFeatures([RECORD_SHARES_MANAGE_FEATURE], null))) {
-        return errorResponse(403, 'access_scopes.errors.shareListDenied', 'You cannot view shares of other users, teams or roles.', {
-          code: ACCESS_SCOPE_SHARE_ERROR_CODES.denied,
-        })
+      if (!self) {
+        listExtraFeatures = [RECORD_SHARES_VIEW_FEATURE, RECORD_SHARES_MANAGE_FEATURE]
+        const allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, listExtraFeatures)
+        if ((allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)
+          || !(await env.hasFeatures([RECORD_SHARES_MANAGE_FEATURE], null))) {
+          return errorResponse(403, 'access_scopes.errors.shareListDenied', 'You cannot view shares of other users, teams or roles.', {
+            code: ACCESS_SCOPE_SHARE_ERROR_CODES.denied,
+          })
+        }
+        filter = {
+          kind: 'grantees',
+          grantees: [{ granteeKind, granteeId }],
+          entityId: query.data.entityId,
+          allowedOrganizationIds,
+        }
+      } else {
+        const allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, [RECORD_SHARES_VIEW_FEATURE])
+        filter = {
+          kind: 'grantees',
+          grantees: [{ granteeKind, granteeId }],
+          entityId: query.data.entityId,
+          allowedOrganizationIds,
+        }
       }
-      filter = { kind: 'grantees', grantees: [{ granteeKind, granteeId }], entityId: query.data.entityId }
     }
   }
   const em = container.resolve<EntityManager>('em').fork()
-  const filterReadable = filter.kind === 'record' ? undefined : readableRecordFilter(container, auth)
+  const filterReadable = filter.kind === 'record' ? undefined : readableRecordFilter(container, auth, listExtraFeatures)
   const { items, total } = await listRecordShares(em, auth.tenantId, filter, query.data, filterReadable)
+  const enrichedItems = await enrichShareGranteeLabels(container, auth.tenantId, items)
   return NextResponse.json({
-    items,
+    items: enrichedItems,
     total,
     page: query.data.page,
     pageSize: query.data.pageSize,

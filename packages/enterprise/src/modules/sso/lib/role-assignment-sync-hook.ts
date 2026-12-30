@@ -8,6 +8,7 @@ export type SsoRoleAssignmentSyncInput = {
   tenantId: string
   userId: string
   removedRoleIds: readonly string[]
+  onCommit?: (callback: () => void | Promise<void>) => void
 }
 
 export type SsoRoleAssignmentSyncHook = {

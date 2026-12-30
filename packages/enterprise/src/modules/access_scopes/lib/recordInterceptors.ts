@@ -27,7 +27,9 @@ import type {
   CommandInterceptorAfterResult,
   CommandInterceptorBeforeResult,
   CommandInterceptorContext,
+  CommandInterceptorUndoContext,
 } from '@open-mercato/shared/lib/commands/command-interceptor'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -45,8 +47,9 @@ import {
   type ShareCleanupRunner,
 } from '../services/recordShareStore'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings, type AccessScopeRegistry } from './registry'
-import { normalizeRequiredFeatures } from './resolution'
+import { normalizeRequiredFeatures, type OrganizationScope } from './resolution'
 import type { RowAccessScope } from './rowAccess'
+import { tableHasColumn } from './tableColumns'
 
 export const ACCESS_SCOPE_ERROR_CODES = {
   writeDenied: 'ACCESS_SCOPE_WRITE_DENIED',
@@ -72,12 +75,28 @@ export type RestrictionLookup = (container: AwilixContainer, query: RestrictionL
 
 export type RowScopeResolver = (container: AwilixContainer, subject: AccessSubject) => Promise<RowAccessScope | null>
 
+export type RecordReadableCheckInput = {
+  entityId: string
+  recordId: string | null
+  tenantId: string | null
+  readFeatures: readonly string[]
+  subject: AccessSubject | null
+  includeDeleted?: boolean
+}
+
+export type RecordReadableVerifier = (
+  container: AwilixContainer,
+  input: RecordReadableCheckInput,
+) => Promise<boolean>
+
 export type DeclaredRouteGuardDeps = {
   routes: () => readonly DeclaredRoute[]
+  bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
   resolveRouteFeatures: RouteFeatureResolver
   createGuard: RecordGuardFactory
   createWriteGuard?: RecordGuardFactory
   createDeleteGuard?: RecordGuardFactory
+  verifyRecordReadable?: RecordReadableVerifier
 }
 
 export type DeclaredCommandGuardDeps = {
@@ -90,6 +109,7 @@ export type DeclaredCommandGuardDeps = {
   lookupRestrictionValue?: RestrictionLookup
   checkOwnerChange?: OwnerChangeChecker
   planShareCleanup?: ShareCleanupPlanner
+  verifyRecordReadable?: RecordReadableVerifier
 }
 
 export const SHARE_CLEANUP_METADATA_KEY = 'accessScopeShareCleanup'
@@ -248,6 +268,11 @@ type RowAccessScopeOwner = {
     required: readonly string[],
     input: { tenantId: string | null },
   ) => Promise<{ scope: RowAccessScope | null }>
+  resolveFeatureOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: OrganizationScope }>
 }
 
 const defaultResolveScope: RowScopeResolver = async (container, subject) => {
@@ -258,6 +283,75 @@ const defaultResolveScope: RowScopeResolver = async (container, subject) => {
   }
   const resolution = await rbac.resolveRowAccessScope(subject.userId, subject.requiredFeatures, { tenantId: subject.tenantId })
   return resolution.scope
+}
+
+function resolveEntityReadFeatures(
+  bindingsOf: (entityId: string) => AccessScopeEntityBindings | null,
+  entityId: string,
+): string[] {
+  const bindings = bindingsOf(entityId)
+  if (!bindings) return []
+  const relationshipRead = bindings.relationship?.recordFeatures?.read
+  if (relationshipRead) return [relationshipRead]
+  const fieldRead = bindings.fields.find((binding) => binding.readFeature)?.readFeature
+  return fieldRead ? [fieldRead] : []
+}
+
+function resolveEntityWriteFeatures(
+  bindingsOf: (entityId: string) => AccessScopeEntityBindings | null,
+  entityId: string,
+): string[] {
+  const visited = new Set<string>()
+  let current: string | undefined = entityId
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    const bindings = bindingsOf(current)
+    if (!bindings) break
+    const write = bindings.relationship?.recordFeatures?.write
+    if (write) return [write]
+    current = bindings.parent?.parent.entityId
+  }
+  return []
+}
+
+/**
+ * Anti-enumeration check (M7): before returning 403 ACCESS_SCOPE_WRITE_DENIED,
+ * confirm the record genuinely exists in the caller's tenant (not soft-deleted),
+ * and the caller holds the read feature in the record's organization. Otherwise
+ * answer 404 so nonexistent, deleted, cross-tenant or out-of-org IDs cannot be probed.
+ */
+export const defaultVerifyRecordReadable: RecordReadableVerifier = async (container, input) => {
+  if (input.subject?.kind === 'system') return true
+  if (!input.subject || !input.recordId || !input.tenantId) return false
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (!em || typeof em.getKysely !== 'function') return true
+  const table = resolveRegisteredEntityTableName(em, input.entityId)
+  if (!table) return false
+  const hasMetadata = typeof em.getMetadata === 'function'
+  const hasOrgColumn = hasMetadata ? tableHasColumn(em, table, 'organization_id') : true
+  const hasTenantColumn = hasMetadata ? tableHasColumn(em, table, 'tenant_id') : true
+  const hasDeletedAt = hasMetadata && tableHasColumn(em, table, 'deleted_at')
+  const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
+  let query = database
+    .selectFrom(table)
+    .select(hasOrgColumn ? ['id', 'organization_id'] : ['id'])
+    .where('id', '=', input.recordId)
+  if (hasTenantColumn) query = query.where('tenant_id', '=', input.tenantId)
+  if (hasDeletedAt && !input.includeDeleted) query = query.where('deleted_at', 'is', null)
+  const row = await query.limit(1).executeTakeFirst()
+  if (!row) return false
+  const rbac = tryResolve<RowAccessScopeOwner>(container, 'rbacService')
+  if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return true
+  const { organizations: readOrgs } = await rbac.resolveFeatureOrganizationScope(
+    input.subject.userId,
+    input.readFeatures,
+    { tenantId: input.tenantId },
+  )
+  if (readOrgs === null) return true
+  if (readOrgs.length === 0) return false
+  if (!hasOrgColumn) return true
+  const rowOrgId = readIdValue(row.organization_id)
+  return rowOrgId !== null && readOrgs.includes(rowOrgId)
 }
 
 async function canReadRecord(guard: RecordGuard, entityId: string, id: string | null): Promise<boolean> {
@@ -304,11 +398,14 @@ async function valueOutsideScope(): Promise<CrudHttpError> {
 
 export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
   routes: () => getAccessScopeRegistry().routes,
+  bindingsOf: getAccessScopeEntityBindings,
   resolveRouteFeatures: resolveManifestRouteFeatures,
   createGuard: defaultCreateGuard,
   createWriteGuard: defaultCreateWriteGuard,
   createDeleteGuard: defaultCreateDeleteGuard,
+  verifyRecordReadable: defaultVerifyRecordReadable,
 }) {
+  const bindingsOf = deps.bindingsOf ?? getAccessScopeEntityBindings
   return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
     const match = matchDeclaredRoute(deps.routes(), context.routePattern, request.url)
     if (!match) return { ok: true }
@@ -321,7 +418,15 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
       effectiveOrganizationId: context.effectiveOrganizationId,
     })
     const { translate } = await resolveTranslations()
-    if (!(await canReadRecord(deps.createGuard(context.container, subject), match.route.entityId, match.recordId))) {
+    const readFeatures = resolveEntityReadFeatures(bindingsOf, match.route.entityId)
+    const readSubject = request.method === 'GET'
+      ? subject
+      : buildAccessSubject({
+        auth: context.auth,
+        requiredFeatures: readFeatures.length > 0 ? readFeatures : requiredFeatures,
+        effectiveOrganizationId: context.effectiveOrganizationId,
+      })
+    if (!(await canReadRecord(deps.createGuard(context.container, readSubject), match.route.entityId, match.recordId))) {
       return { ok: false, statusCode: 404, message: translate('access_scopes.errors.recordNotFound', 'Record not found.') }
     }
     if (request.method === 'GET') return { ok: true }
@@ -330,6 +435,18 @@ export function createDeclaredRouteBefore(deps: DeclaredRouteGuardDeps = {
       : deps.createWriteGuard ?? deps.createGuard
     const writeGuard = changeGuardFactory(context.container, subject)
     if (await canReadRecord(writeGuard, match.route.entityId, match.recordId)) return { ok: true }
+    if (deps.verifyRecordReadable) {
+      const readable = await deps.verifyRecordReadable(context.container, {
+        entityId: match.route.entityId,
+        recordId: match.recordId,
+        tenantId: context.auth?.tenantId ?? null,
+        readFeatures,
+        subject: readSubject,
+      })
+      if (!readable) {
+        return { ok: false, statusCode: 404, message: translate('access_scopes.errors.recordNotFound', 'Record not found.') }
+      }
+    }
     return {
       ok: false,
       statusCode: 403,
@@ -443,34 +560,52 @@ function commandSubject(context: CommandInterceptorContext, requiredFeatures: re
   })
 }
 
-function resolveWriteFeatures(context: CommandInterceptorContext, declaration: DeclaredCommand): string[] {
+function isReplayRouteFeature(feature: string): boolean {
+  return feature.startsWith('audit_logs.undo_') || feature.startsWith('audit_logs.redo_')
+}
+
+function resolveWriteFeatures(
+  context: CommandInterceptorContext,
+  declaration: DeclaredCommand,
+  bindingsOf: (entityId: string) => AccessScopeEntityBindings | null,
+): string[] {
   const routeFeatures = normalizeRequiredFeatures(getRouteFeatureContext(context.request)?.requireFeatures ?? [])
+    .filter((feature) => !isReplayRouteFeature(feature))
   if (routeFeatures.length > 0) return routeFeatures
-  return normalizeRequiredFeatures(declaration.writeFeatures ?? [])
+  const declared = normalizeRequiredFeatures(declaration.writeFeatures ?? [])
+  if (declared.length > 0) return declared
+  return resolveEntityWriteFeatures(bindingsOf, declaration.entityId)
 }
 
 function commandTenantId(context: CommandInterceptorContext): string | null {
   return context.auth?.tenantId ?? context.organizationScope?.tenantId ?? null
 }
 
-export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
-  commands: () => getAccessScopeRegistry().commands,
-  bindingsOf: getAccessScopeEntityBindings,
-  createGuard: defaultCreateGuard,
-  createWriteGuard: defaultCreateWriteGuard,
-  createDeleteGuard: defaultCreateDeleteGuard,
-  resolveScope: defaultResolveScope,
-  lookupRestrictionValue: defaultLookupRestrictionValue,
-  checkOwnerChange: defaultCheckOwnerChange,
-  planShareCleanup: defaultPlanShareCleanup,
-}) {
+function defaultDeclaredCommandGuardDeps(): DeclaredCommandGuardDeps {
+  return {
+    commands: () => getAccessScopeRegistry().commands,
+    bindingsOf: getAccessScopeEntityBindings,
+    createGuard: defaultCreateGuard,
+    createWriteGuard: defaultCreateWriteGuard,
+    createDeleteGuard: defaultCreateDeleteGuard,
+    resolveScope: defaultResolveScope,
+    lookupRestrictionValue: defaultLookupRestrictionValue,
+    checkOwnerChange: defaultCheckOwnerChange,
+    planShareCleanup: defaultPlanShareCleanup,
+    verifyRecordReadable: defaultVerifyRecordReadable,
+  }
+}
+
+export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = defaultDeclaredCommandGuardDeps()) {
   return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
     const declaration = deps.commands().get(context.commandId)
     if (!declaration) return
     const entityId = declaration.entityId
-    const readGuard = deps.createGuard(context.container, commandSubject(context, []))
+    const readFeatures = resolveEntityReadFeatures(deps.bindingsOf, entityId)
+    const readSubject = commandSubject(context, readFeatures)
+    const readGuard = deps.createGuard(context.container, readSubject)
     if (!readGuard.isActive) return
-    const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration))
+    const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration, deps.bindingsOf))
     const scopeGuard = deps.createGuard(context.container, writeSubject)
     const action = inferCommandAction(context.commandId, declaration.action)
     const changeGuardFactory = action === 'delete' ? deps.createDeleteGuard ?? deps.createWriteGuard : deps.createWriteGuard
@@ -484,7 +619,19 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
       if (target.kind === 'single') {
         writableIds = [target.id]
         if (!(await canReadRecord(readGuard, entityId, target.id))) throw await recordNotFound()
-        if (!(await canReadRecord(writeGuard, entityId, target.id))) throw await writeDenied()
+        if (!(await canReadRecord(writeGuard, entityId, target.id))) {
+          if (deps.verifyRecordReadable) {
+            const readable = await deps.verifyRecordReadable(context.container, {
+              entityId,
+              recordId: target.id,
+              tenantId: commandTenantId(context),
+              readFeatures,
+              subject: readSubject,
+            })
+            if (!readable) throw await recordNotFound()
+          }
+          throw await writeDenied()
+        }
       } else if (target.kind === 'bulk') {
         const readable = new Set(await filterRecordIds(readGuard, entityId, target.ids))
         const writable = new Set(await filterRecordIds(writeGuard, entityId, target.ids))
@@ -549,7 +696,7 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
         }
       }
       try {
-        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, scopeGuard, scopeOf, readDerivedValue, action)
+        await assertBoundValuesInScope(deps.bindingsOf(entityId), input, writeGuard, scopeOf, readDerivedValue, action)
       } catch (error) {
         if (error instanceof AccessSubjectRequiredError) throw await valueOutsideScope()
         throw error
@@ -559,6 +706,148 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = {
     const metadata = shareCleanup ? { [SHARE_CLEANUP_METADATA_KEY]: shareCleanup } : undefined
     if (!modifiedInput && !metadata) return undefined
     return { ...(modifiedInput ? { modifiedInput } : {}), ...(metadata ? { metadata } : {}) }
+  }
+}
+
+function unwrapUndoInput(input: unknown): unknown {
+  if (!isRecord(input)) return input
+  if (isRecord(input.__redoInput)) return input.__redoInput
+  return input
+}
+
+function extractUndoSnapshot(logEntry: unknown, key: 'before' | 'after'): Record<string, unknown> | null {
+  if (isRecord(logEntry)) {
+    const direct = logEntry[key === 'before' ? 'snapshotBefore' : 'snapshotAfter']
+    if (isRecord(direct)) return direct
+  }
+  const undo = extractUndoPayload<Record<string, unknown>>(logEntry as Parameters<typeof extractUndoPayload>[0])
+  const candidate = undo?.[key]
+  return isRecord(candidate) ? candidate : null
+}
+
+function resolveUndoTargetId(
+  declaration: DeclaredCommand,
+  undoContext: CommandInterceptorUndoContext,
+  beforeSnapshot: Record<string, unknown> | null,
+  afterSnapshot: Record<string, unknown> | null,
+): string | null {
+  if (isRecord(undoContext.logEntry)) {
+    const resourceId = readIdValue(undoContext.logEntry.resourceId)
+    if (resourceId) return resourceId
+  }
+  const fromSnapshots = readIdValue(beforeSnapshot?.id) ?? readIdValue(afterSnapshot?.id)
+  if (fromSnapshots) return fromSnapshots
+  const target = readCommandTarget(declaration, unwrapUndoInput(undoContext.input))
+  return target.kind === 'single' ? target.id : null
+}
+
+function rejectionFromCrudError(error: CrudHttpError): CommandInterceptorBeforeResult {
+  const body = isRecord(error.body) ? error.body : { error: error.message }
+  const message = typeof body.error === 'string' ? body.error : error.message
+  return { ok: false, status: error.status, body, message }
+}
+
+/**
+ * Enforces record-scope guards on `POST /api/audit-logs/actions/undo` (H4):
+ * - Undoing `create` requires read + delete scope on the created record.
+ * - Undoing `update` requires read + write scope on the target record plus
+ *   restriction/parent/owner-change checks on the restored `snapshotBefore`.
+ * - Undoing `delete` requires read + write scope on the soft-deleted record
+ *   plus restriction/parent checks on the restored `snapshotBefore`.
+ */
+export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps = defaultDeclaredCommandGuardDeps()) {
+  return async (
+    undoContext: CommandInterceptorUndoContext,
+    context: CommandInterceptorContext,
+  ): Promise<CommandInterceptorBeforeResult | void> => {
+    const declaration = deps.commands().get(context.commandId)
+    if (!declaration) return
+    const entityId = declaration.entityId
+    const readFeatures = resolveEntityReadFeatures(deps.bindingsOf, entityId)
+    const readSubject = commandSubject(context, readFeatures)
+    const readGuard = deps.createGuard(context.container, readSubject)
+    if (!readGuard.isActive) return
+
+    const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration, deps.bindingsOf))
+    const scopeGuard = deps.createGuard(context.container, writeSubject)
+    const originalAction = inferCommandAction(context.commandId, declaration.action)
+    const undoAction = originalAction === 'create' ? 'delete' : originalAction === 'delete' ? 'create' : 'update'
+    const changeGuardFactory = undoAction === 'delete'
+      ? deps.createDeleteGuard ?? deps.createWriteGuard
+      : deps.createWriteGuard
+    const writeGuard = changeGuardFactory ? changeGuardFactory(context.container, writeSubject) : scopeGuard
+
+    const beforeSnapshot = extractUndoSnapshot(undoContext.logEntry, 'before')
+    const afterSnapshot = extractUndoSnapshot(undoContext.logEntry, 'after')
+    const targetId = resolveUndoTargetId(declaration, undoContext, beforeSnapshot, afterSnapshot)
+
+    try {
+      if (!targetId) throw await recordNotFound()
+      if (!(await canReadRecord(readGuard, entityId, targetId))) throw await recordNotFound()
+      if (!(await canReadRecord(writeGuard, entityId, targetId))) {
+        if (deps.verifyRecordReadable) {
+          const readable = await deps.verifyRecordReadable(context.container, {
+            entityId,
+            recordId: targetId,
+            tenantId: commandTenantId(context),
+            readFeatures,
+            subject: readSubject,
+            includeDeleted: originalAction === 'delete',
+          })
+          if (!readable) throw await recordNotFound()
+        }
+        throw await writeDenied()
+      }
+
+      if (undoAction !== 'delete' && beforeSnapshot) {
+        let pendingScope: Promise<RowAccessScope | null> | null = null
+        const scopeOf: ScopeAccessor = () => {
+          if (!writeSubject) return Promise.reject(new AccessSubjectRequiredError(entityId))
+          pendingScope ??= deps.resolveScope(context.container, writeSubject)
+          return pendingScope
+        }
+        const readDerivedValue: DerivedValueReader = async (binding, commandInput) => {
+          for (const derivation of binding.derive ?? []) {
+            const source = readInputField(commandInput, derivation.input)
+            const sourceId = source.present ? readIdValue(source.value) : null
+            if (!sourceId) continue
+            const tenantId = commandTenantId(context)
+            if (!deps.lookupRestrictionValue || !tenantId) throw await valueOutsideScope()
+            const value = await deps.lookupRestrictionValue(context.container, {
+              entityId: derivation.lookup.entityId,
+              column: derivation.lookup.column,
+              id: sourceId,
+              tenantId,
+            })
+            if (value === undefined) continue
+            return { present: true, value }
+          }
+          return { present: false, value: undefined }
+        }
+        const relationship = deps.bindingsOf(entityId)?.relationship ?? null
+        if (relationship && deps.checkOwnerChange) {
+          const changes = readOwnerColumnChanges(relationship.owner ?? [], beforeSnapshot)
+          if (changes.length > 0) {
+            await deps.checkOwnerChange(context.container, {
+              entityId,
+              binding: relationship,
+              changes,
+              recordIds: [targetId],
+              subject: writeSubject,
+            })
+          }
+        }
+        try {
+          await assertBoundValuesInScope(deps.bindingsOf(entityId), beforeSnapshot, writeGuard, scopeOf, readDerivedValue, undoAction)
+        } catch (error) {
+          if (error instanceof AccessSubjectRequiredError) throw await valueOutsideScope()
+          throw error
+        }
+      }
+    } catch (error) {
+      if (error instanceof CrudHttpError) return rejectionFromCrudError(error)
+      throw error
+    }
   }
 }
 

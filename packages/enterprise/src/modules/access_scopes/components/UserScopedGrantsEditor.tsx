@@ -5,9 +5,11 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -75,7 +77,8 @@ function isDraftClean(draft: UserGrantDraft): boolean {
 
 export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; canManage: boolean }) {
   const t = useT()
-  const { grants, isLoading, loadFailed, load, applyWrites } = useScopeGrants('user', userId, CONTEXT_ID)
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { grants, dimensionLabels, restrictionValueLabels, isLoading, loadFailed, load, applyWrites } = useScopeGrants('user', userId, CONTEXT_ID)
   const [drafts, setDrafts] = React.useState<UserGrantDraft[]>([])
   const [savingKey, setSavingKey] = React.useState<string | null>(null)
   const settledKeyRef = React.useRef<string | null>(null)
@@ -146,13 +149,19 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
     void run(draft.key, [draft.grant ? { kind: 'update', grant: draft.grant, payload } : { kind: 'create', payload }])
   }, [run, t])
 
-  const removeDraft = React.useCallback((draft: UserGrantDraft) => {
+  const removeDraft = React.useCallback(async (draft: UserGrantDraft) => {
     if (!draft.grant) {
       setDrafts((current) => current.filter((entry) => entry.key !== draft.key))
       return
     }
-    void run(draft.key, [{ kind: 'delete', grant: draft.grant }])
-  }, [run])
+    const confirmed = await confirm({
+      title: t('access_scopes.userGrants.removeConfirm.title', 'Remove user scoped grant?'),
+      text: t('access_scopes.userGrants.removeConfirm.text', 'The extra features and restrictions in this grant will no longer apply.'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    await run(draft.key, [{ kind: 'delete', grant: draft.grant }])
+  }, [confirm, run, t])
 
   return (
     <CollapsibleSection title={t('access_scopes.userGrants.title', 'Advanced: user scoped grants')} defaultCollapsed>
@@ -166,7 +175,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
             {t('access_scopes.userGrants.hint', 'Give this user extra features in chosen companies, on top of their roles.')}
           </p>
           {drafts.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t('access_scopes.userGrants.empty', 'No user scoped grants.')}</p>
+            <EmptyState size="sm" title={t('access_scopes.userGrants.empty', 'No user scoped grants.')} />
           ) : null}
           {drafts.map((draft) => {
             const disabled = !canManage || savingKey !== null
@@ -202,7 +211,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
                           includeEmptyOption
                           emptyOptionLabel={t('access_scopes.limitScope.chooseCompany', 'Choose a company')}
                           disabled={disabled}
-                          className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background pl-2 pr-7 text-sm"
+                          className="h-9 min-w-0 flex-1 rounded-md border border-input bg-control pl-2 pr-7 text-sm"
                         />
                       )}
                       {canManage ? (
@@ -244,6 +253,8 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
                   onChange={(restrictions) => patch(draft.key, (current) => ({ ...current, restrictions }))}
                   disabled={disabled}
                   canManage={canManage}
+                  dimensionLabels={dimensionLabels}
+                  restrictionValueLabels={restrictionValueLabels}
                 />
                 <SwitchField
                   label={t('access_scopes.limitScope.replacesGeneral', 'Replaces general scope')}
@@ -253,7 +264,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
                 />
                 {canManage ? (
                   <div className="flex justify-end gap-2">
-                    <Button type="button" variant="outline" onClick={() => removeDraft(draft)} disabled={disabled}>
+                    <Button type="button" variant="outline" onClick={() => void removeDraft(draft)} disabled={disabled}>
                       {t('access_scopes.userGrants.remove', 'Remove grant')}
                     </Button>
                     <Button type="button" onClick={() => saveDraft(draft)} disabled={disabled}>
@@ -280,6 +291,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
           ) : null}
         </div>
       )}
+      {ConfirmDialogElement}
     </CollapsibleSection>
   )
 }

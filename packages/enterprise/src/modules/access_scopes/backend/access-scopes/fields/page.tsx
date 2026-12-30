@@ -13,6 +13,7 @@ import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimi
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { StatusBadge, type StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
 import type {
   AccessScopeFieldPolicyItem,
@@ -170,7 +171,7 @@ export default function AccessScopeFieldPoliciesPage() {
         ) : loadFailed ? (
           <ErrorMessage label={t('access_scopes.fieldPolicies.errors.load', 'Could not load the field policies.')} />
         ) : items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('access_scopes.fieldPolicies.empty', 'No record type declares fields that can carry a policy.')}</p>
+          <EmptyState title={t('access_scopes.fieldPolicies.empty', 'No record type declares fields that can carry a policy.')} />
         ) : (
           <div className="space-y-6" data-testid="field-policies">
             <WarningsPanel warnings={warnings} />
@@ -202,7 +203,7 @@ export default function AccessScopeFieldPoliciesPage() {
                           {mask ? <p className="text-xs text-muted-foreground">{t('access_scopes.fieldPolicies.maskLine', 'Mask: {mask}', { mask })}</p> : null}
                           {item.configured ? (
                             <p className="text-xs text-muted-foreground">
-                              {t('access_scopes.fieldPolicies.featuresLine', 'Reveal: {reveal} · Edit: {edit}', {
+                              {t('access_scopes.fieldPolicies.featuresLine', 'Reveal: {reveal} — Edit: {edit}', {
                                 reveal: access === 'read_only' ? '—' : [item.unlockFeatures.reveal, ...item.revealFeatures].join(', '),
                                 edit: [item.unlockFeatures.edit, ...item.editFeatures].join(', '),
                               })}

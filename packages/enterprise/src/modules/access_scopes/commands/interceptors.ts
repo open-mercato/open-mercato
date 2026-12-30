@@ -1,6 +1,10 @@
 import type { CommandInterceptor } from '@open-mercato/shared/lib/commands/command-interceptor'
-import { createDeclaredCommandAfter, createDeclaredCommandBefore } from '../lib/recordInterceptors'
-import { createFieldWriteBefore } from '../services/fieldWrites'
+import {
+  createDeclaredCommandAfter,
+  createDeclaredCommandBefore,
+  createDeclaredCommandBeforeUndo,
+} from '../lib/recordInterceptors'
+import { createFieldWriteBefore, createFieldWriteBeforeUndo } from '../services/fieldWrites'
 
 export const interceptors: CommandInterceptor[] = [
   {
@@ -9,12 +13,14 @@ export const interceptors: CommandInterceptor[] = [
     priority: 5,
     beforeExecute: createDeclaredCommandBefore(),
     afterExecute: createDeclaredCommandAfter(),
+    beforeUndo: createDeclaredCommandBeforeUndo(),
   },
   {
     id: 'access_scopes.declared-commands.field-writes',
     targetCommand: '*',
     priority: 6,
     beforeExecute: createFieldWriteBefore(),
+    beforeUndo: createFieldWriteBeforeUndo(),
   },
 ]
 

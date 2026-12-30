@@ -9,4 +9,8 @@ export class Migration20261211110334_access_scopes extends Migration {
     this.addSql(`create unique index "access_scope_dimensions_tenant_code_uidx" on "access_scope_dimensions" ("tenant_id", "code") where deleted_at is null;`);
   }
 
+  override down(): void | Promise<void> {
+    this.addSql(`drop table if exists "access_scope_dimensions" cascade;`);
+  }
+
 }

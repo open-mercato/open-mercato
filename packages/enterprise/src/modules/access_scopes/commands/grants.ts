@@ -3,10 +3,11 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getConcreteFeatureIds } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   AccessScopeGrant,
@@ -31,7 +32,8 @@ import {
   type GrantSubject,
 } from '../services/grantAdministration'
 import { assertKnownRestrictionDimensions } from '../services/dimensionCatalog'
-import { compareCodeUnits } from '../lib/resolution'
+import { listProposalFeatures } from '../lib/antiEscalation'
+import { compareCodeUnits, isWildcardFeature, patternsCoverFeature } from '../lib/resolution'
 
 export const ACCESS_SCOPE_GRANT_RESOURCE_KIND = 'access_scopes.grant'
 
@@ -95,10 +97,46 @@ function toShape(grant: Pick<AccessScopeGrantSnapshot, 'featurePatterns' | 'orga
   }
 }
 
-function releasedGrantShape(
+function droppedFeaturePatterns(
+  subject: GrantSubject,
+  before: AccessScopeGrantSnapshot,
+  next: AccessScopeGrantSnapshot,
+): string[] {
+  if (next.featurePatterns === null) return []
+  const beforeFeatures = listProposalFeatures({
+    subjectKind: subject.kind,
+    subjectFeatures: subject.roleFeatures,
+    featurePatterns: before.featurePatterns,
+    organizationIds: null,
+    includeDescendants: false,
+    restrictions: {},
+  })
+  const concreteCatalog = getConcreteFeatureIds()
+  const dropped = new Set<string>()
+  for (const feature of beforeFeatures) {
+    if (patternsCoverFeature(feature, next.featurePatterns)) continue
+    if (!isWildcardFeature(feature)) {
+      dropped.add(feature)
+      continue
+    }
+    const matchingConcrete = concreteCatalog.filter((candidate) => patternsCoverFeature(candidate, [feature]))
+    if (matchingConcrete.length === 0) {
+      dropped.add(feature)
+      continue
+    }
+    for (const candidate of matchingConcrete) {
+      if (!patternsCoverFeature(candidate, next.featurePatterns)) dropped.add(candidate)
+    }
+  }
+  return Array.from(dropped).sort(compareCodeUnits)
+}
+
+function releasedGrantShapes(
+  subject: GrantSubject,
   before: AccessScopeGrantSnapshot,
   next: AccessScopeGrantSnapshot | null,
-): GrantShape | null {
+): GrantShape[] {
+  const shapes: GrantShape[] = []
   const releasesCompanies = next === null
     ? before.replacesGeneral
     : (before.replacesGeneral && !next.replacesGeneral) || (before.organizationIds !== null && next.organizationIds === null)
@@ -106,21 +144,101 @@ function releasedGrantShape(
   const releasedDimensions = Object.keys(before.restrictions)
     .filter((dimension) => !Object.prototype.hasOwnProperty.call(kept, dimension))
     .sort(compareCodeUnits)
-  if (!releasesCompanies && releasedDimensions.length === 0) return null
-  const restrictions: AccessScopeRestrictions = { ...kept }
-  for (const dimension of releasedDimensions) restrictions[dimension] = [ACCESS_SCOPE_ALL]
-  const current = next ?? before
-  return {
-    featurePatterns: before.featurePatterns,
-    organizationIds: releasesCompanies ? [ACCESS_SCOPE_ALL] : current.organizationIds,
-    includeDescendants: releasesCompanies ? false : current.includeDescendants,
-    restrictions,
+  if (releasesCompanies || releasedDimensions.length > 0) {
+    const restrictions: AccessScopeRestrictions = { ...kept }
+    for (const dimension of releasedDimensions) restrictions[dimension] = [ACCESS_SCOPE_ALL]
+    const current = next ?? before
+    shapes.push({
+      featurePatterns: before.featurePatterns,
+      organizationIds: releasesCompanies ? [ACCESS_SCOPE_ALL] : current.organizationIds,
+      includeDescendants: releasesCompanies ? false : current.includeDescendants,
+      restrictions,
+    })
   }
+  if (next !== null && (before.replacesGeneral || Object.keys(before.restrictions).length > 0)) {
+    const dropped = droppedFeaturePatterns(subject, before, next)
+    if (dropped.length > 0) {
+      const restrictions: AccessScopeRestrictions = {}
+      for (const dimension of Object.keys(before.restrictions).sort(compareCodeUnits)) {
+        restrictions[dimension] = [ACCESS_SCOPE_ALL]
+      }
+      shapes.push({
+        featurePatterns: dropped,
+        organizationIds: before.replacesGeneral ? [ACCESS_SCOPE_ALL] : next.organizationIds,
+        includeDescendants: before.replacesGeneral ? false : next.includeDescendants,
+        restrictions,
+      })
+    }
+  }
+  return shapes
 }
 
-function changeShapes(before: AccessScopeGrantSnapshot, next: AccessScopeGrantSnapshot | null): GrantShape[] {
-  const released = releasedGrantShape(before, next)
-  return [toShape(before), ...(next ? [toShape(next)] : []), ...(released ? [released] : [])]
+async function restoredFallbackShapesOnDelete(
+  em: EntityManager,
+  subject: GrantSubject,
+  deleted: AccessScopeGrantSnapshot,
+): Promise<GrantShape[]> {
+  if (subject.kind === 'user') return []
+  const roleId = subject.roleIds[0] ?? deleted.roleId ?? (subject.kind === 'role' ? subject.id : null)
+  if (!roleId) return []
+  if (subject.kind === 'role_assignment') {
+    const remainingAssignment = await em.findOne(AccessScopeGrant, {
+      tenantId: subject.tenantId,
+      subjectKind: 'role_assignment',
+      subjectId: subject.id,
+      roleId,
+      deletedAt: null,
+      id: { $ne: deleted.id },
+    })
+    if (remainingAssignment) return []
+    const roleGrants = await em.find(AccessScopeGrant, {
+      tenantId: subject.tenantId,
+      subjectKind: 'role',
+      subjectId: roleId,
+      deletedAt: null,
+    })
+    if (roleGrants.length > 0) {
+      return roleGrants.map((grant) => toShape(snapshotGrant(grant)))
+    }
+    return [{
+      featurePatterns: null,
+      organizationIds: null,
+      includeDescendants: true,
+      restrictions: {},
+    }]
+  }
+  const remainingRoleGrant = await em.findOne(AccessScopeGrant, {
+    tenantId: subject.tenantId,
+    subjectKind: 'role',
+    subjectId: subject.id,
+    deletedAt: null,
+    id: { $ne: deleted.id },
+  })
+  if (remainingRoleGrant) return []
+  return [{
+    featurePatterns: null,
+    organizationIds: null,
+    includeDescendants: true,
+    restrictions: {},
+  }]
+}
+
+async function buildChangeShapesForTransition(
+  em: EntityManager,
+  subject: GrantSubject,
+  before: AccessScopeGrantSnapshot | null,
+  next: AccessScopeGrantSnapshot | null,
+): Promise<GrantShape[]> {
+  const shapes: GrantShape[] = []
+  if (before) shapes.push(toShape(before))
+  if (next) shapes.push(toShape(next))
+  if (before) {
+    shapes.push(...releasedGrantShapes(subject, before, next))
+    if (next === null) {
+      shapes.push(...await restoredFallbackShapesOnDelete(em, subject, before))
+    }
+  }
+  return shapes
 }
 
 function forkEm(ctx: CommandRuntimeContext): EntityManager {
@@ -220,15 +338,95 @@ function buildGrantLog(
   }
 }
 
-async function authorizeReplayOfLog(ctx: CommandRuntimeContext, logEntry: CommandUndoLogEntry): Promise<void> {
-  const payload = extractUndoPayload<GrantUndoPayload>(logEntry)
-  const snapshots = [payload?.before, payload?.after].filter((entry): entry is AccessScopeGrantSnapshot => !!entry)
-  if (!snapshots.length) return
+async function authorizeReplayOfLog(
+  ctx: CommandRuntimeContext,
+  logEntry: CommandUndoLogEntry,
+  operation: 'undo' | 'redo',
+  commandKind: 'create' | 'update' | 'delete',
+): Promise<void> {
   const tenantId = await requireTenantId(ctx)
+  const payload = extractUndoPayload<GrantUndoPayload>(logEntry)
+  const before = payload?.before ?? null
+  const after = payload?.after ?? null
+
+  let fromSnapshot: AccessScopeGrantSnapshot | null = null
+  let toSnapshot: AccessScopeGrantSnapshot | null = null
+  if (commandKind === 'create') {
+    if (!after) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('access_scopes.errors.escalation', 'You cannot grant access beyond your own access scope.'),
+        code: 'ACCESS_SCOPE_ESCALATION',
+      })
+    }
+    if (operation === 'undo') {
+      fromSnapshot = after
+      toSnapshot = null
+    } else {
+      fromSnapshot = null
+      toSnapshot = after
+    }
+  } else if (commandKind === 'delete') {
+    if (!before) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('access_scopes.errors.escalation', 'You cannot grant access beyond your own access scope.'),
+        code: 'ACCESS_SCOPE_ESCALATION',
+      })
+    }
+    if (operation === 'undo') {
+      fromSnapshot = null
+      toSnapshot = before
+    } else {
+      fromSnapshot = before
+      toSnapshot = null
+    }
+  } else {
+    if (!before || !after) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('access_scopes.errors.escalation', 'You cannot grant access beyond your own access scope.'),
+        code: 'ACCESS_SCOPE_ESCALATION',
+      })
+    }
+    if (operation === 'undo') {
+      fromSnapshot = after
+      toSnapshot = before
+    } else {
+      fromSnapshot = before
+      toSnapshot = after
+    }
+  }
+
+  const snapshots = [fromSnapshot, toSnapshot].filter((entry): entry is AccessScopeGrantSnapshot => !!entry)
   if (snapshots.some((snapshot) => snapshot.tenantId !== tenantId)) await grantNotFound()
+
+  const rbacService = resolveAccessScopeRbac(ctx.container)
+  const actorUserId = ctx.auth?.sub ?? null
+  if (actorUserId && typeof rbacService.userHasAllFeatures === 'function') {
+    const canManage = await rbacService.userHasAllFeatures(actorUserId, ['access_scopes.grants.manage'], {
+      tenantId,
+      organizationId: null,
+    })
+    if (!canManage) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, {
+        error: translate('access_scopes.errors.escalation', 'You cannot grant access beyond your own access scope.'),
+        code: 'ACCESS_SCOPE_ESCALATION',
+      })
+    }
+  }
+
   const em = forkEm(ctx)
-  const subject = await loadGrantSubject(em, tenantId, snapshots[0].subjectKind, snapshots[0].subjectId, snapshots[0].roleId ?? null)
-  await authorizeGrantChange(ctx, em, subject, snapshots.map(toShape))
+  const reference = snapshots[0]
+  const subject = await loadGrantSubject(em, tenantId, reference.subjectKind, reference.subjectId, reference.roleId ?? null)
+  const liveGrant = await findLiveGrant(em, reference.id, tenantId)
+  const currentLive = liveGrant ? snapshotGrant(liveGrant) : null
+  const shapes = await buildChangeShapesForTransition(em, subject, fromSnapshot, toSnapshot)
+  if (currentLive && (!fromSnapshot || currentLive.updatedAt !== fromSnapshot.updatedAt)) {
+    shapes.push(...await buildChangeShapesForTransition(em, subject, currentLive, toSnapshot))
+  }
+  await authorizeGrantChange(ctx, em, subject, shapes)
 }
 
 const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: string; updatedAt: string }> = {
@@ -273,7 +471,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const after = (snapshots.after as AccessScopeGrantSnapshot | undefined) ?? null
     return buildGrantLog('access_scopes.audit.grants.create', 'Create access scope grant', null, after)()
   },
-  authorizeReplay: async ({ ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry),
+  authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry, operation, 'create'),
   undo: async ({ ctx, logEntry }) => {
     const payload = extractUndoPayload<GrantUndoPayload>(logEntry)
     const id = payload?.after?.id ?? logEntry.resourceId ?? null
@@ -317,7 +515,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     }
     if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
     const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
-    await authorizeGrantChange(ctx, em, subject, changeShapes(before, next))
+    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, next))
     applySnapshot(grant, next)
     await em.flush()
     await emitGrantSideEffects(ctx, 'updated', grant)
@@ -333,7 +531,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     const after = (snapshots.after as AccessScopeGrantSnapshot | undefined) ?? null
     return buildGrantLog('access_scopes.audit.grants.update', 'Update access scope grant', before, after)()
   },
-  authorizeReplay: async ({ ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry),
+  authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry, operation, 'update'),
   undo: async ({ ctx, logEntry }) => {
     const before = extractUndoPayload<GrantUndoPayload>(logEntry)?.before ?? null
     if (!before) return
@@ -366,7 +564,7 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     if (!grant) return grantNotFound()
     const before = snapshotGrant(grant)
     const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
-    await authorizeGrantChange(ctx, em, subject, changeShapes(before, null))
+    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, null))
     grant.deletedAt = new Date()
     await em.flush()
     await emitGrantSideEffects(ctx, 'deleted', grant)
@@ -377,7 +575,7 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     const before = (snapshots.before as AccessScopeGrantSnapshot | undefined) ?? null
     return buildGrantLog('access_scopes.audit.grants.delete', 'Delete access scope grant', before, null)()
   },
-  authorizeReplay: async ({ ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry),
+  authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry, operation, 'delete'),
   undo: async ({ ctx, logEntry }) => {
     const before = extractUndoPayload<GrantUndoPayload>(logEntry)?.before ?? null
     if (!before) return

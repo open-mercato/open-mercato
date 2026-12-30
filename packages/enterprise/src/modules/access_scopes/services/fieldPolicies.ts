@@ -3,7 +3,8 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AccessScopeFieldPolicy } from '../data/entities'
 import type { AccessScopeFieldPolicyItem } from '../data/validators'
-import { buildAccessScopeTenantCacheTag } from '../lib/cacheTags'
+import { ACCESS_SCOPE_ALL_CACHE_TAG, buildAccessScopeTenantCacheTag } from '../lib/cacheTags'
+import { runInAccessScopeCacheTenant } from './cacheContext'
 import {
   ACCESS_SCOPE_FIELD_ACCESS_MODES,
   fieldUnlockFeatureId,
@@ -98,7 +99,7 @@ export function createFieldPolicyLoader(deps: {
     const cache = deps.resolveCache?.() ?? null
     const cacheKey = fieldPolicyCacheKey(tenantId, entityId)
     if (cache) {
-      const cached = await cache.get(cacheKey)
+      const cached = await runInAccessScopeCacheTenant(tenantId, () => cache.get(cacheKey))
       if (Array.isArray(cached) && cached.every(isFieldPolicyRules)) return cached
     }
     const em = deps.resolveEm()
@@ -106,10 +107,10 @@ export function createFieldPolicyLoader(deps: {
     const rows = await findFieldPolicies(em.fork(), tenantId, [entityId])
     const rules = rows.map(toFieldPolicyRules).sort((left, right) => compareCodeUnits(left.field, right.field))
     if (cache) {
-      await cache.set(cacheKey, rules, {
+      await runInAccessScopeCacheTenant(tenantId, () => cache.set(cacheKey, rules, {
         ttl: deps.ttlMs ?? DEFAULT_TTL_MS,
-        tags: [buildAccessScopeTenantCacheTag(tenantId)],
-      })
+        tags: [buildAccessScopeTenantCacheTag(tenantId), ACCESS_SCOPE_ALL_CACHE_TAG],
+      }))
     }
     return rules
   }

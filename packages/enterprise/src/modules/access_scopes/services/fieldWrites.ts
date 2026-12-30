@@ -13,7 +13,9 @@ import {
 import type {
   CommandInterceptorBeforeResult,
   CommandInterceptorContext,
+  CommandInterceptorUndoContext,
 } from '@open-mercato/shared/lib/commands/command-interceptor'
+import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fields'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -49,6 +51,7 @@ export type FieldWriteTargetQuery = {
   ids: readonly string[]
   tenantId: string
   fields: readonly string[]
+  includeDeleted?: boolean
 }
 
 export type FieldWriteTargetLoader = (container: AwilixContainer, query: FieldWriteTargetQuery) => Promise<Map<string, FieldWriteTarget>>
@@ -109,7 +112,7 @@ export const defaultLoadFieldWriteTargets: FieldWriteTargetLoader = async (conta
     .select(['id', 'organization_id', ...columns])
     .where('id', 'in', [...query.ids])
     .where('tenant_id', '=', query.tenantId)
-  if (typeof em.getMetadata === 'function' && tableHasColumn(em, table, 'deleted_at')) {
+  if (typeof em.getMetadata === 'function' && tableHasColumn(em, table, 'deleted_at') && !query.includeDeleted) {
     selectQuery = selectQuery.where('deleted_at', 'is', null)
   }
   const rows = await selectQuery.execute()
@@ -270,6 +273,85 @@ export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
     return {
       ...(Object.keys(modifiedInput).length > 0 ? { modifiedInput } : {}),
       ...(removeInputKeys.length > 0 ? { removeInputKeys } : {}),
+    }
+  }
+}
+
+function readUndoSnapshotBefore(logEntry: unknown): Record<string, unknown> | null {
+  if (isRecord(logEntry) && isRecord(logEntry.snapshotBefore)) return logEntry.snapshotBefore
+  const undo = extractUndoPayload<Record<string, unknown>>(logEntry as Parameters<typeof extractUndoPayload>[0])
+  return isRecord(undo?.before) ? undo.before : null
+}
+
+function readUndoRecordId(
+  declaration: AccessScopeCommandDeclaration,
+  undoContext: CommandInterceptorUndoContext,
+  snapshotBefore: Record<string, unknown> | null,
+): string | null {
+  if (isRecord(undoContext.logEntry) && typeof undoContext.logEntry.resourceId === 'string' && undoContext.logEntry.resourceId.trim()) {
+    return undoContext.logEntry.resourceId.trim()
+  }
+  if (snapshotBefore && typeof snapshotBefore.id === 'string' && snapshotBefore.id.trim()) {
+    return snapshotBefore.id.trim()
+  }
+  const rawInput = isRecord(undoContext.input) && isRecord(undoContext.input.__redoInput)
+    ? undoContext.input.__redoInput
+    : undoContext.input
+  const target = readCommandTarget(declaration, rawInput)
+  return target.kind === 'single' ? target.id : null
+}
+
+/**
+ * Blocks `undo` when restoring `snapshotBefore` would overwrite a governed field
+ * the caller cannot edit in the record's organization (H4).
+ */
+export function createFieldWriteBeforeUndo(deps: FieldWriteGuardDeps = {
+  commands: () => getAccessScopeRegistry().commands,
+  bindingsOf: getAccessScopeEntityBindings,
+  resolveFieldAccess: defaultResolveFieldAccess,
+  loadTargets: defaultLoadFieldWriteTargets,
+}) {
+  return async (
+    undoContext: CommandInterceptorUndoContext,
+    context: CommandInterceptorContext,
+  ): Promise<CommandInterceptorBeforeResult | void> => {
+    const declaration = deps.commands().get(context.commandId)
+    if (!declaration || !context.auth) return
+    const entityId = declaration.entityId
+    if ((deps.bindingsOf(entityId)?.fields ?? []).length === 0) return
+    const originalAction = inferCommandAction(context.commandId, declaration.action)
+    if (originalAction === 'create') return
+    const tenantId = readOrganizationValue(context.auth.tenantId) ?? readOrganizationValue(context.organizationScope?.tenantId)
+    if (!tenantId) return
+    const access = await deps.resolveFieldAccess(context.container, entityId, tenantId, commandFieldSubject(context))
+    if (!access) return
+    const snapshotBefore = readUndoSnapshotBefore(undoContext.logEntry)
+    if (!snapshotBefore || !hasGovernedValues(snapshotBefore, access.governed)) return
+
+    const fields = [...access.governed.keys()].filter((field) => !access.derived.has(field)).sort(compareCodeUnits)
+    const targetId = readUndoRecordId(declaration, undoContext, snapshotBefore)
+    const loaded = targetId
+      ? await deps.loadTargets(context.container, {
+        entityId,
+        ids: [targetId],
+        tenantId,
+        fields,
+        includeDeleted: originalAction === 'delete',
+      })
+      : new Map<string, FieldWriteTarget>()
+    const target: FieldWriteTarget = (targetId ? loaded.get(targetId) : undefined) ?? {
+      organizationId: readOrganizationValue(snapshotBefore.organizationId) ?? readOrganizationValue(snapshotBefore.organization_id),
+      stored: {},
+    }
+    const plan = planFieldWrites(snapshotBefore, access, target)
+    if (plan.denied.length === 0) return
+    const error = await fieldReadOnlyError([...plan.denied])
+    const body = isRecord(error.body) ? error.body : { error: error.message }
+    return {
+      ok: false,
+      status: error.status,
+      body,
+      message: typeof body.error === 'string' ? body.error : error.message,
     }
   }
 }

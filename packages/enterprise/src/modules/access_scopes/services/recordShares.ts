@@ -188,7 +188,7 @@ export async function resolveSharePermissions(
 
 export type RecordShareListFilter =
   | { kind: 'record'; entityId: string; recordId: string }
-  | { kind: 'grantees'; grantees: readonly RecordShareGrantee[]; entityId?: string }
+  | { kind: 'grantees'; grantees: readonly RecordShareGrantee[]; entityId?: string; allowedOrganizationIds?: readonly string[] | null }
 
 export async function listRecordShares(
   em: EntityManager,
@@ -203,12 +203,16 @@ export async function listRecordShares(
     where = { ...base, entityId: filter.entityId, recordId: filter.recordId } as FilterQuery<AccessScopeRecordShare>
   } else {
     if (filter.grantees.length === 0) return { items: [], total: 0 }
+    if (Array.isArray(filter.allowedOrganizationIds) && filter.allowedOrganizationIds.length === 0) {
+      return { items: [], total: 0 }
+    }
     const sorted = [...filter.grantees].sort((left, right) => (
       compareCodeUnits(left.granteeKind, right.granteeKind) || compareCodeUnits(left.granteeId, right.granteeId)
     ))
     where = {
       ...base,
       ...(filter.entityId ? { entityId: filter.entityId } : {}),
+      ...(Array.isArray(filter.allowedOrganizationIds) ? { organizationId: { $in: [...filter.allowedOrganizationIds] } } : {}),
       $or: sorted.map((grantee) => ({ granteeKind: grantee.granteeKind, granteeId: grantee.granteeId })),
     } as FilterQuery<AccessScopeRecordShare>
   }
@@ -230,10 +234,15 @@ export async function listRecordShares(
         em,
         AccessScopeRecordShare,
         where,
-        { fields: ['id', 'entityId', 'recordId'], orderBy, limit, offset },
+        { fields: ['id', 'entityId', 'recordId', 'organizationId'], orderBy, limit, offset },
         { tenantId, organizationId: null },
       )
-      return keys.map((row) => ({ id: row.id, entityId: row.entityId, recordId: row.recordId }))
+      return keys.map((row) => ({
+        id: row.id,
+        entityId: row.entityId,
+        recordId: row.recordId,
+        organizationId: row.organizationId ?? null,
+      }))
     },
     filterReadable,
   )

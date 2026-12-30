@@ -666,6 +666,7 @@ export const accessScopeRecordShareItemSchema = z.object({
   organizationId: z.string().uuid().nullable(),
   granteeKind: accessScopeRecordShareGranteeKindSchema,
   granteeId: z.string().uuid(),
+  granteeLabel: z.string().nullable().optional(),
   access: accessScopeRecordShareAccessSchema,
   sharedByUserId: z.string().nullable(),
   source: accessScopeRecordShareSourceSchema,

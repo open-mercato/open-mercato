@@ -3,6 +3,8 @@ import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import type { AccessScopeReportingCapsResponse } from '../data/validators'
 import { buildAccessScopeTenantCacheTag } from '../lib/cacheTags'
+import { invalidateHierarchyCrudCaches } from '../lib/crudCacheResources'
+import { deleteAccessScopeCacheByTags } from './cacheContext'
 import {
   ACCESS_SCOPES_CONFIG_MODULE,
   DEFAULT_REPORTING_CAPS,
@@ -79,7 +81,8 @@ export function serializeReportingCaps(state: ReportingCapsState): AccessScopeRe
 export async function invalidateReportingCapsCaches(container: SoftResolver, tenantId: string): Promise<void> {
   const cache = tryResolve<CacheStrategy>(container, 'cache')
   if (cache && typeof cache.deleteByTags === 'function') {
-    await cache.deleteByTags([buildAccessScopeTenantCacheTag(tenantId)])
+    await deleteAccessScopeCacheByTags(cache, [buildAccessScopeTenantCacheTag(tenantId)], [tenantId])
   }
   await invalidateGrantCaches(container, { tenantId, userId: null })
+  await invalidateHierarchyCrudCaches(container, tenantId)
 }

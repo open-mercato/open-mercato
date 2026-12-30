@@ -3,7 +3,8 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AccessScopeVisibilityPolicy } from '../data/entities'
 import type { AccessScopeVisibilityPolicyItem } from '../data/validators'
-import { buildAccessScopeTenantCacheTag } from '../lib/cacheTags'
+import { ACCESS_SCOPE_ALL_CACHE_TAG, buildAccessScopeTenantCacheTag } from '../lib/cacheTags'
+import { runInAccessScopeCacheTenant } from './cacheContext'
 import { getAccessScopeRegistry } from '../lib/registry'
 import { compareCodeUnits } from '../lib/resolution'
 import {
@@ -54,7 +55,7 @@ export function createVisibilityPolicyLoader(deps: {
     const cache = deps.resolveCache?.() ?? null
     const cacheKey = `${POLICY_CACHE_PREFIX}:${tenantId}:${entityId}`
     if (cache) {
-      const cached = await cache.get(cacheKey)
+      const cached = await runInAccessScopeCacheTenant(tenantId, () => cache.get(cacheKey))
       if (cached === NO_POLICY) return null
       if (isVisibilityPolicyRules(cached)) return cached
     }
@@ -63,10 +64,10 @@ export function createVisibilityPolicyLoader(deps: {
     const policy = await findVisibilityPolicy(em.fork(), tenantId, entityId)
     const rules = policy ? resolveVisibilityPolicyRules(policy) : null
     if (cache) {
-      await cache.set(cacheKey, rules ?? NO_POLICY, {
+      await runInAccessScopeCacheTenant(tenantId, () => cache.set(cacheKey, rules ?? NO_POLICY, {
         ttl: deps.ttlMs ?? DEFAULT_TTL_MS,
-        tags: [buildAccessScopeTenantCacheTag(tenantId)],
-      })
+        tags: [buildAccessScopeTenantCacheTag(tenantId), ACCESS_SCOPE_ALL_CACHE_TAG],
+      }))
     }
     return rules
   }

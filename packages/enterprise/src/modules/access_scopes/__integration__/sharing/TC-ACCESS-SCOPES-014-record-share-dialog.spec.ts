@@ -76,6 +76,7 @@ test.describe('TC-ACCESS-SCOPES-014: share dialog', () => {
       expect(await tenant.listIds('/api/customers/deals', bob.token, [deal]), 'the grantee sees the deal').toEqual([deal])
 
       await dialog.getByTestId(`record-share-revoke-${stored[0].id}`).click()
+      await page.getByRole('button', { name: /^confirm$/i }).click()
       await expect(dialog.getByTestId('record-share-empty'), 'revoking empties the list').toBeVisible({ timeout: 15_000 })
       expect(await recordShares(tenant, deal)).toEqual([])
       expect(await tenant.listIds('/api/customers/deals', bob.token, [deal])).toEqual([])

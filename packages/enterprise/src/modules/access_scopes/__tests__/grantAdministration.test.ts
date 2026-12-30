@@ -111,8 +111,8 @@ describe('invalidateGrantCaches', () => {
   it('invalidates the user tags and the OSS user cache when the subject user is known', async () => {
     const { rbacService, resolver } = container()
     await invalidateGrantCaches(resolver, { tenantId: 'tenant-1', userId: 'user-1' })
-    expect(rbacService.invalidateAccessScopeCache).toHaveBeenCalledWith({ userId: 'user-1' })
-    expect(rbacService.invalidateUserCache).toHaveBeenCalledWith('user-1')
+    expect(rbacService.invalidateAccessScopeCache).toHaveBeenCalledWith({ userId: 'user-1', tenantId: 'tenant-1' })
+    expect(rbacService.invalidateUserCache).toHaveBeenCalledWith('user-1', 'tenant-1')
     expect(rbacService.invalidateTenantCache).not.toHaveBeenCalled()
   })
 

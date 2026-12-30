@@ -119,7 +119,7 @@ export function FieldPolicyDialog({ open, onOpenChange, item, isSaving, onSubmit
             </Select>
           </div>
           {draft.access === 'masked' ? (
-            <div className="space-y-3 rounded-md border border-border p-3">
+            <div className="space-y-3 rounded-md bg-muted/40 p-3">
               <div className="space-y-1">
                 <Label htmlFor="field-policy-mask">{t('access_scopes.fieldPolicies.columns.mask', 'Mask rule')}</Label>
                 <Select value={draft.maskKind} onValueChange={(value) => update({ maskKind: value as FieldPolicyMaskKind })} disabled={isSaving}>
@@ -162,7 +162,7 @@ export function FieldPolicyDialog({ open, onOpenChange, item, isSaving, onSubmit
                 </div>
                 <div className="space-y-1">
                   <Label>{t('access_scopes.fieldPolicies.preview.result', 'Users see')}</Label>
-                  <p className="rounded-md border border-border bg-muted px-3 py-2 font-mono text-sm" data-testid="field-policy-preview">
+                  <p className="rounded-md bg-muted px-3 py-2 font-mono text-sm" data-testid="field-policy-preview">
                     {issue && issue !== 'feature_invalid' ? '—' : previewMask(draft, sample)}
                   </p>
                 </div>

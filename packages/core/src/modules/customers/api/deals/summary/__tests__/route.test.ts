@@ -331,6 +331,27 @@ describe('customers deals summary route', () => {
     expect(executeMock).not.toHaveBeenCalled()
   })
 
+  it('propagates ACCESS_SCOPE_FIELD_QUERY_DENIED provider code without executing summary SQL when value_amount is masked or hidden', async () => {
+    const validateQuery = jest.fn(async () => {
+      throw Object.assign(new Error('masked'), {
+        code: 'ACCESS_FIELD_QUERY_DENIED',
+        providerCode: 'ACCESS_SCOPE_FIELD_QUERY_DENIED',
+      })
+    })
+    resolveRouteRecordReadGuardMock.mockReturnValue({
+      isActive: true,
+      subject: { kind: 'user', tenantId },
+      access: { fieldHook: { validateQuery } },
+      rowPredicate: jest.fn(async () => null),
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/summary'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual(expect.objectContaining({ code: 'ACCESS_SCOPE_FIELD_QUERY_DENIED' }))
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
   it('passes built-in aliases to summary queries so historical won rows agree with other readers', async () => {
     executeMock.mockResolvedValue([])
 

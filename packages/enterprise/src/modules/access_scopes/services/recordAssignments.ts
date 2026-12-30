@@ -289,9 +289,20 @@ export function serializeRecordAssignment(row: AccessScopeRecordAssignment): Acc
 export async function listRecordAssignments(
   em: EntityManager,
   tenantId: string,
-  query: { entityId?: string; recordId?: string; userId?: string; relation?: AccessScopeRecordAssignmentRelation; page: number; pageSize: number },
+  query: {
+    entityId?: string
+    recordId?: string
+    userId?: string
+    relation?: AccessScopeRecordAssignmentRelation
+    allowedOrganizationIds?: readonly string[] | null
+    page: number
+    pageSize: number
+  },
   filterReadable?: ReadableRecordFilter,
 ): Promise<{ items: AccessScopeRecordAssignmentItem[]; total: number }> {
+  if (Array.isArray(query.allowedOrganizationIds) && query.allowedOrganizationIds.length === 0) {
+    return { items: [], total: 0 }
+  }
   const where = {
     tenantId,
     deletedAt: null,
@@ -299,6 +310,7 @@ export async function listRecordAssignments(
     ...(query.recordId ? { recordId: query.recordId } : {}),
     ...(query.userId ? { userId: query.userId } : {}),
     ...(query.relation ? { relation: query.relation } : {}),
+    ...(Array.isArray(query.allowedOrganizationIds) ? { organizationId: { $in: [...query.allowedOrganizationIds] } } : {}),
   } as FilterQuery<AccessScopeRecordAssignment>
   const orderBy = { createdAt: 'asc', id: 'asc' } as const
   if (!filterReadable) {
@@ -318,10 +330,15 @@ export async function listRecordAssignments(
         em,
         AccessScopeRecordAssignment,
         where,
-        { fields: ['id', 'entityId', 'recordId'], orderBy, limit, offset },
+        { fields: ['id', 'entityId', 'recordId', 'organizationId'], orderBy, limit, offset },
         { tenantId, organizationId: null },
       )
-      return keys.map((row) => ({ id: row.id, entityId: row.entityId, recordId: row.recordId }))
+      return keys.map((row) => ({
+        id: row.id,
+        entityId: row.entityId,
+        recordId: row.recordId,
+        organizationId: row.organizationId ?? null,
+      }))
     },
     filterReadable,
   )

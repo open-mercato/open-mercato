@@ -47,7 +47,7 @@ function FieldRow({
     return organizationIds.map(organizationName).join(', ')
   }
   return (
-    <li className="space-y-1 rounded-md border border-border p-3" data-testid={`effective-access-field-${item.field}`}>
+    <li className="space-y-1 rounded-md bg-muted/40 p-3" data-testid={`effective-access-field-${item.field}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono text-sm">{item.field}</span>
         <StatusBadge variant={levelVariant[item.level]}>{levels[item.level]}</StatusBadge>
@@ -55,7 +55,7 @@ function FieldRow({
       <p className="text-sm text-muted-foreground">{reasons[item.reason]}</p>
       {item.derivedFrom === null ? (
         <p className="text-xs text-muted-foreground">
-          {t('access_scopes.effectiveAccess.fields.unlocks', 'Reveal: {reveal} · Edit: {edit}', {
+          {t('access_scopes.effectiveAccess.fields.unlocks', 'Reveal: {reveal} — Edit: {edit}', {
             reveal: item.defaultAccess === 'read_only' ? t('access_scopes.effectiveAccess.fields.notNeeded', 'not needed') : scopeLabel(item.reveal.organizationIds),
             edit: scopeLabel(item.edit.organizationIds),
           })}

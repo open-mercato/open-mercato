@@ -10,6 +10,7 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { LookupSinglePicker } from '@open-mercato/ui/backend/inputs/LookupPickers'
 import { createIdsLookupSource, pickLookupString } from '@open-mercato/ui/backend/inputs/lookupSources'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
@@ -183,9 +184,7 @@ export default function EffectiveAccessPage() {
         {state.status === 'error' ? <ErrorMessage label={state.message} /> : null}
         {state.status === 'ready' ? <EffectiveAccessReportView report={state.report} /> : null}
         {state.status === 'idle' ? (
-          <p className="text-sm text-muted-foreground">
-            {t('access_scopes.effectiveAccess.idle', 'Choose a user and a feature to see how access is decided.')}
-          </p>
+          <EmptyState title={t('access_scopes.effectiveAccess.idle', 'Choose a user and a feature to see how access is decided.')} />
         ) : null}
       </PageBody>
     </Page>

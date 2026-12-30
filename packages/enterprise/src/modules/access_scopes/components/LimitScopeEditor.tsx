@@ -5,6 +5,7 @@ import { Plus, Trash2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { CollapsibleSection } from '@open-mercato/ui/backend/SectionHeader'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -54,7 +55,8 @@ function readErrorMessage(error: unknown): string | null {
 
 export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title, viewFeatures, canManage }: LimitScopeEditorProps) {
   const t = useT()
-  const { grants, isLoading, loadFailed, load, applyWrites } = useScopeGrants(subjectKind, subjectId, CONTEXT_ID, roleId)
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const { grants, dimensionLabels, restrictionValueLabels, isLoading, loadFailed, load, applyWrites } = useScopeGrants(subjectKind, subjectId, CONTEXT_ID, roleId)
   const fieldIdSuffix = roleId ? `${subjectId}-${roleId}` : subjectId
   const manualGrants = React.useMemo(() => grants.filter((grant) => grant.source === 'manual'), [grants])
   const managedGrants = React.useMemo(() => grants.filter((grant) => grant.source !== 'manual'), [grants])
@@ -125,9 +127,15 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
     void save({ ...draft, featurePatterns: parseFeaturePatterns(featureText) })
   }, [draft, featureText, save])
 
-  const handleReset = React.useCallback(() => {
-    void save(emptyScopeDraft())
-  }, [save])
+  const handleReset = React.useCallback(async () => {
+    const confirmed = await confirm({
+      title: t('access_scopes.limitScope.resetConfirm.title', 'Reset company scope?'),
+      text: t('access_scopes.limitScope.resetConfirm.text', 'Remove all manual scope limits so the role uses all of its companies.'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    await save(emptyScopeDraft())
+  }, [confirm, save, t])
 
   const disabled = !canManage || isSaving
 
@@ -165,7 +173,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
                     includeEmptyOption
                     emptyOptionLabel={t('access_scopes.limitScope.chooseCompany', 'Choose a company')}
                     disabled={disabled}
-                    className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background pl-2 pr-7 text-sm"
+                    className="h-9 min-w-0 flex-1 rounded-md border border-input bg-control pl-2 pr-7 text-sm"
                   />
                 )}
                 <SegmentedControl
@@ -219,6 +227,8 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
             onChange={(restrictions) => setDraft((current) => ({ ...current, restrictions }))}
             disabled={disabled}
             canManage={canManage}
+            dimensionLabels={dimensionLabels}
+            restrictionValueLabels={restrictionValueLabels}
           />
           <SwitchField
             label={t('access_scopes.limitScope.includeDescendants', 'Include child companies')}
@@ -236,7 +246,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
           {canManage ? (
             <div className="flex flex-wrap justify-end gap-2">
               {manualGrants.length ? (
-                <Button type="button" variant="outline" onClick={handleReset} disabled={disabled}>
+                <Button type="button" variant="outline" onClick={() => void handleReset()} disabled={disabled}>
                   {t('access_scopes.limitScope.reset', 'Use all companies of the role')}
                 </Button>
               ) : null}
@@ -247,6 +257,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
           ) : null}
         </div>
       )}
+      {ConfirmDialogElement}
     </CollapsibleSection>
   )
 }

@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -12,6 +13,7 @@ import { LookupSinglePicker } from '@open-mercato/ui/backend/inputs/LookupPicker
 import { createIdsLookupSource, pickLookupString } from '@open-mercato/ui/backend/inputs/lookupSources'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Tag, type TagVariant } from '@open-mercato/ui/primitives/tag'
 import type { AccessScopeReportingLineItem } from '../data/validators'
@@ -63,6 +65,7 @@ type LoadedState = {
 
 export function ReportingLineEditor({ userId, canManage }: { userId: string; canManage: boolean }) {
   const t = useT()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<ReportingMutationContext>({ contextId: CONTEXT_ID })
   const [state, setState] = React.useState<LoadedState | null>(null)
   const [isLoading, setIsLoading] = React.useState(true)
@@ -165,6 +168,12 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
   }, [load, managerDraft, mutate, reportFailure, t, userId])
 
   const handleClear = React.useCallback(async () => {
+    const confirmed = await confirm({
+      title: t('access_scopes.reportingLine.clearConfirm.title', 'Remove manager?'),
+      text: t('access_scopes.reportingLine.clearConfirm.text', 'This user will no longer report to the selected manager.'),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     setIsSaving(true)
     try {
       await mutate('DELETE', { userId })
@@ -175,7 +184,7 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
     } finally {
       setIsSaving(false)
     }
-  }, [load, mutate, reportFailure, t, userId])
+  }, [confirm, load, mutate, reportFailure, t, userId])
 
   if (isLoading) return <LoadingMessage label={t('access_scopes.reportingLine.loading', 'Loading reporting line…')} />
   if (loadFailed || !state) return <ErrorMessage label={t('access_scopes.reportingLine.errors.load', 'Could not load the reporting line.')} />
@@ -235,7 +244,7 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
       <div className="space-y-2">
         <Label>{t('access_scopes.reportingLine.directReports', 'Direct reports')}</Label>
         {reports.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('access_scopes.reportingLine.noReports', 'No direct reports.')}</p>
+          <EmptyState size="sm" title={t('access_scopes.reportingLine.noReports', 'No direct reports.')} />
         ) : (
           <ul className="space-y-1" data-testid="reporting-line-reports">
             {reports.map((report) => (
@@ -252,6 +261,7 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
           </p>
         ) : null}
       </div>
+      {ConfirmDialogElement}
     </div>
   )
 }

@@ -177,6 +177,13 @@ function validateFieldBindingSource(
       }
     }
   }
+  const readFeatureExpr = readProperty(body, 'readFeature')
+  if (readFeatureExpr !== null) {
+    const resolved = resolveString(readFeatureExpr, constants)
+    if (resolved !== null && resolved.trim().length === 0) {
+      report(moduleId, `${where} needs readFeature to be a non-empty feature id`)
+    }
+  }
   const sensitivity = readProperty(body, 'sensitivity')
   const sensitivityBody = sensitivity ? readObjectLiteral(sensitivity) : null
   if (sensitivityBody && !topLevelText(sensitivityBody).includes('...')) {

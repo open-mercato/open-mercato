@@ -84,7 +84,12 @@ export const defaultFieldRevealDeps: FieldRevealDeps = {
   resolveFieldAccess: defaultResolveFieldAccess,
   loadTargets: defaultLoadFieldWriteTargets,
   canReadRecord: defaultCanReadRecord,
-  readFeatureOf: (entityId) => getAccessScopeEntityBindings(entityId)?.relationship?.recordFeatures?.read ?? null,
+  readFeatureOf: (entityId) => {
+    const bindings = getAccessScopeEntityBindings(entityId)
+    return bindings?.relationship?.recordFeatures?.read
+      ?? bindings?.fields.find((binding) => typeof binding.readFeature === 'string' && binding.readFeature.trim().length > 0)?.readFeature
+      ?? null
+  },
   readOrganizationsOf: defaultReadOrganizationsOf,
   emitRevealed: defaultEmitRevealed,
   now: () => new Date(),

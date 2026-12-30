@@ -17,6 +17,7 @@ import {
   type RelationshipShareAccess,
 } from '../lib/rowAccess'
 import type { VisibilityPolicyRules } from '../lib/visibility'
+import { runInAccessScopeCacheTenant } from './cacheContext'
 import type { RelationshipBroadScope, RowAccessScopeResolution } from './enterpriseRbacService'
 
 export type RowAccessRbac = {
@@ -101,8 +102,9 @@ function relationshipChain(
 
 export function shareAccessFor(sharing: boolean, mode: RowAccessMode, ownEntity: boolean): RelationshipShareAccess | null {
   if (!sharing) return null
-  if (!ownEntity || mode === 'read') return 'read'
-  return mode === 'write' ? 'edit' : null
+  if (mode === 'read') return 'read'
+  if (mode === 'write') return 'edit'
+  return ownEntity ? null : 'edit'
 }
 
 export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): AccessScopeRecordQueryHook {
@@ -125,7 +127,7 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
       const policy = await deps.resolvePolicy(subject.tenantId, bindings.entityId)
       if (!policy) continue
       const ownEntity = bindings.entityId === entityId
-      const writing = mode !== 'read' && ownEntity
+      const writing = mode !== 'read'
       const rule = writing ? policy.write : policy.read
       if (!rule.restricted) continue
       const broadFeature = (writing ? binding.broadGrant?.write : binding.broadGrant?.read) ?? null
@@ -161,7 +163,7 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     const cache = deps.resolveCache?.() ?? null
     const cacheKey = decisionCacheKey(subject, entityId, features, mode)
     if (cache) {
-      const cached = await cache.get(cacheKey)
+      const cached = await runInAccessScopeCacheTenant(subject.tenantId, () => cache.get(cacheKey))
       if (isRowAccessDecision(cached)) return cached
     }
     const resolution = await rbac.resolveRowAccessScope(subject.userId, features, { tenantId: subject.tenantId })
@@ -176,10 +178,10 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     })
     if (cache) {
       const tagUserIds = Array.from(new Set([subject.userId, resolution.subjectId].filter((id): id is string => !!id)))
-      await cache.set(cacheKey, decision, {
+      await runInAccessScopeCacheTenant(subject.tenantId, () => cache.set(cacheKey, decision, {
         ttl,
         tags: Array.from(new Set(tagUserIds.flatMap((userId) => buildAccessScopeDecisionTags(userId, subject.tenantId)))),
-      })
+      }))
     }
     return decision
   }

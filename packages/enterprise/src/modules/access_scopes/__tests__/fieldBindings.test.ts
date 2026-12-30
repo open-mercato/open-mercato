@@ -30,6 +30,7 @@ describe('field binding declarations', () => {
     expect(codes({
       bindings: [defineFieldBinding({
         entityId: 'example:deal',
+        readFeature: 'example.deals.view',
         fields: ['margin_amount', 'cf:secret'],
         derived: {
           margin_percent: { derivedFrom: ['margin_amount', 'grand_total_net'] },
@@ -38,6 +39,15 @@ describe('field binding declarations', () => {
         sensitivity: { margin_amount: 'restricted', margin_percent: 'confidential' },
       })],
     })).toEqual([])
+  })
+
+  test('reject field-only bindings missing readFeature when no relationship binding supplies recordFeatures.read', () => {
+    expect(codes({
+      bindings: [defineFieldBinding({ entityId: 'example:deal', fields: ['margin_amount'] })],
+    })).toEqual(['invalid_field_binding'])
+    expect(codes({
+      bindings: [defineFieldBinding({ entityId: 'example:deal', readFeature: '', fields: ['margin_amount'] })],
+    })).toContain('invalid_field_binding')
   })
 
   test('reject a computed field without derivedFrom, a self or cyclic derivation and an invalid name', () => {

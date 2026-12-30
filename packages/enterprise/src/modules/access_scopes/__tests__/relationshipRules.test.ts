@@ -379,7 +379,8 @@ describe('accessScopeQueryHook relationship rules', () => {
     expect(render(await hook.decideWrite(DEAL, principal('u-seller', ['customers.deals.manage']))).params).toEqual(['u-seller'])
     expect(render(await hook.decideWrite(DEAL, principal('u-regional', ['customers.deals.manage']))).params).toEqual(['u-regional'])
     await expect(hook.decideWrite(DEAL, principal('u-manager', ['customers.deals.manage']))).resolves.toEqual({ kind: 'unrestricted' })
-    await expect(hook.decideWrite(NOTE, principal('u-seller', ['customers.deals.manage']))).resolves.toEqual({ kind: 'unrestricted' })
+    expect(render(await hook.decideWrite(NOTE, principal('u-seller', ['customers.deals.manage']))).params).toEqual(['u-seller'])
+    await expect(hook.decideWrite(NOTE, principal('u-manager', ['customers.deals.manage']))).resolves.toEqual({ kind: 'unrestricted' })
   })
 
   it('caches read and write decisions separately', async () => {

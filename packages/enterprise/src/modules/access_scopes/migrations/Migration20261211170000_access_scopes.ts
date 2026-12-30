@@ -10,4 +10,8 @@ export class Migration20261211170000_access_scopes extends Migration {
     this.addSql(`create index "access_scope_record_shares_grantee_idx" on "access_scope_record_shares" ("tenant_id", "entity_id", "grantee_kind", "grantee_id") where deleted_at is null;`);
   }
 
+  override down(): void | Promise<void> {
+    this.addSql(`drop table if exists "access_scope_record_shares" cascade;`);
+  }
+
 }

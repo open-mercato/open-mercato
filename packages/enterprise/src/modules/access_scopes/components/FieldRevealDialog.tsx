@@ -8,6 +8,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Radio, RadioGroup } from '@open-mercato/ui/primitives/radio'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import type { AccessScopeFieldRevealResponse } from '../data/validators'
@@ -147,7 +148,7 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
           </DialogDescription>
         </DialogHeader>
         {fields.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('access_scopes.fieldReveal.empty', 'No field of this record is masked or hidden for you.')}</p>
+          <EmptyState size="sm" title={t('access_scopes.fieldReveal.empty', 'No field of this record is masked or hidden for you.')} />
         ) : (
           <RadioGroup
             value={selected ?? ''}

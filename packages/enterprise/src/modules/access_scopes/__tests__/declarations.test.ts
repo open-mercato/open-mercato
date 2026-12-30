@@ -154,7 +154,7 @@ describe('access scope declaration helpers', () => {
 
 describe('access scope declaration validation', () => {
   test('unknown entity', () => {
-    expect(codes({ bindings: [defineFieldBinding({ entityId: 'example:missing', fields: ['x'] })] })).toEqual(['unknown_entity'])
+    expect(codes({ bindings: [defineFieldBinding({ entityId: 'example:missing', readFeature: 'example.missing.view', fields: ['x'] })] })).toEqual(['unknown_entity'])
   })
 
   test('missing column', () => {
@@ -175,7 +175,7 @@ describe('access scope declaration validation', () => {
   })
 
   test('computed field without derivedFrom', () => {
-    expect(codes({ bindings: [defineFieldBinding({ entityId: 'example:deal', fields: ['margin_amount'], derived: { margin_percent: { derivedFrom: [] } } })] }))
+    expect(codes({ bindings: [defineFieldBinding({ entityId: 'example:deal', readFeature: 'example.deals.view', fields: ['margin_amount'], derived: { margin_percent: { derivedFrom: [] } } })] }))
       .toEqual(['missing_derived_from'])
   })
 
@@ -295,7 +295,7 @@ describe('access scope registry', () => {
   test('metadata errors are logged once and keep the registry valid', () => {
     registerAccessScopeDeclarationEntries([entry({
       ...validDeclarations,
-      bindings: [...(validDeclarations.bindings ?? []), defineFieldBinding({ entityId: 'example:missing', fields: ['x'] })],
+      bindings: [...(validDeclarations.bindings ?? []), defineFieldBinding({ entityId: 'example:missing', readFeature: 'example.missing.view', fields: ['x'] })],
     })])
     expect(() => assertAccessScopeDeclarationsAgainstMetadata(metadata)).not.toThrow()
     expect(() => assertAccessScopeDeclarationsAgainstMetadata(metadata)).not.toThrow()

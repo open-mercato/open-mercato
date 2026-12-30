@@ -63,7 +63,12 @@ export class AccessScopeGrantSync implements SsoRoleAssignmentSyncHook {
       { deletedAt: now, updatedAt: now },
     )
     if (pruned > 0 && this.invalidateCache) {
-      await this.invalidateCache({ userId: input.userId, tenantId: input.tenantId })
+      const invalidate = () => this.invalidateCache!({ userId: input.userId, tenantId: input.tenantId })
+      if (input.onCommit) {
+        input.onCommit(invalidate)
+      } else {
+        await invalidate()
+      }
     }
     return { pruned }
   }

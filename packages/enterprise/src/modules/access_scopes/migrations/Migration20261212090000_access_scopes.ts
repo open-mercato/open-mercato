@@ -12,4 +12,12 @@ export class Migration20261212090000_access_scopes extends Migration {
     this.addSql(`create index "access_scope_grants_subject_idx" on "access_scope_grants" ("tenant_id", "subject_kind", "subject_id", "role_id") where deleted_at is null;`);
   }
 
+  override down(): void | Promise<void> {
+    // Note: the data backfill rewriting role_assignment subject_id from user_roles.id to
+    // user_roles.user_id and soft-deleting unmapped rows in up() is one-way; down() rolls back DDL only.
+    this.addSql(`drop index if exists "access_scope_grants_subject_idx";`);
+    this.addSql(`alter table "access_scope_grants" drop column if exists "role_id";`);
+    this.addSql(`create index "access_scope_grants_subject_idx" on "access_scope_grants" ("tenant_id", "subject_kind", "subject_id") where deleted_at is null;`);
+  }
+
 }

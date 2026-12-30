@@ -39,6 +39,10 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   }),
 }))
 
+const confirmMock = jest.fn(async () => true)
+jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
+  useConfirmDialog: () => ({ confirm: confirmMock, ConfirmDialogElement: null }),
+}))
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({ useBackendChrome: jest.fn() }))
 jest.mock('@open-mercato/ui/backend/conflicts', () => ({ surfaceRecordConflict: jest.fn(() => false) }))
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({ flash: jest.fn() }))
@@ -285,13 +289,16 @@ describe('record share dialog', () => {
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   })
 
-  it('is read-only without the share feature', async () => {
-    respond([shareItem()])
+  it('is read-only without the share feature and uses server-side grantee labels without /grantees lookups', async () => {
+    respond([{ ...shareItem(), granteeLabel: 'Ada Lovelace' }])
     renderDialog({ canShare: false })
-    await screen.findAllByTestId('record-share-item')
+    const items = await screen.findAllByTestId('record-share-item')
+    expect(items[0].textContent).toContain('Ada Lovelace')
     expect(screen.getByTestId('record-share-read-only')).toBeTruthy()
     expect(screen.queryByTestId('record-share-submit')).toBeNull()
     expect(screen.queryByTestId(`record-share-revoke-${SHARE}`)).toBeNull()
+    const urls = (apiCall as jest.Mock).mock.calls.map((call) => String(call[0]))
+    expect(urls.some((url) => url.includes('/record-shares/grantees'))).toBe(false)
   })
 })
 

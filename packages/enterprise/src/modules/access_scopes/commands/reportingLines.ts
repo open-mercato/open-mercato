@@ -19,6 +19,7 @@ import {
   type AccessScopeReportingLineClearInput,
   type AccessScopeReportingLineSetInput,
 } from '../data/validators'
+import { invalidateHierarchyCrudCaches } from '../lib/crudCacheResources'
 import { invalidateGrantCaches } from '../services/grantAdministration'
 import {
   applyReportingClosureChange,
@@ -238,6 +239,7 @@ export async function invalidateAncestors(
   for (const userId of ancestorIds) {
     await invalidateGrantCaches(ctx.container, { tenantId, userId })
   }
+  await invalidateHierarchyCrudCaches(ctx.container, tenantId)
 }
 
 async function loadSnapshot(ctx: CommandRuntimeContext, userId: string): Promise<AccessScopeReportingLineSnapshot | null> {

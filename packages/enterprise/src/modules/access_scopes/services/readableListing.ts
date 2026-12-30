@@ -1,8 +1,12 @@
 import { compareCodeUnits } from '../lib/resolution'
 
-export type ReadableRowKey = { id: string; entityId: string; recordId: string }
+export type ReadableRowKey = { id: string; entityId: string; recordId: string; organizationId?: string | null }
 
-export type ReadableRecordFilter = (entityId: string, recordIds: readonly string[]) => Promise<readonly string[]>
+export type ReadableRecordFilter = (
+  entityId: string,
+  recordIds: readonly string[],
+  rows?: readonly ReadableRowKey[],
+) => Promise<readonly string[]>
 
 export const READABLE_LISTING_BATCH_SIZE = 500
 
@@ -18,8 +22,9 @@ export async function collectReadableRowIds(
     const readable = new Set<string>()
     const entityIds = Array.from(new Set(batch.map((row) => row.entityId))).sort(compareCodeUnits)
     for (const entityId of entityIds) {
-      const recordIds = Array.from(new Set(batch.filter((row) => row.entityId === entityId).map((row) => row.recordId)))
-      for (const recordId of await filterReadable(entityId, recordIds)) readable.add(`${entityId}:${recordId}`)
+      const entityRows = batch.filter((row) => row.entityId === entityId)
+      const recordIds = Array.from(new Set(entityRows.map((row) => row.recordId)))
+      for (const recordId of await filterReadable(entityId, recordIds, entityRows)) readable.add(`${entityId}:${recordId}`)
     }
     for (const row of batch) {
       if (readable.has(`${row.entityId}:${row.recordId}`)) readableIds.push(row.id)

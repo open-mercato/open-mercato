@@ -8,6 +8,7 @@ import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/mo
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createCrudOpenApiFactory } from '@open-mercato/shared/lib/openapi/crud'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -28,7 +29,9 @@ import {
   ACCESS_SCOPE_RECORD_ASSIGNMENT_RESOURCE_KIND,
   type RecordAssignmentChangeResult,
 } from '../../commands/recordAssignments'
-import type { ReadableRecordFilter } from '../../services/readableListing'
+import { getAccessScopeEntityBindings } from '../../lib/registry'
+import type { OrganizationScope } from '../../lib/resolution'
+import type { ReadableRecordFilter, ReadableRowKey } from '../../services/readableListing'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
 export const metadata = {
@@ -50,13 +53,62 @@ async function invalidInput(issues: z.ZodIssue[]): Promise<NextResponse> {
   })
 }
 
-function readableRecordFilter(
-  container: Awaited<ReturnType<typeof createRequestContainer>>,
+type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+
+type OrganizationScopeRbac = {
+  resolveFeatureOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: OrganizationScope }>
+}
+
+async function resolveFeatureOrganizations(
+  container: RequestContainer,
   auth: RouteAuth,
-): ReadableRecordFilter | undefined {
-  const guard = createRecordReadGuard(container, buildAccessSubject({ auth, requiredFeatures: [], effectiveOrganizationId: null }))
-  if (!guard.isActive) return undefined
-  return (entityId, recordIds) => guard.filterIds(entityId, recordIds)
+  features: readonly string[],
+): Promise<OrganizationScope> {
+  const rbac = tryResolve<OrganizationScopeRbac>(container, 'rbacService')
+  if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return null
+  const resolved = await rbac.resolveFeatureOrganizationScope(auth.sub, features, { tenantId: auth.tenantId ?? null })
+  return resolved.organizations
+}
+
+function readableRecordFilter(
+  container: RequestContainer,
+  auth: RouteAuth,
+  extraFeatures: readonly string[],
+): ReadableRecordFilter {
+  const orgScopeCache = new Map<string, OrganizationScope>()
+  return async (entityId: string, recordIds: readonly string[], rows?: readonly ReadableRowKey[]) => {
+    const binding = getAccessScopeEntityBindings(entityId)?.relationship
+    if (!binding) return []
+    const readFeature = binding.recordFeatures?.read
+    const scopeFeatures = Array.from(new Set([...(readFeature ? [readFeature] : []), ...extraFeatures]))
+    let allowedOrgs = orgScopeCache.get(entityId)
+    if (allowedOrgs === undefined) {
+      allowedOrgs = await resolveFeatureOrganizations(container, auth, scopeFeatures)
+      orgScopeCache.set(entityId, allowedOrgs)
+    }
+    if (allowedOrgs !== null && allowedOrgs.length === 0) return []
+    let candidateIds = [...recordIds]
+    if (allowedOrgs !== null && rows) {
+      const allowedSet = new Set(allowedOrgs)
+      const orgAllowedIds = new Set<string>()
+      for (const row of rows) {
+        if (row.organizationId && allowedSet.has(row.organizationId)) orgAllowedIds.add(row.recordId)
+      }
+      candidateIds = candidateIds.filter((id) => orgAllowedIds.has(id))
+      if (candidateIds.length === 0) return []
+    }
+    const guard = createRecordReadGuard(container, buildAccessSubject({
+      auth,
+      requiredFeatures: readFeature ? [readFeature] : [],
+      effectiveOrganizationId: null,
+    }))
+    if (!guard.isActive) return candidateIds
+    return guard.filterIds(entityId, candidateIds)
+  }
 }
 
 export async function GET(req: Request) {
@@ -74,6 +126,8 @@ export async function GET(req: Request) {
   if (!query.success) return invalidInput(query.error.issues)
   const container = await createRequestContainer()
   const env = createRecordAssignmentEnvironment(container, auth)
+  let allowedOrganizationIds: OrganizationScope = null
+  let listExtraFeatures: string[] = []
   if (query.data.recordId && query.data.entityId) {
     const binding = assignmentBindingOf(query.data.entityId)
     if (!binding) {
@@ -89,15 +143,23 @@ export async function GET(req: Request) {
     if (!visible) return errorResponse(404, 'access_scopes.errors.recordNotFound', 'Record not found.')
   } else {
     const callerUserId = await env.resolveCallerUserId()
-    if (query.data.userId !== callerUserId && !(await env.hasFeatures([RECORD_ASSIGNMENTS_MANAGE_FEATURE], null))) {
-      return errorResponse(403, 'access_scopes.errors.assignmentListDenied', 'You cannot view assignments of other users.', {
-        code: 'ACCESS_SCOPE_ASSIGNMENT_DENIED',
-      })
+    const isAdminMode = query.data.userId !== callerUserId
+    if (isAdminMode) {
+      listExtraFeatures = [RECORD_ASSIGNMENTS_MANAGE_FEATURE]
+      allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, listExtraFeatures)
+      if ((allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)
+        || !(await env.hasFeatures([RECORD_ASSIGNMENTS_MANAGE_FEATURE], null))) {
+        return errorResponse(403, 'access_scopes.errors.assignmentListDenied', 'You cannot view assignments of other users.', {
+          code: 'ACCESS_SCOPE_ASSIGNMENT_DENIED',
+        })
+      }
+    } else {
+      allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, [])
     }
   }
   const em = container.resolve<EntityManager>('em').fork()
-  const filterReadable = query.data.recordId ? undefined : readableRecordFilter(container, auth)
-  const { items, total } = await listRecordAssignments(em, auth.tenantId, query.data, filterReadable)
+  const filterReadable = query.data.recordId ? undefined : readableRecordFilter(container, auth, listExtraFeatures)
+  const { items, total } = await listRecordAssignments(em, auth.tenantId, { ...query.data, allowedOrganizationIds }, filterReadable)
   return NextResponse.json({
     items,
     total,

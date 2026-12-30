@@ -9,4 +9,9 @@ export class Migration20261212100000_access_scopes extends Migration {
     this.addSql(`create unique index "access_scope_record_assignments_owner_uidx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "record_id") where deleted_at is null and relation = 'owner';`);
   }
 
+  override down(): void | Promise<void> {
+    // Note: deduplicating soft-deletes of stale owner assignment rows in up() is one-way; down() drops the index only.
+    this.addSql(`drop index if exists "access_scope_record_assignments_owner_uidx";`);
+  }
+
 }

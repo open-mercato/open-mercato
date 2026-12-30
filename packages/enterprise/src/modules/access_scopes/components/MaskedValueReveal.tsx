@@ -52,7 +52,7 @@ export function MaskedValueRevealAction({ target }: { target: RevealTarget }) {
         data-testid="access-scopes-masked-value-reveal"
         data-reveal-field={target.field.key}
       >
-        <Eye className="size-3.5" aria-hidden />
+        <Eye className="size-4" aria-hidden />
       </IconButton>
       {open ? (
         <FieldRevealDialog

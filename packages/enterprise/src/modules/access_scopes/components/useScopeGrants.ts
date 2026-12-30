@@ -24,6 +24,8 @@ function grantBody(payload: ScopeGrantPayload) {
 
 export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string | null, contextId: string, roleId: string | null = null) {
   const [grants, setGrants] = React.useState<ScopeGrantRecord[]>([])
+  const [dimensionLabels, setDimensionLabels] = React.useState<Record<string, string>>({})
+  const [restrictionValueLabels, setRestrictionValueLabels] = React.useState<Record<string, Record<string, string>>>({})
   const [isLoading, setIsLoading] = React.useState(true)
   const [loadFailed, setLoadFailed] = React.useState(false)
   const { runMutation, retryLastMutation } = useGuardedMutation<GrantMutationContext>({ contextId })
@@ -31,15 +33,23 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
   const load = React.useCallback(async () => {
     if (!subjectId) {
       setGrants([])
+      setDimensionLabels({})
+      setRestrictionValueLabels({})
       setIsLoading(false)
       return
     }
     setIsLoading(true)
     setLoadFailed(false)
     const search = new URLSearchParams({ subjectKind, subjectId, ...(roleId ? { roleId } : {}) })
-    const response = await apiCall<{ items?: ScopeGrantRecord[] }>(`${GRANTS_API}?${search.toString()}`)
+    const response = await apiCall<{
+      items?: ScopeGrantRecord[]
+      dimensionLabels?: Record<string, string>
+      restrictionValueLabels?: Record<string, Record<string, string>>
+    }>(`${GRANTS_API}?${search.toString()}`)
     if (response.ok) {
       setGrants(Array.isArray(response.result?.items) ? response.result.items : [])
+      setDimensionLabels(response.result?.dimensionLabels ?? {})
+      setRestrictionValueLabels(response.result?.restrictionValueLabels ?? {})
     } else {
       setLoadFailed(true)
     }
@@ -93,5 +103,5 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
     }
   }, [load, retryLastMutation, roleId, runMutation, subjectId, subjectKind])
 
-  return { grants, isLoading, loadFailed, load, applyWrites }
+  return { grants, dimensionLabels, restrictionValueLabels, isLoading, loadFailed, load, applyWrites }
 }

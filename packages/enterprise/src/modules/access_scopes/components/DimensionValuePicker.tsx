@@ -13,6 +13,8 @@ export type DimensionValuePickerProps = {
   value: string[]
   onChange: (next: string[]) => void
   disabled?: boolean
+  canSearch?: boolean
+  initialLabels?: Record<string, string>
 }
 
 export function dimensionValuesUrl(code: string, query?: string): string {
@@ -23,7 +25,15 @@ export function dimensionValuesUrl(code: string, query?: string): string {
   return `${DIMENSIONS_API}/${encodeURIComponent(code)}/values${search ? `?${search}` : ''}`
 }
 
-export function DimensionValuePicker({ id, code, value, onChange, disabled }: DimensionValuePickerProps) {
+export function DimensionValuePicker({
+  id,
+  code,
+  value,
+  onChange,
+  disabled,
+  canSearch = !disabled,
+  initialLabels,
+}: DimensionValuePickerProps) {
   const t = useT()
   const [labels, setLabels] = React.useState<Map<string, string>>(() => new Map())
   const [freeText, setFreeText] = React.useState(false)
@@ -31,6 +41,7 @@ export function DimensionValuePicker({ id, code, value, onChange, disabled }: Di
   const requestSeqRef = React.useRef(0)
 
   const fetchOptions = React.useCallback(async (query?: string): Promise<TagsInputOption[]> => {
+    if (!canSearch) return []
     const requestCode = code
     const seq = requestSeqRef.current + 1
     requestSeqRef.current = seq
@@ -47,22 +58,22 @@ export function DimensionValuePicker({ id, code, value, onChange, disabled }: Di
       })
     }
     return items.map((item) => ({ value: item.value, label: item.label }))
-  }, [code])
+  }, [canSearch, code])
 
   React.useEffect(() => {
     codeRef.current = code
     requestSeqRef.current += 1
     setLabels(new Map())
     setFreeText(false)
-    void fetchOptions()
+    if (canSearch) void fetchOptions()
     return () => {
       requestSeqRef.current += 1
     }
-  }, [code, fetchOptions])
+  }, [canSearch, code, fetchOptions])
 
   const selectedOptions = React.useMemo(
-    () => value.map((entry) => ({ value: entry, label: labels.get(entry) ?? entry })),
-    [labels, value],
+    () => value.map((entry) => ({ value: entry, label: labels.get(entry) ?? initialLabels?.[entry] ?? entry })),
+    [initialLabels, labels, value],
   )
 
   return (
@@ -70,7 +81,7 @@ export function DimensionValuePicker({ id, code, value, onChange, disabled }: Di
       id={id}
       value={value}
       onChange={onChange}
-      loadSuggestions={fetchOptions}
+      loadSuggestions={canSearch ? fetchOptions : undefined}
       selectedOptions={selectedOptions}
       allowCustomValues={freeText}
       disabled={disabled}

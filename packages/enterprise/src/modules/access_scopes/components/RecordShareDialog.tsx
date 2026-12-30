@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { ErrorMessage, LoadingMessage } from '@open-mercato/ui/backend/detail'
+import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
@@ -12,6 +13,7 @@ import { LookupSinglePicker, useLookupLabelMap } from '@open-mercato/ui/backend/
 import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
@@ -75,19 +77,33 @@ function readErrorMessage(error: unknown): string | null {
   return null
 }
 
-function useGranteeLabels(shares: readonly AccessScopeRecordShareItem[]) {
-  const idsOf = (kind: ShareGranteeKind) => shares.filter((share) => share.granteeKind === kind).map((share) => share.granteeId)
+function useGranteeLabels(shares: readonly AccessScopeRecordShareItem[], canShare: boolean) {
+  const serverLabels = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const share of shares) {
+      if (share.granteeLabel) map.set(`${share.granteeKind}:${share.granteeId}`, share.granteeLabel)
+    }
+    return map
+  }, [shares])
+  const idsOf = (kind: ShareGranteeKind) => (
+    canShare
+      ? shares.filter((share) => share.granteeKind === kind && !share.granteeLabel).map((share) => share.granteeId)
+      : []
+  )
   const users = useLookupLabelMap(shareLookupSources.user, idsOf('user'))
   const teams = useLookupLabelMap(shareLookupSources.team, idsOf('team'))
   const roles = useLookupLabelMap(shareLookupSources.role, idsOf('role'))
   return React.useCallback((kind: ShareGranteeKind, id: string) => {
+    const fromServer = serverLabels.get(`${kind}:${id}`)
+    if (fromServer) return fromServer
     const labels = kind === 'user' ? users : kind === 'team' ? teams : roles
     return labels[id] ?? id
-  }, [roles, teams, users])
+  }, [roles, serverLabels, teams, users])
 }
 
 export function RecordShareDialog({ open, onOpenChange, entityId, recordId, recordLabel, canShare, checker }: RecordShareDialogProps) {
   const t = useT()
+  const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<ShareMutationContext>({
     contextId: `access_scopes.record-share:${recordId}`,
   })
@@ -104,7 +120,7 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
   const [inlineError, setInlineError] = React.useState<string | null>(null)
   const loadSeqRef = React.useRef(0)
   const checkSeqRef = React.useRef(0)
-  const granteeLabel = useGranteeLabels(shares)
+  const granteeLabel = useGranteeLabels(shares, canShare)
 
   const kindLabel = React.useCallback((kind: ShareGranteeKind) => {
     if (kind === 'team') return t('access_scopes.recordShares.kind.team', 'Team')
@@ -255,6 +271,14 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
   }, [afterChange, load, mutate, reportFailure, shares, t])
 
   const revoke = React.useCallback(async (share: AccessScopeRecordShareItem) => {
+    const confirmed = await confirm({
+      title: t('access_scopes.recordShares.revokeConfirm.title', 'Revoke share?'),
+      text: t('access_scopes.recordShares.revokeConfirm.text', 'Remove access for {grantee}?', {
+        grantee: granteeLabel(share.granteeKind, share.granteeId),
+      }),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
     setIsSaving(true)
     setInlineError(null)
     try {
@@ -268,7 +292,7 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
     } finally {
       setIsSaving(false)
     }
-  }, [load, mutate, reportFailure, t])
+  }, [confirm, granteeLabel, load, mutate, reportFailure, t])
 
   const checkMessage = (check: GranteeAccessCheck): { status: 'success' | 'warning'; text: string } => {
     if (check.status === 'allowed') {
@@ -287,7 +311,8 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
   }
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!isSaving) onOpenChange(next) }}>
+    <>
+      <Dialog open={open} onOpenChange={(next) => { if (!isSaving) onOpenChange(next) }}>
       <DialogContent
         className="sm:max-w-xl"
         onKeyDown={(event) => {
@@ -420,11 +445,11 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
             ) : loadFailed ? (
               <ErrorMessage label={t('access_scopes.recordShares.errors.load', 'Could not load the shares of this record.')} />
             ) : shares.length === 0 ? (
-              <p className="text-sm text-muted-foreground" data-testid="record-share-empty">
-                {t('access_scopes.recordShares.empty', 'This record is not shared with anyone.')}
-              </p>
+              <div data-testid="record-share-empty">
+                <EmptyState size="sm" title={t('access_scopes.recordShares.empty', 'This record is not shared with anyone.')} />
+              </div>
             ) : (
-              <ul className="divide-y divide-border rounded-md border border-border" data-testid="record-share-list">
+              <ul className="divide-y divide-border" data-testid="record-share-list">
                 {shares.map((share) => (
                   <li key={share.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2" data-testid="record-share-item">
                     <div className="flex flex-wrap items-center gap-2">
@@ -480,7 +505,9 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
           ) : null}
         </DialogFooter>
       </DialogContent>
-    </Dialog>
+      </Dialog>
+      {ConfirmDialogElement}
+    </>
   )
 }
 

@@ -12,7 +12,9 @@ import type {
   InterceptorRequest,
   InterceptorResponse,
 } from '@open-mercato/shared/lib/crud/api-interceptor'
+import { deriveResourceFromCommandId } from '@open-mercato/shared/lib/crud/cache'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { crudCacheResourcesFor } from '../lib/crudCacheResources'
 import { ACCESS_SCOPE_FIELD_QUERY_DENIED, fieldKeyVariants, resolveGovernedField } from '../lib/fieldAccess'
 import { compareCodeUnits } from '../lib/resolution'
 import { governedFieldOfKey, isFlatRecordPayload, projectSiblingPayload } from '../lib/fieldResponses'
@@ -29,6 +31,7 @@ type DeclaredRoute = AccessScopeRegistry['routes'][number]
 export type FieldResponseDeps = {
   routes: () => readonly DeclaredRoute[]
   fieldBoundEntities: () => string[]
+  resourceKindsOf?: (entityId: string) => readonly string[]
   resolveFieldAccess: FieldAccessResolverFactory
 }
 
@@ -48,9 +51,22 @@ function listFieldBoundEntities(): string[] {
   return entities
 }
 
+function resourceKindsForEntity(entityId: string): string[] {
+  const kinds = new Set<string>([entityId, ...crudCacheResourcesFor(entityId)])
+  let hasDeclaredCommands = false
+  for (const [commandId, command] of getAccessScopeRegistry().commands) {
+    if (command.entityId !== entityId) continue
+    hasDeclaredCommands = true
+    const derived = deriveResourceFromCommandId(commandId)
+    if (derived) kinds.add(derived)
+  }
+  return hasDeclaredCommands ? Array.from(kinds) : []
+}
+
 const defaultDeps: FieldResponseDeps = {
   routes: () => getAccessScopeRegistry().routes,
   fieldBoundEntities: listFieldBoundEntities,
+  resourceKindsOf: resourceKindsForEntity,
   resolveFieldAccess: defaultResolveFieldAccess,
 }
 
@@ -87,38 +103,76 @@ export function createDeclaredRouteFieldAfter(deps: FieldResponseDeps = defaultD
   }
 }
 
-function readFieldNameFilter(url: string): string[] {
+function readActionLogQueryParams(url: string): {
+  names: string[]
+  sortField: string | null
+  resourceKind: string | null
+  includeRelated: boolean
+} {
   try {
-    const raw = new URL(url, 'http://localhost').searchParams.get('fieldName')
-    return raw ? raw.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0) : []
+    const params = new URL(url, 'http://localhost').searchParams
+    const rawFieldName = params.get('fieldName')
+    const names = rawFieldName ? rawFieldName.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0) : []
+    const sortField = params.get('sortField')?.trim() || null
+    const resourceKind = params.get('resourceKind')?.trim() || null
+    const includeRelatedRaw = params.get('includeRelated')?.trim().toLowerCase() ?? ''
+    const includeRelated = includeRelatedRaw === 'true' || includeRelatedRaw === '1'
+    return { names, sortField, resourceKind, includeRelated }
   } catch {
-    return []
+    return { names: [], sortField: null, resourceKind: null, includeRelated: false }
   }
 }
 
+function selectActionLogCandidateEntities(
+  entities: readonly string[],
+  resourceKind: string | null,
+  includeRelated: boolean,
+  resourceKindsOf?: (entityId: string) => readonly string[],
+): string[] {
+  if (!resourceKind || includeRelated || !resourceKindsOf) return [...entities]
+  return entities.filter((entityId) => {
+    const kinds = resourceKindsOf(entityId)
+    if (kinds.length === 0) return true
+    return kinds.includes(resourceKind)
+  })
+}
+
 /**
- * Request-scope `before` hook for the action log list: a `fieldName` filter naming a masked or hidden field the
- * caller cannot read in every company is refused (it would tell which records changed the field). This is an
- * oracle guard, not redaction: the entries themselves are masked by the action-log redactor
- * (`services/actionLogFieldRedactor.ts`).
+ * Request-scope `before` hook for the action log list:
+ * - A `fieldName` filter naming a masked or hidden field the caller cannot read in every company is refused
+ *   (it would reveal which records changed the field).
+ * - `?sortField=field` is refused whenever any governed field in scope is masked or hidden (narrowed by
+ *   `resourceKind` when provided and `includeRelated` is not true), because SQL orders by the unredacted
+ *   `primary_changed_field` column.
  */
 export function createActionLogFilterFieldBefore(deps: FieldResponseDeps = defaultDeps) {
   return async (request: InterceptorRequest, context: InterceptorContext): Promise<InterceptorBeforeResult> => {
-    const names = readFieldNameFilter(request.url)
-    if (names.length === 0) return { ok: true }
+    const { names, sortField, resourceKind, includeRelated } = readActionLogQueryParams(request.url)
+    const sortingByField = sortField === 'field'
+    if (names.length === 0 && !sortingByField) return { ok: true }
     const subject = interceptorSubject(context, [])
     const tenantId = subject?.tenantId ?? nonEmpty(context.tenantId)
     if (!tenantId) return { ok: true }
-    for (const entityId of deps.fieldBoundEntities()) {
+    const candidates = selectActionLogCandidateEntities(
+      deps.fieldBoundEntities(),
+      resourceKind,
+      includeRelated,
+      deps.resourceKindsOf,
+    )
+    for (const entityId of candidates) {
       const access = await deps.resolveFieldAccess(context.container, entityId, tenantId, subject)
       if (!access) continue
-      const unreadable = names.some((name) => {
+      const filterUnreadable = names.some((name) => {
         const field = governedFieldOfKey(name, access.governed, false) ?? resolveGovernedField(`cf:${name.trim()}`, access.governed)
         if (!field) return false
         const level = access.cell(field, null).level
         return level === 'masked' || level === 'hidden'
       })
-      if (!unreadable) continue
+      const sortUnreadable = sortingByField && Array.from(access.governed.keys()).some((field) => {
+        const level = access.cell(field, null).level
+        return level === 'masked' || level === 'hidden'
+      })
+      if (!filterUnreadable && !sortUnreadable) continue
       const { translate } = await resolveTranslations()
       return {
         ok: false,

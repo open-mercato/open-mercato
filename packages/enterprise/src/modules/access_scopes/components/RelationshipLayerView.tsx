@@ -187,7 +187,7 @@ export function RelationshipLayerDetails({
         </Alert>
       ) : null}
       {layer.record ? (
-        <div className="space-y-2 rounded-md border border-border p-3" data-testid="effective-access-relationship-record">
+        <div className="space-y-2 rounded-md bg-muted/40 p-3" data-testid="effective-access-relationship-record">
           {!layer.record.found ? (
             <p className="text-sm text-muted-foreground">
               {t('access_scopes.effectiveAccess.relationship.recordNotFound', 'The record was not found.')}

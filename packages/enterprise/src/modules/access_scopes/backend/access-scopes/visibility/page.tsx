@@ -11,6 +11,7 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import type { AccessScopeVisibilityPolicyItem } from '../../../data/validators'
 import type { VisibilityPolicyDraft } from '../../../lib/visibilityForm'
 import { VisibilityPolicyCard } from '../../../components/VisibilityPolicyCard'
@@ -90,9 +91,7 @@ export default function AccessScopeVisibilityPage() {
         ) : loadFailed ? (
           <ErrorMessage label={t('access_scopes.visibility.errors.load', 'Could not load the visibility policies.')} />
         ) : items.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {t('access_scopes.visibility.empty', 'No record type supports relationship rules.')}
-          </p>
+          <EmptyState title={t('access_scopes.visibility.empty', 'No record type supports relationship rules.')} />
         ) : (
           <div className="space-y-4" data-testid="visibility-policies">
             {items.map((item) => (

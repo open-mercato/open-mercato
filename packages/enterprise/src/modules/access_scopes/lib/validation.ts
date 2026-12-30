@@ -155,6 +155,9 @@ function validateFieldBindingShape(moduleId: string, binding: AccessScopeFieldBi
       report(moduleId, 'derived_cycle', `Computed field "${field}" of "${binding.entityId}" derives from itself`)
     }
   }
+  if (binding.readFeature !== undefined && !isNonEmptyString(binding.readFeature)) {
+    report(moduleId, 'invalid_field_binding', `${where} needs readFeature to be a non-empty feature id`)
+  }
   const sensitivity = binding.sensitivity
   if (sensitivity === undefined) return
   if (typeof sensitivity !== 'object' || sensitivity === null) {
@@ -301,6 +304,8 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
   const routeKeys = new Set<string>()
   const commandOwners = new Map<string, string>()
   const fieldOwners = new Map<string, string>()
+  const fieldReadByEntity = new Map<string, Array<{ moduleId: string; readFeature?: string }>>()
+  const relationshipReadByEntity = new Map<string, string>()
   const derivedByEntity = new Map<string, { moduleId: string; derived: Map<string, readonly string[]> }>()
 
   for (const entry of entries) {
@@ -308,6 +313,9 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
     for (const binding of declarations.bindings ?? []) {
       validateBindingShape(moduleId, binding, dimensions, report)
       if (binding.kind === 'field' && isNonEmptyString(binding.entityId)) {
+        const list = fieldReadByEntity.get(binding.entityId) ?? []
+        list.push({ moduleId, readFeature: isNonEmptyString(binding.readFeature) ? binding.readFeature : undefined })
+        fieldReadByEntity.set(binding.entityId, list)
         const derived = binding.derived && typeof binding.derived === 'object' ? binding.derived : {}
         const names = [...(Array.isArray(binding.fields) ? binding.fields : []), ...Object.keys(derived)]
         for (const field of names.filter(isNonEmptyString)) {
@@ -332,6 +340,9 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
         const owner = relationshipOwners.get(binding.entityId)
         if (owner) report(moduleId, 'duplicate_binding', `Relationship binding for "${binding.entityId}" is already declared by module "${owner}"`)
         else relationshipOwners.set(binding.entityId, moduleId)
+        if (isNonEmptyString(binding.recordFeatures?.read)) {
+          relationshipReadByEntity.set(binding.entityId, binding.recordFeatures.read)
+        }
       }
       if (binding.kind === 'parent' && isNonEmptyString(binding.parent?.entityId)) {
         const existing = parents.get(binding.entityId)
@@ -376,6 +387,31 @@ function validateStructure(entries: readonly AccessScopeDeclarationEntry[], repo
   }
   detectParentCycles(parents, report)
   detectDerivedCycles(derivedByEntity, report)
+  for (const [entityId, entriesForEntity] of fieldReadByEntity) {
+    const relationshipRead = relationshipReadByEntity.get(entityId)
+    const declaredReads = Array.from(new Set(
+      entriesForEntity.map((entry) => entry.readFeature).filter((feature): feature is string => !!feature),
+    ))
+    const allReads = Array.from(new Set([
+      ...(relationshipRead ? [relationshipRead] : []),
+      ...declaredReads,
+    ]))
+    if (allReads.length === 0) {
+      report(
+        entriesForEntity[0].moduleId,
+        'invalid_field_binding',
+        `Field binding on "${entityId}" needs readFeature (or a relationship binding with recordFeatures.read) so field reveal can verify record read access`,
+        entityId,
+      )
+    } else if (allReads.length > 1) {
+      report(
+        entriesForEntity[0].moduleId,
+        'invalid_field_binding',
+        `Field binding on "${entityId}" declares conflicting readFeature values (${allReads.sort(compareCodeUnits).join(', ')})`,
+        entityId,
+      )
+    }
+  }
 }
 
 function computedFieldsOf(bindings: readonly AccessScopeBinding[], entityId: string): Set<string> {

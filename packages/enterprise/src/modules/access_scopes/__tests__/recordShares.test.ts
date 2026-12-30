@@ -254,8 +254,9 @@ describe('share terms', () => {
     expect(shareAccessFor(true, 'read', true)).toBe('read')
     expect(shareAccessFor(true, 'write', true)).toBe('edit')
     expect(shareAccessFor(true, 'delete', true)).toBeNull()
-    expect(shareAccessFor(true, 'write', false)).toBe('read')
-    expect(shareAccessFor(true, 'delete', false)).toBe('read')
+    expect(shareAccessFor(true, 'read', false)).toBe('read')
+    expect(shareAccessFor(true, 'write', false)).toBe('edit')
+    expect(shareAccessFor(true, 'delete', false)).toBe('edit')
   })
 })
 

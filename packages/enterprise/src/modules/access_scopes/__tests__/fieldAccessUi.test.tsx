@@ -286,7 +286,7 @@ describe('checker field layer view', () => {
     const value = screen.getByTestId('effective-access-field-value_amount')
     expect((value).textContent).toContain('Masked')
     expect((value).textContent).toContain('until they choose Reveal')
-    expect((value).textContent).toContain('Reveal: North · Edit: nowhere')
+    expect((value).textContent).toContain('Reveal: North — Edit: nowhere')
     expect((screen.getByTestId('effective-access-field-weighted_value')).textContent).toContain('Computed from value_amount')
   })
 })
