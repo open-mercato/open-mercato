@@ -165,11 +165,12 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
     }
   })
 
-  test('rejects oversized start validation contexts with 400', async ({ request }) => {
+  test('rejects oversized start validation contexts with 400 and oversized bodies with 413', async ({ request }) => {
     const employeeToken = await getAuthToken(request, 'employee')
+    const workflowId = 'qa-14948-oversized'
 
     // Exceeds 64 KiB context limit while staying under the 128 KiB raw body limit
-    const overContextLimit = await postValidateStart(request, employeeToken, 'workflows.checkout-demo', {
+    const overContextLimit = await postValidateStart(request, employeeToken, workflowId, {
       cart: { itemCount: `${'1'.repeat(70_000)}a` },
     })
     expect(overContextLimit.status).toBe(400)
@@ -179,13 +180,10 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
     )
 
     // Exceeds 128 KiB raw body limit (rejected before JSON.parse)
-    const overBodyLimit = await postValidateStart(request, employeeToken, 'workflows.checkout-demo', {
+    const overBodyLimit = await postValidateStart(request, employeeToken, workflowId, {
       cart: { itemCount: `${'1'.repeat(135_000)}a` },
     })
-    expect(overBodyLimit.status).toBe(400)
-    expect(overBodyLimit.body?.error).toBe('Validation failed')
-    expect(overBodyLimit.body?.details).toContainEqual(
-      expect.objectContaining({ path: ['context'] }),
-    )
+    expect(overBodyLimit.status).toBe(413)
+    expect(overBodyLimit.body?.error).toBeTruthy()
   })
 })

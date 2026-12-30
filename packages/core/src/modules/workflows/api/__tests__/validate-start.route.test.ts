@@ -94,6 +94,7 @@ it('rejects a context exceeding 64 KiB with a localized 400 validation error', a
       }),
     ],
   })
+  expect(body.details[0]).not.toHaveProperty('params')
   expect(validateWorkflowStart).not.toHaveBeenCalled()
 })
 
@@ -110,7 +111,8 @@ it('enforces the 64 KiB context limit on multi-byte UTF-8 payloads', async () =>
   expect(validateWorkflowStart).not.toHaveBeenCalled()
 })
 
-it('rejects oversized raw request bodies before JSON parsing', async () => {
+it('rejects oversized raw request bodies with 413 before JSON parsing', async () => {
+  mockTranslations['workflows.validation.startBodyTooLarge'] = 'Treść przekracza 128 KiB'
   const oversized = JSON.stringify({
     workflowId: 'review',
     context: { itemCount: '1'.repeat(WORKFLOW_VALIDATE_START_BODY_MAX_BYTES) },
@@ -121,27 +123,21 @@ it('rejects oversized raw request bodies before JSON parsing', async () => {
     body: oversized,
   }))
 
-  expect(response.status).toBe(400)
+  expect(response.status).toBe(413)
   const body = await response.json()
-  expect(body).toMatchObject({
-    error: 'Validation failed',
-    details: [
-      expect.objectContaining({
-        path: ['context'],
-        message: 'Start validation context exceeds 64 KiB',
-      }),
-    ],
+  expect(body).toEqual({
+    error: 'Treść przekracza 128 KiB',
   })
   expect(validateWorkflowStart).not.toHaveBeenCalled()
 })
 
-it('rejects requests declaring a Content-Length above the body limit', async () => {
+it('rejects requests declaring a Content-Length above the body limit with 413', async () => {
   const response = await POST(new NextRequest('https://app.example/api/workflows/instances/validate-start', {
     method: 'POST',
     headers: { 'content-length': String(WORKFLOW_VALIDATE_START_BODY_MAX_BYTES + 1) },
     body: JSON.stringify({ workflowId: 'review', context: {} }),
   }))
 
-  expect(response.status).toBe(400)
+  expect(response.status).toBe(413)
   expect(validateWorkflowStart).not.toHaveBeenCalled()
 })

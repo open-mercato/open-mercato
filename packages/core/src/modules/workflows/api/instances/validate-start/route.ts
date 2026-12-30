@@ -76,19 +76,12 @@ export async function POST(request: NextRequest, routeContext?: WorkflowRouteAut
         const { translate } = await resolveTranslations()
         return NextResponse.json(
           {
-            error: 'Validation failed',
-            details: [
-              {
-                code: 'custom',
-                path: ['context'],
-                message: translate(
-                  'workflows.validation.startContextTooLarge',
-                  'Start validation context exceeds 64 KiB',
-                ),
-              },
-            ],
+            error: translate(
+              'workflows.validation.startBodyTooLarge',
+              'Start validation request body exceeds 128 KiB',
+            ),
           },
-          { status: 400 },
+          { status: 413 },
         )
       }
       throw error
@@ -99,10 +92,14 @@ export async function POST(request: NextRequest, routeContext?: WorkflowRouteAut
 
     if (!validation.success) {
       const { translate } = await resolveTranslations()
-      const details = validation.error.issues.map((issue) => ({
-        ...issue,
-        message: resolveIssueMessage(issue, translate),
-      }))
+      const details = validation.error.issues.map((issue) => {
+        const message = resolveIssueMessage(issue, translate)
+        if ('params' in issue) {
+          const { params: _params, ...rest } = issue
+          return { ...rest, message }
+        }
+        return { ...issue, message }
+      })
       return NextResponse.json(
         { error: 'Validation failed', details },
         { status: 400 }
@@ -157,6 +154,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid request body or missing context', schema: workflowErrorSchema },
         { status: 401, description: 'Unauthorized', schema: workflowErrorSchema },
+        { status: 413, description: 'Request body exceeds maximum size (128 KiB)', schema: workflowErrorSchema },
         { status: 500, description: 'Internal server error', schema: workflowErrorSchema },
       ],
     },
