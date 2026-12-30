@@ -34,19 +34,21 @@ export type EscalationOptions = {
 }
 
 export function listProposalFeatures(proposal: GrantProposal): string[] {
-  const features = proposal.subjectKind === 'user'
-    ? Array.from(new Set(proposal.featurePatterns ?? []))
-    : listGrantFeatureCandidates([{
-      origin: proposal.subjectKind,
-      features: [...proposal.subjectFeatures],
-      featurePatterns: proposal.featurePatterns ? [...proposal.featurePatterns] : null,
-      organizationIds: null,
-      includeDescendants: false,
-      replacesGeneral: false,
-      restrictions: {},
-      isSuperAdmin: false,
-    }])
-  return features.sort(compareCodeUnits)
+  if (proposal.subjectKind === 'user') {
+    return Array.from(new Set(proposal.featurePatterns ?? [])).sort(compareCodeUnits)
+  }
+  const matched = listGrantFeatureCandidates([{
+    origin: proposal.subjectKind,
+    features: [...proposal.subjectFeatures],
+    featurePatterns: proposal.featurePatterns ? [...proposal.featurePatterns] : null,
+    organizationIds: null,
+    includeDescendants: false,
+    replacesGeneral: false,
+    restrictions: {},
+    isSuperAdmin: false,
+  }])
+  const declaredPatterns = proposal.featurePatterns ?? []
+  return Array.from(new Set([...matched, ...declaredPatterns])).sort(compareCodeUnits)
 }
 
 function requestedOrganizations(proposal: GrantProposal, options: EscalationOptions): string[] {
@@ -105,7 +107,11 @@ export function findGrantEscalation(
   options: EscalationOptions,
 ): GrantEscalation | null {
   if (reach.isSuperAdmin) return null
-  for (const feature of listProposalFeatures(proposal)) {
+  const features = listProposalFeatures(proposal)
+  if (features.length === 0) {
+    return { reason: 'feature', feature: '*' }
+  }
+  for (const feature of features) {
     const featureReach = reach.forFeature(feature)
     if (!featureReach.held) return { reason: 'feature', feature }
     const organizationEscalation = findOrganizationEscalation(proposal, feature, featureReach, options)

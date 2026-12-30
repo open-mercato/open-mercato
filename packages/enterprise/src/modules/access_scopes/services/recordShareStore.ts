@@ -255,16 +255,26 @@ export const revokeManualShares: ShareCleanupRunner = async (container, plan) =>
 export async function restoreRecordShares(container: AwilixContainer, tenantId: string, ids: readonly string[]): Promise<void> {
   if (ids.length === 0) return
   const em = requireEm(container).fork()
+  const candidates: AccessScopeRecordShare[] = []
   const restored: AccessScopeRecordShare[] = []
   await withAtomicFlush(em, [
     async () => {
+      const seenGrantees = new Set<string>()
       for (const id of ids) {
         const row = await loadRecordShareById(em, tenantId, id)
         if (!row || !row.deletedAt) continue
+        const key = `${row.entityId}:${row.recordId}:${row.granteeKind}:${row.granteeId}`
+        if (seenGrantees.has(key)) continue
         const live = await findLiveRecordShares(em, tenantId, row.entityId, [row.recordId], {
           grantee: { granteeKind: row.granteeKind, granteeId: row.granteeId },
         })
         if (live.length > 0) continue
+        seenGrantees.add(key)
+        candidates.push(row)
+      }
+    },
+    () => {
+      for (const row of candidates) {
         row.deletedAt = null
         restored.push(row)
       }

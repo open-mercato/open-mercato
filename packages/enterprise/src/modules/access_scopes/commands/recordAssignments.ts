@@ -32,7 +32,19 @@ import {
   type AssignmentErrorCode,
   type RecordAssignmentEnvironment,
 } from '../services/recordAssignments'
-import { readKeepSharesFlag, restoreRecordShares, revokeManualShares } from '../services/recordShareStore'
+import {
+  ACCESS_SCOPE_SHARE_ERROR_CODES,
+  createRecordShareEnvironment,
+  decideShare,
+  RECORD_SHARES_SHARE_FEATURE,
+  resolveSharePermissions,
+} from '../services/recordShares'
+import {
+  loadRecordShareById,
+  readKeepSharesFlag,
+  restoreRecordShares,
+  revokeManualShares,
+} from '../services/recordShareStore'
 
 export const ACCESS_SCOPE_RECORD_ASSIGNMENT_RESOURCE_KIND = 'access_scopes.record_assignment'
 
@@ -312,7 +324,7 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
         recordId: input.recordId,
         userIds: [row.userId, ...displaced.map((previous) => previous.userId)],
       })
-      const transferred = displaced.some((previous) => previous.userId !== null && previous.userId !== row.userId)
+      const transferred = displaced.some((previous) => previous.userId !== row.userId || previous.teamId !== row.teamId)
       const keepShares = input.keepShares === true || readKeepSharesFlag(ctx.request)
       const revokedShareIds = binding.sharing && transferred && !keepShares
         ? await revokeManualShares(ctx.container, { entityId: input.entityId, tenantId, recordIds: [input.recordId] })
@@ -387,6 +399,44 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
             ...permissions,
           })
           if (!decision.ok) throw await assignmentError(decision.code)
+        }
+        const revokedShareIds = payload?.revokedShares ?? []
+        if (revokedShareIds.length > 0) {
+          if (!binding.sharing) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+          const shareEnv = createRecordShareEnvironment(ctx.container, ctx.auth ?? undefined)
+          const shareCallerUserId = await shareEnv.resolveCallerUserId()
+          const hasShareFeature = Boolean(shareCallerUserId)
+            && await shareEnv.hasFeatures([RECORD_SHARES_SHARE_FEATURE], record.organizationId)
+          if (!shareCallerUserId || !hasShareFeature) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(403, {
+              error: translate('access_scopes.errors.shareDenied', 'You cannot share this record.'),
+              code: ACCESS_SCOPE_SHARE_ERROR_CODES.denied,
+            })
+          }
+          const sharePermissions = await resolveSharePermissions(shareEnv, {
+            entityId: ref.entityId,
+            recordId: ref.recordId,
+            binding,
+            organizationId: record.organizationId,
+            callerUserId: shareCallerUserId,
+            tenantId,
+          })
+          for (const shareId of revokedShareIds) {
+            const share = await loadRecordShareById(em, tenantId, shareId)
+            if (!share) continue
+            if (share.tenantId !== tenantId || share.entityId !== ref.entityId || share.recordId !== ref.recordId) {
+              throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+            }
+            const shareDecision = decideShare({ access: share.access, ...sharePermissions })
+            if (!shareDecision.ok) {
+              const { translate } = await resolveTranslations()
+              throw new CrudHttpError(403, {
+                error: translate('access_scopes.errors.shareDenied', 'You cannot share this record.'),
+                code: shareDecision.code,
+              })
+            }
+          }
         }
         return
       }
@@ -529,6 +579,16 @@ async function hasOtherLiveOwner(em: EntityManager, tenantId: string, row: Acces
   return live.some((entry) => entry.relation === 'owner' && entry.id !== row.id)
 }
 
+async function hasOtherLiveAssignee(em: EntityManager, tenantId: string, row: AccessScopeRecordAssignment): Promise<boolean> {
+  const live = await findLiveRecordAssignments(em, tenantId, row.entityId, row.recordId)
+  return live.some((entry) => (
+    entry.relation === 'assignee'
+    && entry.id !== row.id
+    && entry.userId === row.userId
+    && entry.teamId === row.teamId
+  ))
+}
+
 async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordAssignmentUndoPayload | null): Promise<void> {
   const tenantId = commandTenantId(ctx)
   if (!tenantId || !payload) return
@@ -547,16 +607,26 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
     },
     async () => {
       const candidates: AccessScopeRecordAssignment[] = []
+      const seenAssignees = new Set<string>()
       for (const id of [...(payload.displaced ?? []), ...(payload.deleted ? [payload.deleted] : [])]) {
         const row = await loadAssignmentById(em, tenantId, id)
         if (row && row.deletedAt) candidates.push(row)
       }
+      const toRestore: AccessScopeRecordAssignment[] = []
       for (const row of candidates) {
         if (row.relation === 'owner' && await hasOtherLiveOwner(em, tenantId, row)) {
           throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.ownerConflict)
         }
+        if (row.relation === 'assignee') {
+          const assigneeKey = `${row.entityId}:${row.recordId}:${row.userId ?? ''}:${row.teamId ?? ''}`
+          if (seenAssignees.has(assigneeKey) || await hasOtherLiveAssignee(em, tenantId, row)) {
+            continue
+          }
+          seenAssignees.add(assigneeKey)
+        }
+        toRestore.push(row)
       }
-      for (const row of candidates) {
+      for (const row of toRestore) {
         row.deletedAt = null
         restored.push(row)
       }

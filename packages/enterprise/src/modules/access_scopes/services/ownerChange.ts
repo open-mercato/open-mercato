@@ -8,6 +8,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import type { AccessScopeRelationshipBinding } from '../lib/declarations'
+import { resolveAccessSubjectPrincipalId } from '../lib/principal'
 import type { VisibilityPolicyRules } from '../lib/visibility'
 import { RECORD_ASSIGNMENTS_REASSIGN_FEATURE } from './recordAssignmentFeatures'
 import { createVisibilityPolicyLoader } from './visibilityPolicies'
@@ -42,8 +43,9 @@ function normalizeOwnerValue(value: unknown): string | null {
   return null
 }
 
-export function isOwnerTransitionFree(callerUserId: string, previous: string | null, next: string | null): boolean {
+export function isOwnerTransitionFree(callerUserId: string | null, previous: string | null, next: string | null): boolean {
   if (previous === next) return true
+  if (!callerUserId) return false
   const freeEnds = (value: string | null) => value === null || value === callerUserId
   return freeEnds(previous) && freeEnds(next)
 }
@@ -61,7 +63,9 @@ export async function assertOwnerChangeAllowed(env: OwnerChangeEnvironment, quer
   if (!subject || subject.kind !== 'principal' || query.changes.length === 0) return
   const policy = await env.loadPolicy(subject.tenantId, query.entityId)
   if (!policy || !policy.write.restricted) return
-  const callerUserId = (await env.resolveCallerUserId(subject.userId, subject.tenantId)) ?? subject.userId
+  const principalId = resolveAccessSubjectPrincipalId(subject)
+  const resolvedCaller = await env.resolveCallerUserId(principalId, subject.tenantId)
+  const callerUserId = resolvedCaller ?? (subject.apiKeyId ? null : subject.userId)
   const columns = query.changes.map((change) => change.column)
   const targets: Array<StoredOwnerRow | null> = query.recordIds.length > 0
     ? await Promise.all(query.recordIds.map((recordId) => env.loadStored(query.entityId, recordId, columns, subject.tenantId)))
@@ -75,11 +79,11 @@ export async function assertOwnerChangeAllowed(env: OwnerChangeEnvironment, quer
     ))
     if (free) continue
     const organizationId = stored?.organizationId ?? subject.effectiveOrganizationId ?? null
-    if (await env.hasReassignFeature(subject.userId, subject.tenantId, organizationId)) continue
+    if (await env.hasReassignFeature(principalId, subject.tenantId, organizationId)) continue
     const broadFeature = query.binding.broadGrant?.write
     if (broadFeature) {
       if (broadOrganizations === undefined) {
-        broadOrganizations = await env.broadWriteOrganizations(subject.userId, broadFeature, subject.tenantId)
+        broadOrganizations = await env.broadWriteOrganizations(principalId, broadFeature, subject.tenantId)
       }
       if (broadOrganizations === null) continue
       if (organizationId !== null && broadOrganizations.includes(organizationId)) continue

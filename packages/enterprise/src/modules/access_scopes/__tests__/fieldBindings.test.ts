@@ -128,6 +128,29 @@ describe('field binding source validation at generate time', () => {
     })] }`)).toEqual(['Field binding on "example:deal" gives "margin_amount" sensitivity "secret" (expected internal, confidential or restricted)'])
   })
 
+  test('M20: still validates fields, derived, and sensitivity when cf:* custom fields appear', () => {
+    expect(sourceIssues(`export const accessScopes = { bindings: [defineFieldBinding({
+      entityId: 'example:deal',
+      fields: ['Bad-Name', 'cf:secret'],
+    })] }`)).toEqual([
+      'Field binding on "example:deal" names "Bad-Name", which is neither a column name nor a cf:<key> custom field',
+    ])
+    expect(sourceIssues(`export const accessScopes = { bindings: [defineFieldBinding({
+      entityId: 'example:deal',
+      fields: ['cf:secret'],
+      sensitivity: { 'cf:secret': 'bogus' },
+    })] }`)).toEqual([
+      'Field binding on "example:deal" gives "cf:secret" sensitivity "bogus" (expected internal, confidential or restricted)',
+    ])
+    expect(sourceIssues(`export const accessScopes = { bindings: [defineFieldBinding({
+      entityId: 'example:deal',
+      fields: ['cf:secret'],
+      derived: { 'cf:calc': {} },
+    })] }`)).toEqual([
+      'Computed field "cf:calc" of "example:deal" has no derivedFrom sources',
+    ])
+  })
+
   test('skips what it cannot read statically', () => {
     expect(sourceIssues(`const derived = { margin_percent: { derivedFrom: ['margin_amount'] } }
 export const accessScopes = { bindings: [defineFieldBinding({ entityId: 'example:deal', fields: FIELDS, derived })] }`)).toEqual([])

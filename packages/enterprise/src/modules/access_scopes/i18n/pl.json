@@ -190,6 +190,7 @@
   "access_scopes.errors.fieldRevealDenied": "Nie możesz odsłonić tego pola.",
   "access_scopes.errors.grantIdRequired": "Identyfikator uprawnienia jest wymagany.",
   "access_scopes.errors.grantNotFound": "Nie znaleziono uprawnienia zakresu dostępu.",
+  "access_scopes.errors.grantUndoConflict": "To uprawnienie zostało zmienione lub usunięte po cofanej akcji.",
   "access_scopes.errors.invalidFieldPolicy": "Nieprawidłowa zasada dostępu do pola.",
   "access_scopes.errors.invalidFieldReveal": "Wybierz rekord i pole do odsłonięcia.",
   "access_scopes.errors.invalidQuery": "Nieprawidłowe zapytanie o uprawnienia.",

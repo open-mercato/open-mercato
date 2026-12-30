@@ -23,6 +23,7 @@ export type FieldLayerInput = {
   recordId: string | null
   organizationId: string | null
   field: string | null
+  callerOrganizationIds?: readonly string[] | null
 }
 
 export type FieldLayerResult = { status: 'not_evaluated' } | AccessScopeEffectiveAccessFieldsLayer
@@ -126,8 +127,12 @@ export async function explainFieldLayer(input: FieldLayerInput, deps: FieldExpla
   let recordWritable: boolean | null = null
   if (input.recordId) {
     const record = await deps.loadOrganization(input.entityId, input.recordId, input.tenantId)
-    recordFound = record.found
-    if (record.found) {
+    const callerOrgs = input.callerOrganizationIds ?? null
+    const visible = record.found && (
+      callerOrgs === null || (record.organizationId !== null && callerOrgs.includes(record.organizationId))
+    )
+    recordFound = visible
+    if (visible) {
       organizationId = record.organizationId
       recordWritable = await deps.canWriteRecord(input.entityId, subject, input.recordId)
     }

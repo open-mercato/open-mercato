@@ -166,6 +166,110 @@ describe('C2 & H4 — grant delete/narrowing anti-escalation and replay authoriz
       logEntry: { commandPayload: {} } as never,
     })).rejects.toMatchObject({ status: 403, body: expect.objectContaining({ code: 'ACCESS_SCOPE_ESCALATION' }) })
   })
+
+  it('B5, M8, M34: enforces auth.users.edit, blocks update-undo resurrection/stale replay, and validates dimensions on grant replay', async () => {
+    const baseSnapshot = {
+      id: GRANT_ID,
+      tenantId: TENANT,
+      subjectKind: 'role_assignment' as const,
+      subjectId: USER,
+      roleId: ROLE,
+      featurePatterns: ['customers.deals.view'],
+      organizationIds: [ORG_A],
+      includeDescendants: false,
+      replacesGeneral: true,
+      restrictions: {},
+      source: 'manual' as const,
+      note: null,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const afterSnapshot = { ...baseSnapshot, note: 'edited', updatedAt: '2026-12-02T00:00:00.000Z' }
+    let liveRow: Record<string, unknown> | null = null
+    const em = {
+      fork: () => em,
+      findOne: jest.fn(async (entity: { name?: string }, filter: Record<string, unknown>) => {
+        if (entity.name === 'AccessScopeGrant') {
+          if (filter.deletedAt === null) return liveRow
+          return liveRow ?? { ...baseSnapshot, deletedAt: new Date(), updatedAt: new Date(afterSnapshot.updatedAt) }
+        }
+        if (entity.name === 'User') return { id: USER, tenantId: TENANT }
+        if (entity.name === 'Role') return { id: ROLE, tenantId: TENANT }
+        if (entity.name === 'UserRole') return { id: 'ur-1', user: USER, role: ROLE }
+        if (entity.name === 'RoleAcl') return { role: ROLE, tenantId: TENANT, featuresJson: ['customers.deals.view'], organizationsJson: null }
+        return null
+      }),
+      find: jest.fn(async (entity: { name?: string }) => {
+        if (entity.name === 'Organization') return [{ id: ORG_A, tenant: TENANT, ancestorIds: [] }]
+        return []
+      }),
+      flush: jest.fn(async () => undefined),
+    }
+    const checkedFeatureSets: string[][] = []
+    const rbacService = {
+      userHasAllFeatures: jest.fn(async (_actor: string, features: string[]) => {
+        checkedFeatureSets.push([...features])
+        return features.includes('access_scopes.grants.manage') && features.includes('auth.users.edit')
+      }),
+      loadAcl: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })),
+      invalidateAccessScopeCache: jest.fn(async () => undefined),
+      invalidateUserCache: jest.fn(async () => undefined),
+      invalidateTenantCache: jest.fn(async () => undefined),
+    }
+    const container = {
+      resolve: (name: string) => (name === 'em' ? em : name === 'rbacService' ? rbacService : undefined),
+    }
+    const ctx = { container, auth: { sub: 'actor-1', tenantId: TENANT, orgId: ORG_A } } as unknown as CommandRuntimeContext
+
+    // M8: missing auth.users.edit is rejected
+    rbacService.userHasAllFeatures.mockResolvedValueOnce(false)
+    await expect(deleteGrantCommand.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx,
+      logEntry: { commandPayload: { undo: { before: baseSnapshot, after: null } } } as never,
+    })).rejects.toMatchObject({ status: 403, body: expect.objectContaining({ code: 'ACCESS_SCOPE_ESCALATION' }) })
+    expect(rbacService.userHasAllFeatures).toHaveBeenCalledWith(
+      'actor-1',
+      ['access_scopes.grants.manage', 'auth.users.edit'],
+      { tenantId: TENANT, organizationId: null },
+    )
+
+    // B5: update-undo when live grant was soft-deleted fails closed with 409 (no resurrection)
+    liveRow = null
+    await expect(updateGrantCommand.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx,
+      logEntry: { commandPayload: { undo: { before: baseSnapshot, after: afterSnapshot } } } as never,
+    })).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'ACCESS_SCOPE_REPLAY_CONFLICT' }) })
+
+    await expect(updateGrantCommand.undo!({
+      input: {},
+      ctx,
+      logEntry: { commandPayload: { undo: { before: baseSnapshot, after: afterSnapshot } } } as never,
+    })).rejects.toMatchObject({ status: 409, body: expect.objectContaining({ code: 'ACCESS_SCOPE_REPLAY_CONFLICT' }) })
+
+    // B5: delete-undo with an unknown restriction dimension fails closed with 400
+    await expect(deleteGrantCommand.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx,
+      logEntry: {
+        commandPayload: {
+          undo: { before: { ...baseSnapshot, restrictions: { deleted_custom_dim: ['v1'] } }, after: null },
+        },
+      } as never,
+    })).rejects.toMatchObject({ status: 400 })
+
+    // B5 + M34: valid update-undo on matching live row passes authorizeReplay
+    liveRow = { ...afterSnapshot, deletedAt: null, updatedAt: new Date(afterSnapshot.updatedAt) }
+    await expect(updateGrantCommand.authorizeReplay!({
+      operation: 'undo',
+      input: {},
+      ctx,
+      logEntry: { commandPayload: { undo: { before: baseSnapshot, after: afterSnapshot } } } as never,
+    })).resolves.toBeUndefined()
+  })
 })
 
 describe('H4, H5 & M7 — beforeUndo interceptors, parent write on child mutations, and 404 anti-enumeration', () => {
@@ -335,7 +439,10 @@ describe('H7a, H8 & M11b — SSO onCommit, field-only reveal, and ?sortField=fie
   it('H7a: AccessScopeGrantSync defers cache invalidation until onCommit runs', async () => {
     const invalidate = jest.fn(async () => undefined)
     const em = {
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: { name?: string }) => {
+        if (entity.name === 'Organization') return [{ id: ORG_A, tenant: TENANT, ancestorIds: [] }]
+        return []
+      }),
       nativeUpdate: jest.fn(async () => 2),
     } as unknown as EntityManager
     const sync = new AccessScopeGrantSync(em, invalidate)

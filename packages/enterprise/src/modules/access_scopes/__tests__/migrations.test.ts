@@ -11,6 +11,8 @@ import { Migration20261211170000_access_scopes } from '../migrations/Migration20
 import { Migration20261211200000_access_scopes } from '../migrations/Migration20261211200000_access_scopes'
 import { Migration20261212090000_access_scopes } from '../migrations/Migration20261212090000_access_scopes'
 import { Migration20261212100000_access_scopes } from '../migrations/Migration20261212100000_access_scopes'
+import { Migration20261230200000_access_scopes } from '../migrations/Migration20261230200000_access_scopes'
+import { Migration20261211114024_access_scope_fixtures } from '../../access_scope_fixtures/migrations/Migration20261211114024_access_scope_fixtures'
 
 type MigrationCtor = new (...args: never[]) => Migration
 
@@ -24,6 +26,7 @@ const MIGRATIONS: ReadonlyArray<{ name: string; ctor: MigrationCtor }> = [
   { name: 'Migration20261211200000_access_scopes', ctor: Migration20261211200000_access_scopes },
   { name: 'Migration20261212090000_access_scopes', ctor: Migration20261212090000_access_scopes },
   { name: 'Migration20261212100000_access_scopes', ctor: Migration20261212100000_access_scopes },
+  { name: 'Migration20261230200000_access_scopes', ctor: Migration20261230200000_access_scopes },
 ]
 
 function captureSql(ctor: MigrationCtor, direction: 'up' | 'down'): Promise<string[]> {
@@ -83,5 +86,19 @@ describe('access_scopes migrations (up/down SQL reversibility & schema integrity
     expect(upSql).toContain('access_scope_grants_subject_idx')
     expect(downSql).toContain('drop index if exists "access_scope_grants_subject_idx"')
     expect(downSql).toContain('drop column if exists "role_id"')
+  })
+
+  it('M15 & M21: assignee partial unique index migration and access_scope_fixtures migration are reversible', async () => {
+    const assigneeUp = (await captureSql(Migration20261230200000_access_scopes, 'up')).join('\n')
+    const assigneeDown = (await captureSql(Migration20261230200000_access_scopes, 'down')).join('\n')
+    expect(assigneeUp).toContain('access_scope_record_assignments_assignee_user_uidx')
+    expect(assigneeUp).toContain('access_scope_record_assignments_assignee_team_uidx')
+    expect(assigneeDown).toContain('drop index if exists "access_scope_record_assignments_assignee_user_uidx"')
+    expect(assigneeDown).toContain('drop index if exists "access_scope_record_assignments_assignee_team_uidx"')
+
+    const fixtureUp = (await captureSql(Migration20261211114024_access_scope_fixtures, 'up')).join('\n')
+    const fixtureDown = (await captureSql(Migration20261211114024_access_scope_fixtures, 'down')).join('\n')
+    expect(fixtureUp).toContain('create table "access_scope_fixture_product_suppliers"')
+    expect(fixtureDown).toContain('drop table if exists "access_scope_fixture_product_suppliers" cascade')
   })
 })

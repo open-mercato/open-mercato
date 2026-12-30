@@ -190,6 +190,7 @@
   "access_scopes.errors.fieldRevealDenied": "Sie können dieses Feld nicht aufdecken.",
   "access_scopes.errors.grantIdRequired": "Freigabe-ID ist erforderlich.",
   "access_scopes.errors.grantNotFound": "Zugriffsbereichsfreigabe nicht gefunden.",
+  "access_scopes.errors.grantUndoConflict": "Diese Freigabe wurde nach der rückgängig gemachten Aktion geändert oder gelöscht.",
   "access_scopes.errors.invalidFieldPolicy": "Ungültige Feldrichtlinie.",
   "access_scopes.errors.invalidFieldReveal": "Wählen Sie einen Datensatz und ein Feld zum Aufdecken.",
   "access_scopes.errors.invalidQuery": "Ungültige Freigabeabfrage.",

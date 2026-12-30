@@ -1,7 +1,7 @@
 /** @jest-environment node */
 
 import { describe, expect, it } from '@jest/globals'
-import { createMemoryStrategy, runWithCacheTenant } from '@open-mercato/cache'
+import { createCacheService, createMemoryStrategy, runWithCacheTenant } from '@open-mercato/cache'
 import { EnterpriseRbacService } from '../services/enterpriseRbacService'
 import {
   assignment,
@@ -330,7 +330,8 @@ describe('EnterpriseRbacService H7a cache-tenant partitioning and invalidation o
         }),
       ],
     }
-    const { service } = buildService(data)
+    const partitionedCache = createCacheService({ strategy: 'memory' })
+    const { service } = buildService(data, partitionedCache)
 
     // Populate cache while running outside any HTTP tenant context (worker/interceptor scenario)
     expect(await service.userHasAllFeatures('u-cache', ['customers.deals.view'], { tenantId: TENANT, organizationId: ORG_B })).toBe(false)
@@ -349,6 +350,12 @@ describe('EnterpriseRbacService H7a cache-tenant partitioning and invalidation o
     data.grants[0].organizationIds = [ORG_A]
     await runWithCacheTenant(null, () => service.invalidateTenantCache(TENANT))
     expect(await service.userHasAllFeatures('u-cache', ['customers.deals.view'], { tenantId: TENANT, organizationId: ORG_B })).toBe(false)
+
+    // Mutate again and verify invalidateAllCache sweeps tenant-sealed entries from null ambient tenant
+    data.grants[0].organizationIds = [ORG_A, ORG_B]
+    expect(await service.userHasAllFeatures('u-cache', ['customers.deals.view'], { tenantId: TENANT, organizationId: ORG_B })).toBe(false)
+    await runWithCacheTenant(null, () => service.invalidateAllCache())
+    expect(await service.userHasAllFeatures('u-cache', ['customers.deals.view'], { tenantId: TENANT, organizationId: ORG_B })).toBe(true)
   })
 })
 

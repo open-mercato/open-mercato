@@ -9,7 +9,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildOptimisticLockHeader, buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -142,10 +142,13 @@ export default function AccessScopeFieldPoliciesPage() {
       const body = submission.kind === 'delete'
         ? { entityId: item.entityId, field: item.field }
         : { entityId: item.entityId, field: item.field, ...submission.payload }
+      const lockHeaders = submission.kind === 'delete'
+        ? buildOptimisticLockHeader(item.updatedAt)
+        : buildUpsertOptimisticLockHeader(item.updatedAt)
       await runMutation({
         context: { retryLastMutation },
         mutationPayload: body,
-        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(item.updatedAt), () =>
+        operation: () => withScopedApiRequestHeaders(lockHeaders, () =>
           readApiResultOrThrow(FIELD_POLICIES_API, {
             method: submission.kind === 'delete' ? 'DELETE' : 'PUT',
             headers: { 'Content-Type': 'application/json' },

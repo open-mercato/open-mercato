@@ -590,6 +590,92 @@ function normalizeFullRecordForExport(
   }
   return record
 }
+
+type ExportMaskedSnapshot = {
+  byRef: WeakMap<object, Map<string, unknown>>
+  byIndex: Array<Map<string, unknown>>
+  length: number
+}
+
+function readMaskedSnapshotForRow(row: unknown): Map<string, unknown> {
+  const masked = new Map<string, unknown>()
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return masked
+  const record = row as Record<string, unknown>
+  const access = record[RECORD_ACCESS_META_KEY]
+  if (!access || typeof access !== 'object' || Array.isArray(access)) return masked
+  const fields = (access as { fields?: unknown }).fields
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return masked
+  for (const [key, level] of Object.entries(fields as Record<string, unknown>)) {
+    if (level !== 'masked') continue
+    if (Object.prototype.hasOwnProperty.call(record, key)) {
+      masked.set(key, record[key])
+    }
+  }
+  return masked
+}
+
+function snapshotMaskedExportValues(items: unknown[]): ExportMaskedSnapshot {
+  const byRef = new WeakMap<object, Map<string, unknown>>()
+  const byIndex: Array<Map<string, unknown>> = []
+  for (const item of items) {
+    const masked = readMaskedSnapshotForRow(item)
+    byIndex.push(masked)
+    if (item && typeof item === 'object') byRef.set(item, masked)
+  }
+  return { byRef, byIndex, length: items.length }
+}
+
+function valuesMatchForMaskCarryover(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (left && right && typeof left === 'object' && typeof right === 'object') {
+    try {
+      return JSON.stringify(left) === JSON.stringify(right)
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+function pruneUnmatchedMaskedAccessMeta<T>(
+  normalizedItems: T[],
+  rawHookItems: unknown[],
+  snapshot: ExportMaskedSnapshot,
+): T[] {
+  return normalizedItems.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+    const record = item as Record<string, unknown>
+    const access = record[RECORD_ACCESS_META_KEY]
+    if (!access || typeof access !== 'object' || Array.isArray(access)) return item
+    const fields = (access as { fields?: unknown }).fields
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return item
+    const rawItem = rawHookItems[index]
+    const priorMasked = (rawItem && typeof rawItem === 'object' ? snapshot.byRef.get(rawItem) : undefined)
+      ?? (normalizedItems.length === snapshot.length ? snapshot.byIndex[index] : undefined)
+    let changed = false
+    const nextFields: Record<string, unknown> = {}
+    for (const [key, level] of Object.entries(fields as Record<string, unknown>)) {
+      if (level === 'masked') {
+        const hadSameValue = priorMasked?.has(key) === true
+          && Object.prototype.hasOwnProperty.call(record, key)
+          && valuesMatchForMaskCarryover(record[key], priorMasked.get(key))
+        if (!hadSameValue) {
+          changed = true
+          continue
+        }
+      }
+      nextFields[key] = level
+    }
+    if (!changed) return item
+    return {
+      ...record,
+      [RECORD_ACCESS_META_KEY]: {
+        ...(access as Record<string, unknown>),
+        fields: nextFields,
+      },
+    } as T
+  })
+}
 export type CreateConfig<TCreate> = {
   schema: z.ZodType<TCreate>
   mapToEntity: (input: TCreate, ctx: CrudCtx) => Record<string, any>
@@ -2816,10 +2902,26 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             ? { field: resolveAllowedQueryField(cachedNormReq) ?? cachedNormReq }
             : cachedSortSelector(cachedSortFieldRaw)
           const cachedSort: Sort[] = [{ ...cachedPrimarySort, dir: cachedSortDirRaw }]
+          if (opts.list.tiebreakSortField) {
+            const cachedTiebreakSort = cachedSortSelector(opts.list.tiebreakSortField)
+            if (cachedTiebreakSort.field !== cachedPrimarySort.field || cachedTiebreakSort.fallbackFields !== cachedPrimarySort.fallbackFields) {
+              cachedSort.push({ ...cachedTiebreakSort, dir: SortDir.Asc })
+            }
+          }
+          const cachedPreferredIdOrder = !cachedHasExplicitSort && !exportFullRequested
+            ? readPreferredIdOrder(cachedBaseFilters)
+            : undefined
+          const cachedPreferredSearchOrder = !cachedHasExplicitSort && !exportFullRequested && !cachedPreferredIdOrder
+            ? readPreferredSearchOrder(cachedBaseFilters)
+            : undefined
           await listFieldHook.validateQuery(
             cachedFieldEntityId,
             listRowAccess.subject,
-            collectQueryFieldUse({ filters: cachedFilters as Where<Record<string, unknown>>, sort: cachedSort }),
+            collectQueryFieldUse({
+              filters: cachedFilters as Where<Record<string, unknown>>,
+              sort: cachedSort,
+              ...(cachedPreferredSearchOrder ? { preferredSearchOrder: cachedPreferredSearchOrder } : {}),
+            }),
           )
         }
         const payload = safeClone(cachedValue.payload)
@@ -3184,6 +3286,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
             }
           }
           const exportPayload = { items: exportItems, total, page: 1, pageSize: exportItems.length, totalPages: 1, ...(res.meta ? { meta: res.meta } : {}) }
+          const preHookMaskSnapshots = snapshotMaskedExportValues(exportItems)
           // Serialize only after `afterList` has run: the hook is the documented place to
           // patch values the base query cannot compute, and an export built before it runs
           // ships a different shape than the JSON list response for the same request (#5969).
@@ -3193,9 +3296,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           // Re-normalize after the hook: `afterList` can add keys the full-export contract
           // strips (`_`-prefixed metadata, `cf_*`) or fail to flatten (#6019 review).
           // Idempotent on records already shaped by normalizeFullRecordForExport above.
-          const finalExportItems = omitRecordAccessMeta(await projectItems(exportFullRequested
+          const normalizedPostHookItems = exportFullRequested
             ? hookExportItems.map((item: unknown) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
-            : hookExportItems))
+            : hookExportItems
+          const finalExportItems = omitRecordAccessMeta(await projectItems(
+            pruneUnmatchedMaskedAccessMeta(normalizedPostHookItems, hookExportItems, preHookMaskSnapshots),
+          ))
           const prepared = exportFullRequested
             ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
             : prepareExportData(finalExportItems, opts.list, validated as any, ctx)
@@ -3436,15 +3542,19 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           ? (await projectItems(list as Record<string, unknown>[])).map((item) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
           : list
         const exportPayload = { items: exportItems, total: exportItems.length, page: 1, pageSize: exportItems.length, totalPages: 1 }
+        const preHookMaskSnapshots = snapshotMaskedExportValues(exportItems)
         // Same ordering contract as the query-engine export path above (#5969).
         await opts.hooks?.afterList?.(exportPayload, { ...ctx, query: validated as any, exportFormat: requestedExport })
         profiler.mark('after_list_hook')
         const hookExportItems = Array.isArray(exportPayload.items) ? exportPayload.items : exportItems
         // Re-normalize after the hook: same full-export contract as the query-engine path
         // above (#6019 review).
-        const finalExportItems = omitRecordAccessMeta(await projectItems<Record<string, unknown>>(exportFullRequested
+        const normalizedPostHookItems = exportFullRequested
           ? hookExportItems.map((item: unknown) => normalizeFullRecordForExport(item, { preserveAccessMeta: true }))
-          : hookExportItems))
+          : hookExportItems
+        const finalExportItems = omitRecordAccessMeta(await projectItems<Record<string, unknown>>(
+          pruneUnmatchedMaskedAccessMeta(normalizedPostHookItems, hookExportItems, preHookMaskSnapshots) as Record<string, unknown>[],
+        ))
         const prepared = exportFullRequested
           ? { columns: ensureColumns(finalExportItems), rows: finalExportItems }
           : prepareExportData(finalExportItems, opts.list, validated as any, ctx)

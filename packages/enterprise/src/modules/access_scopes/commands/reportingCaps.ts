@@ -3,7 +3,11 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -76,19 +80,32 @@ const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateI
     const tenantId = await requireTenantId(ctx)
     await assertReportingCapsTenantWideAccess(ctx, tenantId)
     const store = await requireReportingCapsStore(ctx)
-    const current = await loadReportingCapsState(store, tenantId)
-    if (current.updatedAt) {
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: ACCESS_SCOPE_REPORTING_CAPS_RESOURCE_KIND,
-        resourceId: tenantId,
-        current: current.updatedAt,
-        expected: input.updatedAt ?? null,
-        request: ctx.request ?? null,
-      })
-    }
-    await writeReportingCaps(store, tenantId, { depthCap: input.depthCap, reachCap: input.reachCap })
+    const expected = input.updatedAt ?? readOptimisticLockExpected(ctx.request ?? null)
+    const updated = await writeReportingCaps(
+      store,
+      tenantId,
+      { depthCap: input.depthCap, reachCap: input.reachCap },
+      {
+        beforeWrite: async (current) => {
+          if (current.updatedAt) {
+            await enforceCommandOptimisticLockWithGuards(ctx.container, {
+              resourceKind: ACCESS_SCOPE_REPORTING_CAPS_RESOURCE_KIND,
+              resourceId: tenantId,
+              current: current.updatedAt,
+              expected: input.updatedAt ?? null,
+              request: ctx.request ?? null,
+            })
+          }
+        },
+        onUniqueViolation: ({ error, winnerUpdatedAt }) => optimisticLockConflictFromUniqueViolation(error, {
+          resourceKind: ACCESS_SCOPE_REPORTING_CAPS_RESOURCE_KIND,
+          expected,
+          current: winnerUpdatedAt,
+        }),
+      },
+    )
     await invalidateReportingCapsCaches(ctx.container, tenantId)
-    return loadReportingCapsState(store, tenantId)
+    return updated
   },
   captureAfter: async (_input, result) => result,
   buildLog: async ({ snapshots, result }) => {
@@ -117,14 +134,21 @@ const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateI
     const before = payload?.before ?? null
     if (!before || !tenantId || before.tenantId !== tenantId) return
     const store = await requireReportingCapsStore(ctx)
-    const current = await loadReportingCapsState(store, tenantId)
-    if (payload?.after?.updatedAt && current.updatedAt && current.updatedAt !== payload.after.updatedAt) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('access_scopes.errors.reportingCapsUndoConflict', 'Hierarchy limits changed after the action you are undoing.'),
-      })
-    }
-    await writeReportingCaps(store, tenantId, { depthCap: before.depthCapStored, reachCap: before.reachCapStored })
+    await writeReportingCaps(
+      store,
+      tenantId,
+      { depthCap: before.depthCapStored, reachCap: before.reachCapStored },
+      {
+        beforeWrite: async (current) => {
+          if (payload?.after?.updatedAt && current.updatedAt && current.updatedAt !== payload.after.updatedAt) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate('access_scopes.errors.reportingCapsUndoConflict', 'Hierarchy limits changed after the action you are undoing.'),
+            })
+          }
+        },
+      },
+    )
     await invalidateReportingCapsCaches(ctx.container, tenantId)
   },
 }

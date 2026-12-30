@@ -303,6 +303,7 @@ function clampFeatureOrganizationAccessToOrg(
 export class EnterpriseRbacService extends RbacService {
   private readonly accessScopeEm: EntityManager
   private readonly accessScopeCache: CacheStrategy | null
+  private readonly cachedTenantIds = new Set<string>()
   private accessScopeTtlMs = 5 * 60 * 1000
 
   constructor(
@@ -355,10 +356,28 @@ export class EnterpriseRbacService extends RbacService {
   }
 
   override async invalidateAllCache(): Promise<void> {
+    const tenantHints = new Set<string>(this.cachedTenantIds)
+    this.cachedTenantIds.clear()
+    try {
+      const em = this.accessScopeEm.fork()
+      if (typeof em.find === 'function') {
+        const rows = await em.find(AccessScopeGrant, { deletedAt: null }, { fields: ['tenantId'] })
+        for (const row of rows) {
+          const normalized = normalizeId(row.tenantId)
+          if (normalized) tenantHints.add(normalized)
+        }
+      }
+    } catch {
+      // Fall back to tracked tenant hints if DB query is unavailable.
+    }
     await super.invalidateAllCache()
+    for (const tenantId of tenantHints) {
+      await super.invalidateTenantCache(tenantId)
+    }
     await deleteAccessScopeCacheByTags(
       this.accessScopeCache,
       [ACCESS_SCOPE_ALL_CACHE_TAG],
+      Array.from(tenantHints),
     )
   }
 
@@ -1239,6 +1258,7 @@ export class EnterpriseRbacService extends RbacService {
     }
     const resolution = resolveFeatureScope(context.snapshot.grants, features, this.resolutionOptions(context))
     if (this.accessScopeCache) {
+      this.cachedTenantIds.add(context.tenantId)
       await runInAccessScopeCacheTenant(context.tenantId, () => this.accessScopeCache!.set(cacheKey, resolution, {
         ttl: this.accessScopeTtlMs,
         tags: this.buildAccessScopeTags(context.userId, context.tenantId),
@@ -1448,6 +1468,7 @@ export class EnterpriseRbacService extends RbacService {
     if (!snapshot) {
       snapshot = await this.querySnapshot(userId, tenantId, transactionEm, includeDeletedOrganization)
       if (useCache && this.accessScopeCache) {
+        this.cachedTenantIds.add(tenantId)
         await runInAccessScopeCacheTenant(tenantId, () => this.accessScopeCache!.set(cacheKey, snapshot, {
           ttl: this.accessScopeTtlMs,
           tags: this.buildAccessScopeTags(userId, tenantId),

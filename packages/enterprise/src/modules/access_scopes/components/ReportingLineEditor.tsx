@@ -7,7 +7,7 @@ import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildOptimisticLockHeader, buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { LookupSinglePicker } from '@open-mercato/ui/backend/inputs/LookupPickers'
 import { createIdsLookupSource, pickLookupString } from '@open-mercato/ui/backend/inputs/lookupSources'
@@ -149,10 +149,13 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
 
   const mutate = React.useCallback(async (method: 'PUT' | 'DELETE', body: Record<string, unknown>) => {
     const updatedAt = state?.line?.updatedAt ?? null
+    const lockHeaders = method === 'PUT'
+      ? buildUpsertOptimisticLockHeader(updatedAt)
+      : buildOptimisticLockHeader(updatedAt)
     await runMutation({
       context: { retryLastMutation },
       mutationPayload: { method, ...body },
-      operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(updatedAt), () =>
+      operation: () => withScopedApiRequestHeaders(lockHeaders, () =>
         readApiResultOrThrow(REPORTING_LINES_API, {
           method,
           headers: { 'Content-Type': 'application/json' },

@@ -9,4 +9,8 @@ export class Migration20261211114024_access_scope_fixtures extends Migration {
     this.addSql(`create index "access_scope_fixture_product_suppliers_product_idx" on "access_scope_fixture_product_suppliers" ("tenant_id", "product_id");`);
   }
 
+  override down(): void | Promise<void> {
+    this.addSql(`drop table if exists "access_scope_fixture_product_suppliers" cascade;`);
+  }
+
 }

@@ -140,7 +140,7 @@ async function enrichShareGranteeLabels(
       if (ids.length === 0) continue
       const resolved = await listShareGrantees(
         deps,
-        { tenantId, organizationIds: null },
+        { tenantId, organizationIds: null, bypassScopeForLabelResolution: true },
         { kind, ids, pageSize: ids.length },
       )
       for (const entry of resolved) {

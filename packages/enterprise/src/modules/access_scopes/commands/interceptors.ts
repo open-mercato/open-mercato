@@ -5,7 +5,10 @@ import {
   createDeclaredCommandBeforeUndo,
 } from '../lib/recordInterceptors'
 import { createFieldWriteBefore, createFieldWriteBeforeUndo } from '../services/fieldWrites'
-import { createUserDeleteGrantRestoreInterceptor } from '../services/orphanGrantPruner'
+import {
+  createRoleDeleteGrantRestoreInterceptor,
+  createUserDeleteGrantRestoreInterceptor,
+} from '../services/orphanGrantPruner'
 
 export const interceptors: CommandInterceptor[] = [
   {
@@ -24,6 +27,7 @@ export const interceptors: CommandInterceptor[] = [
     beforeUndo: createFieldWriteBeforeUndo(),
   },
   createUserDeleteGrantRestoreInterceptor(),
+  createRoleDeleteGrantRestoreInterceptor(),
 ]
 
 export default interceptors

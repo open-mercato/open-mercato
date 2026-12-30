@@ -28,6 +28,7 @@ import { AccessScopeReportingLineSync } from './services/accessScopeReportingLin
 import {
   ACCESS_SCOPE_FIELD_HOOK_DI_KEY,
   ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
+  createRecordReadGuard,
   type AccessScopeQueryHook,
 } from '@open-mercato/shared/lib/access'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
@@ -75,6 +76,7 @@ export function createAccessScopeFieldHookForScope(scope: AppContainer): AccessS
   return createAccessScopeFieldHook({
     resolveRbac: () => tryResolve<FieldAccessRbac>(scope, 'rbacService'),
     resolveWritableIds: createWritableIdsResolver(scope),
+    canReadRecord: (entityId, subject, recordId) => createRecordReadGuard(scope, subject).canRead(entityId, recordId),
     loadWriteTargets: (query) => defaultLoadFieldWriteTargets(scope, query),
     loadPolicies: createFieldPolicyLoader({
       resolveEm: () => tryResolve<EntityManager>(scope, 'em'),

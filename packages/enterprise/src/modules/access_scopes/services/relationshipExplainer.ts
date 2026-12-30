@@ -78,6 +78,7 @@ export type RelationshipExplainInput = {
   userId: string
   entityId?: string | null
   recordId?: string | null
+  callerOrganizationIds?: readonly string[] | null
 }
 
 const NOT_EVALUATED: AccessScopeEffectiveAccessRelationshipLayer = { status: 'not_evaluated' }
@@ -230,8 +231,15 @@ export async function explainRelationshipLayer(
       { tenantId: input.tenantId, userId: input.userId, ...(hierarchy ? { hierarchy } : {}) },
       deps.tableOf,
     )
-    const match: RecordMatchResult = table
+    const rawMatch: RecordMatchResult = table
       ? await deps.matchRecord({ table, tenantId: input.tenantId, recordId, terms })
+      : { found: false, organizationId: null, matches: [] }
+    const callerOrgs = input.callerOrganizationIds ?? null
+    const inCallerScope = !rawMatch.found
+      || callerOrgs === null
+      || (rawMatch.organizationId !== null && callerOrgs.includes(rawMatch.organizationId))
+    const match: RecordMatchResult = inCallerScope
+      ? rawMatch
       : { found: false, organizationId: null, matches: [] }
     const matches = ACCESS_SCOPE_RECORD_RELATIONS.filter((relation) => match.matches.includes(relation))
     if (!match.found) {

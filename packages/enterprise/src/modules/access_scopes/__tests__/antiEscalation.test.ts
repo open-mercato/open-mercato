@@ -135,4 +135,27 @@ describe('findGrantEscalation', () => {
     const superAdmin: GrantorReach = { isSuperAdmin: true, forFeature: () => ({ held: false, organizations: [], restrictions: {} }) }
     expect(findGrantEscalation(proposal({ organizationIds: ['__all__'] }), superAdmin, options)).toBeNull()
   })
+
+  it('M1: fails closed when proposal features are empty and checks wider wildcard featurePatterns directly', () => {
+    // Empty role with no feature patterns cannot be granted by a non-super-admin
+    expect(findGrantEscalation(
+      proposal({ subjectFeatures: [], featurePatterns: null, organizationIds: ['__all__'] }),
+      fullReach,
+      options,
+    )).toEqual({ reason: 'feature', feature: '*' })
+
+    // Disjoint pattern on a role still checks the declared pattern against grantor reach
+    expect(findGrantEscalation(
+      proposal({ subjectFeatures: ['sales.orders.view'], featurePatterns: ['customers.*'], organizationIds: [ORG_A] }),
+      fullReach,
+      options,
+    )).toEqual({ reason: 'feature', feature: 'customers.*' })
+
+    // Wider wildcard pattern on a role holding a narrower feature checks the wildcard itself
+    expect(findGrantEscalation(
+      proposal({ subjectFeatures: ['transport.orders.view'], featurePatterns: ['transport.*'], organizationIds: [ORG_B] }),
+      fullReach,
+      options,
+    )).toEqual({ reason: 'feature', feature: 'transport.*' })
+  })
 })

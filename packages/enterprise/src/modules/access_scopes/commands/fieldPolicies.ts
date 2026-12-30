@@ -6,8 +6,13 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
+import { concurrentCreateConflict } from '../lib/uniqueConflicts'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -281,22 +286,35 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
       })
     }
     let created: AccessScopeFieldPolicy | null = null
-    await withUniqueViolationAs(() => withAtomicFlush(em, [
-      () => {
-        if (existing) {
-          applyValues(existing, values)
-          return
-        }
-        created = em.create(AccessScopeFieldPolicy, {
-          tenantId,
-          entityId: input.entityId,
-          field: input.field,
-          defaultAccess: values.defaultAccess,
+    try {
+      await withAtomicFlush(em, [
+        () => {
+          if (existing) {
+            applyValues(existing, values)
+            return
+          }
+          created = em.create(AccessScopeFieldPolicy, {
+            tenantId,
+            entityId: input.entityId,
+            field: input.field,
+            defaultAccess: values.defaultAccess,
+          })
+          applyValues(created, values)
+          em.persist(created)
+        },
+      ], { transaction: true })
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const winner = await findFieldPolicy(forkEm(ctx), tenantId, input.entityId, input.field).catch(() => null)
+        const conflict = optimisticLockConflictFromUniqueViolation(error, {
+          resourceKind: ACCESS_SCOPE_FIELD_POLICY_RESOURCE_KIND,
+          expected: input.updatedAt ?? readOptimisticLockExpected(ctx.request ?? null),
+          current: winner?.updatedAt ?? new Date(),
         })
-        applyValues(created, values)
-        em.persist(created)
-      },
-    ], { transaction: true }), concurrentCreateConflict)
+        throw conflict ?? concurrentCreateConflict()
+      }
+      throw error
+    }
     const policy = (existing ?? created) as AccessScopeFieldPolicy | null
     if (!policy) throw new Error('[internal] field policy was not stored')
     await afterPolicyChange(ctx, policy, { exclusionChanged: !existing })

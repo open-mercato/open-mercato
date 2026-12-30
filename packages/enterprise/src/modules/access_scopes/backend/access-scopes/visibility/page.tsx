@@ -9,7 +9,7 @@ import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { apiCall, readApiResultOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
+import { buildUpsertOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import type { AccessScopeVisibilityPolicyItem } from '../../../data/validators'
@@ -66,7 +66,7 @@ export default function AccessScopeVisibilityPage() {
       await runMutation({
         context: { retryLastMutation },
         mutationPayload: { entityId: item.entityId, readPreset: draft.readPreset, writePreset: draft.writePreset },
-        operation: () => withScopedApiRequestHeaders(buildOptimisticLockHeader(item.updatedAt), () =>
+        operation: () => withScopedApiRequestHeaders(buildUpsertOptimisticLockHeader(item.updatedAt), () =>
           readApiResultOrThrow(VISIBILITY_POLICIES_API, {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },

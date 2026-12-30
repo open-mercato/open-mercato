@@ -24,9 +24,13 @@ export function isScimManagerPath(path: string | undefined): boolean {
 const UNREADABLE = Symbol('unreadable-scim-manager')
 
 function readManagerValue(value: unknown): string | null | typeof UNREADABLE {
-  const candidate = value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as { value?: unknown }).value
-    : value
+  let candidate: unknown = value
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>
+    const valueKey = findKey(record, 'value')
+    if (valueKey === undefined) return UNREADABLE
+    candidate = record[valueKey]
+  }
   if (candidate === null || candidate === undefined) return null
   if (typeof candidate !== 'string') return UNREADABLE
   const trimmed = candidate.trim()

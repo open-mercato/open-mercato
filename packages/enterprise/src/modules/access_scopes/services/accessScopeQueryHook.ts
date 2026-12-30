@@ -7,6 +7,7 @@ import type {
   RowAccessDecision,
 } from '@open-mercato/shared/lib/access'
 import { buildAccessScopeDecisionTags } from '../lib/cacheTags'
+import { resolveAccessSubjectPrincipalId } from '../lib/principal'
 import { accessScopeRegistryDenialFor, getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
 import { featureFingerprint, normalizeRequiredFeatures } from '../lib/resolution'
 import {
@@ -131,8 +132,9 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
       const rule = writing ? policy.write : policy.read
       if (!rule.restricted) continue
       const broadFeature = (writing ? binding.broadGrant?.write : binding.broadGrant?.read) ?? null
+      const principalId = resolveAccessSubjectPrincipalId(subject)
       const broad: RelationshipBroadScope = typeof rbac.resolveRelationshipBroadScope === 'function'
-        ? await rbac.resolveRelationshipBroadScope(subject.userId, broadFeature, { tenantId: subject.tenantId })
+        ? await rbac.resolveRelationshipBroadScope(principalId, broadFeature, { tenantId: subject.tenantId })
         : { subjectId: fallbackUserId, organizations: [] }
       if (broad.organizations === null) continue
       const userId = broad.subjectId ?? fallbackUserId
@@ -166,7 +168,8 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
       const cached = await runInAccessScopeCacheTenant(subject.tenantId, () => cache.get(cacheKey))
       if (isRowAccessDecision(cached)) return cached
     }
-    const resolution = await rbac.resolveRowAccessScope(subject.userId, features, { tenantId: subject.tenantId })
+    const principalId = resolveAccessSubjectPrincipalId(subject)
+    const resolution = await rbac.resolveRowAccessScope(principalId, features, { tenantId: subject.tenantId })
     const relationships = await resolveRelationships(entityId, subject, rbac, mode, resolution.subjectId)
     const decision = buildRowAccessDecision(entityId, {
       scope: resolution.scope,
@@ -177,7 +180,7 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
       relationshipOf: (candidate) => relationships.get(candidate) ?? null,
     })
     if (cache) {
-      const tagUserIds = Array.from(new Set([subject.userId, resolution.subjectId].filter((id): id is string => !!id)))
+      const tagUserIds = Array.from(new Set([principalId, resolution.subjectId].filter((id): id is string => !!id)))
       await runInAccessScopeCacheTenant(subject.tenantId, () => cache.set(cacheKey, decision, {
         ttl,
         tags: Array.from(new Set(tagUserIds.flatMap((userId) => buildAccessScopeDecisionTags(userId, subject.tenantId)))),

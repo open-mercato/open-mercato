@@ -2,9 +2,17 @@
 
 import { describe, it, expect, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { UserRole } from '@open-mercato/core/modules/auth/data/entities'
-import { AccessScopeGrant } from '../data/entities'
-import { handleSubjectDeleted, pruneOrphanGrants } from '../services/orphanGrantPruner'
+import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { AccessScopeGrant, AccessScopeReportingLine } from '../data/entities'
+import {
+  createRoleDeleteGrantRestoreInterceptor,
+  createUserDeleteGrantRestoreInterceptor,
+  handleSubjectDeleted,
+  pruneOrphanGrants,
+  pruneOrphanReportingLines,
+  ROLE_DELETE_GRANT_IDS_LOG_KEY,
+  USER_DELETE_GRANT_IDS_LOG_KEY,
+} from '../services/orphanGrantPruner'
 import userDeletedHandler, { metadata as userDeletedMetadata } from '../subscribers/prune-grants-user-deleted'
 import { metadata as roleDeletedMetadata } from '../subscribers/prune-grants-role-deleted'
 
@@ -23,18 +31,26 @@ type LinkRow = { id: string; user: string; role: string }
 type GrantFilter = {
   id?: { $in: string[] }
   tenantId?: string
-  subjectKind?: GrantRow['subjectKind']
+  subjectKind?: GrantRow['subjectKind'] | { $in: GrantRow['subjectKind'][] }
   subjectId?: string
   roleId?: string
-  deletedAt?: null
+  deletedAt?: null | { $ne: null }
+  $or?: GrantFilter[]
 }
 
 function matches(row: GrantRow, filter: GrantFilter): boolean {
   if (filter.tenantId && row.tenantId !== filter.tenantId) return false
-  if (filter.subjectKind && row.subjectKind !== filter.subjectKind) return false
+  if (filter.subjectKind) {
+    if (typeof filter.subjectKind === 'string' && row.subjectKind !== filter.subjectKind) return false
+    if (typeof filter.subjectKind === 'object' && !filter.subjectKind.$in.includes(row.subjectKind)) return false
+  }
   if (filter.subjectId && row.subjectId !== filter.subjectId) return false
   if (filter.roleId && row.roleId !== filter.roleId) return false
   if (filter.id && !filter.id.$in.includes(row.id)) return false
+  if (filter.$or && !filter.$or.some((branch) => matches(row, { ...branch, deletedAt: filter.deletedAt }))) return false
+  if (filter.deletedAt && typeof filter.deletedAt === 'object' && '$ne' in filter.deletedAt) {
+    return row.deletedAt !== filter.deletedAt.$ne
+  }
   return row.deletedAt === null
 }
 
@@ -132,5 +148,84 @@ describe('orphan grant subscribers', () => {
     const resolve = ((name: string) => (name === 'em' ? em : undefined)) as <T = unknown>(name: string) => T
     expect(await handleSubjectDeleted('role', { tenantId: 'tenant-1' }, { resolve })).toBe(0)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('M10: skips pruning when the deleted role is already live again and restores role grants on auth.roles.delete undo', async () => {
+    const rows = [row('g1', 'role', 'role-1'), assignmentRow('g2', 'user-1', 'role-1')]
+    const baseEm = createEm(rows, [{ id: 'l1', user: 'user-1', role: 'role-1' }])
+    const em = {
+      ...baseEm,
+      findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => {
+        if (entity === Role && filter.id === 'role-1') return { id: 'role-1', tenantId: 'tenant-1' }
+        return null
+      }),
+      fork: () => em,
+    }
+    const pruned = await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', roleId: 'role-1' })
+    expect(pruned).toBe(0)
+    expect(rows.every((entry) => entry.deletedAt === null)).toBe(true)
+
+    const interceptor = createRoleDeleteGrantRestoreInterceptor()
+    const container = { resolve: (name: string) => (name === 'em' ? em : undefined) }
+    const beforeRes = await interceptor.beforeExecute!({ body: { id: 'role-1' } }, {
+      commandId: 'auth.roles.delete',
+      container,
+      auth: { sub: 'superadmin', tenantId: 'tenant-other' },
+    } as never)
+    expect(beforeRes).toMatchObject({
+      ok: true,
+      metadata: { logContext: { [ROLE_DELETE_GRANT_IDS_LOG_KEY]: ['g1', 'g2'] } },
+    })
+
+    rows[0].deletedAt = new Date()
+    rows[1].deletedAt = new Date()
+    await interceptor.afterUndo!(
+      {
+        input: { query: { id: 'role-1' } },
+        logEntry: {
+          resourceId: 'role-1',
+          tenantId: 'tenant-1',
+          contextJson: { [ROLE_DELETE_GRANT_IDS_LOG_KEY]: ['g1', 'g2'] },
+        },
+      } as never,
+      { commandId: 'auth.roles.delete', container, auth: { sub: 'superadmin', tenantId: 'tenant-other' } } as never,
+    )
+    expect(rows.every((entry) => entry.deletedAt === null)).toBe(true)
+  })
+
+  it('M11 & M12: skips reporting-line prune for live restored users and resolves cross-tenant user delete target/tenant', async () => {
+    const reportingLines = [{ id: 'rl-1', tenantId: 'tenant-1', userId: 'user-1', managerUserId: 'mgr-1', deletedAt: null }]
+    const em = {
+      ...createEm([], []),
+      find: jest.fn(async (entity: unknown) => (entity === AccessScopeReportingLine ? reportingLines : [])),
+      findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => {
+        if (entity === User && filter.id === 'user-1') return { id: 'user-1', tenantId: 'tenant-target' }
+        return null
+      }),
+      fork: () => em,
+    }
+    const result = await pruneOrphanReportingLines(em as unknown as EntityManager, { tenantId: 'tenant-1', userId: 'user-1' })
+    expect(result.pruned).toBe(0)
+    expect(reportingLines[0].deletedAt).toBeNull()
+
+    const userGrants = [row('g-target', 'user', 'user-1', 'tenant-target')]
+    const crossEm = {
+      ...createEm(userGrants, []),
+      findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => (
+        entity === User && filter.id === 'user-1' ? { id: 'user-1', tenantId: 'tenant-target' } : null
+      )),
+      fork: () => crossEm,
+    }
+    const interceptor = createUserDeleteGrantRestoreInterceptor()
+    const container = { resolve: (name: string) => (name === 'em' ? crossEm : undefined) }
+    const beforeRes = await interceptor.beforeExecute!({ query: { id: 'user-1' } }, {
+      commandId: 'auth.users.delete',
+      container,
+      auth: { sub: 'superadmin', tenantId: 'tenant-actor' },
+    } as never)
+    expect(beforeRes).toMatchObject({
+      ok: true,
+      metadata: { logContext: { [USER_DELETE_GRANT_IDS_LOG_KEY]: ['g-target'] } },
+    })
   })
 })

@@ -5,6 +5,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES, type AccessScopeFieldRevealInput } from '../data/validators'
 import { resolveGovernedField } from '../lib/fieldAccess'
+import { resolveAccessSubjectPrincipalId } from '../lib/principal'
 import { getAccessScopeEntityBindings } from '../lib/registry'
 import {
   defaultLoadFieldWriteTargets,
@@ -64,7 +65,11 @@ type OrganizationScopeRbac = {
 const defaultReadOrganizationsOf: FieldRevealDeps['readOrganizationsOf'] = async (container, subject) => {
   const rbac = tryResolve<OrganizationScopeRbac>(container, 'rbacService')
   if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return []
-  const resolved = await rbac.resolveFeatureOrganizationScope(subject.userId, subject.requiredFeatures, { tenantId: subject.tenantId })
+  const resolved = await rbac.resolveFeatureOrganizationScope(
+    resolveAccessSubjectPrincipalId(subject),
+    subject.requiredFeatures,
+    { tenantId: subject.tenantId },
+  )
   return resolved.organizations
 }
 

@@ -6,7 +6,7 @@ import {
   type FieldCellDecision,
   type FieldPolicyRules,
 } from './fieldAccess'
-import { applyMaskRule } from './fieldMasks'
+import { ACCESS_SCOPE_DEFAULT_MASK, applyMaskRule } from './fieldMasks'
 import { CUSTOM_FIELD_CONTAINERS } from './fieldWrites'
 
 export type FieldReadAccess = {
@@ -64,7 +64,12 @@ export function maskChangeSet(
   depth = 0,
   inCustomContainer = false,
 ): unknown {
-  if (depth > MAX_CHANGE_SET_DEPTH) return value
+  if (depth > MAX_CHANGE_SET_DEPTH) {
+    if (access.governed.size > 0 && (isRecord(value) || Array.isArray(value) || inCustomContainer)) {
+      return ACCESS_SCOPE_DEFAULT_MASK
+    }
+    return value
+  }
   if (Array.isArray(value)) {
     if (!inCustomContainer) {
       return value.map((entry) => maskChangeSet(entry, access, organizationId, depth + 1, false))

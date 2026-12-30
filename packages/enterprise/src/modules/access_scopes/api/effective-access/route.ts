@@ -10,6 +10,7 @@ import {
   accessScopeEffectiveAccessResponseSchema,
 } from '../../data/validators'
 import { buildEffectiveAccessReport, isEffectiveAccessExplainer } from '../../lib/effectiveAccess'
+import { resolveAccessSubjectPrincipalId } from '../../lib/principal'
 import { createRelationshipExplainerDeps, explainRelationshipLayer } from '../../services/relationshipExplainer'
 import { createFieldExplainerDeps, explainFieldLayer } from '../../services/fieldExplainer'
 
@@ -44,10 +45,32 @@ export async function GET(req: Request) {
   if (!isEffectiveAccessExplainer(explainer)) {
     return NextResponse.json({ error: translate('access_scopes.errors.effectiveAccessUnavailable', 'Effective access cannot be evaluated right now.') }, { status: 503 })
   }
+  const callerPrincipalId = resolveAccessSubjectPrincipalId({
+    userId: auth.sub,
+    apiKeyId: auth.isApiKey === true ? (auth.keyId ?? null) : null,
+  })
+  const scopeRbac = explainer as {
+    resolveFeatureOrganizationScope?: (
+      principalId: string,
+      features: readonly string[],
+      input: { tenantId: string | null },
+    ) => Promise<{ organizations: string[] | null }>
+  }
+  const callerOrganizationIds = typeof scopeRbac.resolveFeatureOrganizationScope === 'function'
+    ? (await scopeRbac.resolveFeatureOrganizationScope(
+      callerPrincipalId,
+      ['access_scopes.effective_access.view'],
+      { tenantId: auth.tenantId },
+    )).organizations
+    : null
+  if (Array.isArray(callerOrganizationIds) && callerOrganizationIds.length === 0) {
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Access denied.') }, { status: 403 })
+  }
   const result = await buildEffectiveAccessReport({
     em: container.resolve<EntityManager>('em').fork(),
     explainer,
     tenantId: auth.tenantId,
+    callerOrganizationIds,
     query: parsed.data,
     explainRelationship: (relationshipInput) => explainRelationshipLayer(relationshipInput, createRelationshipExplainerDeps(container)),
     explainFields: (fieldInput) => explainFieldLayer(fieldInput, createFieldExplainerDeps(container)),

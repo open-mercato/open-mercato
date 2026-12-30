@@ -106,10 +106,11 @@ export const defaultLoadFieldWriteTargets: FieldWriteTargetLoader = async (conta
   const table = resolveRegisteredEntityTableName(em, query.entityId)
   if (!table) throw new Error(`[internal] access_scopes cannot resolve the table of ${query.entityId}`)
   const columns = query.fields.filter((field) => !isCustomField(field)).map((field) => assertAccessIdentifier(field))
+  const hasOrgColumn = typeof em.getMetadata === 'function' ? tableHasColumn(em, table, 'organization_id') : true
   const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
   let selectQuery = database
     .selectFrom(table)
-    .select(['id', 'organization_id', ...columns])
+    .select(hasOrgColumn ? ['id', 'organization_id', ...columns] : ['id', ...columns])
     .where('id', 'in', [...query.ids])
     .where('tenant_id', '=', query.tenantId)
   if (typeof em.getMetadata === 'function' && tableHasColumn(em, table, 'deleted_at') && !query.includeDeleted) {

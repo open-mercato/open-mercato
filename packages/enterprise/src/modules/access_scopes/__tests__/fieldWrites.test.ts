@@ -46,6 +46,7 @@ const dealBindings: AccessScopeEntityBindings = {
   fields: [{
     ...defineFieldBinding({
       entityId: DEAL,
+      readFeature: 'customers.deals.view',
       fields: ['value_amount', 'probability', 'description', 'cf:margin'],
       derived: { weighted_value: { derivedFrom: ['value_amount', 'probability'] } },
     }),
@@ -228,19 +229,29 @@ describe('field writes: removed input keys reach the command bus', () => {
 })
 
 describe('field hook: stripUnchangedFields (CRUD bodies before schema validation)', () => {
-  function stripHook(policies: FieldPolicyRules[], grants: Record<string, string[] | null> = {}) {
+  function stripHook(
+    policies: FieldPolicyRules[],
+    grants: Record<string, string[] | null> = {},
+    options?: { canReadRecord?: (entityId: string, subject: PrincipalAccessSubject, recordId: string) => Promise<boolean> },
+  ) {
     const loadWriteTargets = jest.fn(async (query: { ids: readonly string[] }) => (
       new Map(query.ids.filter((id) => id in stored).map((id) => [id, stored[id]!]))
     ))
+    const resolvedGrants: Record<string, string[] | null> = {
+      'customers.deals.view': [NORTH, SOUTH],
+      'customers.deals.manage': [NORTH, SOUTH],
+      ...grants,
+    }
     const hook = createAccessScopeFieldHook({
       resolveRbac: () => ({
         resolveFeatureOrganizationScope: async (_principal, features) => {
-          const scope = grants[features[0] ?? '']
+          const scope = resolvedGrants[features[0] ?? '']
           return { subjectId: USER, organizations: scope === undefined ? [] : scope }
         },
       }),
       loadPolicies: async () => policies,
       bindingsOf: (entityId) => (entityId === DEAL ? dealBindings : null),
+      ...(options?.canReadRecord ? { canReadRecord: options.canReadRecord } : {}),
       loadWriteTargets,
     })
     return { hook, loadWriteTargets }
@@ -297,6 +308,24 @@ describe('field hook: stripUnchangedFields (CRUD bodies before schema validation
     const untouched = { id: DEAL_N, title: 'Renamed' }
     await expect(stripHook([policy('value_amount')]).hook.stripUnchangedFields!(DEAL, subject, DEAL_N, untouched)).resolves.toBe(untouched)
     expect(loadWriteTargets).not.toHaveBeenCalled()
+  })
+
+  test('out-of-org and unreadable records are never stripped (anti-oracle B2)', async () => {
+    const body = { id: DEAL_S, valueAmount: ACCESS_SCOPE_DEFAULT_MASK }
+    // Caller only has read/manage in NORTH, probing DEAL_S in SOUTH
+    const orgScoped = stripHook([policy('value_amount')], {
+      'customers.deals.view': [NORTH],
+      'customers.deals.manage': [NORTH],
+    })
+    await expect(orgScoped.hook.stripUnchangedFields!(DEAL, subject, DEAL_S, body)).resolves.toBe(body)
+
+    // Caller fails row readability check: target is never even loaded
+    const canReadRecord = jest.fn(async () => false)
+    const unreadable = stripHook([policy('value_amount')], {}, { canReadRecord })
+    await expect(unreadable.hook.stripUnchangedFields!(DEAL, subject, DEAL_N, { id: DEAL_N, valueAmount: ACCESS_SCOPE_DEFAULT_MASK }))
+      .resolves.toEqual({ id: DEAL_N, valueAmount: ACCESS_SCOPE_DEFAULT_MASK })
+    expect(canReadRecord).toHaveBeenCalledTimes(1)
+    expect(unreadable.loadWriteTargets).not.toHaveBeenCalled()
   })
 })
 

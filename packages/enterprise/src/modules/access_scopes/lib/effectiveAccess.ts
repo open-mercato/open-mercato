@@ -27,6 +27,7 @@ export type EffectiveAccessRelationshipExplainer = (input: {
   userId: string
   entityId: string | null
   recordId: string | null
+  callerOrganizationIds?: readonly string[] | null
 }) => Promise<AccessScopeEffectiveAccessRelationshipLayer>
 
 export type EffectiveAccessFieldExplainer = (input: {
@@ -36,6 +37,7 @@ export type EffectiveAccessFieldExplainer = (input: {
   recordId: string | null
   organizationId: string | null
   field: string | null
+  callerOrganizationIds?: readonly string[] | null
 }) => Promise<AccessScopeEffectiveAccessResponse['layers']['fields']>
 
 export type EffectiveAccessReportResult =
@@ -181,11 +183,13 @@ export async function buildEffectiveAccessReport(input: {
   em: EntityManager
   explainer: EffectiveAccessExplainer
   tenantId: string
+  callerOrganizationIds?: readonly string[] | null
   query: AccessScopeEffectiveAccessQuery
   explainRelationship?: EffectiveAccessRelationshipExplainer
   explainFields?: EffectiveAccessFieldExplainer
 }): Promise<EffectiveAccessReportResult> {
-  const { em, explainer, tenantId, query, explainRelationship, explainFields } = input
+  const { em, explainer, tenantId, callerOrganizationIds = null, query, explainRelationship, explainFields } = input
+  const callerOrgSet = callerOrganizationIds === null ? null : new Set(callerOrganizationIds)
   const user = await findOneWithDecryption(
     em,
     User,
@@ -197,7 +201,13 @@ export async function buildEffectiveAccessReport(input: {
 
   const organizations = await loadOrganizations(em, tenantId)
   const organizationId = query.organizationId ?? null
-  if (organizationId && !organizations.some((organization) => organization.id === organizationId)) {
+  if (
+    organizationId
+    && (
+      !organizations.some((organization) => organization.id === organizationId)
+      || (callerOrgSet !== null && !callerOrgSet.has(organizationId))
+    )
+  ) {
     return { ok: false, reason: 'organization_not_found' }
   }
 
@@ -214,9 +224,12 @@ export async function buildEffectiveAccessReport(input: {
   const userLabel = (typeof user.name === 'string' && user.name.trim().length > 0 ? user.name.trim() : null)
     ?? (typeof user.email === 'string' && user.email.length > 0 ? user.email : user.id)
 
-  const names = new Map(organizations.map((organization) => [organization.id, organization.name]))
+  const callerVisibleOrganizations = callerOrgSet === null
+    ? organizations
+    : organizations.filter((organization) => callerOrgSet.has(organization.id))
+  const names = new Map(callerVisibleOrganizations.map((organization) => [organization.id, organization.name]))
   const visibleOrganizationIds = explanation.organizationIds === null
-    ? organizations.map((organization) => organization.id)
+    ? callerVisibleOrganizations.map((organization) => organization.id)
     : explanation.organizationIds.filter((id) => names.has(id))
   const listedOrganizations = visibleOrganizationIds
     .map((id) => ({ id, name: names.get(id) ?? id }))
@@ -233,6 +246,7 @@ export async function buildEffectiveAccessReport(input: {
       userId: user.id,
       entityId: query.entityId ?? null,
       recordId: query.recordId ?? null,
+      callerOrganizationIds,
     })
     : { status: 'not_evaluated' }
 
@@ -244,6 +258,7 @@ export async function buildEffectiveAccessReport(input: {
       recordId: query.recordId ?? null,
       organizationId,
       field: query.field ?? null,
+      callerOrganizationIds,
     })
     : { status: 'not_evaluated' }
 

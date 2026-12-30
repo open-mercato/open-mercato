@@ -436,7 +436,7 @@ async function authorizeReplayOfLog(
   const rbacService = resolveAccessScopeRbac(ctx.container)
   const actorUserId = ctx.auth?.sub ?? null
   if (actorUserId && typeof rbacService.userHasAllFeatures === 'function') {
-    const canManage = await rbacService.userHasAllFeatures(actorUserId, ['access_scopes.grants.manage'], {
+    const canManage = await rbacService.userHasAllFeatures(actorUserId, ['access_scopes.grants.manage', 'auth.users.edit'], {
       tenantId,
       organizationId: null,
     })
@@ -450,7 +450,39 @@ async function authorizeReplayOfLog(
   }
 
   const em = forkEm(ctx)
+  if (toSnapshot !== null) {
+    await assertKnownRestrictionDimensions(em, tenantId, toSnapshot.restrictions)
+  }
   const reference = snapshots[0]
+  const liveGrant = await findLiveGrant(em, reference.id, tenantId)
+  const currentLive = liveGrant ? snapshotGrant(liveGrant) : null
+  if (operation === 'undo') {
+    if (commandKind === 'update') {
+      if (!currentLive || (after?.updatedAt && currentLive.updatedAt !== after.updatedAt)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('access_scopes.errors.grantUndoConflict', 'This grant was deleted or modified and cannot be undone.'),
+          code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+        })
+      }
+    } else if (commandKind === 'delete') {
+      if (currentLive) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('access_scopes.errors.grantUndoConflict', 'This grant is already active and cannot be restored.'),
+          code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+        })
+      }
+    } else if (commandKind === 'create') {
+      if (currentLive && after?.updatedAt && currentLive.updatedAt !== after.updatedAt) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('access_scopes.errors.grantUndoConflict', 'This grant was modified and cannot be undone.'),
+          code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+        })
+      }
+    }
+  }
   const subject = await loadGrantSubject(
     em,
     tenantId,
@@ -459,10 +491,10 @@ async function authorizeReplayOfLog(
     reference.roleId ?? null,
     { allowOrphaned: toSnapshot === null },
   )
-  const liveGrant = await findLiveGrant(em, reference.id, tenantId)
-  const currentLive = liveGrant ? snapshotGrant(liveGrant) : null
   const shapes = await buildChangeShapesForTransition(em, subject, fromSnapshot, toSnapshot)
-  if (currentLive && (!fromSnapshot || currentLive.updatedAt !== fromSnapshot.updatedAt)) {
+  if (!currentLive && toSnapshot && fromSnapshot !== null) {
+    shapes.push(...await buildChangeShapesForTransition(em, subject, null, toSnapshot))
+  } else if (currentLive && (!fromSnapshot || currentLive.updatedAt !== fromSnapshot.updatedAt)) {
     shapes.push(...await buildChangeShapesForTransition(em, subject, currentLive, toSnapshot))
   }
   await authorizeGrantChange(ctx, em, subject, shapes)
@@ -530,11 +562,18 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const payload = extractUndoPayload<GrantUndoPayload>(logEntry)
     const id = payload?.after?.id ?? logEntry.resourceId ?? null
     if (!id) return
+    const tenantId = await requireTenantId(ctx)
+    if (payload?.after?.tenantId && payload.after.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    const tenantId = payload?.after?.tenantId ?? ctx.auth?.tenantId ?? null
-    if (!tenantId) return
     const grant = await em.findOne(AccessScopeGrant, { id, tenantId, deletedAt: null })
     if (!grant) return
+    if (payload?.after?.updatedAt && grant.updatedAt.toISOString() !== payload.after.updatedAt) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('access_scopes.errors.grantUndoConflict', 'This grant was modified and cannot be undone.'),
+        code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+      })
+    }
     grant.deletedAt = new Date()
     await em.flush()
     await emitGrantSideEffects(ctx, 'deleted', grant, true)
@@ -587,13 +626,23 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
   },
   authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfLog(ctx, logEntry, operation, 'update'),
   undo: async ({ ctx, logEntry }) => {
-    const before = extractUndoPayload<GrantUndoPayload>(logEntry)?.before ?? null
+    const payload = extractUndoPayload<GrantUndoPayload>(logEntry)
+    const before = payload?.before ?? null
+    const after = payload?.after ?? null
     if (!before) return
+    const tenantId = await requireTenantId(ctx)
+    if (before.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    const grant = await em.findOne(AccessScopeGrant, { id: before.id, tenantId: before.tenantId })
-    if (!grant) return
+    await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
+    const grant = await em.findOne(AccessScopeGrant, { id: before.id, tenantId, deletedAt: null })
+    if (!grant || (after?.updatedAt && grant.updatedAt.toISOString() !== after.updatedAt)) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('access_scopes.errors.grantUndoConflict', 'This grant was deleted or modified and cannot be undone.'),
+        code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+      })
+    }
     applySnapshot(grant, before)
-    grant.deletedAt = null
     await em.flush()
     await emitGrantSideEffects(ctx, 'updated', grant, true)
     await invalidateForSubject(ctx, resolveSubjectForInvalidation(before))
@@ -640,9 +689,19 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
   undo: async ({ ctx, logEntry }) => {
     const before = extractUndoPayload<GrantUndoPayload>(logEntry)?.before ?? null
     if (!before) return
+    const tenantId = await requireTenantId(ctx)
+    if (before.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    const grant = await em.findOne(AccessScopeGrant, { id: before.id, tenantId: before.tenantId })
+    await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
+    const grant = await em.findOne(AccessScopeGrant, { id: before.id, tenantId })
     if (!grant) return
+    if (grant.deletedAt === null) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('access_scopes.errors.grantUndoConflict', 'This grant is already active and cannot be restored.'),
+        code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+      })
+    }
     applySnapshot(grant, before)
     grant.deletedAt = null
     await em.flush()

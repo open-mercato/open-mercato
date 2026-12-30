@@ -47,6 +47,7 @@ import {
   type ShareCleanupRunner,
 } from '../services/recordShareStore'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings, type AccessScopeRegistry } from './registry'
+import { resolveAccessSubjectPrincipalId } from './principal'
 import { normalizeRequiredFeatures, type OrganizationScope } from './resolution'
 import type { RowAccessScope } from './rowAccess'
 import { tableHasColumn } from './tableColumns'
@@ -293,7 +294,11 @@ const defaultResolveScope: RowScopeResolver = async (container, subject) => {
   if (typeof rbac?.resolveRowAccessScope !== 'function') {
     throw new Error('[internal] access_scopes command checks require the EnterpriseRbacService')
   }
-  const resolution = await rbac.resolveRowAccessScope(subject.userId, subject.requiredFeatures, { tenantId: subject.tenantId })
+  const resolution = await rbac.resolveRowAccessScope(
+    resolveAccessSubjectPrincipalId(subject),
+    subject.requiredFeatures,
+    { tenantId: subject.tenantId },
+  )
   return resolution.scope
 }
 
@@ -301,12 +306,19 @@ function resolveEntityReadFeatures(
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null,
   entityId: string,
 ): string[] {
-  const bindings = bindingsOf(entityId)
-  if (!bindings) return []
-  const relationshipRead = bindings.relationship?.recordFeatures?.read
-  if (relationshipRead) return [relationshipRead]
-  const fieldRead = bindings.fields.find((binding) => binding.readFeature)?.readFeature
-  return fieldRead ? [fieldRead] : []
+  const visited = new Set<string>()
+  let current: string | undefined = entityId
+  while (current && !visited.has(current)) {
+    visited.add(current)
+    const bindings = bindingsOf(current)
+    if (!bindings) break
+    const relationshipRead = bindings.relationship?.recordFeatures?.read
+    if (relationshipRead) return [relationshipRead]
+    const fieldRead = bindings.fields.find((binding) => binding.readFeature)?.readFeature
+    if (fieldRead) return [fieldRead]
+    current = bindings.parent?.parent.entityId
+  }
+  return []
 }
 
 function resolveEntityWriteFeatures(
@@ -355,7 +367,7 @@ export const defaultVerifyRecordReadable: RecordReadableVerifier = async (contai
   const rbac = tryResolve<RowAccessScopeOwner>(container, 'rbacService')
   if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return true
   const { organizations: readOrgs } = await rbac.resolveFeatureOrganizationScope(
-    input.subject.userId,
+    resolveAccessSubjectPrincipalId(input.subject),
     input.readFeatures,
     { tenantId: input.tenantId },
   )
@@ -364,6 +376,61 @@ export const defaultVerifyRecordReadable: RecordReadableVerifier = async (contai
   if (!hasOrgColumn) return true
   const rowOrgId = readIdValue(row.organization_id)
   return rowOrgId !== null && readOrgs.includes(rowOrgId)
+}
+
+async function resolveFeatureOrganizationReach(
+  container: AwilixContainer,
+  subject: AccessSubject | null,
+  features: readonly string[],
+  tenantId: string | null,
+): Promise<OrganizationScope | undefined> {
+  if (!subject || subject.kind === 'system') return null
+  if (!container || typeof container.resolve !== 'function') return undefined
+  const rbac = tryResolve<RowAccessScopeOwner>(container, 'rbacService')
+  if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return undefined
+  const { organizations } = await rbac.resolveFeatureOrganizationScope(
+    resolveAccessSubjectPrincipalId(subject),
+    features,
+    { tenantId },
+  )
+  return organizations
+}
+
+function isOrganizationAllowed(reach: OrganizationScope | undefined, organizationId: string | null): boolean {
+  if (reach === undefined || reach === null) return true
+  if (reach.length === 0) return false
+  return organizationId !== null && reach.includes(organizationId)
+}
+
+async function loadRecordOrganizations(
+  container: AwilixContainer,
+  input: { entityId: string; recordIds: readonly string[]; tenantId: string | null; includeDeleted?: boolean },
+): Promise<Map<string, string | null> | null> {
+  if (input.recordIds.length === 0) return new Map()
+  if (!container || typeof container.resolve !== 'function') return null
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (!em || typeof em.getKysely !== 'function') return null
+  const table = resolveRegisteredEntityTableName(em, input.entityId)
+  if (!table) return null
+  const hasMetadata = typeof em.getMetadata === 'function'
+  const hasOrgColumn = hasMetadata ? tableHasColumn(em, table, 'organization_id') : true
+  if (!hasOrgColumn) return null
+  const hasTenantColumn = hasMetadata ? tableHasColumn(em, table, 'tenant_id') : true
+  const hasDeletedAt = hasMetadata && tableHasColumn(em, table, 'deleted_at')
+  const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
+  let query = database
+    .selectFrom(table)
+    .select(['id', 'organization_id'])
+    .where('id', 'in', [...input.recordIds])
+  if (hasTenantColumn && input.tenantId) query = query.where('tenant_id', '=', input.tenantId)
+  if (hasDeletedAt && !input.includeDeleted) query = query.where('deleted_at', 'is', null)
+  const rows = await query.execute()
+  const result = new Map<string, string | null>()
+  for (const row of rows) {
+    const id = readIdValue(row.id)
+    if (id) result.set(id, readIdValue(row.organization_id))
+  }
+  return result
 }
 
 export const defaultRecordExists: RecordExistsChecker = async (container, input) => {
@@ -633,26 +700,51 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = def
     const readSubject = commandSubject(context, readFeatures)
     const readGuard = deps.createGuard(context.container, readSubject)
     if (!readGuard.isActive) return
-    const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration, deps.bindingsOf))
+    const writeFeatures = resolveWriteFeatures(context, declaration, deps.bindingsOf)
+    const writeSubject = commandSubject(context, writeFeatures)
     const scopeGuard = deps.createGuard(context.container, writeSubject)
     const action = inferCommandAction(context.commandId, declaration.action)
     const changeGuardFactory = action === 'delete' ? deps.createDeleteGuard ?? deps.createWriteGuard : deps.createWriteGuard
     const writeGuard = changeGuardFactory ? changeGuardFactory(context.container, writeSubject) : scopeGuard
+    const tenantId = commandTenantId(context)
     let modifiedInput: Record<string, unknown> | undefined
     let shareCleanup: ShareCleanupPlan | null = null
     let writableIds: string[] = []
 
-    if (action !== 'create') {
+    if (action === 'create') {
+      const inputOrgField = readInputField(input, 'organizationId')
+      const inputSnakeOrgField = !inputOrgField.present ? readInputField(input, 'organization_id') : inputOrgField
+      const createOrgId = readIdValue(inputSnakeOrgField.value)
+        ?? readIdValue(context.selectedOrganizationId)
+        ?? readIdValue(context.auth?.orgId)
+      const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
+      if (!isOrganizationAllowed(writeOrgs, createOrgId)) {
+        throw await writeDenied()
+      }
+    } else {
       const target = readCommandTarget(declaration, input)
       if (target.kind === 'single') {
         writableIds = [target.id]
         if (!(await canReadRecord(readGuard, entityId, target.id))) throw await recordNotFound()
+        const orgMap = await loadRecordOrganizations(context.container, {
+          entityId,
+          recordIds: [target.id],
+          tenantId,
+        })
+        if (orgMap !== null) {
+          if (!orgMap.has(target.id)) throw await recordNotFound()
+          const recordOrgId = orgMap.get(target.id) ?? null
+          const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
+          if (!isOrganizationAllowed(readOrgs, recordOrgId)) throw await recordNotFound()
+          const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
+          if (!isOrganizationAllowed(writeOrgs, recordOrgId)) throw await writeDenied()
+        }
         if (!(await canReadRecord(writeGuard, entityId, target.id))) {
           if (deps.verifyRecordReadable) {
             const readable = await deps.verifyRecordReadable(context.container, {
               entityId,
               recordId: target.id,
-              tenantId: commandTenantId(context),
+              tenantId,
               readFeatures,
               subject: readSubject,
             })
@@ -663,7 +755,25 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = def
       } else if (target.kind === 'bulk') {
         const readable = new Set(await filterRecordIds(readGuard, entityId, target.ids))
         const writable = new Set(await filterRecordIds(writeGuard, entityId, target.ids))
-        const allowed = target.ids.filter((id) => readable.has(id) && writable.has(id))
+        let allowed = target.ids.filter((id) => readable.has(id) && writable.has(id))
+        if (allowed.length > 0) {
+          const orgMap = await loadRecordOrganizations(context.container, {
+            entityId,
+            recordIds: allowed,
+            tenantId,
+          })
+          if (orgMap !== null) {
+            const [readOrgs, writeOrgs] = await Promise.all([
+              resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId),
+              resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId),
+            ])
+            allowed = allowed.filter((id) => {
+              if (!orgMap.has(id)) return false
+              const recordOrgId = orgMap.get(id) ?? null
+              return isOrganizationAllowed(readOrgs, recordOrgId) && isOrganizationAllowed(writeOrgs, recordOrgId)
+            })
+          }
+        }
         writableIds = allowed
         if (allowed.length !== target.ids.length) {
           modifiedInput = target.inBody && isRecord(input) && isRecord(input.body)
@@ -818,7 +928,8 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
     const readGuard = deps.createGuard(context.container, readSubject)
     if (!readGuard.isActive) return
 
-    const writeSubject = commandSubject(context, resolveWriteFeatures(context, declaration, deps.bindingsOf))
+    const writeFeatures = resolveWriteFeatures(context, declaration, deps.bindingsOf)
+    const writeSubject = commandSubject(context, writeFeatures)
     const scopeGuard = deps.createGuard(context.container, writeSubject)
     const originalAction = inferCommandAction(context.commandId, declaration.action)
     const undoAction = originalAction === 'create' ? 'delete' : originalAction === 'delete' ? 'create' : 'update'
@@ -834,7 +945,10 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
     try {
       if (!targetId) throw await recordNotFound()
       const tenantId = commandTenantId(context)
-      const snapshotOrgId = readIdValue(beforeSnapshot?.organizationId) ?? readIdValue(beforeSnapshot?.organization_id)
+      const snapshotOrgId = readIdValue(beforeSnapshot?.organizationId)
+        ?? readIdValue(beforeSnapshot?.organization_id)
+        ?? readIdValue(afterSnapshot?.organizationId)
+        ?? readIdValue(afterSnapshot?.organization_id)
       const readableInDb = await canReadRecord(readGuard, entityId, targetId)
       let physicallyRemovedDelete = false
       if (!readableInDb) {
@@ -855,10 +969,18 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
               if (readScope?.organizations !== null && readScope?.organizations !== undefined && !readScope.organizations.includes(snapshotOrgId)) {
                 throw await recordNotFound()
               }
+              const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
+              if (!isOrganizationAllowed(readOrgs, snapshotOrgId)) {
+                throw await recordNotFound()
+              }
             }
             if (writeSubject && snapshotOrgId) {
               const writeScope = await deps.resolveScope(context.container, writeSubject)
               if (writeScope?.organizations !== null && writeScope?.organizations !== undefined && !writeScope.organizations.includes(snapshotOrgId)) {
+                throw await writeDenied()
+              }
+              const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
+              if (!isOrganizationAllowed(writeOrgs, snapshotOrgId)) {
                 throw await writeDenied()
               }
             }
@@ -866,6 +988,24 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
           }
         }
         if (!physicallyRemovedDelete) throw await recordNotFound()
+      }
+      if (!physicallyRemovedDelete) {
+        const orgMap = await loadRecordOrganizations(context.container, {
+          entityId,
+          recordIds: [targetId],
+          tenantId,
+          includeDeleted: originalAction === 'delete',
+        })
+        const effectiveRecordOrgId = orgMap !== null
+          ? (orgMap.has(targetId) ? (orgMap.get(targetId) ?? null) : undefined)
+          : snapshotOrgId
+        if (effectiveRecordOrgId === undefined) throw await recordNotFound()
+        if (effectiveRecordOrgId !== null) {
+          const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
+          if (!isOrganizationAllowed(readOrgs, effectiveRecordOrgId)) throw await recordNotFound()
+          const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
+          if (!isOrganizationAllowed(writeOrgs, effectiveRecordOrgId)) throw await writeDenied()
+        }
       }
       if (!physicallyRemovedDelete && !(await canReadRecord(writeGuard, entityId, targetId))) {
         if (deps.verifyRecordReadable) {

@@ -30,11 +30,13 @@ const config = {
 } as unknown as SsoConfig
 const user = { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' } as User
 
+const FIXED_GHOST_DELETED_AT = new Date('2026-01-01T00:00:00.000Z')
+
 function fixture(hook?: SsoRoleAssignmentSyncHook) {
   const roles = [{ id: 'role-employee', name: 'employee' }, { id: 'role-manager', name: 'manager' }]
   const ssoGrants = [{ id: 'sso-grant-manager', roleId: 'role-manager' }]
   const managerAssignment = { id: 'assignment-manager', role: { id: 'role-manager' }, deletedAt: null }
-  const ghostAssignment = { id: 'assignment-ghost', role: { id: 'role-employee' }, deletedAt: new Date() }
+  const ghostAssignment = { id: 'assignment-ghost', role: { id: 'role-employee' }, deletedAt: FIXED_GHOST_DELETED_AT }
   const manualAssignment = { id: 'assignment-manual', role: { id: 'role-admin' }, deletedAt: null }
   const em = {
     find: jest.fn(async (entity: unknown) => {
@@ -92,15 +94,20 @@ describe('SSO role sync notifies the optional role assignment sync hook', () => 
   })
 
   it('keeps role sync unchanged when access_scopes is disabled (no hook registered)', async () => {
-    const withHook = fixture({ syncSsoGrants: jest.fn(async () => ({ pruned: 0 })) })
-    const withoutHook = fixture()
+    jest.useFakeTimers().setSystemTime(new Date('2026-06-01T12:00:00.000Z'))
+    try {
+      const withHook = fixture({ syncSsoGrants: jest.fn(async () => ({ pruned: 0 })) })
+      const withoutHook = fixture()
 
-    await withHook.run()
-    await expect(withoutHook.run()).resolves.toBeUndefined()
+      await withHook.run()
+      await expect(withoutHook.run()).resolves.toBeUndefined()
 
-    expect(withoutHook.em.remove.mock.calls).toEqual(withHook.em.remove.mock.calls)
-    expect(withoutHook.em.persist.mock.calls).toEqual(withHook.em.persist.mock.calls)
-    expect(withoutHook.em.flush).toHaveBeenCalledTimes(1)
+      expect(withoutHook.em.remove.mock.calls).toEqual(withHook.em.remove.mock.calls)
+      expect(withoutHook.em.persist.mock.calls).toEqual(withHook.em.persist.mock.calls)
+      expect(withoutHook.em.flush).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
   })
 
   it('does not call the hook when no role assignment was removed', async () => {

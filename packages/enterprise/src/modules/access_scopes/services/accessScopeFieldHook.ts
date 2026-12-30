@@ -26,6 +26,7 @@ import {
   type FieldUnlockScopes,
 } from '../lib/fieldAccess'
 import { applyFieldWritePlan, hasGovernedValues, planFieldWrites, type FieldWriteTarget } from '../lib/fieldWrites'
+import { resolveAccessSubjectPrincipalId } from '../lib/principal'
 import { getAccessScopeEntityBindings, type AccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits, normalizeRequiredFeatures } from '../lib/resolution'
 import type { FieldPolicyLoader } from './fieldPolicies'
@@ -58,6 +59,8 @@ export type AccessScopeFieldHookDeps = {
   loadPolicies: FieldPolicyLoader
   bindingsOf?: (entityId: string) => AccessScopeEntityBindings | null
   resolveWritableIds?: WritableIdsResolver
+  /** Verifies row readability before loading stored field values in `stripUnchangedFields`. */
+  canReadRecord?: (entityId: string, subject: PrincipalAccessSubject, recordId: string) => Promise<boolean>
   /** Enables `stripUnchangedFields`; without it the CRUD body is returned unchanged. */
   loadWriteTargets?: FieldWriteTargetsLoader
 }
@@ -98,18 +101,35 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
   const scopeMemo = new Map<string, Promise<FieldUnlockScope>>()
 
   const featureScope = (subject: PrincipalAccessSubject, features: readonly string[]): Promise<FieldUnlockScope> => {
-    const key = JSON.stringify([subject.tenantId, subject.userId, subject.apiKeyId ?? null, features])
+    const principalId = resolveAccessSubjectPrincipalId(subject)
+    const key = JSON.stringify([subject.tenantId, principalId, features])
     const cached = scopeMemo.get(key)
     if (cached) return cached
     const pending = (async (): Promise<FieldUnlockScope> => {
       const rbac = deps.resolveRbac()
       if (typeof rbac?.resolveFeatureOrganizationScope !== 'function') return []
-      const resolved = await rbac.resolveFeatureOrganizationScope(subject.userId, features, { tenantId: subject.tenantId })
+      const resolved = await rbac.resolveFeatureOrganizationScope(principalId, features, { tenantId: subject.tenantId })
       return resolved.organizations
     })()
     scopeMemo.set(key, pending)
     pending.catch(() => scopeMemo.delete(key))
     return pending
+  }
+
+  const readFeaturesOf = (entityId: string): string[] => {
+    const visited = new Set<string>()
+    let current: string | undefined = entityId
+    while (current && !visited.has(current)) {
+      visited.add(current)
+      const bindings = bindingsOf(current)
+      if (!bindings) break
+      const relationshipRead = bindings.relationship?.recordFeatures?.read
+      if (relationshipRead) return [relationshipRead]
+      const fieldRead = bindings.fields.find((binding) => typeof binding.readFeature === 'string' && binding.readFeature.trim().length > 0)?.readFeature
+      if (fieldRead) return [fieldRead]
+      current = bindings.parent?.parent.entityId
+    }
+    return []
   }
 
   const unlockScope = async (
@@ -276,10 +296,26 @@ export function createAccessScopeFieldHook(deps: AccessScopeFieldHookDeps): Acce
       if (!recordId || subject.kind === 'system' || !deps.loadWriteTargets) return body
       const access = await resolveFieldAccess(entityId, subject.tenantId, subject)
       if (!access || !hasGovernedValues(body, access.governed)) return body
+      const readFeatures = readFeaturesOf(entityId)
+      const writeFeatures = normalizeRequiredFeatures(subject.requiredFeatures)
+      if (readFeatures.length === 0 && writeFeatures.length === 0) return body
+      const [readOrgs, writeOrgs] = await Promise.all([
+        readFeatures.length > 0 ? featureScope(subject, readFeatures) : Promise.resolve<FieldUnlockScope>([]),
+        writeFeatures.length > 0 ? featureScope(subject, writeFeatures) : Promise.resolve<FieldUnlockScope | undefined>(undefined),
+      ])
+      if (readFeatures.length > 0 && readOrgs !== null && readOrgs.length === 0) return body
+      if (writeOrgs !== undefined && writeOrgs !== null && writeOrgs.length === 0) return body
+      if (deps.canReadRecord) {
+        if (readFeatures.length === 0) return body
+        const readable = await deps.canReadRecord(entityId, { ...subject, requiredFeatures: readFeatures }, recordId)
+        if (!readable) return body
+      }
       const fields = [...access.governed.keys()].filter((field) => !access.derived.has(field)).sort(compareCodeUnits)
       const targets = await deps.loadWriteTargets({ entityId, ids: [recordId], tenantId: subject.tenantId, fields })
       const target = targets.get(recordId)
       if (!target) return body
+      if (readFeatures.length > 0 && !isScopeUnlocked(readOrgs, target.organizationId)) return body
+      if (writeOrgs !== undefined && !isScopeUnlocked(writeOrgs, target.organizationId)) return body
       return applyFieldWritePlan(body, planFieldWrites(body, access, target).rewrites)
     },
 

@@ -190,6 +190,7 @@
   "access_scopes.errors.fieldRevealDenied": "No puedes revelar este campo.",
   "access_scopes.errors.grantIdRequired": "El id de la concesión es obligatorio.",
   "access_scopes.errors.grantNotFound": "No se encontró la concesión de ámbito de acceso.",
+  "access_scopes.errors.grantUndoConflict": "Esta concesión cambió o se eliminó después de la acción que intentas deshacer.",
   "access_scopes.errors.invalidFieldPolicy": "Política de campo no válida.",
   "access_scopes.errors.invalidFieldReveal": "Elige un registro y un campo para revelar.",
   "access_scopes.errors.invalidQuery": "Consulta de concesiones no válida.",

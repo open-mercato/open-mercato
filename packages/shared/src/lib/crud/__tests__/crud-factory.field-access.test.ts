@@ -3,6 +3,7 @@ jest.mock('@open-mercato/cache', () => ({
 }), { virtual: true })
 
 import { z } from 'zod'
+import * as crudCache from '@open-mercato/shared/lib/crud/cache'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { registerResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-registry'
@@ -37,6 +38,7 @@ function resetRows() {
 
 let fixture: RecordAccessFixture | null = null
 let fieldHookRegistered = false
+let mockCrudCache: { get: jest.Mock; set: jest.Mock; deleteByTags: jest.Mock } | null = null
 
 const queryEngine = {
   query: jest.fn(async (entity: string, opts: QueryOptions) => {
@@ -92,6 +94,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       accessScopeFieldHook: fieldHookRegistered ? fixture?.fieldHook : undefined,
       accessLogService: { log: async () => {} },
       rbacService: { getGrantedFeatures: async () => ['example.todos.view'] },
+      ...(mockCrudCache ? { cache: mockCrudCache } : {}),
     } as Record<string, unknown>)[name],
   }),
 }))
@@ -490,5 +493,112 @@ describe('CRUD factory field access', () => {
     expect(baseline.join('\n')).toContain(SECRET)
     expect(fixture.validateCalls).toHaveLength(0)
     expect(fixture.projectCalls).toHaveLength(0)
+  })
+
+  test('exportScope=full masks fields populated or overwritten by afterList without double-masking untouched masked cells', async () => {
+    const activeFixture = createRecordAccessFixture({
+      fieldLevels: { [ENTITY]: { salary: 'masked', secret: 'hidden', derived_bonus: 'masked' } },
+    })
+    const seenAccessMeta: unknown[] = []
+    let maskCallsOnSalary = 0
+    fixture = activeFixture
+    fixture.fieldHook = {
+      ...activeFixture.fieldHook,
+      async projectRows(entityId, subject, rows) {
+        return rows.map((row) => {
+          const prev = (row[RECORD_ACCESS_META_KEY] as { fields?: Record<string, string> } | undefined)?.fields ?? {}
+          const next: Record<string, unknown> = { ...row }
+          const nextFields: Record<string, string> = { salary: 'masked', secret: 'hidden', derived_bonus: 'masked' }
+          if (Object.prototype.hasOwnProperty.call(next, 'secret')) delete next.secret
+          if (Object.prototype.hasOwnProperty.call(next, 'salary') && prev.salary !== 'masked') {
+            maskCallsOnSalary += 1
+            next.salary = `MASK(${String(next.salary)})`
+          }
+          if (Object.prototype.hasOwnProperty.call(next, 'derived_bonus') && prev.derived_bonus !== 'masked') {
+            next.derived_bonus = `MASK(${String(next.derived_bonus)})`
+          }
+          next[RECORD_ACCESS_META_KEY] = { canEdit: false, fields: nextFields }
+          return next
+        })
+      },
+    }
+    fieldHookRegistered = true
+
+    const routeWithAfterList = makeCrudRoute({
+      metadata: { GET: { requireAuth: true, requireFeatures: ['example.todos.view'] } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+      indexer: { entityType: ENTITY },
+      list: {
+        schema: querySchema,
+        entityId: ENTITY,
+        fields: ['id', 'title', 'salary', 'secret', 'organization_id', 'tenant_id'],
+        buildFilters,
+      },
+      hooks: {
+        afterList: async (payload) => {
+          for (const item of payload.items as Array<Record<string, unknown>>) {
+            seenAccessMeta.push(item[RECORD_ACCESS_META_KEY])
+            item.derived_bonus = 54321
+          }
+        },
+      },
+    })
+
+    const response = await routeWithAfterList.GET(new Request('http://x/api/example/todos?format=json&exportScope=full'))
+    expect(response.status).toBe(200)
+    const exported = JSON.parse(await response.text()) as Array<Record<string, unknown>>
+    expect(seenAccessMeta).toHaveLength(2)
+    expect(seenAccessMeta[0]).toEqual(expect.objectContaining({ canEdit: false }))
+    expect(exported).toHaveLength(2)
+    for (const row of exported) {
+      expect(row.Salary).toBe(`MASK(${SALARY})`)
+      expect(row['Derived Bonus']).toBe('MASK(54321)')
+      expect(row).not.toHaveProperty('Secret')
+      expect(row).not.toHaveProperty('Access')
+      expect(row).not.toHaveProperty(RECORD_ACCESS_META_KEY)
+    }
+    expect(maskCallsOnSalary).toBe(2)
+  })
+
+  test('cache-hit GET runs validateQuery including tiebreakSortField', async () => {
+    const cacheEnabledSpy = jest.spyOn(crudCache, 'isCrudCacheEnabled').mockReturnValue(true)
+    const store = new Map<string, unknown>()
+    mockCrudCache = {
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+      set: jest.fn(async (key: string, value: unknown) => { store.set(key, value) }),
+      deleteByTags: jest.fn(async () => {}),
+    }
+    try {
+      const cachedRoute = makeCrudRoute({
+        metadata: { GET: { requireAuth: true, requireFeatures: ['example.todos.view'] } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: ENTITY },
+        list: {
+          schema: querySchema,
+          entityId: ENTITY,
+          fields: ['id', 'title', 'salary', 'secret', 'organization_id', 'tenant_id'],
+          sortFieldMap: { id: 'id', salary: 'salary' },
+          tiebreakSortField: 'salary',
+          buildFilters,
+        },
+      })
+
+      // First call populates cache with no field restriction on salary
+      fixture = createRecordAccessFixture({ fieldLevels: { [ENTITY]: { secret: 'hidden' } } })
+      fieldHookRegistered = true
+      const warm = await cachedRoute.GET(new Request('http://x/api/example/todos?sortField=id'))
+      expect(warm.status).toBe(200)
+      expect(mockCrudCache.set).toHaveBeenCalledTimes(1)
+
+      // Second call hits cache while salary is now masked — tiebreakSortField must be validated and denied
+      fixture = createRecordAccessFixture({ fieldLevels: { [ENTITY]: { salary: 'masked' } } })
+      fieldHookRegistered = true
+      const denied = await cachedRoute.GET(new Request('http://x/api/example/todos?sortField=id'))
+      expect(denied.status).toBe(403)
+      expect(fixture.validateCalls[0]?.use.sort).toEqual(expect.arrayContaining(['id', 'salary']))
+    } finally {
+      mockCrudCache = null
+      cacheEnabledSpy.mockRestore()
+    }
   })
 })

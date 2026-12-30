@@ -1,6 +1,7 @@
 import type { AccessSubject } from '@open-mercato/shared/lib/access'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveDimensionReach, type DimensionReach } from '../lib/dimensions'
+import { resolveAccessSubjectPrincipalId } from '../lib/principal'
 import type { RestrictionScope } from '../lib/resolution'
 
 export const ACCESS_SCOPE_HELPER_DI_KEY = 'accessScope'
@@ -34,12 +35,13 @@ export function createAccessScopeHelper(container: SoftResolver): AccessScopeHel
       }
       const rbacService = tryResolve<RestrictionRbac>(container, 'rbacService')
       if (!rbacService || typeof rbacService.resolveFeatureRestrictionScope !== 'function') return DENIED
-      const held = await rbacService.userHasAllFeatures(subject.userId, features, {
+      const principalId = resolveAccessSubjectPrincipalId(subject)
+      const held = await rbacService.userHasAllFeatures(principalId, features, {
         tenantId: subject.tenantId,
         organizationId: subject.effectiveOrganizationId ?? null,
       })
       if (!held) return DENIED
-      const restrictions = await rbacService.resolveFeatureRestrictionScope(subject.userId, features, { tenantId: subject.tenantId })
+      const restrictions = await rbacService.resolveFeatureRestrictionScope(principalId, features, { tenantId: subject.tenantId })
       return resolveDimensionReach([{ held: true, restrictions }], code)
     },
   }

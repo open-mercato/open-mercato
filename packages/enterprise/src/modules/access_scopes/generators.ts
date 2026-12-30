@@ -79,7 +79,9 @@ function topLevelText(body: string): string {
     const character = body[index]
     if (character === '"' || character === "'" || character === '`') {
       const end = skipString(body, index)
-      output += body.slice(index, end + 1)
+      output += end > index
+        ? `${character}${' '.repeat(end - index - 1)}${body[end]}`
+        : character
       index = end
     } else if (OPENERS[character]) {
       const end = findClosing(body, index)

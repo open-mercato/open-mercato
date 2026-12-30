@@ -5,8 +5,13 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import {
+  enforceCommandOptimisticLockWithGuards,
+  optimisticLockConflictFromUniqueViolation,
+  readOptimisticLockExpected,
+} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
+import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -186,7 +191,20 @@ const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyU
       policy = em.create(AccessScopeVisibilityPolicy, { tenantId, entityId: input.entityId, ...stored })
       em.persist(policy)
     }
-    await withUniqueViolationAs(() => em.flush(), concurrentCreateConflict)
+    try {
+      await em.flush()
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const winner = await findVisibilityPolicy(forkEm(ctx), tenantId, input.entityId).catch(() => null)
+        const conflict = optimisticLockConflictFromUniqueViolation(error, {
+          resourceKind: ACCESS_SCOPE_VISIBILITY_POLICY_RESOURCE_KIND,
+          expected: input.updatedAt ?? readOptimisticLockExpected(ctx.request ?? null),
+          current: winner?.updatedAt ?? new Date(),
+        })
+        throw conflict ?? concurrentCreateConflict()
+      }
+      throw error
+    }
     await emitPolicySideEffects(ctx, policy)
     await invalidateTenant(ctx, tenantId)
     return { id: policy.id, entityId: policy.entityId, updatedAt: policy.updatedAt.toISOString() }

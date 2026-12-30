@@ -190,6 +190,7 @@
   "access_scopes.errors.fieldRevealDenied": "You cannot reveal this field.",
   "access_scopes.errors.grantIdRequired": "Grant id is required.",
   "access_scopes.errors.grantNotFound": "Access scope grant not found.",
+  "access_scopes.errors.grantUndoConflict": "This grant changed or was deleted after the action you are undoing.",
   "access_scopes.errors.invalidFieldPolicy": "Invalid field policy.",
   "access_scopes.errors.invalidFieldReveal": "Choose a record and a field to reveal.",
   "access_scopes.errors.invalidQuery": "Invalid grant query.",

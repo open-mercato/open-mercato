@@ -5,6 +5,7 @@ import {
   type PrincipalAccessSubject,
   type RecordAccessMeta,
 } from '@open-mercato/shared/lib/access'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type {
   InterceptorAfterResult,
   InterceptorBeforeResult,
@@ -115,8 +116,7 @@ function readActionLogQueryParams(url: string): {
     const names = rawFieldName ? rawFieldName.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0) : []
     const sortField = params.get('sortField')?.trim() || null
     const resourceKind = params.get('resourceKind')?.trim() || null
-    const includeRelatedRaw = params.get('includeRelated')?.trim().toLowerCase() ?? ''
-    const includeRelated = includeRelatedRaw === 'true' || includeRelatedRaw === '1'
+    const includeRelated = parseBooleanToken(params.get('includeRelated')) === true
     return { names, sortField, resourceKind, includeRelated }
   } catch {
     return { names: [], sortField: null, resourceKind: null, includeRelated: false }

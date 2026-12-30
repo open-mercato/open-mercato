@@ -253,6 +253,16 @@ export type AccessScopeRecordAssignmentRelation = 'owner' | 'assignee'
     `create unique index "access_scope_record_assignments_owner_uidx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "record_id") where deleted_at is null and relation = 'owner'`,
 })
 @Index({
+  name: 'access_scope_record_assignments_assignee_user_uidx',
+  expression:
+    `create unique index "access_scope_record_assignments_assignee_user_uidx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "record_id", "user_id") where deleted_at is null and relation = 'assignee' and user_id is not null`,
+})
+@Index({
+  name: 'access_scope_record_assignments_assignee_team_uidx',
+  expression:
+    `create unique index "access_scope_record_assignments_assignee_team_uidx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "record_id", "team_id") where deleted_at is null and relation = 'assignee' and team_id is not null`,
+})
+@Index({
   name: 'access_scope_record_assignments_user_idx',
   expression:
     `create index "access_scope_record_assignments_user_idx" on "access_scope_record_assignments" ("tenant_id", "entity_id", "user_id", "relation") where deleted_at is null`,

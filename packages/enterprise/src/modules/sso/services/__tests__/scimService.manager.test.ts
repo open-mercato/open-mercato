@@ -244,6 +244,11 @@ describe('SCIM manager parsing', () => {
   it('tells an explicitly empty manager apart from an unreadable one', () => {
     expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: null } })).toEqual({ present: true, ref: null })
     expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { value: '' } } })).toEqual({ present: true, ref: null })
+    expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { Value: 'mgr-cap' } } })).toEqual({ present: true, ref: 'mgr-cap' })
+    expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { displayName: 'Alice' } } }))
+      .toEqual({ present: true, ref: null, unreadable: true })
+    expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: {} } }))
+      .toEqual({ present: true, ref: null, unreadable: true })
     expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { value: 7 } } }))
       .toEqual({ present: true, ref: null, unreadable: true })
     expect(readScimManagerFromPatch([{ op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: ['a'] }]))

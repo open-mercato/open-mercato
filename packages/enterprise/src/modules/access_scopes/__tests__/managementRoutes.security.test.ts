@@ -64,6 +64,9 @@ import { GET as getRecordAssignments } from '../api/record-assignments/route'
 import { GET as getGrants, PUT as putGrant, DELETE as deleteGrant } from '../api/grants/route'
 import { GET as getDimensions, PUT as putDimension, DELETE as deleteDimension } from '../api/dimensions/route'
 import { GET as getFieldPolicies } from '../api/field-policies/route'
+import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY } from '@open-mercato/shared/lib/access'
+import { createAccessScopeFieldHook } from '../services/accessScopeFieldHook'
+import { createFieldPolicyLoader } from '../services/fieldPolicies'
 import { POST as postFieldReveal } from '../api/fields/reveal/route'
 import { GET as getVisibilityPolicies } from '../api/visibility-policies/route'
 import { GET as getReportingLines } from '../api/reporting-lines/route'
@@ -410,8 +413,12 @@ describe('H10c & Cross-Tenant Isolation — grants, dimensions, field-policies, 
           id: '93000000-0000-4000-8000-000000000001',
           tenantId: TENANT_A,
           entityId: DEAL_ENTITY,
-          readPreset: 'own',
-          writePreset: 'own',
+          readRule: 'restricted',
+          readIncludeTeam: false,
+          readIncludeSubordinates: false,
+          writeRule: 'restricted',
+          writeIncludeTeam: false,
+          writeIncludeSubordinates: false,
           updatedAt: new Date('2026-12-01T00:00:00Z'),
           deletedAt: null,
         },
@@ -428,7 +435,37 @@ describe('H10c & Cross-Tenant Isolation — grants, dimensions, field-policies, 
         },
       ],
     })
-    currentContainer = makeContainer({ em })
+    const fieldHook = createAccessScopeFieldHook({
+      resolveRbac: () => ({
+        resolveFeatureOrganizationScope: async () => ({ subjectId: USER_ALICE, organizations: [] }),
+      }),
+      loadPolicies: createFieldPolicyLoader({ resolveEm: () => em as never }),
+    })
+    currentContainer = makeContainer({
+      em,
+      [ACCESS_SCOPE_FIELD_HOOK_DI_KEY]: fieldHook,
+      accessScopeQueryHook: {
+        governs: () => true,
+        decide: async () => ({ kind: 'deny', reason: 'not-readable' }),
+      },
+    })
+
+    // Positive controls for TENANT_A prove the seeded visibility & field policies are actually active
+    currentAuth = { sub: USER_ALICE, userId: USER_ALICE, tenantId: TENANT_A, orgId: ORG_A }
+    const visA = await (await getVisibilityPolicies(new Request('http://localhost/api/access_scopes/visibility-policies'))).json() as {
+      items: Array<{ entityId: string; readPreset: string; configured: boolean }>
+    }
+    expect(visA.items.find((item) => item.entityId === DEAL_ENTITY)).toMatchObject({ readPreset: 'own', configured: true })
+    const revealA = await postFieldReveal(
+      new Request('http://localhost/api/access_scopes/fields/reveal', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entityId: DEAL_ENTITY, recordId: DEAL_A, field: 'value_amount' }),
+      }),
+    )
+    expect(revealA.status).toBe(404)
+
+    // Switch to TENANT_B — none of TENANT_A's policies may leak
     currentAuth = { sub: USER_ALICE, userId: USER_ALICE, tenantId: TENANT_B, orgId: ORG_A }
 
     const dimsB = await (await getDimensions(new Request('http://localhost/api/access_scopes/dimensions'))).json() as {
@@ -442,16 +479,16 @@ describe('H10c & Cross-Tenant Isolation — grants, dimensions, field-policies, 
     expect(fieldsB.items.every((item) => item.defaultAccess === null)).toBe(true)
 
     const visB = await (await getVisibilityPolicies(new Request('http://localhost/api/access_scopes/visibility-policies'))).json() as {
-      items: Array<{ entityId: string; readPreset: string }>
+      items: Array<{ entityId: string; readPreset: string; configured: boolean }>
     }
-    expect(visB.items.find((item) => item.entityId === DEAL_ENTITY)?.readPreset).toBe('open')
+    expect(visB.items.find((item) => item.entityId === DEAL_ENTITY)).toMatchObject({ readPreset: 'open', configured: false })
 
     const linesB = await (await getReportingLines(new Request('http://localhost/api/access_scopes/reporting-lines'))).json() as {
       items: unknown[]
     }
     expect(linesB.items).toEqual([])
 
-    // POST /fields/reveal from TENANT_B cannot see TENANT_A field policy -> 422 not protected (no leak of TENANT_A policy/value)
+    // POST /fields/reveal from TENANT_B cannot see TENANT_A field policy -> 422 ACCESS_SCOPE_FIELD_NOT_PROTECTED
     const revealB = await postFieldReveal(
       new Request('http://localhost/api/access_scopes/fields/reveal', {
         method: 'POST',
@@ -459,7 +496,8 @@ describe('H10c & Cross-Tenant Isolation — grants, dimensions, field-policies, 
         body: JSON.stringify({ entityId: DEAL_ENTITY, recordId: DEAL_A, field: 'value_amount' }),
       }),
     )
-    expect([404, 422]).toContain(revealB.status)
+    expect(revealB.status).toBe(422)
+    expect(await revealB.json()).toMatchObject({ code: 'ACCESS_SCOPE_FIELD_NOT_PROTECTED' })
   })
 })
 

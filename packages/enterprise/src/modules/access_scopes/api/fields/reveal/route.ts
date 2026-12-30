@@ -15,6 +15,7 @@ import {
   accessScopeFieldRevealResponseSchema,
   accessScopeFieldRevealSchema,
 } from '../../../data/validators'
+import { resolveAccessSubjectPrincipalId } from '../../../lib/principal'
 import { revealField } from '../../../services/fieldReveal'
 
 export const metadata = {
@@ -63,7 +64,7 @@ export async function POST(req: Request) {
     const limited = await checkRateLimit(
       rateLimiter,
       FIELD_REVEAL_RATE_LIMIT,
-      `${subject.tenantId}:${subject.userId}`,
+      `${subject.tenantId}:${resolveAccessSubjectPrincipalId(subject)}`,
       translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
       { failClosed: true },
     )

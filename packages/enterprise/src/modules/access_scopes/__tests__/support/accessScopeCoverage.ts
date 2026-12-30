@@ -140,7 +140,7 @@ export function findUncoveredQueryEngineRoutes(input: CoverageInput): string[] {
 }
 
 export function extractCommandIds(source: string, moduleId: string): string[] {
-  const pattern = new RegExp(`\\bid:\\s*['"](${escapeRegExp(moduleId)}\\.[a-z0-9_]+\\.[a-z0-9_]+)['"]`, 'g')
+  const pattern = new RegExp(`\\bid:\\s*['"](${escapeRegExp(moduleId)}\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+)['"]`, 'g')
   return sorted(Array.from(source.matchAll(pattern), (match) => match[1]))
 }
 

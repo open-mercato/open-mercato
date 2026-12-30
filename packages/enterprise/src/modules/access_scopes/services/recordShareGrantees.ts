@@ -23,6 +23,8 @@ const STAFF_TEAM_ENTITY_ID = 'staff:staff_team'
 export type GranteeDirectoryScope = {
   tenantId: string
   organizationIds: readonly string[] | null
+  /** Internal server-side label enrichment for already-verified shares only; never set on public HTTP requests. */
+  bypassScopeForLabelResolution?: boolean
 }
 
 export type GranteeTeamQuery = {
@@ -70,12 +72,14 @@ async function listUserGrantees(
   query: AccessScopeShareGranteeQuery,
 ): Promise<AccessScopeShareGranteeItem[]> {
   const filters: FilterQuery<User>[] = [{ tenantId: scope.tenantId }, { deletedAt: null }]
-  if (query.ids.length > 0) {
-    filters.push({ id: { $in: [...query.ids] } })
-  } else {
+  if (!scope.bypassScopeForLabelResolution) {
     if (scope.organizationIds) filters.push({ organizationId: { $in: [...scope.organizationIds] } })
     const superAdmins = await deps.superAdminUserIds(scope.tenantId)
     if (superAdmins.size > 0) filters.push({ id: { $nin: Array.from(superAdmins).sort(compareCodeUnits) } })
+  }
+  if (query.ids.length > 0) {
+    filters.push({ id: { $in: [...query.ids] } })
+  } else {
     const search = (query.search ?? '').trim()
     if (search.length > 0) {
       const tokenScope: SearchTokenScope = scope.organizationIds
@@ -114,7 +118,7 @@ async function listTeamGrantees(
   const byIds = query.ids.length > 0
   const teams = await deps.findTeams({
     tenantId: scope.tenantId,
-    organizationIds: byIds ? null : scope.organizationIds,
+    organizationIds: scope.bypassScopeForLabelResolution ? null : scope.organizationIds,
     ids: byIds ? query.ids : null,
     namePattern: byIds ? null : likePattern(query.search),
     limit: byIds ? query.ids.length : query.pageSize,
@@ -127,8 +131,9 @@ export async function listShareGrantees(
   scope: GranteeDirectoryScope,
   query: AccessScopeShareGranteeQuery,
 ): Promise<AccessScopeShareGranteeItem[]> {
-  const browsing = query.ids.length === 0
-  if (browsing && scope.organizationIds && scope.organizationIds.length === 0 && query.kind !== 'role') return []
+  if (!scope.bypassScopeForLabelResolution && scope.organizationIds && scope.organizationIds.length === 0 && query.kind !== 'role') {
+    return []
+  }
   if (query.kind === 'user') return listUserGrantees(deps, scope, query)
   if (query.kind === 'team') return listTeamGrantees(deps, scope, query)
   return listRoleGrantees(deps, scope, query)

@@ -37,6 +37,9 @@ export async function GET(req: Request) {
   }
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId: auth.tenantId })
+  if (scope.selectionRejected) {
+    return NextResponse.json({ items: [] })
+  }
   const items = await listShareGrantees(
     createGranteeDirectoryDeps(container),
     { tenantId: auth.tenantId, organizationIds: Array.isArray(scope.filterIds) ? scope.filterIds : null },

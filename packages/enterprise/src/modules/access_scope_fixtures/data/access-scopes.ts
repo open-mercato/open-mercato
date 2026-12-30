@@ -80,6 +80,14 @@ export const accessScopes: AccessScopeDeclarations = {
       commandIds: ['catalog.offers.create', 'catalog.offers.update', 'catalog.offers.delete'],
     }),
     defineCommandBinding({
+      entityId: 'catalog:catalog_product_unit_conversion',
+      commandIds: [
+        'catalog.product-unit-conversions.create',
+        'catalog.product-unit-conversions.update',
+        'catalog.product-unit-conversions.delete',
+      ],
+    }),
+    defineCommandBinding({
       entityId: SUGGESTION,
       commandIds: ['catalog.category_suggestions.accept', 'catalog.category_suggestions.reject'],
       action: 'update',

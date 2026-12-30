@@ -968,6 +968,24 @@
           "columnNames": [],
           "composite": false,
           "constraint": false,
+          "keyName": "access_scope_record_assignments_assignee_user_uidx",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"access_scope_record_assignments_assignee_user_uidx\" on \"access_scope_record_assignments\" (\"tenant_id\", \"entity_id\", \"record_id\", \"user_id\") where deleted_at is null and relation = 'assignee' and user_id is not null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "access_scope_record_assignments_assignee_team_uidx",
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"access_scope_record_assignments_assignee_team_uidx\" on \"access_scope_record_assignments\" (\"tenant_id\", \"entity_id\", \"record_id\", \"team_id\") where deleted_at is null and relation = 'assignee' and team_id is not null"
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
           "keyName": "access_scope_record_assignments_user_idx",
           "primary": false,
           "unique": false,

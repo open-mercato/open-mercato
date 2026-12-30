@@ -174,12 +174,17 @@ describe('GET /api/access_scopes/record-shares/grantees', () => {
     expect(ids((await call('kind=user&search=root')).body)).toEqual([])
   })
 
-  it('resolves ids tenant-wide and drops ids of another tenant', async () => {
+  it('M3: enforces organization scope and superadmin exclusion on ?ids= lookups while allowing internal label bypass', async () => {
     routeState.filterIds = [ORG_A]
-    expect(ids((await call(`kind=user&ids=${U_BOB},${U_OTHER_TENANT}`)).body)).toEqual([U_BOB])
-    expect(ids((await call(`kind=team&ids=${TEAM_B}&ids=${TEAM_X}`)).body)).toEqual([TEAM_B])
+    expect(ids((await call(`kind=user&ids=${U_ANNA},${U_BOB},${U_ROOT},${U_OTHER_TENANT}`)).body)).toEqual([U_ANNA])
+    expect(ids((await call(`kind=team&ids=${TEAM_A}&ids=${TEAM_B}&ids=${TEAM_X}`)).body)).toEqual([TEAM_A])
     expect(ids((await call(`kind=role&ids=${ROLE_SALES},${ROLE_OTHER}`)).body)).toEqual([ROLE_SALES])
-    expect(deps.superAdminUserIds).not.toHaveBeenCalled()
+    expect(deps.superAdminUserIds).toHaveBeenCalled()
+
+    // Empty org scope blocks user/team ?ids= lookups too
+    routeState.filterIds = []
+    expect(ids((await call(`kind=user&ids=${U_ANNA}`)).body)).toEqual([])
+    expect(ids((await call(`kind=team&ids=${TEAM_A}`)).body)).toEqual([])
   })
 
   it('searches teams and roles by name inside the caller tenant', async () => {

@@ -389,6 +389,7 @@ export class ScimService {
       const em = this.em.fork()
       const identity = await em.findOne(SsoIdentity, {
         id: identityId,
+        tenantId: scope.tenantId,
         ssoConfigId: scope.ssoConfigId,
         organizationId: scope.organizationId,
         deletedAt: null,
@@ -407,6 +408,7 @@ export class ScimService {
         const candidates: FilterQuery<SsoIdentity>[] = [{ externalId: change.ref }]
         if (UUID_PATTERN.test(change.ref)) candidates.unshift({ id: change.ref })
         const manager = await em.findOne(SsoIdentity, {
+          tenantId: scope.tenantId,
           ssoConfigId: scope.ssoConfigId,
           organizationId: scope.organizationId,
           deletedAt: null,
