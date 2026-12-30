@@ -27,6 +27,7 @@ import {
   FormInvitation,
   FormVersion,
 } from '../data/entities'
+import { publicDistributionSlugSchema } from '../data/validators'
 import type { CompiledFormVersion } from './form-version-compiler'
 import type { SubmissionService, SubmissionViewModel } from './submission-service'
 import type { StructuredLogger } from '../lib/log-redaction'
@@ -157,9 +158,11 @@ export class DistributionService {
   async getEmbedPolicyBySlug(
     slug: string,
   ): Promise<{ frameAncestors: string; embeddable: boolean }> {
+    const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+    if (!parsedSlug.success) return { frameAncestors: "frame-ancestors 'none'", embeddable: false }
     const em = this.emFactory()
     const distribution = await em.findOne(FormDistribution, {
-      publicSlug: slug,
+      publicSlug: parsedSlug.data,
       deletedAt: null,
     })
     if (!distribution) return { frameAncestors: "frame-ancestors 'none'", embeddable: false }
@@ -175,9 +178,13 @@ export class DistributionService {
   // --------------------------------------------------------------------------
 
   async resolveBySlug(slug: string): Promise<{ distribution: FormDistribution }> {
+    const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+    if (!parsedSlug.success) {
+      throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
+    }
     const em = this.emFactory()
     const distribution = await em.findOne(FormDistribution, {
-      publicSlug: slug,
+      publicSlug: parsedSlug.data,
       deletedAt: null,
     })
     if (!distribution) {

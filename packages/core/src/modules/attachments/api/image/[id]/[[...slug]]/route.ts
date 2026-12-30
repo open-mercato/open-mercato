@@ -26,6 +26,8 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('attachments').child({ component: 'image' })
 
+const attachmentIdSchema = z.string().uuid()
+
 const querySchema = z.object({
   width: z.coerce.number().int().min(1).max(4000).optional(),
   height: z.coerce.number().int().min(1).max(4000).optional(),
@@ -40,10 +42,13 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string; slug?: string[] | undefined }> }
 ) {
-  const auth = await getAuthFromRequest(req)
   const { id } = await context.params
   if (!id) {
     return NextResponse.json({ error: 'Attachment id is required' }, { status: 400 })
+  }
+  const parsedId = attachmentIdSchema.safeParse(id)
+  if (!parsedId.success) {
+    return NextResponse.json({ error: 'Invalid attachment id' }, { status: 400 })
   }
   const parsedQuery = querySchema.safeParse(
     Object.fromEntries(new URL(req.url).searchParams.entries())
@@ -53,6 +58,7 @@ export async function GET(
   }
   const { width, height, cropType } = parsedQuery.data
 
+  const auth = await getAuthFromRequest(req)
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const storageDriverFactory =
@@ -63,7 +69,7 @@ export async function GET(
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
-  const findFilter: Record<string, unknown> = { id }
+  const findFilter: Record<string, unknown> = { id: parsedId.data }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
     const scopedBranch: Record<string, unknown> = {}
     if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
