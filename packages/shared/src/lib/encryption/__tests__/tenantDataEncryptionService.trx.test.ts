@@ -119,7 +119,9 @@ describe('TenantDataEncryptionService Kysely trx routing & memo isolation (#1199
       { trx },
     )
     expect(encrypted.secret).not.toBe('classified')
-    expect(decryptWithAesGcm(String(encrypted.secret), fixedKey)).toBe('classified')
+    expect(decryptWithAesGcm(String(encrypted.secret), fixedKey, {
+      aad: { tenantId, entityId, field: 'secret', recordId: '1' },
+    })).toBe('classified')
 
     const decrypted = await service.decryptEntityPayload(
       entityId,
@@ -146,7 +148,9 @@ describe('TenantDataEncryptionService Kysely trx routing & memo isolation (#1199
       decision,
       { trx },
     )
-    expect(decryptWithAesGcm(String(sealed.secret), fixedKey)).toBe('next-value')
+    expect(decryptWithAesGcm(String(sealed.secret), fixedKey, {
+      aad: { tenantId, entityId, field: 'secret' },
+    })).toBe('next-value')
 
     // All five calls reused the single transaction-keyed memo entry on trx; em.execute was never called.
     expect(executed).toHaveLength(1)

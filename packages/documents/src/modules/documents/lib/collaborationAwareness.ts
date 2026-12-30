@@ -9,7 +9,7 @@ const MAX_AWARENESS_NAME_LENGTH = 120
 
 function isEncryptedAwarenessName(value: string): boolean {
   const parts = value.split(':')
-  return parts.length === 4 && parts[3] === 'v1'
+  return (parts.length === 4 && parts[3] === 'v1') || (parts.length === 5 && parts[4] === 'v2')
 }
 
 function hashString(value: string): number {

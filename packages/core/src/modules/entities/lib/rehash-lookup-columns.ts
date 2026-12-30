@@ -1,6 +1,11 @@
 import type { EntityMetadata } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { decryptWithAesGcm, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import {
+  decryptEntityFieldWithAesGcm,
+  isEncryptedPayloadShape,
+  lookupHashCandidates,
+  type AesGcmAadContext,
+} from '@open-mercato/shared/lib/encryption/aes'
 import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -51,14 +56,15 @@ async function readLookupSource(
   encryption: EncryptionReader,
   keyId: string | null,
   location: string,
+  aadContext: AesGcmAadContext,
 ): Promise<string | undefined> {
   if (typeof stored !== 'string') return JSON.stringify(stored)
-  if (!stored.endsWith(':v1') || stored.split(':').length !== 4) return stored
+  if (!isEncryptedPayloadShape(stored)) return stored
   const deks = await resolveServiceReadDeks(encryption, keyId)
   if (!deks.length) throw new Error(`[internal] No data-encryption key is available for ${location}. Restore key access and retry.`)
   for (const dek of deks) {
-    const plaintext = decryptWithAesGcm(stored, dek.key)
-    if (plaintext !== null) return decryptWithAesGcm(plaintext, dek.key) ?? plaintext
+    const plaintext = decryptEntityFieldWithAesGcm(stored, dek.key, aadContext)
+    if (plaintext !== null) return decryptEntityFieldWithAesGcm(plaintext, dek.key, aadContext) ?? plaintext
   }
   throw new Error(`[internal] Cannot decrypt ${location} during lookup rehashing. Restore the correct data-encryption key and retry.`)
 }
@@ -123,7 +129,12 @@ async function rehashEntity(
         let matched = false
         for (const source of sources) {
           if (row[source] == null) continue
-          const plaintext = await readLookupSource(row[source], encryption, keyId, `${entityId}.${source}`)
+          const plaintext = await readLookupSource(row[source], encryption, keyId, `${entityId}.${source}`, {
+            tenantId: keyId,
+            entityId,
+            field: source,
+            recordId: row[primaryKey] != null ? String(row[primaryKey]) : null,
+          })
           if (plaintext === undefined) continue
           const candidates = lookupHashCandidates(plaintext)
           if (typeof previous !== 'string' || !candidates.includes(previous)) continue

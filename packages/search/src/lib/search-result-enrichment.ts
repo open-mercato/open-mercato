@@ -5,7 +5,8 @@ export function looksLikeEncryptedSearchValue(value: unknown): boolean {
   if (!value.includes(':')) return false
 
   const parts = value.split(':')
-  return parts.length >= 3 && parts[parts.length - 1] === 'v1'
+  const version = parts[parts.length - 1]
+  return parts.length >= 3 && (version === 'v1' || version === 'v2')
 }
 
 export function needsSearchResultEnrichment(result: SearchResult): boolean {

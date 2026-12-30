@@ -6,7 +6,7 @@ import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
-import { decryptWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, encryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -270,7 +270,9 @@ describeWithPostgres('Vault-only cold reads while Vault refuses the tenant key r
       const ciphertext = String(stored.display_name)
       const vaultKey = vault?.keyFor(scope.tenantId)
       expect(ciphertext).not.toBe(displayName)
-      expect(vaultKey && decryptWithAesGcm(ciphertext, vaultKey)).toBe(displayName)
+      expect(vaultKey && decryptEntityFieldWithAesGcm(ciphertext, vaultKey, {
+        tenantId: scope.tenantId, entityId: 'customers:customer_entity', field: 'display_name', recordId: id,
+      })).toBe(displayName)
 
       vault?.setMode(mode)
       const refused = await startAppProcess()

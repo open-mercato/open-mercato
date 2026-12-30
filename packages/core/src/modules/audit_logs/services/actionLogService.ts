@@ -20,7 +20,7 @@ import {
   type ActionLogFilterType,
   deriveActionLogProjection,
 } from '@open-mercato/core/modules/audit_logs/lib/projections'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDek } from '@open-mercato/shared/lib/encryption/kms'
 import { canResolveServiceReadDeks, resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -394,7 +394,7 @@ export class ActionLogService {
       const deks = await resolveServiceReadDeks(this.tenantEncryptionService, tenantId)
       const deepDecrypt = (value: unknown): unknown => {
         if (!deks.length) return value
-        if (typeof value === 'string' && value.split(':').length === 4 && value.endsWith(':v1')) {
+        if (typeof value === 'string' && isEncryptedPayloadShape(value)) {
           for (const dek of deks) {
             const decrypted = decryptWithAesGcm(value, dek.key)
             if (decrypted !== null) return parseDecryptedFieldValue(decrypted)

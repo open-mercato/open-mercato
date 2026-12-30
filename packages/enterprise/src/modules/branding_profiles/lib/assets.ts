@@ -13,7 +13,7 @@ export const BRANDING_COMMAND_IDS = [
 ] as const
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ENCRYPTED_VALUE_REGEX = /^[^:]+:[^:]+:[^:]+:v1$/
+const ENCRYPTED_VALUE_REGEX = /^(?:[^:]+:[^:]*:[^:]+:v1|[A-Za-z0-9._-]{1,32}:[^:]+:[^:]*:[^:]+:v2)$/
 const CLEANUP_BATCH_SIZE = 32
 const MAX_CLEANUP_BATCHES = 4
 const CLEANUP_BUDGET_MS = 250

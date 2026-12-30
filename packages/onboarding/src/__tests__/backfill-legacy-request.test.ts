@@ -157,7 +157,7 @@ describe('backfilled legacy onboarding request (#3876)', () => {
     await backfillRow(makeEncryptionService(em), row)
 
     for (const value of [row.email, row.firstName, row.lastName, row.organizationName, row.passwordHash]) {
-      expect(value).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
+      expect(value).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/)
     }
     expect(lookupHashCandidates(LEGACY_EMAIL)).toContain(row.emailHash)
   })

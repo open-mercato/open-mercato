@@ -82,7 +82,7 @@ it('adds hash rules to the persisted policies while preserving custom fields and
     ['customers:customer_company_profile', 'domain', 'domain_hash', '  WWW.Example.COM  '],
   ]) {
     const result = await service.encryptEntityPayload(entityId, { [field]: plaintext }, tenantId, organizationId)
-    expect(decryptWithAesGcm(String(result[field]), key)).toBe(plaintext)
+    expect(decryptWithAesGcm(String(result[field]), key, { aad: { tenantId, entityId, field } })).toBe(plaintext)
     expect(result[hashField]).toBe(hashForLookup(plaintext))
     expect(result[hashField]).toMatch(/^v2:/)
     expect(result[hashField]).not.toBe(hashForLookup(plaintext, `${entityId}:${field}`))
@@ -179,6 +179,6 @@ it('seals new CRM values without persisting unkeyed lookups on a keyless Vault c
   })
 
   const result = await service.encryptEntityPayload(entityId, { domain: 'example.test' }, tenantId, organizationId)
-  expect(decryptWithAesGcm(String(result.domain), key)).toBe('example.test')
+  expect(decryptWithAesGcm(String(result.domain), key, { aad: { tenantId, entityId, field: 'domain' } })).toBe('example.test')
   expect(result.domain_hash).toBeNull()
 })

@@ -212,7 +212,7 @@ describe('tenant-less entity encryption delegation', () => {
       expect.any(Object),
       { tenantId: null, organizationId: null },
       expect.objectContaining({ writeDek }),
-      { em: {} },
+      { em: {}, recordId: null, rejectPreEncrypted: true },
     )
     expect(entity.secret).toBe('encrypted')
     expect(changeSet.payload.secret).toBe('encrypted')

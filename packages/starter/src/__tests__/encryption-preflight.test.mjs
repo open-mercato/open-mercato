@@ -307,6 +307,71 @@ test('system-scoped onboarding keeps its system key after tenant assignment', as
   assert.deepEqual(input.keyReads, ['system:onboarding:onboarding_request'])
 })
 
+test('authenticates v2 AAD-bound entity envelopes using encryption_maps and fails closed on wrong key or tampered record binding', async () => {
+  const recordId = '00000000-0000-4000-8000-000000000099'
+  const otherRecordId = '00000000-0000-4000-8000-000000000098'
+  const entityId = 'customers:customer_entity'
+  const v2Sealed = encryptWithAesGcm('v2-secret', correct, {
+    version: 'v2',
+    aad: { tenantId: tenant, entityId, field: 'description', recordId },
+  }).raw
+  const makeClient = (rowRecordId) => {
+    let fetched = false
+    return {
+      async query(sql) {
+        if (sql.includes('FROM pg_class')) {
+          return {
+            rows: [
+              { schema: 'public', name: 'encryption_maps', kind: 'r', rls: false, column: 'entity_id', type: 'text', builtin_type: true },
+              { schema: 'public', name: 'encryption_maps', kind: 'r', rls: false, column: 'fields_json', type: 'jsonb', builtin_type: true },
+              { schema: 'public', name: 'customer_entities', kind: 'r', rls: false, column: 'id', type: 'uuid', builtin_type: true },
+              { schema: 'public', name: 'customer_entities', kind: 'r', rls: false, column: 'tenant_id', type: 'uuid', builtin_type: true },
+              { schema: 'public', name: 'customer_entities', kind: 'r', rls: false, column: 'description', type: 'text', builtin_type: true },
+            ],
+          }
+        }
+        if (sql.includes('FROM "public"."encryption_maps"') && sql.includes('SELECT DISTINCT')) {
+          return { rows: [{ entity_id: entityId, fields_json: [{ field: 'description' }] }] }
+        }
+        if (sql.startsWith('SELECT EXISTS')) return { rows: [{ populated: !sql.includes('encryption_maps') }] }
+        if (sql.includes('SELECT DISTINCT tenant_id')) return { rows: [{ scope: tenant }] }
+        if (sql.startsWith('FETCH')) {
+          const rows = fetched ? [] : [{ record: { id: rowRecordId, tenant_id: tenant, description: v2Sealed } }]
+          fetched = true
+          return { rows }
+        }
+        return { rows: [] }
+      },
+    }
+  }
+  const kms = (key) => ({ async getTenantDek() { return { key } } })
+  assert.equal(await inspectEncryptionCompatibility({
+    client: makeClient(recordId),
+    kms: kms(correct),
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: id => `system:${id}`,
+  }), 'verified')
+  await assert.rejects(inspectEncryptionCompatibility({
+    client: makeClient(recordId),
+    kms: kms(wrong),
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: id => `system:${id}`,
+  }))
+  await assert.rejects(inspectEncryptionCompatibility({
+    client: makeClient(otherRecordId),
+    kms: kms(correct),
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: id => `system:${id}`,
+  }))
+
+  const onboardingV2 = encryptWithAesGcm('founder@example.com', correct, {
+    version: 'v2',
+    aad: { tenantId: 'system:onboarding:onboarding_request', entityId: 'onboarding:onboarding_request', field: 'email', recordId },
+  }).raw
+  const onboardingInput = fixture([{ id: recordId, tenant_id: tenant, email: onboardingV2 }], { table: 'onboarding_requests' })
+  assert.equal(await inspectEncryptionCompatibility(onboardingInput), 'verified')
+})
+
 test('empty, plaintext-only and unavailable KMS have distinct safe outcomes', async () => {
   assert.equal(await inspectEncryptionCompatibility(fixture([])), 'empty')
   assert.equal(await inspectEncryptionCompatibility(fixture([{ tenant_id: tenant, value: 'plain' } ])), 'plaintext-only')

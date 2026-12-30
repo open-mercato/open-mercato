@@ -20,6 +20,12 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_FALLBACK,
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_KEY,
+  inspectRequestForEncryptedPayload,
+} from '@open-mercato/shared/lib/encryption/payloadGuard'
+import {
   getTelemetryRuntime,
   hasTelemetryHttpObserver,
   hasTelemetryMetricConsumer,
@@ -1163,6 +1169,24 @@ async function routeAdmittedRequest(
           return rateLimitError
         }
       }
+    }
+
+    if (await inspectRequestForEncryptedPayload(req, method)) {
+      const rejectedResponse = NextResponse.json(
+        {
+          error: t(ENCRYPTED_PAYLOAD_INPUT_ERROR_KEY, ENCRYPTED_PAYLOAD_INPUT_ERROR_FALLBACK),
+          code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+        },
+        { status: 400 },
+      )
+      await emitLifecycleEvent(applicationLifecycleEvents.requestCompleted, {
+        ...receivedPayload,
+        status: rejectedResponse.status,
+        userId: auth?.sub ?? null,
+        tenantId: verifiedTenantId ?? auth?.tenantId ?? null,
+        durationMs: Date.now() - startedAt,
+      })
+      return rejectedResponse
     }
 
     try {

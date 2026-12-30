@@ -4,7 +4,7 @@ import { hasRoutedReadsInScope } from '@open-mercato/shared/lib/db/read-routing'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -1222,12 +1222,17 @@ export class WidgetDataService {
       const organizationId = this.resolveOrganizationId(scope)
       const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(scope.tenantId) : []
 
-      const readColumn = async (column: string, raw: string | null | undefined, rowOrgId: string | null): Promise<string | null> => {
+      const readColumn = async (
+        column: string,
+        raw: string | null | undefined,
+        rowOrgId: string | null,
+        rowId?: string | null,
+      ): Promise<string | null> => {
         let value = raw ?? null
         if (entityId && isEncryptedReadEnabled(encryptionService) && value != null) {
           const decrypted = await encryptionService.decryptEntityPayload(
             entityId,
-            { [column]: value },
+            rowId ? { id: rowId, [column]: value } : { [column]: value },
             scope.tenantId,
             rowOrgId,
           )
@@ -1247,9 +1252,9 @@ export class WidgetDataService {
       const labelMap = new Map<string, string>()
       for (const row of labelRows as Array<{ id: string; label: string | null; fallback_label?: string | null; tenant_id?: string | null; organization_id?: string | null }>) {
         const rowOrgId = row.organization_id ?? organizationId ?? null
-        let labelValue = await readColumn(labelColumn, row.label, rowOrgId)
+        let labelValue = await readColumn(labelColumn, row.label, rowOrgId, row.id)
         if ((labelValue == null || labelValue === '') && fallbackColumn) {
-          labelValue = await readColumn(fallbackColumn, row.fallback_label, rowOrgId)
+          labelValue = await readColumn(fallbackColumn, row.fallback_label, rowOrgId, row.id)
         }
 
         if (row.id && labelValue != null && labelValue !== '') {
@@ -1320,8 +1325,7 @@ export class WidgetDataService {
   }
 
   private isEncryptedPayload(value: string): boolean {
-    const parts = value.split(':')
-    return parts.length === 4 && parts[3] === 'v1'
+    return isEncryptedPayloadShape(value)
   }
 
   private decryptWithDeks(value: string, deks: readonly TenantDek[]): string | null {

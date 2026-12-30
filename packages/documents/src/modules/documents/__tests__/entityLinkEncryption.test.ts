@@ -62,7 +62,7 @@ describe('DocumentEntityLink label encryption', () => {
     )
 
     expect(encrypted.label_snapshot).not.toBe(LABEL)
-    expect(String(encrypted.label_snapshot)).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
+    expect(String(encrypted.label_snapshot)).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/)
     expect(encrypted.href_snapshot).toBe('/backend/catalog/products/33333333-3333-4333-8333-333333333333')
 
     await expect(service.decryptEntityPayload(
@@ -180,7 +180,7 @@ describe('DocumentEntityLink label encryption', () => {
     } as never)
 
     expect(changeSet.payload.label_snapshot).not.toBe(LABEL)
-    expect(String(changeSet.payload.label_snapshot)).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
+    expect(String(changeSet.payload.label_snapshot)).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/)
     expect(changeSet.payload.href_snapshot).toBe(entity.hrefSnapshot)
     await expect(service.decryptEntityPayload(
       'documents:document_entity_link',

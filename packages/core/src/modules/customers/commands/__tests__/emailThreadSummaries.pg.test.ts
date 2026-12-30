@@ -5,7 +5,7 @@ import { PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer } from 'awilix'
 import type { StartedTestContainer } from 'testcontainers'
 import { CommandBus, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
@@ -570,7 +570,9 @@ describeWithPostgres('customers.email_thread_summaries.create against PostgreSQL
     expect(rows[0].summary).not.toBe(SUMMARY_TEXT)
     expect(rows[0].summary).not.toContain('ZXQ-MARKER')
     expect(isEncryptedPayloadShape(rows[0].summary)).toBe(true)
-    expect(decryptWithAesGcm(rows[0].summary, DEK)).toBe(SUMMARY_TEXT)
+    expect(decryptEntityFieldWithAesGcm(rows[0].summary, DEK, {
+      tenantId: scope.tenantId, entityId: SUMMARY_ENTITY_TYPE, field: 'summary', recordId: String(result.id),
+    })).toBe(SUMMARY_TEXT)
     expect(rows[0].sentiment).toBe(SENTIMENT)
     expect(JSON.stringify(rows)).not.toContain('ZXQ-MARKER')
     expect(JSON.stringify(loggedActions)).not.toContain('ZXQ-MARKER')

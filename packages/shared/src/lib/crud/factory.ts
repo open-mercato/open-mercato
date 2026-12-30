@@ -69,6 +69,12 @@ import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { resolveEncryptionWriteHttpError } from '../encryption/encryptionWriteHttpError'
+import {
+  containsEncryptedPayloadShape,
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_FALLBACK,
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_KEY,
+} from '../encryption/payloadGuard'
 import { requireServiceWriteDek, type WriteKeyService } from '../encryption/serviceKeys'
 import { guardWriteBody, withIgnoredFieldsReport, type CrudWriteGuardConfig } from './write-payload'
 export type { CrudWriteGuardConfig } from './write-payload'
@@ -3493,11 +3499,22 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
 
   async function executeCreate(request: Request, rawAuth: AuthContext, requestCtx: CrudCtx, useCommand: boolean) {
     try {
+      const rawBody = await readJsonSafe<Record<string, unknown>>(request, {})
+      if (containsEncryptedPayloadShape(rawBody)) {
+        const { translate } = await resolveTranslations()
+        return json(
+          {
+            error: translate(ENCRYPTED_PAYLOAD_INPUT_ERROR_KEY, ENCRYPTED_PAYLOAD_INPUT_ERROR_FALLBACK),
+            code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+          },
+          { status: 400 },
+        )
+      }
       const body = await stripUnchangedFieldsForWrite(
         request,
         requestCtx,
         'POST',
-        await readJsonSafe<Record<string, unknown>>(request, {}),
+        rawBody,
       )
       let interceptorRequestPayload: InterceptorRequest | null = null
       let interceptorMetadata: Record<string, Record<string, unknown> | undefined> = {}
@@ -3835,11 +3852,22 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       if (updateSelectionRejected) return updateSelectionRejected
       const emptyScope = await rejectEmptyWriteScope(ctx, 'update')
       if (emptyScope) return emptyScope
+      const rawBody = await request.json().catch(() => ({}))
+      if (containsEncryptedPayloadShape(rawBody)) {
+        const { translate } = await resolveTranslations()
+        return json(
+          {
+            error: translate(ENCRYPTED_PAYLOAD_INPUT_ERROR_KEY, ENCRYPTED_PAYLOAD_INPUT_ERROR_FALLBACK),
+            code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+          },
+          { status: 400 },
+        )
+      }
       const body = await stripUnchangedFieldsForWrite(
         request,
         ctx,
         'PUT',
-        dropUnchangedMaskedFields(ctx, await request.json().catch(() => ({}))),
+        dropUnchangedMaskedFields(ctx, rawBody),
       )
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       const updateContext = ctx as AuthenticatedUpdateContext

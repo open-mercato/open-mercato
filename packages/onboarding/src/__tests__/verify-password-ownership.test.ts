@@ -238,9 +238,9 @@ describe('onboarding verification password ownership (#13918)', () => {
       lastName: 'Real',
       organizationName: 'Owner Workspace',
     })
-    expect((persistedDetails as Record<string, string>).firstName).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
-    expect((persistedDetails as Record<string, string>).lastName).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
-    expect((persistedDetails as Record<string, string>).organizationName).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/)
+    expect((persistedDetails as Record<string, string>).firstName).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/)
+    expect((persistedDetails as Record<string, string>).lastName).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/)
+    expect((persistedDetails as Record<string, string>).organizationName).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/)
 
     expect(setupInitialTenant).toHaveBeenCalledWith(manager, expect.objectContaining({
       orgName: 'Owner Workspace',

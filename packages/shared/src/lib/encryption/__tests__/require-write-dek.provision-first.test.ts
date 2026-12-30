@@ -125,7 +125,9 @@ describe('requireWriteDek with provisionFirst (a brand-new tenant)', () => {
 
       const sealed = await service.encryptEntityPayload(ENTITY_ID, { secret: 'hello' }, tenantId)
 
-      expect(decryptWithAesGcm(String(sealed.secret), vault.keyFor(tenantId)!)).toBe('hello')
+      expect(decryptWithAesGcm(String(sealed.secret), vault.keyFor(tenantId)!, {
+        aad: { tenantId, entityId: ENTITY_ID, field: 'secret' },
+      })).toBe('hello')
       expect(vault.keyRequests()).toBe(requestsAfterProvisioning)
     })
 

@@ -48,7 +48,7 @@ async function decryptRecipients(
   for (const row of rows) {
     if (typeof row.id !== 'string' || typeof row.email !== 'string' || !row.email) continue
     const decrypted = encryption
-      ? await encryption.decryptEntityPayload(CUSTOMER_USER_ENTITY_ID, { email: row.email }, context.tenantId, context.organizationId)
+      ? await encryption.decryptEntityPayload(CUSTOMER_USER_ENTITY_ID, { email: row.email }, context.tenantId, context.organizationId, { recordId: row.id })
       : { email: row.email }
     const email = decrypted.email
     if (typeof email === 'string' && email.includes('@')) {

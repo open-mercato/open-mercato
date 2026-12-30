@@ -106,14 +106,15 @@ describe('characterization: writes with no usable key', () => {
     const kms = vaultOnlyKms({ [tenantA]: keyA })
     const { service } = buildService(kms)
     const sealed = await service.encryptEntityPayload(ENTITY_ID, { secret: 'first' }, tenantA)
-    expect(decryptWithAesGcm(String(sealed.secret), keyA)).toBe('first')
+    const aadA = { tenantId: tenantA, entityId: ENTITY_ID, field: 'secret' }
+    expect(decryptWithAesGcm(String(sealed.secret), keyA, { aad: aadA })).toBe('first')
 
     await expect(service.encryptEntityPayload(ENTITY_ID, { secret: 'b-value' }, tenantB))
       .rejects.toMatchObject({ status: 503 })
     expect(kms.isHealthy()).toBe(false)
 
     const afterMiss = await service.encryptEntityPayload(ENTITY_ID, { secret: 'second' }, tenantA)
-    expect(decryptWithAesGcm(String(afterMiss.secret), keyA)).toBe('second')
+    expect(decryptWithAesGcm(String(afterMiss.secret), keyA, { aad: aadA })).toBe('second')
   })
 
   it('update: loaded with no key, flushed with a read key and no write key, an unrelated edit leaves the encrypted field sealed', async () => {

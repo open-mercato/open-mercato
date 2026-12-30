@@ -77,7 +77,7 @@ async function readPendingRequestAtRest(email: string): Promise<PendingRequestAt
 }
 
 function expectEncryptedPayload(value: string): void {
-  expect(value).toMatch(/^[^:]+:[^:]+:[^:]+:v1$/);
+  expect(value).toMatch(/^[^:]+:[^:]+:[^:]+:[^:]+:v2$/);
 }
 
 async function readCompletedRequest(requestId: string): Promise<OnboardingRequestRow> {

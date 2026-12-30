@@ -299,7 +299,7 @@ describe('auth rotate-encryption-key CLI', () => {
         .rejects.toThrow('2 auth user email(s) could not be rotated')
 
       expect(encryptEntityPayload).toHaveBeenCalledTimes(1)
-      expect(encryptEntityPayload).toHaveBeenCalledWith('auth:user', { email: 'old@example.com' }, 'tenant-1', 'org-1')
+      expect(encryptEntityPayload).toHaveBeenCalledWith('auth:user', { email: 'old@example.com' }, 'tenant-1', 'org-1', { recordId: 'old-user' })
       expect(execute).toHaveBeenCalledTimes(3)
       const output = [...log.mock.calls, ...warn.mock.calls].flat().join('\n')
       expect(output).toContain('broken-1')

@@ -6,7 +6,7 @@ import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/email
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { createDerivedKeyKmsService, createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/lib/encryption/kms'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import type { Module } from '@open-mercato/shared/modules/registry'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { setupInitialTenant } from '@open-mercato/core/modules/auth/lib/setup-app'
@@ -152,10 +152,12 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
         const key = vault?.keyFor(tenantId)
         expect(key).toEqual(expect.any(String))
         const rows = await orm!.em.getConnection().execute(
-          'select email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
+          'select id, email, password_hash, is_confirmed from users where tenant_id = ? and organization_id = ?',
           [tenantId, organizationId],
         )
-        return new Map(rows.map((row) => [decryptWithAesGcm(String(row.email), key!), row]))
+        return new Map(rows.map((row) => [decryptEntityFieldWithAesGcm(String(row.email), key!, {
+          tenantId, entityId: 'auth:user', field: 'email', recordId: String(row.id),
+        }), row]))
       }
 
       const accounts = await readAccounts(current)
@@ -293,8 +295,10 @@ describeWithPostgres('setupInitialTenant provisions the key before its first tra
     expect(key).toEqual(expect.any(String))
     const derived = await createDerivedKeyKmsService('setup-fallback-secret').getTenantDek(result.tenantId)
     expect(key).not.toBe(derived?.key)
-    const [row] = await orm!.em.getConnection().execute('select email from users where tenant_id = ?', [result.tenantId])
-    expect(decryptWithAesGcm(String(row.email), key!)).toBe(setup.primaryUser.email)
+    const [row] = await orm!.em.getConnection().execute('select id, email from users where tenant_id = ?', [result.tenantId])
+    expect(decryptEntityFieldWithAesGcm(String(row.email), key!, {
+      tenantId: result.tenantId, entityId: 'auth:user', field: 'email', recordId: String(row.id),
+    })).toBe(setup.primaryUser.email)
   }, 60_000)
 
   it('with the env fallback key and Vault down, refuses under reject and writes no row and no derived key (Phase 3)', async () => {

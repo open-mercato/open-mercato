@@ -34,6 +34,7 @@ import {
   hashForLookup,
   TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
+  type AesGcmAadContext,
 } from '@open-mercato/shared/lib/encryption/aes'
 import {
   TenantDataEncryptionService,
@@ -421,11 +422,34 @@ class DerivedKeyKmsService implements KmsService {
   }
 }
 
-function decryptStrictWithReadDeks(payload: string, deks: readonly TenantDek[]): string {
+function isV2EnvelopeString(payload: string): boolean {
+  const parts = payload.split(':')
+  return parts.length === 5 && parts[4] === 'v2'
+}
+
+function decryptStrictWithReadDeks(
+  payload: string,
+  deks: readonly TenantDek[],
+  aadContext?: AesGcmAadContext,
+): string {
+  const useV2Aad = Boolean(aadContext) && isV2EnvelopeString(payload)
   let lastError: unknown = null
   for (const dek of deks) {
     try {
-      return decryptWithAesGcmStrict(payload, dek.key)
+      if (!useV2Aad) return decryptWithAesGcmStrict(payload, dek.key)
+      try {
+        return decryptWithAesGcmStrict(payload, dek.key, { aad: aadContext })
+      } catch (err) {
+        if (
+          err instanceof TenantDataEncryptionError
+          && err.code === TenantDataEncryptionErrorCode.AUTH_FAILED
+          && aadContext?.recordId != null
+          && String(aadContext.recordId).trim() !== ''
+        ) {
+          return decryptWithAesGcmStrict(payload, dek.key, { aad: { ...aadContext, recordId: null } })
+        }
+        throw err
+      }
     } catch (error: unknown) {
       if (!(error instanceof TenantDataEncryptionError) || error.code !== TenantDataEncryptionErrorCode.AUTH_FAILED) throw error
       lastError = error
@@ -434,12 +458,29 @@ function decryptStrictWithReadDeks(payload: string, deks: readonly TenantDek[]):
   throw lastError ?? new TenantDataEncryptionError(TenantDataEncryptionErrorCode.KMS_UNAVAILABLE, '[internal] No read key available')
 }
 
+function decryptWithEntityKey(
+  payload: string,
+  dek: TenantDek | null,
+  aadContext?: AesGcmAadContext,
+): string | null {
+  if (!dek?.key) return null
+  if (!aadContext || !isV2EnvelopeString(payload)) {
+    return decryptWithAesGcm(payload, dek.key)
+  }
+  const exact = decryptWithAesGcm(payload, dek.key, { aad: aadContext })
+  if (exact !== null) return exact
+  if (aadContext.recordId != null && String(aadContext.recordId).trim() !== '') {
+    return decryptWithAesGcm(payload, dek.key, { aad: { ...aadContext, recordId: null } })
+  }
+  return null
+}
+
 function decryptWithOldKey(
   payload: string,
   dek: TenantDek | null,
+  aadContext?: AesGcmAadContext,
 ): string | null {
-  if (!dek?.key) return null
-  return decryptWithAesGcm(payload, dek.key)
+  return decryptWithEntityKey(payload, dek, aadContext)
 }
 
 function resolveProperty(meta: any, field: string): { columnName: string | null; prop: any | null } {
@@ -987,6 +1028,7 @@ const rotateEncryptionKey: ModuleCli = {
       for (const originalRow of batch) {
         providers?.signal?.throwIfAborted()
         const row = decodeEncryptionRow(originalRow, columns)
+        const recordId = primaryKeys.length === 1 && row[primaryKeys[0]!] != null ? String(row[primaryKeys[0]!]) : null
         const payload: Record<string, unknown> = {}
         const updates: Record<string, unknown> = {}
         const lookupOverrides = new Map<string, string>()
@@ -1043,7 +1085,8 @@ const rotateEncryptionKey: ModuleCli = {
           for (const rule of fields) {
             const value = payload[rule.field]
             if (typeof value !== 'string' || !isCiphertext(value)) continue
-            const decrypted = decryptWithOldKey(value, oldDek)
+            const aadContext: AesGcmAadContext = { tenantId: keyId, entityId, field: rule.field, recordId }
+            const decrypted = decryptWithOldKey(value, oldDek, aadContext)
             if (decrypted !== null) {
               payload[rule.field] = providers ? parseRotationFieldValue(decrypted) : decrypted
               if (providers && rule.hashField) {
@@ -1057,7 +1100,7 @@ const rotateEncryptionKey: ModuleCli = {
             // already-encrypted check skips it. Otherwise no key we hold can open it, and
             // handing it to the encrypt path would abort the whole batch (#5951). Drop the
             // field so this row is reported and skipped instead.
-            if (currentDek && decryptWithAesGcm(value, currentDek.key) !== null) continue
+            if (currentDek && decryptWithEntityKey(value, currentDek, aadContext) !== null) continue
             delete payload[rule.field]
             if (rule.hashField) delete payload[rule.hashField]
             recordUnrecoverable(entityId, rule.field,
@@ -1083,7 +1126,7 @@ const rotateEncryptionKey: ModuleCli = {
           payload,
           scope.tenantId,
           scope.organizationId,
-          { createMissingDek: !dryRun },
+          { createMissingDek: !dryRun, recordId },
         )
         for (const rule of fields) {
           const resolved = resolveProperty(meta, rule.field)
@@ -1240,7 +1283,7 @@ async function findRotationMapGaps(
   aggregateAccessLogColumns: ReadonlyMap<string, readonly string[]>,
 ): Promise<string[]> {
   const missing: string[] = []
-  const envelope = '^[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v1$'
+  const envelope = '^(?:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v1|[A-Za-z0-9._-]{1,32}:[A-Za-z0-9+/]{16}:[A-Za-z0-9+/=]*:[A-Za-z0-9+/]{22}==:v2)$'
   for (const map of maps) {
     const meta = metadata.get(map.entityId)
     const hasOrganizationColumn = Boolean(resolveProperty(meta, 'organization_id').columnName)
@@ -1459,7 +1502,12 @@ async function runDecryptCheck(
           const rawValue = row[col]
           if (rawValue === null || rawValue === undefined) continue
           try {
-            decryptStrictWithReadDeks(String(rawValue), deks)
+            decryptStrictWithReadDeks(String(rawValue), deks, {
+              tenantId: mapMeta.tenantId,
+              entityId,
+              field: fieldRule.field,
+              recordId: row[pk] != null ? String(row[pk]) : null,
+            })
             rowHasEncrypted = true
           } catch (error: unknown) {
             if (isEncryptedPayloadShape(rawValue)) throw error
@@ -1629,7 +1677,12 @@ const decryptDatabase: ModuleCli = {
                 const rawValue = row[col]
                 if (rawValue === null || rawValue === undefined) continue
                 try {
-                  const decrypted = decryptStrictWithReadDeks(String(rawValue), deks)
+                  const decrypted = decryptStrictWithReadDeks(String(rawValue), deks, {
+                    tenantId,
+                    entityId,
+                    field: fieldRule.field,
+                    recordId: row[pk] != null ? String(row[pk]) : null,
+                  })
                   updates[col] = formatDecryptedValueForColumn(decrypted, Boolean(columns.get(col)))
                   rowDecrypted = true
                 } catch (error: unknown) {
@@ -1971,6 +2024,7 @@ const backfillSystemEncryption: ModuleCli = {
         for (const row of list) {
           entityRowsScanned += 1
           cursor = row[pkColumn]
+          const recordId = row[pkColumn] != null ? String(row[pkColumn]) : null
           const payload: Record<string, unknown> = {}
           const rotatedFields = new Set<string>()
           let hasWork = false
@@ -1985,11 +2039,12 @@ const backfillSystemEncryption: ModuleCli = {
             // ciphertext is left untouched, counted, and fails the run at the end.
             if (rawValue !== null && rawValue !== undefined && isEncryptedPayloadShape(rawValue)) {
               if (!oldKms) continue
+              const aadContext: AesGcmAadContext = { tenantId: keyId, entityId, field: rule.field, recordId }
               const activeDek = await loadCurrentDek()
-              if (activeDek?.key && decryptWithAesGcm(rawValue, activeDek.key) !== null) {
+              if (activeDek?.key && decryptWithEntityKey(rawValue, activeDek, aadContext) !== null) {
                 continue
               }
-              const decrypted = decryptWithOldKey(rawValue, oldDek)
+              const decrypted = decryptWithOldKey(rawValue, oldDek, aadContext)
               if (decrypted === null) {
                 recordUnreadable(entityId, rule.field)
                 continue
@@ -2022,7 +2077,7 @@ const backfillSystemEncryption: ModuleCli = {
             payload,
             null,
             null,
-            { createMissingDek: !dryRun },
+            { createMissingDek: !dryRun, recordId },
           )
           const updates: Record<string, unknown> = {}
           for (const rule of map.fields) {

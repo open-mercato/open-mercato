@@ -8,7 +8,7 @@ import { deleteUserIfExists } from '@open-mercato/core/helpers/integration/authF
 import { deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { createOrganizationInDb } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { defaultEncryptionMaps } from '@open-mercato/core/modules/auth/encryption'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService } from '@open-mercato/shared/lib/encryption/kms'
 
 export const integrationMeta = { requiredEnvVars: ['OM_TEST_VAULT_CONTAINER'] }
@@ -40,10 +40,11 @@ test('the People form, detail and CSV round-trip the Vault-encrypted email', asy
     const exported = await csv.text()
     expect(exported).toContain(email)
     expect(exported).not.toContain(':v1')
+    expect(exported).not.toContain(':v2')
 
     const { rows } = await db.query('SELECT primary_email, tenant_id FROM customer_entities WHERE id = $1', [personId])
     expect(rows).toHaveLength(1)
-    expect(rows[0].primary_email).toMatch(/:v1$/)
+    expect(rows[0].primary_email).toMatch(/:v2$/)
     // Only the Playwright worker switches selection. The web app keeps its explicit driver.
     const selector = process.env.OM_KMS_DRIVER
     expect(selector).toBe('open-mercato/vault')
@@ -51,7 +52,12 @@ test('the People form, detail and CSV round-trip the Vault-encrypted email', asy
     try {
       const dek = await createKmsService().getTenantDek(rows[0].tenant_id)
       if (!dek) throw new Error('Legacy Vault lookup returned no tenant key')
-      expect(decryptWithAesGcm(rows[0].primary_email, dek.key)).toBe(email)
+      expect(decryptEntityFieldWithAesGcm(rows[0].primary_email, dek.key, {
+        tenantId: rows[0].tenant_id,
+        entityId: 'customers:customer_entity',
+        field: 'primary_email',
+        recordId: personId,
+      })).toBe(email)
     } finally {
       process.env.OM_KMS_DRIVER = selector!
     }

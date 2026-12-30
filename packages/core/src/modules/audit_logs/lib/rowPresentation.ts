@@ -25,7 +25,7 @@ const previewFields = [
 function previewText(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
   const text = value.replace(/\s+/g, ' ').trim()
-  if (!text || text.endsWith(':v1')) return undefined
+  if (!text || text.endsWith(':v1') || text.endsWith(':v2')) return undefined
   return text.length > 120 ? `${text.slice(0, 119)}…` : text
 }
 

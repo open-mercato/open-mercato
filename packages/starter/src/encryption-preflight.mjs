@@ -16,7 +16,7 @@ const MAX_ROWS = 100_000
 const SAMPLE_ROWS_PER_SCOPE = 5
 const ENVELOPE_MARKER = '==:v'
 const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
-const ENVELOPE_CANDIDATE = new RegExp(`^${ENVELOPE_PATTERN}$`)
+const ENVELOPE_CANDIDATE = new RegExp(`^(?:[A-Za-z0-9._-]{1,64}:)?${ENVELOPE_PATTERN}$`)
 const OPAQUE_BINARY_COLUMNS = new Set([
   'document_contents.yjs_state',
   'document_versions.yjs_snapshot',
@@ -140,6 +140,13 @@ function byteBuffer(value) {
   return Buffer.from(value.slice(2), 'hex')
 }
 
+function toSnakeCaseField(field) {
+  return String(field)
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/[\s-]+/g, '_')
+    .toLowerCase()
+}
+
 export async function inspectEncryptionCompatibility({ client, kms, decrypt, resolveKeyId, loadForms, encryptionEnabled = true, searchEnabled = true, assertSearchTokenKeyConfigured, maxRows = MAX_ROWS, maxBytes = MAX_BYTES, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   let rowsRead = 0
   let bytesRead = 0
@@ -147,9 +154,66 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
   let applicationRows = 0
   const scopes = new Set()
   const keys = new Map()
+  const entityIdsByField = new Map()
+  const allEntityIds = new Set()
   let forms
   const getForms = async () => forms ??= await loadForms()
-  const inspectValue = async (value, keyId, depth = 0) => {
+  const candidateEntityIdsFor = (context) => {
+    const candidates = []
+    const seen = new Set()
+    const push = (id) => {
+      if (typeof id === 'string' && id && !seen.has(id)) {
+        seen.add(id)
+        candidates.push(id)
+      }
+    }
+    if (context?.tableName === 'onboarding_requests') {
+      push('onboarding:onboarding_request')
+    }
+    if (context?.fieldName) {
+      const normalizedField = toSnakeCaseField(context.fieldName)
+      const matched = entityIdsByField.get(normalizedField)
+      if (matched) {
+        for (const id of matched) push(id)
+      }
+    }
+    for (const id of allEntityIds) push(id)
+    return candidates
+  }
+  const decryptEnvelope = (value, keyId, deks, context) => {
+    for (const dek of deks) {
+      const plaintext = decrypt(value, dek.key)
+      if (plaintext !== null) return plaintext
+    }
+    if (!value.endsWith(':v2') || !context?.fieldName) return null
+    const candidates = candidateEntityIdsFor(context)
+    for (const dek of deks) {
+      for (const entityId of candidates) {
+        const bound = decrypt(value, dek.key, {
+          aad: {
+            tenantId: keyId,
+            entityId,
+            field: context.fieldName,
+            recordId: context.recordId ?? null,
+          },
+        })
+        if (bound !== null) return bound
+        if (context.recordId != null) {
+          const unboundRecord = decrypt(value, dek.key, {
+            aad: {
+              tenantId: keyId,
+              entityId,
+              field: context.fieldName,
+              recordId: null,
+            },
+          })
+          if (unboundRecord !== null) return unboundRecord
+        }
+      }
+    }
+    return null
+  }
+  const inspectValue = async (value, keyId, depth = 0, context = null) => {
     if (depth > 32) throw new Error(FAILURE)
     if (typeof value === 'string') {
       if (ENVELOPE_CANDIDATE.test(value)) {
@@ -163,23 +227,24 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
           if (!deks.length) throw new Error(FAILURE)
           keys.set(keyId, deks)
         }
-        let plaintext = null
-        for (const dek of deks) {
-          plaintext = decrypt(value, dek.key)
-          if (plaintext !== null) break
-        }
+        const plaintext = decryptEnvelope(value, keyId, deks, context)
         if (plaintext === null) throw new Error(FAILURE)
         ciphertexts += 1
-        await inspectValue(plaintext, keyId, depth + 1)
+        await inspectValue(plaintext, keyId, depth + 1, context)
       } else if (/^\s*[\[{]/.test(value)) {
         let parsed
         try { parsed = JSON.parse(value) } catch { return }
-        await inspectValue(parsed, keyId, depth + 1)
+        await inspectValue(parsed, keyId, depth + 1, context)
       }
     } else if (Array.isArray(value)) {
-      for (const item of value) await inspectValue(item, keyId, depth + 1)
+      for (const item of value) await inspectValue(item, keyId, depth + 1, context)
     } else if (value && typeof value === 'object') {
-      for (const item of Object.values(value)) await inspectValue(item, keyId, depth + 1)
+      for (const [entryKey, item] of Object.entries(value)) {
+        const nextContext = depth === 0
+          ? { tableName: context?.tableName ?? null, fieldName: entryKey, recordId: context?.recordId ?? null }
+          : context
+        await inspectValue(item, keyId, depth + 1, nextContext)
+      }
     }
   }
   await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
@@ -204,6 +269,29 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       inventory.get(id).columns.push(column.column)
       if (column.builtin_type) inventory.get(id).types.set(column.column, column.type)
       if (['bytea', '_bytea'].includes(column.type)) inventory.get(id).binary.push(column.column)
+    }
+    for (const [table, metadata] of inventory) {
+      if (metadata.name === 'encryption_maps' && metadata.columns.includes('entity_id')) {
+        const fieldsSelect = metadata.columns.includes('fields_json') ? `, ${quote('fields_json')}` : ''
+        const { rows: mapRows } = await client.query(`SELECT DISTINCT ${quote('entity_id')}${fieldsSelect} FROM ${table}`)
+        for (const mapRow of mapRows) {
+          const entityId = typeof mapRow?.entity_id === 'string' ? mapRow.entity_id : null
+          if (!entityId) continue
+          allEntityIds.add(entityId)
+          const rawFields = typeof mapRow?.fields_json === 'string'
+            ? (() => { try { return JSON.parse(mapRow.fields_json) } catch { return [] } })()
+            : mapRow?.fields_json
+          if (Array.isArray(rawFields)) {
+            for (const entry of rawFields) {
+              const fieldName = typeof entry?.field === 'string' ? entry.field : null
+              if (!fieldName) continue
+              const normalized = toSnakeCaseField(fieldName)
+              if (!entityIdsByField.has(normalized)) entityIdsByField.set(normalized, new Set())
+              entityIdsByField.get(normalized).add(entityId)
+            }
+          }
+        }
+      }
     }
     for (const [table, metadata] of inventory) {
       const presenceSql = metadata.name === 'search_token_backfill_state' && metadata.columns.includes('scope_key')
@@ -265,7 +353,11 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
             ciphertexts += 1
             delete record[column]
           }
-          await inspectValue(record, keyId)
+          await inspectValue(record, keyId, 0, {
+            tableName: metadata.name,
+            fieldName: null,
+            recordId: record.id ?? null,
+          })
         }
       }
       await client.query('CLOSE encryption_preflight')

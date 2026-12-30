@@ -115,8 +115,9 @@ describe('reads of values sealed with the env fallback key while Vault is config
     expect(decrypted).toEqual({ secret: 'sealed during the outage', note: 'sealed by vault' })
 
     const resealed = await service.encryptEntityPayload(entityId, decrypted, tenantId)
-    expect(decryptWithAesGcm(resealed.secret as string, vaultKey)).toBe('sealed during the outage')
-    expect(decryptWithAesGcm(resealed.secret as string, derived)).toBeNull()
+    const secretAad = { tenantId, entityId, field: 'secret' }
+    expect(decryptWithAesGcm(resealed.secret as string, vaultKey, { aad: secretAad })).toBe('sealed during the outage')
+    expect(decryptWithAesGcm(resealed.secret as string, derived, { aad: secretAad })).toBeNull()
   })
 
   it('re-seals a raw derived-sealed row under the Vault key when it is encrypted without a prior decrypt', async () => {
@@ -129,9 +130,10 @@ describe('reads of values sealed with the env fallback key while Vault is config
     const raw = { secret: encryptWithAesGcm('sealed during the outage', derived).value, note: vaultSealed }
 
     const encrypted = await service.encryptEntityPayload(entityId, raw, tenantId)
+    const secretAad = { tenantId, entityId, field: 'secret' }
 
-    expect(decryptWithAesGcm(encrypted.secret as string, vaultKey)).toBe('sealed during the outage')
-    expect(decryptWithAesGcm(encrypted.secret as string, derived)).toBeNull()
+    expect(decryptWithAesGcm(encrypted.secret as string, vaultKey, { aad: secretAad })).toBe('sealed during the outage')
+    expect(decryptWithAesGcm(encrypted.secret as string, derived, { aad: secretAad })).toBeNull()
     expect(encrypted.note).toBe(vaultSealed)
   })
 
@@ -168,9 +170,11 @@ describe('reads of values sealed with the env fallback key while Vault is config
     const changeSet: { payload: Record<string, unknown> } = { payload: { note: 'edited after recovery' } }
     await subscriber.beforeUpdate({ entity, meta, em, changeSet } as never)
 
-    expect(decryptWithAesGcm(changeSet.payload.secret as string, vaultKey)).toBe('sealed during the outage')
-    expect(decryptWithAesGcm(changeSet.payload.secret as string, derived)).toBeNull()
-    expect(decryptWithAesGcm(changeSet.payload.note as string, vaultKey)).toBe('edited after recovery')
+    const secretAad = { tenantId, entityId, field: 'secret' }
+    const noteAad = { tenantId, entityId, field: 'note' }
+    expect(decryptWithAesGcm(changeSet.payload.secret as string, vaultKey, { aad: secretAad })).toBe('sealed during the outage')
+    expect(decryptWithAesGcm(changeSet.payload.secret as string, derived, { aad: secretAad })).toBeNull()
+    expect(decryptWithAesGcm(changeSet.payload.note as string, vaultKey, { aad: noteAad })).toBe('edited after recovery')
   })
 
   it('keeps a value that no read key opens as stored, and an empty derived-sealed value as empty', async () => {
