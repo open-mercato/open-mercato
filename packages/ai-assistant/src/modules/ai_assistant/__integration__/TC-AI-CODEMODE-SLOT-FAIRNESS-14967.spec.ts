@@ -81,6 +81,7 @@ test.describe('TC-AI-CODEMODE-SLOT-FAIRNESS-14967: Code Mode multi-tenant slot f
     const createdRoles: string[] = [];
     const createdOrganizations: string[] = [];
     const createdTenants: string[] = [];
+    let pendingHeldCalls: Promise<unknown> | null = null;
 
     const createTenantWithUsers = async (
       label: string,
@@ -160,6 +161,7 @@ test.describe('TC-AI-CODEMODE-SLOT-FAIRNESS-14967: Code Mode multi-tenant slot f
       const allHeldDone = Promise.all(heldPromises).finally(() => {
         allHeldCompleted = true;
       });
+      pendingHeldCalls = allHeldDone;
 
       // Wait briefly so admitted calls are actively holding slots inside isolated-vm.
       await new Promise((resolve) => setTimeout(resolve, 400));
@@ -193,8 +195,10 @@ test.describe('TC-AI-CODEMODE-SLOT-FAIRNESS-14967: Code Mode multi-tenant slot f
 
       // Two tenants cannot hold all 8 global slots: at most 6 succeed concurrently and
       // at least 2 overflow burst requests fail with the busy message.
+      expect(busySucceeded.length).toBeGreaterThan(0);
       expect(busySucceeded.length).toBeLessThanOrEqual(6);
       expect(busyRejected.length).toBeGreaterThanOrEqual(2);
+      expect(busySucceeded.length + busyRejected.length).toBe(busyTokens.length);
 
       // Control: once held scripts finish, all slots are released and tenant 2 runs normally.
       const recovery = await runCodeModeSearch(request, t2User2Token, fastCode);
@@ -202,6 +206,9 @@ test.describe('TC-AI-CODEMODE-SLOT-FAIRNESS-14967: Code Mode multi-tenant slot f
       expect(recovery.body?.success).toBe(true);
       expect(recovery.body?.result?.success).toBe(true);
     } finally {
+      if (pendingHeldCalls) {
+        await pendingHeldCalls.catch(() => undefined);
+      }
       for (const userId of createdUsers) {
         await deleteUserIfExists(request, superadminToken, userId);
       }
