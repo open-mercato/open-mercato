@@ -278,7 +278,9 @@ export function resolveReasoningEffortProviderOptions(
   const modelId = context?.modelId?.trim().toLowerCase() ?? ''
 
   if (providerId === 'openai' || providerId === 'azure') {
-    return { openai: { reasoningEffort } }
+    const isOriginalGpt5Model = /^gpt-5(?:-(?:mini|nano))?(?:-\d{4}-\d{2}-\d{2})?$/.test(modelId)
+    const supportedEffort = reasoningEffort === 'none' && isOriginalGpt5Model ? 'minimal' : reasoningEffort
+    return { openai: { reasoningEffort: supportedEffort } }
   }
 
   if (providerId === 'anthropic') {

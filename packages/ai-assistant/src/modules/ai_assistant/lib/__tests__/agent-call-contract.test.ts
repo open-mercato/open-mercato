@@ -198,8 +198,28 @@ describe('aiAgentHttpCallSettingsSchema', () => {
 describe('resolveReasoningEffortProviderOptions and toSdkCallSettings translation', () => {
   it.each(['none', 'low', 'medium', 'high'] as const)('maps OpenAI reasoningEffort=%s', (effort) => {
     expect(resolveReasoningEffortProviderOptions(effort, { providerId: 'openai', modelId: 'gpt-5-mini' })).toEqual({
-      openai: { reasoningEffort: effort },
+      openai: { reasoningEffort: effort === 'none' ? 'minimal' : effort },
     })
+  })
+
+  it.each(['openai', 'azure'])('clamps none only for original GPT-5 models on %s', (providerId) => {
+    for (const modelId of ['gpt-5', 'gpt-5-mini', 'gpt-5-nano', 'gpt-5-2025-08-07', 'gpt-5-mini-2025-08-07', 'gpt-5-nano-2025-08-07']) {
+      expect(resolveReasoningEffortProviderOptions('none', { providerId, modelId })).toEqual({
+        openai: { reasoningEffort: 'minimal' },
+      })
+    }
+    for (const modelId of ['gpt-5.1', 'gpt-5.2', 'custom-deployment']) {
+      expect(resolveReasoningEffortProviderOptions('none', { providerId, modelId })).toEqual({
+        openai: { reasoningEffort: 'none' },
+      })
+    }
+    expect(
+      toSdkCallSettings(
+        { reasoningEffort: 'none', providerOptions: { openai: { reasoningEffort: 'high' } } },
+        undefined,
+        { providerId, modelId: 'gpt-5-mini' },
+      ),
+    ).toEqual({ providerOptions: { openai: { reasoningEffort: 'high' } } })
   })
 
   it('maps Azure OpenAI reasoningEffort and preserves explicit azure providerOptions', () => {

@@ -246,6 +246,21 @@ describe('agent runtime call settings forwarding', () => {
     expect('reasoningEffort' in options).toBe(false)
   })
 
+  it.each(['openai', 'azure'])('chat and object: clamp none for the original GPT-5 model on %s', async (providerId) => {
+    mockProviderId = providerId
+    mockDefaultModel = 'gpt-5-mini'
+    const chatOptions = await runChat(makeAgent({ modelSettings: { reasoningEffort: 'none' } }))
+    const objectOptions = await runObject(
+      makeAgent({ executionMode: 'object', modelSettings: { reasoningEffort: 'none' } }),
+    )
+    for (const options of [chatOptions, objectOptions]) {
+      expect(pickSettings(options)).toEqual({
+        providerOptions: { openai: { reasoningEffort: 'minimal' } },
+      })
+      expect('reasoningEffort' in options).toBe(false)
+    }
+  })
+
   it('chat: translates reasoningEffort for google gemini 3 into thinkingConfig', async () => {
     mockProviderId = 'google'
     mockDefaultModel = 'gemini-3-flash-preview'
