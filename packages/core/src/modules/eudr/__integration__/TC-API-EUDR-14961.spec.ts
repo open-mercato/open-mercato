@@ -193,13 +193,32 @@ test.describe('TC-API-EUDR-14961: statement list per-organization eudr.risk.view
       expect(secondPass.get(stmtA)).not.toHaveProperty('latestRisk')
       expect(secondPass.get(stmtANoRisk)).not.toHaveProperty('latestRisk')
 
-      // Control: direct risk-assessments read now returns orgB's risk and hides orgA's.
-      const controlA = await apiRequest(request, 'GET', `${RISK_PATH}?statementId=${encodeURIComponent(stmtA)}`, {
+      // Control: direct risk-assessments read denies orgA and allows orgB.
+      const controlAAll = await apiRequest(request, 'GET', `${RISK_PATH}?statementId=${encodeURIComponent(stmtA)}`, {
         token: actorToken,
         headers: { Cookie: `om_selected_org=${ALL_ORGANIZATIONS_COOKIE_VALUE}` },
       })
-      expect(controlA.status()).toBe(200)
-      expect((await readJsonSafe<{ items?: unknown[] }>(controlA))?.items ?? []).toHaveLength(0)
+      expect([200, 403]).toContain(controlAAll.status())
+      if (controlAAll.status() === 200) {
+        expect((await readJsonSafe<{ items?: unknown[] }>(controlAAll))?.items ?? []).toHaveLength(0)
+      }
+
+      const controlADirect = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `${RISK_PATH}?statementId=${encodeURIComponent(stmtA)}`,
+        { token: actorToken, selectedOrgId: orgA },
+      )
+      expect(controlADirect.status()).toBe(403)
+
+      const controlBDirect = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `${RISK_PATH}?statementId=${encodeURIComponent(stmtB)}`,
+        { token: actorToken, selectedOrgId: orgB },
+      )
+      expect(controlBDirect.status()).toBe(200)
+      expect((await readJsonSafe<{ items?: Array<{ id?: string }> }>(controlBDirect))?.items?.map((item) => item.id)).toEqual([riskB])
 
       // 3. Control: revoking eudr.risk.view completely omits latestRisk on every row.
       await setRoleAclFeatures(request, superadminToken, {
