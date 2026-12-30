@@ -44,4 +44,11 @@ describe('resolveRequestOrganizationId', () => {
     expect(isCrudHttpError(error)).toBe(true)
     expect((error as { status: number }).status).toBe(403)
   })
+
+  it('denies with a 403 when home org A is outside a role limited to org B and nothing is selected (#13898)', async () => {
+    resolveScope.mockResolvedValue({ selectedId: null, filterIds: [SELECTED_ORG], allowedIds: [SELECTED_ORG], tenantId: TENANT })
+    const error = await resolveRequestOrganizationId({ req, auth, container }).catch((err: unknown) => err)
+    expect(isCrudHttpError(error)).toBe(true)
+    expect((error as { status: number }).status).toBe(403)
+  })
 })

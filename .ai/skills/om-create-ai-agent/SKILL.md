@@ -7,7 +7,7 @@ description: Build, override, or extend a typed Open Mercato AI agent (chat or s
 
 Build a typed AI agent for an Open Mercato module using the unified AI framework (spec [`2026-04-11-unified-ai-tooling-and-subagents`](../../.ai/specs/implemented/2026-04-11-unified-ai-tooling-and-subagents.md), framework docs `apps/docs/docs/framework/ai-assistant/`).
 
-This is the **only** correct way to add a domain-specific AI assistant. Do NOT register tools through the legacy `registerMcpTool(...)` Code-Mode path — that surface coexists but is reserved for the OpenCode chat palette and never carries the mutation-approval gate.
+This is the **only** correct way to add a domain-specific AI assistant. Do NOT register tools through the `registerMcpTool(...)` Code-Mode path — that surface coexists for external MCP clients and never carries the mutation-approval gate.
 
 ## When To Use
 

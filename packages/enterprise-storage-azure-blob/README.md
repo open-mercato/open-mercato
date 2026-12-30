@@ -9,7 +9,7 @@ Part of the [Open Mercato Enterprise Edition](https://github.com/open-mercato/op
 - **Native Azure authentication**: supports Azure Managed Identity / Entra Workload Identity (`DefaultAzureCredential`), connection strings, SAS tokens, and shared account keys with strict mutual-exclusion validation.
 - **Streaming and conditional create-only**: `BlockBlobClient.uploadData` and 8 MiB / concurrency-4 `uploadStream` with `conditions: { ifNoneMatch: '*' }`, mapping `BlobNotFound`/404 to `object_not_found` and `BlobAlreadyExists`/412 to `object_already_exists`.
 - **Signed URLs**: generates User Delegation SAS URLs for Managed Identity and Account/Service SAS URLs for `account_key` or `connection_string` with `AccountKey`.
-- **Fail-closed security**: gated on `OM_ENABLE_ENTERPRISE_MODULES=true` (`edition_unavailable`), SSRF-validated deployment-env `OM_STORAGE_AZURE_ENDPOINT`, strict tenant+organization+namespace key isolation, secret-scrubbed errors, and superadmin/allowlist-restricted `credentialsEnvPrefix`.
+- **Fail-closed security**: gated on `OM_ENABLE_ENTERPRISE_MODULES=true` (`edition_unavailable`), SSRF-validated deployment-env `OM_STORAGE_AZURE_ENDPOINT`, strict tenant+organization+namespace key isolation, secret-scrubbed errors, and superadmin/allowlist-restricted `container` overrides and `credentialsEnvPrefix`.
 
 ## Registration
 
@@ -34,7 +34,7 @@ export const storageProviders = [
 | Variable | Required | Description |
 |---|---|---|
 | `OM_ENABLE_ENTERPRISE_MODULES` | Yes | Must be `true` to enable Enterprise storage providers |
-| `OM_STORAGE_AZURE_CONTAINER` | Yes (unless overridden per partition/caller) | Default Azure Blob Storage container name |
+| `OM_STORAGE_AZURE_CONTAINER` | Yes (unless overridden per partition/caller by superadmin or allowlisted) | Default Azure Blob Storage container name |
 | `OM_STORAGE_AZURE_AUTH_MODE` | No | `managed_identity`, `connection_string`, `sas`, or `account_key` |
 | `OM_STORAGE_AZURE_ACCOUNT_NAME` | Conditional | Azure storage account name (required for `account_key`; required for `managed_identity`/`sas` unless `OM_STORAGE_AZURE_ENDPOINT` is set) |
 | `OM_STORAGE_AZURE_ACCOUNT_KEY` | Conditional | Shared storage account key (mutually exclusive with SAS and connection string) |
@@ -42,6 +42,7 @@ export const storageProviders = [
 | `OM_STORAGE_AZURE_CONNECTION_STRING` | Conditional | Azure Storage connection string (mutually exclusive with account key and SAS token) |
 | `OM_STORAGE_AZURE_ENDPOINT` | No | Custom Blob endpoint / Azurite URL (deployment env only; SSRF-checked) |
 | `OM_STORAGE_AZURE_PATH_PREFIX` | No | Default object key prefix |
+| `OM_STORAGE_AZURE_ALLOWED_CONTAINERS` | No | Comma-separated allowlist for non-superadmin `container` overrides (`OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS` alias supported) |
 | `OM_STORAGE_AZURE_ALLOWED_CREDENTIAL_PREFIXES` | No | Comma-separated allowlist for non-superadmin `credentialsEnvPrefix` |
 | `OM_STORAGE_AZURE_TIMEOUT_MS` | No | Request timeout in ms (default `30000`) |
 

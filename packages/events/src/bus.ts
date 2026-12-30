@@ -1,5 +1,6 @@
 import { getEventCausation } from '@open-mercato/shared/lib/events/causation'
 import { resolveCurrentDatabaseExecutionContext, runWithFreshDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { runWithNormalizedCacheTenant } from '@open-mercato/shared/lib/cache/worker-tenant'
 import { createQueue } from '@open-mercato/queue'
 import { createRoutedQueueProducer, getQueueRedisConnectionOptions, resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { QueueDriverError } from '@open-mercato/queue/driver'
@@ -728,6 +729,10 @@ function createEventBusWithState(
     // which under `OM_BOOTSTRAP_CACHE` belongs to a different request scope.
     const resolver = resolve ?? (container ? container.resolve.bind(container) : opts.resolve)
     const containerOverride = container ?? (resolve && resolve !== opts.resolve ? undefined : opts.container)
+    const cacheTenantOverrideSymbol = Symbol.for('@open-mercato/events/queued-cache-tenant')
+    const cacheTenantInput = options && Object.prototype.hasOwnProperty.call(options, cacheTenantOverrideSymbol)
+      ? (options as Record<symbol, unknown>)[cacheTenantOverrideSymbol]
+      : options?.tenantId
 
     type ScopableContainer = ScopedResolveContainer & {
       createScope?: () => ScopableContainer
@@ -758,7 +763,7 @@ function createEventBusWithState(
     }
 
     const isolatePerSubscriber = subscribers.length > 1
-    const settled = await Promise.allSettled(
+    const settled = await runWithNormalizedCacheTenant(cacheTenantInput, () => Promise.allSettled(
       subscribers.map(async (subscriber) => {
         let subscriberResolve: <T = unknown>(name: string) => T = resolver
         let subscriberContainer: ScopedResolveContainer | undefined = containerOverride
@@ -839,7 +844,7 @@ function createEventBusWithState(
           }
         }
       }),
-    )
+    ))
 
     return settled.map((result, index) => {
       const subscriberId = subscribers[index].id ?? subscribers[index].event

@@ -341,7 +341,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: null,
       sessionUserId: null,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'creator-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -384,7 +383,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: null,
       sessionUserId: null,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'creator-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -410,7 +408,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: null,
       sessionUserId: null,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'creator-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -470,7 +467,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: null,
       sessionUserId: null,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: null,
       expiresAt: null,
       lastUsedAt: null,
@@ -496,7 +492,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: null,
       sessionUserId: null,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'creator-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -530,7 +525,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: null,
       sessionUserId: null,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'creator-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -559,7 +553,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: 'sess_123',
       sessionUserId: 'session-user-1',
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'session-user-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -588,7 +581,6 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
       sessionTokenHash: 'sess_missing_user',
       sessionUserId,
       sessionSecretEncrypted: null,
-      opencodeSessionId: null,
       createdBy: 'creator-1',
       expiresAt: null,
       lastUsedAt: null,
@@ -607,7 +599,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     )
   })
 
-  describe.each(['sessionTokenHash', 'sessionToken', 'sessionUserId', 'sessionSecretEncrypted', 'opencodeSessionId'] as const)(
+  describe.each(['sessionTokenHash', 'sessionToken', 'sessionUserId', 'sessionSecretEncrypted'] as const)(
     '%s session-owner liveness',
     (marker) => {
       let keyRecord: Record<string, unknown>
@@ -776,7 +768,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
     expect(findApiKeyBySecret).toHaveBeenCalledTimes(1)
   })
 
-  it.each(['sessionTokenHash', 'sessionToken', 'sessionSecretEncrypted', 'opencodeSessionId'] as const)(
+  it.each(['sessionTokenHash', 'sessionToken', 'sessionSecretEncrypted'] as const)(
     'denies a %s marker without a session user instead of falling back to the regular creator',
     async (marker) => {
       const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
@@ -845,8 +837,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
         sessionTokenHash: binding === 'session-bound' ? 'session-marker' : null,
         sessionUserId: binding === 'session-bound' || binding === 'mcp-bound' ? 'key-owner' : null,
         sessionSecretEncrypted: null,
-        opencodeSessionId: null,
-        createdBy: binding === 'unbound' ? null : 'key-owner',
+          createdBy: binding === 'unbound' ? null : 'key-owner',
         expiresAt: null,
         lastUsedAt: null,
       }
@@ -953,8 +944,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
         sessionTokenHash: null,
         sessionUserId: null,
         sessionSecretEncrypted: null,
-        opencodeSessionId: null,
-        createdBy: null,
+          createdBy: null,
         expiresAt: null,
         lastUsedAt: null,
       })
@@ -1027,8 +1017,7 @@ describe('resolveApiKeyAuth caching + lastUsedAt debounce', () => {
         sessionTokenHash: null,
         sessionUserId: null,
         sessionSecretEncrypted: null,
-        opencodeSessionId: null,
-        createdBy: null,
+          createdBy: null,
         expiresAt: null,
         lastUsedAt: null,
       })

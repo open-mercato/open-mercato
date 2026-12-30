@@ -39,6 +39,7 @@
         {
           "key": "container",
           "type": "text",
+          "superAdminOrAllowlistedOnly": true,
           "labelKey": "attachments.partitions.form.containerLabel",
           "defaultLabel": "Container",
           "placeholderKey": "attachments.partitions.form.containerPlaceholder",

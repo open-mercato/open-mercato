@@ -52,4 +52,4 @@ Fill `assessment` with your qualified read of the company as a paying prospect:
 - `payingLikelihood` — `low`, `medium`, or `high`: how likely this company can and will pay well.
 - `recommendation` — one or two sentences a seller can act on (pursue, qualify further, or deprioritize, and why).
 
-List every concrete signal in `findings` with a short `signal` label, a one-sentence `detail`, and the `sourceUrl` you drew it from. Return an empty `findings` array (and say so in `summary`) when nothing citable was found. Pass this whole object as the `outcome` argument of the submit_outcome tool (an object, not a string).
+List every concrete signal in `findings` with a short `signal` label, a one-sentence `detail`, and the `sourceUrl` you drew it from. Return an empty `findings` array (and say so in `summary`) when nothing citable was found.
