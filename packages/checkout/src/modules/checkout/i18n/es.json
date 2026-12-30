@@ -248,7 +248,7 @@
   "checkout.linkTemplateForm.cartLines.placeholders.price": "Precio de catálogo",
   "checkout.linkTemplateForm.cartLines.placeholders.product": "Buscar productos",
   "checkout.linkTemplateForm.cartLines.placeholders.variant": "Variante predeterminada",
-  "checkout.linkTemplateForm.checkoutType.fields.flatRateAmount": "Envío con tarifa plana (bruto)",
+  "checkout.linkTemplateForm.checkoutType.fields.flatRateAmount": "Envío con tarifa plana (neto)",
   "checkout.linkTemplateForm.checkoutType.fields.flatRateCurrency": "Moneda de la tarifa plana",
   "checkout.linkTemplateForm.checkoutType.fields.flatRateLabel": "Nombre de la tarifa plana",
   "checkout.linkTemplateForm.checkoutType.fields.flatRateTaxRate": "Tipo impositivo de la tarifa plana (%)",

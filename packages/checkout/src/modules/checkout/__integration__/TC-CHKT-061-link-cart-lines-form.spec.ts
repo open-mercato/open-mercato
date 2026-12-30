@@ -144,6 +144,9 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
         await expect(page.getByText('Cart lines', { exact: true }).first()).toBeVisible({ timeout: 2_000 })
       }).toPass({ timeout: 30_000 })
       await expect(page.getByRole('button', { name: 'Fixed price' })).toHaveCount(0)
+      await expect(page.getByText('Flat rate shipping (net)', { exact: true })).toBeVisible()
+      await fillControlledInput(page.getByLabel('Flat rate shipping (net)', { exact: true }), '5.00')
+      await fillControlledInput(page.getByLabel('Flat rate tax rate (%)', { exact: true }), '23')
 
       const firstLine = await addLineWithProduct(page, firstTitle)
       await firstLine.getByLabel('Fixed gross price of line 1').fill('10.00')
@@ -164,12 +167,17 @@ test.describe('TC-CHKT-061: link form cart lines', () => {
 
       const link = await readLink(request, token, linkId!)
       expect((link as unknown as { checkoutType?: string }).checkoutType).toBe('simple_checkout')
+      expect(link).toMatchObject({
+        flatRateShipping: { amount: '5', currencyCode: 'USD' },
+        flatRateShippingTaxRate: '23',
+      })
       expect((await readSavedLines(request, token, linkId!)).map((line) => [line.productId, overrideOf(line)])).toEqual([
         [firstProductId, [10, 'USD']],
         [secondProductId, null],
       ])
 
       await openLinkEditor(page, linkId!, 2)
+      await expect(page.getByLabel('Flat rate shipping (net)', { exact: true })).toHaveValue(/^5(?:\.0+)?$/)
       await page.getByLabel('Move line 2 up').click()
       await page.getByLabel('Fixed gross price of line 1').fill('25.50')
       await saveAndReturnToList(page)
