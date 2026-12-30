@@ -164,6 +164,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
         ? t('agent_orchestrator.authoring.identity.resultKind.proposalTitle', 'Proposal')
         : t('agent_orchestrator.authoring.identity.resultKind.researchTitle', 'Research'),
       configured: identityOk,
+      error: !identityOk,
     },
     {
       id: 'instructions',
@@ -179,6 +180,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
           })
         : t('agent_orchestrator.authoring.slots.encrypted', 'Encrypted at rest'),
       configured: instructionsOk,
+      error: !instructionsOk,
     },
     {
       id: 'tools',
@@ -257,7 +259,8 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
               count: fmtInt(tokens.outcomeTokens),
             }),
       configured: outcomeOk,
-      warning: actionsScopeNeedsSelection || (form.resultKind === 'proposal' && form.actionScopeMode === 'all'),
+      error: !outcomeOk,
+      warning: outcomeOk && form.resultKind === 'proposal' && form.actionScopeMode === 'all',
     },
     {
       id: 'facts',
@@ -298,7 +301,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
         count: fmtInt(tokens.sampleTokens),
       }),
       configured: sampleOk,
-      warning: sampleParsed.state === 'invalid',
+      error: !sampleOk,
     },
   ]
 

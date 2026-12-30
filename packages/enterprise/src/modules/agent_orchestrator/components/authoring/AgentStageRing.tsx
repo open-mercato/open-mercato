@@ -43,6 +43,7 @@ export interface AuthoringSlotMeta {
   configured: boolean
   muted?: boolean
   warning?: boolean
+  error?: boolean
 }
 
 const SLOT_ICONS: Record<AuthoringSlotId, React.ComponentType<{ className?: string }>> = {
@@ -257,6 +258,13 @@ export function AgentStageRing({
           slot.muted && !isSelected && 'opacity-60',
         )}
       >
+        {slot.error ? (
+          <span
+            aria-hidden="true"
+            data-testid={`agent-slot-error-${slot.id}`}
+            className="pointer-events-none absolute right-2.5 top-2.5 size-2 rounded-full bg-status-error-icon ring-2 ring-card"
+          />
+        ) : null}
         <span
           className={cn(
             'flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors',
@@ -273,7 +281,11 @@ export function AgentStageRing({
           <span
             className={cn(
               'block truncate text-xs',
-              slot.warning ? 'text-status-warning-text' : 'text-muted-foreground',
+              slot.error
+                ? 'font-medium text-status-error-text'
+                : slot.warning
+                  ? 'text-status-warning-text'
+                  : 'text-muted-foreground',
             )}
           >
             {slot.sub}
