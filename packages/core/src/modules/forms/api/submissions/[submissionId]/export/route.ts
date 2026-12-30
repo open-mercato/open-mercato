@@ -19,6 +19,7 @@ import {
   FormsAccessAuditLogger,
   type AccessAuditLogger,
 } from '../../../../services/access-audit-logger'
+import { resolveTrustedFormsClientIp } from '../../../runtime-helpers'
 
 const errorSchema = z.object({
   error: z.string(),
@@ -58,14 +59,16 @@ export async function GET(
       submissionId,
       locale,
     })
+    const clientIp = resolveTrustedFormsClientIp(req, { container })
+    const userAgent = req.headers.get('user-agent') ?? null
     for (const accessedId of submissionIds) {
       await auditor.log(em, {
         organizationId: auth.orgId,
         submissionId: accessedId,
         accessedBy: auth.sub,
         accessPurpose: 'export',
-        ip: req.headers.get('x-forwarded-for') ?? null,
-        ua: req.headers.get('user-agent') ?? null,
+        ip: clientIp,
+        ua: userAgent,
       })
     }
     const filename = `forms-submission-${submissionId}.json`

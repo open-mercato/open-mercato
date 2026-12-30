@@ -65,7 +65,7 @@ export async function POST(
       tenantId: auth.tenantId,
       baseRevisionId: parsed.data.base_revision_id,
       submittedBy: auth.sub,
-      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata),
+      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata, { container }),
       submittedByPortalCustomer: true,
     })
     return NextResponse.json({ submission: serializeSubmission(submission) })
