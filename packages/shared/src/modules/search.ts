@@ -419,8 +419,6 @@ export type SearchFieldPolicy = {
    * Raw JSON object keys are never tokenized; JSON objects without configured paths emit no tokens.
    */
   jsonTokenPaths?: Record<string, readonly string[]>
-  /** Exclude fields from token search as well, even when encrypted. Plaintext exclusions alone allow hashed lookups. */
-  tokenExcludedFields?: string[]
   /** Exact field names (case-insensitive) excluded from search_tokens when plaintext and routed via SQL ILIKE bypass */
   enumFields?: string[]
   /** Exact field names tokenized as whole words only (unless OM_SEARCH_LONG_TEXT_PARTIALS=true) */

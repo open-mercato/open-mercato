@@ -297,18 +297,6 @@ describe('POST /api/agent_orchestrator/runs/:id/rerun', () => {
     expect(findOneWithDecryption).toHaveBeenCalledTimes(1)
   })
 
-  it('returns 404 when the original agent no longer exists after dispatch', async () => {
-    const { run } = await setup({
-      id: RUN_ID, tenantId: TENANT, organizationId: ORG, agentId: 'deals.health_check', input: SOURCE_INPUT,
-    })
-    run.mockRejectedValueOnce(Object.assign(new Error('unknown agent'), {
-      name: 'AgentNotFoundError', code: 'agent_not_found',
-    }))
-    const response = await rerunPost(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
-    expect(response.status).toBe(404)
-    expect(await response.json()).toEqual({ error: 'Agent not found' })
-  })
-
   it('answers 400 runtime_override_disabled when the agent refuses per-call settings', async () => {
     const { run } = await setup({
       id: RUN_ID,

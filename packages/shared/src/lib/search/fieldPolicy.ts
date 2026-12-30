@@ -330,7 +330,6 @@ function getModulePolicyMap(): Map<string, ModuleEntityPolicyEntry> {
         addNormalizedFields(entry.literalSearchFields, entity.fieldPolicy.literalSearchFields)
         addNormalizedFields(entry.nonSearchableMetadataFields, entity.fieldPolicy.nonSearchableMetadataFields)
         addNormalizedFieldVariants(entry.tokenExcludedFields, entity.fieldPolicy.tokenExcluded)
-        addNormalizedFieldVariants(entry.tokenExcludedFields, entity.fieldPolicy.tokenExcludedFields)
         mergeJsonTokenPaths(entry.jsonTokenPaths, entity.fieldPolicy.jsonTokenPaths)
       }
       if (entity.tokenParentSource) {

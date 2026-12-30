@@ -103,7 +103,6 @@ describe('FetchGmailApiClient.requestJson retry/backoff', () => {
   })
 
   afterEach(() => {
-    jest.restoreAllMocks()
     globalThis.fetch = originalFetch
     globalThis.setTimeout = originalSetTimeout
     Math.random = originalRandom
@@ -111,8 +110,6 @@ describe('FetchGmailApiClient.requestJson retry/backoff', () => {
   })
 
   it('retries a 429 then succeeds on the following 200', async () => {
-    // Parsing the relative header and scheduling the wait each read the clock.
-    jest.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 0, 15, 12))
     let calls = 0
     globalThis.fetch = (() => {
       calls += 1

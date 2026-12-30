@@ -14,14 +14,6 @@ export class AgentNotFoundError extends Error {
   }
 }
 
-// Run errors may cross the admission queue without their original prototype.
-export function isAgentNotFoundError(err: unknown): err is { code: 'agent_not_found' } {
-  if (err instanceof AgentNotFoundError) return true
-  if (!err || typeof err !== 'object') return false
-  const candidate = err as { name?: unknown; code?: unknown }
-  return candidate.name === 'AgentNotFoundError' && candidate.code === 'agent_not_found'
-}
-
 export const AGENT_DEFINITION_STALE_CODE = 'agent_definition_stale_reference' as const
 
 /**

@@ -46,19 +46,21 @@ test('existing lock hosts retain read access and staff self-service remains owne
     expect(acquired.status(), `${resourceKind} acquire ${JSON.stringify(acquiredBody)}`).toBe(permitted ? 200 : 404)
     if (permitted) {
       expect(acquiredBody?.lock?.token, `${resourceKind} must participate in locking`).toEqual(expect.any(String))
+      cleanup.unshift(async () => {
+        await apiRequest(request, 'POST', '/api/record_locks/release', {
+          token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
+        })
+      })
     } else {
       expect(acquiredBody?.code).toBe('record_not_found')
     }
-    try {
-      const validated = await apiRequest(request, 'POST', '/api/record_locks/validate', { token, headers, data: target })
-      expect(validated.status(), `${resourceKind} validate`).toBe(permitted ? 200 : 404)
-    } finally {
-      if (permitted) {
-        const released = await apiRequest(request, 'POST', '/api/record_locks/release', {
-          token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
-        })
-        expect(released.ok()).toBe(true)
-      }
+    const validated = await apiRequest(request, 'POST', '/api/record_locks/validate', { token, headers, data: target })
+    expect(validated.status(), `${resourceKind} validate`).toBe(permitted ? 200 : 404)
+    if (permitted) {
+      const released = await apiRequest(request, 'POST', '/api/record_locks/release', {
+        token, headers, data: { ...target, token: acquiredBody?.lock?.token ?? undefined, reason: 'cancelled' },
+      })
+      expect(released.ok()).toBe(true)
     }
   }
 
@@ -89,7 +91,6 @@ test('existing lock hosts retain read access and staff self-service remains owne
     const dictionaryId = await create('/api/dictionaries', {
       key: `qa-lock-host-${randomUUID()}`, name: 'QA lock dictionary',
     }, (id) => `/api/dictionaries/${id}`)
-    const managerDeliveries = new Map<string, string>()
     for (const [resourceKind, resourceId] of [
       ['business_rules.ruleSet', ruleSetId], ['data_sync.schedule', scheduleId],
       ['staff.teamMember', memberId], ['staff.teamRole', roleId], ['staff.leaveRequest', ownLeaveId],
@@ -99,7 +100,6 @@ test('existing lock hosts retain read access and staff self-service remains owne
       await checkReader(resourceKind, resourceId, lockOnly.token, false)
       const marker = randomUUID()
       notificationMarkers.push(marker)
-      managerDeliveries.set(marker, resourceKind)
       await queue.enqueue({
         event: 'record_locks.incoming_changes.available',
         payload: { tenantId: scope.tenantId, organizationId: scope.organizationId, resourceKind, resourceId,
@@ -107,18 +107,12 @@ test('existing lock hosts retain read access and staff self-service remains owne
         options: scope, scopeProvenance: eventScopeProvenanceVersion,
         targetSubscriberIds: ['record_locks:incoming-changes-notification'],
       })
-    }
-    // Drain once for these independent markers. Check each delivery separately, including duplicates.
-    await drainIntegrationQueue('events')
-    const deliveries = await withClient(async (client) => (await client.query<{
-      source_entity_id: string
-      recipient_user_id: string
-    }>(
-      'select source_entity_id, recipient_user_id from notifications where tenant_id=$1 and source_entity_id=any($2::uuid[])',
-      [scope.tenantId, [...managerDeliveries.keys()]],
-    )).rows)
-    for (const [marker, resourceKind] of managerDeliveries) {
-      const recipients = deliveries.filter((row) => row.source_entity_id === marker).map((row) => row.recipient_user_id)
+      await drainIntegrationQueue('events')
+      const recipients = await withClient(async (client) => {
+        const result = await client.query<{ recipient_user_id: string }>(
+          'select recipient_user_id from notifications where tenant_id=$1 and source_entity_id=$2', [scope.tenantId, marker])
+        return result.rows.map((row) => row.recipient_user_id)
+      })
       expect(recipients, `${resourceKind} real recipient delivery`).toEqual([manager.userId])
     }
     for (const resourceKind of ['staff.leaveRequest', 'staff.leave_request']) {
