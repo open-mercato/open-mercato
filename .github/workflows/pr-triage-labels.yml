@@ -22,8 +22,6 @@ on:
 # field is interpolated into the script; everything is read from `context.payload`.
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 jobs:
   triage-labels:
@@ -35,6 +33,10 @@ jobs:
       }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
 
     steps:
       - name: Check out core-team registry, agentic config, and triage label script

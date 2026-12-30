@@ -3,7 +3,11 @@ import type { EmailSendResult, ResolvedEmailPayload } from './send'
 export type EmailTransport = {
   id: string
   send: (payload: ResolvedEmailPayload) => Promise<void>
-  /** Optional: reports per-address outcomes. When absent, a resolved `send()` means every recipient was accepted. */
+  /**
+   * Optional: reports per-address outcomes and delivery metadata (`status`, `providerKey`,
+   * `externalMessageId`, `deliveryId`). When absent, a resolved `send()` means every recipient was
+   * accepted (`status: 'sent'`).
+   */
   sendWithResult?: (payload: ResolvedEmailPayload) => Promise<EmailSendResult>
   isConfigured?: () => boolean
   /** When true, a joint multi-recipient send arrives as one call carrying `payload.recipients`. */

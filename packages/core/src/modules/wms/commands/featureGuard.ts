@@ -135,8 +135,9 @@ export async function assertRecordCommandFeatures(
   ctx: CommandRuntimeContext,
   record: { tenantId: string; organizationId: string },
   requirement: CommandFeatureRequirement,
+  notFoundMessage?: string,
 ): Promise<void> {
-  ensureTenantScope(ctx, record.tenantId)
+  ensureTenantScope(ctx, record.tenantId, notFoundMessage)
   ensureOrganizationScope(ctx, record.organizationId)
   await assertCommandFeatures(ctx, requirement, {
     tenantId: record.tenantId,

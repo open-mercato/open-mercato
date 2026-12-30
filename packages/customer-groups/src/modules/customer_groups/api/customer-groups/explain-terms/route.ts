@@ -114,7 +114,7 @@ export async function GET(req: Request) {
     // visible in the caller's organization scope (see `lib/customerScope.ts`).
     // Same fallback as `makeCrudRoute`: an unresolvable scope narrows to the account org.
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req }).catch(() => null)
-    const organizationIds = organizationIdsFromScope(scope, scope?.selectedId ?? auth.orgId ?? null)
+    const organizationIds = organizationIdsFromScope(scope, scope ? (scope.selectedId ?? null) : (auth.orgId ?? null))
     const customer = await findCustomerInScope(em, customerId, { tenantId, organizationIds })
     if (!customer) {
       throw notFound(translate('customer_groups.errors.customerNotFound', 'Customer not found.'))

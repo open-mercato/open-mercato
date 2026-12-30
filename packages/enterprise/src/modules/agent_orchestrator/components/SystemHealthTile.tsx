@@ -55,11 +55,8 @@ function isDenied(call: { status?: number } | null): boolean {
 /**
  * The orchestrator's runtime dependencies, in one KPI-sized tile.
  *
- * It replaces a full-width web-search card that spent a whole row on one of the
- * four things that can be down, while the two that stop an agent running at all
- * — MCP and OpenCode — were not on the page. The per-adapter detail the old
- * card carried is not lost: it moves into the panel, which is where detail
- * belongs on a page you scan.
+ * Rolls up web-search, MCP server, and optional OTel export health into a
+ * single tile with per-adapter detail inside the popover panel.
  *
  * Two independent fetches, so a caller without `ai_assistant.view` still sees
  * web-search health instead of an empty tile. The web-search call asks for

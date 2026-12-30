@@ -1,4 +1,5 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
@@ -2120,21 +2121,30 @@ async function invalidateUserCache(
   userId: string,
   tenantId?: string | null,
 ) {
+  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   try {
-    const rbacService = ctx.container.resolve('rbacService') as { invalidateUserCache: (uid: string) => Promise<void> }
-    await rbacService.invalidateUserCache(userId)
+    const rbacService = ctx.container.resolve('rbacService') as {
+      invalidateUserCache: (uid: string, tenantId?: string | null) => Promise<void>
+    }
+    await rbacService.invalidateUserCache(userId, effectiveTenantId)
   } catch {
     // RBAC not available
   }
 
   try {
     const cache = ctx.container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<void> }
-    if (cache?.deleteByTags) await cache.deleteByTags([`rbac:user:${userId}`])
+    if (cache?.deleteByTags) {
+      const targetTenant = effectiveTenantId ?? getCurrentCacheTenant()
+      if (targetTenant === getCurrentCacheTenant()) {
+        await cache.deleteByTags([`rbac:user:${userId}`])
+      } else {
+        await runWithCacheTenant(targetTenant, () => cache.deleteByTags!([`rbac:user:${userId}`]))
+      }
+    }
   } catch {
     // cache not available
   }
 
-  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   if (!effectiveTenantId) return
   try {
     const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
