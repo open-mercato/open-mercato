@@ -320,7 +320,34 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     () => resolveLegacyTab(searchParams?.get('tab'), injectedTabIds),
     [injectedTabIds, searchParams],
   )
+<<<<<<< HEAD
   const [activeTab, setActiveTab] = React.useState<PersonTabId>(initialTab)
+=======
+  const [selectedTab, setSelectedTab] = React.useState<PersonTabId>(initialTab)
+  const canViewEmailsTab = canViewInteractions || canComposeEmail
+  const hiddenTabIds = React.useMemo(() => {
+    if (!isChromeReady) return []
+    return [
+      ...(!canViewActivityTab ? ['activities'] : []),
+      ...(!canViewEmailsTab ? ['emails'] : []),
+      ...(!canViewTasks ? ['tasks'] : []),
+      ...(!canViewCompanies ? ['companies'] : []),
+      ...(!canViewDeals ? ['deals'] : []),
+      ...(!canViewActivities ? ['addresses'] : []),
+      ...(!canViewFiles ? ['files'] : []),
+      ...(!canViewHistory ? ['changelog'] : []),
+    ]
+  }, [isChromeReady, canViewActivityTab, canViewEmailsTab, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
+  const firstVisibleTab = React.useMemo(() => {
+    const hidden = new Set(hiddenTabIds)
+    const builtIn = PERSON_DETAIL_TAB_IDS.find((tabId) => !hidden.has(tabId))
+    if (builtIn) return builtIn
+    return injectedTabIds.find((tabId) => !hidden.has(tabId)) ?? ''
+  }, [hiddenTabIds, injectedTabIds])
+  const activeTab = isChromeReady && hiddenTabIds.includes(selectedTab)
+    ? firstVisibleTab
+    : selectedTab
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
 
   React.useEffect(() => {
     setActiveTab(initialTab)
@@ -619,11 +646,18 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'emails') {
+                  if (isChromeReady && activeTab === 'emails' && canViewEmailsTab) {
                     return (
                       <PersonEmailThreadsTab
                         personId={personId}
                         defaultRecipient={data.person?.primaryEmail ?? null}
+<<<<<<< HEAD
+=======
+                        canViewThreads={canViewInteractions}
+                        canCompose={canComposeEmail}
+                        canConnectMailbox={canConnectMailbox}
+                        canShareConversation={canShareConversation}
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
                       />
                     )
                   }
