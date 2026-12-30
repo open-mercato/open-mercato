@@ -646,6 +646,8 @@ type QuoteGraphSnapshot = {
     organizationId: string;
     tenantId: string;
     quoteNumber: string;
+    externalReference?: string | null;
+    customerReference?: string | null;
     statusEntryId: string | null;
     status: string | null;
     customerEntityId: string | null;
@@ -758,6 +760,8 @@ type OrderGraphSnapshot = {
     organizationId: string;
     tenantId: string;
     orderNumber: string;
+    externalReference?: string | null;
+    customerReference?: string | null;
     statusEntryId: string | null;
     status: string | null;
     fulfillmentStatusEntryId: string | null;
@@ -2142,6 +2146,8 @@ async function loadQuoteSnapshot(
       organizationId: quote.organizationId,
       tenantId: quote.tenantId,
       quoteNumber: quote.quoteNumber,
+      externalReference: quote.externalReference ?? null,
+      customerReference: quote.customerReference ?? null,
       statusEntryId: quote.statusEntryId ?? null,
       status: quote.status ?? null,
       customerEntityId: quote.customerEntityId ?? null,
@@ -2442,6 +2448,8 @@ async function loadOrderSnapshot(
       organizationId: order.organizationId,
       tenantId: order.tenantId,
       orderNumber: order.orderNumber,
+      externalReference: order.externalReference ?? null,
+      customerReference: order.customerReference ?? null,
       statusEntryId: order.statusEntryId ?? null,
       status: order.status ?? null,
       fulfillmentStatusEntryId: order.fulfillmentStatusEntryId ?? null,
@@ -4553,6 +4561,8 @@ function buildDocumentUpdateChangeKeys(kind: SalesDocumentKind, input: DocumentU
   }
   if (input.customerSnapshot !== undefined) keys.add("customerSnapshot");
   if (input.metadata !== undefined) keys.add("metadata");
+  if (input.externalReference !== undefined) keys.add("externalReference");
+  if (input.customerReference !== undefined) keys.add("customerReference");
   if (input.comment !== undefined) keys.add("comments");
   if (input.comments !== undefined) keys.add("comments");
   if (input.currencyCode !== undefined) keys.add("currencyCode");
@@ -4725,6 +4735,12 @@ function applyQuoteSnapshot(
   quote.organizationId = snapshot.organizationId;
   quote.tenantId = snapshot.tenantId;
   quote.quoteNumber = snapshot.quoteNumber;
+  if (snapshot.externalReference !== undefined) {
+    quote.externalReference = snapshot.externalReference ?? null;
+  }
+  if (snapshot.customerReference !== undefined) {
+    quote.customerReference = snapshot.customerReference ?? null;
+  }
   quote.statusEntryId = snapshot.statusEntryId ?? null;
   quote.status = snapshot.status ?? null;
   quote.customerEntityId = snapshot.customerEntityId ?? null;
@@ -4787,6 +4803,12 @@ function applyOrderSnapshot(
   order.organizationId = snapshot.organizationId;
   order.tenantId = snapshot.tenantId;
   order.orderNumber = snapshot.orderNumber;
+  if (snapshot.externalReference !== undefined) {
+    order.externalReference = snapshot.externalReference ?? null;
+  }
+  if (snapshot.customerReference !== undefined) {
+    order.customerReference = snapshot.customerReference ?? null;
+  }
   order.statusEntryId = snapshot.statusEntryId ?? null;
   order.status = snapshot.status ?? null;
   order.fulfillmentStatusEntryId = snapshot.fulfillmentStatusEntryId ?? null;
@@ -5008,6 +5030,8 @@ async function restoreQuoteGraph(
       organizationId: snapshot.quote.organizationId,
       tenantId: snapshot.quote.tenantId,
       quoteNumber: snapshot.quote.quoteNumber,
+      externalReference: snapshot.quote.externalReference ?? null,
+      customerReference: snapshot.quote.customerReference ?? null,
       statusEntryId: snapshot.quote.statusEntryId ?? null,
       status: snapshot.quote.status ?? null,
       customerEntityId: snapshot.quote.customerEntityId ?? null,
@@ -5688,6 +5712,8 @@ async function restoreOrderGraph(
       organizationId: snapshot.order.organizationId,
       tenantId: snapshot.order.tenantId,
       orderNumber: snapshot.order.orderNumber,
+      externalReference: snapshot.order.externalReference ?? null,
+      customerReference: snapshot.order.customerReference ?? null,
       statusEntryId: snapshot.order.statusEntryId ?? null,
       status: snapshot.order.status ?? null,
       fulfillmentStatusEntryId: snapshot.order.fulfillmentStatusEntryId ?? null,
