@@ -1437,11 +1437,12 @@ function resolveCatalogMetadataWithoutCredentials(
   const bareModelCandidates = [
     runtimeOverridesAllowed ? normalizeMetadataToken(input.requestOverride?.modelId) : null,
     normalizeMetadataToken(input.callerOverride),
+    runtimeOverridesAllowed ? normalizeMetadataToken(input.agentOverride?.modelId) : null,
+    normalizeMetadataToken(input.agentDefaultModel),
     runtimeOverridesAllowed ? normalizeMetadataToken(input.tenantOverride?.modelId) : null,
     hasModule
       ? normalizeMetadataToken(env[`OM_AI_${moduleUpper}_MODEL`]) ?? normalizeMetadataToken(env[`${moduleUpper}_AI_MODEL`])
       : null,
-    normalizeMetadataToken(input.agentDefaultModel),
     normalizeMetadataToken(env.OM_AI_MODEL),
   ].filter((token): token is string => token !== null)
 
@@ -1509,7 +1510,7 @@ export async function resolveAgentTargetModelMetadata(
   input: ResolveAgentTargetModelMetadataInput,
 ): Promise<ResolvedAgentTargetModelMetadata | null> {
   const agent = input.agent ?? getAgent(input.agentId)
-  const [tenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
+  const [runtimeOverride, tenantAllowlistSnapshot] = await Promise.all([
     resolveRuntimeModelOverride(input.agentId, input.container, input.tenantId, input.organizationId),
     resolveTenantAllowlistSnapshot(input.container, input.tenantId, input.organizationId),
   ])
@@ -1521,7 +1522,8 @@ export async function resolveAgentTargetModelMetadata(
     callerOverride: input.modelOverride,
     providerOverride: input.providerOverride,
     allowRuntimeOverride: agent ? resolveAllowRuntimeOverride(agent) : true,
-    tenantOverride: tenantRuntimeOverride ?? undefined,
+    agentOverride: runtimeOverride?.agentOverride ?? undefined,
+    tenantOverride: runtimeOverride?.tenantOverride ?? undefined,
     requestOverride: input.requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlistSnapshot ?? null,
   }

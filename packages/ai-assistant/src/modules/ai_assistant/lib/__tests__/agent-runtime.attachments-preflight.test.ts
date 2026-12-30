@@ -29,14 +29,17 @@ jest.mock('ai', () => {
 })
 
 function makeContainerWithRepos(options: {
-  runtimeOverride?: { providerId?: string | null; modelId?: string | null } | null
+  agentOverride?: { providerId?: string | null; modelId?: string | null } | null
+  tenantOverride?: { providerId?: string | null; modelId?: string | null } | null
   tenantAllowlist?: { allowedProviders?: string[] | null; allowedModelsByProvider?: Record<string, string[]> | null } | null
 } = {}): AwilixContainer {
   const em = { findOne: jest.fn(async () => null) }
   jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getExact').mockResolvedValue(
-    options.runtimeOverride ? (options.runtimeOverride as unknown as AiAgentRuntimeOverride) : null,
+    options.agentOverride ? (options.agentOverride as unknown as AiAgentRuntimeOverride) : null,
   )
-  jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getDefault').mockResolvedValue(null)
+  jest.spyOn(AiAgentRuntimeOverrideRepository.prototype, 'getDefault').mockResolvedValue(
+    options.tenantOverride ? (options.tenantOverride as unknown as AiAgentRuntimeOverride) : null,
+  )
   jest.spyOn(AiTenantModelAllowlistRepository.prototype, 'getSnapshot').mockResolvedValue(
     options.tenantAllowlist
       ? ({
@@ -80,12 +83,27 @@ describe('resolveAgentTargetModelMetadata', () => {
         },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         requestOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+        agentOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
         tenantOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
         expectedModalities: ['text'],
       },
       {
-        name: 'tenant override honored when allowRuntimeOverride is true',
+        name: 'per-agent override honored over agent default when allowRuntimeOverride is true',
         agent: { id: 'support.b', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+        env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
+        agentOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+        expectedModalities: ['text', 'image', 'pdf'],
+      },
+      {
+        name: 'agent default wins over tenant default override',
+        agent: { id: 'support.b2', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+        env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
+        tenantOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
+        expectedModalities: ['text'],
+      },
+      {
+        name: 'tenant default override honored when agent has no defaultModel',
+        agent: { id: 'support.b3', moduleId: 'support' },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         tenantOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
         expectedModalities: ['text', 'image', 'pdf'],
@@ -120,7 +138,8 @@ describe('resolveAgentTargetModelMetadata', () => {
 
     for (const tc of cases) {
       const container = makeContainerWithRepos({
-        runtimeOverride: tc.tenantOverride ?? null,
+        agentOverride: tc.agentOverride ?? null,
+        tenantOverride: tc.tenantOverride ?? null,
         tenantAllowlist: tc.tenantAllowlist ?? null,
       })
       const meta = await resolveAgentTargetModelMetadata({
@@ -139,6 +158,7 @@ describe('resolveAgentTargetModelMetadata', () => {
         agentDefaultModel: tc.agent.defaultModel,
         agentDefaultProvider: tc.agent.defaultProvider,
         allowRuntimeOverride: tc.agent.allowRuntimeOverride,
+        agentOverride: tc.agentOverride,
         tenantOverride: tc.tenantOverride,
         requestOverride: tc.requestOverride,
         tenantAllowlist: tc.tenantAllowlist
@@ -231,7 +251,7 @@ describe('resolveAgentTargetModelMetadata', () => {
       inputModalities: ['text'],
     })
 
-    // 2) Slash-pinned agent default wins over unpaired higher-tier provider hint (matches resolveModelSelection)
+    // 2) Higher-tier provider override skips lower-tier slash-pinned model of another provider (matches resolveModelSelection)
     const slashMeta = await withModelFactoryOverride(overrideSpy, async () =>
       resolveAgentTargetModelMetadata({
         agentId: 'support.replay_slash',
@@ -246,10 +266,17 @@ describe('resolveAgentTargetModelMetadata', () => {
         env: {},
       }),
     )
+    const slashResolved = createModelFactory(makeContainerWithRepos(), {
+      env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
+    }).resolveModel({
+      moduleId: 'support',
+      agentDefaultModel: 'anthropic/claude-sonnet-4-6',
+      requestOverride: { providerId: 'deepinfra' },
+    })
     expect(slashMeta).toEqual({
-      providerId: 'anthropic',
-      modelId: 'claude-sonnet-4-6',
-      inputModalities: ['text', 'image', 'pdf'],
+      providerId: slashResolved.providerId,
+      modelId: slashResolved.modelId,
+      inputModalities: ['text'],
     })
 
     // 3) Underscore provider alias canonicalization (atlas_cloud -> atlas-cloud)
@@ -267,6 +294,54 @@ describe('resolveAgentTargetModelMetadata', () => {
       }),
     )
     expect(aliasMeta?.providerId).toBe('atlas-cloud')
+
+    // 4) Offline replay bare-model inference respects per-agent override > agent default > tenant default
+    const agentOverrideReplayContainer = makeContainerWithRepos({
+      agentOverride: { modelId: 'claude-haiku-4-5-20251001' },
+      tenantOverride: { modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+    })
+    const agentOverrideReplayMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_agent_override',
+        agent: {
+          id: 'support.replay_agent_override',
+          moduleId: 'support',
+          defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+        },
+        container: agentOverrideReplayContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        env: {},
+      }),
+    )
+    expect(agentOverrideReplayMeta).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-4-5-20251001',
+      inputModalities: ['text', 'image', 'pdf'],
+    })
+
+    const agentDefaultOverTenantReplayContainer = makeContainerWithRepos({
+      tenantOverride: { modelId: 'claude-haiku-4-5-20251001' },
+    })
+    const agentDefaultOverTenantReplayMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_default_over_tenant',
+        agent: {
+          id: 'support.replay_default_over_tenant',
+          moduleId: 'support',
+          defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+        },
+        container: agentDefaultOverTenantReplayContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        env: {},
+      }),
+    )
+    expect(agentDefaultOverTenantReplayMeta).toEqual({
+      providerId: 'deepinfra',
+      modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+      inputModalities: ['text'],
+    })
     expect(overrideSpy).not.toHaveBeenCalled()
   })
 })
