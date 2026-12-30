@@ -1619,6 +1619,56 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
     expect(extractRateLimitCookie(legit)).toBeTruthy()
   })
 
+  test('with trustProxyDepth=0, case/whitespace variations share one bucket and aborted slowdown requests do not reach verifyPassword', async () => {
+    process.env.RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS = '0'
+    installRealRateLimiter(0)
+    const target = `CaseNorm-${randomUUID()}@Example.TEST`
+
+    const variants = [
+      target,
+      target.toLowerCase(),
+      `  ${target.toUpperCase()}  `,
+      ` ${target.toLowerCase()}`,
+      `${target} `,
+    ]
+    for (let i = 0; i < variants.length; i += 1) {
+      const res = await POST(new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: makeFormData({ email: variants[i], password: `wrong-${i}` }),
+      }))
+      // Padded variants fail zod email validation with 400 after consuming the same normalized rate-limit bucket
+      expect([400, 401]).toContain(res.status)
+    }
+
+    authServiceMock.verifyPassword.mockClear()
+    const sixth = await POST(new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: target.toLowerCase(), password: 'correct-password' }),
+    }))
+    expect(sixth.status).toBe(429)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+
+    // Exhaust the shared global burst threshold (20), then abort mid-slowdown: must return 408 without calling verifyPassword
+    for (let i = 0; i < 20; i += 1) {
+      expect((await POST(new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: makeFormData({ email: `burst-${i}-${randomUUID()}@example.invalid`, password: 'wrong-password' }),
+      }))).status).toBe(401)
+    }
+    process.env.RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS = '300'
+    const controller = new AbortController()
+    authServiceMock.verifyPassword.mockClear()
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      body: makeFormData({ email: `aborted-${randomUUID()}@example.test`, password: 'wrong-password' }),
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 25)
+    const aborted = await POST(req)
+    expect(aborted.status).toBe(408)
+    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+  })
+
   test('with a trusted clientIp (trustProxyDepth=1), normal pre-auth IP+compound blocking is unchanged', async () => {
     installRealRateLimiter(1)
     const attackerHeaders = { 'x-forwarded-for': '198.51.100.25' }

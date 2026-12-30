@@ -1,4 +1,4 @@
-import type { NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { getCachedRateLimiterService } from '@open-mercato/core/bootstrap'
 import {
   checkRateLimit,
@@ -14,7 +14,13 @@ import {
   RATE_LIMIT_UNAVAILABLE_FALLBACK,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
-import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { getRateLimitRequestTelemetryContext } from '@open-mercato/shared/lib/ratelimit/telemetryContext'
+import {
+  hasTelemetryMetricConsumer,
+  hasTelemetryRateLimitObserver,
+  recordTelemetryRateLimitEvent,
+  reportTelemetryError,
+} from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RateLimitConfig } from '@open-mercato/shared/lib/ratelimit/types'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -255,11 +261,31 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
       && options.directModeFallbackMode === 'slowdown',
     )
     if (useDirectModeSlowdown && compoundConfig && compoundKey) {
+      // Short-circuit already-aborted requests before allocating per-identifier buckets or
+      // proceeding to downstream DB/password-hashing work.
+      if (options.req.signal?.aborted) {
+        return { error: new NextResponse(null, { status: 408 }), compoundKey: null }
+      }
+
+      const sameConfig = isSameRateLimitConfig(ipConfig, compoundConfig)
+      const checkIpBeforeCompound = !sameConfig && ipConfig.points < compoundConfig.points
+      if (checkIpBeforeCompound) {
+        const ipError = await checkRateLimit(
+          rateLimiterService,
+          ipConfig,
+          `identifier:${compoundKey}`,
+          errorMessage,
+          ...enforcementOptions,
+        )
+        if (failClosed && ipError?.status === 503) return reportRateLimitOutage(ipError)
+        if (ipError) return { error: ipError, compoundKey }
+      }
+
       const identifierError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)
       if (failClosed && identifierError?.status === 503) return reportRateLimitOutage(identifierError)
       if (identifierError) return { error: identifierError, compoundKey }
 
-      if ((options.ipCheck !== 'untrusted-only' || !clientIp) && !isSameRateLimitConfig(ipConfig, compoundConfig)) {
+      if (!sameConfig && !checkIpBeforeCompound) {
         const ipError = await checkRateLimit(
           rateLimiterService,
           ipConfig,
@@ -289,8 +315,34 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
           reportTelemetryError(error, { module: 'auth', code: 'auth.fallback_rate_limit_consume_failed' })
         }
         if (fallbackResult) {
-          if (failClosed && fallbackResult.degraded) {
-            return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
+          if (fallbackResult.degraded) {
+            if (failClosed) {
+              return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
+            }
+            const telemetryActive =
+              (typeof hasTelemetryRateLimitObserver === 'function' && hasTelemetryRateLimitObserver())
+              || (typeof hasTelemetryMetricConsumer === 'function' && hasTelemetryMetricConsumer())
+            if (telemetryActive && typeof recordTelemetryRateLimitEvent === 'function') {
+              const ctx = getRateLimitRequestTelemetryContext()
+              if (!ctx?.skipApm) {
+                recordTelemetryRateLimitEvent({
+                  outcome: 'fail_open_degraded',
+                  source: 'store',
+                  policyKey: ipConfig.keyPrefix?.trim() || 'default',
+                  providerId: typeof rateLimiterService.strategyLabel === 'string'
+                    ? rateLimiterService.strategyLabel
+                    : undefined,
+                  route: ctx?.route ?? '<unscoped>',
+                  method: ctx?.method ?? 'UNKNOWN',
+                  moduleId: ctx?.moduleId,
+                  tenantId: ctx?.tenantId ?? null,
+                  organizationId: ctx?.organizationId ?? null,
+                  clientKey,
+                  clientKindHint: 'fallback',
+                  reason: 'store_degraded',
+                })
+              }
+            }
           }
           if (!fallbackResult.allowed) {
             const baseMs = resolveDirectModeSlowdownBaseMs(options.directModeSlowdownDelayMs)
@@ -302,6 +354,11 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
               delayMs,
             )
             await waitWithAbort(delayMs, options.req.signal)
+            // Never let a client bypass slowdown by disconnecting mid-wait and still running
+            // downstream DB lookups or password hashing.
+            if (options.req.signal?.aborted) {
+              return { error: new NextResponse(null, { status: 408 }), compoundKey: null }
+            }
           }
         }
       } else if (failClosed) {
@@ -341,7 +398,10 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     }
 
     const skipDuplicateTrustedCompound = Boolean(
-      clientIp && compoundConfig && isSameRateLimitConfig(ipConfig, compoundConfig),
+      clientIp
+      && options.ipCheck !== 'untrusted-only'
+      && compoundConfig
+      && isSameRateLimitConfig(ipConfig, compoundConfig),
     )
     if (!identifierFirst && !skipDuplicateTrustedCompound && compoundConfig && compoundKey) {
       const compoundError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)

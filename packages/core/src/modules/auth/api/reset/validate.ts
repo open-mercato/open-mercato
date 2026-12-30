@@ -7,21 +7,48 @@ import { z } from 'zod'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
+import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 
 const resetValidateRateLimitConfig = readEndpointRateLimitConfig('RESET_VALIDATE', {
   points: 10, duration: 300, keyPrefix: 'reset-validate',
 })
+const RESET_FORM_MAX_BYTES = 16 * 1024
+const RESET_TOKEN_MAX_LENGTH = 512
+
+async function parseResetValidateToken(req: Request): Promise<string> {
+  const rawContentType = req.headers.get('content-type') ?? ''
+  const contentType = rawContentType.split(';')[0].trim().toLowerCase()
+  try {
+    const body = Buffer.from(await readBoundedRequestBytes(req, { maxBytes: RESET_FORM_MAX_BYTES }))
+    if (contentType === 'application/x-www-form-urlencoded') {
+      return String(new URLSearchParams(body.toString('utf8')).get('token') ?? '')
+    }
+    const form = await new Response(body, { headers: { 'content-type': rawContentType } }).formData()
+    return String(form.get('token') ?? '')
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) throw error
+    return ''
+  }
+}
 
 export async function POST(req: Request) {
-  const form = await req.formData()
-  const token = String(form.get('token') ?? '')
+  let token: string
+  try {
+    token = await parseResetValidateToken(req)
+  } catch (error) {
+    if (error instanceof WebhookBodyTooLargeError) {
+      return NextResponse.json({ ok: false, error: 'Payload too large' }, { status: 413 })
+    }
+    throw error
+  }
+  const rateLimitToken = token.trim().length <= RESET_TOKEN_MAX_LENGTH ? token : ''
   // Rate limit by trusted client IP, or per hashed token when no trusted proxy IP is available
   // so invented-token floods cannot globally lock out genuine password-reset links (#14949).
   const { error: rateLimitError } = await checkAuthRateLimit({
     req,
     ipConfig: resetValidateRateLimitConfig,
     compoundConfig: resetValidateRateLimitConfig,
-    compoundIdentifier: token,
+    compoundIdentifier: rateLimitToken,
     isolateByIdentifierWithoutTrustedIp: true,
     directModeFallbackMode: 'slowdown',
   })
@@ -58,6 +85,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Token state resolved', schema: passwordResetValidateResponseSchema },
       ],
       errors: [
+        { status: 413, description: 'Reset validation payload is too large', schema: z.object({ ok: z.literal(false), error: z.string() }) },
         { status: 429, description: 'Too many token validation attempts', schema: rateLimitErrorSchema },
       ],
     },

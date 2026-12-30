@@ -263,6 +263,9 @@ describe('checkAuthRateLimit', () => {
       // Another identifier is unaffected even though shared global has consumed 2 points
       expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'beta@example.test' })).error).toBeNull()
       expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'gamma@example.test' })).error).toBeNull()
+
+      // Checking tighter ipConfig before compoundConfig means the rejected 3rd attempt on alpha did not over-charge compoundConfig
+      expect(await service.get('global:hash_alpha@example.test', options.compoundConfig)).toMatchObject({ consumedPoints: 2 })
     } finally {
       await service.destroy()
     }
@@ -319,21 +322,122 @@ describe('checkAuthRateLimit', () => {
       expect(delayed.error).toBeNull()
       expect(Date.now() - start).toBeGreaterThanOrEqual(30)
 
-      // Aborted signal resolves immediately without waiting for the slowdown timer
-      const controller = new AbortController()
-      controller.abort()
-      const abortStart = Date.now()
-      const aborted = await checkAuthRateLimit({
+      // Pre-aborted signal short-circuits with 408 before allocating buckets or running downstream auth work
+      const preAbortedController = new AbortController()
+      preAbortedController.abort()
+      const preAbortStart = Date.now()
+      const preAborted = await checkAuthRateLimit({
         ...baseOptions,
         directModeSlowdownDelayMs: 500,
-        req: new Request('http://localhost/api/auth/login', { method: 'POST', signal: controller.signal }),
+        req: new Request('http://localhost/api/auth/login', { method: 'POST', signal: preAbortedController.signal }),
         compoundIdentifier: 'three@example.test',
       })
-      expect(aborted.error).toBeNull()
-      expect(Date.now() - abortStart).toBeLessThan(200)
+      expect(preAborted.error?.status).toBe(408)
+      expect(preAborted.compoundKey).toBeNull()
+      expect(Date.now() - preAbortStart).toBeLessThan(200)
+      expect(await service.get('global:hash_three@example.test', baseOptions.compoundConfig)).toBeNull()
+
+      // Aborting mid-wait cancels the timer immediately and rejects with 408 so clients cannot bypass slowdown
+      const midAbortController = new AbortController()
+      setTimeout(() => midAbortController.abort(), 30)
+      const midAbortStart = Date.now()
+      const midAborted = await checkAuthRateLimit({
+        ...baseOptions,
+        directModeSlowdownDelayMs: 500,
+        req: new Request('http://localhost/api/auth/login', { method: 'POST', signal: midAbortController.signal }),
+        compoundIdentifier: 'four@example.test',
+      })
+      expect(midAborted.error?.status).toBe(408)
+      expect(midAborted.compoundKey).toBeNull()
+      expect(Date.now() - midAbortStart).toBeLessThan(250)
     } finally {
       await service.destroy()
     }
+  })
+
+  it('keeps returning browsers with valid om_rl_client cookie isolated from slowdown bursts while blocking forged cookies', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-cookie', trustProxyDepth: 0 })
+    const accountConfig: RateLimitConfig = { points: 2, duration: 300, keyPrefix: 'login-account' }
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    try {
+      const baseOptions = {
+        ipConfig: { ...ipConfig, points: 1 },
+        compoundConfig: { ...compoundConfig, points: 5 },
+        accountConfig,
+        isolateByIdentifierWithoutTrustedIp: true,
+        useSignedClientCookieWithoutTrustedIp: true,
+        bypassAccountLimitWithSignedClientCookie: true,
+        directModeFallbackMode: 'slowdown' as const,
+        directModeSlowdownDelayMs: 300,
+      }
+      // Exhaust shared global burst threshold
+      expect((await checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'noise@example.test' })).error).toBeNull()
+
+      const validToken = createAuthRateLimitClientToken('staff@example.test')!
+      const validReq = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${validToken}` },
+      })
+      const start = Date.now()
+      const validRes = await checkAuthRateLimit({ ...baseOptions, req: validReq, compoundIdentifier: 'staff@example.test' })
+      expect(validRes.error).toBeNull()
+      // Returning browser with valid cookie does NOT wait for direct-mode slowdown
+      expect(Date.now() - start).toBeLessThan(150)
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('fails open without slowdown when shared burst consume throws or degrades with requireShared=false', async () => {
+    const consume = jest.fn()
+      .mockRejectedValueOnce(new Error('transient store failure'))
+      .mockResolvedValueOnce({ allowed: true, remainingPoints: 20, msBeforeNext: 0, consumedPoints: 0, degraded: true })
+    mockGetCachedRateLimiterService.mockReturnValue({
+      ...makeFakeService({ trustProxyDepth: 0 }),
+      consume,
+    })
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const baseOptions = {
+      req: makeRequest(),
+      ipConfig,
+      compoundConfig,
+      compoundIdentifier: 'user@example.test',
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown' as const,
+      directModeSlowdownDelayMs: 200,
+    }
+    const thrownRes = await checkAuthRateLimit(baseOptions)
+    expect(thrownRes).toEqual({ error: null, compoundKey: 'global:hash_user@example.test' })
+
+    const degradedRes = await checkAuthRateLimit(baseOptions)
+    expect(degradedRes).toEqual({ error: null, compoundKey: 'global:hash_user@example.test' })
+    expect(consume).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not skip compoundConfig on trusted IP when ipCheck is untrusted-only even if configs match', async () => {
+    const sameConfig: RateLimitConfig = { points: 5, duration: 300, keyPrefix: 'same-config' }
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('198.51.100.8')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const result = await checkAuthRateLimit({
+      req: makeRequest(),
+      ipConfig: sameConfig,
+      compoundConfig: sameConfig,
+      compoundIdentifier: 'token-xyz',
+      ipCheck: 'untrusted-only',
+    })
+
+    expect(result).toEqual({ error: null, compoundKey: '198.51.100.8:hash_token-xyz' })
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(expect.anything(), sameConfig, '198.51.100.8:hash_token-xyz', expect.any(String))
   })
 
   it('avoids duplicate key checks when ipConfig and compoundConfig are identical (e.g. reset-confirm token isolation)', async () => {

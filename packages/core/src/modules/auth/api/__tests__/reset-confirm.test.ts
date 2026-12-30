@@ -316,4 +316,27 @@ describe('POST /api/auth/reset/confirm — direct-mode per-token rate limiting (
     // Another trusted IP is unaffected
     expect((await POST(makeIpRequest('distinct-token-6-aaaaaaaa', '203.0.113.20'))).status).toBe(400)
   })
+
+  test('returns 413 on oversized payload and handles malformed Content-Type without throwing 500', async () => {
+    mockRateLimiterService = new RateLimiterService({
+      enabled: true,
+      strategy: 'memory',
+      keyPrefix: 'reset-confirm-bounds-test',
+      trustProxyDepth: 0,
+    })
+
+    const huge = new Request('https://app.example.com/api/auth/reset/confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `token=${'a'.repeat(17 * 1024)}&password=Str0ng-Passw0rd!`,
+    })
+    expect((await POST(huge)).status).toBe(413)
+
+    const malformed = new Request('https://app.example.com/api/auth/reset/confirm', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'abc', password: 'Str0ng-Passw0rd!' }),
+    })
+    expect((await POST(malformed)).status).toBe(400)
+  })
 })

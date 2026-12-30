@@ -19,12 +19,12 @@ export const requestPasswordResetSchema = z.object({
 })
 
 export const confirmPasswordResetSchema = z.object({
-  token: z.string().min(10),
+  token: z.string().min(10).max(512),
   password: passwordSchema,
 })
 
 export const validatePasswordResetTokenSchema = z.object({
-  token: z.string().min(10),
+  token: z.string().min(10).max(512),
 })
 
 export const refreshSessionRequestSchema = z.object({
