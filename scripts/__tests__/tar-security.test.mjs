@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 const require = createRequire(import.meta.url)
 const tar = require('tar')
 const tarPackage = require('tar/package.json')
+const nodeGypPackage = require('node-gyp/package.json')
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 function compareSemver(left, right) {
@@ -63,6 +64,30 @@ test('GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m / GHSA-4fq
       `yarn.lock still resolves vulnerable tar@${version}`
     )
   }
+})
+
+test('node-gyp 13.2.0 or later extracts Node headers through tar 8 input', () => {
+  assert.ok(
+    compareSemver(nodeGypPackage.version, '13.2.0') >= 0,
+    `node-gyp ${nodeGypPackage.version} still uses the tar 7 stream extract API that tar 8 rejects`
+  )
+  const lockfile = fs.readFileSync(path.join(repositoryRoot, 'yarn.lock'), 'utf8')
+  const resolved = [...lockfile.matchAll(/^"?node-gyp@npm:[^"]*"?:$/gm)]
+  assert.ok(resolved.length > 0, 'yarn.lock must resolve node-gyp')
+  const versions = [...lockfile.matchAll(/^"?node-gyp@npm:[^"]*"?:\n  version: ([0-9.]+)$/gm)].map((match) => match[1])
+  assert.ok(versions.length > 0, 'yarn.lock must record a node-gyp version')
+  for (const version of versions) {
+    assert.ok(
+      compareSemver(version, '13.2.0') >= 0,
+      `yarn.lock still resolves node-gyp@${version}, which cannot extract headers with tar 8`
+    )
+  }
+  const installSource = fs.readFileSync(require.resolve('node-gyp/lib/install.js'), 'utf8')
+  assert.match(
+    installSource,
+    /tar\.extract\(\{[\s\S]*?\binput:/,
+    'node-gyp must pass the header download to tar.extract() through the input option'
+  )
 })
 
 test('GHSA-q6pp-gp3x-fc7h: ReadEntry.arrayBuffer() copies a gzip entry body', async () => {
