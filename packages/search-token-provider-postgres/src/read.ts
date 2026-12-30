@@ -3,6 +3,10 @@ import {
   type RawBuilder,
   sql,
 } from 'kysely'
+import {
+  MAX_BITMASK_WORD_SLOTS,
+  buildCompactWordSlotHavingSql,
+} from './bitmask'
 import type {
   BuildSearchTokensSubqueryResult,
   LogicalCrossSourceLookupInput,
@@ -95,8 +99,11 @@ export function buildCompactWordSlotCaseSql(
   hashColumnRef: RawBuilder<unknown>,
   hashesByWord: readonly (readonly string[])[],
 ): RawBuilder<number> {
+  if (hashesByWord.length === 0) return sql<number>`null::integer`
   const whenClauses = hashesByWord.map((wordHashes, wordIndex) =>
-    sql`when ${hashColumnRef} = any(${sql.val(Array.from(wordHashes))}::bigint[]) then ${wordIndex}`,
+    wordHashes.length === 1
+      ? sql`when ${hashColumnRef} = ${sql.val(wordHashes[0])}::bigint then ${wordIndex}::integer`
+      : sql`when ${hashColumnRef} = any(${sql.val(Array.from(wordHashes))}::bigint[]) then ${wordIndex}::integer`,
   )
   return sql<number>`case ${sql.join(whenClauses, sql` `)} end`
 }
@@ -106,6 +113,10 @@ export function buildCompactMultiWordHavingSql(
   hashesByWord: readonly (readonly string[])[],
   isMultiKey: boolean,
 ): RawBuilder<boolean> {
+  if (hashesByWord.length <= MAX_BITMASK_WORD_SLOTS) {
+    const slotCase = buildCompactWordSlotCaseSql(hashColumnRef, hashesByWord)
+    return buildCompactWordSlotHavingSql(sql`(${slotCase})`, hashesByWord.length)
+  }
   if (!isMultiKey) {
     return sql<boolean>`count(distinct ${hashColumnRef}) >= ${hashesByWord.length}`
   }
@@ -225,10 +236,11 @@ export function createPostgresReadService(
     tenantIds: readonly string[],
     tokens: readonly string[],
     keyDeps: SearchTokenKeyDeps | undefined,
-  ): Promise<{ vTenantIds: string[]; vTokenHashes: string[]; vWordSlots: number[] }> => {
+  ): Promise<{ vTenantIds: string[]; vTokenHashes: string[]; vWordSlots: number[]; maxWordSlots: number }> => {
     const vTenantIds: string[] = []
     const vTokenHashes: string[] = []
     const vWordSlots: number[] = []
+    let maxWordSlots = tokens.length
     const resolvedByTenant = await mapWithConcurrency(
       tenantIds,
       CROSS_TENANT_KEY_RESOLUTION_CONCURRENCY,
@@ -241,6 +253,7 @@ export function createPostgresReadService(
       },
     )
     for (const { tenantId, hashesByWord } of resolvedByTenant) {
+      if (hashesByWord.length > maxWordSlots) maxWordSlots = hashesByWord.length
       for (let wordSlot = 0; wordSlot < hashesByWord.length; wordSlot += 1) {
         for (const hash of hashesByWord[wordSlot]!) {
           vTenantIds.push(tenantId)
@@ -249,7 +262,7 @@ export function createPostgresReadService(
         }
       }
     }
-    return { vTenantIds, vTokenHashes, vWordSlots }
+    return { vTenantIds, vTokenHashes, vWordSlots, maxWordSlots }
   }
 
   const findCompactEntityIdsCrossTenant = async (params: {
@@ -285,7 +298,7 @@ export function createPostgresReadService(
       })
       if (!pageTenants.length) break
 
-      const { vTenantIds, vTokenHashes, vWordSlots } = await buildCrossTenantUnnestVectors(
+      const { vTenantIds, vTokenHashes, vWordSlots, maxWordSlots } = await buildCrossTenantUnnestVectors(
         pageTenants,
         params.tokens,
         params.keyDeps,
@@ -320,7 +333,7 @@ export function createPostgresReadService(
                 on st.tenant_id = v.tenant_id and st.token_hash = v.token_hash
               where ${sql.join(predicates, sql` and `)}
               group by st.tenant_id, st.entity_id
-              having count(distinct v.word_slot) >= ${params.tokens.length}
+              having ${buildCompactWordSlotHavingSql(sql`v.word_slot`, params.tokens.length, maxWordSlots)}
             `
         const pageResult = await pageSql.execute(params.db)
         for (const row of pageResult.rows) {
@@ -916,7 +929,7 @@ export function createPostgresReadService(
           })
           if (!pageTenants.length) break
 
-          const { vTenantIds, vTokenHashes, vWordSlots } = await buildCrossTenantUnnestVectors(
+          const { vTenantIds, vTokenHashes, vWordSlots, maxWordSlots } = await buildCrossTenantUnnestVectors(
             pageTenants,
             tokens,
             keyDeps,
@@ -964,7 +977,7 @@ export function createPostgresReadService(
                   select distinct combined.resolved_entity_id as entity_id
                   from (${pageUnionSql}) as combined
                   group by combined.tenant_id, combined.resolved_entity_id
-                  having count(distinct combined.word_slot) >= ${tokens.length}
+                  having ${buildCompactWordSlotHavingSql(sql`combined.word_slot`, tokens.length, maxWordSlots)}
                 `
             const pageResult = await pageOuterSql.execute(db)
             for (const row of pageResult.rows) {
@@ -1020,13 +1033,14 @@ export function createPostgresReadService(
             })
 
             const nullUnionSql = sql.join(nullBranches, sql` union all `)
+            const nullMaxWordSlots = Math.max(tokens.length, nullTenantRead.hashesByWord.length)
             const nullOuterSql = tokens.length === 1
               ? sql<{ entity_id: unknown }>`select distinct combined.resolved_entity_id as entity_id from (${nullUnionSql}) as combined`
               : sql<{ entity_id: unknown }>`
                   select combined.resolved_entity_id as entity_id
                   from (${nullUnionSql}) as combined
                   group by combined.resolved_entity_id
-                  having count(distinct combined.word_slot) >= ${tokens.length}
+                  having ${buildCompactWordSlotHavingSql(sql`combined.word_slot`, tokens.length, nullMaxWordSlots)}
                 `
             const nullResult = await nullOuterSql.execute(db)
             for (const row of nullResult.rows) {
