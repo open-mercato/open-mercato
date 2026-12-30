@@ -565,7 +565,6 @@
   "agent_orchestrator.authoring.slots.fromOutcome": "Del resultado",
   "agent_orchestrator.authoring.slots.identity": "Identidad",
   "agent_orchestrator.authoring.slots.instructions": "Instrucciones",
-  "agent_orchestrator.authoring.slots.instructionsRequired": "Instrucciones obligatorias",
   "agent_orchestrator.authoring.slots.instructionsTooLong": "Demasiado largo (máx. 32 768 caracteres)",
   "agent_orchestrator.authoring.slots.invalidJson": "JSON no válido",
   "agent_orchestrator.authoring.slots.model": "Modelo",

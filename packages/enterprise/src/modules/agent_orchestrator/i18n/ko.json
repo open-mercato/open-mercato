@@ -565,7 +565,6 @@
   "agent_orchestrator.authoring.slots.fromOutcome": "결과에서 도출",
   "agent_orchestrator.authoring.slots.identity": "기본 정보",
   "agent_orchestrator.authoring.slots.instructions": "지침",
-  "agent_orchestrator.authoring.slots.instructionsRequired": "지침이 필요합니다",
   "agent_orchestrator.authoring.slots.instructionsTooLong": "너무 깁니다 (최대 32,768자)",
   "agent_orchestrator.authoring.slots.invalidJson": "잘못된 JSON",
   "agent_orchestrator.authoring.slots.model": "모델",

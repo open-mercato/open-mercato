@@ -190,7 +190,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
           })
         : t('agent_orchestrator.authoring.slots.empty', 'Empty'),
       sub: !form.instructions.trim()
-        ? t('agent_orchestrator.authoring.slots.instructionsRequired', 'Instructions required')
+        ? t('agent_orchestrator.authoring.slots.required', 'Required')
         : form.instructions.length > 32_768
           ? t('agent_orchestrator.authoring.slots.instructionsTooLong', 'Too long (max 32,768 chars)')
           : tokens.instructionsCostPerRunUsd !== null
