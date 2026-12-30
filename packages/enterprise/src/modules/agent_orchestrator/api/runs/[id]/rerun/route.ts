@@ -3,7 +3,7 @@ import { ATTACHMENT_STORAGE_ERROR_DESCRIPTION, attachmentStorageErrorResponse, a
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -14,12 +14,14 @@ import { AgentRun } from '../../../../data/entities'
 import { agentRerunRequestSchema, guardrailKind, guardrailPhase } from '../../../../data/validators'
 import { type AgentRunCtx, type AgentRuntimeService } from '../../../../lib/runtime/agentRuntime'
 import {
+  AGENT_DEFINITION_STALE_CODE,
   AgentGuardrailBlockedError,
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
   isAgentAttachmentError,
   isAgentCallSettingsUnsupportedError,
+  isAgentDefinitionStaleError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
   isAgentRuntimeUnsupportedError,
@@ -31,6 +33,7 @@ import { reconstructRunInputWithFiles } from '../../../../lib/runtime/fileInput'
 import {
   agentAttachmentErrorResponse,
   agentAttachmentErrorSchema,
+  agentDefinitionStaleErrorSchema,
   callSettingsUnsupportedErrorSchema,
   parseAgentRunRequest,
   runtimeOverrideDisabledErrorSchema,
@@ -69,10 +72,10 @@ const guardrailBlockedErrorSchema = errorSchema.extend({
   ruleId: z.string().nullable().optional(),
 })
 
-type RouteContext = { params: Promise<{ id: string }> }
+type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
 export async function POST(req: Request, ctx: RouteContext) {
-  const auth = await getAuthFromRequest(req)
+  const auth = ctx.auth ?? null
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   if (!auth.tenantId || !auth.sub) {
     return NextResponse.json({ error: 'Tenant context required' }, { status: 400 })
@@ -119,6 +122,12 @@ export async function POST(req: Request, ctx: RouteContext) {
     { tenantId: auth.tenantId, organizationId },
   )
   if (!sourceRun) return NextResponse.json({ error: 'Run not found' }, { status: 404 })
+  if (sourceRun.source === 'draft') {
+    return NextResponse.json(
+      { error: 'Draft dry-runs cannot be rerun', code: 'agent_run_draft_cannot_rerun' },
+      { status: 409 },
+    )
+  }
 
   const rerunInput = reconstructRunInputWithFiles(sourceRun.input, sourceRun.inputAttachments)
 
@@ -211,6 +220,16 @@ export async function POST(req: Request, ctx: RouteContext) {
         { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } },
       )
     }
+    if (isAgentDefinitionStaleError(err)) {
+      return NextResponse.json(
+        {
+          error: 'Agent definition references a removed or incompatible tool or skill',
+          code: AGENT_DEFINITION_STALE_CODE,
+          ...(err.reason ? { reason: err.reason.slice(0, 300) } : {}),
+        },
+        { status: 503 },
+      )
+    }
     throw err
   }
 
@@ -292,8 +311,8 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 409,
           description:
-            'The run\'s agent declares `principal.required` and has no enabled principal in this organization (`code: "agent_principal_missing"`)',
-          schema: principalMissingErrorSchema,
+            'The run\'s agent declares `principal.required` and has no enabled principal in this organization (`code: "agent_principal_missing"`), or the run is a draft dry-run (`code: "agent_run_draft_cannot_rerun"`)',
+          schema: z.union([principalMissingErrorSchema, errorSchema]),
         },
         {
           status: 422,
@@ -310,8 +329,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 429, description: 'Agent run capacity exhausted (admission control); includes Retry-After', schema: errorSchema },
         {
           status: 503,
-          description: `${ATTACHMENT_STORAGE_ERROR_DESCRIPTION}, or attachment service/bounded-stream unavailable (\`code: "agent_attachment_service_unavailable" | "agent_attachment_bounded_read_unsupported"\`)`,
-          schema: z.union([attachmentStorageErrorSchema, agentAttachmentErrorSchema]),
+          description: `${ATTACHMENT_STORAGE_ERROR_DESCRIPTION}, a UI-defined agent references a removed/forbidden tool or skill (\`code: "agent_definition_stale_reference"\`), or attachment service/bounded-stream unavailable (\`code: "agent_attachment_service_unavailable" | "agent_attachment_bounded_read_unsupported"\`)`,
+          schema: z.union([attachmentStorageErrorSchema, agentDefinitionStaleErrorSchema, agentAttachmentErrorSchema]),
         },
         {
           status: 504,

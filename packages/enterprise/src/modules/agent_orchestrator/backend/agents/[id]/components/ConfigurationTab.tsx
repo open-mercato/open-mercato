@@ -86,7 +86,14 @@ export function ConfigurationTab({ agent, runtimeTokens, onSkillClick, onPrincip
             </div>
         )}
       >
-          {agent.instructions && instructionsView === 'read' ? (
+          {agent.instructionsRedacted ? (
+            <p className="rounded-lg bg-muted/40 p-4 text-sm text-muted-foreground" data-testid="agent-instructions-redacted">
+              {t(
+                'agent_orchestrator.agentDetail.instructionsRedacted',
+                'Instructions are visible only to users with agent authoring permission.',
+              )}
+            </p>
+          ) : agent.instructions && instructionsView === 'read' ? (
             <div className="max-h-160 overflow-auto rounded-lg border border-border bg-card p-4" data-testid="agent-instructions-rendered">
               <MarkdownContent
                 format="markdown"
