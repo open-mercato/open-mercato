@@ -350,6 +350,7 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
     [injectedTabIds, searchParams],
   )
   const [selectedTab, setSelectedTab] = React.useState<PersonTabId>(initialTab)
+<<<<<<< HEAD
   const hiddenTabIds = React.useMemo(() => [
     ...(!canViewInteractions ? ['activities'] : []),
     ...(!canViewTasks ? ['tasks'] : []),
@@ -361,6 +362,30 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
   ], [canViewInteractions, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
   const activeTab = hiddenTabIds.includes(selectedTab)
     ? (canViewInteractions ? 'activities' : 'emails')
+=======
+  const canViewEmailsTab = canViewInteractions || canComposeEmail
+  const hiddenTabIds = React.useMemo(() => {
+    if (!isChromeReady) return []
+    return [
+      ...(!canViewActivityTab ? ['activities'] : []),
+      ...(!canViewEmailsTab ? ['emails'] : []),
+      ...(!canViewTasks ? ['tasks'] : []),
+      ...(!canViewCompanies ? ['companies'] : []),
+      ...(!canViewDeals ? ['deals'] : []),
+      ...(!canViewActivities ? ['addresses'] : []),
+      ...(!canViewFiles ? ['files'] : []),
+      ...(!canViewHistory ? ['changelog'] : []),
+    ]
+  }, [isChromeReady, canViewActivityTab, canViewEmailsTab, canViewTasks, canViewCompanies, canViewDeals, canViewActivities, canViewFiles, canViewHistory])
+  const firstVisibleTab = React.useMemo(() => {
+    const hidden = new Set(hiddenTabIds)
+    const builtIn = PERSON_DETAIL_TAB_IDS.find((tabId) => !hidden.has(tabId))
+    if (builtIn) return builtIn
+    return injectedTabIds.find((tabId) => !hidden.has(tabId)) ?? ''
+  }, [hiddenTabIds, injectedTabIds])
+  const activeTab = isChromeReady && hiddenTabIds.includes(selectedTab)
+    ? firstVisibleTab
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
     : selectedTab
 
   React.useEffect(() => {
@@ -672,11 +697,12 @@ export default function PersonDetailV2Page({ params }: { params?: { id?: string 
                     )
                   }
 
-                  if (activeTab === 'emails') {
+                  if (isChromeReady && activeTab === 'emails' && canViewEmailsTab) {
                     return (
                       <PersonEmailThreadsTab
                         personId={personId}
                         defaultRecipient={data.person?.primaryEmail ?? null}
+                        canViewThreads={canViewInteractions}
                         canCompose={canComposeEmail}
                         canConnectMailbox={canConnectMailbox}
                       />
