@@ -2662,6 +2662,7 @@
   "agent_orchestrator.traces.filter.includeReviewed": "Pokaż sprawdzone",
   "agent_orchestrator.traces.filter.selected": "Wybrano: {count}",
   "agent_orchestrator.traces.filter.topLevelOnly": "Tylko główne",
+  "agent_orchestrator.traces.filter.topLevelOnlyBypassed": "Uwzględnia uruchomienia podagentów w zakładce Błędy oraz przy filtrowaniu po agencie, uruchomieniu nadrzędnym lub ID uruchomienia",
   "agent_orchestrator.traces.hierarchy.breadcrumbLabel": "Hierarchia uruchomień",
   "agent_orchestrator.traces.hierarchy.childRunsCount": "{count} delegowanych",
   "agent_orchestrator.traces.hierarchy.childRunsTitle": "Uruchomienia podagentów",

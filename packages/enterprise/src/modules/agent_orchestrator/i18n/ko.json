@@ -2662,6 +2662,7 @@
   "agent_orchestrator.traces.filter.includeReviewed": "검토된 항목 표시",
   "agent_orchestrator.traces.filter.selected": "{count}개 선택됨",
   "agent_orchestrator.traces.filter.topLevelOnly": "최상위만 보기",
+  "agent_orchestrator.traces.filter.topLevelOnlyBypassed": "오류 탭을 보거나 에이전트, 상위 실행 또는 실행 ID로 필터링할 때 하위 에이전트 실행을 포함합니다",
   "agent_orchestrator.traces.hierarchy.breadcrumbLabel": "실행 계층",
   "agent_orchestrator.traces.hierarchy.childRunsCount": "{count}개 위임됨",
   "agent_orchestrator.traces.hierarchy.childRunsTitle": "하위 에이전트 실행",

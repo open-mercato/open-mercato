@@ -12,7 +12,7 @@ import { TraceExplorer } from '../components/trace/TraceExplorer'
 import type { RunHierarchySummaryView, RunView, SpanView } from '../components/types'
 
 const apiCallMock = jest.fn().mockResolvedValue({ ok: false, status: 404, result: null })
-const mockSearchParams = new URLSearchParams()
+let mockSearchParams = new URLSearchParams()
 const mockRouter = { push: jest.fn(), replace: jest.fn() }
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
@@ -347,49 +347,154 @@ describe('TraceExplorer — parent and child run hierarchy', () => {
   })
 })
 
-describe('AgentTracesPage — expandable parent-child rows and search preservation', () => {
-  beforeEach(() => {
-    apiCallMock.mockReset()
-    mockRouter.push.mockReset()
-    mockRouter.replace.mockReset()
-  })
+describe('AgentTracesPage — expandable parent-child rows, top-level default, and bypass guardrails', () => {
+  const parentRow = {
+    id: PARENT_ID,
+    agent_id: 'lead.coordinator',
+    status: 'ok',
+    created_at: '2026-12-20T10:00:00.000Z',
+    parent_run_id: null,
+    parentRunId: null,
+    childRunCount: 1,
+  }
+  const childRow = {
+    id: CHILD_1_ID,
+    agent_id: 'research.specialist',
+    status: 'ok',
+    created_at: '2026-12-20T10:00:01.000Z',
+    parent_run_id: PARENT_ID,
+    parentRunId: PARENT_ID,
+    childRunCount: 0,
+  }
+  const failedChildRow = {
+    id: CHILD_2_ID,
+    agent_id: 'research.history',
+    status: 'error',
+    created_at: '2026-12-20T10:00:02.000Z',
+    parent_run_id: PARENT_ID,
+    parentRunId: PARENT_ID,
+    childRunCount: 0,
+  }
 
-  it('lazily loads child runs on expand, suppresses duplicate top-level rows, and keeps matching children during quick search', async () => {
-    const parentRow = {
-      id: PARENT_ID,
-      agent_id: 'lead.coordinator',
-      status: 'ok',
-      created_at: '2026-12-20T10:00:00.000Z',
-      parent_run_id: null,
-      parentRunId: null,
-      childRunCount: 1,
-    }
-    const childRow = {
-      id: CHILD_1_ID,
-      agent_id: 'research.specialist',
-      status: 'ok',
-      created_at: '2026-12-20T10:00:01.000Z',
-      parent_run_id: PARENT_ID,
-      parentRunId: PARENT_ID,
-      childRunCount: 0,
-    }
-
+  function mockRunsApi(allRows: Array<Record<string, unknown>>) {
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/agent_orchestrator/runs')) {
         const query = new URLSearchParams(url.split('?')[1] ?? '')
-        if (query.get('parentRunId') === PARENT_ID) {
-          return { ok: true, status: 200, result: { items: [childRow], total: 1 } }
-        }
-        return { ok: true, status: 200, result: { items: [parentRow, childRow], total: 2 } }
+        let filtered = [...allRows]
+        const parentFilter = query.get('parentRunId')
+        if (parentFilter) filtered = filtered.filter((row) => row.parent_run_id === parentFilter)
+        if (query.get('topLevelOnly') === 'true') filtered = filtered.filter((row) => row.parent_run_id == null)
+        const agentFilter = query.get('agentId')
+        if (agentFilter) filtered = filtered.filter((row) => row.agent_id === agentFilter)
+        const statusFilter = query.get('status')
+        if (statusFilter) filtered = filtered.filter((row) => row.status === statusFilter)
+        return { ok: true, status: 200, result: { items: filtered, total: filtered.length } }
       }
       if (url.startsWith('/api/agent_orchestrator/metrics/overview')) {
-        return { ok: true, status: 200, result: { runsTotal: 2, traces: { runsTotal: 2 } } }
+        return { ok: true, status: 200, result: { runsTotal: allRows.length, traces: { runsTotal: allRows.length } } }
       }
       if (url.startsWith('/api/agent_orchestrator/agents')) {
         return { ok: true, status: 200, result: { items: [] } }
       }
       return { ok: true, status: 200, result: {} }
     })
+  }
+
+  beforeEach(() => {
+    apiCallMock.mockReset()
+    mockSearchParams = new URLSearchParams()
+    mockRouter.push.mockReset()
+    mockRouter.replace.mockReset()
+  })
+
+  it('defaults topLevelOnly to true in the UI, avoids duplicating sub-agents, and keeps Errors counting failed children', async () => {
+    const parentWithTwoChildren = { ...parentRow, childRunCount: 2 }
+    mockRunsApi([parentWithTwoChildren, childRow, failedChildRow])
+
+    renderWithProviders(<AgentTracesPage />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByText('lead.coordinator')).toBeTruthy()
+    })
+
+    // Top-level only is on by default, so sub-agent runs are not duplicated at top level
+    const toggle = screen.getByTestId('traces-top-level-only-toggle')
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect((toggle as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.queryByText('research.specialist')).toBeNull()
+    expect(screen.queryByText('research.history')).toBeNull()
+
+    // All count reflects top-level runs (1), while Errors count includes failed sub-agents (1)
+    const allTab = screen.getByRole('tab', { name: new RegExp(dict['agent_orchestrator.traces.facet.all']) })
+    const errorsTab = screen.getByRole('tab', { name: new RegExp(dict['agent_orchestrator.traces.facet.errors']) })
+    expect(within(allTab).getByText('1')).toBeTruthy()
+    expect(within(errorsTab).getByText('1')).toBeTruthy()
+
+    // Expanding parent lazily loads child runs and shows each once
+    fireEvent.click(screen.getByRole('button', { name: /expand/i }))
+    await waitFor(() => {
+      expect(apiCallMock).toHaveBeenCalledWith(
+        expect.stringContaining(`parentRunId=${PARENT_ID}`),
+        undefined,
+        expect.any(Object),
+      )
+      expect(screen.getAllByText('research.specialist')).toHaveLength(1)
+      expect(screen.getAllByText('research.history')).toHaveLength(1)
+    })
+
+    // Toggling Top-level only off persists topLevelOnly=false in the URL
+    fireEvent.click(toggle)
+    expect(mockRouter.replace).toHaveBeenCalledWith('/backend/traces?topLevelOnly=false', { scroll: false })
+
+    // Switching to Errors bypasses topLevelOnly, disables the toggle, and shows the failed sub-agent
+    fireEvent.click(errorsTab)
+    await waitFor(() => {
+      expect(screen.getByText('research.history')).toBeTruthy()
+      expect(screen.queryByText('lead.coordinator')).toBeNull()
+    })
+    const errorsToggle = screen.getByTestId('traces-top-level-only-toggle')
+    expect(errorsToggle.getAttribute('aria-checked')).toBe('false')
+    expect((errorsToggle as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('bypasses and disables topLevelOnly when filtering by agentId or parentRunId', async () => {
+    mockRunsApi([parentRow, childRow])
+    mockSearchParams = new URLSearchParams({ agent: 'research.specialist' })
+
+    const { unmount } = renderWithProviders(<AgentTracesPage />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByText('research.specialist')).toBeTruthy()
+    })
+    const agentToggle = screen.getByTestId('traces-top-level-only-toggle')
+    expect(agentToggle.getAttribute('aria-checked')).toBe('false')
+    expect((agentToggle as HTMLButtonElement).disabled).toBe(true)
+    const agentListCall = apiCallMock.mock.calls.find(([url]) =>
+      typeof url === 'string' && url.includes('agentId=research.specialist') && url.includes('pageSize=20'),
+    )
+    expect(agentListCall?.[0]).not.toContain('topLevelOnly=true')
+
+    unmount()
+    apiCallMock.mockClear()
+    mockSearchParams = new URLSearchParams({ parentRunId: PARENT_ID })
+
+    renderWithProviders(<AgentTracesPage />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByText('research.specialist')).toBeTruthy()
+    })
+    const parentToggle = screen.getByTestId('traces-top-level-only-toggle')
+    expect(parentToggle.getAttribute('aria-checked')).toBe('false')
+    expect((parentToggle as HTMLButtonElement).disabled).toBe(true)
+    const parentListCall = apiCallMock.mock.calls.find(([url]) =>
+      typeof url === 'string' && url.includes(`parentRunId=${PARENT_ID}`) && url.includes('pageSize=20'),
+    )
+    expect(parentListCall?.[0]).not.toContain('topLevelOnly=true')
+  })
+
+  it('lazily loads child runs on expand in flat mode (?topLevelOnly=false), suppresses duplicate top-level rows, and keeps matching children during quick search', async () => {
+    mockSearchParams = new URLSearchParams({ topLevelOnly: 'false' })
+    mockRunsApi([parentRow, childRow])
 
     renderWithProviders(<AgentTracesPage />, { dict })
 
@@ -424,19 +529,11 @@ describe('AgentTracesPage — expandable parent-child rows and search preservati
   })
 
   it('passes OPTIONAL_REQUEST_INIT on /metrics/overview and /agents so narrow trace viewers degrade gracefully on 403', async () => {
-    const parentRow = {
-      id: PARENT_ID,
-      agent_id: 'lead.coordinator',
-      status: 'ok',
-      created_at: '2026-12-20T10:00:00.000Z',
-      parent_run_id: null,
-      parentRunId: null,
-      childRunCount: 0,
-    }
+    const singleParentRow = { ...parentRow, childRunCount: 0 }
 
     apiCallMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/agent_orchestrator/runs')) {
-        return { ok: true, status: 200, result: { items: [parentRow], total: 1 } }
+        return { ok: true, status: 200, result: { items: [singleParentRow], total: 1 } }
       }
       if (url.startsWith('/api/agent_orchestrator/metrics/overview')) {
         return { ok: false, status: 403, result: null }

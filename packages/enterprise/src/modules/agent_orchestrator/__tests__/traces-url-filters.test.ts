@@ -1,24 +1,30 @@
 import {
   buildTracesIncludeReviewedQuery,
   buildTracesTopLevelOnlyQuery,
+  isTracesTopLevelOnlyBypassed,
   readTracesUrlFilters,
+  resolveTracesTopLevelOnly,
 } from '../components/tracesUrlFilters'
 
+const SAMPLE_PARENT_ID = '11111111-1111-4111-8111-111111111110'
+
 describe('readTracesUrlFilters', () => {
-  it('reads the facet, agent, source, includeReviewed, and topLevelOnly deep-link params', () => {
+  it('reads the facet, agent, parentRunId, source, includeReviewed, and topLevelOnly deep-link params', () => {
     const params = new URLSearchParams({
       agent: 'support.policy_research',
+      parentRunId: SAMPLE_PARENT_ID,
       facet: 'needs-review',
       source: 'eval',
       includeReviewed: 'true',
-      topLevelOnly: 'true',
+      topLevelOnly: 'false',
     })
     expect(readTracesUrlFilters(params)).toEqual({
       facet: 'needs-review',
       agent: 'support.policy_research',
+      parentRunId: SAMPLE_PARENT_ID,
       source: 'eval',
       includeReviewed: true,
-      topLevelOnly: true,
+      topLevelOnly: false,
     })
   })
 
@@ -32,12 +38,13 @@ describe('readTracesUrlFilters', () => {
     expect(readTracesUrlFilters(new URLSearchParams({ topLevelOnly: '1' })).topLevelOnly).toBe(true)
   })
 
-  it('ignores unknown facets/sources, blank or oversized agents, invalid booleans, and missing params', () => {
+  it('ignores unknown facets/sources, blank or oversized agents, non-UUID parentRunId, invalid booleans, and missing params', () => {
     expect(
       readTracesUrlFilters(
         new URLSearchParams({
           facet: 'everything',
           agent: '  ',
+          parentRunId: 'not-a-uuid',
           source: 'replay',
           includeReviewed: 'maybe',
           topLevelOnly: 'nope',
@@ -46,6 +53,7 @@ describe('readTracesUrlFilters', () => {
     ).toEqual({
       facet: null,
       agent: null,
+      parentRunId: null,
       source: null,
       includeReviewed: null,
       topLevelOnly: null,
@@ -53,6 +61,7 @@ describe('readTracesUrlFilters', () => {
     expect(readTracesUrlFilters(new URLSearchParams({ agent: 'x'.repeat(201) }))).toEqual({
       facet: null,
       agent: null,
+      parentRunId: null,
       source: null,
       includeReviewed: null,
       topLevelOnly: null,
@@ -60,6 +69,7 @@ describe('readTracesUrlFilters', () => {
     expect(readTracesUrlFilters(null)).toEqual({
       facet: null,
       agent: null,
+      parentRunId: null,
       source: null,
       includeReviewed: null,
       topLevelOnly: null,
@@ -89,22 +99,46 @@ describe('buildTracesIncludeReviewedQuery', () => {
 })
 
 describe('buildTracesTopLevelOnlyQuery', () => {
-  it('sets topLevelOnly=true and keeps existing params', () => {
-    const params = new URLSearchParams({ agent: 'support.policy_check', facet: 'errors' })
-    const query = new URLSearchParams(buildTracesTopLevelOnlyQuery(params, true))
-    expect(query.get('topLevelOnly')).toBe('true')
+  it('sets topLevelOnly=false when turned off and keeps existing params', () => {
+    const params = new URLSearchParams({ agent: 'support.policy_check', facet: 'all' })
+    const query = new URLSearchParams(buildTracesTopLevelOnlyQuery(params, false))
+    expect(query.get('topLevelOnly')).toBe('false')
     expect(query.get('agent')).toBe('support.policy_check')
-    expect(query.get('facet')).toBe('errors')
-    expect(readTracesUrlFilters(query).topLevelOnly).toBe(true)
+    expect(query.get('facet')).toBe('all')
+    expect(readTracesUrlFilters(query).topLevelOnly).toBe(false)
   })
 
-  it('removes topLevelOnly when turned off', () => {
-    const params = new URLSearchParams({ facet: 'all', topLevelOnly: 'true' })
-    expect(buildTracesTopLevelOnlyQuery(params, false)).toBe('facet=all')
+  it('removes topLevelOnly when re-enabled (default is true)', () => {
+    const params = new URLSearchParams({ facet: 'all', topLevelOnly: 'false' })
+    expect(buildTracesTopLevelOnlyQuery(params, true)).toBe('facet=all')
   })
 
   it('handles missing params', () => {
-    expect(buildTracesTopLevelOnlyQuery(null, true)).toBe('topLevelOnly=true')
-    expect(buildTracesTopLevelOnlyQuery(undefined, false)).toBe('')
+    expect(buildTracesTopLevelOnlyQuery(null, false)).toBe('topLevelOnly=false')
+    expect(buildTracesTopLevelOnlyQuery(undefined, true)).toBe('')
+  })
+})
+
+describe('topLevelOnly bypass guardrails', () => {
+  it('keeps topLevelOnly active by default on non-error facets without narrowing filters', () => {
+    for (const facet of ['all', 'needs-review', 'not-applicable'] as const) {
+      const scope = { facet, agentFilter: null, parentRunId: null, idPrefix: null }
+      expect(isTracesTopLevelOnlyBypassed(scope)).toBe(false)
+      expect(resolveTracesTopLevelOnly({ preference: true, ...scope })).toBe(true)
+      expect(resolveTracesTopLevelOnly({ preference: false, ...scope })).toBe(false)
+    }
+  })
+
+  it('bypasses topLevelOnly on the errors facet or when filtering by agent, parentRunId, or idPrefix', () => {
+    const cases = [
+      { facet: 'errors' as const, agentFilter: null, parentRunId: null, idPrefix: null },
+      { facet: 'all' as const, agentFilter: 'deals.activity_scan', parentRunId: null, idPrefix: null },
+      { facet: 'all' as const, agentFilter: null, parentRunId: SAMPLE_PARENT_ID, idPrefix: null },
+      { facet: 'all' as const, agentFilter: null, parentRunId: null, idPrefix: '1111' },
+    ]
+    for (const scope of cases) {
+      expect(isTracesTopLevelOnlyBypassed(scope)).toBe(true)
+      expect(resolveTracesTopLevelOnly({ preference: true, ...scope })).toBe(false)
+    }
   })
 })

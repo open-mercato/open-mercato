@@ -2662,6 +2662,7 @@
   "agent_orchestrator.traces.filter.includeReviewed": "Geprüfte anzeigen",
   "agent_orchestrator.traces.filter.selected": "{count} ausgewählt",
   "agent_orchestrator.traces.filter.topLevelOnly": "Nur oberste Ebene",
+  "agent_orchestrator.traces.filter.topLevelOnlyBypassed": "Zeigt Unteragent-Läufe im Tab Fehler sowie beim Filtern nach Agent, übergeordnetem Lauf oder Lauf-ID",
   "agent_orchestrator.traces.hierarchy.breadcrumbLabel": "Lauf-Hierarchie",
   "agent_orchestrator.traces.hierarchy.childRunsCount": "{count} delegiert",
   "agent_orchestrator.traces.hierarchy.childRunsTitle": "Unteragent-Läufe",

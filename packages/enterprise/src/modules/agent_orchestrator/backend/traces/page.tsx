@@ -41,7 +41,9 @@ import { normalizeRunIdPrefix } from '../../data/validators'
 import {
   buildTracesIncludeReviewedQuery,
   buildTracesTopLevelOnlyQuery,
+  isTracesTopLevelOnlyBypassed,
   readTracesUrlFilters,
+  resolveTracesTopLevelOnly,
   type TracesFacetKey,
   type TracesSourceKey,
 } from '../../components/tracesUrlFilters'
@@ -148,7 +150,8 @@ export default function AgentTracesPage() {
   const [facet, setFacet] = React.useState<FacetKey>(urlFilters.facet ?? 'all')
   const [sourceFilter, setSourceFilter] = React.useState<TracesSourceKey>(urlFilters.source ?? 'all')
   const includeReviewed = urlFilters.includeReviewed ?? false
-  const topLevelOnly = urlFilters.topLevelOnly ?? false
+  const topLevelOnlyPreference = urlFilters.topLevelOnly ?? true
+  const parentRunId = urlFilters.parentRunId
   const [expanded, setExpanded] = React.useState<ExpandedState>({})
   const [childrenByParentId, setChildrenByParentId] = React.useState<Record<string, RunView[]>>({})
   const loadingParentIdsRef = React.useRef<Set<string>>(new Set())
@@ -157,6 +160,15 @@ export default function AgentTracesPage() {
   // Debounced run-id prefix pushed down to the server (full-history search).
   const [idPrefix, setIdPrefix] = React.useState<string | null>(null)
   const [agentFilters, setAgentFilters] = React.useState<string[]>(urlFilters.agent ? [urlFilters.agent] : [])
+  const agentFilter = agentFilters[0] ?? null
+  const topLevelOnlyBypassed = isTracesTopLevelOnlyBypassed({ facet, agentFilter, parentRunId, idPrefix })
+  const effectiveTopLevelOnly = resolveTracesTopLevelOnly({
+    preference: topLevelOnlyPreference,
+    facet,
+    agentFilter,
+    parentRunId,
+    idPrefix,
+  })
   React.useEffect(() => {
     if (urlFilters.facet) setFacet(urlFilters.facet)
   }, [urlFilters.facet])
@@ -171,17 +183,16 @@ export default function AgentTracesPage() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [router, pathname, searchParams])
   const handleTopLevelOnlyChange = React.useCallback((next: boolean) => {
+    if (topLevelOnlyBypassed) return
     const query = buildTracesTopLevelOnlyQuery(searchParams, next)
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
-  }, [router, pathname, searchParams])
+  }, [router, pathname, searchParams, topLevelOnlyBypassed])
   // One canonical sort state — the toolbar Select and the column headers both
   // read and write it, so the two controls can never diverge.
   const [sort, setSort] = React.useState<ServerSort>(TRACES_DEFAULT_SORT)
   const [page, setPage] = React.useState(1)
   const [pageSize, setPageSize] = React.useState(20)
   const [reloadToken, setReloadToken] = React.useState(0)
-
-  const agentFilter = agentFilters[0] ?? null
 
   // 300 ms debounce before the id-prefix search hits the server; non-id text
   // stays a client-side quick filter over the loaded page.
@@ -225,11 +236,22 @@ export default function AgentTracesPage() {
       const scoped: Record<string, string> = { window }
       if (sourceFilter !== 'all') scoped.source = sourceFilter
       if (agentFilter) scoped.agentId = agentFilter
+      if (parentRunId) scoped.parentRunId = parentRunId
       if (idPrefix) scoped.idPrefix = idPrefix
-      if (topLevelOnly) scoped.topLevelOnly = 'true'
+      const topLevelOnlyParams = (targetFacet: FacetKey): Record<string, string> =>
+        resolveTracesTopLevelOnly({
+          preference: topLevelOnlyPreference,
+          facet: targetFacet,
+          agentFilter,
+          parentRunId,
+          idPrefix,
+        })
+          ? { topLevelOnly: 'true' }
+          : {}
       const isReviewQueueFacet = facet === 'needs-review' || facet === 'not-applicable'
       const listParams = new URLSearchParams({
         ...scoped,
+        ...topLevelOnlyParams(facet),
         ...facetParams(facet),
         ...(includeReviewed && isReviewQueueFacet ? { includeReviewed: 'true' } : {}),
         page: String(page),
@@ -241,6 +263,7 @@ export default function AgentTracesPage() {
         apiCall<RunsResponse>(
           `/api/agent_orchestrator/runs?${new URLSearchParams({
             ...scoped,
+            ...topLevelOnlyParams(probeFacet),
             ...facetParams(probeFacet),
             ...(includeReviewed && (probeFacet === 'needs-review' || probeFacet === 'not-applicable')
               ? { includeReviewed: 'true' }
@@ -312,7 +335,7 @@ export default function AgentTracesPage() {
     }
     void load()
     return () => { cancelled = true }
-  }, [t, window, facet, sourceFilter, includeReviewed, topLevelOnly, agentFilter, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
+  }, [t, window, facet, sourceFilter, includeReviewed, topLevelOnlyPreference, agentFilter, parentRunId, idPrefix, sort, page, pageSize, reloadToken, scopeVersion])
 
   // Live refresh: run completions, trace ingests, and review acknowledgements
   // refetch the current page (DOM Event Bridge, org-scoped server-side),
@@ -427,7 +450,7 @@ export default function AgentTracesPage() {
   )
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
 
-  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, topLevelOnly, agentFilter, idPrefix, sort, scopeVersion])
+  React.useEffect(() => { setPage(1) }, [window, facet, sourceFilter, includeReviewed, topLevelOnlyPreference, agentFilter, parentRunId, idPrefix, sort, scopeVersion])
 
   // Toolbar Select ↔ header sort sync: derive the Select value from the
   // canonical sort; header-only sorts (e.g. status) show the custom placeholder.
@@ -624,8 +647,9 @@ export default function AgentTracesPage() {
   ], [t, locale, agentIcons, agentLabels])
 
   // Empty only when the whole window is empty (not just a filtered facet/source/page
-  // or an active run-id search — those get the table's own empty state).
-  const showEmpty = !isLoading && !error && counts.all === 0 && facet === 'all' && sourceFilter === 'all' && !topLevelOnly && !agentFilter && !idPrefix
+  // or an active run-id/agent/parent search — those get the table's own empty state).
+  // Also keep the tabs visible when sub-agent errors exist (counts.errors > 0).
+  const showEmpty = !isLoading && !error && counts.all === 0 && counts.errors === 0 && facet === 'all' && sourceFilter === 'all' && !agentFilter && !parentRunId && !idPrefix
 
   return (
     <Page>
@@ -714,7 +738,8 @@ export default function AgentTracesPage() {
               onFacetChange={setFacet}
               includeReviewed={includeReviewed}
               onIncludeReviewedChange={handleIncludeReviewedChange}
-              topLevelOnly={topLevelOnly}
+              topLevelOnly={effectiveTopLevelOnly}
+              topLevelOnlyDisabled={topLevelOnlyBypassed}
               onTopLevelOnlyChange={handleTopLevelOnlyChange}
             />
 
@@ -822,6 +847,7 @@ function FacetTabs({
   includeReviewed,
   onIncludeReviewedChange,
   topLevelOnly,
+  topLevelOnlyDisabled,
   onTopLevelOnlyChange,
 }: {
   facet: FacetKey
@@ -831,6 +857,7 @@ function FacetTabs({
   includeReviewed: boolean
   onIncludeReviewedChange: (next: boolean) => void
   topLevelOnly: boolean
+  topLevelOnlyDisabled: boolean
   onTopLevelOnlyChange: (next: boolean) => void
 }) {
   const t = useT()
@@ -872,13 +899,18 @@ function FacetTabs({
         })}
       </div>
       <div className="flex flex-wrap items-center gap-4 py-1.5">
-        <SwitchField
-          checked={topLevelOnly}
-          onCheckedChange={onTopLevelOnlyChange}
-          label={t('agent_orchestrator.traces.filter.topLevelOnly', 'Top-level only')}
-          flip
-          data-testid="traces-top-level-only-toggle"
-        />
+        <span
+          title={topLevelOnlyDisabled ? t('agent_orchestrator.traces.filter.topLevelOnlyBypassed', 'Includes sub-agent runs when viewing Errors or filtering by agent, parent run, or run ID') : undefined}
+        >
+          <SwitchField
+            checked={topLevelOnly}
+            disabled={topLevelOnlyDisabled}
+            onCheckedChange={onTopLevelOnlyChange}
+            label={t('agent_orchestrator.traces.filter.topLevelOnly', 'Top-level only')}
+            flip
+            data-testid="traces-top-level-only-toggle"
+          />
+        </span>
         {showReviewedToggle ? (
           <SwitchField
             checked={includeReviewed}

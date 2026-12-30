@@ -2662,6 +2662,7 @@
   "agent_orchestrator.traces.filter.includeReviewed": "Mostrar revisados",
   "agent_orchestrator.traces.filter.selected": "{count} seleccionados",
   "agent_orchestrator.traces.filter.topLevelOnly": "Solo nivel superior",
+  "agent_orchestrator.traces.filter.topLevelOnlyBypassed": "Incluye ejecuciones de subagentes al ver Errores o al filtrar por agente, ejecución principal o ID de ejecución",
   "agent_orchestrator.traces.hierarchy.breadcrumbLabel": "Jerarquía de ejecuciones",
   "agent_orchestrator.traces.hierarchy.childRunsCount": "{count} delegadas",
   "agent_orchestrator.traces.hierarchy.childRunsTitle": "Ejecuciones de subagentes",

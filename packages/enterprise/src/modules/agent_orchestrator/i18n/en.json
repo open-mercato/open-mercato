@@ -2662,6 +2662,7 @@
   "agent_orchestrator.traces.filter.includeReviewed": "Show reviewed",
   "agent_orchestrator.traces.filter.selected": "{count} selected",
   "agent_orchestrator.traces.filter.topLevelOnly": "Top-level only",
+  "agent_orchestrator.traces.filter.topLevelOnlyBypassed": "Includes sub-agent runs when viewing Errors or filtering by agent, parent run, or run ID",
   "agent_orchestrator.traces.hierarchy.breadcrumbLabel": "Run hierarchy",
   "agent_orchestrator.traces.hierarchy.childRunsCount": "{count} delegated",
   "agent_orchestrator.traces.hierarchy.childRunsTitle": "Sub-agent runs",

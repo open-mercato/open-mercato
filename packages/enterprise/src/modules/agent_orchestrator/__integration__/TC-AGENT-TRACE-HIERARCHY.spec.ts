@@ -123,7 +123,7 @@ test.describe('TC-AGENT-TRACE-HIERARCHY: live run hierarchy boundaries and navig
     }
   })
 
-  test('Traces expands children once, persists the top-level filter and links a child back to its parent', async ({ page, request }) => {
+  test('Traces defaults to top-level runs, expands children, surfaces sub-agent errors and agent filters, and links back to parent', async ({ page, request }) => {
     let actor: ScopedActor | null = null
     const runIds: string[] = []
     try {
@@ -134,20 +134,46 @@ test.describe('TC-AGENT-TRACE-HIERARCHY: live run hierarchy boundaries and navig
       })
       const parentAgentId = `hierarchy.parent.${randomUUID()}`
       const childAgentId = `hierarchy.child.${randomUUID()}`
-      runIds.push(...await insertAgentRunFixtures([parentAgentId, childAgentId].map((agentId, index) => ({
-        tenantId: actor!.tenantId,
-        organizationId: actor!.homeOrgId,
-        agentId,
-        createdAt: new Date(Date.now() - 5_000 + index * 100),
-        latencyMs: 100,
-      }))))
-      const [parentId, childId] = runIds
-      await withClient((client) => client.query('update agent_runs set parent_run_id = $1 where id = $2', [parentId, childId]))
+      const failedChildAgentId = `hierarchy.failed.${randomUUID()}`
+      runIds.push(...await insertAgentRunFixtures([
+        {
+          tenantId: actor.tenantId,
+          organizationId: actor.homeOrgId,
+          agentId: parentAgentId,
+          status: 'ok',
+          createdAt: new Date(Date.now() - 5_000),
+          latencyMs: 100,
+        },
+        {
+          tenantId: actor.tenantId,
+          organizationId: actor.homeOrgId,
+          agentId: childAgentId,
+          status: 'ok',
+          createdAt: new Date(Date.now() - 4_900),
+          latencyMs: 100,
+        },
+        {
+          tenantId: actor.tenantId,
+          organizationId: actor.homeOrgId,
+          agentId: failedChildAgentId,
+          status: 'error',
+          createdAt: new Date(Date.now() - 4_800),
+          latencyMs: 100,
+        },
+      ]))
+      const [parentId, childId, failedChildId] = runIds
+      await withClient((client) => client.query('update agent_runs set parent_run_id = $1 where id = any($2::uuid[])', [parentId, [childId, failedChildId]]))
       await actor.openSession(page, { locale: 'en' })
       await page.goto('/backend/traces', { waitUntil: 'domcontentloaded' })
       const parentRow = page.getByRole('row').filter({ hasText: parentAgentId })
       await expect(parentRow).toBeVisible()
-      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(1)
+      const topLevel = page.getByRole('switch', { name: 'Top-level only', exact: true })
+      await expect(topLevel).toHaveAttribute('aria-checked', 'true')
+      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(0)
+      await expect(page.getByText(failedChildAgentId, { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('tab', { name: /^All\s+1$/ })).toBeVisible()
+      await expect(page.getByRole('tab', { name: /^Errors\s+1$/ })).toBeVisible()
+
       const childLoad = page.waitForResponse((response) => {
         const url = new URL(response.url())
         return url.pathname === '/api/agent_orchestrator/runs' && url.searchParams.get('parentRunId') === parentId
@@ -156,15 +182,30 @@ test.describe('TC-AGENT-TRACE-HIERARCHY: live run hierarchy boundaries and navig
       expect((await childLoad).status()).toBe(200)
       await expect(parentRow.getByRole('button', { name: 'Collapse row', exact: true })).toBeVisible()
       await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(1)
+      await expect(page.getByText(failedChildAgentId, { exact: true })).toHaveCount(1)
 
-      const topLevel = page.getByRole('switch', { name: 'Top-level only', exact: true })
       await topLevel.click()
-      await expect(page).toHaveURL(/topLevelOnly=true/)
-      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(0)
+      await expect(page).toHaveURL(/topLevelOnly=false/)
+      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(1)
       await page.reload({ waitUntil: 'domcontentloaded' })
+      await expect(topLevel).toHaveAttribute('aria-checked', 'false')
+      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(1)
+      await expect(page.getByText(parentAgentId, { exact: true })).toBeVisible()
+
+      await topLevel.click()
+      await expect(page).not.toHaveURL(/topLevelOnly=false/)
       await expect(topLevel).toHaveAttribute('aria-checked', 'true')
       await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(0)
-      await expect(page.getByText(parentAgentId, { exact: true })).toBeVisible()
+
+      await page.getByRole('tab', { name: /^Errors\s+1$/ }).click()
+      await expect(topLevel).toBeDisabled()
+      await expect(topLevel).toHaveAttribute('aria-checked', 'false')
+      await expect(page.getByText(failedChildAgentId, { exact: true })).toHaveCount(1)
+
+      await page.goto(`/backend/traces?agent=${encodeURIComponent(childAgentId)}`, { waitUntil: 'domcontentloaded' })
+      await expect(topLevel).toBeDisabled()
+      await expect(topLevel).toHaveAttribute('aria-checked', 'false')
+      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(1)
 
       await page.goto(`/backend/traces/${childId}`, { waitUntil: 'domcontentloaded' })
       const parentLink = page.getByTestId('trace-detail-parent-link')
