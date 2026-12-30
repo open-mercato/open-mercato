@@ -27,6 +27,10 @@ export type ValidatedWorkflowSettingsScope = {
   organizationScope: OrganizationScope
 }
 
+/**
+ * Validated scope input for `writeWorkflowSettings`. Callers that omit
+ * `organizationScope` must supply an already-authorized `organizationId`.
+ */
 export type WorkflowSettingsWriteScope = {
   sub: string
   tenantId: string

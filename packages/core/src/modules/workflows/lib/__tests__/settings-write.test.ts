@@ -19,6 +19,7 @@ const { runRouteMutationGuards } = jest.requireMock('@open-mercato/shared/lib/cr
 }
 
 const TENANT_ID = '11111111-2222-4333-8444-aaaaaaaaaaaa'
+const OTHER_TENANT_ID = '11111111-2222-4333-8444-eeeeeeeeeeee'
 const ORG_A_ID = '11111111-2222-4333-8444-111111111111'
 const ORG_B_ID = '11111111-2222-4333-8444-222222222222'
 const ORG_C_ID = '11111111-2222-4333-8444-333333333333'
@@ -277,6 +278,31 @@ describe('writeWorkflowSettings backward-compatible auth contract', () => {
     )
 
     expect(invalidScopeRes.status).toBe(403)
+    expect(runRouteMutationGuards).not.toHaveBeenCalled()
+    expect(setValue).not.toHaveBeenCalled()
+
+    const mismatchedTenantRes = await writeWorkflowSettings(
+      container,
+      makeRequest(),
+      {
+        sub: USER_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_A_ID,
+        organizationScope: {
+          selectedId: ORG_A_ID,
+          filterIds: [ORG_A_ID],
+          allowedIds: [ORG_A_ID],
+          tenantId: OTHER_TENANT_ID,
+        },
+      },
+      ['workflows.tasks.manage'],
+      'task_permissions_business_context',
+      { taskPermissionsBusinessContext: false },
+      (payload) => payload.taskPermissionsBusinessContext,
+      (value, version) => ({ ...version, ok: true, taskPermissionsBusinessContext: value }),
+    )
+
+    expect(mismatchedTenantRes.status).toBe(403)
     expect(runRouteMutationGuards).not.toHaveBeenCalled()
     expect(setValue).not.toHaveBeenCalled()
   })
