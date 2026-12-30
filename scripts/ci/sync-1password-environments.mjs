@@ -46,7 +46,7 @@ export function syncEnvironment(environment, { write = false, op = runOp, log = 
   if (!secrets) throw new Error(`[internal] unknown 1Password Environment ${environment}`)
 
   const target = ['--environment', environment]
-  const readNames = () => JSON.parse(op(['environment', 'secret', 'list', ...target, '--format', 'json'])).map(({ name }) => name)
+  const readNames = () => JSON.parse(op(['environment', 'secret', 'list', environment, '--format', 'json'])).map(({ name }) => name)
   const compare = (name, expected, names) => {
     if (!names.includes(name)) return 'missing'
     const { value } = JSON.parse(op(['environment', 'secret', 'get', name, ...target, '--reveal', '--format', 'json']))

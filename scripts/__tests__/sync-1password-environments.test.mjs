@@ -14,6 +14,8 @@ function fakeOp(copies) {
     calls.push(args)
     if (args[0] === 'read') return vault[args.at(-1)]
     const [, , command, name] = args
+    if (command === 'list') assert.deepEqual(args.slice(3), [environment, '--format', 'json'], 'op takes the Environment as an argument here')
+    else assert.equal(args[args.indexOf('--environment') + 1], environment)
     if (command === 'list') return JSON.stringify(Object.keys(copies).map((key) => ({ name: key })))
     if (command === 'get') return JSON.stringify({ value: copies[name] })
     copies[name] = JSON.parse(input).value
