@@ -414,6 +414,30 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('--user (or OM_EVAL_USER_ID) must be a user id (UUID)'))
   })
 
+  it('forwards --max-output-tokens and --reasoning-effort to runEvalGate and exits 2 on invalid values', async () => {
+    mockRunEvalGate.mockResolvedValue(gateResult())
+    expect(
+      await runEval([
+        ...scopeArgs,
+        '--eval-set-version',
+        'v1',
+        '--max-output-tokens',
+        '4096',
+        '--reasoning-effort',
+        'medium',
+      ]),
+    ).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[0]?.[1].callSettings).toEqual({
+      maxOutputTokens: 4096,
+      reasoningEffort: 'medium',
+    })
+
+    mockRunEvalGate.mockReset()
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--max-output-tokens', '0'])).toBe(2)
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--reasoning-effort', 'ultra'])).toBe(2)
+    expect(mockRunEvalGate).not.toHaveBeenCalled()
+  })
+
   it('forwards --allow-judge-gate true and omits it when false or unspecified', async () => {
     mockRunEvalGate.mockResolvedValue(gateResult())
 
