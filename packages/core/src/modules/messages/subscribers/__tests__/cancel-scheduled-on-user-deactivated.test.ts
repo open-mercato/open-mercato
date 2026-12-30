@@ -47,8 +47,19 @@ describe('messages:cancel-scheduled-on-user-deactivated', () => {
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       Message,
       { senderUserId: userId, tenantId, status: 'scheduled', deletedAt: null },
-      { status: 'draft', isDraft: true, scheduledAt: null },
+      { status: 'draft', isDraft: true, scheduledAt: null, updatedAt: expect.any(Date) },
     )
+  })
+
+  it('cancels scheduled messages across all organizations in the tenant without pinning organizationId', async () => {
+    findOneWithDecryptionMock.mockResolvedValueOnce({ id: userId, isConfirmed: false })
+    const { em, ctx } = createCtx()
+
+    await handler({ id: userId, tenantId, organizationId }, ctx)
+
+    const [, where] = em.nativeUpdate.mock.calls[0] as [unknown, Record<string, unknown>, unknown]
+    expect(where).toEqual({ senderUserId: userId, tenantId, status: 'scheduled', deletedAt: null })
+    expect(where).not.toHaveProperty('organizationId')
   })
 
   it('accepts the userId alias in the event payload', async () => {
@@ -60,7 +71,7 @@ describe('messages:cancel-scheduled-on-user-deactivated', () => {
     expect(em.nativeUpdate).toHaveBeenCalledWith(
       Message,
       { senderUserId: userId, tenantId, status: 'scheduled', deletedAt: null },
-      { status: 'draft', isDraft: true, scheduledAt: null },
+      { status: 'draft', isDraft: true, scheduledAt: null, updatedAt: expect.any(Date) },
     )
   })
 

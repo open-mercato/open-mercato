@@ -52,6 +52,6 @@ export default async function handler(payload: AuthUserUpdatedPayload, ctx: Subs
   await em.nativeUpdate(
     Message,
     { senderUserId: userId, tenantId, status: 'scheduled', deletedAt: null },
-    { status: 'draft', isDraft: true, scheduledAt: null },
+    { status: 'draft', isDraft: true, scheduledAt: null, updatedAt: new Date() },
   )
 }

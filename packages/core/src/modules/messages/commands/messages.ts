@@ -2387,27 +2387,35 @@ type ScheduledSendFailure = ScheduledSendNotificationFailure | 'authorInactive'
 
 const isEmailAddress = (value: string) => z.string().email().safeParse(value).success
 
+async function isScheduledAuthorActive(
+  em: EntityManager,
+  senderUserId: string | null | undefined,
+  scope: ScheduledReleaseScope,
+): Promise<boolean> {
+  if (!senderUserId) return false
+  const author = await findOneWithDecryption(
+    em,
+    User,
+    {
+      id: senderUserId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    },
+    { fields: ['id', 'isConfirmed'] },
+    scope,
+  )
+  return Boolean(author && author.isConfirmed !== false)
+}
+
 async function validateScheduledDelivery(
   container: ReleaseContainer,
   em: EntityManager,
   message: Message,
   scope: ScheduledReleaseScope,
 ): Promise<'ready' | ScheduledSendFailure> {
-  const author = message.senderUserId
-    ? await findOneWithDecryption(
-      em.fork(),
-      User,
-      {
-        id: message.senderUserId,
-        tenantId: scope.tenantId,
-        deletedAt: null,
-        isConfirmed: true,
-      },
-      { fields: ['id', 'isConfirmed'] },
-      scope,
-    )
-    : null
-  if (!author || author.isConfirmed === false) return 'authorInactive'
+  // Isolate read per claimed message so identity-map state never leaks across batch items.
+  if (!(await isScheduledAuthorActive(em.fork(), message.senderUserId, scope))) return 'authorInactive'
   if (!message.subject?.trim() || !message.body?.trim()) return 'invalid'
   const messageId = message.id
   const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, undefined, scope)
@@ -2478,7 +2486,10 @@ async function handOffReleasedMessage(
   const markPending = message.senderChannelId
     ? await handOffReleasedToMailbox(container, em, message, message.senderChannelId, claimed, scope)
     : participantsAwaitDelivery(message, route)
-  if (!(await flipReleasedMessage(em, claimed, scope, route, markPending))) return 'superseded'
+  const flipOutcome = await flipReleasedMessage(em, claimed, scope, route, markPending, {
+    recheckAuthorId: message.senderChannelId ? null : message.senderUserId,
+  })
+  if (flipOutcome !== 'flipped') return flipOutcome
   await announceReleasedMessage(container, em, claimed, scope)
   return 'released'
 }
@@ -2489,17 +2500,22 @@ async function flipReleasedMessage(
   scope: ScheduledReleaseScope,
   route: EmailDeliveryRoute | null,
   markPending: boolean,
-): Promise<boolean> {
+  options: { recheckAuthorId: string | null },
+): Promise<'flipped' | 'superseded' | 'authorInactive'> {
+  // Isolated transaction per release flip so a lease miss or author deactivation rolls back cleanly.
   return em.fork().transactional(async (trx) => {
+    if (options.recheckAuthorId && !(await isScheduledAuthorActive(trx, options.recheckAuthorId, scope))) {
+      return 'authorInactive'
+    }
     const flipped = await trx.nativeUpdate(
       Message,
       releaseLeaseFilter(claimed, scope),
       { status: 'sent', isDraft: false, sentAt: new Date(), scheduledAt: null, emailDeliveryRoute: route },
     )
-    if (!flipped) return false
+    if (!flipped) return 'superseded'
     await trx.nativeUpdate(Message, { id: claimed.id, ...scope, threadId: null }, { threadId: claimed.id })
     if (markPending) await markDraftParticipantsPending(trx, { messageId: claimed.id, ...scope })
-    return true
+    return 'flipped'
   })
 }
 

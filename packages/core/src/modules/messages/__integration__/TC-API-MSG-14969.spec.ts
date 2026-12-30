@@ -145,9 +145,11 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
       })
       expect(deactivateRes.status(), 'deactivating author succeeds').toBe(200)
 
-      await drainIntegrationQueue('events')
       await expect.poll(
-        async () => (await readMessageScheduleRow(deactivatedMessageId as string))?.status,
+        async () => {
+          await drainIntegrationQueue('events')
+          return (await readMessageScheduleRow(deactivatedMessageId as string))?.status
+        },
         { timeout: 15_000, message: 'deactivated author scheduled message returns to draft immediately' },
       ).toBe('draft')
 

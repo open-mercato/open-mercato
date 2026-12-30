@@ -808,6 +808,51 @@ describe('messages scheduled send commands', () => {
       expect(createBatchMock).not.toHaveBeenCalled()
     })
 
+    it('reverts to draft without sending when the author is deactivated between validation and flip', async () => {
+      const { em, ctx } = setup()
+      let authorChecks = 0
+      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === User) {
+          authorChecks += 1
+          return authorChecks === 1 ? { id: senderUserId, isConfirmed: true } : null
+        }
+        return draftMessage({ status: 'releasing', isDraft: true, sentAt: null })
+      })
+      claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 1 }])
+
+      const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
+
+      expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [messageId] })
+      expect(authorChecks).toBe(2)
+      expect(em.nativeUpdate).not.toHaveBeenCalledWith(Message, expect.anything(), expect.objectContaining({ status: 'sent' }))
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Message,
+        { id: messageId, ...scope, status: 'releasing', scheduledReleaseAttempts: 1 },
+        { status: 'draft', isDraft: true, sentAt: null, scheduledAt: null },
+      )
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
+      expect(createBatchMock).not.toHaveBeenCalled()
+    })
+
+    it('releases normally for an active multi-org author whose home organization differs from the message organization', async () => {
+      const { ctx } = setup()
+      const homeOrgId = '99999999-9999-4999-8999-999999999999'
+      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) {
+          expect(where).toEqual({ id: senderUserId, tenantId, deletedAt: null, isConfirmed: true })
+          expect(where).not.toHaveProperty('organizationId')
+          return { id: senderUserId, organizationId: homeOrgId, isConfirmed: true }
+        }
+        return draftMessage({ status: 'sent', isDraft: false, sentAt: new Date(), threadId: messageId })
+      })
+      claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 1 }])
+
+      const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
+
+      expect(result).toEqual({ released: [messageId], reverted: [], returnedToDraft: [] })
+      expect(eventIds()).toEqual(['messages.message.sent'])
+    })
+
     it('returns the message to drafts and notifies the author after the attempt cap', async () => {
       const { em, ctx } = setup()
       claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 3 }])
