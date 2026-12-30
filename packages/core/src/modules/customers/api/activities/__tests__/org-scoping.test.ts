@@ -277,20 +277,31 @@ describe('activities GET organization scoping', () => {
   })
 
   it.each([
-    { label: 'missing scope tenantId', scopeTenantId: null as string | null },
-    { label: 'mismatched scope tenantId for non-superadmin', scopeTenantId: OTHER_TENANT_ID },
-  ])('fails closed with 403 on GET for $label', async ({ scopeTenantId }) => {
+    { label: 'missing scope tenantId', scopeTenantId: null as string | null, isSuperAdmin: false },
+    { label: 'mismatched scope tenantId for non-superadmin', scopeTenantId: OTHER_TENANT_ID, isSuperAdmin: false },
+    { label: 'mismatched scope tenantId for superadmin', scopeTenantId: OTHER_TENANT_ID, isSuperAdmin: true },
+  ])('fails closed with 403 on GET for $label', async ({ scopeTenantId, isSuperAdmin }) => {
     mockContext = buildContext({
       organizationIds: [ORG_1],
       selectedOrganizationId: ORG_1,
-      allowedIds: [ORG_1],
+      allowedIds: isSuperAdmin ? null : [ORG_1],
       scopeTenantId,
+      isSuperAdmin,
     })
 
     const res = await GET(new Request('http://localhost/api/customers/activities?page=1&pageSize=50'))
     expect(res.status).toBe(403)
     expect(res.headers.get('set-cookie')).toBeNull()
     expectNoQueries()
+  })
+
+  it('requests preserveScopeSelection from resolveCustomersRequestContext on GET', async () => {
+    mockContext = buildContext({ organizationIds: [ORG_1], selectedOrganizationId: ORG_1, allowedIds: [ORG_1] })
+    const { resolveCustomersRequestContext } = jest.requireMock('../../../lib/interactionRequestContext')
+
+    const res = await GET(new Request('http://localhost/api/customers/activities?page=1&pageSize=50'))
+    expect(res.status).toBe(200)
+    expect(resolveCustomersRequestContext).toHaveBeenCalledWith(expect.any(Request), { preserveScopeSelection: true })
   })
 
   it('fails closed with 403 without clearing cookie on GET when selection was rejected by feature scope', async () => {
@@ -779,6 +790,72 @@ describe('activities POST/PUT/DELETE organization scoping', () => {
     expect(legacyCalls.length).toBeGreaterThan(0)
     for (const [, where] of [...interactionCalls, ...legacyCalls]) {
       expect((where as Record<string, unknown>).organizationId).toEqual({ $in: [ORG_2] })
+    }
+  })
+
+  it('scopes PUT and DELETE legacy lookups to selected organizationIds even for superadmin callers', async () => {
+    mockContext = buildContext({
+      organizationIds: [ORG_1],
+      selectedOrganizationId: ORG_1,
+      authOrgId: ORG_1,
+      isSuperAdmin: true,
+      allowedIds: null,
+    })
+    mockEm.findOne.mockResolvedValue(null)
+
+    await PUT(
+      new Request('http://localhost/api/customers/activities', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: ACTIVITY_ID, subject: 'Superadmin scoped update' }),
+      }),
+    )
+    await DELETE(
+      new Request('http://localhost/api/customers/activities', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: ACTIVITY_ID }),
+      }),
+    )
+
+    const interactionCalls = mockEm.findOne.mock.calls.filter(([ctor]) => ctor === CustomerInteraction)
+    const legacyCalls = mockEm.findOne.mock.calls.filter(([ctor]) => ctor === CustomerActivity)
+    expect(interactionCalls.length).toBeGreaterThan(0)
+    expect(legacyCalls.length).toBeGreaterThan(0)
+    for (const [, where] of [...interactionCalls, ...legacyCalls]) {
+      expect((where as Record<string, unknown>).organizationId).toEqual({ $in: [ORG_1] })
+    }
+  })
+
+  it('requests preserveScopeSelection from resolveCustomersRequestContext on POST, PUT, and DELETE', async () => {
+    mockContext = buildContext({ organizationIds: [ORG_1], selectedOrganizationId: ORG_1, allowedIds: [ORG_1] })
+    const { resolveCustomersRequestContext } = jest.requireMock('../../../lib/interactionRequestContext')
+
+    await POST(
+      new Request('http://localhost/api/customers/activities', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ entityId: ENTITY_ID, activityType: 'call' }),
+      }),
+    )
+    await PUT(
+      new Request('http://localhost/api/customers/activities', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: ACTIVITY_ID, subject: 'Update' }),
+      }),
+    )
+    await DELETE(
+      new Request('http://localhost/api/customers/activities', {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: ACTIVITY_ID }),
+      }),
+    )
+
+    expect(resolveCustomersRequestContext).toHaveBeenCalledTimes(3)
+    for (const call of resolveCustomersRequestContext.mock.calls) {
+      expect(call[1]).toEqual({ preserveScopeSelection: true })
     }
   })
 })

@@ -173,4 +173,42 @@ describe('activities decorateActivityItems deal scope (#2117)', () => {
 
     expect(result[0]).toMatchObject({ authorUserId: 'foreign-author', authorName: null, authorEmail: null })
   })
+
+  it('uses per-row scopes for deal enrichment when decryptionScope is omitted under All organizations', async () => {
+    const dealOrgB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    mockFindWithDecryption
+      .mockResolvedValueOnce([{ id: DEAL_ID, title: 'Org A deal' }])
+      .mockResolvedValueOnce([{ id: dealOrgB, title: 'Org B deal' }])
+    const em = { find: jest.fn() }
+
+    const result = await decorateActivityItems(
+      em as never,
+      [
+        makeItem({ id: 'act-a', dealId: DEAL_ID }),
+        makeItem({ id: 'act-b', dealId: dealOrgB }),
+      ],
+      undefined,
+      new Map([
+        ['act-a', { tenantId: 'tenant-1', organizationId: 'org-1' }],
+        ['act-b', { tenantId: 'tenant-1', organizationId: 'org-2' }],
+      ]),
+    )
+
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      CustomerDeal,
+      { id: { $in: [DEAL_ID] }, tenantId: 'tenant-1', organizationId: 'org-1' },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      CustomerDeal,
+      { id: { $in: [dealOrgB] }, tenantId: 'tenant-1', organizationId: 'org-2' },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: 'org-2' },
+    )
+    expect(result[0].dealTitle).toBe('Org A deal')
+    expect(result[1].dealTitle).toBe('Org B deal')
+  })
 })

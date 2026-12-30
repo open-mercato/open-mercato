@@ -186,6 +186,18 @@ test('TC-CRM-14890: customers legacy activities route enforces authorized organi
       },
     ])
 
+    // Actor 5: Non-superadmin unrestricted actor (organizations: null, homeOrg = homeOrgId).
+    const unrestrictedActorToken = await createActor('unrestricted', homeOrgId, [
+      {
+        features: [
+          'customers.activities.view',
+          'customers.activities.manage',
+          'customers.people.view',
+        ],
+        organizations: null,
+      },
+    ])
+
     // 1. orgBOnlyToken under selected otherOrgId creates, reads, updates, and deletes in otherOrgId.
     const createdOtherSubject = `OrgB Activity ${suffix}`
     const createOtherRes = await apiRequest(request, 'POST', '/api/customers/activities', {
@@ -253,6 +265,48 @@ test('TC-CRM-14890: customers legacy activities route enforces authorized organi
       ).toContain(allOrgsHomePostRes.status())
     }
 
+    // 3b. Under All organizations (__all__), orgBOnlyToken (whose home org is unauthorized homeOrgId)
+    // can still read Org B activities (and NOT homeOrgId) and create an activity on authorized personOtherId.
+    const orgBAllOrgsGetRes = await apiRequest(request, 'GET', '/api/customers/activities?page=1&pageSize=100', {
+      token: orgBOnlyToken,
+      headers: selectAllOrgs,
+    })
+    expect(orgBAllOrgsGetRes.status(), 'orgBOnly GET under __all__ should return 200').toBe(200)
+    const orgBAllOrgsIds = ((await readJsonSafe<{ items?: ActivityItem[] }>(orgBAllOrgsGetRes))?.items ?? []).map((item) => item.id)
+    expect(orgBAllOrgsIds).toContain(createdOtherActivityId)
+    expect(orgBAllOrgsIds).not.toContain(seededHomeActivityId)
+
+    const orgBAllOrgsPostRes = await apiRequest(request, 'POST', '/api/customers/activities', {
+      token: orgBOnlyToken,
+      headers: selectAllOrgs,
+      data: { entityId: personOtherId, activityType: 'call', subject: `OrgB AllOrgs Activity ${suffix}` },
+    })
+    expect(orgBAllOrgsPostRes.status(), 'orgBOnly POST under __all__ targeting authorized personOtherId should return 201').toBe(201)
+    const orgBAllOrgsBody = await readJsonSafe<{ id?: string }>(orgBAllOrgsPostRes)
+    const orgBAllOrgsActivityId = expectId(orgBAllOrgsBody?.id, 'orgB all-orgs activity id')
+    createdActivities.push({ id: orgBAllOrgsActivityId, organizationId: otherOrgId })
+
+    // 3c. Non-superadmin unrestricted actor (organizations: null, homeOrg = homeOrgId) under __all__
+    // reads across orgs and creates an activity on personOtherId (derived from entity org, not auth.orgId).
+    const unrestrictedAllOrgsGetRes = await apiRequest(request, 'GET', '/api/customers/activities?page=1&pageSize=100', {
+      token: unrestrictedActorToken,
+      headers: selectAllOrgs,
+    })
+    expect(unrestrictedAllOrgsGetRes.status(), 'unrestricted GET under __all__ should return 200').toBe(200)
+    const unrestrictedAllOrgsIds = ((await readJsonSafe<{ items?: ActivityItem[] }>(unrestrictedAllOrgsGetRes))?.items ?? []).map((item) => item.id)
+    expect(unrestrictedAllOrgsIds).toContain(seededHomeActivityId)
+    expect(unrestrictedAllOrgsIds).toContain(createdOtherActivityId)
+
+    const unrestrictedAllOrgsPostRes = await apiRequest(request, 'POST', '/api/customers/activities', {
+      token: unrestrictedActorToken,
+      headers: selectAllOrgs,
+      data: { entityId: personOtherId, activityType: 'call', subject: `Unrestricted AllOrgs OrgB Activity ${suffix}` },
+    })
+    expect(unrestrictedAllOrgsPostRes.status(), 'unrestricted POST under __all__ targeting personOtherId should return 201').toBe(201)
+    const unrestrictedAllOrgsBody = await readJsonSafe<{ id?: string }>(unrestrictedAllOrgsPostRes)
+    const unrestrictedActivityId = expectId(unrestrictedAllOrgsBody?.id, 'unrestricted all-orgs activity id')
+    createdActivities.push({ id: unrestrictedActivityId, organizationId: otherOrgId })
+
     // 4. Feature-scope-rejected selection: splitOrgManagerToken has view in homeOrgId, manage ONLY in otherOrgId.
     // Writes targeting homeOrgId must fail closed with 403 and must NOT clear om_selected_org.
     for (const [method, data] of [
@@ -270,33 +324,39 @@ test('TC-CRM-14890: customers legacy activities route enforces authorized organi
     }
 
     // 5. Inaccessible organization selection (selectionRejected):
-    // GET returns 422 organization_selection_invalid AND expires om_selected_org;
-    // POST/PUT/DELETE return 422 organization_selection_invalid WITHOUT clearing om_selected_org.
-    const rejectedGetRes = await apiRequest(request, 'GET', '/api/customers/activities?page=1&pageSize=10', {
-      token: homeOrgOnlyToken,
-      headers: selectOrg(outsideOrgId),
-    })
-    expect(rejectedGetRes.status(), 'GET with inaccessible org cookie must return 422').toBe(422)
-    expect(await readJsonSafe<{ code?: string }>(rejectedGetRes)).toMatchObject({
-      code: 'organization_selection_invalid',
-    })
-    expect(rejectedGetRes.headers()['set-cookie'] ?? '').toContain('om_selected_org=; Path=/; Max-Age=0')
-
-    for (const [method, data] of [
-      ['POST', { entityId: personHomeId, activityType: 'call', subject: `Rejected Post ${suffix}` }],
-      ['PUT', { id: seededHomeActivityId, subject: `Rejected Put ${suffix}` }],
-      ['DELETE', { id: seededHomeActivityId }],
+    // Both homeOrgOnlyToken (homeOrg ∈ allowedIds) and orgBOnlyToken (homeOrg ∉ allowedIds)
+    // must get 422 organization_selection_invalid + expired om_selected_org on GET,
+    // and 422 organization_selection_invalid WITHOUT clearing om_selected_org on POST/PUT/DELETE.
+    for (const [actorLabel, actorToken, entityId, activityId] of [
+      ['homeOrgOnly', homeOrgOnlyToken, personHomeId, seededHomeActivityId],
+      ['orgBOnly', orgBOnlyToken, personOtherId, createdOtherActivityId],
     ] as const) {
-      const rejectedWriteRes = await apiRequest(request, method, '/api/customers/activities', {
-        token: homeOrgOnlyToken,
+      const rejectedGetRes = await apiRequest(request, 'GET', '/api/customers/activities?page=1&pageSize=10', {
+        token: actorToken,
         headers: selectOrg(outsideOrgId),
-        data,
       })
-      expect(rejectedWriteRes.status(), `${method} with inaccessible org cookie must return 422`).toBe(422)
-      expect(await readJsonSafe<{ code?: string }>(rejectedWriteRes)).toMatchObject({
+      expect(rejectedGetRes.status(), `${actorLabel} GET with inaccessible org cookie must return 422`).toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(rejectedGetRes)).toMatchObject({
         code: 'organization_selection_invalid',
       })
-      expect(rejectedWriteRes.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+      expect(rejectedGetRes.headers()['set-cookie'] ?? '').toContain('om_selected_org=; Path=/; Max-Age=0')
+
+      for (const [method, data] of [
+        ['POST', { entityId, activityType: 'call', subject: `Rejected Post ${actorLabel} ${suffix}` }],
+        ['PUT', { id: activityId, subject: `Rejected Put ${actorLabel} ${suffix}` }],
+        ['DELETE', { id: activityId }],
+      ] as const) {
+        const rejectedWriteRes = await apiRequest(request, method, '/api/customers/activities', {
+          token: actorToken,
+          headers: selectOrg(outsideOrgId),
+          data,
+        })
+        expect(rejectedWriteRes.status(), `${actorLabel} ${method} with inaccessible org cookie must return 422`).toBe(422)
+        expect(await readJsonSafe<{ code?: string }>(rejectedWriteRes)).toMatchObject({
+          code: 'organization_selection_invalid',
+        })
+        expect(rejectedWriteRes.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+      }
     }
 
     // 6. Explicitly empty organization scope fails closed with 403 on GET, POST, PUT, DELETE.

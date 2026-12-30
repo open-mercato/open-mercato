@@ -165,7 +165,7 @@ async function assertValidActivityOrganizationScope(input: {
     const scopeTenantId = typeof scope.tenantId === 'string' && scope.tenantId.trim().length > 0
       ? scope.tenantId.trim()
       : null
-    if (!scopeTenantId || (scopeTenantId !== authTenantId && auth.isSuperAdmin !== true)) {
+    if (!scopeTenantId || scopeTenantId !== authTenantId) {
       throw forbidden()
     }
   }
@@ -300,7 +300,7 @@ async function resolveScopedCanonicalActivityTargetId(
   if (!isUnrestricted && (!organizationIds || organizationIds.length === 0)) {
     return targetId
   }
-  const orgFilter = !isUnrestricted && organizationIds
+  const orgFilter = organizationIds && organizationIds.length > 0
     ? { organizationId: { $in: [...organizationIds] } }
     : {}
   const existing = await em.findOne(CustomerInteraction, { id: targetId, tenantId, ...orgFilter })
@@ -463,37 +463,46 @@ export async function decorateActivityItems(
   const resolveAuthorScope = (itemId: string) => authorScopesById
     ? authorScopesById.get(itemId) ?? {}
     : decryptionScope ?? {}
-  const dealIds = Array.from(
-    new Set(
-      items
-        .map((item) => (typeof item.dealId === 'string' ? item.dealId : null))
-        .filter((value): value is string => !!value),
-    ),
-  )
-
-  if (dealIds.length > 0 && (!decryptionScope?.tenantId || !decryptionScope?.organizationId)) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(400, {
-      error: translate('customers.errors.tenant_required', 'Tenant context is required'),
-    })
+  const dealGroups = new Map<string, { scope: { tenantId: string; organizationId: string }; dealIds: Set<string> }>()
+  for (const item of items) {
+    if (typeof item.dealId !== 'string' || item.dealId.length === 0) continue
+    const itemScope = decryptionScope?.tenantId && decryptionScope?.organizationId
+      ? decryptionScope
+      : authorScopesById?.get(item.id)
+    if (!itemScope?.tenantId || !itemScope?.organizationId) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, {
+        error: translate('customers.errors.tenant_required', 'Tenant context is required'),
+      })
+    }
+    const groupKey = `${itemScope.tenantId}:${itemScope.organizationId}`
+    let group = dealGroups.get(groupKey)
+    if (!group) {
+      group = { scope: itemScope, dealIds: new Set() }
+      dealGroups.set(groupKey, group)
+    }
+    group.dealIds.add(item.dealId)
   }
 
-  const [userMap, deals] = await Promise.all([
+  const [userMap, dealBatches] = await Promise.all([
     loadInteractionAuthors(em, items.map((item) => ({
       ...resolveAuthorScope(item.id),
       authorUserId: item.authorUserId,
     }))),
-    dealIds.length > 0 && decryptionScope
-      ? findWithDecryption(
+    Promise.all(
+      Array.from(dealGroups.values()).map(({ scope, dealIds }) =>
+        findWithDecryption(
           em,
           CustomerDeal,
-          { id: { $in: dealIds }, tenantId: decryptionScope.tenantId, organizationId: decryptionScope.organizationId },
+          { id: { $in: Array.from(dealIds) }, tenantId: scope.tenantId, organizationId: scope.organizationId },
           undefined,
-          decryptionScope,
-        )
-      : Promise.resolve([]),
+          scope,
+        ),
+      ),
+    ),
   ])
 
+  const deals = dealBatches.flat()
   const dealMap = new Map(deals.map((deal) => [deal.id, deal.title]))
 
   return items.map((item) => {
@@ -583,7 +592,11 @@ async function listCanonicalActivities(
   const activitiesViewerUserId = auth.keyId ? null : (auth.sub ?? auth.userId ?? null)
   // Conversation shares widen this surface identically to /interactions, so the
   // deprecated timeline cannot disagree with the canonical one.
-  const activitiesEmailScope = { tenantId, organizationId: selectedOrganizationId }
+  const activitiesEmailScope = {
+    tenantId,
+    organizationId: selectedOrganizationId,
+    ...(organizationIds ? { organizationIds } : {}),
+  }
   const [activitiesShareGrants, activitiesSharedChannelIds] = await Promise.all([
     listGrantsForViewer(em, activitiesEmailScope, activitiesViewerUserId),
     listSharedChannelIds(em, activitiesEmailScope, activitiesViewerUserId),
@@ -703,7 +716,7 @@ export async function GET(request: Request): Promise<Response> {
       container,
       selectedOrganizationId,
       scope,
-    } = await resolveCustomersRequestContext(request)
+    } = await resolveCustomersRequestContext(request, { preserveScopeSelection: true })
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
@@ -852,7 +865,7 @@ export async function GET(request: Request): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   try {
     const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
-      await resolveCustomersRequestContext(request)
+      await resolveCustomersRequestContext(request, { preserveScopeSelection: true })
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
@@ -971,7 +984,7 @@ export async function POST(request: Request): Promise<Response> {
 export async function PUT(request: Request): Promise<Response> {
   try {
     const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
-      await resolveCustomersRequestContext(request)
+      await resolveCustomersRequestContext(request, { preserveScopeSelection: true })
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
@@ -1101,7 +1114,7 @@ export async function PUT(request: Request): Promise<Response> {
 export async function DELETE(request: Request): Promise<Response> {
   try {
     const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
-      await resolveCustomersRequestContext(request)
+      await resolveCustomersRequestContext(request, { preserveScopeSelection: true })
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
