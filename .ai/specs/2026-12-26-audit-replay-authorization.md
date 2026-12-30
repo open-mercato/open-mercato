@@ -46,7 +46,7 @@ Before this change, replay authorization verified `audit_logs.{undo,redo}_{self,
 
 1. **Declarative `replayAuthorization` contract on `CommandHandler` (replay-only, fail-closed):**
    - Add additive `replayAuthorization?: CommandReplayAuthorization` to `CommandHandler` (`packages/shared/src/lib/commands/types.ts`).
-   - Enforce centrally in `CommandBus` on every `undo` and `redo` (atomic, safe-recovery, and legacy paths) without altering `execute()` or existing atomic interceptor ordering.
+   - Enforce centrally in `CommandBus` on every `undo` and `redo` (atomic, safe-recovery, and legacy paths) without altering ordinary `execute()`. Atomic replay checks shared authorization before interceptors and retains the command-specific `authorizeReplay` hook after interceptors.
    - Fail closed (`403 Forbidden` + structured warning log) whenever an undoable command omits `replayAuthorization` (no temporary allow-when-undeclared mode or flag).
    - Support split `create`/`delete` ACLs via `selfUndoFeatures`: undoing one's **own** `create` (`actionLogBelongsToAuth(logEntry, ctx.auth)`) requires the `create` feature (so default `employee` with `warranty_claims.claim.create` can still undo their own claim), while undoing **someone else's** `create` requires `undoFeatures` (`delete`).
 2. **Tenant-wide & `organization_id = null` rule (preserves I1 + I2):**
@@ -91,7 +91,7 @@ Before this change, replay authorization verified `audit_logs.{undo,redo}_{self,
 
 ### Replay Authorization Pipeline
 
-Atomic and legacy paths preserve existing interceptor ordering (see `.ai/lessons/authoritative-command-guards-must-validate-final-interceptor-input.md`): `enforceReplayAuthorization()` runs immediately before `handler.authorizeReplay()` on every path and strictly before `claimForUndo` / `claimForRedo`.
+Atomic replay runs `enforceReplayAuthorization()` after the transaction guard and before interceptors, so a denied replay cannot trigger interceptor side effects. The command-specific `handler.authorizeReplay()` remains after interceptors and validates the final modified input (see `.ai/lessons/authoritative-command-guards-must-validate-final-interceptor-input.md`). Safe-recovery and legacy paths run shared authorization immediately before the command-specific hook. Every path checks authorization before `claimForUndo` / `claimForRedo`.
 
 ```mermaid
 sequenceDiagram
@@ -110,10 +110,10 @@ sequenceDiagram
     alt Atomic replay
         Bus->>Handler: 1. stabilizeReplay() [optional, row locks inside tx]
         Bus->>ReplayAuth: 2. replayTransactionGuard() [replayEm]
-        Bus->>Bus: 3. runBeforeUndoInterceptors / runBeforeExecuteInterceptors
-        Bus->>Decl: 4. enforceReplayAuthorization(handler, op, logEntry, replayCtx, replayEm)
+        Bus->>Decl: 3. enforceReplayAuthorization(handler, op, logEntry, replayCtx, replayEm)
         Decl->>RBAC: live transactional EM checks (features / tenantWide / superAdmin)
-        Bus->>Handler: 5. handler.authorizeReplay() [optional domain/target/owner checks]
+        Bus->>Bus: 4. runBeforeUndoInterceptors / runBeforeExecuteInterceptors
+        Bus->>Handler: 5. handler.authorizeReplay() [optional domain/target/owner checks on final input]
         Bus->>Bus: 6. claimForUndo / claimForRedo -> undo / redo / execute
     else Safe recovery replay
         Bus->>Handler: 1. stabilizeReplay()
@@ -241,8 +241,8 @@ export interface CommandHandler<TInput = unknown, TResult = unknown> {
 Extract pure evaluation logic into `packages/shared/src/lib/commands/replay-authorization.ts` for `CommandBus` enforcement. Move canonical subject matching (`actionLogBelongsToAuth`, `resolveCanonicalAuthSubject`, `resolveActionLogActorSubject`, `canonicalizeActorSubject`) to `packages/shared/src/lib/commands/actor-subject.ts` and re-export from `packages/core/src/modules/audit_logs/lib/actorSubject.ts` with a `@deprecated` JSDoc (`earliest-removal=0.14.0`, repo currently at `0.12.0`) per `BACKWARD_COMPATIBILITY.md` §4.
 
 1. **Placement in `CommandBus`:**
-   - **Atomic `undo`** (`command-bus.ts`): after `runBeforeUndoInterceptors`, immediately before `handler.authorizeReplay`, using `replayEm`.
-   - **Atomic `redo`** (`command-bus.ts`): after `runBeforeExecuteInterceptors`, immediately before `handler.authorizeReplay`, using `replayEm`.
+   - **Atomic `undo`** (`command-bus.ts`): after `runReplayTransactionGuard`, before `runBeforeUndoInterceptors`, using `replayEm`; `handler.authorizeReplay` follows the interceptors.
+   - **Atomic `redo`** (`command-bus.ts`): after `runReplayTransactionGuard`, before `runBeforeExecuteInterceptors`, using `replayEm`; `handler.authorizeReplay` follows the interceptors and receives the final modified input.
    - **Safe recovery replay** (`command-bus.ts`): after `runReplayTransactionGuard`, immediately before `handler.authorizeReplay`, using `transaction`.
    - **Legacy `undo`** (`command-bus.ts`) and **legacy `redo`** (`command-bus.ts`): after `runReplayTransactionGuard`, immediately before `handler.authorizeReplay`. When `ctx.transactionalEm` is absent and `rbacService` exposes `*WithEntityManager`, resolve and fork `em` (`em.fork()`); if resolving/forking `em` fails, **fail closed (`403`)** rather than falling back to cached RBAC reads. Cached fallback (`userHasAllFeatures` / `loadAcl` / `resolveFeatureOrganizationAccess`) is allowed ONLY when the registered `rbacService` (e.g. minimal unit-test double) does not define `*WithEntityManager` at all; if required methods are absent, fail closed.
 2. **Actor, `api_key:`, & `systemActor` rules (evaluated BEFORE policy lookup):**
@@ -627,7 +627,7 @@ No URL paths, HTTP methods, or request schemas change (`BACKWARD_COMPATIBILITY.m
 ### Phase 3: Wire Fail-Closed `CommandBus`, `replayAuthorization.ts`, Version History UI, CI Guard & Release Artifacts
 - **Depends on:** Phase 2 (all built-in undoable commands annotated).
 - **Tasks:**
-  1. Wire fail-closed `enforceReplayAuthorization()` into `CommandBus` (`command-bus.ts`: atomic undo/redo after interceptors, safe recovery, legacy undo/redo before `handler.authorizeReplay`) — active immediately with zero allow-when-undeclared mode/flag/toggle. Update existing unit tests in `packages/shared` (and any unit tests calling `commandBus.undo` with mock containers lacking `rbacService`/`auth`), add the authenticated/superadmin `403` assertion (rows unchanged) to `TC-JELD-001-set-undo-isolation.spec.ts`, add bus-level `403` tests for `directory.tenants.{create,delete}` and split `create`/`delete` (`warranty_claims.claim.create`), and add a test for the AI price rollback caller (`catalog/ai-tools/mutation-pack.ts`).
+  1. Wire fail-closed `enforceReplayAuthorization()` into `CommandBus` (`command-bus.ts`: atomic undo/redo after the transaction guard and before interceptors, with the command-specific hook after interceptors; safe recovery and legacy undo/redo before `handler.authorizeReplay`) — active immediately with zero allow-when-undeclared mode/flag/toggle. Update existing unit tests in `packages/shared` (and any unit tests calling `commandBus.undo` with mock containers lacking `rbacService`/`auth`), add the authenticated/superadmin `403` assertion (rows unchanged) to `TC-JELD-001-set-undo-isolation.spec.ts`, add bus-level `403` tests for `directory.tenants.{create,delete}` and split `create`/`delete` (`warranty_claims.claim.create`), and add a test for the AI price rollback caller (`catalog/ai-tools/mutation-pack.ts`).
   2. Harden `packages/core/src/modules/audit_logs/lib/replayAuthorization.ts` and `undo/route.ts` / `redo/route.ts` (including handler lookup + `resolveScope` wiring per N2, unified `includeDeletedOrganization` / `recordedParentOrganizationId` + `isDeletedOrganizationTargetInScope` rule for `directory.organizations.*`, tenant-less global superadmin I1, and personal null-org calendar channel self-replay I2); update `replayAuthorization.test.ts` (covering tenant-wide access, `#2398`, I1, I2, and all 4 `directory.organizations.*` deleted/out-of-selection cases).
   3. Return translated HTTP `403` refusals (`audit_logs.error.undo_forbidden` / `audit_logs.error.redo_forbidden` in `en`, `pl`, `de`, `es`, `ko`) from `POST /undo` and `POST /redo` and surface them cleanly in `packages/ui/src/backend/version-history/VersionHistoryPanel.tsx`, `packages/ui/src/backend/operations/LastOperationBanner.tsx`, and `packages/core/src/modules/audit_logs/components/AuditLogsActions.tsx` (keeping `createdAt`-based `latestPerResource` selection) + unit tests.
   4. Create TypeScript-AST CI guard `packages/core/src/__tests__/command-replay-authorization-coverage.test.ts` (scanning all `packages/` and `apps/mercato/src/` via `import ts from 'typescript-js'`, matching `declared-feature-guards.test.ts` and `read-scope-constructors.test.ts` since `typescript` 7.0.2 has no JS compiler API, with allowlists asserted via `scripts/lib/guard-allowlist.cjs` and avoiding `packages/core/jest.config.cjs` cross-package `moduleNameMapper` gaps):
@@ -816,6 +816,9 @@ None. The maintainer confirmed public delivery, superseding PR `#10806` and publ
 ---
 
 ## Changelog
+### 2026-12-30
+- Aligned atomic replay ordering with the implementation: shared authorization precedes interceptors, while the command-specific hook validates final interceptor input before the replay claim.
+
 ### 2026-12-29
 - Removed pre-click replay preview (`canUndo`/`canRedo`/`canReplay`/`computeReplayEligibility`) across `shared`, `audit_logs`, `ui`, and command handlers; replaced with translated HTTP `403` refusal messages (`audit_logs.error.undo_forbidden` / `audit_logs.error.redo_forbidden` in `en`, `pl`, `de`, `es`, `ko`) across Audit Logs, Version History, and `LastOperationBanner`.
 - Removed `tenantWide: true` from the 6 `agent_orchestrator` commands (`autoApproval`, `otelExport`, `webSearch`, `traceCapture`, `pricing`), keeping `authorizeReplay` (`hasTenantWideFeatures`) and documenting the null-org without `unrestricted` fail-closed boundary.
