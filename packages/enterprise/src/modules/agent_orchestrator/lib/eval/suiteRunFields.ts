@@ -18,6 +18,7 @@ export const SUITE_RUN_PLAIN_FIELDS = [
   'errorCount',
   'evalSetVersion',
   'passScore',
+  'minPassScore',
   'scoreVariance',
   'safetyRegressions',
   'baselineSuiteRunId',

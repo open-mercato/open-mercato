@@ -153,6 +153,18 @@
       "types": "./src/modules/api_keys/index.ts",
       "default": "./dist/modules/api_keys/index.js"
     },
+    "./modules/workflows": {
+      "types": "./src/modules/workflows/index.ts",
+      "default": "./dist/modules/workflows/index.js"
+    },
+    "./modules/workflows/lib/api-mock-context": {
+      "types": "./src/modules/workflows/lib/api-mock-context.ts",
+      "default": "./dist/modules/workflows/lib/api-mock-context.js"
+    },
+    "./modules/workflows/lib/api-mock-schemas": {
+      "types": "./src/modules/workflows/lib/api-mock-schemas.ts",
+      "default": "./dist/modules/workflows/lib/api-mock-schemas.js"
+    },
     "./modules/widgets/lib/injection": {
       "types": "./src/modules/widgets/lib/injection.ts",
       "default": "./dist/modules/widgets/lib/injection.js"
