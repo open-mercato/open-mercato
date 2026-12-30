@@ -26,9 +26,11 @@ Fix the failing `?agent=` assertion in `packages/enterprise/src/modules/agent_or
 
 ## Progress
 
+PR: #14978
+
 > Convention: `- [ ]` pending, `- [x]` done. Append ` — <commit sha>` when a step lands. Do not rename step titles.
 
 ### Phase 1: Fix Integration Test Locator & Validate
 
-- [ ] 1.1 Scope the `?agent=` locator assertion in `TC-AGENT-TRACE-HIERARCHY.spec.ts` to `page.getByRole('table')` and verify the parent row is hidden
-- [ ] 1.2 Run validation checks (typecheck and targeted tests)
+- [x] 1.1 Scope the `?agent=` locator assertion in `TC-AGENT-TRACE-HIERARCHY.spec.ts` to `page.getByRole('table')` and verify the parent row is hidden — 466364639af
+- [x] 1.2 Run validation checks (typecheck and targeted tests) — 466364639af
