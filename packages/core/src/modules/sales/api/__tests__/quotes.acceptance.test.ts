@@ -656,9 +656,59 @@ describe('quote send + accept flow', () => {
         { tenantId, userId: DEFAULT_USER_ID },
         ['buyer@example.com', 'copy1@example.com', 'copy2@example.com'],
       )
+      // Must reserve budget outside `em.transactional` so no row lock is held across advisory-lock waits.
+      expect(mockReserveExternalEmailBudget.mock.invocationCallOrder[0]).toBeLessThan(
+        mockEm.transactional.mock.invocationCallOrder[0],
+      )
       expect(mockReserveExternalEmailBudget.mock.invocationCallOrder[0]).toBeLessThan(
         (sendEmail as jest.Mock).mock.invocationCallOrder[0],
       )
+    })
+
+    test('reserves outside the transaction and rejects with 429 if a concurrently swapped recipient exceeds budget', async () => {
+      const staleQuote = {
+        ...arrangeBudgetQuote(),
+        metadata: { customerEmail: 'initial@example.com' } as Record<string, unknown>,
+      }
+      const updatedQuote = {
+        ...staleQuote,
+        metadata: { customerEmail: 'swapped@example.com' } as Record<string, unknown>,
+      }
+      mockEm.findOne.mockImplementation(async (cls: unknown, where: { id?: string }, options?: { refresh?: boolean }) => {
+        if (cls === SalesQuote) {
+          if (where?.id !== budgetQuoteId) return null
+          return options?.refresh ? updatedQuote : staleQuote
+        }
+        if (cls === Dictionary) return { id: 'dict-1' }
+        if (cls === DictionaryEntry) return { id: 'entry-sent' }
+        return null
+      })
+      mockReserveExternalEmailBudget
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(
+          Response.json(
+            { error: 'Daily external recipient limit reached. Try again tomorrow.' },
+            { status: 429, headers: { 'Retry-After': '3600' } },
+          ),
+        )
+
+      const res = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
+
+      expect(res.status).toBe(429)
+      expect(mockReserveExternalEmailBudget).toHaveBeenNthCalledWith(
+        1,
+        { tenantId, userId: DEFAULT_USER_ID },
+        ['initial@example.com'],
+      )
+      expect(mockReserveExternalEmailBudget).toHaveBeenNthCalledWith(
+        2,
+        { tenantId, userId: DEFAULT_USER_ID },
+        ['swapped@example.com'],
+      )
+      expect(updatedQuote.status).toBe('draft')
+      expect(mockEm.persist).not.toHaveBeenCalled()
+      const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+      expect(sendEmail).not.toHaveBeenCalled()
     })
 
     test('returns 429 with rate-limit headers without marking quote sent or calling sendEmail when budget is exhausted', async () => {

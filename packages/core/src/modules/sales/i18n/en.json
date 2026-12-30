@@ -1497,6 +1497,7 @@
   "sales.quotes.send.failed": "Failed to send quote.",
   "sales.quotes.send.missingEmail": "Customer email is required to send a quote.",
   "sales.quotes.send.noEmail": "No email",
+  "sales.quotes.send.recipientChanged": "Quote recipient changed concurrently. Please try again.",
   "sales.quotes.send.submit": "Send quote",
   "sales.quotes.send.success": "Quote sent.",
   "sales.quotes.send.title": "Send quote to customer",

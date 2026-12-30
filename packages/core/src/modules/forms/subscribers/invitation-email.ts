@@ -99,7 +99,7 @@ function buildInvitationEmailElement(copy: InvitationEmailCopy): React.ReactElem
 /**
  * Persist a delivery error on the invitation row. Best-effort: never throws.
  */
-export async function recordInvitationError(
+async function recordInvitationError(
   em: EntityManager,
   invitation: FormInvitation,
   message: string,

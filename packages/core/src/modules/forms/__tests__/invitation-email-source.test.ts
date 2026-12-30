@@ -406,7 +406,7 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       expect(sendEmailMock).not.toHaveBeenCalled()
     })
 
-    it('charges duplicate recipients in one batch separately and stops mailing once budget returns 429', async () => {
+    it('charges duplicate recipients in one batch separately and short-circuits remaining duplicates once budget returns 429', async () => {
       const em = buildEntityManager()
       reserveBudgetMock
         .mockResolvedValueOnce(null) // initial batch reservation covers the first copy
@@ -422,17 +422,24 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
           recipients: [
             { email: 'same@example.test', name: 'Copy 1' },
             { email: 'SAME@example.test', name: 'Copy 2' },
+            { email: 'same@example.test', name: 'Copy 3' },
           ],
         },
         buildCommandContext(em),
       )
 
-      expect(result.invitations).toHaveLength(2)
+      expect(result.invitations).toHaveLength(3)
+      // Short-circuits after Copy 2 hits 429 instead of calling reserve again for Copy 3.
       expect(reserveBudgetMock).toHaveBeenCalledTimes(2)
       expect(sendEmailMock).toHaveBeenCalledTimes(1)
-      const secondInvitation = invitationStore.get(result.invitations[1].id)
-      expect(secondInvitation?.status).toBe('pending')
-      expect(secondInvitation?.lastError).toBe('Too many requests')
+      expect(invitationStore.get(result.invitations[1].id)).toMatchObject({
+        status: 'pending',
+        lastError: 'Too many requests',
+      })
+      expect(invitationStore.get(result.invitations[2].id)).toMatchObject({
+        status: 'pending',
+        lastError: 'Too many requests',
+      })
     })
 
     it('rejects forms.invitation.send (resend) with 429 without incrementing sendCount or emitting events', async () => {

@@ -1497,6 +1497,7 @@
   "sales.quotes.send.failed": "Nie udało się wysłać oferty.",
   "sales.quotes.send.missingEmail": "Do wysłania oferty wymagany jest e-mail klienta.",
   "sales.quotes.send.noEmail": "Brak e-maila",
+  "sales.quotes.send.recipientChanged": "Odbiorca oferty został zmieniony w międzyczasie. Spróbuj ponownie.",
   "sales.quotes.send.submit": "Wyślij ofertę",
   "sales.quotes.send.success": "Oferta wysłana.",
   "sales.quotes.send.title": "Wyślij ofertę do klienta",

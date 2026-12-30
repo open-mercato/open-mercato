@@ -15,8 +15,6 @@ import { seedSystemEmailChannel, deleteChannelIfExists } from '@open-mercato/cor
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import type { QuoteValiditySettings } from '../data/validators'
 
-useRaisedExternalEmailBudget()
-
 const settingsPath = '/api/sales/settings/quote-validity'
 const versionHeader = 'x-om-ext-optimistic-lock-expected-updated-at'
 
@@ -73,6 +71,9 @@ async function openSendDialog(page: Page) {
   await page.getByRole('menuitem', { name: 'Send to customer', exact: true }).click()
   return page.getByRole('dialog')
 }
+
+test.describe('TC-SALES-8140: default quote validity', () => {
+  useRaisedExternalEmailBudget()
 
 test('persists settings and rejects invalid values and stale versions', async ({ request, validity }) => {
   const current = await readSettings(request, validity.token)
@@ -391,4 +392,5 @@ test('send dialog submits a manual duration with Ctrl+Enter', async ({ page, req
     await deleteSalesEntityIfExists(request, validity.token, '/api/sales/quotes', quoteId)
     await deleteChannelIfExists(request, validity.token, channelId)
   }
+})
 })

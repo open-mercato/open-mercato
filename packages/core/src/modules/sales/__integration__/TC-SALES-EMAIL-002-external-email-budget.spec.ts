@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
 import { apiRequest } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   clearCapturedSystemEmails,
   isChannelSeedingAvailable,
@@ -80,6 +81,8 @@ test.describe('TC-SALES-EMAIL-002: quote send enforces external email budget', (
       for (const quoteId of createdQuoteIds) {
         await deleteSalesEntityIfExists(request, actorToken, '/api/sales/quotes', quoteId)
       }
+      await drainIntegrationQueue('communication-channels-outbound')
+      await drainIntegrationQueue('events')
       if (systemChannelId) await clearCapturedSystemEmails(request, actorToken)
     } finally {
       try {

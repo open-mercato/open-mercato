@@ -175,16 +175,27 @@ test.describe('TC-FORMS-INV-016: form invitations enforce external email budget'
     expect(thirdRes.status()).toBe(429)
     expect(Number(thirdRes.headers()['retry-after'])).toBeGreaterThan(0)
 
-    // 4. Exhaust the user hourly window and verify resend returns 429 without incrementing send_count or sending mail.
+    // 4. Exhaust the user hourly window (current and next UTC hour to avoid clock-boundary flakes)
+    //    and verify resend returns 429 without incrementing send_count or sending mail.
     const invitationId = allowedBody.invitations[0].id
     await withClient(async (client) => {
-      const updated = await client.query(
-        `update message_external_email_windows
-         set count = 100000
-         where tenant_id = $1 and scope = 'user' and subject_id = $2`,
-        [tenantId, actorUserId],
-      )
-      expect(updated.rowCount).toBe(1)
+      const nowSeconds = Math.floor(Date.now() / 1000)
+      const currentWindowStart = Math.floor(nowSeconds / 3600) * 3600
+      for (const windowStart of [currentWindowStart, currentWindowStart + 3600]) {
+        const updated = await client.query(
+          `update message_external_email_windows
+           set count = 100000
+           where tenant_id = $1 and scope = 'user' and subject_id = $2 and window_start = $3`,
+          [tenantId, actorUserId, windowStart],
+        )
+        if ((updated.rowCount ?? 0) === 0) {
+          await client.query(
+            `insert into message_external_email_windows (id, scope, tenant_id, subject_id, window_start, count, created_at, updated_at)
+             values ($1, 'user', $2, $3, $4, 100000, now(), now())`,
+            [randomUUID(), tenantId, actorUserId, windowStart],
+          )
+        }
+      }
     })
 
     if (seedingAvailable) {

@@ -31,7 +31,7 @@ import {
   getInvitationTokenTtlSeconds,
   hashInvitationToken,
 } from '../services/distribution-token'
-import { enqueueInvitationEmail, recordInvitationError } from '../subscribers/invitation-email'
+import { enqueueInvitationEmail } from '../subscribers/invitation-email'
 import {
   emitForms,
   ensureOrganizationScope,
@@ -271,27 +271,35 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
     // email. This is the only point where the raw token is available; the
     // subscriber resend path cannot rebuild the link.
     const reservedFirstSend = new Set<string>()
+    let duplicateBudgetBlockedMessage: string | null = null
+    let hasBlockedDuplicates = false
     for (const entry of created) {
       const email = entry.invitation.recipientEmail?.trim()
       if (!email || !entry.rawToken) continue
       const normalizedEmail = email.toLowerCase()
       if (reservedFirstSend.has(normalizedEmail)) {
-        try {
-          await reserveInvitationExternalEmailBudget(ctx, parsed.tenantId, email)
-        } catch (error) {
-          if (!isCrudHttpError(error)) {
-            logger.error('forms.invitation.duplicateSendBudget failed', { err: error, invitationId: entry.invitation.id })
-            try {
-              getTelemetryRuntime()?.reportError(error, {
-                module: 'forms',
-                code: 'forms.invitation_email_budget_failed',
-              })
-            } catch (reportError) {
-              logger.warn('forms.invitation.duplicateSendBudget report failed', { err: reportError })
+        if (duplicateBudgetBlockedMessage === null) {
+          try {
+            await reserveInvitationExternalEmailBudget(ctx, parsed.tenantId, email)
+          } catch (error) {
+            if (!isCrudHttpError(error)) {
+              logger.error('forms.invitation.duplicateSendBudget failed', { err: error, invitationId: entry.invitation.id })
+              try {
+                getTelemetryRuntime()?.reportError(error, {
+                  module: 'forms',
+                  code: 'forms.invitation_email_budget_failed',
+                })
+              } catch (reportError) {
+                logger.warn('forms.invitation.duplicateSendBudget report failed', { err: reportError })
+              }
             }
+            duplicateBudgetBlockedMessage = (error instanceof Error ? error.message : String(error)).slice(0, 1000)
           }
-          const message = error instanceof Error ? error.message : String(error)
-          await recordInvitationError(em, entry.invitation, message)
+        }
+        if (duplicateBudgetBlockedMessage !== null) {
+          entry.invitation.lastError = duplicateBudgetBlockedMessage
+          entry.invitation.updatedAt = new Date()
+          hasBlockedDuplicates = true
           continue
         }
       } else {
@@ -314,6 +322,22 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
           distributionId: distribution.id,
           source: 'create',
         }, { tenantId: entry.invitation.tenantId, organizationId: entry.invitation.organizationId })
+      }
+    }
+
+    if (hasBlockedDuplicates) {
+      try {
+        await em.flush()
+      } catch (error) {
+        logger.warn('forms.invitation.duplicateSendBudget flush failed', { err: error, distributionId: distribution.id })
+        try {
+          getTelemetryRuntime()?.reportError(error, {
+            module: 'forms',
+            code: 'forms.invitation_email_budget_failed',
+          })
+        } catch (reportError) {
+          logger.warn('forms.invitation.duplicateSendBudget flush report failed', { err: reportError })
+        }
       }
     }
 

@@ -1497,6 +1497,7 @@
   "sales.quotes.send.failed": "Angebot konnte nicht gesendet werden.",
   "sales.quotes.send.missingEmail": "Zum Senden eines Angebots ist eine Kunden-E-Mail erforderlich.",
   "sales.quotes.send.noEmail": "Keine E-Mail",
+  "sales.quotes.send.recipientChanged": "Der Empfänger des Angebots wurde gleichzeitig geändert. Bitte versuche es erneut.",
   "sales.quotes.send.submit": "Angebot senden",
   "sales.quotes.send.success": "Angebot gesendet.",
   "sales.quotes.send.title": "Angebot an Kunden senden",

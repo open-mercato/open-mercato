@@ -1497,6 +1497,7 @@
   "sales.quotes.send.failed": "견적을 전송하지 못했습니다.",
   "sales.quotes.send.missingEmail": "견적을 전송하려면 고객 이메일이 필요합니다.",
   "sales.quotes.send.noEmail": "이메일 없음",
+  "sales.quotes.send.recipientChanged": "견적서 수신자가 동시에 변경되었습니다. 다시 시도해 주세요.",
   "sales.quotes.send.submit": "견적 전송",
   "sales.quotes.send.success": "견적이 전송되었습니다.",
   "sales.quotes.send.title": "고객에게 견적 전송",

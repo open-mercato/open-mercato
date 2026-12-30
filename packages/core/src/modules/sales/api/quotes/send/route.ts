@@ -322,10 +322,27 @@ export async function POST(req: Request) {
       throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
     }
 
+    if ((initialQuote.status ?? null) === 'canceled') {
+      throw new CrudHttpError(400, { error: translate('sales.quotes.send.canceled', 'Canceled quotes cannot be sent.') })
+    }
+    const initialEmail = resolveQuoteEmail(initialQuote)
+    if (!initialEmail) {
+      throw new CrudHttpError(400, { error: translate('sales.quotes.send.missingEmail', 'Customer email is required to send a quote.') })
+    }
+    const initialCc = resolveCcRecipients(input.cc, initialEmail)
+    const initialRecipients = [initialEmail, ...initialCc]
+
+    // Reserve budget outside `em.transactional` so `withAdvisoryXactLock` never holds a
+    // second pooled connection while this route holds a `sales_quotes` row lock.
+    const initialBudgetResponse = await reserveQuoteExternalEmailBudget(ctx, initialQuote.tenantId, initialRecipients, translate)
+    if (initialBudgetResponse) {
+      return initialBudgetResponse
+    }
+    const reservedRecipients = new Set(initialRecipients.map((address) => address.toLowerCase()))
+
     const rawAcceptanceToken = crypto.randomUUID()
 
-    // Persist send state before delivering a link to the recipients of the committed quote.
-    const txResult = await em.transactional(async (tx) => {
+    const commitQuoteSend = async () => em.transactional(async (tx) => {
       const scope = { tenantId: initialQuote.tenantId, organizationId: initialQuote.organizationId }
       if (!(await lockSalesDocumentRow(tx, 'sales_quotes', initialQuote.id, scope))) {
         throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
@@ -344,6 +361,11 @@ export async function POST(req: Request) {
         throw new CrudHttpError(400, { error: translate('sales.quotes.send.missingEmail', 'Customer email is required to send a quote.') })
       }
       const cc = resolveCcRecipients(input.cc, email)
+      const recipients = [email, ...cc]
+      const unreserved = recipients.filter((address) => !reservedRecipients.has(address.toLowerCase()))
+      if (unreserved.length > 0) {
+        return { kind: 'unreserved' as const, unreservedRecipients: unreserved }
+      }
       const now = new Date()
       const validUntil = new Date(now)
       validUntil.setUTCDate(validUntil.getUTCDate() + input.validForDays)
@@ -351,10 +373,6 @@ export async function POST(req: Request) {
       if (recurrence) {
         const lineCount = await tx.count(SalesQuoteLine, { quote: quote.id, ...scope, deletedAt: null })
         await assertRecurringQuoteConvertible(recurrence, lineCount)
-      }
-      const budgetResponse = await reserveQuoteExternalEmailBudget(ctx, quote.tenantId, [email, ...cc], translate)
-      if (budgetResponse) {
-        return { budgetResponse } as const
       }
       quote.validUntil = validUntil
       quote.acceptanceToken = hashAuthToken(rawAcceptanceToken)
@@ -368,11 +386,31 @@ export async function POST(req: Request) {
       quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
       quote.updatedAt = now
       tx.persist(quote)
-      return { quote, email, cc, recurrence, validUntil } as const
+      return { kind: 'committed' as const, quote, email, cc, recurrence, validUntil }
     })
 
-    if ('budgetResponse' in txResult) {
-      return txResult.budgetResponse
+    // Persist send state before delivering a link to the recipients of the committed quote.
+    let txResult = await commitQuoteSend()
+    if (txResult.kind === 'unreserved') {
+      const extraBudgetResponse = await reserveQuoteExternalEmailBudget(
+        ctx,
+        initialQuote.tenantId,
+        txResult.unreservedRecipients,
+        translate,
+      )
+      if (extraBudgetResponse) {
+        return extraBudgetResponse
+      }
+      for (const address of txResult.unreservedRecipients) {
+        reservedRecipients.add(address.toLowerCase())
+      }
+      txResult = await commitQuoteSend()
+      if (txResult.kind === 'unreserved') {
+        throw new CrudHttpError(409, {
+          error: translate('sales.quotes.send.recipientChanged', 'Quote recipient changed concurrently. Please try again.'),
+          code: 'quote_recipient_changed',
+        })
+      }
     }
     const { quote, email, cc, recurrence, validUntil } = txResult
 
