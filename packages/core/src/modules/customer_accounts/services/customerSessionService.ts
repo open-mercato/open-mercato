@@ -184,7 +184,7 @@ export class CustomerSessionService {
     const session = await this.em.findOne(CustomerUserSession, {
       tokenHash,
       deletedAt: null,
-    }, { populate: ['user'] })
+    }, { populate: ['user'], refresh: true })
     if (!session) return null
     if (session.expiresAt.getTime() < Date.now()) return null
     const user = session.user as CustomerUser

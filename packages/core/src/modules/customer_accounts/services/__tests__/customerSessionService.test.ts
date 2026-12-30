@@ -174,8 +174,8 @@ describe('CustomerSessionService sessionsRevokedAt and concurrent revocation gua
   const organizationId = '88888888-8888-4888-8888-888888888888'
 
   function buildService(options: {
-    sessionCreatedAt?: Date | null
-    sessionsRevokedAt?: Date | null
+    sessionCreatedAt?: Date | string | null
+    sessionsRevokedAt?: Date | string | null
     nativeUpdateResult?: number
   }) {
     const user = {
@@ -226,9 +226,37 @@ describe('CustomerSessionService sessionsRevokedAt and concurrent revocation gua
 
   it('findByToken accepts a session created at or after user.sessionsRevokedAt', async () => {
     const revokedAt = new Date('2026-12-30T10:00:00.500Z')
-    const { service } = buildService({ sessionCreatedAt: revokedAt, sessionsRevokedAt: revokedAt })
+    const { service, findOne } = buildService({ sessionCreatedAt: revokedAt, sessionsRevokedAt: revokedAt })
 
     await expect(service.findByToken('raw-token')).resolves.toMatchObject({ id: sessionId })
+    expect(findOne).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { tokenHash: expect.any(String), deletedAt: null },
+      { populate: ['user'], refresh: true },
+    )
+  })
+
+  it('findByToken parses ISO string timestamps and rejects pre-revocation sessions', async () => {
+    const { service } = buildService({
+      sessionCreatedAt: '2026-12-30T10:00:00.400Z',
+      sessionsRevokedAt: '2026-12-30T10:00:00.500Z',
+    })
+
+    await expect(service.findByToken('raw-token')).resolves.toBeNull()
+  })
+
+  it('findByToken fails closed when sessionsRevokedAt or session.createdAt is an invalid timestamp', async () => {
+    const invalidRevoked = buildService({
+      sessionCreatedAt: new Date('2026-12-30T10:00:00.600Z'),
+      sessionsRevokedAt: 'not-a-timestamp',
+    })
+    await expect(invalidRevoked.service.findByToken('raw-token')).resolves.toBeNull()
+
+    const invalidCreated = buildService({
+      sessionCreatedAt: new Date('invalid'),
+      sessionsRevokedAt: new Date('2026-12-30T10:00:00.500Z'),
+    })
+    await expect(invalidCreated.service.findByToken('raw-token')).resolves.toBeNull()
   })
 
   it('refreshSession rejects a pre-revocation session without touching lastUsedAt', async () => {

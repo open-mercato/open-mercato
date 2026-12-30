@@ -5,6 +5,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 const registeredHandlers = new Map<string, CommandHandler<unknown, unknown>>()
 const mockRequireAdminScope = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
+const mockFindWithDecryption = jest.fn()
 const mockEnforceOptimisticLock = jest.fn()
 const mockEmit = jest.fn()
 const mockNativeUpdate = jest.fn()
@@ -23,7 +24,7 @@ jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-command', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
-  findWithDecryption: jest.fn(async () => []),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -95,6 +96,7 @@ describe('customer_accounts.user.update deactivation session revocation (#14965)
       createdAt: new Date('2026-12-30T09:00:00.000Z'),
     })
     mockEnforceOptimisticLock.mockResolvedValue(undefined)
+    mockFindWithDecryption.mockResolvedValue([])
     mockEmit.mockResolvedValue(undefined)
     mockNativeUpdate.mockResolvedValue(1)
     mockRevokeAllUserSessions.mockResolvedValue(undefined)
@@ -159,5 +161,49 @@ describe('customer_accounts.user.update deactivation session revocation (#14965)
     expect(mockNativeUpdate).not.toHaveBeenCalled()
     expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
     expect(mockInvalidateUserCache).not.toHaveBeenCalled()
+  })
+
+  it('aborts without invalidating cache or emitting user.updated when session revocation fails inside the transaction', async () => {
+    mockRevokeAllUserSessions.mockRejectedValueOnce(new Error('session revocation failed'))
+
+    await expect(updateUser.execute({ id: USER_ID, isActive: false }, ctx)).rejects.toThrow('session revocation failed')
+
+    expect(mockInvalidateUserCache).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('revokes sessions in-tx and invalidates RBAC cache post-commit on a combined displayName + isActive:false + roleIds update', async () => {
+    const roleId = '44444444-4444-4444-8444-444444444444'
+    const events: string[] = []
+    mockFindWithDecryption.mockResolvedValueOnce([{ id: roleId, name: 'Buyer', slug: 'buyer' }])
+    mockRevokeAllUserSessions.mockImplementationOnce(async () => {
+      events.push('revokeAllUserSessions')
+    })
+    mockInvalidateUserCache.mockImplementationOnce(async () => {
+      events.push('invalidateUserCache')
+    })
+    const transactional = jest.fn(async (fn: (manager: typeof tx) => Promise<unknown>) => {
+      const result = await fn(tx)
+      events.push('txCommitted')
+      return result
+    })
+    mockRequireAdminScope.mockResolvedValueOnce({
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      actorId: 'admin-1',
+      em: { transactional },
+      translate: (_key: string, fallback?: string) => fallback ?? _key,
+    })
+
+    await updateUser.execute({
+      id: USER_ID,
+      displayName: 'Deactivated User',
+      isActive: false,
+      roleIds: [roleId],
+    }, ctx)
+
+    expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(USER_ID, tx)
+    expect(mockInvalidateUserCache).toHaveBeenCalledTimes(1)
+    expect(mockInvalidateUserCache).toHaveBeenCalledWith(USER_ID, TENANT_ID)
+    expect(events).toEqual(['revokeAllUserSessions', 'txCommitted', 'invalidateUserCache'])
   })
 })

@@ -11,7 +11,8 @@ import {
 
 /**
  * TC-PORTAL-14965 [P1]: Deactivating a customer portal user revokes all active
- * sessions so old cookies remain rejected even after the account is reactivated.
+ * sessions so old cookies, refreshed JWTs, and Bearer tokens remain rejected
+ * even after the account is reactivated.
  *
  * Surfaces:
  *   - PUT  /api/customer_accounts/admin/users/[id] (`isActive: false` / `true`)
@@ -34,7 +35,7 @@ type AdminUserUpdate = {
 }
 
 test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions across reactivation', () => {
-  test('old portal cookies fail profile and refresh after deactivate -> reactivate, while fresh login works', async ({
+  test('all pre-deactivation portal sessions stay rejected after deactivate -> reactivate, while fresh login works', async ({
     request,
   }) => {
     const adminToken = await getAuthToken(request, 'admin')
@@ -45,22 +46,30 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       const user = await createCustomerUserFixture(request, adminToken, {})
       userId = user.id
 
-      // 1. Sign in to the portal and confirm both profile and refresh succeed
-      const oldSession = await portalLogin(request, {
+      // 1. Establish two concurrent portal sessions and confirm profile + refresh succeed
+      const oldSessionA = await portalLogin(request, {
+        email: user.email,
+        password: user.password,
+        tenantId,
+      })
+      const oldSessionB = await portalLogin(request, {
         email: user.email,
         password: user.password,
         tenantId,
       })
 
       const profileBefore = await request.get('/api/customer_accounts/portal/profile', {
-        headers: portalCookieHeaders(oldSession),
+        headers: portalCookieHeaders(oldSessionA),
       })
       expect(profileBefore.status(), 'profile succeeds before deactivation').toBe(200)
 
       const refreshBefore = await request.post('/api/customer_accounts/portal/sessions-refresh', {
-        headers: { Cookie: `customer_session_token=${oldSession.sessionToken}` },
+        headers: { Cookie: `customer_session_token=${oldSessionA.sessionToken}` },
       })
       expect(refreshBefore.status(), 'sessions-refresh succeeds before deactivation').toBe(200)
+      const refreshedJwtMatch = (refreshBefore.headers()['set-cookie'] ?? '').match(/customer_auth_token=([^;]+)/)
+      expect(refreshedJwtMatch, 'sessions-refresh should issue a refreshed customer_auth_token').toBeTruthy()
+      const refreshedOldJwt = refreshedJwtMatch![1]
 
       const detailBeforeRes = await apiRequest(request, 'GET', `/api/customer_accounts/admin/users/${user.id}`, {
         token: adminToken,
@@ -68,7 +77,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(detailBeforeRes.status()).toBe(200)
       const detailBefore = await readJsonSafe<AdminUserDetail>(detailBeforeRes)
       expect(detailBefore?.isActive).toBe(true)
-      expect(detailBefore?.sessions?.length, 'active session is visible in admin detail').toBe(1)
+      expect(detailBefore?.sessions?.length, 'both active sessions are visible in admin detail').toBe(2)
       expect(detailBefore?.updatedAt).toBeTruthy()
 
       // 2. Control: non-deactivating update keeps active sessions intact
@@ -82,7 +91,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(renameBody?.updatedAt).toBeTruthy()
 
       const profileAfterRename = await request.get('/api/customer_accounts/portal/profile', {
-        headers: portalCookieHeaders(oldSession),
+        headers: portalCookieHeaders(oldSessionA),
       })
       expect(profileAfterRename.status(), 'session stays valid after non-deactivating update').toBe(200)
 
@@ -105,16 +114,16 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(detailDeactivated?.sessions ?? [], 'deactivation revokes all active sessions').toHaveLength(0)
 
       const profileWhileInactive = await request.get('/api/customer_accounts/portal/profile', {
-        headers: portalCookieHeaders(oldSession),
+        headers: portalCookieHeaders(oldSessionA),
       })
       expect(profileWhileInactive.status(), 'profile returns 401 while account is inactive').toBe(401)
 
       const refreshWhileInactive = await request.post('/api/customer_accounts/portal/sessions-refresh', {
-        headers: { Cookie: `customer_session_token=${oldSession.sessionToken}` },
+        headers: { Cookie: `customer_session_token=${oldSessionA.sessionToken}` },
       })
       expect(refreshWhileInactive.status(), 'sessions-refresh returns 401 while account is inactive').toBe(401)
 
-      // 4. Reactivate the portal user — old cookies must NOT start working again
+      // 4. Reactivate the portal user — old cookies, refreshed JWT, and Bearer token must stay rejected
       const reactivateRes = await apiRequest(request, 'PUT', `/api/customer_accounts/admin/users/${user.id}`, {
         token: adminToken,
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: deactivateBody!.updatedAt! },
@@ -130,36 +139,35 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(detailReactivated?.isActive).toBe(true)
       expect(detailReactivated?.sessions ?? [], 'no old sessions return after reactivation').toHaveLength(0)
 
-      const profileOldCookiesAfterReactivate = await request.get('/api/customer_accounts/portal/profile', {
-        headers: portalCookieHeaders(oldSession),
-      })
-      expect(
-        profileOldCookiesAfterReactivate.status(),
-        'old cookies must remain rejected on profile after reactivation',
-      ).toBe(401)
+      for (const [label, session] of [
+        ['session A', oldSessionA],
+        ['session B', oldSessionB],
+      ] as const) {
+        const profileRes = await request.get('/api/customer_accounts/portal/profile', {
+          headers: portalCookieHeaders(session),
+        })
+        expect(profileRes.status(), `old ${label} cookies must remain rejected on profile after reactivation`).toBe(401)
 
-      const profileOldJwtOnlyAfterReactivate = await request.get('/api/customer_accounts/portal/profile', {
-        headers: { Cookie: `customer_auth_token=${oldSession.authToken}` },
-      })
-      expect(
-        profileOldJwtOnlyAfterReactivate.status(),
-        'old JWT-only cookie must remain rejected on profile after reactivation',
-      ).toBe(401)
+        const bearerRes = await request.get('/api/customer_accounts/portal/profile', {
+          headers: { Authorization: `Bearer ${session.authToken}` },
+        })
+        expect(bearerRes.status(), `old ${label} Bearer JWT must remain rejected after reactivation`).toBe(401)
 
-      const refreshOldSessionOnlyAfterReactivate = await request.post('/api/customer_accounts/portal/sessions-refresh', {
-        headers: { Cookie: `customer_session_token=${oldSession.sessionToken}` },
-      })
-      expect(
-        refreshOldSessionOnlyAfterReactivate.status(),
-        'old session cookie must remain rejected on sessions-refresh after reactivation',
-      ).toBe(401)
+        const refreshRes = await request.post('/api/customer_accounts/portal/sessions-refresh', {
+          headers: { Cookie: `customer_session_token=${session.sessionToken}` },
+        })
+        expect(
+          refreshRes.status(),
+          `old ${label} session cookie must remain rejected on sessions-refresh after reactivation`,
+        ).toBe(401)
+      }
 
-      const refreshOldBothCookiesAfterReactivate = await request.post('/api/customer_accounts/portal/sessions-refresh', {
-        headers: portalCookieHeaders(oldSession),
+      const refreshedOldJwtRes = await request.get('/api/customer_accounts/portal/profile', {
+        headers: { Cookie: `customer_auth_token=${refreshedOldJwt}` },
       })
       expect(
-        refreshOldBothCookiesAfterReactivate.status(),
-        'old cookie pair must remain rejected on sessions-refresh after reactivation',
+        refreshedOldJwtRes.status(),
+        'JWT refreshed prior to deactivation must remain rejected after reactivation',
       ).toBe(401)
 
       // 5. Fresh sign-in after reactivation works, while old cookies stay rejected
@@ -180,7 +188,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(refreshFresh.status(), 'fresh session can refresh after reactivation').toBe(200)
 
       const profileOldAfterFreshLogin = await request.get('/api/customer_accounts/portal/profile', {
-        headers: portalCookieHeaders(oldSession),
+        headers: portalCookieHeaders(oldSessionA),
       })
       expect(
         profileOldAfterFreshLogin.status(),
@@ -188,7 +196,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       ).toBe(401)
 
       const refreshOldAfterFreshLogin = await request.post('/api/customer_accounts/portal/sessions-refresh', {
-        headers: { Cookie: `customer_session_token=${oldSession.sessionToken}` },
+        headers: { Cookie: `customer_session_token=${oldSessionB.sessionToken}` },
       })
       expect(
         refreshOldAfterFreshLogin.status(),
