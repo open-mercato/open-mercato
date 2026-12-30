@@ -338,6 +338,82 @@ describe('POST /api/workflows/definitions/[id]/test-step', () => {
     })
   })
 
+  it('returns mockFailed with workflow_api_mock_error when resolved CALL_API URL exceeds length cap', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch')
+    try {
+      const response = await POST(
+        makeRequest({
+          activityType: 'CALL_API',
+          config: {
+            endpoint: `/api/sales/orders/${'a'.repeat(5000)}`,
+            method: 'GET',
+          },
+          context: {},
+          apiMocks: [
+            {
+              method: 'GET',
+              urlPattern: '/api/sales/orders/*',
+              status: 200,
+              body: { ok: true },
+            },
+          ],
+        }) as never,
+        makeContext(),
+      )
+      expect(response.status).toBe(200)
+      const payload = await response.json()
+      expect(payload).toMatchObject({
+        mockFailed: true,
+        code: 'workflow_api_mock_error',
+        activityType: 'CALL_API',
+      })
+      expect(payload.message).toMatch(/exceeds maximum/)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
+  it('returns mockFailed with workflow_api_mock_error when adversarial apiMocks exhaust the work budget', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch')
+    try {
+      const adversarialPattern = '/api/' + '*a'.repeat(15) + '*z'
+      const rules = Array.from({ length: 50 }, (_, i) => ({
+        id: `adv-${i}`,
+        method: 'GET',
+        urlPattern: adversarialPattern,
+        status: 200,
+        body: { ok: true },
+      }))
+      const startedAt = Date.now()
+      const response = await POST(
+        makeRequest({
+          activityType: 'CALL_API',
+          config: {
+            endpoint: `/api/${'a'.repeat(3500)}/z`,
+            method: 'GET',
+          },
+          context: {},
+          apiMocks: rules,
+        }) as never,
+        makeContext(),
+      )
+      const elapsedMs = Date.now() - startedAt
+      expect(response.status).toBe(200)
+      const payload = await response.json()
+      expect(payload).toMatchObject({
+        mockFailed: true,
+        code: 'workflow_api_mock_error',
+        activityType: 'CALL_API',
+      })
+      expect(payload.message).toMatch(/work budget/)
+      expect(elapsedMs).toBeLessThan(500)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
+
   it('returns 400 when apiMocks contains invalid mock rules', async () => {
     const response = await POST(
       makeRequest({

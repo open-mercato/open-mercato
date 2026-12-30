@@ -9,6 +9,10 @@
 import { z } from 'zod'
 
 export const WORKFLOW_API_MOCK_MAX_RULES = 50
+export const WORKFLOW_API_MOCK_MAX_URL_LENGTH = 4096
+export const WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH = 512
+export const WORKFLOW_API_MOCK_MAX_WILDCARDS = 16
+export const WORKFLOW_API_MOCK_MAX_MATCH_WORK = 65_536
 export const WORKFLOW_API_MOCK_UNMATCHED_JOURNAL_MAX = 50
 export const WORKFLOW_API_MOCK_REDACTED_VALUE = '[REDACTED]'
 
@@ -34,7 +38,7 @@ const workflowApiMockRuleBaseSchema = z.object({
   method: workflowApiMockMethodSchema.optional(),
   url: z.string().trim().min(1).max(2048).optional(),
   urlPrefix: z.string().trim().min(1).max(2048).optional(),
-  urlPattern: z.string().trim().min(1).max(512).optional(),
+  urlPattern: z.string().trim().min(1).max(WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH).optional(),
   stepId: z.string().trim().min(1).max(200).optional(),
   activityId: z.string().trim().min(1).max(200).optional(),
   match: workflowApiMockMatchModeSchema.optional(),
@@ -88,10 +92,10 @@ export const workflowApiMockRuleSchema = workflowApiMockRuleBaseSchema.superRefi
 
   if (rule.urlPattern !== undefined) {
     const wildcardCount = (rule.urlPattern.match(/\*/g) ?? []).length
-    if (wildcardCount > 16) {
+    if (wildcardCount > WORKFLOW_API_MOCK_MAX_WILDCARDS) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'urlPattern may contain at most 16 wildcards',
+        message: `urlPattern may contain at most ${WORKFLOW_API_MOCK_MAX_WILDCARDS} wildcards`,
         path: ['urlPattern'],
       })
     }

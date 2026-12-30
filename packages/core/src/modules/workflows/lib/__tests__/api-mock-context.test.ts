@@ -11,6 +11,10 @@ import { createApiKeyOneTimeIssuer } from '../../../api_keys/services/oneTimeIss
 import { executeActivity, executeCallApi, type ActivityContext, type ActivityDefinition } from '../activity-executor'
 import { DRY_RUN_EVENT_TYPES } from '../dry-run'
 import {
+  WORKFLOW_API_MOCK_MAX_MATCH_WORK,
+  WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH,
+  WORKFLOW_API_MOCK_MAX_RULES,
+  WORKFLOW_API_MOCK_MAX_URL_LENGTH,
   WORKFLOW_API_MOCK_REDACTED_VALUE,
   WorkflowApiMockError,
   createWorkflowApiMockSession,
@@ -20,6 +24,7 @@ import {
   redactWorkflowApiHeaders,
   redactWorkflowApiUrl,
   requiredUnusedWorkflowApiMockIds,
+  resolveActiveWorkflowApiMockCall,
   withWorkflowApiMockContext,
   workflowApiMockRuleSchema,
   workflowApiMocksInputSchema,
@@ -1182,6 +1187,180 @@ describe('Zod schema validation & client bundle safety', () => {
       status: 200,
     }))
     expect(workflowApiMocksInputSchema.safeParse(tooMany).success).toBe(false)
+  })
+
+  it('handles literal, single-wildcard, **-only, and mixed */** glob patterns accurately', () => {
+    const cases: Array<{ pattern: string; url: string; expected: boolean }> = [
+      // Pure literal fast path (0 wildcards)
+      { pattern: '/api/orders/42', url: '/api/orders/42', expected: true },
+      { pattern: '/api/orders/42', url: '/api/orders/43', expected: false },
+      { pattern: '/api/orders/42', url: '/api/orders/420', expected: false },
+      // Single ** fast path
+      { pattern: '**', url: '/api/anything/here', expected: true },
+      { pattern: '/api/**', url: '/api/a/b/c', expected: true },
+      { pattern: '/api/**/end', url: '/api/a/b/end', expected: true },
+      { pattern: '/api/**/end', url: '/api//end', expected: true },
+      { pattern: '/api/a/**/a', url: '/api/a/', expected: false },
+      { pattern: '/api/a/**/a', url: '/api/a//a', expected: true },
+      // Single * fast path (no slash crossing)
+      { pattern: '/api/*/items', url: '/api/v1/items', expected: true },
+      { pattern: '/api/*/items', url: '/api//items', expected: true },
+      { pattern: '/api/*/items', url: '/api/v1/v2/items', expected: false },
+      { pattern: '/api/*/items/list', url: '/api/v1/items/list', expected: true },
+      { pattern: '/api/*/items/list', url: '/api/v1/v2/items/list', expected: false },
+      // **-only multi-wildcard linear fast path
+      { pattern: '/api/**/orders/**/items', url: '/api/v1/a/orders/b/c/items', expected: true },
+      { pattern: '/api/**/orders/**/items', url: '/api/v1/items/orders/x', expected: false },
+      // Mixed * and ** DP path
+      { pattern: '/api/*/orders/*/items/**', url: '/api/v1/orders/42/items/99/details', expected: true },
+      { pattern: '/api/*/orders/*/items/**', url: '/api/v1/v2/orders/42/items/99', expected: false },
+      { pattern: '/api/**/items/*/end', url: '/api/a/items/b/items/c/end', expected: true },
+      { pattern: '/api/**/items/*/end', url: '/api/a/items/b/c/end', expected: false },
+      { pattern: '/api/*/*', url: '/api/a/', expected: true },
+      { pattern: '/api/*/*', url: '/api//', expected: true },
+      { pattern: '/api/*/*', url: '/api/a/b/c', expected: false },
+      // Impossibility exit when middle literal is absent
+      { pattern: '/api/*/missing/*/end', url: '/api/v1/other/v2/end', expected: false },
+    ]
+
+    for (const testCase of cases) {
+      const outcome = withWorkflowApiMockContext(
+        {
+          mode: 'mock',
+          onMiss: 'live',
+          mocks: [{ method: 'GET', urlPattern: testCase.pattern, status: 200, body: { ok: true } }],
+        },
+        () =>
+          resolveActiveWorkflowApiMockCall({
+            method: 'GET',
+            url: `http://localhost:3000${testCase.url}`,
+          }),
+      )
+      expect(outcome.kind === 'mocked').toBe(testCase.expected)
+    }
+  })
+
+  it('rejects oversized resolved URLs fail-closed before matching without leaking query or credentials', () => {
+    const oversizedUrl = `http://user:supersecret@localhost:3000/api/items/${'a'.repeat(
+      WORKFLOW_API_MOCK_MAX_URL_LENGTH + 500,
+    )}?token=secret123`
+
+    let caught: unknown
+    try {
+      withWorkflowApiMockContext(
+        {
+          mode: 'mock',
+          onMiss: 'live',
+          mocks: [{ method: 'GET', urlPattern: '/api/**', status: 200, body: { ok: true } }],
+        },
+        () =>
+          resolveActiveWorkflowApiMockCall({
+            method: 'GET',
+            url: oversizedUrl,
+          }),
+      )
+    } catch (error) {
+      caught = error
+    }
+
+    expect(isWorkflowApiMockError(caught)).toBe(true)
+    const err = caught as WorkflowApiMockError
+    expect(err.code).toBe('workflow_api_mock_error')
+    expect(err.activityRefused).toBe(true)
+    expect(err.url).not.toContain('supersecret')
+    expect(err.url).not.toContain('secret123')
+    expect(err.url.length).toBeLessThanOrEqual(220)
+
+    // Also catches URLs whose redacted form expands past the length cap.
+    const expandedQuery = Array.from({ length: 450 }, () => 'token=a').join('&')
+    const urlExpandingOnRedaction = `http://localhost:3000/api/items?${expandedQuery}`
+    expect(urlExpandingOnRedaction.length).toBeLessThan(WORKFLOW_API_MOCK_MAX_URL_LENGTH)
+    expect(() =>
+      withWorkflowApiMockContext(
+        {
+          mode: 'mock',
+          onMiss: 'live',
+          mocks: [{ method: 'GET', urlPattern: '/api/**', status: 200, body: { ok: true } }],
+        },
+        () =>
+          resolveActiveWorkflowApiMockCall({
+            method: 'GET',
+            url: urlExpandingOnRedaction,
+          }),
+      ),
+    ).toThrow(WorkflowApiMockError)
+  })
+
+  it('rejects programmatic urlPattern values exceeding the maximum length', () => {
+    expect(() =>
+      createWorkflowApiMockSession({
+        mode: 'mock',
+        mocks: [
+          {
+            method: 'GET',
+            urlPattern: '/api/' + 'a'.repeat(WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH),
+            status: 200,
+          },
+        ],
+      }),
+    ).toThrow(/at most/)
+  })
+
+  it('enforces an aggregate matching-work budget across adversarial wildcard rules without blocking', () => {
+    // Craft 50 worst-case multi-wildcard rules whose prefix/suffix and literals all match
+    // a near-cap URL, forcing repeated DP passes until the aggregate budget trips.
+    const adversarialPattern = '/api/' + '*a'.repeat(15) + '*z'
+    const adversarialUrl = `http://localhost:3000/api/${'a'.repeat(3500)}/z`
+    const rules = Array.from({ length: WORKFLOW_API_MOCK_MAX_RULES }, (_, i) => ({
+      id: `adv-${i}`,
+      method: 'GET',
+      urlPattern: adversarialPattern,
+      status: 200,
+      body: { idx: i },
+    }))
+
+    const startedAt = Date.now()
+    let caught: unknown
+    try {
+      withWorkflowApiMockContext(
+        { mode: 'mock', onMiss: 'live', mocks: rules },
+        () =>
+          resolveActiveWorkflowApiMockCall({
+            method: 'GET',
+            url: adversarialUrl,
+          }),
+      )
+    } catch (error) {
+      caught = error
+    }
+    const elapsedMs = Date.now() - startedAt
+
+    expect(isWorkflowApiMockError(caught)).toBe(true)
+    const err = caught as WorkflowApiMockError
+    expect(err.code).toBe('workflow_api_mock_error')
+    expect(err.activityRefused).toBe(true)
+    expect(err.message).toContain(String(WORKFLOW_API_MOCK_MAX_MATCH_WORK))
+    expect(elapsedMs).toBeLessThan(250)
+  })
+
+  it('exits quickly without hitting the budget when 50 distinct literal/prefix rules miss a long URL', () => {
+    const longUrl = `http://localhost:3000/api/sales/orders/${'x'.repeat(3500)}`
+    const rules = Array.from({ length: WORKFLOW_API_MOCK_MAX_RULES }, (_, i) => ({
+      id: `miss-${i}`,
+      method: 'GET',
+      urlPattern: `/api/catalog/item-${i}/*/details`,
+      status: 200,
+    }))
+
+    const decision = withWorkflowApiMockContext(
+      { mode: 'mock', onMiss: 'live', mocks: rules },
+      () =>
+        resolveActiveWorkflowApiMockCall({
+          method: 'GET',
+          url: longUrl,
+        }),
+    )
+    expect(decision.kind).toBe('live')
   })
 
   it('keeps browser-reachable modules free of node:async_hooks value imports', () => {

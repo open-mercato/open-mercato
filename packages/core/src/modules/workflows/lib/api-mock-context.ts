@@ -23,6 +23,10 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportErrorSafely } from './report-error-safely'
 import {
+  WORKFLOW_API_MOCK_MAX_MATCH_WORK,
+  WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH,
+  WORKFLOW_API_MOCK_MAX_URL_LENGTH,
+  WORKFLOW_API_MOCK_MAX_WILDCARDS,
   WORKFLOW_API_MOCK_REDACTED_VALUE,
   WORKFLOW_API_MOCK_UNMATCHED_JOURNAL_MAX,
   type WorkflowApiMockMatchMode,
@@ -33,7 +37,11 @@ import {
 const logger = createLogger('workflows:api-mock-context')
 
 export {
+  WORKFLOW_API_MOCK_MAX_MATCH_WORK,
+  WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH,
   WORKFLOW_API_MOCK_MAX_RULES,
+  WORKFLOW_API_MOCK_MAX_URL_LENGTH,
+  WORKFLOW_API_MOCK_MAX_WILDCARDS,
   WORKFLOW_API_MOCK_REDACTED_VALUE,
   WORKFLOW_API_MOCK_UNMATCHED_JOURNAL_MAX,
   workflowApiMockMatchModeSchema,
@@ -453,20 +461,70 @@ export function summarizeWorkflowApiRequest(input: {
 // Pattern Compilation & Matching
 // ============================================================================
 
+type UrlMatchBudget = {
+  remaining: number
+}
+
+class WorkflowApiMockMatchBudgetExceededError extends Error {
+  constructor() {
+    super('Workflow API mock URL matching exceeded the maximum work budget')
+    this.name = 'WorkflowApiMockMatchBudgetExceededError'
+  }
+}
+
+function consumeMatchBudget(budget: UrlMatchBudget, units: number): void {
+  budget.remaining -= units
+  if (budget.remaining < 0) {
+    throw new WorkflowApiMockMatchBudgetExceededError()
+  }
+}
+
+function formatOversizedUrlPreview(rawUrl: string): string {
+  // Bound all string operations to a short prefix so multi-MB URLs are never copied.
+  const window = rawUrl.slice(0, 512)
+  const qIndex = window.indexOf('?')
+  const hashIndex = window.indexOf('#')
+  let cutIndex = window.length
+  if (qIndex >= 0 && qIndex < cutIndex) cutIndex = qIndex
+  if (hashIndex >= 0 && hashIndex < cutIndex) cutIndex = hashIndex
+  const sanitized = window
+    .slice(0, cutIndex)
+    .replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, '$1')
+  const clipped = sanitized.length > 200 ? sanitized.slice(0, 200) : sanitized
+  return `${clipped}...[truncated]`
+}
+
 type GlobToken =
-  | { kind: 'char'; value: string }
+  | { kind: 'literal'; value: string }
   | { kind: 'segmentWildcard' }
   | { kind: 'anyWildcard' }
 
 function tokenizeGlobPattern(pattern: string): GlobToken[] {
+  if (pattern.length > WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH) {
+    throw new Error(
+      `Workflow API mock urlPattern may be at most ${WORKFLOW_API_MOCK_MAX_PATTERN_LENGTH} characters`,
+    )
+  }
   const wildcardCount = (pattern.match(/\*/g) ?? []).length
-  if (wildcardCount > 16) {
-    throw new Error('Workflow API mock urlPattern may contain at most 16 wildcards')
+  if (wildcardCount > WORKFLOW_API_MOCK_MAX_WILDCARDS) {
+    throw new Error(
+      `Workflow API mock urlPattern may contain at most ${WORKFLOW_API_MOCK_MAX_WILDCARDS} wildcards`,
+    )
   }
   const tokens: GlobToken[] = []
+  let literalStart = -1
+
+  const flushLiteral = (endIndex: number) => {
+    if (literalStart >= 0 && endIndex > literalStart) {
+      tokens.push({ kind: 'literal', value: pattern.slice(literalStart, endIndex) })
+      literalStart = -1
+    }
+  }
+
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i]
     if (ch === '*') {
+      flushLiteral(i)
       if (pattern[i + 1] === '*') {
         // Collapse adjacent `**` runs to avoid redundant work.
         while (pattern[i + 1] === '*') i += 1
@@ -476,56 +534,241 @@ function tokenizeGlobPattern(pattern: string): GlobToken[] {
       } else if (tokens[tokens.length - 1]?.kind !== 'segmentWildcard') {
         tokens.push({ kind: 'segmentWildcard' })
       }
-    } else {
-      tokens.push({ kind: 'char', value: ch })
+    } else if (literalStart < 0) {
+      literalStart = i
     }
   }
+  flushLiteral(pattern.length)
   return tokens
 }
 
-/**
- * Linear-space, worst-case O(N * M) glob matcher (`*` matches non-`/` runs,
- * `**` matches any characters). Avoids dynamic RegExp construction on
- * user-supplied patterns so ReDoS is impossible by construction.
- */
-function compileGlobMatcher(pattern: string): (value: string) => boolean {
-  const tokens = tokenizeGlobPattern(pattern)
-  const tokenCount = tokens.length
-  return (value: string): boolean => {
-    const len = value.length
-    let prev = new Uint8Array(len + 1)
-    let curr = new Uint8Array(len + 1)
-    prev[0] = 1
+function matchLiteralsInOrder(
+  haystack: string,
+  literals: ReadonlyArray<string>,
+  budget: UrlMatchBudget,
+): boolean {
+  let pos = 0
+  for (let i = 0; i < literals.length; i += 1) {
+    const literal = literals[i]
+    const found = haystack.indexOf(literal, pos)
+    if (found === -1) {
+      consumeMatchBudget(budget, Math.max(1, haystack.length - pos))
+      return false
+    }
+    consumeMatchBudget(budget, Math.max(1, found - pos) + literal.length)
+    pos = found + literal.length
+  }
+  return true
+}
 
-    for (let t = 0; t < tokenCount; t += 1) {
-      const token = tokens[t]
-      curr.fill(0)
-      if (token.kind === 'anyWildcard') {
-        let matched = false
-        for (let i = 0; i <= len; i += 1) {
-          if (prev[i] === 1) matched = true
-          if (matched) curr[i] = 1
+/**
+ * Bounded-work glob matcher (`*` matches non-`/` runs, `**` matches any
+ * characters). Uses fast paths for literal, single-wildcard, and `**`-only
+ * patterns, strips literal prefixes/suffixes, exits immediately once a match
+ * becomes impossible, and enforces an aggregate work budget across rules so
+ * caller-supplied patterns cannot block the Node.js event loop.
+ */
+function compileGlobMatcher(pattern: string): (value: string, budget: UrlMatchBudget) => boolean {
+  const tokens = tokenizeGlobPattern(pattern)
+
+  // Fast path 1: pure literal pattern (zero wildcards).
+  if (tokens.length === 0) {
+    return (value: string, budget: UrlMatchBudget): boolean => {
+      consumeMatchBudget(budget, 1)
+      return value.length === 0
+    }
+  }
+  if (tokens.length === 1 && tokens[0].kind === 'literal') {
+    const exact = tokens[0].value
+    return (value: string, budget: UrlMatchBudget): boolean => {
+      consumeMatchBudget(budget, 1)
+      return value.length === exact.length && value === exact
+    }
+  }
+
+  // Extract optional leading and trailing literal anchors.
+  let start = 0
+  let end = tokens.length
+  let prefix = ''
+  let suffix = ''
+  if (tokens[start]?.kind === 'literal') {
+    prefix = (tokens[start] as { kind: 'literal'; value: string }).value
+    start += 1
+  }
+  if (end > start && tokens[end - 1]?.kind === 'literal') {
+    suffix = (tokens[end - 1] as { kind: 'literal'; value: string }).value
+    end -= 1
+  }
+
+  const middleTokens = tokens.slice(start, end)
+  const anchorMinLength = prefix.length + suffix.length
+
+  // Fast path 2: single wildcard (`**` or `*`) with optional prefix/suffix.
+  if (middleTokens.length === 1) {
+    const onlyWildcard = middleTokens[0]
+    if (onlyWildcard.kind === 'anyWildcard') {
+      return (value: string, budget: UrlMatchBudget): boolean => {
+        if (value.length > WORKFLOW_API_MOCK_MAX_URL_LENGTH) return false
+        consumeMatchBudget(budget, 1)
+        if (value.length < anchorMinLength) return false
+        if (prefix.length > 0 && !value.startsWith(prefix)) return false
+        if (suffix.length > 0 && !value.endsWith(suffix)) return false
+        return true
+      }
+    }
+    if (onlyWildcard.kind === 'segmentWildcard') {
+      return (value: string, budget: UrlMatchBudget): boolean => {
+        if (value.length > WORKFLOW_API_MOCK_MAX_URL_LENGTH) return false
+        consumeMatchBudget(budget, 1)
+        if (value.length < anchorMinLength) return false
+        if (prefix.length > 0 && !value.startsWith(prefix)) return false
+        if (suffix.length > 0 && !value.endsWith(suffix)) return false
+        const middleEnd = value.length - suffix.length
+        consumeMatchBudget(budget, Math.max(1, middleEnd - prefix.length))
+        const slashIndex = value.indexOf('/', prefix.length)
+        return slashIndex === -1 || slashIndex >= middleEnd
+      }
+    }
+  }
+
+  const middleLiterals: string[] = []
+  let hasSegmentWildcard = false
+  let middleLiteralTotalLength = 0
+  for (const token of middleTokens) {
+    if (token.kind === 'literal') {
+      middleLiterals.push(token.value)
+      middleLiteralTotalLength += token.value.length
+    } else if (token.kind === 'segmentWildcard') {
+      hasSegmentWildcard = true
+    }
+  }
+
+  const minRequiredLength = anchorMinLength + middleLiteralTotalLength
+
+  // Fast path 3: `**`-only multi-wildcard patterns are exact in linear O(N) time.
+  if (!hasSegmentWildcard) {
+    return (value: string, budget: UrlMatchBudget): boolean => {
+      if (value.length > WORKFLOW_API_MOCK_MAX_URL_LENGTH) return false
+      consumeMatchBudget(budget, 1)
+      if (value.length < minRequiredLength) return false
+      if (prefix.length > 0 && !value.startsWith(prefix)) return false
+      if (suffix.length > 0 && !value.endsWith(suffix)) return false
+      const middle = value.slice(prefix.length, value.length - suffix.length)
+      return matchLiteralsInOrder(middle, middleLiterals, budget)
+    }
+  }
+
+  // Precompute minimum literal characters remaining after each middle token.
+  const remainingMinAfter = new Int32Array(middleTokens.length)
+  let suffixLiteralChars = 0
+  for (let t = middleTokens.length - 1; t >= 0; t -= 1) {
+    remainingMinAfter[t] = suffixLiteralChars
+    const token = middleTokens[t]
+    if (token.kind === 'literal') {
+      suffixLiteralChars += token.value.length
+    }
+  }
+
+  const middleTokenCount = middleTokens.length
+
+  return (value: string, budget: UrlMatchBudget): boolean => {
+    if (value.length > WORKFLOW_API_MOCK_MAX_URL_LENGTH) return false
+    consumeMatchBudget(budget, 1)
+    if (value.length < minRequiredLength) return false
+    if (prefix.length > 0 && !value.startsWith(prefix)) return false
+    if (suffix.length > 0 && !value.endsWith(suffix)) return false
+
+    const middle = value.slice(prefix.length, value.length - suffix.length)
+    const middleLen = middle.length
+
+    // Necessary condition: every required literal must appear in order.
+    if (middleLiterals.length > 0 && !matchLiteralsInOrder(middle, middleLiterals, budget)) {
+      return false
+    }
+
+    let prev = new Uint8Array(middleLen + 1)
+    let curr = new Uint8Array(middleLen + 1)
+    prev[0] = 1
+    let minIdx = 0
+    let maxIdx = 0
+
+    for (let t = 0; t < middleTokenCount; t += 1) {
+      if (minIdx > maxIdx) return false
+
+      const token = middleTokens[t]
+
+      // Exact fast exits for trailing wildcards.
+      if (t === middleTokenCount - 1) {
+        if (token.kind === 'anyWildcard') {
+          consumeMatchBudget(budget, 1)
+          return true
         }
+        if (token.kind === 'segmentWildcard') {
+          consumeMatchBudget(budget, Math.max(1, middleLen - maxIdx))
+          return middle.indexOf('/', maxIdx) === -1
+        }
+      }
+
+      const maxUseful = middleLen - remainingMinAfter[t]
+      if (minIdx > maxUseful) return false
+
+      curr.fill(0)
+      let nextMin = middleLen + 1
+      let nextMax = -1
+
+      if (token.kind === 'anyWildcard') {
+        consumeMatchBudget(budget, maxUseful - minIdx + 1)
+        curr.fill(1, minIdx, maxUseful + 1)
+        nextMin = minIdx
+        nextMax = maxUseful
       } else if (token.kind === 'segmentWildcard') {
-        for (let i = 0; i <= len; i += 1) {
+        for (let i = minIdx; i <= maxUseful; i += 1) {
+          consumeMatchBudget(budget, 1)
           if (prev[i] === 1) {
             curr[i] = 1
-          } else if (i > 0 && curr[i - 1] === 1 && value[i - 1] !== '/') {
+            if (i < nextMin) nextMin = i
+            if (i > nextMax) nextMax = i
+          } else if (i > minIdx && curr[i - 1] === 1 && middle.charCodeAt(i - 1) !== 47) {
             curr[i] = 1
+            if (i < nextMin) nextMin = i
+            if (i > nextMax) nextMax = i
+          } else if (i > maxIdx) {
+            break
           }
         }
       } else {
-        for (let i = 1; i <= len; i += 1) {
-          if (prev[i - 1] === 1 && value[i - 1] === token.value) {
-            curr[i] = 1
+        const seg = token.value
+        const segLen = seg.length
+        const maxStart = Math.min(maxIdx, maxUseful - segLen)
+        let searchPos = minIdx
+        while (searchPos <= maxStart) {
+          const found = middle.indexOf(seg, searchPos)
+          if (found === -1 || found > maxStart) {
+            const scanned = found === -1 ? middleLen - searchPos : found - searchPos
+            consumeMatchBudget(budget, Math.max(1, scanned))
+            break
           }
+          consumeMatchBudget(budget, Math.max(1, found - searchPos) + segLen)
+          if (prev[found] === 1) {
+            const endPos = found + segLen
+            curr[endPos] = 1
+            if (endPos < nextMin) nextMin = endPos
+            if (endPos > nextMax) nextMax = endPos
+          }
+          searchPos = found + 1
         }
       }
+
+      if (nextMin > nextMax) return false
+
       const swap = prev
       prev = curr
       curr = swap
+      minIdx = nextMin
+      maxIdx = nextMax
     }
-    return prev[len] === 1
+
+    return prev[middleLen] === 1
   }
 }
 
@@ -581,7 +824,10 @@ type CompiledApiMockRule = {
   required: boolean
   stepId?: string
   activityId?: string
-  matchesUrl: (target: { fullUrl: string; pathWithSearch: string; pathnameOnly: string }) => boolean
+  matchesUrl: (
+    target: { fullUrl: string; pathWithSearch: string; pathnameOnly: string },
+    budget: UrlMatchBudget,
+  ) => boolean
   outcome:
     | {
         kind: 'response'
@@ -638,7 +884,8 @@ function buildUrlMatcher(rule: WorkflowApiMockRule): {
     const ruleIsAbsolute = /^https?:\/\//i.test(rule.url)
     const ruleHasQuery = rule.url.includes('?')
     labels.push(normalizedRuleUrl.fullUrl)
-    checks.push((target) => {
+    checks.push((target, budget) => {
+      consumeMatchBudget(budget, 1)
       if (ruleIsAbsolute) {
         return target.fullUrl === normalizedRuleUrl.fullUrl
       }
@@ -647,7 +894,8 @@ function buildUrlMatcher(rule: WorkflowApiMockRule): {
       }
       return (
         target.pathWithSearch === normalizedRuleUrl.pathWithSearch ||
-        target.pathnameOnly === normalizedRuleUrl.pathnameOnly
+        (target.pathnameOnly !== target.pathWithSearch &&
+          target.pathnameOnly === normalizedRuleUrl.pathnameOnly)
       )
     })
   }
@@ -656,28 +904,37 @@ function buildUrlMatcher(rule: WorkflowApiMockRule): {
     const prefix = redactWorkflowApiUrl(rule.urlPrefix)
     const prefixIsAbsolute = /^https?:\/\//i.test(rule.urlPrefix)
     labels.push(`prefix:${prefix}`)
-    checks.push((target) =>
-      prefixIsAbsolute
+    checks.push((target, budget) => {
+      consumeMatchBudget(budget, 1)
+      return prefixIsAbsolute
         ? target.fullUrl.startsWith(prefix)
-        : target.pathWithSearch.startsWith(prefix),
-    )
+        : target.pathWithSearch.startsWith(prefix)
+    })
   }
 
   if (rule.urlPattern !== undefined) {
     if (rule.urlPattern instanceof RegExp) {
       const regex = new RegExp(rule.urlPattern.source, rule.urlPattern.flags.replace(/[gy]/g, ''))
       labels.push(`pattern:${rule.urlPattern.toString()}`)
-      checks.push((target) => regex.test(target.fullUrl) || regex.test(target.pathWithSearch))
+      checks.push((target, budget) => {
+        consumeMatchBudget(budget, Math.max(1, target.fullUrl.length))
+        if (regex.test(target.fullUrl)) return true
+        if (target.pathWithSearch === target.fullUrl) return false
+        consumeMatchBudget(budget, Math.max(1, target.pathWithSearch.length))
+        return regex.test(target.pathWithSearch)
+      })
     } else {
       const pattern = rule.urlPattern
       const matchGlob = compileGlobMatcher(pattern)
       const patternIsAbsolute = /^https?:\/\//i.test(pattern)
       const patternHasQuery = pattern.includes('?')
       labels.push(`pattern:${pattern}`)
-      checks.push((target) => {
-        if (patternIsAbsolute) return matchGlob(target.fullUrl)
-        if (patternHasQuery) return matchGlob(target.pathWithSearch)
-        return matchGlob(target.pathWithSearch) || matchGlob(target.pathnameOnly)
+      checks.push((target, budget) => {
+        if (patternIsAbsolute) return matchGlob(target.fullUrl, budget)
+        if (patternHasQuery) return matchGlob(target.pathWithSearch, budget)
+        if (matchGlob(target.pathWithSearch, budget)) return true
+        if (target.pathnameOnly === target.pathWithSearch) return false
+        return matchGlob(target.pathnameOnly, budget)
       })
     }
   }
@@ -688,7 +945,7 @@ function buildUrlMatcher(rule: WorkflowApiMockRule): {
 
   return {
     label: labels.join(' & '),
-    matchesUrl: (target) => checks.every((check) => check(target)),
+    matchesUrl: (target, budget) => checks.every((check) => check(target, budget)),
   }
 }
 
@@ -965,11 +1222,12 @@ function ruleMatchesCall(
   target: { fullUrl: string; pathWithSearch: string; pathnameOnly: string },
   stepId: string | undefined,
   activityId: string | undefined,
+  budget: UrlMatchBudget,
 ): boolean {
   if (rule.method !== '*' && rule.method !== method) return false
   if (rule.stepId !== undefined && rule.stepId !== stepId) return false
   if (rule.activityId !== undefined && rule.activityId !== activityId) return false
-  return rule.matchesUrl(target)
+  return rule.matchesUrl(target, budget)
 }
 
 function isRuleAvailable(scope: WorkflowApiMockScope, index: number): boolean {
@@ -983,12 +1241,13 @@ function pickMockRuleIndex(
   target: { fullUrl: string; pathWithSearch: string; pathnameOnly: string },
   stepId: string | undefined,
   activityId: string | undefined,
+  budget: UrlMatchBudget,
 ): number {
   const strictIndex = scope.compiledMocks.findIndex(
     (rule, index) =>
       rule.match === 'strict' &&
       isRuleAvailable(scope, index) &&
-      ruleMatchesCall(rule, method, target, stepId, activityId),
+      ruleMatchesCall(rule, method, target, stepId, activityId, budget),
   )
   if (strictIndex >= 0) return strictIndex
 
@@ -996,7 +1255,7 @@ function pickMockRuleIndex(
     (rule, index) =>
       rule.match === 'ordered' &&
       isRuleAvailable(scope, index) &&
-      ruleMatchesCall(rule, method, target, stepId, activityId),
+      ruleMatchesCall(rule, method, target, stepId, activityId, budget),
   )
   if (orderedIndex >= 0) return orderedIndex
 
@@ -1004,7 +1263,7 @@ function pickMockRuleIndex(
     (rule, index) =>
       rule.match === 'any' &&
       isRuleAvailable(scope, index) &&
-      ruleMatchesCall(rule, method, target, stepId, activityId),
+      ruleMatchesCall(rule, method, target, stepId, activityId, budget),
   )
 }
 
@@ -1067,7 +1326,37 @@ export function resolveActiveWorkflowApiMockCall(
   if (!scope) return { kind: 'live' }
 
   const method = (descriptor.method || 'GET').trim().toUpperCase()
+
+  if (
+    scope.options.mode !== 'record' &&
+    descriptor.url.length > WORKFLOW_API_MOCK_MAX_URL_LENGTH
+  ) {
+    throw new WorkflowApiMockError({
+      code: 'workflow_api_mock_error',
+      method,
+      url: formatOversizedUrlPreview(descriptor.url),
+      stepId: descriptor.stepId,
+      activityId: descriptor.activityId,
+      message: `CALL_API resolved URL length (${descriptor.url.length}) exceeds maximum supported for mock matching (${WORKFLOW_API_MOCK_MAX_URL_LENGTH})`,
+    })
+  }
+
   const target = extractRedactedPathnameWithSearch(descriptor.url)
+
+  if (
+    scope.options.mode !== 'record' &&
+    target.fullUrl.length > WORKFLOW_API_MOCK_MAX_URL_LENGTH
+  ) {
+    throw new WorkflowApiMockError({
+      code: 'workflow_api_mock_error',
+      method,
+      url: formatOversizedUrlPreview(target.fullUrl),
+      stepId: descriptor.stepId,
+      activityId: descriptor.activityId,
+      message: `CALL_API resolved URL length (${target.fullUrl.length}) exceeds maximum supported for mock matching (${WORKFLOW_API_MOCK_MAX_URL_LENGTH})`,
+    })
+  }
+
   const occurrence = claimOccurrence(scope, method, target.pathWithSearch)
 
   if (scope.options.mode === 'record') {
@@ -1075,13 +1364,30 @@ export function resolveActiveWorkflowApiMockCall(
   }
 
   if (scope.options.mode === 'mock') {
-    const matchIndex = pickMockRuleIndex(
-      scope,
-      method,
-      target,
-      descriptor.stepId,
-      descriptor.activityId,
-    )
+    const budget: UrlMatchBudget = { remaining: WORKFLOW_API_MOCK_MAX_MATCH_WORK }
+    let matchIndex: number
+    try {
+      matchIndex = pickMockRuleIndex(
+        scope,
+        method,
+        target,
+        descriptor.stepId,
+        descriptor.activityId,
+        budget,
+      )
+    } catch (error) {
+      if (error instanceof WorkflowApiMockMatchBudgetExceededError) {
+        throw new WorkflowApiMockError({
+          code: 'workflow_api_mock_error',
+          method,
+          url: target.fullUrl,
+          stepId: descriptor.stepId,
+          activityId: descriptor.activityId,
+          message: `CALL_API mock matching exceeded the maximum work budget (${WORKFLOW_API_MOCK_MAX_MATCH_WORK} operations) for ${method} ${target.pathWithSearch}`,
+        })
+      }
+      throw error
+    }
     if (matchIndex >= 0) {
       const rule = scope.compiledMocks[matchIndex]
       scope.mockCallCounts[matchIndex] += 1

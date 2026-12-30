@@ -43,6 +43,7 @@ The API inputs, response branch, DI registration and package exports are additiv
 | A dry run executes a live request on a mock miss. | High | Force miss refusal for dry runs; cover with executor tests and the live test-step case. |
 | Concurrent requests consume each other's mocks. | High | AsyncLocalStorage isolates contexts; unit tests overlap sessions. |
 | Recorded fixture headers or URLs retain credentials. | High | Redact sensitive names and embedded URL credentials; test round trips. Response bodies intentionally remain fixture content. |
+| Caller-controlled URLs and glob rules block the event loop. | Medium | Cap resolved URL length before matching (`4096` chars), use literal/single-wildcard/`**`-only fast paths with early impossibility exits, and enforce an aggregate matching-work budget (`65,536` ops) failing closed with `workflow_api_mock_error`. |
 | Server-only async hooks enter a client bundle. | Medium | Keep pure schemas separate and verify value imports in unit tests. |
 
 ## Final Compliance Report
@@ -52,3 +53,4 @@ No database, UI, monetary value, ACL feature or event contract is added. Existin
 ## Changelog
 
 - 2026-12-30 — Documented the shipped additive seam and its committed API integration coverage during PR #14895 review.
+- 2026-12-30 — Added resolved URL length cap, glob matcher fast paths / early exits, and aggregate matching-work budget across inline mock rules.

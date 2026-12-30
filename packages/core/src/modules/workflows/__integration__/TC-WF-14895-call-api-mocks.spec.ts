@@ -65,6 +65,21 @@ test('TC-WF-14895: test-step resolves inline CALL_API mocks and preserves refusa
     })
     expect(invalid.status()).toBe(400)
 
+    const oversized = await apiRequest(request, 'POST', route, {
+      token,
+      data: {
+        ...input,
+        config: { endpoint: `/api/workflows/mock-probe/${'a'.repeat(5000)}`, method: 'GET' },
+        apiMocks: [{ method: 'GET', urlPattern: '/api/workflows/mock-probe/*', response: { status: 200, body: {} } }],
+      },
+    })
+    expect(oversized.status()).toBe(200)
+    expect(await readJsonSafe(oversized)).toMatchObject({
+      mockFailed: true,
+      code: 'workflow_api_mock_error',
+      activityType: 'CALL_API',
+    })
+
     for (const data of [input, { ...input, apiMocks: [] }]) {
       const refused = await apiRequest(request, 'POST', route, { token, data })
       expect(refused.status()).toBe(200)
