@@ -87,7 +87,7 @@ function canonicalizeContainer(root: object): string {
     }
 
     const record = obj as Record<string, unknown>
-    const keys = Object.keys(record).sort()
+    const keys = Object.keys(record).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
     active.add(obj)
     parts.push('{')
     stack.push({ kind: 'leave', ref: obj })
