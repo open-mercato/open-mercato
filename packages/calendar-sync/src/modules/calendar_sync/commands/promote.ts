@@ -147,34 +147,38 @@ async function evaluatePromoteReplayAccess(params: {
     throw err
   }
 
-  if (storedInput?.externalEventId) {
+  if (operation === 'redo') {
+    if (!storedInput?.externalEventId) return false
     const externalEvent = await em.findOne(
       CalendarExternalEvent,
       {
         id: storedInput.externalEventId,
         tenantId,
         organizationId,
-      },
-      { fields: ['id', 'connectionId', 'ownerUserId', 'isPrivate'] },
-    )
-    if (externalEvent) {
-      const conn = await em.findOne(CalendarConnection, {
-        id: externalEvent.connectionId,
-        tenantId,
-        organizationId,
         deletedAt: null,
-      })
-      if (!conn) return false
-      return (
-        conn.userId === actorUserId
-        || !isExternalEventRedactedForViewer(externalEvent, conn, actorUserId)
+      },
+      { populate: ['link'] },
+    )
+    if (!externalEvent) return false
+    const conn = await em.findOne(CalendarConnection, {
+      id: externalEvent.connectionId,
+      tenantId,
+      organizationId,
+      deletedAt: null,
+    })
+    if (!conn) return false
+    const isPrivate = Boolean(externalEvent.isPrivate || externalEvent.link?.isPrivate)
+    return (
+      conn.userId === actorUserId
+      || !isExternalEventRedactedForViewer(
+        { ownerUserId: externalEvent.ownerUserId, isPrivate },
+        conn,
+        actorUserId,
       )
-    }
-    if (operation === 'redo') return false
+    )
   }
 
   const interactionId = after?.interactionId ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
-  const recordedLinkId = after?.attachedLinkId ?? after?.primaryLinkId ?? null
   const isLinkAllowed = (candidate: CalendarEventLink): boolean => {
     if (!candidate.connection || candidate.connection.deletedAt != null) return false
     if (candidate.connection.tenantId && candidate.connection.tenantId !== tenantId) return false
@@ -189,31 +193,43 @@ async function evaluatePromoteReplayAccess(params: {
     )
   }
 
-  if (recordedLinkId) {
-    const link = await em.findOne(
+  const loadInteractionLinks = async (targetInteractionId: string): Promise<CalendarEventLink[]> => {
+    if (typeof em.find === 'function') {
+      return em.find(
+        CalendarEventLink,
+        { interactionId: targetInteractionId, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'] },
+      )
+    }
+    const single = await em.findOne(
       CalendarEventLink,
-      { id: recordedLinkId, tenantId, organizationId, deletedAt: null },
+      { interactionId: targetInteractionId, tenantId, organizationId, deletedAt: null },
       { populate: ['connection'] },
     )
-    if (!link) return false
-    return isLinkAllowed(link)
+    return single ? [single] : []
+  }
+
+  if (after?.created === false) {
+    const attachedLinkId = typeof after.attachedLinkId === 'string' && after.attachedLinkId.trim()
+      ? after.attachedLinkId.trim()
+      : null
+    if (attachedLinkId) {
+      const link = await em.findOne(
+        CalendarEventLink,
+        { id: attachedLinkId, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'] },
+      )
+      if (!link || !isLinkAllowed(link)) return false
+      if (!after.addedPersonIds?.length) return true
+    }
+    if (!interactionId) return false
+    const resolvedLinks = await loadInteractionLinks(interactionId)
+    if (!resolvedLinks.length) return false
+    return resolvedLinks.every((candidate) => isLinkAllowed(candidate))
   }
 
   if (!interactionId) return false
-  const links = typeof em.find === 'function'
-    ? await em.find(
-        CalendarEventLink,
-        { interactionId, tenantId, organizationId, deletedAt: null },
-        { populate: ['connection'] },
-      )
-    : (() => {
-        return em.findOne(
-          CalendarEventLink,
-          { interactionId, tenantId, organizationId, deletedAt: null },
-          { populate: ['connection'] },
-        ).then((single) => (single ? [single] : []))
-      })()
-  const resolvedLinks = await links
+  const resolvedLinks = await loadInteractionLinks(interactionId)
   if (!resolvedLinks.length) return false
   return resolvedLinks.every((candidate) => isLinkAllowed(candidate))
 }

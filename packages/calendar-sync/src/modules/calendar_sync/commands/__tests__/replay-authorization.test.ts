@@ -34,10 +34,23 @@ const SETTINGS_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 interface MockStore {
   connection?: Record<string, unknown> | null
   eventLink?: Record<string, unknown> | null
+  eventLinks?: Array<Record<string, unknown>>
   externalEvent?: Record<string, unknown> | null
 }
 
+function matchesEventLink(record: Record<string, unknown>, where?: Record<string, unknown>): boolean {
+  if (where?.id && record.id !== where.id) return false
+  if (where?.interactionId && record.interactionId !== where.interactionId) return false
+  if (where?.tenantId && record.tenantId !== where.tenantId) return false
+  if (where?.organizationId && record.organizationId !== where.organizationId) return false
+  if (where?.isPrimary !== undefined && record.isPrimary !== where.isPrimary) return false
+  if (where?.deletedAt === null && record.deletedAt != null) return false
+  return true
+}
+
 function createMockEm(store: MockStore = {}) {
+  const allEventLinks = () =>
+    store.eventLinks ?? (store.eventLink ? [store.eventLink] : [])
   return {
     findOne: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
       if (entity === CalendarConnection) {
@@ -49,22 +62,23 @@ function createMockEm(store: MockStore = {}) {
         return store.connection
       }
       if (entity === CalendarEventLink) {
-        if (!store.eventLink) return null
-        if (where?.id && store.eventLink.id !== where.id) return null
-        if (where?.interactionId && store.eventLink.interactionId !== where.interactionId) return null
-        if (where?.tenantId && store.eventLink.tenantId !== where.tenantId) return null
-        if (where?.organizationId && store.eventLink.organizationId !== where.organizationId) return null
-        if (where?.deletedAt === null && store.eventLink.deletedAt != null) return null
-        return store.eventLink
+        return allEventLinks().find((link) => matchesEventLink(link, where)) ?? null
       }
       if (entity === CalendarExternalEvent) {
         if (!store.externalEvent) return null
         if (where?.id && store.externalEvent.id !== where.id) return null
         if (where?.tenantId && store.externalEvent.tenantId !== where.tenantId) return null
         if (where?.organizationId && store.externalEvent.organizationId !== where.organizationId) return null
+        if (where?.deletedAt === null && store.externalEvent.deletedAt != null) return null
         return store.externalEvent
       }
       return null
+    }),
+    find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === CalendarEventLink) {
+        return allEventLinks().filter((link) => matchesEventLink(link, where))
+      }
+      return []
     }),
   }
 }
@@ -319,6 +333,14 @@ describe('calendar_sync replay authorization (#13937)', () => {
       const features = ['calendar_sync.view', 'customers.interactions.manage']
 
       // 1. Private event -> owner allowed, non-owner denied even if shareEventDetails=true
+      const privateConn = {
+        id: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: OWNER_ID,
+        shareEventDetails: true,
+        deletedAt: null,
+      }
       const privateEm = createMockEm({
         externalEvent: {
           id: EXTERNAL_EVENT_ID,
@@ -327,14 +349,17 @@ describe('calendar_sync replay authorization (#13937)', () => {
           organizationId: ORG_A,
           ownerUserId: OWNER_ID,
           isPrivate: true,
+          deletedAt: null,
         },
-        connection: {
-          id: CONN_ID,
+        connection: privateConn,
+        eventLink: {
+          id: LINK_ID,
+          interactionId: INTERACTION_ID,
           tenantId: TENANT_A,
           organizationId: ORG_A,
-          userId: OWNER_ID,
-          shareEventDetails: true,
+          isPrivate: true,
           deletedAt: null,
+          connection: privateConn,
         },
       })
       const ownerPrivateCtx = createCtx({ userId: OWNER_ID, em: privateEm, rbacService: createRbacService(features) })
@@ -348,6 +373,14 @@ describe('calendar_sync replay authorization (#13937)', () => {
       await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherPrivateCtx, logEntry })).rejects.toMatchObject({ status: 403 })
 
       // 2. Non-private event with shareEventDetails=false -> non-owner denied (redacted)
+      const unsharedConn = {
+        id: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: OWNER_ID,
+        shareEventDetails: false,
+        deletedAt: null,
+      }
       const unsharedEm = createMockEm({
         externalEvent: {
           id: EXTERNAL_EVENT_ID,
@@ -356,20 +389,31 @@ describe('calendar_sync replay authorization (#13937)', () => {
           organizationId: ORG_A,
           ownerUserId: OWNER_ID,
           isPrivate: false,
+          deletedAt: null,
         },
-        connection: {
-          id: CONN_ID,
+        connection: unsharedConn,
+        eventLink: {
+          id: LINK_ID,
+          interactionId: INTERACTION_ID,
           tenantId: TENANT_A,
           organizationId: ORG_A,
-          userId: OWNER_ID,
-          shareEventDetails: false,
+          isPrivate: false,
           deletedAt: null,
+          connection: unsharedConn,
         },
       })
       const otherUnsharedCtx = createCtx({ userId: OTHER_USER_ID, em: unsharedEm, rbacService: createRbacService(features) })
       await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherUnsharedCtx, logEntry })).rejects.toMatchObject({ status: 403 })
 
       // 3. Non-private event with shareEventDetails=true -> non-owner with features allowed
+      const sharedConn = {
+        id: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: OWNER_ID,
+        shareEventDetails: true,
+        deletedAt: null,
+      }
       const sharedEm = createMockEm({
         externalEvent: {
           id: EXTERNAL_EVENT_ID,
@@ -378,14 +422,17 @@ describe('calendar_sync replay authorization (#13937)', () => {
           organizationId: ORG_A,
           ownerUserId: OWNER_ID,
           isPrivate: false,
+          deletedAt: null,
         },
-        connection: {
-          id: CONN_ID,
+        connection: sharedConn,
+        eventLink: {
+          id: LINK_ID,
+          interactionId: INTERACTION_ID,
           tenantId: TENANT_A,
           organizationId: ORG_A,
-          userId: OWNER_ID,
-          shareEventDetails: true,
+          isPrivate: false,
           deletedAt: null,
+          connection: sharedConn,
         },
       })
       const otherSharedCtx = createCtx({ userId: OTHER_USER_ID, em: sharedEm, rbacService: createRbacService(features) })
@@ -460,6 +507,181 @@ describe('calendar_sync replay authorization (#13937)', () => {
       await expect(
         handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherMultiCtx, logEntry }),
       ).rejects.toMatchObject({ status: 403 })
+    })
+
+    it('authorizes undo against live CalendarEventLink rows even when CalendarExternalEvent is soft-deleted with isPrivate=false', async () => {
+      const features = ['calendar_sync.view', 'customers.interactions.manage']
+      const sharedConn = {
+        id: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: OWNER_ID,
+        shareEventDetails: true,
+        deletedAt: null,
+      }
+      const em = createMockEm({
+        externalEvent: {
+          id: EXTERNAL_EVENT_ID,
+          connectionId: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          ownerUserId: OWNER_ID,
+          isPrivate: false,
+          deletedAt: new Date('2026-12-27T00:00:00.000Z'),
+        },
+        connection: sharedConn,
+        eventLink: {
+          id: LINK_ID,
+          interactionId: INTERACTION_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          isPrivate: true,
+          deletedAt: null,
+          connection: sharedConn,
+        },
+      })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: INTERACTION_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: {
+            after: {
+              interactionId: INTERACTION_ID,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              created: true,
+              primaryLinkId: LINK_ID,
+            },
+          },
+          __redoInput: { externalEventId: EXTERNAL_EVENT_ID },
+        },
+      }
+      const ownerCtx = createCtx({ userId: OWNER_ID, em, rbacService: createRbacService(features) })
+      const otherCtx = createCtx({ userId: OTHER_USER_ID, em, rbacService: createRbacService(features) })
+
+      await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+      await expect(handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
+    })
+
+    it('checks all sibling CalendarEventLink rows on created=true undo even when primaryLinkId is set', async () => {
+      const features = ['calendar_sync.view', 'customers.interactions.manage']
+      const SIBLING_LINK_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+      const SIBLING_CONN_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+      const em = createMockEm({
+        eventLinks: [
+          {
+            id: LINK_ID,
+            interactionId: INTERACTION_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            isPrimary: true,
+            isPrivate: false,
+            deletedAt: null,
+            connection: {
+              id: CONN_ID,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              userId: OTHER_USER_ID,
+              shareEventDetails: true,
+              deletedAt: null,
+            },
+          },
+          {
+            id: SIBLING_LINK_ID,
+            interactionId: INTERACTION_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            isPrimary: false,
+            isPrivate: true,
+            deletedAt: null,
+            connection: {
+              id: SIBLING_CONN_ID,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              userId: OWNER_ID,
+              shareEventDetails: false,
+              deletedAt: null,
+            },
+          },
+        ],
+      })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: INTERACTION_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OTHER_USER_ID,
+        commandPayload: {
+          undo: {
+            after: {
+              interactionId: INTERACTION_ID,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              created: true,
+              primaryLinkId: LINK_ID,
+            },
+          },
+          __redoInput: { externalEventId: EXTERNAL_EVENT_ID },
+        },
+      }
+      const otherCtx = createCtx({ userId: OTHER_USER_ID, em, rbacService: createRbacService(features) })
+
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload as never, ctx: otherCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
+    })
+
+    it('rejects non-owner redo when live CalendarExternalEvent has populated link.isPrivate=true', async () => {
+      const features = ['calendar_sync.view', 'customers.interactions.manage']
+      const sharedConn = {
+        id: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: OWNER_ID,
+        shareEventDetails: true,
+        deletedAt: null,
+      }
+      const em = createMockEm({
+        connection: sharedConn,
+        externalEvent: {
+          id: EXTERNAL_EVENT_ID,
+          connectionId: CONN_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          ownerUserId: OWNER_ID,
+          isPrivate: false,
+          deletedAt: null,
+          link: {
+            id: LINK_ID,
+            isPrivate: true,
+            deletedAt: null,
+          },
+        },
+      })
+      const redoInput = { externalEventId: EXTERNAL_EVENT_ID }
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: INTERACTION_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: OWNER_ID,
+        commandPayload: {
+          undo: {
+            after: {
+              interactionId: INTERACTION_ID,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              created: true,
+            },
+          },
+          __redoInput: redoInput,
+        },
+      }
+      const otherCtx = createCtx({ userId: OTHER_USER_ID, em, rbacService: createRbacService(features) })
+      const ownerCtx = createCtx({ userId: OWNER_ID, em, rbacService: createRbacService(features) })
+
+      await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: otherCtx, logEntry })).rejects.toMatchObject({ status: 403 })
+      await expect(handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: ownerCtx, logEntry })).resolves.toBeUndefined()
     })
   })
 

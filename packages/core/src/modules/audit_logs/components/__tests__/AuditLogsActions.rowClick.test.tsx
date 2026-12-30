@@ -625,6 +625,41 @@ describe('AuditLogsActions row controls', () => {
     expect(screen.queryByRole('button', { name: 'Undo Older edit' })).not.toBeInTheDocument()
   })
 
+  it('picks the newer resource entry for the header Undo button when items across resources are sorted ascending', async () => {
+    ;(apiCallOrThrow as jest.Mock).mockResolvedValue({ ok: true })
+    const onRefresh = jest.fn().mockResolvedValue(undefined)
+    const items: ActionLogItem[] = [
+      {
+        ...baseItem,
+        id: 'log-older-resource',
+        resourceId: 'product-1',
+        actionLabel: 'Older product edit',
+        undoToken: 'token-older-resource',
+        createdAt: '2025-01-01T10:00:00.000Z',
+      },
+      {
+        ...baseItem,
+        id: 'log-newer-resource',
+        resourceId: 'product-2',
+        actionLabel: 'Newer product edit',
+        undoToken: 'token-newer-resource',
+        createdAt: '2025-01-02T10:00:00.000Z',
+      },
+    ]
+    renderWithProviders(<AuditLogsActions items={items} onRefresh={onRefresh} />, {
+      dict: { 'audit_logs.actions.undo': 'Undo header' },
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo header' }))
+
+    await waitFor(() => expect(apiCallOrThrow).toHaveBeenCalledWith(
+      '/api/audit_logs/audit-logs/actions/undo',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ undoToken: 'token-newer-resource' }) }),
+      expect.anything(),
+    ))
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+  })
+
   it('passes translated forbidden messages when undo or redo returns 403 Forbidden', async () => {
     jest.mocked(apiCallOrThrow)
       .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))

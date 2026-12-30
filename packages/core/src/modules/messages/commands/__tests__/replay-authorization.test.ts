@@ -6,6 +6,13 @@ import '../attachments'
 import '../actions'
 import '../confirmations'
 
+import {
+  DummyDriver,
+  Kysely,
+  PostgresAdapter,
+  PostgresIntrospector,
+  PostgresQueryCompiler,
+} from 'kysely'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import {
   evaluateCommandReplayAuthorization,
@@ -22,6 +29,8 @@ import {
   MessageConfirmation,
   MessageRecipient,
 } from '../../data/entities'
+import { buildChannelInboxPredicate } from '../../../communication_channels/lib/channel-inbox-predicate'
+import type { MessagesParticipantScopeDatabase } from '../../lib/participantScope'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const TENANT_B = '22222222-2222-4222-8222-222222222222'
@@ -41,10 +50,27 @@ interface MockStore {
   recipients?: Record<string, unknown>[]
   channelStates?: Record<string, unknown>[]
   confirmations?: Record<string, unknown>[]
+  kysely?: Kysely<MessagesParticipantScopeDatabase>
+}
+
+function createChannelInboxKysely(eligible: boolean): Kysely<MessagesParticipantScopeDatabase> {
+  const db = new Kysely<MessagesParticipantScopeDatabase>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => new DummyDriver(),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+    },
+  })
+  jest.spyOn(db.getExecutor(), 'executeQuery').mockImplementation(async () => ({
+    rows: eligible ? [{ id: MESSAGE_ID }] : [],
+  }))
+  return db
 }
 
 function createMockEm(store: MockStore = {}) {
   return {
+    ...(store.kysely ? { getKysely: () => store.kysely! } : {}),
     nativeDelete: jest.fn(async () => 0),
     findOne: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
       if (entity === Message) {
@@ -992,6 +1018,414 @@ describe('messages replay authorization (#13937)', () => {
       })
       await expect(
         handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: allowedCtx, logEntry }),
+      ).resolves.toBeUndefined()
+    })
+
+    it('enforces parent readability and channel thread posting on messages.messages.compose redo with parentMessageId', async () => {
+      const handler = getHandler('messages.messages.compose')
+      const baseRedoInput = {
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: SENDER_ID,
+        parentMessageId: PARENT_MESSAGE_ID,
+        visibility: 'public' as const,
+        isDraft: false,
+        sendViaEmail: false,
+        subject: 'Re: Thread',
+        body: 'Reply body',
+      }
+      const makeLog = (): CommandUndoLogEntry => ({
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: SENDER_ID,
+        commandPayload: {
+          undo: { after: makeAggregateSnapshot({ parentMessageId: PARENT_MESSAGE_ID, visibility: 'public' }) },
+          __redoInput: baseRedoInput,
+        },
+      })
+
+      // 1. Unreadable parent (belongs to OTHER_USER_ID, actor is not a recipient) -> 403
+      const unreadableEm = createMockEm({
+        messages: {
+          [MESSAGE_ID]: makeMessageRow({ parentMessageId: PARENT_MESSAGE_ID, visibility: 'public' }),
+          [PARENT_MESSAGE_ID]: makeMessageRow({
+            id: PARENT_MESSAGE_ID,
+            senderUserId: OTHER_USER_ID,
+            visibility: 'internal',
+          }),
+        },
+      })
+      const unreadableCtx = createCtx({
+        userId: SENDER_ID,
+        em: unreadableEm,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'redo', input: baseRedoInput, ctx: unreadableCtx, logEntry: makeLog() }),
+      ).rejects.toMatchObject({ status: 403 })
+
+      // 2. Readable parent + public non-draft + canPostToChannelThread denied -> 403
+      const readableEm = createMockEm({
+        messages: {
+          [MESSAGE_ID]: makeMessageRow({ parentMessageId: PARENT_MESSAGE_ID, visibility: 'public' }),
+          [PARENT_MESSAGE_ID]: makeMessageRow({
+            id: PARENT_MESSAGE_ID,
+            threadId: PARENT_MESSAGE_ID,
+            senderUserId: OTHER_USER_ID,
+            visibility: 'public',
+          }),
+        },
+        recipients: [{ id: RECIPIENT_ROW_ID, messageId: PARENT_MESSAGE_ID, recipientUserId: SENDER_ID, deletedAt: null }],
+      })
+      const denyChannelPost = jest.fn(async () => ({
+        messageThreadId: PARENT_MESSAGE_ID,
+        externalConversationId: 'ext-conv-parent',
+        channelId: CHANNEL_ID,
+        channelType: 'email',
+        canAccess: false,
+      }))
+      const deniedPostCtx = createCtx({
+        userId: SENDER_ID,
+        em: readableEm,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+        extraServices: { communicationChannelsResolveChannelThreadAccess: denyChannelPost },
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'redo', input: baseRedoInput, ctx: deniedPostCtx, logEntry: makeLog() }),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(denyChannelPost).toHaveBeenCalled()
+
+      // 3. Positive control: readable parent + public non-draft + canPostToChannelThread allowed -> succeeds
+      const allowChannelPost = jest.fn(async () => ({
+        messageThreadId: PARENT_MESSAGE_ID,
+        externalConversationId: 'ext-conv-parent',
+        channelId: CHANNEL_ID,
+        channelType: 'email',
+        canAccess: true,
+      }))
+      const allowedPostCtx = createCtx({
+        userId: SENDER_ID,
+        em: readableEm,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+        extraServices: { communicationChannelsResolveChannelThreadAccess: allowChannelPost },
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'redo', input: baseRedoInput, ctx: allowedPostCtx, logEntry: makeLog() }),
+      ).resolves.toBeUndefined()
+      expect(allowChannelPost).toHaveBeenCalled()
+    })
+
+    it.each([
+      {
+        label: 'scheduled public draft',
+        beforePatch: { isDraft: true, status: 'scheduled', visibility: 'public', sendViaEmail: false, scheduledAt: '2026-12-30T10:00:00.000Z', threadId: MESSAGE_ID },
+        draftDelivery: undefined,
+      },
+      {
+        label: 'scheduled senderChannelId draft',
+        beforePatch: { isDraft: true, status: 'scheduled', visibility: 'internal', sendViaEmail: false, scheduledAt: '2026-12-30T10:00:00.000Z', threadId: MESSAGE_ID },
+        draftDelivery: { senderChannelId: CHANNEL_ID, emailSendSeparately: false, participants: [] as never[] },
+      },
+    ])('enforces canPostToChannelThread on update_draft undo for $label when messages.email and messages.view are granted', async ({ beforePatch, draftDelivery }) => {
+      const handler = getHandler('messages.messages.update_draft')
+      const liveDraft = makeMessageRow({
+        isDraft: true,
+        status: 'draft',
+        visibility: 'internal',
+        sendViaEmail: false,
+        senderChannelId: null,
+        scheduledAt: null,
+        threadId: MESSAGE_ID,
+      })
+      const em = createMockEm({ messages: { [MESSAGE_ID]: liveDraft } })
+      const before = makeAggregateSnapshot(beforePatch, draftDelivery)
+      const after = makeAggregateSnapshot({
+        isDraft: true,
+        status: 'draft',
+        visibility: 'internal',
+        sendViaEmail: false,
+        scheduledAt: null,
+        threadId: MESSAGE_ID,
+      })
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: SENDER_ID,
+        commandPayload: {
+          undo: { before, after },
+          __redoInput: {
+            messageId: MESSAGE_ID,
+            tenantId: TENANT_A,
+            organizationId: ORG_A,
+            userId: SENDER_ID,
+            visibility: 'internal',
+            sendViaEmail: false,
+            scheduledAt: null,
+          },
+        },
+      }
+
+      const denyChannelPost = jest.fn(async () => ({
+        messageThreadId: MESSAGE_ID,
+        externalConversationId: 'ext-conv-undo',
+        channelId: CHANNEL_ID,
+        channelType: 'email',
+        canAccess: false,
+      }))
+      const deniedCtx = createCtx({
+        userId: SENDER_ID,
+        em,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+        extraServices: { communicationChannelsResolveChannelThreadAccess: denyChannelPost },
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: deniedCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(denyChannelPost).toHaveBeenCalled()
+
+      const allowChannelPost = jest.fn(async () => ({
+        messageThreadId: MESSAGE_ID,
+        externalConversationId: 'ext-conv-undo',
+        channelId: CHANNEL_ID,
+        channelType: 'email',
+        canAccess: true,
+      }))
+      const allowedCtx = createCtx({
+        userId: SENDER_ID,
+        em,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+        extraServices: { communicationChannelsResolveChannelThreadAccess: allowChannelPost },
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: allowedCtx, logEntry }),
+      ).resolves.toBeUndefined()
+      expect(allowChannelPost).toHaveBeenCalled()
+    })
+
+    it('enforces hub-registered channel-inbox eligibility (eligible allow vs ineligible deny) for recipients.mark_read and delete_for_actor', async () => {
+      const markReadHandler = getHandler('messages.recipients.mark_read')
+      const deleteHandler = getHandler('messages.messages.delete_for_actor')
+
+      const makeHubEnv = (eligible: boolean) => {
+        const stateRow = {
+          id: RECIPIENT_ROW_ID,
+          messageId: MESSAGE_ID,
+          recipientUserId: RECIPIENT_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          status: 'read',
+          deletedAt: null,
+        }
+        const em = createMockEm({
+          messages: { [MESSAGE_ID]: makeMessageRow({ visibility: 'public' }) },
+          channelStates: [stateRow],
+          kysely: createChannelInboxKysely(eligible),
+        })
+        const ctx = createCtx({
+          userId: RECIPIENT_ID,
+          em,
+          rbacService: createRbacService({ grantedFeatures: ['messages.view'] }),
+          extraServices: {
+            communicationChannelsBuildChannelInboxPredicate: buildChannelInboxPredicate,
+          },
+        })
+        return { em, ctx }
+      }
+
+      const recipientRedoInput = {
+        messageId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: RECIPIENT_ID,
+      }
+      const markReadLog: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: {
+              id: RECIPIENT_ROW_ID,
+              messageId: MESSAGE_ID,
+              recipientUserId: RECIPIENT_ID,
+              channelState: true,
+              tenantId: TENANT_A,
+              organizationId: ORG_A,
+              status: 'unread',
+              readAt: null,
+              archivedAt: null,
+              deletedAt: null,
+            },
+          },
+          __redoInput: recipientRedoInput,
+        },
+      }
+      const deleteLog: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: {
+              messageId: MESSAGE_ID,
+              recipientId: RECIPIENT_ROW_ID,
+              channelScope: { tenantId: TENANT_A, organizationId: ORG_A, userId: RECIPIENT_ID },
+            },
+          },
+          __redoInput: recipientRedoInput,
+        },
+      }
+
+      const eligibleEnv = makeHubEnv(true)
+      await expect(
+        markReadHandler.authorizeReplay!({ operation: 'undo', input: markReadLog.commandPayload, ctx: eligibleEnv.ctx, logEntry: markReadLog }),
+      ).resolves.toBeUndefined()
+      await expect(
+        markReadHandler.authorizeReplay!({ operation: 'redo', input: recipientRedoInput, ctx: eligibleEnv.ctx, logEntry: markReadLog }),
+      ).resolves.toBeUndefined()
+      await expect(
+        deleteHandler.authorizeReplay!({ operation: 'undo', input: deleteLog.commandPayload, ctx: eligibleEnv.ctx, logEntry: deleteLog }),
+      ).resolves.toBeUndefined()
+      await expect(
+        deleteHandler.authorizeReplay!({ operation: 'redo', input: recipientRedoInput, ctx: eligibleEnv.ctx, logEntry: deleteLog }),
+      ).resolves.toBeUndefined()
+
+      const ineligibleEnv = makeHubEnv(false)
+      await expect(
+        markReadHandler.authorizeReplay!({ operation: 'undo', input: markReadLog.commandPayload, ctx: ineligibleEnv.ctx, logEntry: markReadLog }),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        markReadHandler.authorizeReplay!({ operation: 'redo', input: recipientRedoInput, ctx: ineligibleEnv.ctx, logEntry: markReadLog }),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        deleteHandler.authorizeReplay!({ operation: 'undo', input: deleteLog.commandPayload, ctx: ineligibleEnv.ctx, logEntry: deleteLog }),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        deleteHandler.authorizeReplay!({ operation: 'redo', input: recipientRedoInput, ctx: ineligibleEnv.ctx, logEntry: deleteLog }),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(ineligibleEnv.em.nativeDelete).not.toHaveBeenCalled()
+    })
+
+    it('denies recipient delete_for_actor undo when liveMessage.isDraft is true (m4)', async () => {
+      const handler = getHandler('messages.messages.delete_for_actor')
+      const em = createMockEm({
+        messages: { [MESSAGE_ID]: makeMessageRow({ isDraft: true, status: 'draft' }) },
+        recipients: [{ id: RECIPIENT_ROW_ID, messageId: MESSAGE_ID, recipientUserId: RECIPIENT_ID, status: 'deleted', deletedAt: new Date() }],
+        channelStates: [{
+          id: RECIPIENT_ROW_ID,
+          messageId: MESSAGE_ID,
+          recipientUserId: RECIPIENT_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          status: 'deleted',
+          deletedAt: new Date(),
+        }],
+        kysely: createChannelInboxKysely(true),
+      })
+      const recipientCtx = createCtx({
+        userId: RECIPIENT_ID,
+        em,
+        rbacService: createRbacService({ grantedFeatures: ['messages.view'] }),
+        extraServices: { communicationChannelsBuildChannelInboxPredicate: buildChannelInboxPredicate },
+      })
+
+      const directRecipientLog: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: {
+              messageId: MESSAGE_ID,
+              messageDeletedAt: null,
+              recipientId: RECIPIENT_ROW_ID,
+              recipientStatus: 'read',
+              recipientDeletedAt: null,
+            },
+          },
+        },
+      }
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: directRecipientLog.commandPayload, ctx: recipientCtx, logEntry: directRecipientLog }),
+      ).rejects.toMatchObject({ status: 403 })
+
+      const channelRecipientLog: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: {
+              messageId: MESSAGE_ID,
+              recipientId: RECIPIENT_ROW_ID,
+              channelScope: { tenantId: TENANT_A, organizationId: ORG_A, userId: RECIPIENT_ID },
+            },
+          },
+        },
+      }
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: channelRecipientLog.commandPayload, ctx: recipientCtx, logEntry: channelRecipientLog }),
+      ).rejects.toMatchObject({ status: 403 })
+    })
+
+    it('treats explicit { organizationId: undefined } in replay payloads as omitted rather than null (m5)', async () => {
+      const confirmHandler = getHandler('messages.confirmations.confirm')
+      const composeHandler = getHandler('messages.messages.compose')
+      const em = createMockEm({
+        messages: { [MESSAGE_ID]: makeMessageRow({ organizationId: ORG_A }) },
+        recipients: [{ id: RECIPIENT_ROW_ID, messageId: MESSAGE_ID, recipientUserId: RECIPIENT_ID, deletedAt: null }],
+        confirmations: [{ messageId: MESSAGE_ID, tenantId: TENANT_A, organizationId: ORG_A, confirmed: true, confirmedByUserId: RECIPIENT_ID }],
+      })
+
+      const confirmRedoInput = {
+        messageId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: undefined,
+        confirmed: true,
+      }
+      const confirmLog: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: RECIPIENT_ID,
+        commandPayload: {
+          undo: {
+            before: { id: null, messageId: MESSAGE_ID, confirmed: false, confirmedAt: null, confirmedByUserId: null, tenantId: TENANT_A, organizationId: undefined },
+            after: { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', messageId: MESSAGE_ID, confirmed: true, confirmedAt: '2026-12-26T00:00:00.000Z', confirmedByUserId: RECIPIENT_ID, tenantId: TENANT_A, organizationId: undefined },
+          },
+          __redoInput: confirmRedoInput,
+        },
+      }
+      const recipientCtx = createCtx({ userId: RECIPIENT_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.actions'] }) })
+      await expect(
+        confirmHandler.authorizeReplay!({ operation: 'redo', input: confirmRedoInput, ctx: recipientCtx, logEntry: confirmLog }),
+      ).resolves.toBeUndefined()
+
+      const composeRedoInput = {
+        tenantId: TENANT_A,
+        organizationId: undefined,
+        userId: SENDER_ID,
+        subject: 'Hello',
+        body: 'World',
+        visibility: 'internal',
+        sendViaEmail: false,
+      }
+      const composeLog: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: SENDER_ID,
+        commandPayload: { undo: { after: makeAggregateSnapshot() }, __redoInput: composeRedoInput },
+      }
+      const senderCtx = createCtx({ userId: SENDER_ID, em, rbacService: createRbacService({ grantedFeatures: ['messages.compose'] }) })
+      await expect(
+        composeHandler.authorizeReplay!({ operation: 'redo', input: composeRedoInput, ctx: senderCtx, logEntry: composeLog }),
       ).resolves.toBeUndefined()
     })
   })

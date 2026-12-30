@@ -18,6 +18,7 @@ import {
   ensureMessageReplayScope,
   messageReplayForbidden,
   normalizeMessageOwnerId,
+  readNullableOrgField,
   readOptionalString,
   resolveConsistentId,
   resolveConsistentOrganizationId,
@@ -215,11 +216,8 @@ async function evaluateRecipientReplayAccess(params: {
   const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
   const beforeOrgId = before && 'channelState' in before ? before.organizationId : undefined
   const afterOrgId = after && 'channelState' in after ? after.organizationId : undefined
-  const redoOrgId = redoInput && 'organizationId' in redoInput
-    ? (redoInput.organizationId === null ? null : readOptionalString(redoInput.organizationId))
-    : undefined
   const orgRes = resolveConsistentOrganizationId([
-    redoOrgId,
+    readNullableOrgField(redoInput),
     beforeOrgId,
     afterOrgId,
     logEntry.organizationId,

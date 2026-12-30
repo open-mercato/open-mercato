@@ -343,6 +343,12 @@ async function evaluateLabelAssignmentReplayAccess(params: {
   ) {
     return false
   }
+  if (operation === 'redo' && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId)
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId)
+    if (redoTenantId && redoTenantId !== tenantId) return false
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false
+  }
   try {
     ensureTenantScope(ctx, tenantId)
     ensureOrganizationScope(ctx, organizationId)
@@ -351,9 +357,6 @@ async function evaluateLabelAssignmentReplayAccess(params: {
   }
 
   const assignmentId = readNonEmptyString(snapshot?.id) ?? readNonEmptyString(logEntry.resourceId)
-  let entityId = readNonEmptyString(snapshot?.entityId) ?? readNonEmptyString(redoInput?.entityId)
-  let labelId = readNonEmptyString(snapshot?.labelId) ?? readNonEmptyString(redoInput?.labelId)
-
   const liveAssignment = assignmentId
     ? await findOneWithDecryption(
         em,
@@ -363,14 +366,28 @@ async function evaluateLabelAssignmentReplayAccess(params: {
         { tenantId, organizationId },
       )
     : null
+  let liveLabelId: string | null = null
+  let liveEntityId: string | null = null
   if (liveAssignment) {
     if (liveAssignment.userId !== actorUserId) return false
-    if (!labelId) {
-      labelId = typeof liveAssignment.label === 'string' ? liveAssignment.label : liveAssignment.label?.id ?? null
-    }
-    if (!entityId) {
-      entityId = typeof liveAssignment.entity === 'string' ? liveAssignment.entity : liveAssignment.entity?.id ?? null
-    }
+    liveLabelId = typeof liveAssignment.label === 'string' ? liveAssignment.label : liveAssignment.label?.id ?? null
+    liveEntityId = typeof liveAssignment.entity === 'string' ? liveAssignment.entity : liveAssignment.entity?.id ?? null
+  }
+
+  const labelId =
+    readNonEmptyString(snapshot?.labelId) ??
+    readNonEmptyString(liveLabelId) ??
+    readNonEmptyString(redoInput?.labelId)
+  const entityId =
+    readNonEmptyString(snapshot?.entityId) ??
+    readNonEmptyString(liveEntityId) ??
+    readNonEmptyString(redoInput?.entityId)
+
+  if (operation === 'redo' && redoInput) {
+    const redoEntityId = readNonEmptyString(redoInput.entityId)
+    const redoLabelId = readNonEmptyString(redoInput.labelId)
+    if (redoEntityId && redoEntityId !== entityId) return false
+    if (redoLabelId && redoLabelId !== labelId) return false
   }
 
   if (snapshot?.userId && snapshot.userId !== actorUserId) return false

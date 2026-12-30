@@ -15,6 +15,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StaffTeamMember, StaffTimeTask, StaffTimeTaskStatus } from '../data/entities'
 import {
   isActiveProjectAssigner,
+  loadActiveProjectMembers,
   resolveAssignmentGraceDaysFromContainer,
 } from '../lib/time-tracking/projectAssignment'
 import {
@@ -33,6 +34,7 @@ import {
   isStaffReplaySystemActor,
   normalizeStaffReplayId,
   resolveStaffReplayEm,
+  resolveStaffReplayInputRecord,
   resolveStaffReplayProjectAccess,
   resolveStaffReplayScope,
   throwStaffReplayForbidden,
@@ -208,7 +210,7 @@ async function evaluateTaskAssignmentReplayAccess(params: {
   if (!userId) return false
 
   const payload = extractUndoPayload<AssignmentUndoPayload>(logEntry)
-  const inputRecord = input && typeof input === 'object' ? (input as Record<string, unknown>) : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
 
   const scope = resolveStaffReplayScope(
     ctx,
@@ -249,12 +251,12 @@ async function evaluateTaskAssignmentReplayAccess(params: {
       return claimedAssigneeId !== null && ownMemberIds.includes(claimedAssigneeId)
     }
     const graceDays = await resolveAssignmentGraceDaysFromContainer(ctx.container, scope.tenantId)
-    for (const memberId of ownMemberIds) {
-      if (await isActiveProjectAssigner(replayEm, scope, task.timeProjectId, memberId, { graceDays })) {
-        return true
-      }
-    }
-    return false
+    const ownMemberIdSet = new Set(ownMemberIds)
+    const assigners = await loadActiveProjectMembers(replayEm, scope, task.timeProjectId, {
+      graceDays,
+      assignersOnly: true,
+    })
+    return assigners.some((member) => ownMemberIdSet.has(member.staffMemberId))
   }
 
   // release: undo and redo both require caller to be the released/current assignee.

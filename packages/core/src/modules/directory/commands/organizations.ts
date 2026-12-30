@@ -529,10 +529,12 @@ async function resolveOrganizationReplayScope(
   const targetOrganizationId = readSnapshotStringField(primarySnapshot, 'id')
     ?? readSnapshotStringField(fallbackSnapshot, 'id')
     ?? toOptionalString(logEntry.resourceId)
+  const logEntryTenantId = logEntry.tenantId === undefined
+    ? normalizeTenantId(ctx.auth?.tenantId ?? null)
+    : normalizeTenantId(logEntry.tenantId)
   const candidateTenantId = readSnapshotStringField(primarySnapshot, 'tenantId')
     ?? readSnapshotStringField(fallbackSnapshot, 'tenantId')
-    ?? normalizeTenantId(logEntry.tenantId ?? null)
-    ?? normalizeTenantId(ctx.auth?.tenantId ?? null)
+    ?? logEntryTenantId
     ?? null
 
   const actorTenantId = normalizeTenantId(ctx.auth?.tenantId ?? null)
@@ -691,15 +693,16 @@ async function verifyOrganizationReplayAccess(
     if (explicitInputId && explicitInputId !== snapshot.id) {
       assertOrganizationIdsInScope(scope, [explicitInputId])
     }
+    const targetId = explicitInputId ?? snapshot.id
     const parentProvided = inputRecord !== null && inputRecord.parentId !== undefined
     const explicitParentId = parentProvided ? toOptionalString(inputRecord.parentId) : null
     if (parentProvided) {
       const current = await findOneWithDecryption(
         effectiveEm,
         Organization,
-        buildOrganizationUndoTargetFilter(snapshot.id, tenantId),
+        buildOrganizationUndoTargetFilter(targetId, tenantId),
         { refresh: true },
-        { tenantId, organizationId: snapshot.id },
+        { tenantId, organizationId: targetId },
       )
       assertOrganizationIdsInScope(scope, [current?.parentId ?? null, explicitParentId])
     }
@@ -707,13 +710,13 @@ async function verifyOrganizationReplayAccess(
       const rawChildIds = Array.isArray(inputRecord.childIds)
         ? inputRecord.childIds.map((entry) => toOptionalString(entry)).filter((entry): entry is string => entry !== null)
         : []
-      const normalizedChildIds = normalizeChildIds(rawChildIds, [snapshot.id, parentProvided ? explicitParentId ?? '' : ''])
+      const normalizedChildIds = normalizeChildIds(rawChildIds, [targetId, parentProvided ? explicitParentId ?? '' : ''])
       const currentChildren = await findWithDecryption(
         effectiveEm,
         Organization,
-        { tenant: tenantId, parentId: snapshot.id, deletedAt: null },
+        { tenant: tenantId, parentId: targetId, deletedAt: null },
         undefined,
-        { tenantId, organizationId: snapshot.id },
+        { tenantId, organizationId: targetId },
       )
       const desiredChildren = new Set(normalizedChildIds)
       await assertHierarchyAssignmentsInScope(
@@ -721,12 +724,12 @@ async function verifyOrganizationReplayAccess(
         scope,
         tenantId,
         [
-          ...normalizedChildIds.map((childId) => ({ childId, parentId: snapshot.id })),
+          ...normalizedChildIds.map((childId) => ({ childId, parentId: targetId })),
           ...currentChildren
             .filter((child) => !desiredChildren.has(String(child.id)))
             .map((child) => ({ childId: String(child.id), parentId: null })),
         ],
-        new Set<string>([snapshot.id]),
+        new Set<string>([targetId]),
       )
     }
     return

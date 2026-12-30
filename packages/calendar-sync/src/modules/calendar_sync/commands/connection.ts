@@ -210,8 +210,9 @@ async function evaluateConnectionReplayAccess(params: {
   if (!actorTenantId || actorTenantId !== tenantIdRes.value) return false
   try {
     ensureTenantScope(ctx, tenantIdRes.value)
-  } catch {
-    return false
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
   }
   if (
     ctx.organizationScope
@@ -222,8 +223,9 @@ async function evaluateConnectionReplayAccess(params: {
   if (finalOrgRes.value !== null) {
     try {
       ensureOrganizationScope(ctx, finalOrgRes.value)
-    } catch {
-      return false
+    } catch (err) {
+      if (isCrudHttpError(err)) return false
+      throw err
     }
   } else {
     const allowedUnrestricted = ctx.auth?.isSuperAdmin === true

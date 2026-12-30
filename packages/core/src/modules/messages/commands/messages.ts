@@ -106,6 +106,7 @@ import {
   loadMessageAggregateSnapshot,
   messageReplayForbidden,
   normalizeMessageOwnerId,
+  readNullableOrgField,
   readOptionalString,
   readRedoInputFromLogEntry,
   resolveConsistentId,
@@ -516,12 +517,6 @@ function parseDeleteUndoState(value: unknown): MessageDeleteUndoState | null {
 function hasScheduledAtValue(value: unknown): boolean {
   if (value instanceof Date) return !Number.isNaN(value.getTime())
   return typeof value === 'string' && value.trim().length > 0
-}
-
-function readNullableOrgField(rec: Record<string, unknown> | null): string | null | undefined {
-  if (!rec || !('organizationId' in rec)) return undefined
-  if (rec.organizationId === null) return null
-  return readOptionalString(rec.organizationId)
 }
 
 async function evaluateSenderMessageReplayAccess(
@@ -956,6 +951,7 @@ async function evaluateDeleteForActorReplayAccess(params: {
   if (!ensureMessageReplayScope(ctx, scope.tenantId, scope.organizationId)) return false
 
   if (before?.channelScope) {
+    if (liveMessage.isDraft) return false
     if (normalizeMessageOwnerId(before.channelScope.userId) !== normalizedActorUserId) return false
     if (!before.recipientId) return false
     const state = await em.findOne(MessageChannelInboxState, {
@@ -980,6 +976,7 @@ async function evaluateDeleteForActorReplayAccess(params: {
   }
 
   if (before?.recipientId) {
+    if (liveMessage.isDraft) return false
     const recipient = await em.findOne(MessageRecipient, {
       id: before.recipientId,
       messageId,

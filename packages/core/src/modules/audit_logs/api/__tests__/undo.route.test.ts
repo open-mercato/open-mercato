@@ -922,4 +922,42 @@ describe('POST /api/audit_logs/audit-logs/actions/undo', () => {
       commandRegistry.unregister(commandId)
     }
   })
+
+  it('passes tenantId: null to latest-undoable lookups when target.tenantId is null even if auth.tenantId is non-null', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      isSuperAdmin: true,
+    })
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    mockRbac.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+
+    const target = {
+      id: 'log-global-1',
+      commandId: 'feature_toggles.global.update',
+      actorUserId: 'superadmin-1',
+      tenantId: null,
+      organizationId: null,
+      resourceKind: 'feature_toggles.global',
+      resourceId: 'toggle-1',
+      executionState: 'done',
+    }
+    mockLogs.findByUndoToken.mockResolvedValue(target)
+    mockLogs.latestUndoableForResource.mockResolvedValue(null)
+    mockLogs.latestUndoableForActor.mockResolvedValue(target)
+
+    const res = await POST(makeRequest({ undoToken: 'token-global-null-tenant' }))
+    expect(res.status).toBe(200)
+    expect(mockLogs.latestUndoableForResource).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: null, organizationId: null }),
+    )
+    expect(mockLogs.latestUndoableForActor).toHaveBeenCalledWith(
+      'superadmin-1',
+      expect.objectContaining({ tenantId: null, organizationId: null }),
+    )
+  })
 })

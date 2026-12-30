@@ -182,12 +182,27 @@ describe('configs.date_locale.update command', () => {
       expect(resolveFeatureOrgAccessWithEmMock).not.toHaveBeenCalled()
     })
 
-    it('skips the feature check for a system actor but still rejects stale state', async () => {
-      const systemCtx = { ...replayCtx, systemActor: true } as unknown as CommandRuntimeContext
+    it('skips the feature check for a pure system actor (auth: null) but still rejects stale state', async () => {
+      const systemCtx = {
+        ...replayCtx,
+        auth: null,
+        organizationScope: { tenantId, selectedId: null, filterIds: null, allowedIds: null },
+        systemActor: true,
+      } as unknown as CommandRuntimeContext
       await expect(authorize('undo', systemCtx)).resolves.toBeUndefined()
       expect(resolveFeatureOrgAccessWithEmMock).not.toHaveBeenCalled()
       findOneMock.mockResolvedValue({ valueJson: previous })
       await expect(authorize('undo', systemCtx)).rejects.toMatchObject({ status: 409 })
+    })
+
+    it('still enforces tenant-wide RBAC when systemActor is true alongside non-null auth', async () => {
+      resolveFeatureOrgAccessWithEmMock.mockResolvedValue({ unrestricted: false })
+      const mixedCtx = { ...replayCtx, systemActor: true } as unknown as CommandRuntimeContext
+      await expect(authorize('undo', mixedCtx)).rejects.toMatchObject({ status: 403 })
+      expect(resolveFeatureOrgAccessWithEmMock).toHaveBeenCalledWith(em, 'user-1', ['configs.date_locale.manage'], {
+        tenantId,
+      })
+      expect(findOneMock).not.toHaveBeenCalled()
     })
 
     it('writes the restored settings through the transaction and drops the cached value', async () => {

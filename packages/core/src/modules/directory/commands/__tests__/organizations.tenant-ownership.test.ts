@@ -635,9 +635,27 @@ describe('directory organization command tenant ownership', () => {
       })
       expectTenantQualifiedFinalMutation(scenario, harness)
       harness.updateOrmEntity.mockClear()
+      harness.deleteOrmEntity.mockClear()
       harness.em.findOne.mockClear()
+      harness.actionLogService.claimForUndo.mockClear()
+      harness.actionLogService.markUndone.mockClear()
 
-      await bus.undo(String(logEntry?.undoToken), ctx)
+      if (scenario.actorLabel === 'superadmin') {
+        await expect(bus.undo(String(logEntry?.undoToken), ctx)).rejects.toMatchObject({ status: 403 })
+        expect(harness.updateOrmEntity).not.toHaveBeenCalled()
+        expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
+        expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
+        expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
+
+        harness.em.findOne.mockClear()
+        const sameTenantSuperAdminCtx = makeContext(harness, {
+          isSuperAdmin: true,
+          tenantId: FOREIGN_TENANT_ID,
+        })
+        await bus.undo(String(logEntry?.undoToken), sameTenantSuperAdminCtx)
+      } else {
+        await bus.undo(String(logEntry?.undoToken), ctx)
+      }
 
       expect(logEntry?.tenantId).toBe(FOREIGN_TENANT_ID)
       expectTenantQualifiedUndoTarget(scenario, harness)
@@ -762,9 +780,9 @@ describe('directory organization command tenant ownership', () => {
   })
 
   it.each([
-    ['superadmin', { isSuperAdmin: true }],
+    ['superadmin', { isSuperAdmin: true, tenantId: FOREIGN_TENANT_ID }],
     ['same-tenant admin', { tenantId: FOREIGN_TENANT_ID }],
-  ] as const)('tenant-qualifies the create undo and redo target for a %s', async (_label, actorOptions) => {
+  ] as const)('tenant-qualifies the create undo and redo target for a %s', async (label, actorOptions) => {
     const harness = makeHarness([])
     const bus = new CommandBus()
     const ctx = makeContext(harness, actorOptions)
@@ -773,6 +791,17 @@ describe('directory organization command tenant ownership', () => {
       ctx,
     })
     if (!logEntry) throw new Error('[internal] Expected an undoable action log')
+
+    if (label === 'superadmin') {
+      harness.deleteOrmEntity.mockClear()
+      harness.actionLogService.claimForUndo.mockClear()
+      await expect(
+        bus.undo(String(logEntry.undoToken), makeContext(harness, { isSuperAdmin: true, tenantId: ACTOR_TENANT_ID })),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
+      expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
+      expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
+    }
 
     await bus.undo(String(logEntry.undoToken), ctx)
 

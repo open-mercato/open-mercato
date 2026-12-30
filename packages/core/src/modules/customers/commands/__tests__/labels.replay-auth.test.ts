@@ -312,6 +312,57 @@ describe('customers.labels.* replay authorization & scoped undo', () => {
     expect(em.remove).toHaveBeenCalledWith(assignmentSnapshot)
   })
 
+  it('denies customers.labels.unassign redo with 403 when redoInput.entityId mismatches the logged snapshot target', async () => {
+    const unassignHandler = getHandler('customers.labels.unassign')
+    const OTHER_ENTITY_ID = '88888888-8888-4888-8888-888888888888'
+    const labelRow = { id: LABEL_ID, tenantId: TENANT_ID, organizationId: ORG_ID, userId: OWNER_ID }
+    const entityRow = { id: ENTITY_ID, tenantId: TENANT_ID, organizationId: ORG_ID, kind: 'person', deletedAt: null }
+    const assignmentSnapshot = {
+      id: ASSIGNMENT_ID,
+      labelId: LABEL_ID,
+      entityId: ENTITY_ID,
+      userId: OWNER_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      entityKind: 'person' as const,
+    }
+    const em = makeEm({ label: labelRow, entity: entityRow, assignment: assignmentSnapshot })
+    const rbac = makeRbac(['customers.people.manage', 'customers.companies.manage'])
+    const ctx = makeCtx(em, rbac)
+    const logEntry: CommandUndoLogEntry = {
+      id: 'log-unassign-redo-mismatch',
+      commandId: 'customers.labels.unassign',
+      resourceId: ASSIGNMENT_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      actorUserId: OWNER_ID,
+      commandPayload: {
+        __redoInput: {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          labelId: LABEL_ID,
+          entityId: OTHER_ENTITY_ID,
+        },
+        undo: { before: assignmentSnapshot },
+      },
+    }
+
+    await expect(
+      unassignHandler.authorizeReplay!({
+        operation: 'redo',
+        input: {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          labelId: LABEL_ID,
+          entityId: OTHER_ENTITY_ID,
+        },
+        ctx,
+        logEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
   it('declares tenantWide customers.deals.manage on customers.settings.save_deal_status_vocabulary', () => {
     const handler = getHandler('customers.settings.save_deal_status_vocabulary')
     expect(handler.replayAuthorization).toEqual({

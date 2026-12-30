@@ -951,4 +951,40 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       commandRegistry.unregister(commandId)
     }
   })
+
+  it('passes tenantId: null to latestUndoneForActor when log.tenantId is null even if auth.tenantId is non-null', async () => {
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      isSuperAdmin: true,
+    })
+    mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    mockRbac.loadAclWithEntityManager.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    mockRbac.userHasAllFeatures.mockResolvedValue(true)
+    mockRbac.userHasAllFeaturesWithEntityManager.mockResolvedValue(true)
+
+    const log = {
+      id: 'log-global-undone',
+      commandId: 'feature_toggles.global.update',
+      actorUserId: 'superadmin-1',
+      tenantId: null,
+      organizationId: null,
+      resourceKind: 'feature_toggles.global',
+      resourceId: 'toggle-1',
+      executionState: 'undone',
+      commandPayload: { __redoInput: {} },
+      contextJson: null,
+    }
+    mockLogs.findById.mockResolvedValue(log)
+    mockLogs.latestUndoneForActor.mockResolvedValue(log)
+
+    const res = await POST(makeRequest({ logId: 'log-global-undone' }))
+    expect(res.status).toBe(200)
+    expect(mockLogs.latestUndoneForActor).toHaveBeenCalledWith('superadmin-1', {
+      tenantId: null,
+      organizationId: null,
+    })
+  })
 })

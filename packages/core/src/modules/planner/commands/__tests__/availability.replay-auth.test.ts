@@ -713,4 +713,121 @@ describe('planner availability replay authorization', () => {
       expect(checkedOrgs).toHaveLength(2)
     }
   })
+
+  it('allows authorized undo of empty before/after date-specific and weekly replace via __redoInput while still failing closed for unauthorized or missing-subject logs', async () => {
+    const emptyDateSpecificLog: CommandUndoLogEntry = {
+      id: 'log-empty-date-specific',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        __redoInput: {
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          subjectType: 'member',
+          subjectId: SELF_MEMBER_ID,
+          date: '2026-06-15',
+          timezone: 'UTC',
+          windows: [],
+          isAvailable: true,
+        },
+        undo: { before: [], after: [] },
+      },
+    }
+    const emptyWeeklyLog: CommandUndoLogEntry = {
+      id: 'log-empty-weekly',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        __redoInput: {
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          subjectType: 'member',
+          subjectId: SELF_MEMBER_ID,
+          timezone: 'UTC',
+          windows: [],
+        },
+        undo: { before: [], after: [] },
+      },
+    }
+    const otherSubjectDateSpecificLog: CommandUndoLogEntry = {
+      ...emptyDateSpecificLog,
+      id: 'log-empty-date-specific-other',
+      commandPayload: {
+        __redoInput: {
+          ...(emptyDateSpecificLog.commandPayload as { __redoInput: Record<string, unknown> }).__redoInput,
+          subjectId: OTHER_MEMBER_ID,
+        },
+        undo: { before: [], after: [] },
+      },
+    }
+    const otherSubjectWeeklyLog: CommandUndoLogEntry = {
+      ...emptyWeeklyLog,
+      id: 'log-empty-weekly-other',
+      commandPayload: {
+        __redoInput: {
+          ...(emptyWeeklyLog.commandPayload as { __redoInput: Record<string, unknown> }).__redoInput,
+          subjectId: OTHER_MEMBER_ID,
+        },
+        undo: { before: [], after: [] },
+      },
+    }
+    const missingSubjectLog: CommandUndoLogEntry = {
+      id: 'log-empty-missing-subject',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        undo: { before: [], after: [] },
+      },
+    }
+
+    for (const [handler, ownLog, otherLog] of [
+      [replaceDateSpecific, emptyDateSpecificLog, otherSubjectDateSpecificLog],
+      [replaceWeekly, emptyWeeklyLog, otherSubjectWeeklyLog],
+    ] as const) {
+      // Self-service actor allowed for own empty replace undo
+      const selfHarness = makeHarness()
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: selfHarness.ctx,
+        logEntry: ownLog,
+      })).resolves.toBeUndefined()
+
+      // Manager allowed for another member's empty replace undo
+      const managerHarness = makeHarness({
+        access: {
+          canManageAll: true,
+          canManageSelf: true,
+          canManageUnavailability: true,
+          memberId: SELF_MEMBER_ID,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+        },
+      })
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: managerHarness.ctx,
+        logEntry: otherLog,
+      })).resolves.toBeUndefined()
+
+      // Unauthorized self-only actor denied 403 for another member's empty replace undo
+      const unauthorizedHarness = makeHarness()
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: {},
+        ctx: unauthorizedHarness.ctx,
+        logEntry: otherLog,
+      })).rejects.toMatchObject({ status: 403 })
+
+      // Missing subject fails closed with 403 even if raw input supplies a subject on undo
+      const missingSubjectHarness = makeHarness()
+      await expect(handler.authorizeReplay!({
+        operation: 'undo',
+        input: { subjectType: 'member', subjectId: SELF_MEMBER_ID, tenantId: TENANT_A, organizationId: ORG_A },
+        ctx: missingSubjectHarness.ctx,
+        logEntry: missingSubjectLog,
+      })).rejects.toMatchObject({ status: 403 })
+    }
+  })
 })

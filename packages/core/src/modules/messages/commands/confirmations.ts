@@ -17,6 +17,7 @@ import {
   isMessageSenderOwnerForReplay,
   messageReplayForbidden,
   normalizeMessageOwnerId,
+  readNullableOrgField,
   readOptionalString,
   resolveConsistentId,
   resolveConsistentOrganizationId,
@@ -98,19 +99,10 @@ async function evaluateConfirmMessageReplayAccess(params: {
   if (!message) return false
 
   const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
-  const redoOrgId = redoInput && 'organizationId' in redoInput
-    ? (redoInput.organizationId === null ? null : readOptionalString(redoInput.organizationId))
-    : undefined
-  const beforeOrgId = before && 'organizationId' in before
-    ? (before.organizationId === null ? null : readOptionalString(before.organizationId))
-    : undefined
-  const afterOrgId = after && 'organizationId' in after
-    ? (after.organizationId === null ? null : readOptionalString(after.organizationId))
-    : undefined
   const orgRes = resolveConsistentOrganizationId([
-    redoOrgId,
-    beforeOrgId,
-    afterOrgId,
+    readNullableOrgField(redoInput),
+    readNullableOrgField(before),
+    readNullableOrgField(after),
     logEntry.organizationId,
     message.organizationId ?? null,
   ])

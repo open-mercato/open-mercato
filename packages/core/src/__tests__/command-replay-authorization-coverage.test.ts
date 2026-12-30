@@ -1645,13 +1645,18 @@ function collectFileContext(
   // Populate top-level module declarations first so nested function variables
   // (e.g. a local `const metadata = ...` inside a route handler) never overwrite
   // top-level `export const metadata = ...`.
+  const topLevelConsts = new Set<string>()
   for (const stmt of sf.statements) {
     if (ts.isVariableStatement(stmt)) {
+      const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const)
       for (const decl of stmt.declarationList.declarations) {
         if (ts.isIdentifier(decl.name) && decl.initializer) {
           const init = unwrap(decl.initializer)
           if (init) {
-            consts.set(decl.name.text, init)
+            if (isConst) {
+              consts.set(decl.name.text, init)
+              topLevelConsts.add(decl.name.text)
+            }
             if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
               funcs.set(decl.name.text, init)
             }
@@ -1663,12 +1668,23 @@ function collectFileContext(
     }
   }
 
+  const ambiguousNestedConsts = new Set<string>()
   function walk(node: ts.Node): void {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       const init = unwrap(node.initializer)
       if (init) {
-        if (!consts.has(node.name.text)) {
-          consts.set(node.name.text, init)
+        const isConst =
+          ts.isVariableDeclarationList(node.parent) &&
+          Boolean(node.parent.flags & ts.NodeFlags.Const)
+        if (isConst && !topLevelConsts.has(node.name.text)) {
+          if (ambiguousNestedConsts.has(node.name.text)) {
+            // Already marked ambiguous; keep excluded from consts.
+          } else if (consts.has(node.name.text)) {
+            consts.delete(node.name.text)
+            ambiguousNestedConsts.add(node.name.text)
+          } else {
+            consts.set(node.name.text, init)
+          }
         }
         if ((ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && !funcs.has(node.name.text)) {
           funcs.set(node.name.text, init)
@@ -1947,7 +1963,7 @@ function buildRepoIndex(): RepoIndex {
 
   for (const file of sourceFiles) {
     const text = readFileSync(resolve(repoRoot, file), 'utf8')
-    const hasCommands = /\b(?:registerCommand|registerDictionaryEntryCommands)\b/.test(text)
+    const hasCommands = /\b(?:registerCommand|registerDictionaryEntryCommands|commandRegistry\s*\.\s*register)\b/.test(text)
     const hasCrud = /\b(?:makeCrudRoute|makeActivityRoute|makeStatusDictionaryRoute|makeSalesLineRoute)\b/.test(text)
     if (!hasCommands && !hasCrud) continue
 
@@ -1976,10 +1992,26 @@ function buildRepoIndex(): RepoIndex {
             : expr && ts.isPropertyAccessExpression(expr)
               ? expr.name.text
               : null
+        const isCommandRegistryRegister = Boolean(
+          expr &&
+            ts.isPropertyAccessExpression(expr) &&
+            expr.name.text === 'register' &&
+            (() => {
+              const receiver = unwrap(expr.expression)
+              return Boolean(
+                receiver &&
+                  ((ts.isIdentifier(receiver) && receiver.text === 'commandRegistry') ||
+                    (ts.isPropertyAccessExpression(receiver) && receiver.name.text === 'commandRegistry')),
+              )
+            })(),
+        )
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
 
-        if (callee === 'registerCommand' && node.arguments.length >= 1) {
-          if (file === 'packages/core/src/modules/dictionaries/commands/factory.ts') {
+        if ((callee === 'registerCommand' || isCommandRegistryRegister) && node.arguments.length >= 1) {
+          if (
+            file === 'packages/core/src/modules/dictionaries/commands/factory.ts' ||
+            file === 'packages/shared/src/lib/commands/registry.ts'
+          ) {
             ts.forEachChild(node, visit)
             return
           }
@@ -2015,10 +2047,12 @@ function buildRepoIndex(): RepoIndex {
             return
           }
 
-          // Collect properties from spreads (writeHandlers, local helper functions, local const objects)
+          // Collect effective properties in JS source order (direct properties and spreads:
+          // writeHandlers, local helper functions, local const objects) so later entries
+          // override earlier ones.
           let writeHandlersEntity: string | null = null
-          const spreadProps = new Map<string, ts.ObjectLiteralElementLike>()
-          const collectSpreads = (obj: ts.ObjectLiteralExpression, depth = 0): void => {
+          const effectiveProps = new Map<string, ts.ObjectLiteralElementLike>()
+          const collectEffectiveProps = (obj: ts.ObjectLiteralExpression, depth = 0): void => {
             if (depth > 4) {
               unparsedRegistrations.push({
                 file,
@@ -2028,7 +2062,11 @@ function buildRepoIndex(): RepoIndex {
               return
             }
             for (const prop of obj.properties) {
-              if (!ts.isSpreadAssignment(prop)) continue
+              if (!ts.isSpreadAssignment(prop)) {
+                const propName = getPropName(prop)
+                if (propName) effectiveProps.set(propName, prop)
+                continue
+              }
               const spreadExpr = unwrap(prop.expression)
               if (!spreadExpr) {
                 unparsedRegistrations.push({
@@ -2042,15 +2080,21 @@ function buildRepoIndex(): RepoIndex {
                 const sExpr = unwrap(spreadExpr.expression)
                 const sCallee = sExpr && ts.isIdentifier(sExpr) ? sExpr.text : null
                 if (sCallee === 'writeHandlers' && spreadExpr.arguments.length >= 1) {
-                  writeHandlersEntity = evalStringCtx(spreadExpr.arguments[0], ctx)
+                  const resolvedEntity = evalStringCtx(spreadExpr.arguments[0], ctx)
+                  if (resolvedEntity !== null) {
+                    writeHandlersEntity = resolvedEntity
+                    effectiveProps.delete('replayAuthorization')
+                  } else {
+                    unparsedRegistrations.push({
+                      file,
+                      line,
+                      text: `unresolvable writeHandlers entity in registerCommand: ${prop.getText().slice(0, 120)}`,
+                    })
+                  }
                 } else if (sCallee && ctx.funcs.has(sCallee)) {
                   const retObj = getReturnedObjectLiteral(ctx.funcs.get(sCallee))
                   if (retObj) {
-                    collectSpreads(retObj, depth + 1)
-                    for (const rp of retObj.properties) {
-                      const rn = getPropName(rp)
-                      if (rn) spreadProps.set(rn, rp)
-                    }
+                    collectEffectiveProps(retObj, depth + 1)
                   } else {
                     unparsedRegistrations.push({
                       file,
@@ -2068,11 +2112,7 @@ function buildRepoIndex(): RepoIndex {
               } else if (ts.isIdentifier(spreadExpr) && ctx.consts.has(spreadExpr.text)) {
                 const target = unwrap(ctx.consts.get(spreadExpr.text))
                 if (target && ts.isObjectLiteralExpression(target)) {
-                  collectSpreads(target, depth + 1)
-                  for (const tp of target.properties) {
-                    const tn = getPropName(tp)
-                    if (tn) spreadProps.set(tn, tp)
-                  }
+                  collectEffectiveProps(target, depth + 1)
                 } else {
                   unparsedRegistrations.push({
                     file,
@@ -2089,18 +2129,15 @@ function buildRepoIndex(): RepoIndex {
               }
             }
           }
-          collectSpreads(handlerObj)
+          collectEffectiveProps(handlerObj)
 
-          const hasProp = (name: string): boolean =>
-            Boolean(getProperty(handlerObj, name)) || spreadProps.has(name)
+          const hasProp = (name: string): boolean => effectiveProps.has(name)
           const getInit = (name: string): ts.Node | undefined => {
-            const direct = getPropertyInit(handlerObj, name)
-            if (direct !== undefined) return direct
-            const sp = spreadProps.get(name)
-            if (!sp) return undefined
-            if (ts.isPropertyAssignment(sp)) return unwrap(sp.initializer)
-            if (ts.isShorthandPropertyAssignment(sp)) return sp.name
-            return sp
+            const prop = effectiveProps.get(name)
+            if (!prop) return undefined
+            if (ts.isPropertyAssignment(prop)) return unwrap(prop.initializer)
+            if (ts.isShorthandPropertyAssignment(prop)) return prop.name
+            return prop
           }
 
           const resolvedId = evalStringCtx(getInit('id'), ctx)
@@ -2423,7 +2460,16 @@ function buildRepoIndex(): RepoIndex {
           const resolvedCmdId =
             evalStringCtx(node.arguments[0], ctx) ??
             (node.arguments.length >= 2 ? evalStringCtx(node.arguments[1], ctx) : null)
-          recordDispatch(resolvedCmdId)
+          if (resolvedCmdId !== null) {
+            recordDispatch(resolvedCmdId)
+          } else if (file.includes('/api/')) {
+            const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+            unresolvedApiCommandBusDispatches.push({
+              file,
+              line,
+              text: node.getText(sf).slice(0, 140),
+            })
+          }
         }
       }
       ts.forEachChild(node, visitExec)
@@ -2913,7 +2959,17 @@ describe('command replayAuthorization CI guard', () => {
         errors.push(`CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}]: not an undoable command`)
         continue
       }
-      customCoveredCommands.add(commandId)
+      if (
+        entries.some(
+          (e) =>
+            e.kind === 'route' ||
+            e.kind === 'stricter-route' ||
+            e.kind === 'dynamic-route' ||
+            e.kind === 'public-route',
+        )
+      ) {
+        customCoveredCommands.add(commandId)
+      }
 
       for (const entry of entries) {
         registeredSourcePairs.add(`${commandId}::${entry.path}`)

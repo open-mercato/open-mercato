@@ -156,19 +156,17 @@ function readNonEmptyString(value: unknown): string | null {
 }
 
 function extractStoredWeeklyRedoInput(
+  operation: CommandReplayOperation,
   input: unknown,
   logEntry: CommandUndoLogEntry,
 ): Record<string, unknown> | null {
   const direct = asPlainRecord(input)
-  if (direct) {
-    if ('__redoInput' in direct) return asPlainRecord(direct.__redoInput)
-    return direct
-  }
+  const fromDirect = direct && '__redoInput' in direct ? asPlainRecord(direct.__redoInput) : null
+  if (fromDirect) return fromDirect
   const payload = asPlainRecord(logEntry.commandPayload)
-  if (payload && '__redoInput' in payload) {
-    return asPlainRecord(payload.__redoInput)
-  }
-  return null
+  const fromPayload = payload && '__redoInput' in payload ? asPlainRecord(payload.__redoInput) : null
+  if (fromPayload) return fromPayload
+  return operation === 'redo' ? direct : null
 }
 
 async function authorizeWeeklyAvailabilityReplay(params: {
@@ -196,7 +194,7 @@ async function authorizeWeeklyAvailabilityReplay(params: {
     : Array.isArray(logEntry.snapshotAfter)
       ? (logEntry.snapshotAfter as AvailabilityRuleSnapshot[])
       : []
-  const redoInput = operation === 'redo' ? extractStoredWeeklyRedoInput(input, logEntry) : null
+  const redoInput = extractStoredWeeklyRedoInput(operation, input, logEntry)
   const allSnapshots = [...before, ...after]
 
   const tenantIds = new Set<string>()

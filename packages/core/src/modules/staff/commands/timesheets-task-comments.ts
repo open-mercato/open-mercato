@@ -378,13 +378,16 @@ async function evaluateTaskCommentReplayAccess(params: {
   if (inputTaskId) taskIds.add(inputTaskId)
   if (taskIds.size === 0) return { allowed: false, reason: 'forbidden' }
 
+  const taskIdList = Array.from(taskIds)
   const projectAccess = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
-  for (const taskId of taskIds) {
-    const task = await replayEm.findOne(StaffTimeTask, {
-      id: taskId,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
+  const tasks = await replayEm.find(StaffTimeTask, {
+    id: taskIdList.length === 1 ? taskIdList[0] : { $in: taskIdList },
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  const tasksById = new Map(tasks.map((task) => [task.id, task]))
+  for (const taskId of taskIdList) {
+    const task = tasksById.get(taskId)
     if (!task) return { allowed: false, reason: 'forbidden' }
     if (!assertProjectAccess(projectAccess, task.timeProjectId)) {
       return { allowed: false, reason: 'forbidden' }

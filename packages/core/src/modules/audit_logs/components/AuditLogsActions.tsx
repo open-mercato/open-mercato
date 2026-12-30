@@ -159,7 +159,20 @@ export function AuditLogsActions({
     && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
     && canUndoEntry(permissions, item.actorUserId),
   ), [isLatestUndoableForItem, operationStorageKey, permissions, refusedUndoTokens])
-  const latestUndoable = actionItems.find(canUndoItem)
+  const latestUndoable = React.useMemo(() => {
+    let best: ActionLogItem | undefined
+    let bestTs = Number.NEGATIVE_INFINITY
+    for (const item of actionItems) {
+      if (!canUndoItem(item)) continue
+      const parsedTs = Date.parse(item.createdAt)
+      const ts = Number.isNaN(parsedTs) ? Number.NEGATIVE_INFINITY : parsedTs
+      if (!best || ts > bestTs) {
+        best = item
+        bestTs = ts
+      }
+    }
+    return best
+  }, [actionItems, canUndoItem])
 
   const isRedoCandidate = React.useCallback((item: ActionLogItem) => item.executionState === 'undone' && latestUndoneId === item.id, [latestUndoneId])
 

@@ -116,7 +116,7 @@ async function authorizeDateLocaleReplay({ operation, ctx, logEntry }: CommandRe
     throw conflict(translate('configs.dateLocale.errors.replayStale', 'These settings changed after this action, so it cannot be replayed.'))
   }
   ensureTenantScope(ctx, tenantId)
-  if (ctx.systemActor !== true) {
+  if (!(ctx.systemActor === true && !ctx.auth)) {
     const actorId = ctx.auth?.sub
     if (!actorId) throw forbidden()
     const rbac = ctx.container.resolve('rbacService') as ReplayRbac
@@ -155,7 +155,7 @@ const updateDateLocaleSettingsCommand: CommandHandler<UpdateDateLocaleSettingsIn
       userId: ctx.auth?.sub,
       tenantId: ctx.auth?.tenantId ?? input.tenantId,
       features: [DATE_LOCALE_MANAGE_FEATURE],
-      systemActor: ctx.systemActor === true,
+      systemActor: ctx.systemActor === true && !ctx.auth,
     })
     await writeSettings(ctx, input.tenantId, input.settings)
     return { tenantId: input.tenantId }

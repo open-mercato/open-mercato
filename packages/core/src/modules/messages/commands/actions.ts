@@ -39,6 +39,7 @@ import {
   ensureMessageReplayScope,
   messageReplayForbidden,
   normalizeMessageOwnerId,
+  readNullableOrgField,
   readOptionalString,
   resolveConsistentId,
   resolveConsistentOrganizationId,
@@ -269,11 +270,8 @@ async function evaluateRecordTerminalActionReplayAccess(params: {
   if (!message || message.isDraft) return false
 
   const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
-  const redoOrgId = redoInput && 'organizationId' in redoInput
-    ? (redoInput.organizationId === null ? null : readOptionalString(redoInput.organizationId))
-    : undefined
   const orgRes = resolveConsistentOrganizationId([
-    redoOrgId,
+    readNullableOrgField(redoInput),
     logEntry.organizationId,
     message.organizationId ?? null,
   ])

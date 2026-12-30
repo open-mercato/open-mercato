@@ -32,8 +32,8 @@ const SETTINGS_CASES: SettingsCommandCase[] = [
     features: ['agent_orchestrator.agents.manage'],
     undoPayload: {
       tenantId: TENANT_A,
-      before: { enabled: false, destination: 'platform', content: 'metadata' },
-      after: { enabled: true, destination: 'platform', content: 'metadata' },
+      before: { enabled: false, destination: 'deployment', content: 'none' },
+      after: { enabled: true, destination: 'deployment', content: 'none' },
     },
   },
   {
@@ -51,8 +51,8 @@ const SETTINGS_CASES: SettingsCommandCase[] = [
     features: ['agent_orchestrator.agents.manage', 'agent_orchestrator.trace.view_content'],
     undoPayload: {
       tenantId: TENANT_A,
-      before: { mode: 'metadata' },
-      after: { mode: 'full' },
+      before: { level: 'metadata' },
+      after: { level: 'full' },
     },
   },
 ]

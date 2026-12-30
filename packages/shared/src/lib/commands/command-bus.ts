@@ -2132,6 +2132,7 @@ export class CommandBus {
           try {
             const rootEm = ctx.container.resolve('em') as EntityManager | undefined
             if (rootEm && typeof rootEm.fork === 'function') {
+              // Isolated EM avoids stale identity-map reads during live replay authorization
               const forked = rootEm.fork()
               if (forked) {
                 replayEm = forked

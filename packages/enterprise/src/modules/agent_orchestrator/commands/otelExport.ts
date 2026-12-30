@@ -96,11 +96,6 @@ function readStoredSettings(value: unknown): OtelExportSettings | null {
   return parsed.success ? parsed.data : null
 }
 
-function requestsContentExport(value: unknown): boolean {
-  const parsed = otelExportSettingsSchema.safeParse(value)
-  return parsed.success && parsed.data.content === 'full'
-}
-
 /**
  * The settings apply to every organization of the tenant (an endpoint set here
  * receives every organization's traces), so a write needs the features in every
@@ -236,12 +231,13 @@ export const updateOtelExportSettingsCommand: CommandHandler<
       ? (payload.before ?? logEntry.snapshotBefore ?? null)
       : (payload.after ?? logEntry.snapshotAfter ?? null)
     const parsedTarget = readStoredSettings(targetState)
-    if (requestsContentExport(targetState)) {
+    if (targetState !== null && !parsedTarget) {
+      throw new CrudHttpError(400, { error: '[internal] otel export settings replay state is invalid' })
+    }
+    if (parsedTarget?.content === 'full') {
       await assertTenantWideFeatures(ctx, payload.tenantId, OTEL_EXPORT_CONTENT_WRITE_FEATURES)
-      if (parsedTarget) {
-        const contentError = resolveOtelExportContentError(parsedTarget, resolveOtelExportDeployment())
-        if (contentError) throw new CrudHttpError(422, { error: contentError })
-      }
+      const contentError = resolveOtelExportContentError(parsedTarget, resolveOtelExportDeployment())
+      if (contentError) throw new CrudHttpError(422, { error: contentError })
     }
     if (parsedTarget) {
       const destinationError = resolveOtelExportDestinationSettingError(parsedTarget, resolveOtelExportDeployment())

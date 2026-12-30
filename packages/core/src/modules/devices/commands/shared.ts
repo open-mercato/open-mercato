@@ -386,8 +386,7 @@ async function verifyDeviceReplayAccess(
   const requiresAdmin = targetUserIds.size === 0 || nonSelfTargetUserIds.length > 0
   if (!requiresAdmin) return
 
-  const rbacService = tryResolve<RbacService>(ctx.container, 'rbacService')
-    ?? (ctx.container.resolve('rbacService') as RbacService | null | undefined)
+  const rbacService = tryResolve<RbacService>(ctx.container, 'rbacService') ?? null
   if (!rbacService) {
     const { translate } = await resolveTranslations()
     throw forbidden(translate('devices.errors.forbidden', 'Access denied'))

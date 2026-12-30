@@ -483,6 +483,12 @@ export function readOptionalString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
+export function readNullableOrgField(rec: Record<string, unknown> | null): string | null | undefined {
+  if (!rec || !('organizationId' in rec) || rec.organizationId === undefined) return undefined
+  if (rec.organizationId === null) return null
+  return readOptionalString(rec.organizationId)
+}
+
 export function readRedoInputFromLogEntry(
   logEntry: CommandUndoLogEntry | null | undefined,
 ): Record<string, unknown> | null {

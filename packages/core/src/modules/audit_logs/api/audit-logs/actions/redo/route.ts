@@ -226,9 +226,10 @@ export async function POST(req: Request) {
   const lookupActorId = canRedoTenant
     ? (logActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : auth.sub))
     : authSubject.subject
+  const latestUndoneTenantId = log.tenantId ?? null
   const latestUndoneOrganizationId = log.organizationId ?? null
   const latestUndone = await logs.latestUndoneForActor(lookupActorId, {
-    tenantId: auth.tenantId ?? null,
+    tenantId: latestUndoneTenantId,
     organizationId: latestUndoneOrganizationId,
   })
   if (!latestUndone || latestUndone.id !== log.id) {

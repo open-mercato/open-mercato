@@ -236,12 +236,13 @@ export async function POST(req: Request) {
   // for tenant-level rows (organization create/update/delete/reparent log with a
   // null organization_id) whenever the caller resolves to a concrete home org, so
   // the lookup never matches and returns "Undo token not available" (issue #2398).
+  const lookupTenantId = target.tenantId ?? null
   const lookupOrgId = target.organizationId ?? null
   let latest = null
   if (target.resourceKind || target.resourceId) {
     latest = await logs.latestUndoableForResource({
       actorUserId: lookupActorId,
-      tenantId: auth.tenantId ?? null,
+      tenantId: lookupTenantId,
       organizationId: lookupOrgId,
       resourceKind: target.resourceKind ?? undefined,
       resourceId: target.resourceId ?? undefined,
@@ -249,7 +250,7 @@ export async function POST(req: Request) {
   }
   if (!latest) {
     latest = await logs.latestUndoableForActor(lookupActorId, {
-      tenantId: auth.tenantId ?? null,
+      tenantId: lookupTenantId,
       organizationId: lookupOrgId,
     })
   }
