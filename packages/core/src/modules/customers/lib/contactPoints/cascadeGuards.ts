@@ -34,7 +34,9 @@ async function guardCascade(
   const mutationPayload = { ...payload }
   // The parent already holds a connection. Give guard services their own identity
   // map on that transaction so concurrent cascades cannot exhaust the pool.
-  const guardEm = em.getTransactionContext?.() ? em.fork({ keepTransactionContext: true, useContext: false }) : null
+  const guardEm = typeof ctx.container.createScope === 'function' && em.getTransactionContext?.()
+    ? em.fork({ keepTransactionContext: true, useContext: false })
+    : null
   const scope = guardEm ? ctx.container.createScope().register({ em: asValue(guardEm) }) : null
   let afterCommit: (() => Promise<void>) | undefined
   onTransactionLifetimeComplete(em, async outcome => {

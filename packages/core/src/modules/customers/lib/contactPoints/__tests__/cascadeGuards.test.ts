@@ -8,6 +8,34 @@ import { contactPointGuards } from '../cascadeGuards'
 
 const parent = { id: 'person', kind: 'person' as const, tenantId: 'tenant', organizationId: 'org' }
 
+it('propagates guard denials inside a transaction with a resolve-only request container', async () => {
+  const fork = jest.fn(() => ({ resetTransactionContext: jest.fn() }))
+  const transaction = { getTransactionContext: () => 'active', fork } as unknown as EntityManager
+  const outer = {
+    transactional: (work: (em: EntityManager) => Promise<void>) => work(transaction),
+  } as unknown as EntityManager
+  const guard = {
+    validateMutation: jest.fn().mockResolvedValue({ ok: false, status: 423, body: { code: 'record_locked' } }),
+    afterMutationSuccess: jest.fn(),
+  }
+  const ctx: CommandRuntimeContext = {
+    container: {
+      resolve: (name: string) => name === 'crudMutationGuardService' ? guard : undefined,
+    } as unknown as CommandRuntimeContext['container'],
+    auth: { sub: 'user', tenantId: parent.tenantId, orgId: parent.organizationId },
+    organizationScope: null, organizationIds: [parent.organizationId], selectedOrganizationId: parent.organizationId,
+  }
+
+  await expect(withParentContactTransaction(outer, (em) =>
+    contactPointGuards(em, ctx, parent).child({ operation: 'delete', id: 'point' }),
+  )).rejects.toMatchObject({ status: 423, body: { code: 'record_locked' } })
+  expect(guard.validateMutation).toHaveBeenCalledWith(expect.objectContaining({
+    operation: 'delete', resourceId: 'point', resourceKind: 'customers.contact_point',
+  }))
+  expect(guard.afterMutationSuccess).not.toHaveBeenCalled()
+  expect(fork).not.toHaveBeenCalled()
+})
+
 it.each(['committed', 'rolled_back'] as const)('uses the parent connection for cascade guards and waits for the outer outcome (%s)', async (outcome) => {
   const requestEm = { getTransactionContext: () => undefined }
   const transaction = Symbol('savepoint')
