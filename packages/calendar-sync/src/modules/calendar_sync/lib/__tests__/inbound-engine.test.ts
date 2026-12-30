@@ -2,6 +2,7 @@ import { recoverInterruptedOperations } from '../recovery'
 import { interactionCreateSchema } from '@open-mercato/core/modules/customers/data/validators'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -30,6 +31,7 @@ const USER_B = '44444444-4444-4444-8444-444444444444'
 const PERSON_1 = '55555555-5555-4555-8555-555555555555'
 
 type InMemoryStore = {
+  users: Array<{ id: string; tenantId: string; organizationId: string | null; isConfirmed: boolean; deletedAt: Date | null }>
   connections: CalendarConnection[]
   links: CalendarEventLink[]
   externals: CalendarExternalEvent[]
@@ -74,6 +76,7 @@ function matchesFilter(row: Record<string, unknown>, where: Record<string, unkno
 
 function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
   const store: InMemoryStore = {
+    users: [],
     connections: [],
     links: [],
     externals: [],
@@ -83,6 +86,7 @@ function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
   }
 
   function collectionFor(entity: unknown): unknown[] {
+    if (entity === User) return store.users
     if (entity === CalendarConnection) return store.connections
     if (entity === CalendarEventLink) return store.links
     if (entity === CalendarExternalEvent) return store.externals
@@ -231,6 +235,15 @@ function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
   }
 
   function addConnection(userId: string, id = randomUUID()): CalendarConnection {
+    if (!store.users.some((user) => user.id === userId && user.tenantId === TENANT_ID)) {
+      store.users.push({
+        id: userId,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        isConfirmed: true,
+        deletedAt: null,
+      })
+    }
     const conn = Object.assign(new CalendarConnection(), {
       id,
       tenantId: TENANT_ID,

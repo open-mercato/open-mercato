@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { CalendarConnection } from '../../data/entities'
 import {
@@ -19,7 +20,11 @@ const USER_ID = '33333333-3333-4333-8333-333333333333'
 const CHANNEL_ID = '44444444-4444-4444-8444-444444444444'
 const CONN_ID = '55555555-5555-4555-8555-555555555555'
 
-function makeEm(channel: Record<string, unknown> | null, conn: CalendarConnection | null) {
+function makeEm(
+  channel: Record<string, unknown> | null,
+  conn: CalendarConnection | null,
+  options: { ownerActive?: boolean } = {},
+) {
   const em = {
     find: jest.fn(async (entity: unknown, where: { id?: { $in: string[] }; $or?: { channelId: string; tenantId: string }[] }) => {
       if (entity === CommunicationChannel && channel && where.id?.$in.includes(channel.id as string)) return [channel]
@@ -34,6 +39,10 @@ function makeEm(channel: Record<string, unknown> | null, conn: CalendarConnectio
         return conn && (!where.id || where.id === conn.id) && (!where.channelId || where.channelId === conn.channelId)
           ? conn
           : null
+      }
+      if (entity === User) {
+        if (options.ownerActive === false) return null
+        return conn?.userId && where.id === conn.userId ? { id: conn.userId } : null
       }
       return null
     }),
@@ -74,7 +83,7 @@ describe('handleCalendarWebhookRequest', () => {
 
   it('bounds parser failures and batch size, verifies watch ids, and batches duplicate notifications', async () => {
     const channel = {
-      id: CHANNEL_ID, tenantId: TENANT_ID,
+      id: CHANNEL_ID, tenantId: TENANT_ID, isActive: true, status: 'connected',
       channelState: { watchChannelId: CHANNEL_ID + '.active', pushTokenHash: sha256Hex('token') },
     }
     const em = makeEm(channel, Object.assign(new CalendarConnection(), { id: CONN_ID, tenantId: TENANT_ID, channelId: CHANNEL_ID }))
@@ -135,6 +144,8 @@ describe('handleCalendarWebhookRequest', () => {
       id: CHANNEL_ID,
       tenantId: TENANT_ID,
       providerKey: 'google_calendar',
+      isActive: true,
+      status: 'connected',
       channelState: { pushTokenHash: sha256Hex(secretToken) },
     }
     const conn = Object.assign(new CalendarConnection(), {
@@ -142,6 +153,7 @@ describe('handleCalendarWebhookRequest', () => {
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
       channelId: CHANNEL_ID,
+      userId: USER_ID,
       providerKey: 'google_calendar',
       status: 'active',
     })
@@ -166,6 +178,46 @@ describe('handleCalendarWebhookRequest', () => {
     })
     expect(resGood.status).toBe(202)
     expect(enqueueInbound).toHaveBeenCalledWith({ connectionId: CONN_ID, tenantId: TENANT_ID })
+
+    // Deactivated owner -> dropped silently with uniform 202 (#13938)
+    enqueueInbound.mockClear()
+    const resDeactivated = await handleCalendarWebhookRequest(
+      new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', { method: 'POST', body: '' }),
+      'google_calendar',
+      {
+        em: makeEm(channel, conn, { ownerActive: false }),
+        enqueueInbound,
+        getAdapter: () =>
+          ({
+            parseNotification: () => ({
+              kind: 'changes',
+              items: [{ channelId: `${CHANNEL_ID}.rand123`, token: secretToken }],
+            }),
+          }) as unknown as CalendarProviderAdapter,
+      },
+    )
+    expect(resDeactivated.status).toBe(202)
+    expect(enqueueInbound).not.toHaveBeenCalled()
+
+    // Paused channel (isActive=false) -> dropped silently with uniform 202 (#13938)
+    enqueueInbound.mockClear()
+    const resPaused = await handleCalendarWebhookRequest(
+      new Request('https://app.example.com/api/calendar_sync/webhook/google_calendar', { method: 'POST', body: '' }),
+      'google_calendar',
+      {
+        em: makeEm({ ...channel, isActive: false }, conn),
+        enqueueInbound,
+        getAdapter: () =>
+          ({
+            parseNotification: () => ({
+              kind: 'changes',
+              items: [{ channelId: `${CHANNEL_ID}.rand123`, token: secretToken }],
+            }),
+          }) as unknown as CalendarProviderAdapter,
+      },
+    )
+    expect(resPaused.status).toBe(202)
+    expect(enqueueInbound).not.toHaveBeenCalled()
 
     // Non-UUID channelId -> dropped before DB query, returns uniform 202 (never Postgres 22P02 500)
     enqueueInbound.mockClear()

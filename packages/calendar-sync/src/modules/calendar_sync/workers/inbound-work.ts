@@ -10,7 +10,7 @@ import {
   CalendarSeriesIdentity,
 } from '../data/entities'
 import { applyGoneCopyRule, applyNormalizedEvent } from '../lib/apply-normalized-event'
-import { readChannelRow, resolveCalendarProviderCredentials, type CredentialsServiceLike } from '../lib/channel-reader'
+import { isCalendarOwnerActive, readChannelRow, resolveCalendarProviderCredentials, type CredentialsServiceLike } from '../lib/channel-reader'
 import { readCalendarSyncConfig } from '../lib/config'
 import { buildProviderContext, deferMasterExpansion, runMasterExpansionPage, inboundRetryDelay } from '../lib/inbound-runner'
 import { runHubReadCommittedTx } from '../lib/lifecycle'
@@ -125,8 +125,12 @@ export default async function handle(
   const adapter = getCalendarProviderAdapter(conn.providerKey)
   if (!adapter) return
 
+  if (conn.userId && !(await isCalendarOwnerActive(em, conn.userId, conn.tenantId))) {
+    return
+  }
+
   const channel = await readChannelRow(em, conn.channelId, conn.tenantId)
-  if (channel && (channel.deletedAt != null || channel.status !== 'connected')) {
+  if (channel && (channel.deletedAt != null || !channel.isActive || channel.status !== 'connected')) {
     return
   }
 

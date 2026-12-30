@@ -11,7 +11,7 @@ import {
   CalendarConnection,
   CalendarEventLink,
 } from '../data/entities'
-import { readChannelsByIds } from '../lib/channel-reader'
+import { findActiveCalendarOwnerIds, readChannelsByIds } from '../lib/channel-reader'
 import { readCalendarSyncConfig } from '../lib/config'
 import { handleInteractionRestored } from '../lib/demotion'
 import {
@@ -49,6 +49,7 @@ function pollScope({ tenantId, organizationId }: { tenantId: string; organizatio
             and owner_user.tenant_id = ${alias}.tenant_id
             and owner_user.organization_id = ?
             and owner_user.deleted_at is null
+            and owner_user.is_confirmed = true
         )`, [organizationId])]: [],
       },
     ],
@@ -81,12 +82,24 @@ export default async function handle(
   for await (const tenantConns of connections) {
     const channelIds = [...new Set(tenantConns.map(connection => connection.channelId))]
     const channels = await readChannelsByIds(em, channelIds, tenantId, organizationId)
+    const activeOwnerIds = await findActiveCalendarOwnerIds(
+      em,
+      tenantConns.map(connection => connection.userId),
+      tenantId,
+    )
 
     for (const conn of tenantConns) {
       const channel = channels.get(conn.channelId) ?? null
+      const ownerActive = conn.userId ? activeOwnerIds.has(conn.userId) : true
 
       // Organization-required pinning trigger (throttled per errorRetryMinutes)
       if (!conn.organizationId || conn.lastError === 'organization_required') {
+        if (!ownerActive) {
+          if (conn.status !== 'paused') {
+            await enqueueLifecycleReconcile({ channelId: conn.channelId, tenantId })
+          }
+          continue
+        }
         const retryWindowMs = config.errorRetryMinutes * 60_000
         if (
           !conn.lastReconcileRequestedAt ||
@@ -106,7 +119,7 @@ export default async function handle(
       }
 
       // Channel drift & unfinished cleanup safety net
-      const desired = deriveDesiredConnectionState(channel, conn)
+      const desired = deriveDesiredConnectionState(channel, conn, { ownerActive })
       const generationDrift =
         channel != null && String(channel.lifecycleGeneration) !== String(conn.channelGeneration)
       const unfinishedCleanup =
@@ -118,6 +131,9 @@ export default async function handle(
         await enqueueLifecycleReconcile({ channelId: conn.channelId, tenantId })
         continue
       }
+
+      // Never sync or retry connections whose owner is deactivated
+      if (!ownerActive) continue
 
       // Automatic retry for sticky retryable sync errors
       if (
@@ -151,16 +167,24 @@ export default async function handle(
   }
 
   // 2. Pending setups eligible for retry
-  const setups = scheduledRows(
+  const setupPages = scheduledPages(
     after => em.find(CalendarChannelSetup, {
       ...pollScope(scope),
       ...(after ? { channelId: { $gt: after } } : {}),
     }, { orderBy: { channelId: 'asc' }, limit: scheduledPageSize }),
     setup => setup.channelId,
   )
-  for await (const setup of setups) {
-    if (isSetupAttemptEligible(setup, now, config)) {
-      await enqueueLifecycleReconcile({ channelId: setup.channelId, tenantId: setup.tenantId })
+  for await (const page of setupPages) {
+    const activeSetupOwners = await findActiveCalendarOwnerIds(
+      em,
+      page.map(setup => setup.userId),
+      tenantId,
+    )
+    for (const setup of page) {
+      if (setup.userId && !activeSetupOwners.has(setup.userId)) continue
+      if (isSetupAttemptEligible(setup, now, config)) {
+        await enqueueLifecycleReconcile({ channelId: setup.channelId, tenantId: setup.tenantId })
+      }
     }
   }
 
