@@ -278,6 +278,20 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     )
   }
 
+  if (adapter.channelScope === 'tenant' && channel.userId) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: t(
+          'communication_channels.errors.providerTenantScoped',
+          'This provider is tenant-scoped and cannot be used through a personal channel.',
+        ),
+        code: 'provider_is_tenant_scoped',
+      },
+      { status: 403 },
+    )
+  }
+
   const recipientCheck = validateOutboundRecipient(body.to, adapter.capabilities)
   if (!recipientCheck.ok) {
     return NextResponse.json({ error: recipientCheck.error }, { status: 422 })

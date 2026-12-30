@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { constants, promises as fs } from 'node:fs'
 import { dirname } from 'node:path'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -13,9 +13,13 @@ import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readHybridMcpFile, writeHybridMcpFile } from './hybrid-mcp-file'
+import { reportAiAssistantError } from './report-ai-assistant-error'
 import { getUserRoleIds } from './user-role-ids'
 import { DEFAULT_MCP_KEY_NAME, isRolelessMcpTransportKey } from './mcp-transport-key'
+
+const logger = createLogger('ai_assistant')
 
 export { DEFAULT_MCP_KEY_NAME } from './mcp-transport-key'
 export const DEFAULT_MCP_KEY_OWNER_EMAIL = 'superadmin@acme.com'
@@ -48,9 +52,47 @@ async function readSecretFile(filePath: string): Promise<string | null> {
 async function writeSecretFile(filePath: string, secret: string): Promise<void> {
   await fs.mkdir(dirname(filePath), { recursive: true })
   const tmpPath = `${filePath}.${randomUUID()}.tmp`
-  await fs.writeFile(tmpPath, `${secret}\n`, { mode: 0o600, flag: 'wx' })
-  await fs.rename(tmpPath, filePath)
-  await fs.chmod(filePath, 0o600)
+  // Owner-only 0600: `app` and `mcp` run as matching UIDs in the shipped Compose
+  // files (1001 in production, 0 in dev); custom deployments should match them too.
+  // mcp-entrypoint.sh then grants group 54817 read access (0640).
+  const handle = await fs.open(tmpPath, 'wx', 0o600)
+  try {
+    try {
+      if (process.getuid) await handle.chmod(0o600)
+      await handle.writeFile(`${secret}\n`, 'utf8')
+    } finally {
+      await handle.close()
+    }
+    await fs.rename(tmpPath, filePath)
+  } finally {
+    await fs.rm(tmpPath, { force: true })
+  }
+}
+
+async function tightenSecretFilePermissions(filePath: string): Promise<void> {
+  if (!process.getuid) return
+  const entry = await fs.lstat(filePath)
+  if (!entry.isFile()) {
+    logger.warn('Refusing to chmod non-regular MCP API key path; continuing with valid key', {
+      filePath,
+    })
+    return
+  }
+  const mode = entry.mode & 0o7777
+  if (mode === 0o600 || mode === 0o400) return
+  const handle = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const opened = await handle.stat()
+    if (opened.dev !== entry.dev || opened.ino !== entry.ino || !opened.isFile()) {
+      logger.warn('Refusing to chmod replaced MCP API key path; continuing with valid key', {
+        filePath,
+      })
+      return
+    }
+    await handle.chmod(0o600)
+  } finally {
+    await handle.close()
+  }
 }
 
 /**
@@ -70,7 +112,21 @@ export async function ensureMcpApiKey(options: EnsureMcpApiKeyOptions): Promise<
     ? await findApiKeyBySecret(options.em, existingSecret)
     : null
   if (!hybrid && existingKey && isRolelessMcpTransportKey(existingKey, keyName)) {
-    await fs.chmod(options.filePath, 0o600)
+    // Best-effort tighten existing writable secret files (e.g., upgraded from
+    // legacy 0644 volumes) without rejecting a valid key on read-only or
+    // other-owner mounts (EROFS/EPERM).
+    try {
+      await tightenSecretFilePermissions(options.filePath)
+    } catch (error) {
+      logger.warn(
+        'Could not tighten existing MCP API key file permissions to 0600; continuing with valid key',
+        {
+          filePath: options.filePath,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      )
+      reportAiAssistantError(error, 'ai_assistant.mcp_key_permissions_failed')
+    }
     return { status: 'valid', keyId: existingKey.id, keyPrefix: existingKey.keyPrefix }
   }
 

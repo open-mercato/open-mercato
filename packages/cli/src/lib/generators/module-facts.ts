@@ -28,9 +28,11 @@ import {
 import {
   privacyClassRetentionPolicySchema,
   privacyOperationalRetentionScheduleSchema,
+  privacyRetentionInstallationDefaultSchema,
   privacyTableTenantPurgeSchema,
   type PrivacyClassRetentionPolicy,
   type PrivacyOperationalRetentionScheduleDeclaration,
+  type PrivacyRetentionInstallationDefault,
   type PrivacyTableTenantPurgeDeclaration,
 } from '@open-mercato/shared/modules/privacy'
 import { toSnake } from '../utils'
@@ -289,6 +291,7 @@ export interface ModulePrivacyClassFact {
   labelKey?: string
   retentionMinDays?: number
   retentionRecommendedDays?: number | null
+  retentionInstallationDefault?: PrivacyRetentionInstallationDefault
   retentionPolicy?: PrivacyClassRetentionPolicy
   source: ModuleFactSourceRef
 }
@@ -1941,6 +1944,9 @@ function extractPrivacyFacts(
       const labelKey = readStringPropertyInitializer(element, 'labelKey')
       const retentionMinDays = readNumericProperty(element, 'retentionMinDays')
       const recommended = readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionRecommendedDays'))
+      const installationDefault = privacyRetentionInstallationDefaultSchema.safeParse(
+        readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionInstallationDefault')),
+      )
       const policy = privacyClassRetentionPolicySchema.safeParse(
         readPrivacyLiteral(getObjectPropertyInitializer(element, 'retentionPolicy')),
       )
@@ -1964,6 +1970,7 @@ function extractPrivacyFacts(
         ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
         ...(retentionSetting ? { retentionSetting } : {}),
         ...retentionMetadata,
+        ...(installationDefault.success ? { retentionInstallationDefault: installationDefault.data } : {}),
         ...(policy.success ? { retentionPolicy: policy.data } : {}),
         source,
       })
@@ -1985,6 +1992,9 @@ function extractPrivacyFacts(
           ...(identifierKinds.length > 0 ? { identifierKinds } : {}),
           ...(retentionSetting ? { retentionSetting } : {}),
           ...retentionMetadata,
+          ...(installationDefault.success
+            ? { retentionInstallationDefault: JSON.stringify(installationDefault.data) }
+            : {}),
           ...(policy.success ? { retentionPolicy: JSON.stringify(policy.data) } : {}),
         },
       })

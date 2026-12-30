@@ -23,6 +23,9 @@ export const fulltextProviders = [
       timeoutMs: env.MEILISEARCH_REQUEST_TIMEOUT_MS?.trim()
         ? Number(env.MEILISEARCH_REQUEST_TIMEOUT_MS.trim())
         : undefined,
+      taskTimeoutMs: env.MEILISEARCH_TASK_TIMEOUT_MS?.trim()
+        ? Number(env.MEILISEARCH_TASK_TIMEOUT_MS.trim())
+        : undefined,
     }),
   }),
 ]

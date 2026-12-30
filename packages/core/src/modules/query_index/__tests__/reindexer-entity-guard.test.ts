@@ -80,6 +80,16 @@ describe('reindexEntity entity-type guard (issue #2705)', () => {
 
       environment.replaceValue({ ...process.env, OM_QUERY_INDEX_ENTITY_BLOCKLIST: '' })
       expect(isQueryIndexEntityExcluded('example:todo')).toBe(false)
+      expect(isQueryIndexEntityExcluded('customers:customer_interaction')).toBe(true)
+
+      await expect(reindexEntity(em, { entityType: 'customers:customer_interaction', force: true })).resolves.toEqual({
+        processed: 0,
+        total: 0,
+        tenantScopes: [],
+        scopes: [],
+        refused: 'configured-entity-exclusion',
+      })
+      expect(selectedTables).toEqual([])
     } finally {
       environment.restore()
     }

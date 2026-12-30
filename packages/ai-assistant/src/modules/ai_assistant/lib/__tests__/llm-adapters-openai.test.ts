@@ -170,26 +170,20 @@ describe('OpenAIAdapter (OpenAI-compatible provider factory)', () => {
   })
 })
 
-describe('OpenAI preset OPENCODE_* fallback env keys', () => {
-  it('openai preset includes OPENCODE_OPENAI_API_KEY fallback', () => {
+describe('OpenAI preset env keys', () => {
+  it('openai preset declares OPENAI_API_KEY', () => {
     const openaiPreset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === 'openai')
     expect(openaiPreset).toBeDefined()
-    expect(openaiPreset!.envKeys).toContain('OPENAI_API_KEY')
-    expect(openaiPreset!.envKeys).toContain('OPENCODE_OPENAI_API_KEY')
+    expect(openaiPreset!.envKeys).toEqual(['OPENAI_API_KEY'])
   })
 
-  it('resolves API key from OPENCODE_OPENAI_API_KEY fallback', () => {
+  it('resolves API key from OPENAI_API_KEY', () => {
     const openaiPreset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === 'openai')
     const provider = createOpenAICompatibleProvider(openaiPreset!)
     expect(
-      provider.resolveApiKey({ OPENCODE_OPENAI_API_KEY: 'opencode-key' }),
-    ).toBe('opencode-key')
-    expect(
-      provider.resolveApiKey({
-        OPENAI_API_KEY: 'primary',
-        OPENCODE_OPENAI_API_KEY: 'fallback',
-      }),
+      provider.resolveApiKey({ OPENAI_API_KEY: 'primary' }),
     ).toBe('primary')
+    expect(provider.resolveApiKey({})).toBeNull()
   })
 })
 
@@ -405,7 +399,12 @@ describe('Cheaper Inference preset', () => {
     expect(cheaperInferencePreset.envKeys).toEqual(['CHEAPER_INFERENCE_API_KEY'])
     expect(cheaperInferencePreset.defaultModel).toBe('gpt-5.4-mini')
     expect(cheaperInferencePreset.defaultModels).toEqual([
-      { id: 'gpt-5.4-mini', name: 'GPT-5.4 Mini', contextWindow: 400000 },
+      {
+        id: 'gpt-5.4-mini',
+        name: 'GPT-5.4 Mini',
+        contextWindow: 400000,
+        inputModalities: ['text', 'image'],
+      },
     ])
   })
 
