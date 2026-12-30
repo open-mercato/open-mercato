@@ -118,6 +118,9 @@ function resolveLeaveDecisionTargetScope(ctx: CommandRuntimeContext): {
     : Array.isArray(ctx.organizationIds)
       ? ctx.organizationIds
       : null
+  if (visibleOrganizationIds && visibleOrganizationIds.length === 0) {
+    return { tenantId, singleOrganizationId: null, visibleOrganizationIds: [], isExplicitlyEmpty: true }
+  }
   if (visibleOrganizationIds && visibleOrganizationIds.length > 1) {
     return { tenantId, singleOrganizationId: null, visibleOrganizationIds, isExplicitlyEmpty: false }
   }
@@ -131,6 +134,20 @@ function resolveLeaveDecisionTargetScope(ctx: CommandRuntimeContext): {
     singleOrganizationId,
     visibleOrganizationIds: singleOrganizationId ? [singleOrganizationId] : visibleOrganizationIds,
     isExplicitlyEmpty: false,
+  }
+}
+
+function buildLeaveDecisionLookupScope(
+  ctx: CommandRuntimeContext,
+  decisionScope: LeaveDecisionScope,
+): ReturnType<typeof explicitStaffCommandScope> {
+  const actorScope = commandActorScope(ctx)
+  const permitted = decisionScope.permittedOrganizationIds
+  return {
+    tenantId: actorScope.tenantId,
+    organizationId: permitted && permitted.length === 1 ? permitted[0] : null,
+    requireTenant: actorScope.requireTenant,
+    requireOrganization: permitted !== null,
   }
 }
 
@@ -159,9 +176,10 @@ async function requireLeaveDecisionPermission(
             requiredFeatures: ['staff.leave_requests.manage'],
           })
           if (featureOrganizationIds === null) {
-            return { permittedOrganizationIds: visibleOrganizationIds }
-          }
-          if (featureOrganizationIds.length > 0) {
+            if (visibleOrganizationIds === null || visibleOrganizationIds.length > 0) {
+              return { permittedOrganizationIds: visibleOrganizationIds }
+            }
+          } else if (featureOrganizationIds.length > 0) {
             return { permittedOrganizationIds: featureOrganizationIds }
           }
         }
@@ -816,8 +834,8 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     const request = await requireLeaveRequest(
       em,
       parsed.id,
-      commandActorScope(ctx),
-      decisionScope.permittedOrganizationIds ?? resolveMultiOrgLeaveRequestFilterIds(ctx),
+      buildLeaveDecisionLookupScope(ctx, decisionScope),
+      decisionScope.permittedOrganizationIds,
     )
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
@@ -1038,8 +1056,8 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     const request = await requireLeaveRequest(
       em,
       parsed.id,
-      commandActorScope(ctx),
-      decisionScope.permittedOrganizationIds ?? resolveMultiOrgLeaveRequestFilterIds(ctx),
+      buildLeaveDecisionLookupScope(ctx, decisionScope),
+      decisionScope.permittedOrganizationIds,
     )
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)

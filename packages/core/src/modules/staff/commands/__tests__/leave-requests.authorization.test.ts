@@ -323,7 +323,7 @@ describe('staff.leave-requests decision commands under All organizations (#13913
         expect.anything(),
         { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
         undefined,
-        { tenantId, organizationId: null },
+        { tenantId, organizationId: orgB },
       )
 
       // Org B row succeeds
@@ -378,6 +378,141 @@ describe('staff.leave-requests decision commands under All organizations (#13913
       }
 
       await expect(command.execute({ id: requestId }, allOrgsCtx)).rejects.toMatchObject({ status: 403 })
+      expect(mockFindOne).not.toHaveBeenCalled()
+    })
+
+    it(`${decision} scopes lookup to org B (not home auth.orgId org A) for non-superadmin under All organizations`, async () => {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      await import('../leave-requests')
+      const command = commandRegistry.get(`staff.leave-requests.${decision}`)
+      if (!command) throw new Error('Command not registered')
+
+      const rbac = {
+        userHasAllFeatures: jest.fn(async (_sub: string, _required: string[], scope: { organizationId: string | null }) =>
+          scope.organizationId === orgB,
+        ),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id).filter((id) => id === orgB),
+        })),
+      }
+      const multiEm = {
+        ...em,
+        fork: jest.fn().mockReturnThis(),
+        find: jest.fn(async () => [
+          { id: orgA, ancestorIds: [] },
+          { id: orgB, ancestorIds: [] },
+        ]),
+      }
+      mockResolve.mockImplementation((token: string) => {
+        if (token === 'rbacService') return rbac
+        if (token === 'em') return multiEm
+        return null
+      })
+
+      const homeOrgAAllOrgsCtx: CommandRuntimeContext = {
+        auth: { sub: actorId, tenantId, orgId: orgA },
+        container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+        selectedOrganizationId: null,
+        organizationIds: null,
+      }
+
+      const orgBRequest = {
+        id: requestId,
+        tenantId,
+        organizationId: orgB,
+        member: actorId,
+        status: 'pending',
+        startDate: new Date('2026-01-10T00:00:00Z'),
+        endDate: new Date('2026-01-10T00:00:00Z'),
+        timezone: 'UTC',
+      }
+      mockFindOne.mockResolvedValueOnce(orgBRequest)
+      await expect(command.execute({ id: requestId }, homeOrgAAllOrgsCtx)).resolves.toMatchObject({ requestId })
+      expect(mockFindOne).toHaveBeenLastCalledWith(
+        multiEm,
+        expect.anything(),
+        { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
+        undefined,
+        { tenantId, organizationId: orgB },
+      )
+    })
+
+    it(`${decision} resolves parent+descendant selection per organization and allows deciding a child-org request`, async () => {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      await import('../leave-requests')
+      const command = commandRegistry.get(`staff.leave-requests.${decision}`)
+      if (!command) throw new Error('Command not registered')
+
+      const rbac = {
+        userHasAllFeatures: jest.fn(async (_sub: string, _required: string[], scope: { organizationId: string | null }) =>
+          scope.organizationId === orgB,
+        ),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: false,
+          filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id).filter((id) => id === orgB),
+        })),
+      }
+      const multiEm = {
+        ...em,
+        fork: jest.fn().mockReturnThis(),
+        find: jest.fn(async () => [
+          { id: orgA, ancestorIds: [] },
+          { id: orgB, ancestorIds: [orgA] },
+        ]),
+      }
+      mockResolve.mockImplementation((token: string) => {
+        if (token === 'rbacService') return rbac
+        if (token === 'em') return multiEm
+        return null
+      })
+
+      const parentDescendantCtx: CommandRuntimeContext = {
+        auth: { sub: actorId, tenantId, orgId: orgA },
+        container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+        organizationScope: { selectedId: orgA, filterIds: [orgA, orgB], allowedIds: [orgA, orgB], tenantId },
+        selectedOrganizationId: orgA,
+        organizationIds: [orgA, orgB],
+      }
+
+      const childRequest = {
+        id: requestId,
+        tenantId,
+        organizationId: orgB,
+        member: actorId,
+        status: 'pending',
+        startDate: new Date('2026-01-10T00:00:00Z'),
+        endDate: new Date('2026-01-10T00:00:00Z'),
+        timezone: 'UTC',
+      }
+      mockFindOne.mockResolvedValueOnce(childRequest)
+      await expect(command.execute({ id: requestId }, parentDescendantCtx)).resolves.toMatchObject({ requestId })
+      expect(mockFindOne).toHaveBeenLastCalledWith(
+        multiEm,
+        expect.anything(),
+        { id: requestId, tenantId, organizationId: orgB, deletedAt: null },
+        undefined,
+        { tenantId, organizationId: orgB },
+      )
+    })
+
+    it(`${decision} denies before DB lookup when organizationIds is explicitly empty even with stale selectedOrganizationId`, async () => {
+      const { commandRegistry } = await import('@open-mercato/shared/lib/commands')
+      await import('../leave-requests')
+      const command = commandRegistry.get(`staff.leave-requests.${decision}`)
+      if (!command) throw new Error('Command not registered')
+
+      mockPermission.mockResolvedValue(true)
+      const emptyCtx: CommandRuntimeContext = {
+        auth: { sub: actorId, tenantId, orgId: orgA },
+        container: { resolve: mockResolve } as unknown as CommandRuntimeContext['container'],
+        organizationScope: null,
+        selectedOrganizationId: orgA,
+        organizationIds: [],
+      }
+
+      await expect(command.execute({ id: requestId }, emptyCtx)).rejects.toMatchObject({ status: 403 })
       expect(mockFindOne).not.toHaveBeenCalled()
     })
   }

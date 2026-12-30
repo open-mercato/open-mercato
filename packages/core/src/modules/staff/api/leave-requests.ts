@@ -116,6 +116,7 @@ function resolveSingleLeaveRequestOrganizationId(ctx: CrudCtx): string | null {
     : Array.isArray(ctx.organizationScope?.filterIds)
       ? ctx.organizationScope.filterIds
       : null
+  if (scopeFilterIds && scopeFilterIds.length === 0) return null
   if (scopeFilterIds && scopeFilterIds.length > 1) return null
   const selected = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
   if (selected) return selected

@@ -908,14 +908,14 @@ export async function resolveFeatureScopedOrganizationIds({
   loadOrganizations?: () => Promise<readonly FeatureOrganizationHierarchyCandidate[]>
 }): Promise<string[] | null> {
   return runOnPrimary(async () => {
+    if (organizationIds !== null && organizationIds.length === 0) {
+      return []
+    }
     const restrictedAccess = []
     for (const featureSet of [requiredFeatures, ...readLegacyFeatureSets(legacyFeatureSets)]) {
       const access = await rbac.resolveFeatureOrganizationAccess(subject, featureSet, { tenantId })
       if (access.unrestricted) return null
       restrictedAccess.push(access)
-    }
-    if (organizationIds !== null && organizationIds.length === 0) {
-      return []
     }
     const candidates = loadOrganizations
       ? await loadOrganizations()
