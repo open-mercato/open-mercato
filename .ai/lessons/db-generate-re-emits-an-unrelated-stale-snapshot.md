@@ -2,7 +2,7 @@
 title: "Local tooling gotchas: stale snapshots and ephemeral restarts"
 modules: ["cli","ai_assistant"]
 areas: ["module-data","testing","debugging"]
-topics: ["database-migrations","dev-runtime","regeneration","testing"]
+topics: ["database-migrations","dev-runtime","regeneration"]
 ---
 
 # Local tooling gotchas: stale snapshots and ephemeral restarts
@@ -26,9 +26,3 @@ topics: ["database-migrations","dev-runtime","regeneration","testing"]
 **Rule**: Before restarting, `pkill -9 -f "mercato server start"`, free the port (`for pid in $(lsof -tiTCP:5001); do kill -9 $pid; done`), `docker rm -f` the stale postgres/ryuk containers, and remove `apps/mercato/.mercato/*.lock`, then retry.
 
 **Applies to**: every local ephemeral integration run.
-
-## Run the CLI cache tests separately from a managed environment
-
-The CLI reuse tests in `packages/cli/src/lib/testing/__tests__/integration.test.ts` write a temporary fixture to `.ai/qa/ephemeral-env.json`. A live managed app in that checkout can republish its actual port during the assertion, and test cleanup can remove the app's state file.
-
-Finish the CLI suite before starting a managed environment in the same checkout. Use a separate worktree for concurrent runs. If a collision occurs, stop only the environment owned by that checkout with `yarn mercato test:ephemeral stop` and rerun the CLI tests in isolation.
