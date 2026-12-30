@@ -5,8 +5,8 @@ import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixt
 
 /**
  * TC-AGENT-UIDEF-002: Authoring UI flows — create, Visual Field Builder <-> JSON
- * Schema sync, ToolPickerDrawer shortcuts, draft-only detail redirect, publish
- * and archive confirmation with workflow warning.
+ * Schema sync, inline Tools inspector filter/selection, draft-only detail redirect,
+ * publish and archive confirmation with workflow warning.
  * Source: .ai/specs/enterprise/agent-orchestrator/2026-12-24-ui-defined-agents.md (Phase 3, AC-7).
  */
 
@@ -122,19 +122,20 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
       await page.getByTestId('outcome-json-textarea').fill(jsonVal)
       await page.getByTestId('outcome-tab-visual').click()
 
-      // 4. Open ToolPickerDrawer, open nested module filter select, verify first Escape only closes select and second closes drawer
+      // 4. Open inline Tools inspector, test module filter select + Escape, search, and toggle a tool inline if available
       await page.getByTestId('agent-slot-tools').click()
-      await page.getByTestId('browse-tools-button').click()
-      const toolDrawer = page.getByTestId('tool-picker-drawer')
-      await expect(toolDrawer).toBeVisible()
-      const moduleFilter = page.getByTestId('tool-picker-module-filter')
+      await expect(page.getByTestId('inspector-tools')).toBeVisible()
+      const moduleFilter = page.getByTestId('tools-module-filter')
       await moduleFilter.click()
       await expect(moduleFilter).toHaveAttribute('aria-expanded', 'true')
       await page.keyboard.press('Escape')
       await expect(moduleFilter).toHaveAttribute('aria-expanded', 'false')
-      await expect(toolDrawer).toBeVisible()
-      await page.keyboard.press('Escape')
-      await expect(toolDrawer).toBeHidden()
+      const firstToolCheckbox = page.getByTestId('tools-catalog-list').getByRole('checkbox').first()
+      if ((await firstToolCheckbox.count()) > 0) {
+        await firstToolCheckbox.click()
+        await expect(page.getByTestId('selected-tools-list')).toBeVisible()
+        await firstToolCheckbox.click()
+      }
 
       // 5. Save draft -> redirects to /backend/agents/custom.<slug>/edit
       await page.getByTestId('save-draft-button').click()

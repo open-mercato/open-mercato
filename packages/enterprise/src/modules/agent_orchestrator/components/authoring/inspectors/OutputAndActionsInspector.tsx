@@ -114,12 +114,15 @@ export function OutputAndActionsInspector({
           {form.allowedActions.length === 0 ? (
             <Alert>
               <AlertTitle>
-                {t('agent_orchestrator.authoring.allowedActions.unrestrictedTitle', 'Unrestricted action catalogue')}
+                {t(
+                  'agent_orchestrator.authoring.allowedActions.unrestrictedTitle',
+                  'Any workflow-safe action allowed (not narrowed)',
+                )}
               </AlertTitle>
               <AlertDescription>
                 {t(
                   'agent_orchestrator.authoring.allowedActions.unrestrictedDescription',
-                  'Leave empty to allow any workflow-safe action, or select specific actions below to narrow what this agent can propose.',
+                  'With nothing selected, this agent can propose any action from the workflow catalogue. Select specific actions below to restrict it to only those actions.',
                 )}
               </AlertDescription>
             </Alert>

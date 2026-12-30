@@ -10,6 +10,7 @@ import { ModelInspector } from '../components/authoring/inspectors/ModelInspecto
 import { SkillsInspector } from '../components/authoring/inspectors/SkillsInspector'
 import { OutputAndActionsInspector } from '../components/authoring/inspectors/OutputAndActionsInspector'
 import { AttachmentsInspector } from '../components/authoring/inspectors/AttachmentsInspector'
+import { ToolsInspector } from '../components/authoring/inspectors/ToolsInspector'
 import { initialCreateForm, type AuthoringCatalogDto } from '../components/authoring/types'
 
 const dict = en as Record<string, string>
@@ -248,5 +249,49 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
     )
 
     expect(screen.getByTestId('attachments-modality-warning').textContent).toContain('pdf')
+  })
+
+  it('filters read-only tools inline by search query, toggles manual tools, and keeps skill-inherited tools read-only', () => {
+    const onChange = jest.fn()
+    const catalogTools = [
+      {
+        id: 'customers.get_deal',
+        moduleId: 'customers',
+        label: 'Get Deal',
+        description: 'Reads a customer deal',
+        requiredFeatures: ['customers.deals.view'],
+        estimatedTokens: 120,
+      },
+      {
+        id: 'sales.get_order',
+        moduleId: 'sales',
+        label: 'Get Order',
+        description: 'Reads a sales order',
+        requiredFeatures: ['sales.orders.view'],
+        estimatedTokens: 90,
+      },
+    ]
+
+    renderWithProviders(
+      <ToolsInspector
+        form={{ ...initialCreateForm(), tools: [] }}
+        catalogTools={catalogTools}
+        inheritedTools={new Set(['sales.get_order'])}
+        disabled={false}
+        onChange={onChange}
+      />,
+      { dict },
+    )
+
+    expect(screen.queryByTestId('browse-tools-button')).toBeNull()
+    expect(screen.getByTestId('selected-tools-list').textContent).toContain('sales.get_order')
+
+    fireEvent.change(screen.getByLabelText('Find a tool'), { target: { value: 'deal' } })
+    const list = screen.getByTestId('tools-catalog-list')
+    expect(list.textContent).toContain('customers.get_deal')
+    expect(list.textContent).not.toContain('sales.get_order')
+
+    fireEvent.click(list.querySelector('[role="checkbox"]') as HTMLElement)
+    expect(onChange).toHaveBeenCalledWith('tools', ['customers.get_deal'])
   })
 })

@@ -32,7 +32,6 @@ import { OutputAndActionsInspector } from './inspectors/OutputAndActionsInspecto
 import { AccessInspector } from './inspectors/AccessInspector'
 import { SampleInputInspector } from './inspectors/SampleInputInspector'
 import { FactsEditor } from './FactsEditor'
-import { ToolPickerDrawer } from './ToolPickerDrawer'
 import { AuthoringConfirmDialog } from './AuthoringConfirmDialog'
 import { validateOutcomeSchemaClient } from './schemaValidation'
 
@@ -48,7 +47,6 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
   const locale = useLocale()
   const fmtInt = React.useCallback((n: number) => formatNumber(n, locale) ?? String(n), [locale])
   const [selectedSlot, setSelectedSlot] = React.useState<AuthoringSlotId>('identity')
-  const [toolDrawerOpen, setToolDrawerOpen] = React.useState(false)
   const stageRef = React.useRef<HTMLDivElement | null>(null)
   const inspectorRef = React.useRef<HTMLDivElement | null>(null)
 
@@ -640,7 +638,6 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
               inheritedTools={inheritedTools}
               disabled={editor.busy}
               onChange={editor.updateField}
-              onOpenToolDrawer={() => setToolDrawerOpen(true)}
             />
           ) : null}
 
@@ -727,15 +724,6 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
           ) : null}
         </aside>
       </div>
-
-      <ToolPickerDrawer
-        open={toolDrawerOpen}
-        onOpenChange={setToolDrawerOpen}
-        catalogTools={catalog.tools}
-        selectedTools={form.tools}
-        inheritedTools={inheritedTools}
-        onApply={(nextTools) => editor.updateField('tools', nextTools)}
-      />
 
       {editor.confirmKind ? (
         <AuthoringConfirmDialog

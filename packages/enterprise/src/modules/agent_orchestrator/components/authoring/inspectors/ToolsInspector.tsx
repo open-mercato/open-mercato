@@ -1,8 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { Wrench, X } from 'lucide-react'
-import { Button } from '@open-mercato/ui/primitives/button'
+import { X } from 'lucide-react'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -20,7 +19,6 @@ type ToolsInspectorProps = {
   inheritedTools: ReadonlySet<string>
   disabled: boolean
   onChange: <K extends keyof AgentDefinitionFormState>(key: K, value: AgentDefinitionFormState[K]) => void
-  onOpenToolDrawer: () => void
 }
 
 export function ToolsInspector({
@@ -29,7 +27,6 @@ export function ToolsInspector({
   inheritedTools,
   disabled,
   onChange,
-  onOpenToolDrawer,
 }: ToolsInspectorProps) {
   const t = useT()
   const [query, setQuery] = React.useState('')
@@ -72,25 +69,12 @@ export function ToolsInspector({
   return (
     <div className="space-y-3.5" data-testid="inspector-tools">
       <div className="space-y-2 rounded-lg border border-border bg-muted/50 p-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-muted-foreground">
-            {t('agent_orchestrator.authoring.tools.selectedSummary', '{manual} selected + {viaSkill} from skills, {max} at most', {
-              manual: form.tools.length,
-              viaSkill: viaList.length,
-              max: MAX_TOOLS,
-            })}
-          </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={disabled}
-            onClick={onOpenToolDrawer}
-            data-testid="browse-tools-button"
-          >
-            <Wrench className="mr-1.5 size-3.5" />
-            {t('agent_orchestrator.authoring.tools.browse', 'Browse & select tools')}
-          </Button>
+        <div className="text-xs text-muted-foreground">
+          {t('agent_orchestrator.authoring.tools.selectedSummary', '{manual} selected + {viaSkill} from skills, {max} at most', {
+            manual: form.tools.length,
+            viaSkill: viaList.length,
+            max: MAX_TOOLS,
+          })}
         </div>
 
         {form.tools.length > 0 || viaList.length > 0 ? (
@@ -134,7 +118,7 @@ export function ToolsInspector({
         <div className="space-y-1">
           <Label className="text-xs">{t('agent_orchestrator.authoring.tools.moduleLabel', 'Module')}</Label>
           <Select value={moduleFilter} disabled={disabled} onValueChange={setModuleFilter}>
-            <SelectTrigger>
+            <SelectTrigger data-testid="tools-module-filter">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -151,7 +135,7 @@ export function ToolsInspector({
         </div>
       </div>
 
-      <div className="max-h-80 divide-y divide-border overflow-y-auto pr-1">
+      <div className="max-h-96 divide-y divide-border overflow-y-auto pr-1" data-testid="tools-catalog-list">
         {filteredTools.length === 0 ? (
           <p className="py-4 text-xs text-muted-foreground">
             {t(
