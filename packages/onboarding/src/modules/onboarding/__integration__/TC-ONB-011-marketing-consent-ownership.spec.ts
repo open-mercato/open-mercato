@@ -59,8 +59,13 @@ async function listVerificationLinks(recipient: string): Promise<URL[]> {
     if (message.to?.toLowerCase() !== recipient.toLowerCase() || !Array.isArray(message.links)) continue
     for (const link of message.links) {
       if (typeof link !== 'string') continue
-      const url = new URL(link)
-      if (url.pathname === '/api/onboarding/onboarding/verify' && url.searchParams.has('token')) {
+      let url: URL
+      try {
+        url = new URL(link)
+      } catch {
+        continue
+      }
+      if (url.pathname.endsWith('/api/onboarding/onboarding/verify') && url.searchParams.has('token')) {
         found.push(url)
       }
     }
@@ -189,6 +194,7 @@ test.describe('TC-ONB-011: stranger pre-seeded marketing consent cannot survive 
       expect((await listVerificationLinks(email)).length).toBe(1)
 
       provisionedTenantId = await confirmVerification(request, firstLink, orgName)
+      expect((await listVerificationLinks(email)).length).toBe(1)
 
       const completed = await readOnboardingRow(email)
       expect(completed.status).toBe('completed')
