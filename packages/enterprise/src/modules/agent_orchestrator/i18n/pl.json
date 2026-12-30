@@ -565,6 +565,8 @@
   "agent_orchestrator.authoring.slots.fromOutcome": "Z wyniku",
   "agent_orchestrator.authoring.slots.identity": "Tożsamość",
   "agent_orchestrator.authoring.slots.instructions": "Instrukcje",
+  "agent_orchestrator.authoring.slots.instructionsRequired": "Wymagane instrukcje",
+  "agent_orchestrator.authoring.slots.instructionsTooLong": "Za długie (maks. 32 768 znaków)",
   "agent_orchestrator.authoring.slots.invalidJson": "Niepoprawny JSON",
   "agent_orchestrator.authoring.slots.model": "Model AI",
   "agent_orchestrator.authoring.slots.modelMissingMedia": "Model nie obsługuje: {media}",

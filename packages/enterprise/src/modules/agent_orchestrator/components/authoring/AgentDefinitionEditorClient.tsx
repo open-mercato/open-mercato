@@ -188,12 +188,16 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
         ? t('agent_orchestrator.authoring.tokensCount', '{count} tokens', {
             count: fmtInt(tokens.instructionsTokens),
           })
-        : t('agent_orchestrator.authoring.slots.required', 'Required'),
-      sub: tokens.instructionsCostPerRunUsd !== null
-        ? t('agent_orchestrator.authoring.slots.costPerRun', '{cost} / run', {
-            cost: formatUsdEstimate(tokens.instructionsCostPerRunUsd),
-          })
-        : t('agent_orchestrator.authoring.slots.encrypted', 'Encrypted at rest'),
+        : t('agent_orchestrator.authoring.slots.empty', 'Empty'),
+      sub: !form.instructions.trim()
+        ? t('agent_orchestrator.authoring.slots.instructionsRequired', 'Instructions required')
+        : form.instructions.length > 32_768
+          ? t('agent_orchestrator.authoring.slots.instructionsTooLong', 'Too long (max 32,768 chars)')
+          : tokens.instructionsCostPerRunUsd !== null
+            ? t('agent_orchestrator.authoring.slots.costPerRun', '{cost} / run', {
+                cost: formatUsdEstimate(tokens.instructionsCostPerRunUsd),
+              })
+            : t('agent_orchestrator.authoring.slots.encrypted', 'Encrypted at rest'),
       configured: instructionsOk,
       error: !instructionsOk,
     },

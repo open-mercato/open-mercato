@@ -565,6 +565,8 @@
   "agent_orchestrator.authoring.slots.fromOutcome": "From outcome",
   "agent_orchestrator.authoring.slots.identity": "Identity",
   "agent_orchestrator.authoring.slots.instructions": "Instructions",
+  "agent_orchestrator.authoring.slots.instructionsRequired": "Instructions required",
+  "agent_orchestrator.authoring.slots.instructionsTooLong": "Too long (max 32,768 chars)",
   "agent_orchestrator.authoring.slots.invalidJson": "Invalid JSON",
   "agent_orchestrator.authoring.slots.model": "Model",
   "agent_orchestrator.authoring.slots.modelMissingMedia": "Model lacks: {media}",
