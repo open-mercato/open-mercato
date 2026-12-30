@@ -251,7 +251,7 @@ describe('assisted_selling.thread.open', () => {
     const { em } = makeFakeEm()
     const cartService = makeCartService(activeCart)
     const error = await rejection(openThreadCommand.execute({ ...baseInput, tenantId: OTHER_ORG_ID }, makeCtx({ em, cartService })))
-    expect(error.status).toBe(403)
+    expect(error.status).toBe(404)
     expect(cartService.getForOrganizations).not.toHaveBeenCalled()
   })
 

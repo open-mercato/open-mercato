@@ -43,7 +43,7 @@ test('production Dockerfile avoids duplicating the generated Next output layer',
   )
   assert.match(
     dockerfile,
-    /COPY --from=builder \/app\/apps\/mercato\/\.mercato\/generated \.\/apps\/mercato\/\.mercato\/generated/,
+    /COPY --chown=1001:1001 --from=builder \/app\/apps\/mercato\/\.mercato\/generated \.\/apps\/mercato\/\.mercato\/generated/,
   )
   assert.doesNotMatch(
     dockerfile,

@@ -28,6 +28,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
+  type WorkflowBranchInstanceStatus,
   WorkflowDefinition,
   StepInstance,
   UserTask,
@@ -68,7 +69,18 @@ export interface ResumeBranchOptions {
   /** Step instance to exit (the paused step's instance) before the branch advances past it. */
   exitStepInstanceId?: string | null
   exitOutput?: any
+  /** When true and `exitStepInstanceId` is provided, refuse to resume if no matching ACTIVE step exists. */
+  requireActiveExitStep?: boolean
+  /** Optional `StepInstance.stepType` filter applied when loading `exitStepInstanceId`. */
+  expectedStepType?: string
+  /** Branch statuses eligible to resume (defaults to `['PAUSED', 'WAITING_FOR_ACTIVITIES']`). */
+  expectedBranchStatuses?: WorkflowBranchInstanceStatus[]
 }
+
+const DEFAULT_RESUMABLE_BRANCH_STATUSES: WorkflowBranchInstanceStatus[] = [
+  'PAUSED',
+  'WAITING_FOR_ACTIVITIES',
+]
 
 export interface ActiveForkMetadata {
   forkStepId: string
@@ -145,77 +157,42 @@ async function findForkBranches(
   return branches.filter((branch) => allowedIds.has(branch.id))
 }
 
-async function executeConditionalBranchUpdate(
-  em: EntityManager,
-  sql: string,
-  params: unknown[],
-): Promise<number> {
-  const result = (await (em as unknown as PostgreSqlEntityManager).execute(sql, params, 'run')) as
-    | { affectedRows?: number; rowCount?: number }
-    | undefined
-  return result?.affectedRows ?? result?.rowCount ?? 0
-}
-
 /**
- * Resume a single paused/waiting branch atomically: verify the parent instance
- * is FORKED, the branch is PAUSED/WAITING_FOR_ACTIVITIES, and (when provided)
- * `exitStepInstanceId` is still an ACTIVE StepInstance of this branch. Then
- * optionally merge data into its namespace, exit its paused step instance, and
- * mark it ACTIVE.
+ * Resume a single paused/waiting branch: lock the parent instance and branch
+ * row (strictly `WorkflowInstance` -> `WorkflowBranchInstance` -> `StepInstance`
+ * to match the executor lock order), optionally merge data into its namespace,
+ * exit its paused step instance, and mark it ACTIVE. The caller then re-enters
+ * `executeWorkflow` (FORKED mode) so the interleaved loop advances the branch
+ * and, if it is the last to arrive, fires the JOIN.
  *
- * Idempotent: a stale or re-delivered signal/timer/task on an already-ACTIVE,
- * moved-on, or terminal branch returns false without mutating branch state.
+ * Idempotent: concurrent or stale re-deliveries of a signal/timer/task on an
+ * already-ACTIVE, advanced, or terminal branch/instance are no-ops returning
+ * `false`.
  */
 export async function resumeBranch(
   em: EntityManager,
   options: ResumeBranchOptions,
 ): Promise<boolean> {
-  const now = new Date()
-  const hasSqlExecute = typeof (em as { execute?: unknown }).execute === 'function'
+  const allowedStatuses = options.expectedBranchStatuses ?? DEFAULT_RESUMABLE_BRANCH_STATUSES
 
-  if (hasSqlExecute) {
-    const params: unknown[] = [
-      now,
-      options.branchInstanceId,
-      options.instanceId,
-      options.tenantId,
-      options.organizationId,
-      options.instanceId,
-      options.tenantId,
-      options.organizationId,
-    ]
-    let stepCheckSql = ''
-    if (options.exitStepInstanceId) {
-      stepCheckSql = `
-        and exists (
-          select 1 from step_instances
-          where id = ? and workflow_instance_id = ? and branch_instance_id = ?
-            and tenant_id = ? and organization_id = ? and status = 'ACTIVE'
-        )`
-      params.push(
-        options.exitStepInstanceId,
-        options.instanceId,
-        options.branchInstanceId,
-        options.tenantId,
-        options.organizationId,
-      )
+  const run = async (trx: EntityManager): Promise<boolean> => {
+    // Lock parent instance first to keep lock order identical to `executeWorkflow`,
+    // `resumeBranchAfterActivities`, `condition-handler`, and `completeWorkflow('CANCELLED')`,
+    // and to wait for in-flight fork/pause transactions before checking branch status.
+    const instance = await trx.findOne(
+      WorkflowInstance,
+      {
+        id: options.instanceId,
+        tenantId: options.tenantId,
+        organizationId: options.organizationId,
+      },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+    )
+    if (!instance || instance.status !== 'FORKED') {
+      return false
     }
 
-    const claimed = await executeConditionalBranchUpdate(
-      em,
-      `update workflow_branch_instances
-          set status = 'ACTIVE', pending_transition = null, updated_at = ?
-        where id = ? and workflow_instance_id = ? and tenant_id = ? and organization_id = ?
-          and status in ('PAUSED', 'WAITING_FOR_ACTIVITIES')
-          and exists (
-            select 1 from workflow_instances
-            where id = ? and tenant_id = ? and organization_id = ? and status = 'FORKED'
-          )${stepCheckSql}`,
-      params,
-    )
-    if (claimed === 0) return false
-
-    const branch = await em.findOne(
+    const branch = await trx.findOne(
       WorkflowBranchInstance,
       {
         id: options.branchInstanceId,
@@ -223,93 +200,63 @@ export async function resumeBranch(
         tenantId: options.tenantId,
         organizationId: options.organizationId,
       },
-      { refresh: true },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
     )
-    if (branch) {
-      if (options.contextMerge) {
-        branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
-      }
-      branch.status = 'ACTIVE'
-      branch.pendingTransition = null
-      branch.updatedAt = now
+
+    if (!branch) return false
+    if (!allowedStatuses.includes(branch.status)) {
+      // Already active or terminal — re-delivery; nothing to do.
+      return false
     }
 
+    let stepInstance: StepInstance | null = null
     if (options.exitStepInstanceId) {
-      const stepInstance = await em.findOne(StepInstance, {
-        id: options.exitStepInstanceId,
-        workflowInstanceId: options.instanceId,
-        branchInstanceId: options.branchInstanceId,
-        tenantId: options.tenantId,
-        organizationId: options.organizationId,
-        status: 'ACTIVE',
-      })
-      if (stepInstance) {
-        await stepHandler.exitStep(em, stepInstance, options.exitOutput)
+      stepInstance = await trx.findOne(
+        StepInstance,
+        {
+          id: options.exitStepInstanceId,
+          workflowInstanceId: options.instanceId,
+          branchInstanceId: options.branchInstanceId,
+          tenantId: options.tenantId,
+          organizationId: options.organizationId,
+          status: 'ACTIVE',
+          ...(options.expectedStepType ? { stepType: options.expectedStepType } : {}),
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (options.requireActiveExitStep !== false && !stepInstance) {
+        return false
       }
     }
 
-    await em.flush()
+    const now = new Date()
+    if (options.contextMerge) {
+      branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
+    }
+
+    if (stepInstance) {
+      await stepHandler.exitStep(trx, stepInstance, options.exitOutput)
+    }
+
+    branch.status = 'ACTIVE'
+    branch.pendingTransition = null
+    branch.updatedAt = now
+    await trx.flush()
+
     return true
   }
 
-  // Fallback path for non-SQL EntityManager doubles in unit tests
-  const parentInstance = await em.findOne(WorkflowInstance, {
-    id: options.instanceId,
-    tenantId: options.tenantId,
-    organizationId: options.organizationId,
-  })
-  if (parentInstance && parentInstance.status !== 'FORKED') {
-    return false
+  const transactionalEm = em as EntityManager & {
+    isInTransaction?: () => boolean
+    transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
   }
-
-  const branch = await em.findOne(
-    WorkflowBranchInstance,
-    {
-      id: options.branchInstanceId,
-      workflowInstanceId: options.instanceId,
-      tenantId: options.tenantId,
-      organizationId: options.organizationId,
-    },
-    { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
-  )
-
-  if (!branch) return false
-  if (branch.status !== 'PAUSED' && branch.status !== 'WAITING_FOR_ACTIVITIES') {
-    // Already active or terminal — re-delivery; nothing to do.
-    return false
+  if (typeof transactionalEm.isInTransaction === 'function' && transactionalEm.isInTransaction()) {
+    return run(em)
   }
-
-  let stepToExit: StepInstance | null = null
-  if (options.exitStepInstanceId) {
-    stepToExit = await em.findOne(StepInstance, {
-      id: options.exitStepInstanceId,
-      workflowInstanceId: options.instanceId,
-      branchInstanceId: options.branchInstanceId,
-      tenantId: options.tenantId,
-      organizationId: options.organizationId,
-      status: 'ACTIVE',
-    })
-    if (!stepToExit) {
-      // Stale delivery for an earlier/already-exited step — do NOT resume a
-      // branch that may now be parked on a later wait step.
-      return false
-    }
+  if (typeof transactionalEm.transactional === 'function') {
+    return transactionalEm.transactional(run)
   }
-
-  if (options.contextMerge) {
-    branch.contextNamespace = { ...(branch.contextNamespace || {}), ...options.contextMerge }
-  }
-
-  if (stepToExit) {
-    await stepHandler.exitStep(em, stepToExit, options.exitOutput)
-  }
-
-  branch.status = 'ACTIVE'
-  branch.pendingTransition = null
-  branch.updatedAt = now
-  await em.flush()
-
-  return true
+  return run(em)
 }
 
 interface ParallelContext {

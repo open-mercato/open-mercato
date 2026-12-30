@@ -98,6 +98,7 @@ export type ErasureExecutorDeps = {
   resolveHandler?: (dataClass: RegisteredPrivacyClass) => PrivacyOperationHandler | null
   now?: () => Date
   config?: DataExitRuntimeConfig
+  verifyPreflightTargets?: () => Promise<SubjectErasurePreviewBlocker[]>
   beginEffects?: (checkpoint: DataExitErasureCheckpoint) => Promise<boolean>
   ownerReceiptTransaction?: (receiptId: string) => PrivacyEraseReceiptTransaction
   onCheckpoint?: (state: {
@@ -424,7 +425,40 @@ export async function executeSubjectErasure(
     Object.keys(checkpoint.ownerReceipts?.erase ?? {}).length ||
     Object.keys(checkpoint.ownerReceipts?.lock ?? {}).length,
   )
-  if (!hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0) {
+  const isFreshRun =
+    !hasOwnerReceipts && !checkpoint.domainEffectsCommitted && checkpoint.lockedSubjects.length === 0
+  const authUserRoots = ordered.roots.filter((dc) => dc.subjectKinds.includes('auth:user'))
+  const authUserTargetsPending =
+    authUserRoots.length > 0
+      ? authUserRoots.some((dc) => itemStates.get(strategyIdForClass(dc.id))?.status !== 'done')
+      : ordered.dependants.some(
+          (dc) =>
+            (dc.subjectKinds.includes('auth:user') || (dc.identifierKinds ?? []).includes('user_id')) &&
+            itemStates.get(strategyIdForClass(dc.id))?.status !== 'done',
+        )
+
+  if (!hasCoverageGap && deps.verifyPreflightTargets && (isFreshRun || authUserTargetsPending)) {
+    const targetAuthBlockers = await deps.verifyPreflightTargets()
+    if (targetAuthBlockers.length > 0) {
+      const effectsStarted = !isFreshRun || checkpoint.effectsStarted === true
+      const items = orderedItemArray()
+      return {
+        status: effectsStarted ? 'incomplete' : 'refused',
+        items,
+        checkpoint,
+        scrubbedSubjectRequest: effectsStarted ? null : scrubSubjectRequestPii(input.subjectRequest),
+        report: null,
+        reportExpiresAt: effectsStarted ? erasureReportExpiry(config, nowFn()) : null,
+        blockers: targetAuthBlockers,
+        errorCode: 'erasure_refused_preflight',
+        totals: effectsStarted
+          ? summarizeTotals(items, checkpoint)
+          : { deleted: 0, anonymized: 0, retained: 0, files: 0, records: 0 },
+      }
+    }
+  }
+
+  if (isFreshRun) {
     const preflight = await previewSubjectErasure(
       {
         container: deps.container,

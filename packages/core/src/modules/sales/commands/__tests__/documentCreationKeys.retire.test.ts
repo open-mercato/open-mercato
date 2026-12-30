@@ -149,7 +149,7 @@ describe('sales.documents.retire_creation_key', () => {
       auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
     } as unknown as CommandRuntimeContext
     await expect(handler.execute({ ...input, tenantId: 'cccccccc-cccc-4ccc-8ccc-000000000000' }, scoped))
-      .rejects.toMatchObject({ status: 403 })
+      .rejects.toMatchObject({ status: 404 })
     await expect(handler.execute({ ...input, organizationId: 'cccccccc-cccc-4ccc-8ccc-000000000001' }, scoped))
       .rejects.toMatchObject({ status: 403 })
     expect(harness.em.fork).not.toHaveBeenCalled()

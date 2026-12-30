@@ -74,7 +74,7 @@ describe('thread lookup shared by every action', () => {
   it('refuses a cross-tenant input', async () => {
     const store = createActionStore({ threads: [thread(THREAD_ID)] })
     const error = await rejection(joinThreadCommand.execute({ ...input, tenantId: TENANT_B }, makeActionCtx({ em: store.em })))
-    expect(error.status).toBe(403)
+    expect(error.status).toBe(404)
   })
 
   it('checks the feature in the thread organization, not the caller selected one, and accepts wildcards', async () => {

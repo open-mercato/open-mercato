@@ -113,6 +113,7 @@ describeWithPostgres('data_exit subject erasure CLI operator persistence', () =>
     container.register({
       em: asValue(em),
       rbacService: asValue({
+        loadAcl: async () => ({ isSuperAdmin: true, features: ['*'], organizations: null }),
         resolveFeatureOrganizationAccess: async () => ({
           unrestricted: true,
           filterOrganizationIds: (organizations: Array<{ id: string }>) => organizations.map(({ id }) => id),
