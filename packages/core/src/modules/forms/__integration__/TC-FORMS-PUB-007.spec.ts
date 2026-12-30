@@ -4,6 +4,7 @@ import {
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   createDistributionFixture,
   createInvitationsFixture,
@@ -28,6 +29,7 @@ const STAFF_ONLY_HELP = 'Confidential staff rubric — must never appear on part
  * Source: issue #14633.
  */
 test.describe('TC-FORMS-PUB-007: public form links omit staff-only fields', () => {
+  useRaisedExternalEmailBudget()
   test('open link, sign-in link, and participant invitation omit staff-only fields while admin invitation includes them', async ({
     request,
   }) => {

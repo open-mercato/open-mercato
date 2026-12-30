@@ -5,6 +5,7 @@ import {
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import {
   createDistributionFixture,
   createInvitationsFixture,
@@ -30,6 +31,7 @@ import {
  * the link can call it — so it must not echo the recipient's email or name.
  */
 test.describe('TC-FORMS-INV-011: invitation redemption end to end', () => {
+  useRaisedExternalEmailBudget()
   test('resolves the token, starts, autosaves, submits and advances the invitation status', async ({ request }) => {
     test.setTimeout(180_000)
 

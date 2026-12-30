@@ -1,9 +1,22 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { z } from 'zod'
+import {
+  EXTERNAL_EMAIL_BUDGET_SERVICE,
+  type ExternalEmailBudgetService,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { FormDistribution, FormInvitation } from '../data/entities'
 import {
   invitationCreateCommandSchema,
@@ -31,6 +44,97 @@ import {
 import { DISTRIBUTION_CACHE_TAGS } from './distribution'
 
 export const FORM_INVITATION_RESOURCE_KIND = 'forms.invitation'
+
+const logger = createLogger('forms').child({ component: 'invitation-commands' })
+const budgetSubjectSchema = z.string().uuid()
+
+function resolveBudgetSubjectId(ctx: CommandRuntimeContext): string | null {
+  const auth = ctx.auth
+  if (!auth) return null
+  const rawSubject = auth.isApiKey ? (auth.userId ?? auth.keyId) : auth.sub
+  const parsed = budgetSubjectSchema.safeParse(rawSubject)
+  return parsed.success ? parsed.data : null
+}
+
+/**
+ * Group recipient emails into reservation waves so all distinct addresses in a
+ * single request reserve atomically in one budget call while repeated addresses
+ * in the same batch each consume an additional hourly window slot (preventing
+ * duplicate-recipient mail amplification in one bulk request).
+ */
+function buildRecipientBudgetWaves(recipients: readonly string[]): string[][] {
+  const occurrenceCounts = new Map<string, number>()
+  const waves: string[][] = []
+  for (const rawEmail of recipients) {
+    const email = rawEmail.trim()
+    if (!email) continue
+    const key = email.toLowerCase()
+    const waveIndex = occurrenceCounts.get(key) ?? 0
+    occurrenceCounts.set(key, waveIndex + 1)
+    if (!waves[waveIndex]) waves[waveIndex] = []
+    waves[waveIndex].push(email)
+  }
+  return waves
+}
+
+function extractBudgetResponseHeaders(response: Response): Headers {
+  const headers = new Headers()
+  response.headers.forEach((value, key) => {
+    const normalized = key.toLowerCase()
+    if (normalized === 'content-type' || normalized === 'content-length') return
+    headers.set(key, value)
+  })
+  return headers
+}
+
+async function reserveInvitationExternalEmailBudget(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  recipients: readonly string[],
+): Promise<void> {
+  const waves = buildRecipientBudgetWaves(recipients)
+  if (waves.length === 0) return
+
+  const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+  const userId = resolveBudgetSubjectId(ctx)
+  if (!budget || !userId) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(503, {
+      error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+    })
+  }
+
+  for (const wave of waves) {
+    let budgetResponse: Response | null
+    try {
+      budgetResponse = await budget.reserve({ tenantId, userId }, wave)
+    } catch (error) {
+      logger.error('forms.invitation external email budget check failed', { err: error, tenantId })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'forms',
+          code: 'forms.invitation_email_budget_failed',
+          attributes: { tenantId },
+        })
+      } catch (reportFailure) {
+        logger.warn('forms.invitation budget error report failed', { err: reportFailure })
+      }
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+      })
+    }
+    if (budgetResponse) {
+      const parsedBody = await readJsonSafe<unknown>(budgetResponse.clone(), {})
+      const body = parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
+        ? parsedBody as Record<string, unknown>
+        : { error: RATE_LIMIT_UNAVAILABLE_FALLBACK }
+      throw new CrudHttpError(budgetResponse.status, body, {
+        headers: extractBudgetResponseHeaders(budgetResponse),
+      })
+    }
+  }
+}
 
 // ----------------------------------------------------------------------------
 // Snapshots + undo payloads
@@ -138,6 +242,15 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
     )
 
     const isPersonal = distribution.mode === 'personal'
+    if (isPersonal) {
+      const emailableRecipients = parsed.recipients
+        .map((recipient) => recipient.email?.trim() ?? '')
+        .filter((email) => email.length > 0)
+      if (emailableRecipients.length > 0) {
+        await reserveInvitationExternalEmailBudget(ctx, parsed.tenantId, emailableRecipients)
+      }
+    }
+
     const now = new Date()
     const ttlSeconds = getInvitationTokenTtlSeconds()
 
@@ -294,6 +407,8 @@ const sendInvitationCommand: CommandHandler<FormInvitationSendCommandInput, { in
       throw new CrudHttpError(422, { error: 'forms.errors.invitation_no_email' })
     }
 
+    await reserveInvitationExternalEmailBudget(ctx, parsed.tenantId, [recipientEmail])
+
     if (invitation.status === 'pending' || invitation.status === 'opened') {
       invitation.status = 'sent'
     }
@@ -306,6 +421,7 @@ const sendInvitationCommand: CommandHandler<FormInvitationSendCommandInput, { in
       invitationId: invitation.id,
       distributionId: invitation.distributionId,
       source: 'send',
+      budgetReserved: true,
     }, { tenantId: invitation.tenantId, organizationId: invitation.organizationId })
 
     await invalidateFormsCacheTags(ctx, [

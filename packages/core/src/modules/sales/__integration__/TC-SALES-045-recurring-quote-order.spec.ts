@@ -4,6 +4,7 @@ import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 /**
  * TC-SALES-045 — recurrence on quotes and orders (spec 2026-10-21-sales-recurring-orders, phase 1).
@@ -99,6 +100,7 @@ async function quoteRecurrenceRowCount(quoteId: string): Promise<number> {
 const orderLine = { currencyCode: 'USD', name: 'QA TC-SALES-045 service', quantity: 1, unitPriceNet: 50, unitPriceGross: 61.5, taxRate: 23 }
 
 test.describe('TC-SALES-045 recurrence on quotes and orders', () => {
+  useRaisedExternalEmailBudget()
   test('creates, replaces and removes a quote recurrence', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const startsOn = isoDayFromToday(30)
