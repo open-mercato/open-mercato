@@ -364,6 +364,7 @@
   "checkout.notifications.renderer.viewLink": "Ver enlace de pago",
   "checkout.notifications.renderer.viewTransaction": "Ver transacción",
   "checkout.notifications.transaction.completed.body": "{customerName} pagó {amount} {currency}.",
+  "checkout.notifications.transaction.completed.bodyAnonymous": "Un cliente pagó {amount} {currency}.",
   "checkout.notifications.transaction.completed.title": "Pago completado",
   "checkout.notifications.transaction.failed.body": "Falló un pago de {amount} {currency}.",
   "checkout.notifications.transaction.failed.title": "Pago fallido",
