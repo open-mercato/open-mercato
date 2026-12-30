@@ -11,23 +11,21 @@ Use this digest after app call sites and generated facts identify a named framew
 - `captureAfter(input, result, ctx)` can capture the after snapshot.
 - `buildLog({ input, result, ctx, snapshots })` returns action-log metadata; returning `null` or `skipLog` suppresses a normal log entry.
 - `undo({ input, ctx, logEntry })` and `redo(...)` are only valid when the handler owns a reversible contract. Undo payload is stored under `commandPayload`, not `logEntry.payload`; use the shared undo extractor.
-- `replayAuthorization` is **mandatory and fail-closed** on every handler that defines `undo`: `CommandBus` denies undo and redo with HTTP `403 Forbidden` whenever `replayAuthorization` is omitted. Declare `{ features: [...] }` (or split `undoFeatures`/`redoFeatures`/`selfUndoFeatures`, `requireSuperAdmin`, `tenantWide`, `resolveScope`, `{ custom: true }` with `authorizeReplay`, or `{ deny: true }` for intentionally non-replayable commands) so replay enforces the same live RBAC and tenant/organization boundaries as the mutation route.
+- `replayAuthorization` is mandatory and fail-closed whenever `undo` is defined (`CommandBus` rejects undo/redo with `403` if omitted): declare `{ features }`, split `undoFeatures`/`redoFeatures`/`selfUndoFeatures`, `requireSuperAdmin`/`tenantWide`/`resolveScope`, `{ custom: true }` with `authorizeReplay`, or `{ deny: true }`.
 
-`CommandRuntimeContext` carries authentication, selected organization scope, the DI container, optional request and sync origin, bulk-import suppression, and an optional `transactionalEm`. A handler must preserve this scope and reuse `transactionalEm` when supplied instead of opening an independent transaction.
+`CommandRuntimeContext` carries auth, selected org scope, DI container, optional request/sync origin, bulk-import suppression, and optional `transactionalEm`. Preserve this scope and reuse `transactionalEm` when supplied instead of opening a separate transaction.
 
-[The command registry and `registerCommand`](../../node_modules/@open-mercato/shared/src/lib/commands/registry.ts) own handler discovery. Register through the normal `commands.ts` discovery surface. IDs are global and stable: duplicates throw outside development; development permits HMR replacement. Never silently replace a production ID or call registry internals from a module.
+[The command registry and `registerCommand`](../../node_modules/@open-mercato/shared/src/lib/commands/registry.ts) own discovery via `commands.ts`. IDs are global and stable: duplicates throw outside dev (dev allows HMR replacement). Never replace production IDs or call registry internals.
 
 ## Atomic CRUD command writes
 
-[`runCrudCommandWrite`](../../node_modules/@open-mercato/shared/src/lib/commands/runCrudCommandWrite.ts) is the command-owned persistence seam for CRUD-backed handlers. It:
+[`runCrudCommandWrite`](../../node_modules/@open-mercato/shared/src/lib/commands/runCrudCommandWrite.ts) is the command-owned persistence seam for CRUD handlers: it resolves/reuses an entity manager, wraps phases in transactional-by-default `withAtomicFlush`, applies custom fields after durable phases, and runs `sideEffect()` for CRUD/index work.
 
-It resolves or reuses an entity manager; passes all phases through transactional-by-default `withAtomicFlush`; applies custom fields after durable phases; and emits configured CRUD/index side effects from `sideEffect()`.
-
-Every phase must use the callback's entity manager. Set `transaction: false` only when an enclosing transaction already provides the atomic boundary. `sideEffect()` must return the final entity and stable identifiers after phases have completed. Commands using this helper own generic event/reindex emission; their route must not repeat it.
+Every phase must use the callback's entity manager; set `transaction: false` only inside an existing transaction. `sideEffect()` returns the final entity and stable IDs after phases finish. Commands using it own generic event/reindex emission; routes must not repeat it.
 
 ## `makeCrudRoute`
 
-[`makeCrudRoute`](../../node_modules/@open-mercato/shared/src/lib/crud/factory.ts) is the installed HTTP factory. Its `metadata.GET/POST/PUT/DELETE` gates authentication, immutable feature requirements, and rate limits per method. The factory also retains tenant/organization selection checks, interceptors, mutation guards, synchronous before/after lifecycle subscribers, response shaping, command operation headers, and errors. Command-backed actions extend that envelope; they do not replace it.
+[`makeCrudRoute`](../../node_modules/@open-mercato/shared/src/lib/crud/factory.ts) is the installed HTTP factory. `metadata.GET/POST/PUT/DELETE` gates auth, immutable features, and rate limits per method; the factory also enforces tenant/org selection, interceptors, mutation guards, sync before/after lifecycle subscribers, response shaping, operation headers, and errors. Command-backed actions extend that envelope.
 
 ORM defaults are `id`, `organizationId`, `tenantId`, and `deletedAt`; `null` disables an automatic field. Do not disable scope merely because a handler checks it too. With the specialized read-only `omitAutomaticTenantOrgScope`, `buildFilters` must encode all visibility and fail closed; update/delete scoping remains automatic.
 
