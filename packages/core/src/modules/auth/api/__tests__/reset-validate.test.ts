@@ -1,6 +1,7 @@
 /** @jest-environment node */
 const mockIsPasswordResetTokenValid = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
+let mockRateLimiterService: unknown = null
 
 const mockContainer = {
   resolve: jest.fn((name: string) => {
@@ -11,6 +12,16 @@ const mockContainer = {
   }),
 }
 
+jest.mock('@open-mercato/core/bootstrap', () => ({
+  getCachedRateLimiterService: () => mockRateLimiterService,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? '',
+  })),
+}))
+
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
 }))
@@ -20,10 +31,11 @@ jest.mock('@open-mercato/core/modules/auth/lib/rateLimitCheck', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/ratelimit/config', () => ({
-  readEndpointRateLimitConfig: jest.fn(() => ({})),
+  readEndpointRateLimitConfig: jest.fn((_prefix: string, defaults: Record<string, unknown>) => ({ ...defaults })),
 }))
 
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers'),
   rateLimitErrorSchema: {},
 }))
 
@@ -92,5 +104,55 @@ describe('POST /api/auth/reset/validate', () => {
 
     expect(res.status).toBe(429)
     expect(mockIsPasswordResetTokenValid).not.toHaveBeenCalled()
+  })
+
+  test('at trustProxyDepth=0, invented-token probes do not lock out validating a genuine reset link (#14949)', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>(
+      '@open-mercato/shared/lib/ratelimit/service',
+    )
+    const actual = jest.requireActual<typeof import('@open-mercato/core/modules/auth/lib/rateLimitCheck')>(
+      '@open-mercato/core/modules/auth/lib/rateLimitCheck',
+    )
+    const originalEnv = process.env
+    process.env = {
+      ...originalEnv,
+      OM_INTEGRATION_TEST: 'false',
+      OM_TEST_AUTH_RATE_LIMIT_MODE: '',
+      RATE_LIMIT_ENABLED: 'true',
+      RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS: '0',
+    }
+    mockRateLimiterService = new RateLimiterService({
+      enabled: true,
+      strategy: 'memory',
+      keyPrefix: 'reset-validate-depth0-test',
+      trustProxyDepth: 0,
+    })
+    mockCheckAuthRateLimit.mockImplementation((args: Parameters<typeof actual.checkAuthRateLimit>[0]) =>
+      actual.checkAuthRateLimit(args),
+    )
+    mockIsPasswordResetTokenValid.mockImplementation(async (token: string) => token === 'genuine-validate-token-123456')
+
+    try {
+      for (let i = 0; i < 12; i += 1) {
+        const res = await POST(makeValidateRequest(`invented-validate-${i}-aaaaaa`))
+        expect(res.status).toBe(200)
+        expect(await res.json()).toEqual({ ok: true, valid: false })
+      }
+
+      const genuineRes = await POST(makeValidateRequest('genuine-validate-token-123456'))
+      expect(genuineRes.status).toBe(200)
+      expect(await genuineRes.json()).toEqual({ ok: true, valid: true })
+
+      // Same token still hits 429 on attempt #11
+      const repeatedToken = 'repeated-validate-token-99999'
+      for (let i = 0; i < 10; i += 1) {
+        expect((await POST(makeValidateRequest(repeatedToken))).status).toBe(200)
+      }
+      expect((await POST(makeValidateRequest(repeatedToken))).status).toBe(429)
+    } finally {
+      await (mockRateLimiterService as { destroy: () => Promise<void> }).destroy()
+      mockRateLimiterService = null
+      process.env = originalEnv
+    }
   })
 })

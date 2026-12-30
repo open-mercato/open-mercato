@@ -1600,6 +1600,25 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
     expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
   })
 
+  test('with trustProxyDepth=0, 26 sign-ins with invented emails do not lock out a new browser signing in with another email (#14949)', async () => {
+    process.env.RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS = '0'
+    installRealRateLimiter(0)
+
+    // Stranger floods login with 26 invented emails (exceeding LOGIN_IP=20)
+    for (let i = 0; i < 26; i += 1) {
+      const res = await POST(new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        body: makeFormData({ email: `invented-${i}-${randomUUID()}@example.invalid`, password: 'wrong-password' }),
+      }))
+      expect(res.status).toBe(401)
+    }
+
+    // Legitimate staff user on a brand-new browser (no om_rl_client cookie) still signs in with 200
+    const legit = await submitLogin('correct-password')
+    expect(legit.status).toBe(200)
+    expect(extractRateLimitCookie(legit)).toBeTruthy()
+  })
+
   test('with a trusted clientIp (trustProxyDepth=1), normal pre-auth IP+compound blocking is unchanged', async () => {
     installRealRateLimiter(1)
     const attackerHeaders = { 'x-forwarded-for': '198.51.100.25' }

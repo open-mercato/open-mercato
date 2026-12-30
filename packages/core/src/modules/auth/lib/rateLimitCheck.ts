@@ -23,6 +23,12 @@ import { resolveVerifiedRateLimitClientId } from '@open-mercato/core/modules/aut
 
 const logger = createLogger('auth')
 let warnedTrustProxyDepthZero = false
+const DEFAULT_DIRECT_MODE_SLOWDOWN_MS = 250
+const MAX_DIRECT_MODE_SLOWDOWN_STEPS = 4
+const MAX_DIRECT_MODE_SLOWDOWN_MS = 1000
+const DIRECT_MODE_BURST_WARN_INTERVAL_MS = 60_000
+const MAX_DIRECT_MODE_WARN_KEYS = 64
+const directModeBurstWarnedAt = new Map<string, number>()
 
 function warnTrustProxyDepthZeroOnce(trustProxyDepth: number): void {
   if (warnedTrustProxyDepthZero) return
@@ -42,6 +48,93 @@ function warnTrustProxyDepthZeroOnce(trustProxyDepth: number): void {
 /** @internal Reset the one-time trustProxyDepth=0 production warning flag in unit tests. */
 export function resetTrustProxyDepthWarning(): void {
   warnedTrustProxyDepthZero = false
+}
+
+/** @internal Reset throttled direct-mode burst warnings in unit tests. */
+export function resetDirectModeBurstWarning(): void {
+  directModeBurstWarnedAt.clear()
+}
+
+function resolveDirectModeSlowdownBaseMs(override?: number): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+    return Math.min(Math.floor(override), MAX_DIRECT_MODE_SLOWDOWN_MS)
+  }
+  const raw = process.env.RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS
+  if (raw !== undefined && raw.trim() !== '') {
+    const parsed = Number(raw)
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.min(Math.floor(parsed), MAX_DIRECT_MODE_SLOWDOWN_MS)
+    }
+  }
+  return DEFAULT_DIRECT_MODE_SLOWDOWN_MS
+}
+
+function computeDirectModeSlowdownDelayMs(
+  baseMs: number,
+  consumedPoints: number,
+  limitPoints: number,
+): number {
+  if (baseMs <= 0) return 0
+  const overage = Math.max(1, consumedPoints - limitPoints)
+  const step = Math.min(overage, MAX_DIRECT_MODE_SLOWDOWN_STEPS)
+  return Math.min(baseMs * step, MAX_DIRECT_MODE_SLOWDOWN_MS)
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function warnDirectModeBurstThrottled(
+  keyPrefix: string,
+  limit: number,
+  consumedPoints: number,
+  delayMs: number,
+): void {
+  const now = Date.now()
+  const lastWarned = directModeBurstWarnedAt.get(keyPrefix)
+  if (lastWarned !== undefined && now - lastWarned < DIRECT_MODE_BURST_WARN_INTERVAL_MS) {
+    return
+  }
+  if (!directModeBurstWarnedAt.has(keyPrefix) && directModeBurstWarnedAt.size >= MAX_DIRECT_MODE_WARN_KEYS) {
+    const oldestKey = directModeBurstWarnedAt.keys().next().value
+    if (oldestKey !== undefined) directModeBurstWarnedAt.delete(oldestKey)
+  }
+  directModeBurstWarnedAt.set(keyPrefix, now)
+  try {
+    logger.warn(
+      'Direct-mode auth rate-limit threshold exceeded across distinct identifiers; applying bounded slowdown instead of global lockout. Set RATE_LIMIT_TRUST_PROXY_DEPTH to your trusted reverse-proxy hop count if deployed behind a proxy.',
+      {
+        code: 'auth.rate_limit_direct_mode_burst',
+        keyPrefix,
+        limit,
+        consumedPoints,
+        delayMs,
+      },
+    )
+  } catch {
+    // Never let warning logs disrupt rate-limit checks.
+  }
+}
+
+function isSameRateLimitConfig(a: RateLimitConfig, b: RateLimitConfig): boolean {
+  return (
+    a.keyPrefix === b.keyPrefix
+    && a.points === b.points
+    && a.duration === b.duration
+    && a.blockDuration === b.blockDuration
+    && Boolean(a.requireShared) === Boolean(b.requireShared)
+  )
 }
 
 export interface CheckAuthRateLimitOptions {
@@ -67,6 +160,22 @@ export interface CheckAuthRateLimitOptions {
    * cannot lock out returning staff browsers (#10695, #13907).
    */
   bypassAccountLimitWithSignedClientCookie?: boolean
+  /**
+   * Controls what happens when no trusted client IP is available (`RATE_LIMIT_TRUST_PROXY_DEPTH=0`),
+   * `isolateByIdentifierWithoutTrustedIp` is true, an identifier is present, and the shared anonymous
+   * fallback quota (`global`) is exceeded across distinct identifiers:
+   * - `'block'` (default): hard-refuse with HTTP 429 once the shared `global` quota is full.
+   * - `'slowdown'`: enforce hard HTTP 429 pre-auth per identifier (`global:<identifierHash>` and
+   *   `identifier:global:<identifierHash>`, plus `accountConfig` when set), and when the shared
+   *   anonymous `global` threshold is exceeded across distinct identifiers, log a throttled warning
+   *   and apply a bounded progressive delay instead of locking out unrelated users (#14949).
+   */
+  directModeFallbackMode?: 'block' | 'slowdown'
+  /**
+   * Optional base delay in milliseconds per overflow step when `directModeFallbackMode === 'slowdown'`.
+   * Overrides `RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS` (default 250ms, capped at 1000ms). Set to `0` to disable delay.
+   */
+  directModeSlowdownDelayMs?: number
 }
 
 export interface CheckAuthRateLimitResult {
@@ -139,6 +248,71 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
     const compoundKey = options.compoundConfig && emailHash ? `${clientKey}:${emailHash}` : null
     const accountKey = accountConfig && emailHash ? emailHash : null
     const identifierFirst = !clientIp && !verifiedClientId && options.isolateByIdentifierWithoutTrustedIp
+    const useDirectModeSlowdown = Boolean(
+      identifierFirst
+      && compoundConfig
+      && compoundKey
+      && options.directModeFallbackMode === 'slowdown',
+    )
+    if (useDirectModeSlowdown && compoundConfig && compoundKey) {
+      const identifierError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)
+      if (failClosed && identifierError?.status === 503) return reportRateLimitOutage(identifierError)
+      if (identifierError) return { error: identifierError, compoundKey }
+
+      if ((options.ipCheck !== 'untrusted-only' || !clientIp) && !isSameRateLimitConfig(ipConfig, compoundConfig)) {
+        const ipError = await checkRateLimit(
+          rateLimiterService,
+          ipConfig,
+          `identifier:${compoundKey}`,
+          errorMessage,
+          ...enforcementOptions,
+        )
+        if (failClosed && ipError?.status === 503) return reportRateLimitOutage(ipError)
+        if (ipError) return { error: ipError, compoundKey }
+      }
+
+      if (accountConfig && accountKey && !bypassAccountLimit) {
+        const accountError = await checkRateLimit(rateLimiterService, accountConfig, accountKey, errorMessage, ...enforcementOptions)
+        if (failClosed && accountError?.status === 503) return reportRateLimitOutage(accountError)
+        if (accountError) return { error: accountError, compoundKey, accountKey }
+      }
+
+      // Cross-account burst monitor: never globally locks out unrelated identifiers at
+      // trustProxyDepth=0, while still detecting cross-account spraying, warning operators,
+      // and applying a bounded progressive slowdown (#14949).
+      if (typeof rateLimiterService.consume === 'function') {
+        let fallbackResult: Awaited<ReturnType<typeof rateLimiterService.consume>> | null = null
+        try {
+          fallbackResult = await rateLimiterService.consume(clientKey, ipConfig)
+        } catch (error) {
+          if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
+          reportTelemetryError(error, { module: 'auth', code: 'auth.fallback_rate_limit_consume_failed' })
+        }
+        if (fallbackResult) {
+          if (failClosed && fallbackResult.degraded) {
+            return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
+          }
+          if (!fallbackResult.allowed) {
+            const baseMs = resolveDirectModeSlowdownBaseMs(options.directModeSlowdownDelayMs)
+            const delayMs = computeDirectModeSlowdownDelayMs(baseMs, fallbackResult.consumedPoints, ipConfig.points)
+            warnDirectModeBurstThrottled(
+              ipConfig.keyPrefix ?? 'default',
+              ipConfig.points,
+              fallbackResult.consumedPoints,
+              delayMs,
+            )
+            await waitWithAbort(delayMs, options.req.signal)
+          }
+        }
+      } else if (failClosed) {
+        return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
+      }
+
+      return options.accountConfig
+        ? { error: null, compoundKey, accountKey }
+        : { error: null, compoundKey }
+    }
+
     let fallbackConsumed = false
     if (identifierFirst && compoundConfig && compoundKey) {
       const fallbackState = await rateLimiterService.get(clientKey, ipConfig).catch((error: unknown) => {
@@ -166,7 +340,10 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
       if (ipError) return { error: ipError, compoundKey: null }
     }
 
-    if (!identifierFirst && compoundConfig && compoundKey) {
+    const skipDuplicateTrustedCompound = Boolean(
+      clientIp && compoundConfig && isSameRateLimitConfig(ipConfig, compoundConfig),
+    )
+    if (!identifierFirst && !skipDuplicateTrustedCompound && compoundConfig && compoundKey) {
       const compoundError = await checkRateLimit(rateLimiterService, compoundConfig, compoundKey, errorMessage, ...enforcementOptions)
       if (failClosed && compoundError?.status === 503) return reportRateLimitOutage(compoundError)
       if (compoundError) return { error: compoundError, compoundKey }
@@ -178,9 +355,10 @@ export async function checkAuthRateLimit(options: CheckAuthRateLimitOptions): Pr
       if (accountError) return { error: accountError, compoundKey, accountKey }
     }
 
+    const returnedCompoundKey = skipDuplicateTrustedCompound ? null : compoundKey
     return options.accountConfig
-      ? { error: null, compoundKey, accountKey }
-      : { error: null, compoundKey }
+      ? { error: null, compoundKey: returnedCompoundKey, accountKey }
+      : { error: null, compoundKey: returnedCompoundKey }
   } catch (error) {
     if (failClosed) return reportRateLimitOutage(rateLimitUnavailableResponse(unavailableMessage))
     reportTelemetryError(error, { module: 'auth', code: 'auth.rate_limit_failed' })

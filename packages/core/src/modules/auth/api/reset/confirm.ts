@@ -26,8 +26,16 @@ export async function POST(req: Request) {
   const form = await req.formData()
   const token = String(form.get('token') ?? '')
   const password = String(form.get('password') ?? '')
-  // Rate limit by IP — checked before validation and DB work
-  const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: resetConfirmRateLimitConfig })
+  // Rate limit by trusted client IP, or per hashed token when no trusted proxy IP is available
+  // so invented-token floods cannot globally lock out genuine password resets (#14949).
+  const { error: rateLimitError } = await checkAuthRateLimit({
+    req,
+    ipConfig: resetConfirmRateLimitConfig,
+    compoundConfig: resetConfirmRateLimitConfig,
+    compoundIdentifier: token,
+    isolateByIdentifierWithoutTrustedIp: true,
+    directModeFallbackMode: 'slowdown',
+  })
   if (rateLimitError) return rateLimitError
   const parsed = confirmPasswordResetSchema.safeParse({ token, password })
   if (!parsed.success) return NextResponse.json({ ok: false, error: 'Invalid request' }, { status: 400 })

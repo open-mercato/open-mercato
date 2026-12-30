@@ -55,6 +55,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/emailHash', () => ({
 import {
   checkAuthRateLimit,
   resetAuthRateLimit,
+  resetDirectModeBurstWarning,
   resetTrustProxyDepthWarning,
 } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import {
@@ -80,6 +81,7 @@ function makeFakeService(overrides?: Partial<{ trustProxyDepth: number; delete: 
 beforeEach(() => {
   jest.clearAllMocks()
   resetTrustProxyDepthWarning()
+  resetDirectModeBurstWarning()
   mockResolveTranslations.mockResolvedValue({
     translate: (_key: string, fallback?: string) => fallback ?? '',
   })
@@ -183,6 +185,176 @@ describe('checkAuthRateLimit', () => {
     } finally {
       await service.destroy()
     }
+  })
+
+  it('prevents global lockout across invented identifiers in slowdown mode while still blocking same-identifier brute force (#14949)', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-regression', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    const options = {
+      req: makeRequest(),
+      ipConfig: { ...ipConfig, points: 3 },
+      compoundConfig: { ...compoundConfig, points: 2 },
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown' as const,
+      directModeSlowdownDelayMs: 0,
+    }
+    try {
+      // Exhaust the shared global threshold (3) using distinct invented identifiers
+      for (let i = 1; i <= 5; i += 1) {
+        const res = await checkAuthRateLimit({ ...options, compoundIdentifier: `invented-${i}@example.test` })
+        expect(res.error).toBeNull()
+      }
+
+      // Warning logged once (throttled) when cross-identifier traffic exceeded the shared threshold
+      expect(mockLoggerWarn).toHaveBeenCalledTimes(1)
+      expect(mockLoggerWarn).toHaveBeenCalledWith(
+        expect.stringContaining('RATE_LIMIT_TRUST_PROXY_DEPTH'),
+        expect.objectContaining({
+          code: 'auth.rate_limit_direct_mode_burst',
+          keyPrefix: 'login-ip',
+          limit: 3,
+        }),
+      )
+
+      // An unrelated legitimate identifier MUST still be allowed (not 429!)
+      const legitimate = await checkAuthRateLimit({ ...options, compoundIdentifier: 'legit@example.test' })
+      expect(legitimate.error).toBeNull()
+      expect(legitimate.compoundKey).toBe('global:hash_legit@example.test')
+
+      // Repeated attempts against the SAME identifier are still strictly blocked pre-auth at compoundConfig.points (2)
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'legit@example.test' })).error).toBeNull()
+      const blockedSame = await checkAuthRateLimit({ ...options, compoundIdentifier: 'legit@example.test' })
+      expect(blockedSame.error?.status).toBe(429)
+      expect(blockedSame.error?.headers.get('X-RateLimit-Limit')).toBe('2')
+      expect(blockedSame.error?.headers.get('Retry-After')).toMatch(/^[1-9]\d*$/)
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('enforces per-identifier ipConfig ceiling in slowdown mode when ipConfig.points < compoundConfig.points', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-ip-lower', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    const options = {
+      req: makeRequest(),
+      ipConfig: { ...ipConfig, points: 2 },
+      compoundConfig: { ...compoundConfig, points: 5 },
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown' as const,
+      directModeSlowdownDelayMs: 0,
+    }
+    try {
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'alpha@example.test' })).error).toBeNull()
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'alpha@example.test' })).error).toBeNull()
+      const blockedAlpha = await checkAuthRateLimit({ ...options, compoundIdentifier: 'alpha@example.test' })
+      expect(blockedAlpha.error?.status).toBe(429)
+      expect(blockedAlpha.error?.headers.get('X-RateLimit-Limit')).toBe('2')
+
+      // Another identifier is unaffected even though shared global has consumed 2 points
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'beta@example.test' })).error).toBeNull()
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'gamma@example.test' })).error).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('keeps blank-identifier floods blocked on global without locking out valid identifiers in slowdown mode', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-blank', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    const options = {
+      req: makeRequest(),
+      ipConfig: { ...ipConfig, points: 2 },
+      compoundConfig: { ...compoundConfig, points: 5 },
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown' as const,
+      directModeSlowdownDelayMs: 0,
+    }
+    try {
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: '' })).error).toBeNull()
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: '' })).error).toBeNull()
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: '' })).error?.status).toBe(429)
+
+      // Valid identifier still succeeds instead of being globally locked out
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'valid@example.test' })).error).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('applies bounded progressive delay and honors req.signal abort when slowdown threshold is exceeded', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-delay', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    try {
+      const baseOptions = {
+        ipConfig: { ...ipConfig, points: 1 },
+        compoundConfig: { ...compoundConfig, points: 5 },
+        isolateByIdentifierWithoutTrustedIp: true,
+        directModeFallbackMode: 'slowdown' as const,
+        directModeSlowdownDelayMs: 50,
+      }
+      expect((await checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'one@example.test' })).error).toBeNull()
+
+      const start = Date.now()
+      const delayed = await checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'two@example.test' })
+      expect(delayed.error).toBeNull()
+      expect(Date.now() - start).toBeGreaterThanOrEqual(30)
+
+      // Aborted signal resolves immediately without waiting for the slowdown timer
+      const controller = new AbortController()
+      controller.abort()
+      const abortStart = Date.now()
+      const aborted = await checkAuthRateLimit({
+        ...baseOptions,
+        directModeSlowdownDelayMs: 500,
+        req: new Request('http://localhost/api/auth/login', { method: 'POST', signal: controller.signal }),
+        compoundIdentifier: 'three@example.test',
+      })
+      expect(aborted.error).toBeNull()
+      expect(Date.now() - abortStart).toBeLessThan(200)
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('avoids duplicate key checks when ipConfig and compoundConfig are identical (e.g. reset-confirm token isolation)', async () => {
+    const tokenConfig: RateLimitConfig = { points: 5, duration: 300, keyPrefix: 'reset-confirm' }
+    mockGetCachedRateLimiterService.mockReturnValue(makeFakeService({ trustProxyDepth: 1 }))
+    mockGetClientIp.mockReturnValue('198.51.100.7')
+    mockCheckRateLimit.mockResolvedValue(null)
+
+    const trustedResult = await checkAuthRateLimit({
+      req: makeRequest(),
+      ipConfig: tokenConfig,
+      compoundConfig: tokenConfig,
+      compoundIdentifier: 'token-abc',
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown',
+      directModeSlowdownDelayMs: 0,
+    })
+
+    expect(trustedResult).toEqual({ error: null, compoundKey: null })
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(expect.anything(), tokenConfig, '198.51.100.7', expect.any(String))
   })
 
   it('still consumes the fallback quota when its preliminary read fails', async () => {

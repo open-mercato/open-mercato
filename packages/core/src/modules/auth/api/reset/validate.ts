@@ -15,8 +15,16 @@ const resetValidateRateLimitConfig = readEndpointRateLimitConfig('RESET_VALIDATE
 export async function POST(req: Request) {
   const form = await req.formData()
   const token = String(form.get('token') ?? '')
-  // Rate limit by IP — checked before validation and DB work
-  const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: resetValidateRateLimitConfig })
+  // Rate limit by trusted client IP, or per hashed token when no trusted proxy IP is available
+  // so invented-token floods cannot globally lock out genuine password-reset links (#14949).
+  const { error: rateLimitError } = await checkAuthRateLimit({
+    req,
+    ipConfig: resetValidateRateLimitConfig,
+    compoundConfig: resetValidateRateLimitConfig,
+    compoundIdentifier: token,
+    isolateByIdentifierWithoutTrustedIp: true,
+    directModeFallbackMode: 'slowdown',
+  })
   if (rateLimitError) return rateLimitError
   const parsed = validatePasswordResetTokenSchema.safeParse({ token })
   // A malformed token is reported as simply not valid: the caller learns nothing
