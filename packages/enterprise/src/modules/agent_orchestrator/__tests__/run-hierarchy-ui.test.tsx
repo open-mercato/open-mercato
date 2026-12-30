@@ -422,4 +422,44 @@ describe('AgentTracesPage — expandable parent-child rows and search preservati
       expect(screen.getByText('research.specialist')).toBeTruthy()
     })
   })
+
+  it('passes OPTIONAL_REQUEST_INIT on /metrics/overview and /agents so narrow trace viewers degrade gracefully on 403', async () => {
+    const parentRow = {
+      id: PARENT_ID,
+      agent_id: 'lead.coordinator',
+      status: 'ok',
+      created_at: '2026-12-20T10:00:00.000Z',
+      parent_run_id: null,
+      parentRunId: null,
+      childRunCount: 0,
+    }
+
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/agent_orchestrator/runs')) {
+        return { ok: true, status: 200, result: { items: [parentRow], total: 1 } }
+      }
+      if (url.startsWith('/api/agent_orchestrator/metrics/overview')) {
+        return { ok: false, status: 403, result: null }
+      }
+      if (url.startsWith('/api/agent_orchestrator/agents')) {
+        return { ok: false, status: 403, result: { items: [] } }
+      }
+      return { ok: true, status: 200, result: {} }
+    })
+
+    renderWithProviders(<AgentTracesPage />, { dict })
+
+    await waitFor(() => {
+      expect(screen.getByText('lead.coordinator')).toBeTruthy()
+    })
+
+    const overviewCall = apiCallMock.mock.calls.find(([url]) =>
+      typeof url === 'string' && url.startsWith('/api/agent_orchestrator/metrics/overview'),
+    )
+    const agentsCall = apiCallMock.mock.calls.find(([url]) =>
+      typeof url === 'string' && url === '/api/agent_orchestrator/agents',
+    )
+    expect(new Headers((overviewCall?.[1] as RequestInit | undefined)?.headers).get('x-om-forbidden-redirect')).toBe('0')
+    expect(new Headers((agentsCall?.[1] as RequestInit | undefined)?.headers).get('x-om-forbidden-redirect')).toBe('0')
+  })
 })

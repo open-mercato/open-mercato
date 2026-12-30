@@ -47,6 +47,7 @@ import {
 } from '../../components/tracesUrlFilters'
 import { REVIEW_DISPOSITION_VARIANT } from '../../components/trace/ReviewAcknowledgementDialog'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
+import { OPTIONAL_REQUEST_INIT } from '../../components/optionalRequest'
 import { reasoningOutputRelation, resolveRunReasoningTokens } from '../../lib/trace/runReasoningTokens'
 
 type RunsResponse = { items?: Array<Record<string, unknown>>; total?: number; totalPages?: number; totalIsCapped?: boolean }
@@ -258,10 +259,15 @@ export default function AgentTracesPage() {
         countProbe('errors'),
         countProbe('needs-review'),
         countProbe('not-applicable'),
-        apiCall<Record<string, unknown>>(`/api/agent_orchestrator/metrics/overview?window=${window}`),
-        apiCall<{ items?: Array<Record<string, unknown>> }>('/api/agent_orchestrator/agents', undefined, {
-          fallback: { items: [] },
-        }),
+        apiCall<Record<string, unknown>>(
+          `/api/agent_orchestrator/metrics/overview?window=${window}`,
+          OPTIONAL_REQUEST_INIT,
+        ),
+        apiCall<{ items?: Array<Record<string, unknown>> }>(
+          '/api/agent_orchestrator/agents',
+          OPTIONAL_REQUEST_INIT,
+          { fallback: { items: [] } },
+        ),
       ])
       if (cancelled) return
       if (!listCall.ok) {

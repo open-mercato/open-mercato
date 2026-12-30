@@ -790,8 +790,8 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                    <div className="min-w-0 max-w-full">
+                      <h1 className="text-2xl font-bold tracking-tight text-foreground [overflow-wrap:anywhere]">
                         <Link
                           href={`/backend/agents/${encodeURIComponent(run.agentId)}`}
                           className="underline-offset-4 hover:underline"
@@ -800,7 +800,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                           {agentLabel}
                         </Link>
                       </h1>
-                      {subtitle ? <p className="mt-0.5 font-mono text-sm text-muted-foreground">{subtitle}</p> : null}
+                      {subtitle ? <p className="mt-0.5 font-mono text-sm text-muted-foreground [overflow-wrap:anywhere]">{subtitle}</p> : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {detail.proposals.length === 1 ? (
