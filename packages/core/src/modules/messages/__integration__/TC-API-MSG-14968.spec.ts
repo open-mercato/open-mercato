@@ -15,6 +15,7 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
@@ -394,8 +395,8 @@ test.describe('TC-API-MSG-14968: deactivated staff accounts excluded from messag
       expect(composeRes.status(), await composeRes.text()).toBe(201)
       messageId = expectId((await readJsonSafe<{ id?: string }>(composeRes))?.id, 'queued message id')
 
-      await drainIntegrationQueue('events')
       await deactivateUser(request, superadminToken, deactivatedUserId)
+      await drainIntegrationQueue('events')
       await drainIntegrationQueue('messages-email')
 
       await waitForCapturedSystemEmail(
@@ -412,6 +413,18 @@ test.describe('TC-API-MSG-14968: deactivated staff accounts excluded from messag
         captured.filter((email) => email.metadata?.to === deactivatedEmail),
         'a deactivated recipient must not receive a message e-mail',
       ).toEqual([])
+
+      const recipientDeliveryState = await withClient(async (client) => {
+        const result = await client.query<{ email_sent_at: Date | null; email_error: string | null }>(
+          'select email_sent_at, email_error from message_recipients where message_id = $1 and recipient_user_id = $2',
+          [messageId, deactivatedUserId],
+        )
+        return result.rows[0] ?? null
+      })
+      expect(recipientDeliveryState).toEqual({
+        email_sent_at: null,
+        email_error: 'Recipient account is inactive or deleted',
+      })
     } finally {
       await deleteMessageIfExists(request, adminToken, messageId)
       await deleteUserIfExists(request, superadminToken, activeUserId)
