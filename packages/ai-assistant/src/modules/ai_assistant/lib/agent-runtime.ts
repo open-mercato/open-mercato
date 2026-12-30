@@ -1510,7 +1510,7 @@ export async function resolveAgentTargetModelMetadata(
   input: ResolveAgentTargetModelMetadataInput,
 ): Promise<ResolvedAgentTargetModelMetadata | null> {
   const agent = input.agent ?? getAgent(input.agentId)
-  const [tenantRuntimeOverride, tenantAllowlistSnapshot] = await Promise.all([
+  const [runtimeOverride, tenantAllowlistSnapshot] = await Promise.all([
     resolveRuntimeModelOverride(input.agentId, input.container, input.tenantId, input.organizationId),
     resolveTenantAllowlistSnapshot(input.container, input.tenantId, input.organizationId),
   ])
@@ -1522,8 +1522,8 @@ export async function resolveAgentTargetModelMetadata(
     callerOverride: input.modelOverride,
     providerOverride: input.providerOverride,
     allowRuntimeOverride: agent ? resolveAllowRuntimeOverride(agent) : true,
-    agentOverride: tenantRuntimeOverride?.agentOverride ?? undefined,
-    tenantOverride: tenantRuntimeOverride?.tenantOverride ?? undefined,
+    agentOverride: runtimeOverride?.agentOverride ?? undefined,
+    tenantOverride: runtimeOverride?.tenantOverride ?? undefined,
     requestOverride: input.requestOverride ?? undefined,
     tenantAllowlist: tenantAllowlistSnapshot ?? null,
   }
