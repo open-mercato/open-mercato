@@ -84,11 +84,12 @@ describe('resolveAgentTargetModelMetadata', () => {
         },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         requestOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+        agentOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
         tenantOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
         expectedModalities: ['text'],
       },
       {
-        name: 'per-agent override takes precedence over agent and tenant defaults',
+        name: 'per-agent override honored over agent default when allowRuntimeOverride is true',
         agent: { id: 'support.b', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         agentOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
@@ -96,15 +97,15 @@ describe('resolveAgentTargetModelMetadata', () => {
         expectedModalities: ['text', 'image', 'pdf'],
       },
       {
-        name: 'agent default takes precedence over tenant fallback',
-        agent: { id: 'support.pinned', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+        name: 'agent default wins over tenant default override',
+        agent: { id: 'support.b2', moduleId: 'support', defaultProvider: 'deepinfra', defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
-        tenantOverride: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+        tenantOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
         expectedModalities: ['text'],
       },
       {
-        name: 'tenant override applies when the agent has no default',
-        agent: { id: 'support.fallback', moduleId: 'support' },
+        name: 'tenant default override honored when agent has no defaultModel',
+        agent: { id: 'support.b3', moduleId: 'support' },
         env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
         tenantOverride: { providerId: 'anthropic', modelId: 'claude-haiku-4-5-20251001' },
         expectedModalities: ['text', 'image', 'pdf'],
@@ -252,12 +253,12 @@ describe('resolveAgentTargetModelMetadata', () => {
       inputModalities: ['text'],
     })
 
-    // 2) A higher-tier configured provider excludes a conflicting agent default.
-    const providerMeta = await withModelFactoryOverride(overrideSpy, async () =>
+    // 2) Higher-tier provider override skips lower-tier slash-pinned model of another provider (matches resolveModelSelection)
+    const slashMeta = await withModelFactoryOverride(overrideSpy, async () =>
       resolveAgentTargetModelMetadata({
-        agentId: 'support.replay_provider',
+        agentId: 'support.replay_slash',
         agent: {
-          id: 'support.replay_provider',
+          id: 'support.replay_slash',
           moduleId: 'support',
           defaultModel: 'anthropic/claude-sonnet-4-6',
         },
@@ -267,18 +268,26 @@ describe('resolveAgentTargetModelMetadata', () => {
         env: {},
       }),
     )
-    expect(providerMeta).toEqual({
-      providerId: 'deepinfra',
-      modelId: 'zai-org/GLM-5.1',
+    const slashResolved = createModelFactory(makeContainerWithRepos(), {
+      env: { ANTHROPIC_API_KEY: 'sk-ant', DEEPINFRA_API_KEY: 'sk-di' },
+    }).resolveModel({
+      moduleId: 'support',
+      agentDefaultModel: 'anthropic/claude-sonnet-4-6',
+      requestOverride: { providerId: 'deepinfra' },
+    })
+    expect(slashResolved).toMatchObject({ providerId: 'deepinfra', modelId: 'zai-org/GLM-5.1' })
+    expect(slashMeta).toEqual({
+      providerId: slashResolved.providerId,
+      modelId: slashResolved.modelId,
       inputModalities: ['text'],
     })
 
     // A slash-qualified model still wins over a provider hint at the same tier.
-    const slashMeta = await withModelFactoryOverride(overrideSpy, async () =>
+    const sameTierSlashMeta = await withModelFactoryOverride(overrideSpy, async () =>
       resolveAgentTargetModelMetadata({
-        agentId: 'support.replay_slash',
+        agentId: 'support.replay_same_tier_slash',
         agent: {
-          id: 'support.replay_slash',
+          id: 'support.replay_same_tier_slash',
           moduleId: 'support',
           defaultModel: 'anthropic/claude-sonnet-4-6',
           defaultProvider: 'deepinfra',
@@ -288,7 +297,7 @@ describe('resolveAgentTargetModelMetadata', () => {
         env: {},
       }),
     )
-    expect(slashMeta).toEqual({
+    expect(sameTierSlashMeta).toEqual({
       providerId: 'anthropic',
       modelId: 'claude-sonnet-4-6',
       inputModalities: ['text', 'image', 'pdf'],
@@ -309,6 +318,54 @@ describe('resolveAgentTargetModelMetadata', () => {
       }),
     )
     expect(aliasMeta?.providerId).toBe('atlas-cloud')
+
+    // 4) Offline replay bare-model inference respects per-agent override > agent default > tenant default
+    const agentOverrideReplayContainer = makeContainerWithRepos({
+      agentOverride: { modelId: 'claude-haiku-4-5-20251001' },
+      tenantOverride: { modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct' },
+    })
+    const agentOverrideReplayMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_agent_override',
+        agent: {
+          id: 'support.replay_agent_override',
+          moduleId: 'support',
+          defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+        },
+        container: agentOverrideReplayContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        env: {},
+      }),
+    )
+    expect(agentOverrideReplayMeta).toEqual({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-4-5-20251001',
+      inputModalities: ['text', 'image', 'pdf'],
+    })
+
+    const agentDefaultOverTenantReplayContainer = makeContainerWithRepos({
+      tenantOverride: { modelId: 'claude-haiku-4-5-20251001' },
+    })
+    const agentDefaultOverTenantReplayMeta = await withModelFactoryOverride(overrideSpy, async () =>
+      resolveAgentTargetModelMetadata({
+        agentId: 'support.replay_default_over_tenant',
+        agent: {
+          id: 'support.replay_default_over_tenant',
+          moduleId: 'support',
+          defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+        },
+        container: agentDefaultOverTenantReplayContainer,
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        env: {},
+      }),
+    )
+    expect(agentDefaultOverTenantReplayMeta).toEqual({
+      providerId: 'deepinfra',
+      modelId: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+      inputModalities: ['text'],
+    })
     expect(overrideSpy).not.toHaveBeenCalled()
   })
 })
