@@ -23,9 +23,9 @@ import { agentOrchestratorTag } from '../../../openapi'
  * Downloads an eval set as an `open-mercato.agent-eval-set` file: `current`
  * freezes the agent's approved cases on the fly (not persisted), `sha256:<hex>`
  * loads a manifest frozen by an earlier run. The file is what `--cases` and
- * POST /eval-sets/import accept. llm_judge assertions stored as `gate` are
- * exported as `warn` (the file format refuses a judge gate); their keys are
- * listed in the `x-om-eval-set-downgraded` header.
+ * POST /eval-sets/import accept. `llm_judge` assertions with `severity: 'gate'`
+ * are preserved on export (runtime gating remains opt-in); any assertions that
+ * are downgraded are listed in `x-om-eval-set-downgraded`.
  */
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: [...EVAL_SET_EXPORT_FEATURES] },
@@ -134,7 +134,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Download an eval set (current approved cases or a frozen manifest) as a JSON or YAML file',
       description:
-        '`:version` is `current` (the agent\'s approved cases and enabled assertions, frozen on the fly and not persisted) or `sha256:<hex>` (a manifest frozen by an earlier eval run of this agent in the caller\'s organization). Query: `agentDefinitionId` (required), `format` = `json` (default) or `yaml`, and `includeCaseVersions=true` to include timestamps for current cases. The body is an `open-mercato.agent-eval-set` file that `mercato agent_orchestrator eval --cases` and POST /eval-sets/import accept. Headers: `x-om-eval-set-version` is the file\'s own manifest hash (what `--cases` pins), `x-om-eval-set-source-version` the exported manifest\'s hash, and `x-om-eval-set-downgraded` lists (URI-encoded, comma-separated) the llm_judge assertion keys stored as `gate` that were exported as `warn`. Decrypted case inputs leave the system in this file. Gated by agent_orchestrator.eval.export.',
+        '`:version` is `current` (the agent\'s approved cases and enabled assertions, frozen on the fly and not persisted) or `sha256:<hex>` (a manifest frozen by an earlier eval run of this agent in the caller\'s organization). Query: `agentDefinitionId` (required), `format` = `json` (default) or `yaml`, and `includeCaseVersions=true` to include timestamps for current cases. The body is an `open-mercato.agent-eval-set` file that `mercato agent_orchestrator eval --cases` and POST /eval-sets/import accept. Headers: `x-om-eval-set-version` is the file\'s own manifest hash (what `--cases` pins), `x-om-eval-set-source-version` the exported manifest\'s hash, and `x-om-eval-set-downgraded` (when present) lists (URI-encoded, comma-separated) any downgraded assertion keys (`llm_judge` assertions with `severity: \'gate\'` are preserved on export while runtime gating remains opt-in). Decrypted case inputs leave the system in this file. Gated by agent_orchestrator.eval.export.',
       responses: [{ status: 200, description: 'The eval-set file as an attachment', mediaType: 'application/json' }],
       errors: [
         { status: 400, description: 'Invalid version, query, or missing tenant context', schema: errorSchema },

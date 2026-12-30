@@ -137,6 +137,16 @@ describe('POST /api/customer_accounts/login — account-enumeration hardening (#
     mockCheckLockout.mockReturnValue(false)
     mockVerifyPassword.mockResolvedValue(false)
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        hash: jest.requireActual<typeof import('bcryptjs')>('bcryptjs').hash,
+        compare: (...args: [string, string]) => mockBcryptCompare(...args),
+      },
+    }))
+  })
+
+  afterEach(() => {
+    setPasswordHasher(null)
   })
 
   test('unknown email runs the bcrypt timing floor and returns generic 401', async () => {
@@ -605,7 +615,13 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
             maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
         } } : {}),
       },
-      { loadArgon2: async () => argon2 },
+      {
+        loadArgon2: async () => argon2,
+        bcrypt: {
+          hash: bcrypt.hash,
+          compare: (...args: [string, string]) => mockBcryptCompare(...args),
+        },
+      },
     ))
     return argon2
   }
@@ -682,6 +698,47 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
     expect(await res.json()).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' })
     expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
     expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test('answers a saturated default bcrypt queue with 503 and Retry-After for both existing and unknown portal users', async () => {
+    const releases: Array<() => void> = []
+    setPasswordHasher(createPasswordHasher(
+      {
+        algorithm: 'bcrypt',
+        bcryptCost: 4,
+        argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        argon2Limits: { maxConcurrency: 1, maxQueue: 0 },
+      },
+      {
+        bcrypt: {
+          hash: async () => storedHash,
+          compare: () => new Promise<boolean>((resolve) => {
+            releases.push(() => resolve(false))
+          }),
+        },
+      },
+    ))
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    const active = POST(makeRequest(baseBody()))
+    for (let attempt = 0; attempt < 20 && releases.length === 0; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(releases).toHaveLength(1)
+
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    const overflowExisting = await POST(makeRequest(baseBody()))
+    expect(overflowExisting.status).toBe(503)
+    expect(overflowExisting.headers.get('retry-after')).toBe('1')
+
+    mockFindByEmail.mockResolvedValueOnce(null)
+    const overflowUnknown = await POST(makeRequest(baseBody()))
+    expect(overflowUnknown.status).toBe(503)
+    expect(overflowUnknown.headers.get('retry-after')).toBe('1')
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+
+    releases.splice(0).forEach((release) => release())
+    expect((await active).status).toBe(401)
   })
 
   test.each(['deadline', 'transient_db'] as const)(

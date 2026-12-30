@@ -1,5 +1,11 @@
 import type { AgentType } from '../../data/validators'
 import type { AgentFactView } from '../types'
+import {
+  buildManagedProposalSchema,
+  defaultResearchSchema,
+} from '../../lib/authoring/outcomeSchemaBuilders'
+
+export { buildManagedProposalSchema, defaultResearchSchema }
 
 export type AuthoringLifecycle = 'draft' | 'published' | 'archived'
 export type AuthoringResultKind = 'research' | 'proposal'
@@ -139,83 +145,6 @@ export interface AgentDefinitionFormState {
   maxSteps: string
   sampleInputText: string
   requiredFeaturesText: string
-}
-
-export function defaultResearchSchema(): Record<string, unknown> {
-  return {
-    type: 'object',
-    properties: {
-      summary: { type: 'string', description: 'Short summary of findings' },
-    },
-    required: ['summary'],
-    additionalProperties: false,
-  }
-}
-
-export function buildManagedProposalSchema(
-  payloadSchema: Record<string, unknown>,
-  allowedActions: readonly string[],
-): Record<string, unknown> {
-  const typeProperty: Record<string, unknown> =
-    allowedActions.length === 1
-      ? { type: 'string', const: allowedActions[0] }
-      : allowedActions.length > 1
-        ? { type: 'string', enum: [...allowedActions] }
-        : { type: 'string' }
-
-  const safePayload =
-    payloadSchema &&
-    payloadSchema.type === 'object' &&
-    payloadSchema.properties &&
-    typeof payloadSchema.properties === 'object' &&
-    Object.keys(payloadSchema.properties as Record<string, unknown>).length > 0
-      ? payloadSchema
-      : {
-          type: 'object',
-          properties: {
-            note: { type: 'string', description: 'Action details' },
-          },
-          required: ['note'],
-          additionalProperties: false,
-        }
-
-  return {
-    type: 'object',
-    properties: {
-      rationale: { type: 'string' },
-      options: {
-        type: 'array',
-        minItems: 1,
-        items: {
-          type: 'object',
-          properties: {
-            id: { type: 'string' },
-            label: { type: 'string' },
-            rationale: { type: 'string' },
-            confidence: { type: 'number', minimum: 0, maximum: 1 },
-            actions: {
-              type: 'array',
-              minItems: 1,
-              items: {
-                type: 'object',
-                properties: {
-                  type: typeProperty,
-                  payload: safePayload,
-                  risk: { type: 'string', enum: ['low', 'medium', 'high'] },
-                },
-                required: ['type', 'payload'],
-                additionalProperties: false,
-              },
-            },
-          },
-          required: ['actions'],
-          additionalProperties: false,
-        },
-      },
-    },
-    required: ['options'],
-    additionalProperties: false,
-  }
 }
 
 export function recordToForm(record: AgentDefinitionRecordDto): AgentDefinitionFormState {
