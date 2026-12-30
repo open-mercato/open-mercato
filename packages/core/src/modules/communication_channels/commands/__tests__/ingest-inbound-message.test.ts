@@ -1414,7 +1414,7 @@ describe('ingestInboundMessageCommand — HTML body normalization', () => {
     const linkCreate = em.create.mock.calls.find(([entity]: [unknown]) => entity === MessageChannelLink)
     const storedPayload = linkCreate?.[1].channelPayload as { html?: string; htmlTruncated?: boolean }
     expect(typeof storedPayload.html).toBe('string')
-    expect(storedPayload.html!.length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect(storedPayload.html!.length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
     expect(storedPayload.htmlTruncated).toBe(true)
 
     primeLookups()

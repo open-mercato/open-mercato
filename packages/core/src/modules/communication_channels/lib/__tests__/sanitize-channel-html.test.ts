@@ -1,4 +1,4 @@
-import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../email-mime'
+import { MAX_INBOUND_EMAIL_HTML_BODY_CHARS } from '../inbound-html-bounds'
 import { sanitizeChannelHtml } from '../sanitize-channel-html'
 
 describe('sanitizeChannelHtml', () => {

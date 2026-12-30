@@ -1,5 +1,5 @@
 import sanitizeHtml from 'sanitize-html'
-import { truncateInboundEmailHtml } from './email-mime'
+import { truncateInboundEmailHtml } from './inbound-html-bounds'
 
 /**
  * HTML sanitizer for channel-supplied payloads (email MIME, Slack rich-text, future channel types).

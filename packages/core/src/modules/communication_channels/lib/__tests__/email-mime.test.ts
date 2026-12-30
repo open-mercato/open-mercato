@@ -455,9 +455,9 @@ describe('normalizeMimeInbound', () => {
     })
 
     expect(result.bodyFormat).toBe('html')
-    expect(result.body.length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect(result.body.length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
     expect(typeof result.channelPayload.html).toBe('string')
-    expect((result.channelPayload.html as string).length).toBeLessThanOrEqual(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
+    expect((result.channelPayload.html as string).length).toBe(MAX_INBOUND_EMAIL_HTML_BODY_CHARS)
     expect(result.channelPayload.htmlTruncated).toBe(true)
   })
 
