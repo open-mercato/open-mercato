@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -31,6 +38,8 @@ import {
 import '../../commands/profile'
 
 const logger = createLogger('branding_profiles').child({ component: 'api:profile' })
+
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 export const MAX_PROFILE_REQUEST_BYTES = 1024 * 1024 // 1 MB
 
@@ -76,6 +85,7 @@ const profileDeleteResponseSchema = z.object({
 
 const errorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
   fieldErrors: z.record(z.string(), z.string()).optional(),
   contrast: z
     .array(
@@ -94,19 +104,34 @@ const errorSchema = z.object({
 
 type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
 
+function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  return null
+}
+
 function buildCommandContext(
   container: RequestContainer,
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>,
   req: Request,
   tenantId: string,
+  organizationScope: OrganizationScope,
+  organizationId: string | null,
 ): CommandRuntimeContext {
-  const organizationId = auth.orgId ?? null
+  const organizationIds = Array.isArray(organizationScope.filterIds)
+    ? [...organizationScope.filterIds]
+    : Array.isArray(organizationScope.allowedIds)
+      ? [...organizationScope.allowedIds]
+      : organizationId
+        ? [organizationId]
+        : null
   return {
     container,
     auth,
-    organizationScope: null,
+    organizationScope,
     selectedOrganizationId: organizationId,
-    organizationIds: organizationId ? [organizationId] : null,
+    organizationIds,
     tenantId,
     request: req,
   }
@@ -167,7 +192,7 @@ function buildFieldErrors(
   return fieldErrors
 }
 
-async function resolveAuthenticatedTenant(req: Request) {
+async function resolveAuthenticatedScope(req: Request) {
   const { translate } = await resolveTranslations()
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
@@ -178,7 +203,8 @@ async function resolveAuthenticatedTenant(req: Request) {
       ),
     }
   }
-  if (!auth.tenantId) {
+  const authTenantId = typeof auth.tenantId === 'string' ? auth.tenantId.trim() : ''
+  if (!authTenantId) {
     return {
       response: NextResponse.json(
         { error: translate('api.errors.forbidden', 'Forbidden') },
@@ -187,7 +213,79 @@ async function resolveAuthenticatedTenant(req: Request) {
     }
   }
   const container = await createRequestContainer()
-  return { auth, tenantId: auth.tenantId, container, translate }
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  if (
+    !organizationScope.tenantId
+    || organizationScope.tenantId !== authTenantId
+    || (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0)
+  ) {
+    return {
+      response: NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden') },
+        { status: 403 },
+      ),
+    }
+  }
+  if (organizationScope.selectionRejected === true) {
+    if (isSelectionRejectedByFeatureScope(organizationScope)) {
+      return {
+        response: NextResponse.json(
+          { error: translate('api.errors.forbidden', 'Forbidden') },
+          { status: 403 },
+        ),
+      }
+    }
+    const headers = req.method.toUpperCase() === 'GET'
+      ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+      : undefined
+    return {
+      response: NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422, ...(headers ? { headers } : {}) },
+      ),
+    }
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return {
+      response: NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden') },
+        { status: 403 },
+      ),
+    }
+  }
+  const organizationId = deriveScopeOrganizationId(organizationScope)
+  if (
+    organizationId !== null
+    && (
+      (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(organizationId))
+      || (Array.isArray(organizationScope.filterIds) && !organizationScope.filterIds.includes(organizationId))
+    )
+  ) {
+    return {
+      response: NextResponse.json(
+        { error: translate('api.errors.forbidden', 'Forbidden') },
+        { status: 403 },
+      ),
+    }
+  }
+  return {
+    auth,
+    tenantId: organizationScope.tenantId,
+    organizationId,
+    organizationScope,
+    container,
+    translate,
+  }
 }
 
 async function readBoundedJsonBody(req: Request): Promise<
@@ -206,7 +304,7 @@ async function readBoundedJsonBody(req: Request): Promise<
 }
 
 export async function GET(req: Request) {
-  const resolved = await resolveAuthenticatedTenant(req)
+  const resolved = await resolveAuthenticatedScope(req)
   if ('response' in resolved) return resolved.response
 
   try {
@@ -264,7 +362,7 @@ export async function GET(req: Request) {
 }
 
 export async function PUT(req: Request) {
-  const resolved = await resolveAuthenticatedTenant(req)
+  const resolved = await resolveAuthenticatedScope(req)
   if ('response' in resolved) return resolved.response
 
   try {
@@ -275,7 +373,9 @@ export async function PUT(req: Request) {
       features: ['branding_profiles.manage'],
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) {
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
+    }
     throw err
   }
 
@@ -330,7 +430,8 @@ export async function PUT(req: Request) {
       auth: {
         userId: resolved.auth.sub,
         tenantId: resolved.tenantId,
-        organizationId: resolved.auth.orgId ?? null,
+        organizationId: resolved.organizationId,
+        organizationScope: resolved.organizationScope,
       },
       input: {
         resourceKind: 'branding_profiles.profile',
@@ -357,7 +458,14 @@ export async function PUT(req: Request) {
     }
 
     const commandBus = resolved.container.resolve('commandBus') as CommandBus
-    const ctx = buildCommandContext(resolved.container, resolved.auth, req, resolved.tenantId)
+    const ctx = buildCommandContext(
+      resolved.container,
+      resolved.auth,
+      req,
+      resolved.tenantId,
+      resolved.organizationScope,
+      resolved.organizationId,
+    )
     const { result, logEntry } = await commandBus.execute<
       SaveBrandingProfileInput,
       SaveBrandingProfileResult
@@ -375,7 +483,7 @@ export async function PUT(req: Request) {
     return attachOperationHeader(response, logEntry)
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -394,7 +502,7 @@ export async function PUT(req: Request) {
 }
 
 export async function DELETE(req: Request) {
-  const resolved = await resolveAuthenticatedTenant(req)
+  const resolved = await resolveAuthenticatedScope(req)
   if ('response' in resolved) return resolved.response
 
   try {
@@ -434,7 +542,8 @@ export async function DELETE(req: Request) {
       auth: {
         userId: resolved.auth.sub,
         tenantId: resolved.tenantId,
-        organizationId: resolved.auth.orgId ?? null,
+        organizationId: resolved.organizationId,
+        organizationScope: resolved.organizationScope,
       },
       input: {
         resourceKind: 'branding_profiles.profile',
@@ -448,7 +557,14 @@ export async function DELETE(req: Request) {
     }
 
     const commandBus = resolved.container.resolve('commandBus') as CommandBus
-    const ctx = buildCommandContext(resolved.container, resolved.auth, req, resolved.tenantId)
+    const ctx = buildCommandContext(
+      resolved.container,
+      resolved.auth,
+      req,
+      resolved.tenantId,
+      resolved.organizationScope,
+      resolved.organizationId,
+    )
     const { result, logEntry } = await commandBus.execute<
       ResetBrandingProfileInput,
       ResetBrandingProfileResult
@@ -463,7 +579,7 @@ export async function DELETE(req: Request) {
     return attachOperationHeader(response, logEntry)
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -494,6 +610,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     PUT: {
@@ -511,7 +628,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
         { status: 413, description: 'Payload exceeds 1 MB', schema: errorSchema },
-        { status: 422, description: 'Validation, logo, or WCAG contrast failure', schema: errorSchema },
+        { status: 422, description: 'Validation, logo, WCAG contrast, or invalid organization selection', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -524,6 +641,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 409, description: 'Optimistic lock conflict', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },

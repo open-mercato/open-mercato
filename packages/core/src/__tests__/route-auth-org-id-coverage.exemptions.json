@@ -63,7 +63,6 @@
   "packages/core/src/modules/workflows/api/command-settings/route.ts": "Legacy workflow command-settings route outside #13899 scope.",
   "packages/core/src/modules/workflows/api/task-settings/route.ts": "Legacy workflow task-settings route outside #13899 scope.",
   "packages/documents/src/modules/documents/api/_shared.ts": "Legacy documents API shared scope helper outside #13899 scope.",
-  "packages/enterprise/src/modules/branding_profiles/api/profile/route.ts": "Legacy branding profile route outside #13899 scope.",
   "packages/enterprise/src/modules/data_exit/api/runs/[id]/approval-preview/route.ts": "Data exit erasure route scopes by ctx.access.allowedOrganizationIds and run.organizationId; passes ctx.auth.orgId solely as actorOrganizationId metadata for #13877 user-target guards.",
   "packages/enterprise/src/modules/data_exit/api/runs/[id]/approve/route.ts": "Data exit erasure route scopes by ctx.access.allowedOrganizationIds and run.organizationId; passes ctx.auth.orgId solely as actorOrganizationId metadata for #13877 user-target guards.",
   "packages/enterprise/src/modules/data_exit/api/runs/[id]/reject/route.ts": "Data exit erasure route scopes by ctx.access.allowedOrganizationIds and run.organizationId; passes ctx.auth.orgId solely as actorOrganizationId metadata for #13877 user-target guards.",
