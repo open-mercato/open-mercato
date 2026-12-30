@@ -129,6 +129,20 @@ describe('auth.users command tenant defense-in-depth', () => {
     })
 
     mockFindOneWithDecryption.mockResolvedValue({ id: userId, tenantId: tenantB, organizationId: null })
+    await expect(updateHandler.prepare!({ id: userId, name: 'X' }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
+    await expect(updateHandler.execute({ id: userId, name: 'X' }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
+    await expect(deleteHandler.execute({ id: userId }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
+
+    mockFindOneWithDecryption.mockResolvedValue({ id: userId, tenantId: null, organizationId: null })
     await expect(updateHandler.execute({ id: userId, name: 'X' }, makeCtx())).rejects.toMatchObject({
       status: 404,
       body: { error: 'Nie znaleziono użytkownika' },

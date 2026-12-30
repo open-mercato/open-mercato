@@ -88,6 +88,12 @@ async function runMockAction(
       headers: { 'content-type': 'application/json' },
     })
   } catch (err) {
+    if (err && typeof err === 'object' && 'issues' in err && Array.isArray((err as { issues?: unknown }).issues)) {
+      return new Response(JSON.stringify({ error: 'Invalid input' }), {
+        status: 400,
+        headers: { 'content-type': 'application/json' },
+      })
+    }
     const httpError = err as { status?: unknown; body?: unknown; message?: string }
     if (typeof httpError.status === 'number') {
       return new Response(JSON.stringify(httpError.body ?? { error: httpError.message ?? 'Request failed' }), {
@@ -283,12 +289,40 @@ describe('auth user target-ownership guards', () => {
   })
 
   test('superadmin can PUT a tenant B superadmin (200)', async () => {
-    setActor({ isSuperAdmin: true, tenantId: tenantB })
+    setActor({ isSuperAdmin: true, tenantId: null })
     mockUserTargets()
     const res = await usersPut(
       jsonRequest('http://localhost/api/auth/users', 'PUT', { id: foreignSuperadminUserId, name: 'X' }),
     )
     expect(res.status).toBe(200)
+  })
+
+  test('tenant A admin gets identical 404 when PUTting roles on foreign-tenant vs unknown user (#14964)', async () => {
+    setActor()
+    mockUserTargets()
+    const foreignRes = await usersPut(
+      jsonRequest('http://localhost/api/auth/users', 'PUT', { id: foreignUserId, roles: ['__nonexistent__'] }),
+    )
+    const unknownRes = await usersPut(
+      jsonRequest('http://localhost/api/auth/users', 'PUT', { id: unknownUserId, roles: ['__nonexistent__'] }),
+    )
+    expect(foreignRes.status).toBe(404)
+    expect(unknownRes.status).toBe(404)
+    await expect(foreignRes.json()).resolves.toEqual(await unknownRes.json())
+  })
+
+  test('tenant A admin gets identical 400 when PUTting malformed email on foreign-tenant vs unknown user (#14964)', async () => {
+    setActor()
+    mockUserTargets()
+    const foreignRes = await usersPut(
+      jsonRequest('http://localhost/api/auth/users', 'PUT', { id: foreignUserId, email: 'not-an-email' }),
+    )
+    const unknownRes = await usersPut(
+      jsonRequest('http://localhost/api/auth/users', 'PUT', { id: unknownUserId, email: 'not-an-email' }),
+    )
+    expect(foreignRes.status).toBe(400)
+    expect(unknownRes.status).toBe(400)
+    await expect(foreignRes.json()).resolves.toEqual(await unknownRes.json())
   })
 
   test('superadmin can PUT a tenant B user (200)', async () => {

@@ -131,7 +131,20 @@ function buildEm() {
   return { em, taxRates, paymentMethods }
 }
 
-function buildCtx(em: ReturnType<typeof buildEm>['em']) {
+function buildCtx(
+  em: ReturnType<typeof buildEm>['em'],
+  overrides: {
+    tenantId?: string | null
+    orgId?: string | null
+    selectedOrganizationId?: string | null
+    allowedIds?: string[] | null
+    isSuperAdmin?: boolean
+  } = {},
+) {
+  const tenantId = overrides.tenantId === undefined ? TENANT_A : overrides.tenantId
+  const orgId = overrides.orgId === undefined ? ORG_A : overrides.orgId
+  const selectedOrganizationId = overrides.selectedOrganizationId === undefined ? orgId : overrides.selectedOrganizationId
+  const allowedIds = overrides.allowedIds === undefined ? (orgId ? [orgId] : null) : overrides.allowedIds
   return {
     container: {
       resolve: jest.fn((name: string) => {
@@ -140,14 +153,14 @@ function buildCtx(em: ReturnType<typeof buildEm>['em']) {
         return null
       }),
     },
-    auth: { sub: 'admin-a', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false },
-    selectedOrganizationId: ORG_A,
-    organizationIds: [ORG_A],
+    auth: { sub: 'admin-a', tenantId, orgId, isSuperAdmin: overrides.isSuperAdmin ?? false },
+    selectedOrganizationId,
+    organizationIds: allowedIds,
     organizationScope: {
-      selectedId: ORG_A,
-      filterIds: [ORG_A],
-      allowedIds: [ORG_A],
-      tenantId: TENANT_A,
+      selectedId: selectedOrganizationId,
+      filterIds: allowedIds,
+      allowedIds,
+      tenantId,
     },
   }
 }
@@ -278,5 +291,81 @@ describe('sales configuration commands cross-tenant 404 parity (#14964)', () => 
     expect(foreignErr.body).toEqual(unknownErr.body)
     expect(foreignErr.body).toEqual({ error: 'Payment method not found' })
     expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('allows a multi-org non-superadmin whose selected organization differs from home organization to update that organization tax rate', async () => {
+    const { em, taxRates } = buildEm()
+    const ctx = buildCtx(em, {
+      orgId: ORG_A,
+      selectedOrganizationId: ORG_A_OTHER,
+      allowedIds: [ORG_A, ORG_A_OTHER],
+    })
+    const handler = commandRegistry.get('sales.tax-rates.update')
+
+    const result = await handler!.execute(
+      { id: TAX_RATE_SAME_TENANT_OTHER_ORG_ID, name: 'Selected Org VAT', tenantId: TENANT_A, organizationId: ORG_A_OTHER },
+      ctx as never,
+    )
+
+    expect(result).toEqual({ taxRateId: TAX_RATE_SAME_TENANT_OTHER_ORG_ID })
+    expect(taxRates.get(TAX_RATE_SAME_TENANT_OTHER_ORG_ID)?.name).toBe('Selected Org VAT')
+    expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows a global superadmin (tenantId: null) to update a Tenant B tax rate, and 404s when superadmin has Tenant A selected', async () => {
+    const { em, taxRates } = buildEm()
+    const handler = commandRegistry.get('sales.tax-rates.update')
+
+    const globalSuperadminCtx = buildCtx(em, {
+      tenantId: null,
+      orgId: null,
+      selectedOrganizationId: ORG_B,
+      allowedIds: null,
+      isSuperAdmin: true,
+    })
+    const result = await handler!.execute(
+      { id: TAX_RATE_FOREIGN_ID, name: 'Superadmin Updated', tenantId: TENANT_B, organizationId: ORG_B },
+      globalSuperadminCtx as never,
+    )
+    expect(result).toEqual({ taxRateId: TAX_RATE_FOREIGN_ID })
+    expect(taxRates.get(TAX_RATE_FOREIGN_ID)?.name).toBe('Superadmin Updated')
+
+    const scopedSuperadminCtx = buildCtx(em, {
+      tenantId: TENANT_A,
+      orgId: ORG_A,
+      selectedOrganizationId: ORG_A,
+      allowedIds: null,
+      isSuperAdmin: true,
+    })
+    const scopedErr = await captureHttpError(() =>
+      handler!.execute(
+        { id: TAX_RATE_FOREIGN_ID, name: 'Wrong Tenant', tenantId: TENANT_A, organizationId: ORG_A },
+        scopedSuperadminCtx as never,
+      ),
+    )
+    expect(scopedErr.status).toBe(404)
+    expect(scopedErr.body).toEqual({ error: 'Tax rate not found' })
+  })
+
+  it('returns 404 for a non-superadmin without tenant context and in updateTaxRateCommand.prepare()', async () => {
+    const { em } = buildEm()
+    const handler = commandRegistry.get('sales.tax-rates.update')
+
+    const noTenantCtx = buildCtx(em, { tenantId: null, isSuperAdmin: false })
+    const noTenantErr = await captureHttpError(() =>
+      handler!.execute(
+        { id: TAX_RATE_FOREIGN_ID, name: 'No Tenant' },
+        noTenantCtx as never,
+      ),
+    )
+    expect(noTenantErr.status).toBe(404)
+    expect(noTenantErr.body).toEqual({ error: 'Tax rate not found' })
+
+    const tenantACtx = buildCtx(em)
+    const prepareErr = await captureHttpError(() =>
+      handler!.prepare!({ id: TAX_RATE_FOREIGN_ID }, tenantACtx as never),
+    )
+    expect(prepareErr.status).toBe(404)
+    expect(prepareErr.body).toEqual({ error: 'Tax rate not found' })
   })
 })

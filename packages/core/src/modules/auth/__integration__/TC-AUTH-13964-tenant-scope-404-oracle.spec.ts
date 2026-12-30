@@ -443,6 +443,7 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
         'PUT foreign-tenant and unknown tax rate (pl) must return identical localized error envelopes',
       ).toEqual(unknownTaxRatePlBody);
       expect(foreignTaxRatePlBody?.error).not.toBe(foreignTaxRateBody?.error);
+      expect(String(foreignTaxRatePlBody?.error ?? '')).not.toContain('sales.errors.');
 
       // Control: DELETE /api/sales/tax-rates returns identical 404 for foreign-tenant and unknown UUID
       const deleteForeignTaxRate = await apiRequest(
@@ -529,6 +530,43 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
         'PUT foreign-tenant superadmin and unknown user (pl) must return identical localized error envelopes',
       ).toEqual(unknownUserPutPlBody);
       expect(foreignSuperadminPutPlBody?.error).not.toBe(foreignSuperadminPutBody?.error);
+      expect(String(foreignSuperadminPutPlBody?.error ?? '')).not.toContain('auth.users.errors.');
+
+      // Probe parity with roles & invalid email payloads on PUT /api/auth/users (no oracle via mapInput ordering)
+      const putForeignWithRoles = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: superadminUserAId, roles: ['__nonexistent_role_14964__'] },
+      });
+      const putUnknownWithRoles = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: unknownUserId, roles: ['__nonexistent_role_14964__'] },
+      });
+      expect(putForeignWithRoles.status(), 'PUT foreign-tenant user with roles must return 404').toBe(404);
+      expect(putUnknownWithRoles.status(), 'PUT unknown user with roles must return 404').toBe(404);
+      expect(await readJsonSafe<Record<string, unknown>>(putForeignWithRoles)).toEqual(
+        await readJsonSafe<Record<string, unknown>>(putUnknownWithRoles),
+      );
+
+      const putForeignBadEmail = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: superadminUserAId, email: 'not-an-email' },
+      });
+      const putUnknownBadEmail = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: userBToken,
+        data: { id: unknownUserId, email: 'not-an-email' },
+      });
+      expect(putForeignBadEmail.status(), 'PUT foreign-tenant user with invalid email must return 400').toBe(400);
+      expect(putUnknownBadEmail.status(), 'PUT unknown user with invalid email must return 400').toBe(400);
+
+      // Control: same-tenant non-superadmin (Tenant A admin) still receives 403 on superadmin target
+      const putSameTenantSuperadmin = await apiRequest(request, 'PUT', '/api/auth/users', {
+        token: adminToken,
+        data: { id: superadminUserAId, name: 'Same-Tenant Non-Superadmin Attempt' },
+      });
+      expect(
+        putSameTenantSuperadmin.status(),
+        'PUT same-tenant superadmin by Tenant A admin must still return 403 (proves superadmin target protection is active)',
+      ).toBe(403);
 
       // Control: own-tenant PUT /api/auth/users succeeds (200)
       const putOwnUser = await apiRequest(request, 'PUT', '/api/auth/users', {
@@ -593,6 +631,19 @@ test.describe('TC-AUTH-13964: no cross-tenant UUID existence oracle on write rou
         'DELETE foreign-tenant superadmin and unknown user (pl) must return identical localized error envelopes',
       ).toEqual(unknownUserDeletePlBody);
       expect(foreignSuperadminDeletePlBody?.error).not.toBe(foreignSuperadminDeleteBody?.error);
+      expect(String(foreignSuperadminDeletePlBody?.error ?? '')).not.toContain('auth.users.errors.');
+
+      // Control: same-tenant non-superadmin (Tenant A admin) still receives 403 on DELETE superadmin target
+      const deleteSameTenantSuperadmin = await apiRequest(
+        request,
+        'DELETE',
+        `/api/auth/users?id=${encodeURIComponent(superadminUserAId)}`,
+        { token: adminToken },
+      );
+      expect(
+        deleteSameTenantSuperadmin.status(),
+        'DELETE same-tenant superadmin by Tenant A admin must still return 403',
+      ).toBe(403);
 
       // Tenant A's superadmin must remain untouched
       const verifySuperadminA = await apiRequest(

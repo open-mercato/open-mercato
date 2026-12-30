@@ -252,8 +252,7 @@ async function assertCommandActorCanAccessCurrentUserScope(
     em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
   )
   if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
   }
   if (ctx.auth.sub === String(target.id)) return
 
