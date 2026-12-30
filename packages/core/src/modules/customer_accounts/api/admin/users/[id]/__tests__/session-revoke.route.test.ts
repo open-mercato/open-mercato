@@ -6,6 +6,7 @@ const mockGetAuth = jest.fn()
 const mockUserHasAllFeatures = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockRevokeSession = jest.fn(async () => undefined)
+const mockResolveOrganizationScope = jest.fn()
 const mockEm = {}
 
 const mockContainer = {
@@ -29,6 +30,17 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
+<<<<<<< HEAD
+=======
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn((args: unknown) => mockResolveOrganizationScope(args)),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
+}))
+
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
 import { DELETE, openApi } from '@open-mercato/core/modules/customer_accounts/api/admin/users/[id]/sessions/[sessionId]'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
@@ -59,6 +71,12 @@ describe('DELETE /api/customer_accounts/admin/users/[id]/sessions/[sessionId]', 
     jest.clearAllMocks()
     mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId })
     mockUserHasAllFeatures.mockResolvedValue(true)
+    mockResolveOrganizationScope.mockImplementation(async ({ auth }: { auth: { orgId: string; tenantId: string } }) => ({
+      selectedId: auth.orgId,
+      filterIds: [auth.orgId],
+      allowedIds: [auth.orgId],
+      tenantId: auth.tenantId,
+    }))
     mockFindOneWithDecryption.mockImplementation(async (
       _em: unknown,
       entity: unknown,
@@ -131,6 +149,84 @@ describe('DELETE /api/customer_accounts/admin/users/[id]/sessions/[sessionId]', 
 
     expect(res.status).toBe(400)
     expect(mockGetAuth).not.toHaveBeenCalled()
+    expect(mockRevokeSession).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without expiring cookie when the organization selection was rejected', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const res = await callDelete()
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockRevokeSession).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when the organization scope is explicitly empty', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+    })
+
+    const res = await callDelete()
+
+    expect(res.status).toBe(403)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockRevokeSession).not.toHaveBeenCalled()
+  })
+
+  it('revokes session when manage is granted only in the selected non-home organization', async () => {
+    const foreignOrgId = '88888888-8888-4888-8888-888888888888'
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: foreignOrgId,
+      filterIds: [foreignOrgId],
+      allowedIds: [foreignOrgId],
+      tenantId,
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) =>
+      entity === CustomerUser ? { ...user, organizationId: foreignOrgId } : session,
+    )
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) => scope.organizationId === foreignOrgId,
+    )
+
+    const res = await callDelete()
+
+    expect(res.status).toBe(200)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(
+      adminId,
+      expect.anything(),
+      expect.objectContaining({ organizationId: orgId }),
+    )
+    expect(mockRevokeSession).toHaveBeenCalledWith(sessionId)
+  })
+
+  it('returns 403 for a home-org user under All organizations when manage is only granted in another organization', async () => {
+    const foreignOrgId = '88888888-8888-4888-8888-888888888888'
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId, foreignOrgId],
+      allowedIds: [orgId, foreignOrgId],
+      tenantId,
+    })
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === foreignOrgId,
+    )
+
+    const res = await callDelete()
+
+    expect(res.status).toBe(403)
     expect(mockRevokeSession).not.toHaveBeenCalled()
   })
 

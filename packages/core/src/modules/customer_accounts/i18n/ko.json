@@ -273,6 +273,8 @@
   "customer_accounts.domainMapping.empty.description": "고객이 브랜드 URL로 포털에 접근할 수 있도록 자체 도메인을 연결하세요.",
   "customer_accounts.domainMapping.empty.title": "아직 커스텀 도메인이 없습니다",
   "customer_accounts.domainMapping.error.load": "커스텀 도메인 구성을 불러올 수 없습니다",
+  "customer_accounts.domainMapping.errors.invalidId": "유효하지 않은 도메인 매핑 ID입니다",
+  "customer_accounts.domainMapping.errors.invalidOrganizationId": "유효하지 않은 조직 ID입니다",
   "customer_accounts.domainMapping.errors.required": "도메인은 필수입니다",
   "customer_accounts.domainMapping.hostname.label": "도메인",
   "customer_accounts.domainMapping.hostname.placeholder": "예: shop.yourdomain.com",

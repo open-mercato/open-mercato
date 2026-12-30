@@ -273,6 +273,8 @@
   "customer_accounts.domainMapping.empty.description": "Podłącz własną domenę, aby klienci trafiali do portalu pod adresem z Twoją marką.",
   "customer_accounts.domainMapping.empty.title": "Brak domeny własnej",
   "customer_accounts.domainMapping.error.load": "Nie udało się załadować konfiguracji domeny własnej",
+  "customer_accounts.domainMapping.errors.invalidId": "Nieprawidłowy identyfikator mapowania domeny",
+  "customer_accounts.domainMapping.errors.invalidOrganizationId": "Nieprawidłowy identyfikator organizacji",
   "customer_accounts.domainMapping.errors.required": "Domena jest wymagana",
   "customer_accounts.domainMapping.hostname.label": "Domena",
   "customer_accounts.domainMapping.hostname.placeholder": "np. sklep.twojadomena.pl",

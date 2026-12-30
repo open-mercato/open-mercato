@@ -99,7 +99,11 @@ describe('admin /api/customer_accounts/admin/users/[id]/reset-password — atomi
     expect(body.error).toBe('Sprawdź wymagania dotyczące hasła i spróbuj ponownie.')
     expect(body.details).toHaveProperty('newPassword')
     expect(mockTranslate).toHaveBeenCalledWith('customer_accounts.admin.detail.resetPassword.error.validation')
+<<<<<<< HEAD
     expect(mockFindById).not.toHaveBeenCalled()
+=======
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
     expect(mockTransactional).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
@@ -235,6 +239,95 @@ describe('admin /api/customer_accounts/admin/users/[id]/reset-password — atomi
     )
 
     expect(res.status).toBe(400)
+    expect(mockTransactional).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without expiring cookie when the organization selection was rejected', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const res = await POST(
+      makeRequest({ newPassword: 'new-strong-Passw0rd!' }),
+      { params: { id: userId } },
+    )
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockTransactional).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when the organization scope is explicitly empty', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId,
+    })
+
+    const res = await POST(
+      makeRequest({ newPassword: 'new-strong-Passw0rd!' }),
+      { params: { id: userId } },
+    )
+
+    expect(res.status).toBe(403)
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockTransactional).not.toHaveBeenCalled()
+  })
+
+  it('allows resetting password when manage is granted only in the selected non-home organization', async () => {
+    const foreignUser = { id: userId, tenantId, organizationId: foreignOrgId, email: 'foreign@example.com' }
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: foreignOrgId,
+      filterIds: [foreignOrgId],
+      allowedIds: [foreignOrgId],
+      tenantId,
+    })
+    mockEmFindOne.mockResolvedValue(foreignUser)
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === foreignOrgId,
+    )
+
+    const res = await POST(
+      makeRequest({ newPassword: 'new-strong-Passw0rd!' }),
+      { params: { id: userId } },
+    )
+
+    expect(res.status).toBe(200)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(
+      adminId,
+      expect.anything(),
+      expect.objectContaining({ organizationId: orgId }),
+    )
+    expect(mockUpdatePassword).toHaveBeenCalledWith(foreignUser, 'new-strong-Passw0rd!', expect.anything())
+  })
+
+  it('returns 403 for a home-org user under All organizations when manage is only granted in another organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId, foreignOrgId],
+      allowedIds: [orgId, foreignOrgId],
+      tenantId,
+    })
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === foreignOrgId,
+    )
+
+    const res = await POST(
+      makeRequest({ newPassword: 'new-strong-Passw0rd!' }),
+      { params: { id: userId } },
+    )
+
+    expect(res.status).toBe(403)
     expect(mockTransactional).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
   })
