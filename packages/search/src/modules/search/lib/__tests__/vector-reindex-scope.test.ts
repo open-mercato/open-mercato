@@ -21,7 +21,17 @@ describe('vector organization selection', () => {
     expect(resolveScope).toHaveBeenCalledWith(...args)
   })
 
-  it('refuses a rejected selection', async () => {
+  it('preserves the typed invalid-selection response', async () => {
+    resolveScope.mockResolvedValueOnce({ ok: false, status: 403, selectionRejected: true })
+    const args = [null, null, new Request('http://localhost'), { sub: 'user', tenantId: 'tenant' }, 'tenant', ['search.embeddings.manage']] as unknown as Parameters<typeof resolveReindexOrganizationScope>
+    const response = await resolveVectorReindexScope(args, translate)
+    expect(response).toBeInstanceOf(Response)
+    if (!(response instanceof Response)) throw new Error('[internal] Expected an authorization response')
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+  })
+
+  it('keeps feature-scope denials forbidden', async () => {
     resolveScope.mockResolvedValueOnce({ ok: false, status: 403 })
     const args = [null, null, new Request('http://localhost'), { sub: 'user', tenantId: 'tenant' }, 'tenant', ['search.embeddings.manage']] as unknown as Parameters<typeof resolveReindexOrganizationScope>
     const response = await resolveVectorReindexScope(args, translate)

@@ -9,6 +9,12 @@ export async function resolveVectorReindexScope(
   t: Awaited<ReturnType<typeof resolveTranslations>>['t'],
 ) {
   const scope = await resolveReindexOrganizationScope(container, em, request, auth, tenantId, features)
+  if (!scope.ok && 'selectionRejected' in scope && scope.selectionRejected) {
+    return NextResponse.json({
+      error: t('directory.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
+      code: 'organization_selection_invalid',
+    }, { status: 422 })
+  }
   if (!scope.ok && scope.status === 503) {
     return NextResponse.json({ error: t('search.api.errors.serviceUnavailable', 'Search service unavailable') }, { status: 503 })
   }

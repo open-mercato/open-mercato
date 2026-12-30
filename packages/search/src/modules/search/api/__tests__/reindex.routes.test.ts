@@ -542,8 +542,9 @@ describe('POST /api/search/reindex', () => {
     expect(mockProgressService.updateProgress).toHaveBeenCalledWith('progress-1', { totalCount: 1, processedCount: 0 }, expect.anything())
     expect(mockSetReindexLockTotal).toHaveBeenCalledWith(mockDb, 'tenant-123', 'fulltext', 1, 'org-456', managedGeneration)
     expect(mockFailReindexProgress).toHaveBeenCalledWith(expect.objectContaining({
-      progressJobId: 'progress-1', errorMessage: 'purge unavailable',
+      progressJobId: 'progress-1', errorMessage: 'Reindex operation failed.',
     }))
+    expect(JSON.stringify(mockFailReindexProgress.mock.calls)).not.toContain('purge unavailable')
     expect(mockCompleteReindexProgress).not.toHaveBeenCalled()
     expect(mockClearReindexLock).not.toHaveBeenCalled()
     expect(mockRecordIndexerError).toHaveBeenCalledWith(
