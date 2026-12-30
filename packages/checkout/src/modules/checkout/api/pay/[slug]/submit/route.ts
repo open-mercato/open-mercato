@@ -9,7 +9,7 @@ import type { PaymentGatewayClientSession } from '@open-mercato/shared/modules/p
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import { CheckoutLink, CheckoutTransaction } from '../../../../data/entities'
-import { publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
+import { checkoutPublicSlugSchema, publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
 import { handleCheckoutRouteError, requireCheckoutPasswordSession } from '../../../helpers'
 import { emitCheckoutEvent } from '../../../../events'
 import {
@@ -293,7 +293,20 @@ export const metadata = {
 
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
+<<<<<<< HEAD
     const container = await createRequestContainer()
+=======
+    const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
+    const container = await createRequestContainer()
+    let linkLookup: Promise<CheckoutLink | null> | undefined
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+      })
+      : Promise.resolve(null)
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
     // Fail-closed: this endpoint creates payment sessions that can charge cards.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,

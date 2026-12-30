@@ -20,6 +20,44 @@ import {
 } from "@open-mercato/core/modules/attachments/lib/security";
 import { StorageDriverFactory } from '../../../lib/drivers';
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope';
+<<<<<<< HEAD
+=======
+import { createLogger } from '@open-mercato/shared/lib/logger';
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory';
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../lib/audit';
+
+const logger = createLogger('attachments').child({ component: 'file' });
+const attachmentIdSchema = z.string().uuid();
+
+const MISSING_STORAGE_OBJECT_CODES = new Set([
+  'ENOENT',
+  'NoSuchKey',
+  'NotFound',
+  'BlobNotFound',
+  'object_not_found',
+]);
+
+function readStorageErrorCode(error: unknown): string | null {
+  if (isStorageDriverError(error)) return error.code;
+  if (!error || typeof error !== 'object') return null;
+  const candidate = error as {
+    code?: unknown;
+    Code?: unknown;
+    name?: unknown;
+    details?: { errorCode?: unknown };
+  };
+  const values = [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+  return values.find((value) => MISSING_STORAGE_OBJECT_CODES.has(value)) ?? values[0] ?? null;
+}
+
+function isMissingStorageObjectError(error: unknown, errorCode: string | null): boolean {
+  if (isStorageDriverError(error) && error.code === 'object_not_found') return true;
+  return Boolean(errorCode && MISSING_STORAGE_OBJECT_CODES.has(errorCode));
+}
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
 
 export const metadata = {
   GET: { requireAuth: false },
@@ -33,6 +71,13 @@ async function readAttachmentFile(
   if (!id) {
     return NextResponse.json(
       { error: "Attachment id is required" },
+      { status: 400 },
+    );
+  }
+  const parsedId = attachmentIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return NextResponse.json(
+      { error: "Invalid attachment id" },
       { status: 400 },
     );
   }
@@ -51,7 +96,7 @@ async function readAttachmentFile(
     );
   }
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth;
-  const findFilter: Record<string, unknown> = { id };
+  const findFilter: Record<string, unknown> = { id: parsedId.data };
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
     const scopedBranch: Record<string, unknown> = {};
     if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId;
@@ -145,7 +190,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         {
           status: 400,
-          description: "Missing attachment ID",
+          description: "Missing or invalid attachment ID",
           schema: attachmentErrorSchema,
         },
         {

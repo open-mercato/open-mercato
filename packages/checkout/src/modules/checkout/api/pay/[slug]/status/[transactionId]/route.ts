@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server'
+import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { CheckoutLink, CheckoutTransaction } from '../../../../../data/entities'
+import { checkoutPublicSlugSchema } from '../../../../../data/validators'
 import { checkoutStatusRateLimitConfig, enforceCheckoutRateLimit } from '../../../../../lib/rateLimiter'
 import { handleCheckoutRouteError, requireCheckoutPasswordSession } from '../../../../helpers'
 import { checkoutTag } from '../../../../openapi'
+
+const transactionIdSchema = z.string().uuid()
 
 export const metadata = {
   path: '/checkout/pay/[slug]/status/[transactionId]',
@@ -15,7 +19,18 @@ export const metadata = {
 export async function GET(req: Request, { params }: { params: Promise<{ slug: string; transactionId: string }> | { slug: string; transactionId: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const container = await createRequestContainer()
+<<<<<<< HEAD
+=======
+    let linkLookup: Promise<CheckoutLink | null> | undefined
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+      })
+      : Promise.resolve(null)
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
     // Fail-open: this endpoint is read-only.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
@@ -41,8 +56,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         sessionVersion: link.passwordHash,
       })
     }
+    const parsedTransactionId = transactionIdSchema.safeParse(resolvedParams.transactionId)
+    if (!parsedTransactionId.success) {
+      return NextResponse.json({ error: 'Transaction not found' }, { status: 404 })
+    }
     let transaction = await findOneWithDecryption(em, CheckoutTransaction, {
-      id: resolvedParams.transactionId,
+      id: parsedTransactionId.data,
       linkId: link.id,
       organizationId: link.organizationId,
       tenantId: link.tenantId,
@@ -56,7 +75,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         tenantId: link.tenantId,
       }).catch(() => null)
       transaction = await findOneWithDecryption(em, CheckoutTransaction, {
-        id: resolvedParams.transactionId,
+        id: parsedTransactionId.data,
         linkId: link.id,
         organizationId: link.organizationId,
         tenantId: link.tenantId,
