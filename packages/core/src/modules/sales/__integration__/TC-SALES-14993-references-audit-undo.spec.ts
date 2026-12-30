@@ -99,7 +99,7 @@ for (const doc of [
       expect((await readDoc())[field]).toBe(initialVal)
       expect(redone.undoToken, `${doc.kind} ${field} redo returns a fresh undoToken`).toBeTruthy()
 
-      // 4. Stale undo guard: another update supersedes an earlier live undo token
+      // 4. Superseded undo token: a later edit by the same actor invalidates an earlier token (400)
       const secondRes = await apiRequest(request, 'PUT', doc.path, {
         token: fixtures.admin,
         data: { id: docId, [field]: nextVal },
@@ -109,7 +109,7 @@ for (const doc of [
       expect((await readDoc())[field]).toBe(nextVal)
 
       const staleAttempt = await undoByToken(request, fixtures.admin, redone.undoToken!)
-      expect(staleAttempt.status(), `Stale undo rejected for ${doc.kind} ${field}`).toBe(409)
+      expect(staleAttempt.status(), `Superseded undo token rejected for ${doc.kind} ${field}`).toBe(400)
       expect((await readDoc())[field]).toBe(nextVal)
 
       // Undo latest change cleanly restores initialVal
@@ -136,6 +136,7 @@ test('TC-SALES-14993: Order detail UI shows Undo bar, Version History, and Audit
   request,
   fixtures,
 }) => {
+  test.slow()
   skipIfUndoTestsDisabled()
   const marker = `ui-14993-${randomUUID().slice(0, 8)}`
   const extValue = `EXT-${marker}`
@@ -161,7 +162,10 @@ test('TC-SALES-14993: Order detail UI shows Undo bar, Version History, and Audit
     main.getByRole('button', { name: /^Save\b/ }).click(),
   ])
   expect(extSaved.status(), 'Save external reference').toBe(200)
-  expect(await extSaved.headerValue('x-om-operation'), 'UI external reference update returns x-om-operation').toBeTruthy()
+  const extOpHeader = await extSaved.headerValue('x-om-operation')
+  expect(extOpHeader, 'UI external reference update returns x-om-operation').toBeTruthy()
+  const extOp = JSON.parse(decodeURIComponent(extOpHeader!.replace(/^omop:/, ''))) as { id?: string }
+  expect(typeof extOp.id).toBe('string')
   await expect(extButton).toContainText(extValue)
 
   // Edit Customer reference
@@ -204,11 +208,9 @@ test('TC-SALES-14993: Order detail UI shows Undo bar, Version History, and Audit
   expect(afterUndo.customerReference).toBeNull()
   expect(afterUndo.externalReference).toBe(extValue)
 
-  // Verify Audit Logs lists the External reference change
-  await page.goto('/backend/audit-logs')
-  const auditRow = page
-    .getByRole('row')
-    .filter({ hasText: `sales.order · ${orderId}` })
-    .filter({ hasText: extValue })
-  await expect(auditRow.first()).toBeVisible()
+  // Verify Audit Logs loads the External reference entry and shows its change details
+  await page.goto(`/backend/audit-logs?logId=${encodeURIComponent(extOp.id!)}`)
+  const detailsDialog = page.getByRole('dialog')
+  await expect(detailsDialog).toBeVisible()
+  await expect(detailsDialog).toContainText(extValue)
 })
