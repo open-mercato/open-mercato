@@ -1,9 +1,11 @@
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getAllOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRecordLocksApiContext } from '../utils'
 import { POST } from '../validate/route'
 
 jest.mock('@open-mercato/shared/lib/crud/optimistic-lock-store', () => ({ getAllOptimisticLockReaders: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
 jest.mock('../utils', () => ({
   ...jest.requireActual('../utils'),
   resolveRecordLocksApiContext: jest.fn(),
@@ -207,5 +209,70 @@ describe('record_locks validate route', () => {
       headers: expect.objectContaining({ resourceKind: target.resourceKind, resourceId: target.resourceId }),
       mutationPayload: null,
     })
+  })
+
+  test('redacts returned lock PII via shared helper with findWithDecryption while keeping lockedByUserId', async () => {
+    const { canReadTarget, validateMutation } = mockContext()
+    canReadTarget.mockResolvedValue(true)
+    const ownerId = '70000000-0000-4000-8000-000000000001'
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: ownerId, email: 'bob.jones@example.com' },
+    ] as never)
+    validateMutation.mockResolvedValue({
+      ok: false,
+      status: 423,
+      error: 'Record is currently locked by another user',
+      code: 'record_locked',
+      lock: {
+        id: '80000000-0000-4000-8000-000000000001',
+        resourceKind: target.resourceKind,
+        resourceId: target.resourceId,
+        token: null,
+        strategy: 'pessimistic',
+        status: 'active',
+        lockedByUserId: ownerId,
+        lockedByName: 'Bob Jones',
+        lockedByEmail: 'bob.jones@example.com',
+        lockedByIp: '10.0.0.9',
+        baseActionLogId: null,
+        lockedAt: '2026-12-23T10:00:00.000Z',
+        lastHeartbeatAt: '2026-12-23T10:00:00.000Z',
+        expiresAt: '2026-12-23T10:05:00.000Z',
+        activeParticipantCount: 1,
+        participants: [{
+          userId: ownerId,
+          lockedByName: 'Bob Jones',
+          lockedByEmail: 'bob.jones@example.com',
+          lockedByIp: '10.0.0.9',
+          lockedAt: '2026-12-23T10:00:00.000Z',
+          lastHeartbeatAt: '2026-12-23T10:00:00.000Z',
+          expiresAt: '2026-12-23T10:05:00.000Z',
+        }],
+      },
+    })
+
+    const response = await POST(makeTargetRequest())
+
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      undefined,
+      expect.anything(),
+      expect.objectContaining({
+        id: { $in: [ownerId] },
+        deletedAt: null,
+        tenantId: target.tenantId,
+        organizationId: target.organizationId,
+      }),
+      { fields: ['id', 'email'] },
+      { tenantId: target.tenantId, organizationId: target.organizationId },
+    )
+    expect(body.lock.lockedByUserId).toBe(ownerId)
+    expect(body.lock.lockedByIp).toBeNull()
+    expect(body.lock.lockedByName).toBeNull()
+    expect(body.lock.lockedByEmail).toBe('bo**@exam**.com')
+    expect(body.lock.participants[0].lockedByIp).toBeUndefined()
+    expect(body.lock.participants[0].lockedByName).toBeUndefined()
+    expect(body.lock.participants[0].lockedByEmail).toBe('bo**@exam**.com')
   })
 })
