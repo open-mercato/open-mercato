@@ -1,3 +1,4 @@
+import { LockMode } from '@mikro-orm/core'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
@@ -99,7 +100,7 @@ for (const decision of ['accept', 'reject']) {
       await expect(execute()).rejects.toMatchObject({ status: 404 })
       expect(mockFindOne).toHaveBeenCalledWith(em, expect.anything(), {
         id: requestId, tenantId, organizationId, deletedAt: null,
-      }, undefined, { tenantId, organizationId })
+      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }, { tenantId, organizationId })
       expect(mockFlush).not.toHaveBeenCalled()
     })
 
