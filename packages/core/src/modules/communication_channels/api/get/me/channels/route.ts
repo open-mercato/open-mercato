@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -44,14 +44,18 @@ export const metadata = {
   },
 }
 
+type RouteContext = {
+  auth?: AuthContext
+}
+
 /**
  * List the current user's owned channels. Used by the profile page.
  *
  * Returns the user-scoped subset only (NOT tenant-wide channels). Admin views
  * of all channels live under `/api/communication_channels/channels` (slice 2e).
  */
-export async function GET(req: Request): Promise<Response> {
-  const auth = await getAuthFromRequest(req)
+export async function GET(req: Request, context?: RouteContext): Promise<Response> {
+  const auth = context?.auth ?? (await getAuthFromRequest(req))
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }

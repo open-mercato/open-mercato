@@ -366,6 +366,16 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
         })
         expect(emptySelectedOrgRes.status(), 'empty organization scope with org cookie should return 403').toBe(403)
 
+        // 4b. Superadmin under All Organizations (__all__) succeeds cleanly without falling back to a stale org.
+        const superadminAllOrgsRes = await apiRequestWithSelectedOrg(isolated, 'GET', ME_CHANNELS_PATH, {
+          token: superadminToken,
+          selectedOrgId: '__all__',
+        })
+        expect(superadminAllOrgsRes.status(), 'superadmin with __all__ should return 200').toBe(200)
+        const superadminAllOrgsBody = await readJsonSafe<MeChannelsPayload>(superadminAllOrgsRes)
+        expect(Array.isArray(superadminAllOrgsBody?.items)).toBe(true)
+        expect(typeof superadminAllOrgsBody?.automaticSyncEnabled).toBe('boolean')
+
         // 5. Per-org automaticSyncEnabled check when scheduler module is available.
         const schedulerProbe = await apiRequest(request, 'GET', `${SCHEDULER_JOBS_PATH}?pageSize=1`, {
           token: superadminToken,

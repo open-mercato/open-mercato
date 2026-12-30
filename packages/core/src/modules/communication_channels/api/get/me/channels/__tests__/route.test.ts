@@ -601,6 +601,30 @@ describe('communication_channels me/channels route', () => {
       expect(findWithDecryptionMock).not.toHaveBeenCalled()
     })
 
+    it('reuses context.auth from the dispatcher without calling getAuthFromRequest again', async () => {
+      const dispatcherAuth = { sub: userId, tenantId, orgId: organizationId }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: selectedOrgId,
+        filterIds: [selectedOrgId],
+        allowedIds: [selectedOrgId],
+      })
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const req = new Request('http://localhost/api/communication_channels/me/channels', {
+        headers: { cookie: `om_selected_org=${selectedOrgId}` },
+      })
+      const response = await GET(req, { auth: dispatcherAuth as never })
+
+      expect(response.status).toBe(200)
+      expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+      expect(resolveOrganizationScopeForRequestMock).toHaveBeenCalledWith({
+        container,
+        auth: dispatcherAuth,
+        request: req,
+      })
+    })
+
     it('fails closed with 403 when filterIds and allowedIds have an empty intersection', async () => {
       resolveOrganizationScopeForRequestMock.mockResolvedValue({
         tenantId,
