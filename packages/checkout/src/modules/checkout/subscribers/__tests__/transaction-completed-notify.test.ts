@@ -1,11 +1,7 @@
 const createForFeature = jest.fn()
-const createBatch = jest.fn()
 const createRequestContainer = jest.fn()
 const findOneWithDecryption = jest.fn()
 const dispatchCheckoutEmailJob = jest.fn()
-const getRecipientUserIdsForFeature = jest.fn()
-const getScopedNotificationRecipientUserIds = jest.fn()
-const filterUsersByOrganizationFeatures = jest.fn()
 const resolveCurrencyDecimalPlaces = jest.fn()
 const reportError = jest.fn()
 
@@ -16,13 +12,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationService', () => ({
   resolveNotificationService: () => ({
     createForFeature: (...args: unknown[]) => createForFeature(...args),
-    createBatch: (...args: unknown[]) => createBatch(...args),
   }),
-}))
-
-jest.mock('@open-mercato/core/modules/notifications/lib/notificationRecipients', () => ({
-  getRecipientUserIdsForFeature: (...args: unknown[]) => getRecipientUserIdsForFeature(...args),
-  getScopedNotificationRecipientUserIds: (...args: unknown[]) => getScopedNotificationRecipientUserIds(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -56,13 +46,11 @@ const basePayload = {
 }
 
 describe('checkout transaction-completed-notify subscriber', () => {
-  const mockDb = { __kysely: true }
-  const mockForkedEm = { getKysely: jest.fn(() => mockDb) }
+  const mockForkedEm = {}
   const mockEm = { fork: jest.fn(() => mockForkedEm) }
   const mockContainer = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return mockEm
-      if (name === 'rbacService') return { filterUsersByOrganizationFeatures }
       throw new Error(`Unexpected dependency: ${name}`)
     }),
   }
@@ -72,20 +60,10 @@ describe('checkout transaction-completed-notify subscriber', () => {
     createRequestContainer.mockResolvedValue(mockContainer)
     resolveCurrencyDecimalPlaces.mockResolvedValue(2)
     createForFeature.mockResolvedValue([{ recipientUserId: 'admin-1' }])
-    createBatch.mockResolvedValue([])
-    getRecipientUserIdsForFeature.mockResolvedValue(['admin-1', 'employee-1'])
-    filterUsersByOrganizationFeatures
-      .mockImplementation(async (userIds: string[], _scope: unknown, features: string[]) => {
-        if (features.includes('checkout.viewPii')) {
-          return userIds.filter((id) => id === 'admin-1')
-        }
-        return userIds
-      })
-    getScopedNotificationRecipientUserIds.mockImplementation(async (_db, _tenantId, _orgId, ids: string[]) => ids)
     dispatchCheckoutEmailJob.mockResolvedValue(undefined)
   })
 
-  it('populates customerName and pads amount decimals for PII-authorized staff while sending anonymous copy to view-only staff', async () => {
+  it('persists only anonymous notification variables (no payer PII in DB/SSE) with currency decimal formatting', async () => {
     findOneWithDecryption.mockResolvedValueOnce({
       id: 'txn-1',
       firstName: 'Anna',
@@ -98,39 +76,17 @@ describe('checkout transaction-completed-notify subscriber', () => {
 
     await handle(basePayload)
 
-    expect(findOneWithDecryption).toHaveBeenCalledWith(
-      mockForkedEm,
-      expect.anything(),
-      { id: 'txn-1', organizationId: 'org-1', tenantId: 'tenant-1' },
-      undefined,
-      { organizationId: 'org-1', tenantId: 'tenant-1' },
-    )
     expect(createForFeature).toHaveBeenCalledTimes(1)
     expect(createForFeature).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'checkout.transaction.completed',
-        bodyKey: 'checkout.notifications.transaction.completed.body',
+        bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
         requiredFeature: 'checkout.view',
         restrictRecipientsToOrganization: true,
-        additionalRequiredFeatures: ['checkout.viewPii'],
-        bodyVariables: {
-          customerName: 'Anna Test',
-          amount: '15.50',
-          currency: 'USD',
-        },
         sourceEntityType: 'checkout:checkout_transaction',
         sourceEntityId: 'txn-1',
         groupKey: 'txn-1',
         linkHref: '/backend/checkout/transactions/txn-1',
-      }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
-    )
-    expect(createBatch).toHaveBeenCalledTimes(1)
-    expect(createBatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'checkout.transaction.completed',
-        bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
-        recipientUserIds: ['employee-1'],
         bodyVariables: {
           amount: '15.50',
           currency: 'USD',
@@ -138,6 +94,10 @@ describe('checkout transaction-completed-notify subscriber', () => {
       }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
+    const persisted = JSON.stringify(createForFeature.mock.calls[0][0])
+    expect(persisted).not.toContain('Anna')
+    expect(persisted).not.toContain('anna@example.test')
+    expect(persisted).not.toContain('customerName')
     expect(dispatchCheckoutEmailJob).toHaveBeenCalledWith({
       type: 'success',
       transactionId: 'txn-1',
@@ -146,133 +106,47 @@ describe('checkout transaction-completed-notify subscriber', () => {
     })
   })
 
-  it('falls back to email when firstName and lastName are missing and normalizes line breaks', async () => {
-    findOneWithDecryption.mockResolvedValueOnce({
-      id: 'txn-1',
-      firstName: null,
-      lastName: null,
-      email: '  payer@example.test\r\n ',
-      amount: '15',
-      currencyCode: 'USD',
-      customerData: null,
-    })
-    getRecipientUserIdsForFeature.mockResolvedValueOnce(['admin-1'])
-
-    await handle({ ...basePayload, amount: 15, amountExact: '15' })
-
-    expect(createForFeature).toHaveBeenCalledWith(
-      expect.objectContaining({
-        bodyKey: 'checkout.notifications.transaction.completed.body',
-        bodyVariables: {
-          customerName: 'payer@example.test',
-          amount: '15.00',
-          currency: 'USD',
-        },
-      }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
-    )
-    expect(createBatch).not.toHaveBeenCalled()
-  })
-
-  it('uses anonymous bodyKey when the transaction has no payer details', async () => {
-    findOneWithDecryption.mockResolvedValueOnce({
-      id: 'txn-1',
-      firstName: null,
-      lastName: null,
-      email: null,
-      amount: '25.5',
-      currencyCode: 'USD',
-      customerData: {},
-    })
-
-    await handle({ ...basePayload, amount: 25.5, amountExact: '25.5' })
-
-    expect(createForFeature).toHaveBeenCalledTimes(1)
-    expect(createForFeature).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'checkout.transaction.completed',
-        bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
-        requiredFeature: 'checkout.view',
-        restrictRecipientsToOrganization: true,
-        bodyVariables: {
-          amount: '25.50',
-          currency: 'USD',
-        },
-      }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
-    )
-    expect(createForFeature.mock.calls[0][0]).not.toHaveProperty('additionalRequiredFeatures')
-    expect(createBatch).not.toHaveBeenCalled()
-  })
-
-  it('respects currency-specific decimal places such as 0 for JPY and 3 for KWD', async () => {
+  it('falls back to event payload amount and currency when transaction row is missing', async () => {
+    findOneWithDecryption.mockResolvedValueOnce(null)
     resolveCurrencyDecimalPlaces.mockResolvedValueOnce(0)
-    findOneWithDecryption.mockResolvedValueOnce({
-      id: 'txn-jpy',
-      firstName: 'Kenji',
-      lastName: null,
-      email: null,
-      amount: '1500',
-      currencyCode: 'JPY',
-      customerData: null,
+
+    await handle({
+      ...basePayload,
+      amount: 1500,
+      amountExact: '1500',
+      currency: 'JPY',
     })
-    getRecipientUserIdsForFeature.mockResolvedValueOnce(['admin-1'])
 
-    await handle({ ...basePayload, transactionId: 'txn-jpy', amount: 1500, amountExact: '1500', currency: 'JPY' })
-
-    expect(createForFeature).toHaveBeenLastCalledWith(
+    expect(createForFeature).toHaveBeenCalledWith(
       expect.objectContaining({
+        bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
         bodyVariables: {
-          customerName: 'Kenji',
           amount: '1500',
           currency: 'JPY',
         },
       }),
       { tenantId: 'tenant-1', organizationId: 'org-1' },
     )
-
-    resolveCurrencyDecimalPlaces.mockResolvedValueOnce(3)
-    findOneWithDecryption.mockResolvedValueOnce({
-      id: 'txn-kwd',
-      firstName: 'Sara',
-      lastName: 'Ali',
-      email: null,
-      amount: '15.5',
-      currencyCode: 'KWD',
-      customerData: null,
-    })
-    getRecipientUserIdsForFeature.mockResolvedValueOnce(['admin-1'])
-
-    await handle({ ...basePayload, transactionId: 'txn-kwd', amount: 15.5, amountExact: '15.5', currency: 'KWD' })
-
-    expect(createForFeature).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        bodyVariables: {
-          customerName: 'Sara Ali',
-          amount: '15.500',
-          currency: 'KWD',
-        },
-      }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
-    )
   })
 
-  it('reports telemetry errors and still dispatches email when notification creation fails', async () => {
-    const failure = new Error('db down')
-    findOneWithDecryption.mockRejectedValueOnce(failure)
+  it('reports notification errors and still enqueues the checkout receipt email', async () => {
+    const boom = new Error('notification store down')
+    findOneWithDecryption.mockRejectedValueOnce(boom)
 
     await handle(basePayload)
 
-    expect(reportError).toHaveBeenCalledWith(failure, {
-      module: 'checkout',
-      code: 'checkout.transaction_completed_notification_failed',
-      attributes: { transactionId: 'txn-1' },
-    })
+    expect(reportError).toHaveBeenCalledWith(
+      boom,
+      expect.objectContaining({
+        module: 'checkout',
+        code: 'checkout.transaction_completed_notification_failed',
+      }),
+    )
     expect(dispatchCheckoutEmailJob).toHaveBeenCalledTimes(1)
   })
 
-  it('ignores payloads missing required identifiers', async () => {
-    await handle({ ...basePayload, transactionId: '' })
+  it('skips when required scope identifiers are missing', async () => {
+    await handle({ ...basePayload, organizationId: '' })
     expect(createRequestContainer).not.toHaveBeenCalled()
     expect(dispatchCheckoutEmailJob).not.toHaveBeenCalled()
   })

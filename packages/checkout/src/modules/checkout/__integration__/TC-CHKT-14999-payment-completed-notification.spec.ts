@@ -132,6 +132,53 @@ test.describe('TC-CHKT-14999: Payment completed notification shows payer name an
       })
       expect(JSON.stringify(viewerNamedNotif)).not.toContain(firstName)
 
+      // 1b. Grant checkout.viewPii to viewer -> same existing notification immediately resolves payer name;
+      // revoke checkout.viewPii -> same notification immediately reverts to anonymous copy (no stored/cached PII).
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['checkout.view', 'checkout.viewPii'],
+      })
+      await expect
+        .poll(
+          async () => {
+            const { items } = await listNotifications(request, viewerToken!, {
+              type: 'checkout.transaction.completed',
+              pageSize: 50,
+            })
+            return items.find((item) => item.sourceEntityId === namedTransactionId)?.bodyVariables
+          },
+          { timeout: 10_000, intervals: [250, 500] },
+        )
+        .toEqual({
+          customerName: expectedCustomerName,
+          amount: '15.50',
+          currency: 'USD',
+        })
+
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId,
+        features: ['checkout.view'],
+      })
+      await expect
+        .poll(
+          async () => {
+            const { items } = await listNotifications(request, viewerToken!, {
+              type: 'checkout.transaction.completed',
+              pageSize: 50,
+            })
+            const item = items.find((entry) => entry.sourceEntityId === namedTransactionId)
+            return item ? { bodyKey: item.bodyKey, bodyVariables: item.bodyVariables } : null
+          },
+          { timeout: 10_000, intervals: [250, 500] },
+        )
+        .toEqual({
+          bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
+          bodyVariables: {
+            amount: '15.50',
+            currency: 'USD',
+          },
+        })
+
       // 2. Anonymous pay link (collectCustomerDetails: false) with 25.5 USD
       const anonymousLink = await createLinkFixture(
         request,

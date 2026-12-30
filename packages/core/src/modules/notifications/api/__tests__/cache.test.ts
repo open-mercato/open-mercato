@@ -369,4 +369,80 @@ describe('GET /api/notifications caching', () => {
     expect(find).toHaveBeenCalledTimes(1)
     expect(count).toHaveBeenCalledTimes(1)
   })
+
+  it('runs response enrichers after cache reads and stores only unenriched payloads in cache', async () => {
+    process.env.ENABLE_CRUD_API_CACHE = 'true'
+    const { GET } = await loadRoute()
+    const { registerResponseEnrichers } = await import('@open-mercato/shared/lib/crud/enricher-registry')
+    let allowLivePii = true
+    const enricher = {
+      id: 'test.notifications-live-pii',
+      targetEntity: 'notifications:notification',
+      priority: 10,
+      async enrichOne(record: Record<string, unknown>) {
+        return record
+      },
+      async enrichMany(records: Array<Record<string, unknown>>) {
+        return records.map((record) => ({
+          ...record,
+          bodyVariables: allowLivePii
+            ? { ...(record.bodyVariables as Record<string, string>), customerName: 'Anna Live' }
+            : { amount: '15.50', currency: 'USD' },
+        }))
+      },
+    }
+    registerResponseEnrichers([{ moduleId: 'test', enrichers: [enricher] }])
+
+    try {
+      const storedItem = {
+        id: '66666666-6666-4666-8666-666666666666',
+        type: 'checkout.transaction.completed',
+        title: 'Payment completed',
+        body: 'checkout.notifications.transaction.completed.bodyAnonymous',
+        titleKey: null,
+        bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
+        titleVariables: null,
+        bodyVariables: { amount: '15.50', currency: 'USD' },
+        icon: null,
+        severity: 'info',
+        status: 'unread',
+        actionData: null,
+        sourceModule: 'checkout',
+        sourceEntityType: 'checkout:checkout_transaction',
+        sourceEntityId: '77777777-7777-4777-8777-777777777777',
+        linkHref: null,
+        data: null,
+        channels: null,
+        createdAt: new Date('2026-12-30T12:00:00.000Z'),
+        readAt: null,
+        actionTaken: null,
+        expiresAt: null,
+      }
+      let cachedValue: unknown = null
+      cache.get.mockImplementation(async () => cachedValue)
+      cache.set.mockImplementation(async (_key: string, value: unknown) => {
+        cachedValue = value
+      })
+      find.mockResolvedValue([storedItem])
+      count.mockResolvedValue(1)
+
+      const first = await GET(new Request('http://localhost/api/notifications'))
+      expect(first.status).toBe(200)
+      await expect(first.json()).resolves.toMatchObject({
+        items: [{ bodyVariables: { amount: '15.50', currency: 'USD', customerName: 'Anna Live' } }],
+      })
+      expect(JSON.stringify(cachedValue)).not.toContain('Anna Live')
+
+      // Revoke permission and hit the same cached entry — PII must disappear immediately.
+      allowLivePii = false
+      const second = await GET(new Request('http://localhost/api/notifications'))
+      expect(second.status).toBe(200)
+      await expect(second.json()).resolves.toMatchObject({
+        items: [{ bodyVariables: { amount: '15.50', currency: 'USD' } }],
+      })
+      expect(find).toHaveBeenCalledTimes(1)
+    } finally {
+      registerResponseEnrichers([])
+    }
+  })
 })

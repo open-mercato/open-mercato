@@ -8,6 +8,7 @@ import {
   isCrudCacheEnabled,
   resolveCrudCache,
 } from '@open-mercato/shared/lib/crud/cache'
+import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { NOTIFICATION_ACTION_COMMAND_NOT_ALLOWED_ERROR_CODE } from '@open-mercato/shared/modules/notifications/types'
 import { Notification } from '../data/entities'
@@ -45,6 +46,7 @@ export const metadata = {
 const NOTIFICATIONS_LIST_TTL_MS = 10_000
 const NOTIFICATIONS_LIST_CACHE_VERSION = 3
 const NOTIFICATIONS_LIST_RESOURCE = 'notifications.notification'
+const NOTIFICATIONS_ENRICHER_TARGET = 'notifications:notification'
 
 type NotificationsListPayload = {
   items: ReturnType<typeof toNotificationDto>[]
@@ -95,6 +97,30 @@ function isNotificationsListPayload(value: unknown): value is NotificationsListP
   )
 }
 
+async function enrichNotificationsPayload(
+  payload: NotificationsListPayload,
+  em: EntityManager,
+  container: unknown,
+  scope: { tenantId: string; organizationId: string | null; userId: string | null },
+): Promise<NotificationsListPayload> {
+  if (payload.items.length === 0 || !scope.userId) return payload
+  const enriched = await applyResponseEnrichers(
+    payload.items as unknown as Array<Record<string, unknown>>,
+    NOTIFICATIONS_ENRICHER_TARGET,
+    {
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId ?? '',
+      userId: scope.userId,
+      em,
+      container,
+    },
+  )
+  return {
+    ...payload,
+    items: enriched.items as unknown as NotificationsListPayload['items'],
+  }
+}
+
 export async function GET(req: Request) {
   const resolved = await resolveGuardedNotificationContext(req)
   if (!resolved.ok) return resolved.response
@@ -131,7 +157,8 @@ export async function GET(req: Request) {
     try {
       const cached = await runWithCacheTenant(scope.tenantId, () => cache.get(cacheKey))
       if (isNotificationsListPayload(cached)) {
-        return Response.json(cached)
+        const enriched = await enrichNotificationsPayload(cached, em, ctx.container, scope)
+        return Response.json(enriched)
       }
     } catch (error) {
       debugCrudCache('notifications-list-cache-read-failed', {
@@ -220,7 +247,8 @@ export async function GET(req: Request) {
     }
   }
 
-  return Response.json(payload)
+  const enrichedPayload = await enrichNotificationsPayload(payload, em, ctx.container, scope)
+  return Response.json(enrichedPayload)
 }
 
 export async function POST(req: Request) {
