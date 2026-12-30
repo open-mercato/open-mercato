@@ -28,6 +28,7 @@ import {
   UserAcl,
   Session,
   PasswordReset,
+  LoginToken,
   UserSidebarPreference,
   SidebarVariant,
 } from '@open-mercato/core/modules/auth/data/entities'
@@ -613,6 +614,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
         await em.nativeDelete(UserRole, { user: userId })
         await em.nativeDelete(Session, { user: userId })
         await em.nativeDelete(PasswordReset, { user: userId })
+        await em.nativeDelete(LoginToken, { user: userId })
         await em.nativeDelete(UserSidebarPreference, { user: userId })
         await em.nativeDelete(SidebarVariant, { user: userId })
 
@@ -1037,6 +1039,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (hashed || emailChanged) {
           await em.nativeDelete(PasswordReset, { user: String(user.id), usedAt: null })
         }
+        if (hashed || emailChanged || parsed.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
+        }
 
         if (Array.isArray(parsed.roles)) {
           await syncUserRoles(
@@ -1255,6 +1260,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (updated && emailChanged) {
           await em.nativeDelete(Session, { user: userId })
           await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
+        } else if (updated && 'isConfirmed' in replayInput && before.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
         }
 
         if (updated && Array.isArray(replayInput.roles)) {
@@ -1377,6 +1385,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         await em.nativeDelete(UserRole, { user: id })
         await em.nativeDelete(Session, { user: id })
         await em.nativeDelete(PasswordReset, { user: id })
+        await em.nativeDelete(LoginToken, { user: id })
         await em.nativeDelete(UserSidebarPreference, { user: id })
         await em.nativeDelete(SidebarVariant, { user: id })
         const removed = await de.deleteOrmEntity({

@@ -7,6 +7,7 @@ import {
 import { computeAgentDefinitionHash } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-definition-hash'
 import {
   aiAgentCallSettingsSchema,
+  aiAgentHttpCallSettingsSchema,
   type AiAgentCallSettings,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import type { ZodTypeAny } from 'zod'
@@ -892,6 +893,21 @@ async function loadFileAgents(): Promise<void> {
         kind: descriptor.resultKind,
         schema: descriptor.outcomeSchema,
       })
+      let frontmatterModelSettings: AiAgentCallSettings | undefined
+      if (descriptor.modelSettings !== undefined) {
+        const parsedSettings = aiAgentHttpCallSettingsSchema.safeParse(descriptor.modelSettings)
+        if (!parsedSettings.success) {
+          const issues = parsedSettings.error.issues.map(
+            (issue) => `${issue.path.join('.') || 'modelSettings'}: ${issue.message}`,
+          )
+          throw new Error(
+            `[internal] agent "${descriptor.id}" declares invalid AGENT.md modelSettings: ${issues.join('; ')}`,
+          )
+        }
+        if (Object.keys(parsedSettings.data).length > 0) {
+          frontmatterModelSettings = parsedSettings.data
+        }
+      }
       const entry: AgentRegistryEntry = {
         id: descriptor.id,
         moduleId: descriptor.moduleId,
@@ -905,6 +921,7 @@ async function loadFileAgents(): Promise<void> {
         instructions: descriptor.instructions,
         defaultProvider: descriptor.provider,
         defaultModel: descriptor.model,
+        ...(frontmatterModelSettings ? { modelSettings: frontmatterModelSettings } : {}),
         loop: descriptor.maxSteps != null ? { maxSteps: descriptor.maxSteps } : undefined,
         runtime: 'native',
         definitionSource: 'file',
