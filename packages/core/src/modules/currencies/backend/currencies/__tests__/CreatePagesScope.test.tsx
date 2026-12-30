@@ -63,11 +63,11 @@ const pages = [
     successKey: 'currencies.flash.created',
     values: {
       code: ' eur ', name: ' Euro ', symbol: ' € ', decimalPlaces: '4',
-      thousandsSeparator: ',', decimalSeparator: '.', isBase: true, isActive: false,
+      thousandsSeparator: ',', decimalSeparator: '.', isBase: false, isActive: false,
     },
     expectedFields: {
       code: 'EUR', name: 'Euro', symbol: '€', decimalPlaces: 4,
-      thousandsSeparator: ',', decimalSeparator: '.', isBase: true, isActive: false,
+      thousandsSeparator: ',', decimalSeparator: '.', isBase: false, isActive: false,
     },
   },
   {
@@ -146,4 +146,17 @@ describe.each(pages)('$name create scope', ({ Component, apiPath, listPath, succ
       jest.dontMock('react')
     }
   })
+})
+
+it('refuses to submit an inactive base currency', async () => {
+  jest.clearAllMocks()
+  mockFormProps = null
+  mockScope = { organizationId, tenantId }
+  render(<CreateCurrencyPage />)
+
+  await expect(mockFormProps?.onSubmit?.({ ...pages[0].values, isBase: true, isActive: false })).rejects.toThrow(
+    'currencies.form.errors.baseCurrencyInactive',
+  )
+  expect(createCrud).not.toHaveBeenCalled()
+  cleanup()
 })

@@ -199,6 +199,7 @@ async function findFirstLivePredecessorId(
     organizationId: scope.organizationId,
     id: { $in: candidateIds },
     deletedAt: null,
+    isActive: true,
   })
   const liveIds = new Set(rows.map((row) => row.id))
   return candidateIds.find((id) => liveIds.has(id)) ?? null
@@ -223,6 +224,14 @@ async function resolvePredecessorOrRefuse(
     )
   }
   return predecessorId
+}
+
+function inactiveBaseCurrencyError(): Promise<CrudHttpError> {
+  return translatedHttpError(
+    400,
+    'currencies.errors.baseCurrencyInactive',
+    'Only an active currency can be the base currency. Activate it first.',
+  )
 }
 
 function countActiveRatesForCode(em: EntityManager, scope: CurrencyScope, code: string): Promise<number> {
@@ -270,6 +279,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
   async execute(input, ctx) {
     const parsed = currencyCreateSchema.parse(input)
     ensureCurrencyCommandScope(ctx, parsed)
+    if (parsed.isBase && parsed.isActive === false) throw await inactiveBaseCurrencyError()
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
@@ -562,6 +572,9 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           ) as Record<string, { from: unknown; to: unknown }>
 
           promoted = changes.isBase?.to === true
+          if (promoted && !record.isActive && parsed.isActive !== true) {
+            throw await inactiveBaseCurrencyError()
+          }
           if (changes.code || changes.decimalPlaces) await enforceCurrencyReferenceFence(em, current)
           if (changes.isActive?.to === false && (record.isBase || promoted)) {
             logger.warn('[deprecated] Deactivating the base currency will be rejected in a future minor release', {

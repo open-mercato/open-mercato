@@ -6,6 +6,7 @@
   "currencies.create.title": "Create Currency",
   "currencies.currencies.update": "Update currency",
   "currencies.edit.title": "Edit Currency",
+  "currencies.errors.baseCurrencyInactive": "Only an active currency can be the base currency. Activate it first.",
   "currencies.errors.baseCurrencyUnset": "Choose another currency as the base instead of clearing it.",
   "currencies.errors.codeChangeHasRates": "This currency's code can't be changed while active exchange rates use it. Delete or deactivate those exchange rates first.",
   "currencies.errors.undoHasRates": "This change can't be undone because exchange rates now use this currency. Delete or deactivate those exchange rates first.",

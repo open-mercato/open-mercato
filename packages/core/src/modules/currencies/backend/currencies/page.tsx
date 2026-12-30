@@ -120,6 +120,10 @@ export default function CurrenciesPage() {
 
   const handleSetBase = React.useCallback(
     async (row: CurrencyRow) => {
+      if (!row.isActive) {
+        flash(t('currencies.errors.baseCurrencyInactive'), 'error')
+        return
+      }
       try {
         await runMutation({
           operation: async () => {
