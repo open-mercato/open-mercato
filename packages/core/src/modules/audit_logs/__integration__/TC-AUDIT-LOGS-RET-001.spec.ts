@@ -582,11 +582,6 @@ test.describe('TC-AUDIT-LOGS-RET-001: operational audit_logs.action_logs retenti
         await insertActionLog(seedEm, tracker, { ...tenantAfterFirstBatch, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 2_000) }),
         await insertActionLog(seedEm, tracker, { ...tenantAfterFirstBatch, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 1_000) }),
       ]
-      const concurrentTenantIds = [
-        await insertActionLog(seedEm, tracker, { ...tenantConcurrentRace, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 2_000) }),
-        await insertActionLog(seedEm, tracker, { ...tenantConcurrentRace, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 1_000) }),
-      ]
-
       const retentionLib = await importFromAppRuntime<typeof import('../lib/retention')>(
         '@open-mercato/core/modules/audit_logs/lib/retention',
       )
@@ -627,6 +622,10 @@ test.describe('TC-AUDIT-LOGS-RET-001: operational audit_logs.action_logs retenti
 
       // Part 2: Concurrent settings write holding the tenant advisory lock fences the prune batch
       // so once the opt-out commits, the waiting prune batch deletes zero rows.
+      const concurrentTenantIds = [
+        await insertActionLog(seedEm, tracker, { ...tenantConcurrentRace, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 2_000) }),
+        await insertActionLog(seedEm, tracker, { ...tenantConcurrentRace, commandId: 'customers.people.update', createdAt: new Date(oldAt.getTime() - 1_000) }),
+      ]
       const lockEm = getEm(container)
       let lockAcquiredResolve!: () => void
       const lockAcquired = new Promise<void>((resolve) => {
