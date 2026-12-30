@@ -4,6 +4,7 @@ import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fix
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { runCustomerApi } from '../../ai-tools/api-operation'
 import outreachAiTools from '../../ai-tools/outreach-pack'
+import { metadata as emailThreadsMetadata } from '../../api/people/[id]/email-threads/route'
 import { CustomerDeal, CustomerDealPersonLink, CustomerEntity, CustomerInteraction } from '../../data/entities'
 import { evaluateCrmOutreachSuppression } from '../../lib/outreachSuppression'
 import type { CustomersToolContext } from '../../ai-tools/types'
@@ -133,6 +134,13 @@ beforeEach(() => {
   history([outbound])
 })
 
+it.each(['list_email_threads', 'preview_email', 'get_email_delivery', 'send_email', 'retry_email'])(
+  '%s declares the features required by the email threads route',
+  (name) => {
+    expect(tool(name).requiredFeatures).toEqual(expect.arrayContaining(emailThreadsMetadata.GET.requireFeatures))
+  },
+)
+
 it('lists only the operator’s email channel identities without provider state or credentials', async () => {
   api.mockResolvedValueOnce({ items: [
     { id: userChannelId, displayName: 'Sales', externalIdentifier: 'sales@example.test', channelType: 'email', status: 'connected', isActive: true, lastError: 'not for chat', credentialsRef: 'secret' },
@@ -201,6 +209,7 @@ it('never sends to a masked address or reveals it through delivery reconciliatio
 
 it('uses the policy evaluator with the exact current primary recipient and an owned mailbox', async () => {
   const ctx = context()
+  expect(tool('check_outreach_eligibility').requiredFeatures).toEqual(['customers.people.view', 'customers.email.compose'])
   await expect(tool('check_outreach_eligibility').handler({ personId, userChannelId }, ctx)).resolves.toMatchObject({
     eligible: true, recipient, policyId: 'customers.crm_outreach',
   })
@@ -218,7 +227,7 @@ it('uses the policy evaluator with the exact current primary recipient and an ow
 it('cannot send a directly invoked, tampered, unapproved or differently approved draft', async () => {
   const send = tool('send_email')
   const input = await preview()
-  expect(send.requiredFeatures).toEqual(['customers.people.view', 'customers.email.compose'])
+  expect(send.requiredFeatures).toEqual(['customers.people.view', 'customers.interactions.view', 'customers.email.compose'])
   expect(send.isMutation && send.isDestructive).toBe(true)
   await expect(send.handler(input, context())).rejects.toThrow('approval')
   await expect(send.handler(input, { ...approved(input), expectedRecordVersions: {} })).rejects.toThrow('approval')
@@ -437,7 +446,7 @@ it.each([
 })
 
 it('requires deal visibility only for deal outreach, including retries with stored deal evidence', async () => {
-  const personal = { ...context(), userFeatures: ['customers.people.view', 'customers.email.compose'] }
+  const personal = { ...context(), userFeatures: ['customers.people.view', 'customers.interactions.view', 'customers.email.compose'] }
   await expect(tool('preview_email').handler(draft, personal)).resolves.toMatchObject({ eligible: true })
   await expect(tool('preview_email').handler({ ...draft, dealId }, personal)).rejects.toMatchObject({ status: 403 })
   setupRecords({ link: dealDelivery })

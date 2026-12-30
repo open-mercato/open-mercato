@@ -16,8 +16,8 @@ import { resolveFollowUpTarget } from './follow-up-target'
 import { translateCustomerToolMessage } from './translations'
 import type { CustomersToolContext } from './types'
 
-export const threadFeatures = ['customers.people.view']
-export const outreachFeatures = [...threadFeatures, 'customers.email.compose']
+export const threadFeatures = ['customers.people.view', 'customers.interactions.view']
+export const outreachFeatures = ['customers.people.view', 'customers.email.compose']
 export const emailAddress = z.string().trim().email().max(320)
 export const mailboxFields = { personId: z.string().uuid(), userChannelId: z.string().uuid() }
 

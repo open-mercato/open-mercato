@@ -192,12 +192,15 @@ async function reviewEmail(ctx: CustomersToolContext, person: OutreachPerson, in
   return { eligible: true, proposalId, recipient, after, request, actionInput: { ...input, recipient, proposalId } }
 }
 
+// Drafts, retries and delivery reconciliation read the conversation to check for replies.
+const reviewFeatures = [...threadFeatures, 'customers.email.compose']
+
 const previewTool: CustomersAiToolDefinition = {
   name: 'customers.preview_email',
   displayName: 'Preview an email draft',
   description: 'Prepare a plain-text email for one CRM person, without saving or sending it. Include dealId for any deal outreach. Show the operator the exact draft. Use the returned sendInput unchanged to request approval.',
   inputSchema: draftInput,
-  requiredFeatures: outreachFeatures,
+  requiredFeatures: reviewFeatures,
   tags: ['read', 'customers'],
   handler: async (raw, ctx) => {
     const input = draftInput.parse(raw)
@@ -212,7 +215,7 @@ const deliveryTool: CustomersAiToolDefinition = {
   displayName: 'Check email delivery',
   description: 'Reconcile the operator’s original one-recipient CRM message. Pending delivery is not proof of sending. Request approval for a retry only when retryInput is returned.',
   inputSchema: deliveryInput,
-  requiredFeatures: outreachFeatures,
+  requiredFeatures: reviewFeatures,
   tags: ['read', 'customers'],
   handler: async (raw, ctx) => {
     const input = deliveryInput.parse(raw)
@@ -248,7 +251,7 @@ function dispatchTool(
 ): CustomersAiToolDefinition {
   const tool: CustomersAiToolDefinition = {
     name, displayName, description, inputSchema: schema,
-    requiredFeatures: outreachFeatures,
+    requiredFeatures: reviewFeatures,
     tags: ['write', 'customers'],
     isMutation: true,
     isDestructive: true,
