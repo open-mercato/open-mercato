@@ -19,6 +19,17 @@ export type AgentRunStatus = 'running' | 'waiting_external' | 'ok' | 'error' | '
 export const AGENT_RUN_RUNNING_STATUS = 'running' satisfies AgentRunStatus
 export const AGENT_RUN_WAITING_EXTERNAL_STATUS = 'waiting_external' satisfies AgentRunStatus
 
+/** Provenance entry stamped on `agent_runs.input_attachments` (encrypted at rest; plain FK id, no ORM relation). */
+export type PersistedRunInputAttachment = {
+  attachmentId: string
+  as?: string | null
+  fileName: string
+  mimeType: string
+  fileSize: number
+  sha256: string
+  delivery: 'bytes' | 'text'
+}
+
 /** Statuses of a run that has not settled yet: still executing, or parked on an external runtime. */
 export const AGENT_RUN_ACTIVE_STATUSES = [AGENT_RUN_RUNNING_STATUS, AGENT_RUN_WAITING_EXTERNAL_STATUS] as const
 
@@ -26,8 +37,8 @@ export function isActiveAgentRunStatus(status: string): boolean {
   return (AGENT_RUN_ACTIVE_STATUSES as readonly string[]).includes(status)
 }
 
-/** Distinguishes production traffic from eval replays across runs and proposals. */
-export type AgentRunSource = 'runtime' | 'eval'
+/** Distinguishes production traffic, eval replays, and draft dry-runs across runs and proposals. */
+export type AgentRunSource = 'runtime' | 'eval' | 'draft'
 
 /** Policy family of an `agent_guardrail_sets` row. */
 export type AgentGuardrailSetKind = 'grounding' | 'integrity'
@@ -112,6 +123,7 @@ export class AgentRun {
   [OptionalProps]?:
     | 'source'
     | 'status'
+    | 'inputAttachments'
     | 'output'
     | 'resultKind'
     | 'agentType'
@@ -257,9 +269,7 @@ export class AgentRun {
   /**
    * Parent run that delegated to this one as a sub-agent (Phase 4 nested trace).
    * Nullable + additive: top-level runs leave it null. Populated for the
-   * in-process `delegate_agent` path; OpenCode-NATIVE `task` delegation runs
-   * sub-agents inside OpenCode (not via our runner), so per-sub-agent rows are a
-   * documented follow-up for that path.
+   * in-process `delegate_agent` path.
    */
   @Property({ name: 'parent_run_id', type: 'uuid', nullable: true })
   parentRunId?: string | null
@@ -422,6 +432,10 @@ export class AgentRun {
 
   @Property({ name: 'input', type: 'jsonb' })
   input!: unknown
+
+  /** Encrypted attachment provenance for runs invoked with `__files` (FK ids only; never raw bytes or text). */
+  @Property({ name: 'input_attachments', type: 'jsonb', nullable: true })
+  inputAttachments?: PersistedRunInputAttachment[] | null
 
   @Property({ name: 'output', type: 'jsonb', nullable: true })
   output?: unknown | null
@@ -960,66 +974,6 @@ export class AgentMetricRollup {
   updatedAt: Date = new Date()
 }
 
-export type AgentRunSessionStatus = 'pending' | 'completed'
-
-/**
- * Cross-process correlation for an OpenCode file-agent run. The runner (app /
- * worker process) and the `submit_outcome` / `load_skill` / `run_skill_script`
- * MCP tools (separate `mcp:serve-http` process) do NOT share memory, so the
- * active-agent + captured-outcome handoff cannot live in an in-process Map. This
- * row, keyed by the per-run session token, is the shared store both processes
- * reach: the runner `open`s it before sending; `submit_outcome` resolves the
- * active agent from it and writes the validated `outcome`; the runner polls for
- * the completed outcome and `dispose`s the row when the run ends. A row whose
- * `expires_at` has passed is treated as gone (a crashed runner never reached its
- * `dispose`) and is swept on the next `open` in the same scope.
- */
-@Entity({ tableName: 'agent_run_sessions' })
-@Index({ name: 'agent_run_sessions_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
-@Index({
-  name: 'agent_run_sessions_expires_at_idx',
-  expression: 'create index "agent_run_sessions_expires_at_idx" on "agent_run_sessions" ("expires_at") where "expires_at" is not null',
-})
-export class AgentRunSession {
-  [OptionalProps]?: 'runId' | 'outcome' | 'status' | 'expiresAt' | 'createdAt' | 'updatedAt'
-
-  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
-  id!: string
-
-  /** The per-run session token the runner minted = the correlation key (unique). */
-  @Property({ name: 'session_token', type: 'varchar', length: 100, unique: true })
-  sessionToken!: string
-
-  @Property({ name: 'agent_id', type: 'varchar', length: 100 })
-  agentId!: string
-
-  @Property({ name: 'run_id', type: 'uuid', nullable: true })
-  runId?: string | null
-
-  @Property({ name: 'tenant_id', type: 'uuid' })
-  tenantId!: string
-
-  @Property({ name: 'organization_id', type: 'uuid' })
-  organizationId!: string
-
-  /** The validated outcome captured by `submit_outcome`, once it arrives. */
-  @Property({ name: 'outcome', type: 'jsonb', nullable: true })
-  outcome?: unknown | null
-
-  @Property({ name: 'status', type: 'varchar', length: 20, default: 'pending' })
-  status: AgentRunSessionStatus = 'pending'
-
-  /** When the correlation stops being valid; lookups ignore the row after this instant. */
-  @Property({ name: 'expires_at', type: Date, nullable: true })
-  expiresAt?: Date | null
-
-  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
-  createdAt: Date = new Date()
-
-  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
-  updatedAt: Date = new Date()
-}
-
 export type GuardrailPhase = 'input' | 'output'
 
 export type GuardrailKind =
@@ -1357,7 +1311,7 @@ export type AgentProposalAutoDispositionBlock =
   | 'trace_incomplete'
   | 'policy'
 
-export type AgentProposalSource = 'runtime' | 'eval'
+export type AgentProposalSource = 'runtime' | 'eval' | 'draft'
 
 @Entity({ tableName: 'agent_proposals' })
 @Index({ name: 'agent_proposals_tenant_org_idx', properties: ['tenantId', 'organizationId'] })
@@ -2057,8 +2011,8 @@ export class AgentSetting {
 export type AgentRunArtifactSource = 'agent_output' | 'tool_output'
 
 /**
- * One file an OpenCode file-agent produced in a run (scanned from the per-run
- * sandbox `out/` dir, hashed, and uploaded encrypted to `storage-s3`). The captured
+ * One file an agent produced in a run (hashed and uploaded encrypted to
+ * configured storage). The captured
  * file facts never change, but the row is updated when the effector promotes it
  * (`promotedAttachmentId`) and when DSAR/erasure soft-deletes it (`deleted_at`), so
  * it carries `updated_at`.
@@ -2220,7 +2174,7 @@ export class AgentEvalSetSnapshot {
 @Index({ name: 'agent_eval_suite_runs_release_idx', properties: ['releaseId', 'createdAt'] })
 export class AgentEvalSuiteRun {
   [OptionalProps]?:
-    | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'scoreVariance'
+    | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'minPassScore' | 'scoreVariance'
     | 'safetyRegressions' | 'baselineSuiteRunId' | 'summary' | 'triggeredBy'
     | 'startedAt' | 'finishedAt' | 'errorCount' | 'createdAt' | 'updatedAt'
     | 'evalSetSnapshotId' | 'manifestHash' | 'agentVersion' | 'callSettings'
@@ -2273,6 +2227,10 @@ export class AgentEvalSuiteRun {
   /** Mean over non-errored, non-skipped case runs. Null when nothing was measurable. */
   @Property({ name: 'pass_score', type: 'float', nullable: true })
   passScore?: number | null
+
+  /** Optional minimum pass score threshold (0..1); null disables threshold gating. */
+  @Property({ name: 'min_pass_score', type: 'float', nullable: true })
+  minPassScore?: number | null
 
   /** Null when repeatCount = 1 — variance is only meaningful across trials. */
   @Property({ name: 'score_variance', type: 'float', nullable: true })
@@ -2780,4 +2738,150 @@ export class AgentTraceExport {
 
   @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
   updatedAt: Date = new Date()
+}
+
+export type AgentDefinitionLifecycle = 'draft' | 'published' | 'archived'
+export type AgentDefinitionResultKind = 'research' | 'proposal'
+
+/**
+ * Versioned organization-scoped UI-defined agent definition (`custom.<slug>`).
+ * Supports coexisting `published` and `draft` versions plus historical `archived`
+ * rows per `(tenant_id, organization_id, agent_id)`. Sensitive authoring fields
+ * (`instructions`, `sample_input`) are encrypted at rest via `encryption.ts`.
+ */
+@Entity({ tableName: 'agent_definitions' })
+@Unique({
+  name: 'agent_definitions_scope_agent_version_uq',
+  properties: ['tenantId', 'organizationId', 'agentId', 'version'],
+})
+@Index({
+  name: 'agent_definitions_one_published_uq',
+  expression:
+    `create unique index "agent_definitions_one_published_uq" on "agent_definitions" ("tenant_id", "organization_id", "agent_id") where "lifecycle" = 'published' and "deleted_at" is null`,
+})
+@Index({
+  name: 'agent_definitions_one_draft_uq',
+  expression:
+    `create unique index "agent_definitions_one_draft_uq" on "agent_definitions" ("tenant_id", "organization_id", "agent_id") where "lifecycle" = 'draft' and "deleted_at" is null`,
+})
+@Index({
+  name: 'agent_definitions_org_lifecycle_idx',
+  expression:
+    `create index "agent_definitions_org_lifecycle_idx" on "agent_definitions" ("tenant_id", "organization_id", "lifecycle", "updated_at" desc) where "deleted_at" is null`,
+})
+export class AgentDefinition {
+  [OptionalProps]?:
+    | 'lifecycle'
+    | 'tools'
+    | 'skills'
+    | 'allowedActions'
+    | 'facts'
+    | 'defaultProvider'
+    | 'defaultModel'
+    | 'modelSettings'
+    | 'maxSteps'
+    | 'sampleInput'
+    | 'requiredFeatures'
+    | 'createdByUserId'
+    | 'publishedByUserId'
+    | 'publishedAt'
+    | 'createdAt'
+    | 'updatedAt'
+    | 'deletedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'agent_id', type: 'varchar', length: 120 })
+  agentId!: string
+
+  @Property({ name: 'slug', type: 'varchar', length: 64 })
+  slug!: string
+
+  @Property({ name: 'version', type: 'int' })
+  version!: number
+
+  @Property({ name: 'lifecycle', type: 'varchar', length: 20, default: 'draft' })
+  lifecycle: AgentDefinitionLifecycle = 'draft'
+
+  @Property({ name: 'definition_hash', type: 'varchar', length: 80 })
+  definitionHash!: string
+
+  @Property({ name: 'label', type: 'varchar', length: 160 })
+  label!: string
+
+  @Property({ name: 'description', type: 'text' })
+  description!: string
+
+  @Property({ name: 'agent_type', type: 'varchar', length: 32 })
+  agentType!: AgentType
+
+  @Property({ name: 'result_kind', type: 'varchar', length: 20 })
+  resultKind!: AgentDefinitionResultKind
+
+  @Property({ name: 'instructions', type: 'text' })
+  instructions!: string
+
+  @Property({ name: 'tools', type: 'jsonb' })
+  tools: string[] = []
+
+  @Property({ name: 'skills', type: 'jsonb' })
+  skills: string[] = []
+
+  @Property({ name: 'allowed_actions', type: 'jsonb', nullable: true })
+  allowedActions?: string[] | null
+
+  @Property({ name: 'facts', type: 'jsonb', nullable: true })
+  facts?: unknown[] | null
+
+  @Property({ name: 'outcome_schema', type: 'jsonb' })
+  outcomeSchema!: Record<string, unknown>
+
+  @Property({ name: 'default_provider', type: 'varchar', length: 64, nullable: true })
+  defaultProvider?: string | null
+
+  @Property({ name: 'default_model', type: 'varchar', length: 160, nullable: true })
+  defaultModel?: string | null
+
+  @Property({ name: 'model_settings', type: 'jsonb', nullable: true })
+  modelSettings?: Record<string, unknown> | null
+
+  @Property({ name: 'max_steps', type: 'int', nullable: true })
+  maxSteps?: number | null
+
+  @Property({ name: 'sample_input', type: 'jsonb', nullable: true })
+  sampleInput?: unknown | null
+
+  @Property({ name: 'required_features', type: 'jsonb' })
+  requiredFeatures: string[] = ['agent_orchestrator.agents.run']
+
+  @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
+  createdByUserId?: string | null
+
+  @Property({ name: 'published_by_user_id', type: 'uuid', nullable: true })
+  publishedByUserId?: string | null
+
+  @Property({ name: 'published_at', type: Date, nullable: true })
+  publishedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({
+    name: 'updated_at',
+    type: Date,
+    onCreate: () => new Date(),
+    onUpdate: (def: AgentDefinition) =>
+      new Date(Math.max(Date.now(), (def.updatedAt instanceof Date ? def.updatedAt.getTime() : 0) + 1)),
+  })
+  updatedAt: Date = new Date()
+
+  @Property({ name: 'deleted_at', type: Date, nullable: true })
+  deletedAt?: Date | null
 }

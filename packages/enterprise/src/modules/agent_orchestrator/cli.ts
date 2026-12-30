@@ -217,7 +217,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'deals.health_check_file',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'proposal',
     runCount: 12,
@@ -253,7 +253,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'support.resolution_advisor',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'proposal',
     runCount: 14,
@@ -273,7 +273,7 @@ const DEMO_AGENTS: DemoAgentSpec[] = [
   },
   {
     id: 'deals.web_researcher',
-    runtime: 'opencode',
+    runtime: 'native',
     model: 'claude-sonnet-4-5',
     kind: 'research',
     runCount: 8,
@@ -601,7 +601,7 @@ const EVAL_REPORT_FILE_NAMES: Record<EvalReportFormat, string> = {
   junit: 'junit.xml',
 }
 const EVAL_GATE_USAGE =
-  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
+  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--allow-judge-gate true|false] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--max-output-tokens <int>] [--reasoning-effort <none|low|medium|high>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
   '  --tenant/--org fall back to OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID.\n' +
   '  --user (or OM_EVAL_USER_ID) runs the cases as that operator; without it they run as the agent\'s principal.'
 
@@ -665,7 +665,8 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  *     [--require-snapshot true] [--baseline <suiteRunId>] \
  *     [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] \
  *     [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] \
- *     [--temperature <n>] [--seed <int>] [--record <dir> | --replay <dir>] \
+ *     [--temperature <n>] [--seed <int>] [--max-output-tokens <int>] [--reasoning-effort <none|low|medium|high>] \
+ *     [--record <dir> | --replay <dir>] \
  *     [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] \
  *     [--user <userId>]
  *
@@ -685,9 +686,9 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  * label-only pins and unpinned runs with exit 2. `--cases <file>` runs an
  * eval-set file (`.json`, `.yaml`, `.yml`) instead of the database cases and pins
  * the run to the file's manifest hash; an unreadable or invalid file exits 2.
- * `--temperature`/`--seed` override the agent's `modelSettings` for this eval run
- * only and are recorded on the suite run (`call_settings`); invalid values
- * exit 2.
+ * `--temperature`/`--seed`/`--max-output-tokens`/`--reasoning-effort` override
+ * the agent's `modelSettings` for this eval run only and are recorded on the
+ * suite run (`call_settings`); invalid values exit 2.
  *
  * `--record <dir>` runs live tools and writes each case's tool calls to
  * `<dir>/<agentId>/<caseKey>.tools.json`; `--replay <dir>` (or a `--cases` file
@@ -696,8 +697,8 @@ function writeEvalErrorReport(dir: string, input: BuildEvalErrorReportInput): vo
  * (`tool_fixture_missing`) unless `--on-fixture-miss live`, which runs the real
  * tool and reports the suite as `mixed`. `--fixtures-from-run <runId>` writes a
  * best-effort `fidelity: 'summary'` fixture from a stored run into `--record`
- * and exits without running the suite. Native agents only: OpenCode agents run
- * live and report `unsupported_runtime`.
+ * and exits without running the suite. Native agents only; external agents
+ * cannot run under offline replay.
  *
  * Cases that declare `fixtures.model` replay the model from that file; without
  * `--offline true` the remaining cases call the live model and the suite reports
@@ -761,6 +762,12 @@ const evalGate: ModuleCli = {
       process.exitCode = 2
       return
     }
+    const allowJudgeGate = parseOptionalBooleanFlag(args['allow-judge-gate'])
+    if (allowJudgeGate === null) {
+      console.error('--allow-judge-gate takes true or false')
+      process.exitCode = 2
+      return
+    }
     const minPassScore = parseMinPassScore(args['min-pass-score'])
     if (minPassScore === null) {
       console.error('--min-pass-score must be a number between 0 and 1')
@@ -768,7 +775,12 @@ const evalGate: ModuleCli = {
       return
     }
 
-    const callSettings = parseEvalCliCallSettings({ temperature: args.temperature, seed: args.seed })
+    const callSettings = parseEvalCliCallSettings({
+      temperature: args.temperature,
+      seed: args.seed,
+      maxOutputTokens: args['max-output-tokens'],
+      reasoningEffort: args['reasoning-effort'],
+    })
     if (!callSettings.ok) {
       console.error(callSettings.message)
       process.exitCode = 2
@@ -895,6 +907,8 @@ const evalGate: ModuleCli = {
         repeatCount,
         scope,
         triggeredBy: operator.value ?? EVAL_CLI_SENTINEL_OPERATOR,
+        ...(minPassScore !== undefined && (casesFile || snapshot || evalSetVersion) ? { minPassScore } : {}),
+        ...(allowJudgeGate ? { allowJudgeGate: true } : {}),
         ...(callSettings.value ? { callSettings: callSettings.value } : {}),
         ...(toolFixtures.options ? { toolFixtures: toolFixtures.options } : {}),
         ...(modelFixtures.options ? { modelFixtures: modelFixtures.options } : {}),

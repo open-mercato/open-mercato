@@ -98,7 +98,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | **Specific Modules** | |
 | Module-specific work (customers as CRUD reference, plus sales, catalog, auth, customer_accounts, currencies, workflows, integrations, data_sync, progress, warranty_claims / RMA, cart, promotions) | `packages/core/src/modules/<module>/AGENTS.md`; cart and promotions: `packages/<module>/src/modules/<module>/AGENTS.md` |
 | Record-level access, per-feature company scope, sharing, field masking (enterprise `access_scopes`, `data/access-scopes.ts`) | `packages/enterprise/src/modules/access_scopes/AGENTS.md` + `.ai/specs/enterprise/2026-11-20-enterprise-access-scopes.md` |
-| Agent orchestration: propose-only agents, runs/proposals, traces, evals, guardrails, cockpit, OpenCode file agents, `INVOKE_AGENT` | `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md` + `.ai/skills/om-create-opencode-agent/SKILL.md` |
+| Agent orchestration: propose-only agents, runs/proposals, traces, evals, guardrails, cockpit, file-defined agents, `INVOKE_AGENT` | `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md` + `.ai/skills/om-create-file-agent/SKILL.md` |
 | Webhooks (outbound/inbound, Standard Webhooks signing, delivery queues, admin UI) | `webhooks` (cross-refs `queue`, `events`, `core:integrations`, `ui`) |
 | New integration provider (adapter, health check, credentials, bundle wiring) | `.ai/skills/om-integration-builder/SKILL.md` + `core:integrations` + `core:data_sync` + `channel-*` |
 | Agent web search/fetch — a new `@open-mercato/web-research-*` adapter, or racing/fusion/SSRF/policy | `.ai/skills/om-create-web-research-adapter/SKILL.md` + `web-research` |
@@ -110,7 +110,7 @@ Guide shorthand: `<pkg>` = `packages/<pkg>/AGENTS.md` (so `core` = `packages/cor
 | Backend page components, `apiCall` usage, `RowActions` ids, `LoadingMessage`/`ErrorMessage` | `ui:backend` + `om-backend-ui-design` skill |
 | Storefront DS (`packages/storefront-ui`) + Storybook | `packages/storefront-ui/AGENTS.md` |
 | Fulltext/vector/token search, `search.ts`, reindexing entities, debugging search, search CLI | `search` |
-| MCP tools (`registerMcpTool`), OpenCode config, AI chat debugging, session tokens, command palette, two-tier auth | `ai-assistant` |
+| MCP tools (`registerMcpTool`), MCP HTTP/dev/stdio servers, AI chat debugging, session tokens, two-tier auth | `ai-assistant` |
 | Generators (`yarn generate`), migrations (`yarn db:generate`), module scaffolding, build order | `cli` |
 | Event bus architecture, ephemeral vs persistent subscriptions, queue integration, event workers | `events` |
 | Scoped caching and invalidation | `cache` |

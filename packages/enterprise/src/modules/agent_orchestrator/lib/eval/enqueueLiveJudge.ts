@@ -23,13 +23,13 @@ export type EnqueueSampledLiveJudgeOptions = {
 
 /**
  * Best-effort enqueue for the sampled async `llm_judge` tier (warn-only).
- * Shared by both the trace-ingest command (OpenCode / webhook path) and native
+ * Shared by both the trace-ingest command (webhook path) and native
  * post-run trace capture so production runs follow the same sampling and
  * assertion gates regardless of runtime.
  *
- * Eval replays (`AgentRun.source === 'eval'`) are skipped — the replay plane
- * invokes `runLlmJudgeForRun` directly with case linkage, so enqueuing them
- * live would race that pass and risk storing unlinked results.
+ * Non-runtime runs (`AgentRun.source !== 'runtime'`, including `'eval'` replays
+ * and `'draft'` dry-runs) are skipped — eval replays invoke `runLlmJudgeForRun`
+ * directly with case linkage, and draft dry-runs must never trigger paid judge jobs.
  *
  * Never throws: any query or queue failure is logged and reported to telemetry
  * without failing trace ingestion or native run capture.
@@ -42,7 +42,7 @@ export async function enqueueSampledLiveJudge(
   options?: EnqueueSampledLiveJudgeOptions,
 ): Promise<boolean> {
   try {
-    if (options?.source === 'eval') return false
+    if (options?.source !== undefined && options.source !== 'runtime') return false
 
     const sampleRate = options?.sampleRate ?? resolveJudgeSampleRate()
     if (!shouldSampleForJudge(runId, sampleRate)) return false
@@ -53,7 +53,7 @@ export async function enqueueSampledLiveJudge(
         { id: runId, tenantId: scope.tenantId, organizationId: scope.organizationId },
         { fields: ['id', 'source'] },
       )
-      if (run?.source === 'eval') return false
+      if (run?.source !== undefined && run.source !== 'runtime') return false
     }
 
     const judgeAssertions = await findWithDecryption(
