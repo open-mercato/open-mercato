@@ -185,6 +185,11 @@ const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId
   }),
 }
 
+async function translatePriceKindNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('catalog.errors.priceKindNotFound', 'Catalog price kind not found')
+}
+
 const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId: string }> = {
   id: 'catalog.priceKinds.update',
   atomicReplay: true,
@@ -193,7 +198,7 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPriceKindSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translatePriceKindNotFound())
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -201,8 +206,8 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
     const parsed = priceKindUpdateSchema.parse(input)
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id: parsed.id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    if (!record) throw new CrudHttpError(404, { error: await translatePriceKindNotFound() })
+    ensureTenantScope(ctx, record.tenantId, await translatePriceKindNotFound())
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,
@@ -304,7 +309,7 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
     const snapshot = await loadPriceKindSnapshot(em, id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, await translatePriceKindNotFound())
     }
     return snapshot ? { before: snapshot } : {}
   },
@@ -312,8 +317,8 @@ const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: str
     const id = requireId(input, 'Price kind id is required')
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager).fork()
     const record = await em.findOne(CatalogPriceKind, { id, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'Catalog price kind not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    if (!record) throw new CrudHttpError(404, { error: await translatePriceKindNotFound() })
+    ensureTenantScope(ctx, record.tenantId, await translatePriceKindNotFound())
     await requireTenantWideWriteAccess({
       container: ctx.container,
       userId: ctx.auth?.sub,

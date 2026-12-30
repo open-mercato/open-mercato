@@ -1,7 +1,7 @@
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 
 export type TracesFacetKey = 'all' | 'errors' | 'needs-review' | 'not-applicable'
-export type TracesSourceKey = 'all' | 'runtime' | 'eval'
+export type TracesSourceKey = 'all' | 'runtime' | 'eval' | 'draft'
 
 export type TracesUrlFilters = {
   facet: TracesFacetKey | null
@@ -11,7 +11,7 @@ export type TracesUrlFilters = {
 }
 
 const FACETS: readonly TracesFacetKey[] = ['all', 'errors', 'needs-review', 'not-applicable']
-const SOURCES: readonly TracesSourceKey[] = ['all', 'runtime', 'eval']
+const SOURCES: readonly TracesSourceKey[] = ['all', 'runtime', 'eval', 'draft']
 const MAX_AGENT_ID_LENGTH = 200
 
 /**

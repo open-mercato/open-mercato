@@ -20,7 +20,7 @@ import fg from 'fast-glob'
  *  3. the count of values still byte-identical to English cannot grow.
  *
  * (3) is the honest form of "everything is translated". A handful of values are
- * legitimately identical — product names (OpenCode), acronyms, format-only
+ * legitimately identical — product names, acronyms, format-only
  * strings like `#{rank}` — so the invariant is a ceiling, not zero. Lowering a
  * ceiling after a translation pass is expected; raising one means untranslated
  * copy shipped, and the reviewer has to say why.

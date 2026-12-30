@@ -48,6 +48,7 @@ function makeContainer() {
     resolve: (name: string) => {
       if (name === 'em') return em
       if (name === 'commandBus') return { execute: commandExecuteMock }
+      if (name === 'channelAdapterRegistry') return { get: () => undefined }
       throw new Error(`unexpected resolve: ${name}`)
     },
   }

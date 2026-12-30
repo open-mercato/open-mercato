@@ -22,6 +22,8 @@ import { StorageDriverFactory } from '../../../../lib/drivers'
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../../lib/audit'
 import { isIP } from 'node:net'
 import {
   checkRateLimit,
@@ -191,6 +193,28 @@ async function readAttachmentImage(
         : rendition.error
       return NextResponse.json({ error }, { status: rendition.status })
     }
+    // Deliberate thumbnail policy (#14672): skip access logging for resized
+    // thumbnail renditions (width/height specified) and public partitions to
+    // avoid noisy log spam on library/gallery page views (listing endpoints
+    // already record `read:list`). Authenticated full-resolution unresized reads
+    // of private images are logged so they cannot bypass the file download trail.
+    const isResizedThumbnail = width !== undefined || height !== undefined
+    if (!isResizedThumbnail && !partition.isPublic) {
+      await logCrudAccess({
+        container,
+        auth: scopedAuth,
+        request: req,
+        items: [attachment],
+        idField: 'id',
+        resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+        organizationId: attachment.organizationId ?? scopedAuth?.orgId ?? null,
+        tenantId: attachment.tenantId ?? scopedAuth?.tenantId ?? null,
+        query: { id: attachment.id },
+        accessType: 'read:item',
+        fields: ['id', 'fileName', 'mimeType', 'fileSize', 'partitionCode', 'entityId', 'recordId'],
+      })
+    }
+
     const responseBody = new Uint8Array(rendition.buffer)
 
     return new NextResponse(responseBody, {
@@ -224,7 +248,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Serve image with optional resizing',
-      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
+      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Resized thumbnails (width/height specified) and public images intentionally skip access-log writes to avoid per-page thumbnail noise, while authenticated unresized private image reads are logged. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
       responses: [
         {
           status: 200,

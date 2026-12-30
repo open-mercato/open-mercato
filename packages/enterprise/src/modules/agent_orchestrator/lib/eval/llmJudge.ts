@@ -125,18 +125,16 @@ async function liveJudgeTargets(
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     type: 'llm_judge',
-    enabled: true,
     deletedAt: null,
     appliesTo: { $in: [agentId, '*'] },
   })
   if (!assertions.length) return []
-  const entries = linkage
-    ? resolveEffectiveAssertions(assertions, linkage.assertions ?? []).map((entry) => ({
-        assertion: entry.assertion,
-        config: entry.config,
-        configError: Boolean(entry.configError),
-      }))
-    : assertions.map((assertion) => ({ assertion, config: assertion.config, configError: false }))
+  const entries = resolveEffectiveAssertions(assertions, linkage?.assertions ?? []).map((entry) => ({
+    assertion: entry.assertion,
+    config: entry.config,
+    configError: Boolean(entry.configError),
+  }))
+  if (!entries.length) return []
   await ensureRubricLibrary(collectRubricRefs(entries.map((entry) => entry.config)))
   return entries.map(({ assertion, config, configError }): FrozenJudgeAssertion => {
     const base = { id: assertion.id, key: assertion.key, severity: assertion.severity }
