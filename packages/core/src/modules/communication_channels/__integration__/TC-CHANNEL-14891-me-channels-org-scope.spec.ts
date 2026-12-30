@@ -352,8 +352,10 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
         expect(getSetCookieHeaders(featureRejectedRes).join('; ')).not.toContain('om_selected_org=;')
 
         // 3. Stale/nonexistent and unauthorized org cookies return 422 + expire om_selected_org.
+        //    Uses dualOrgToken (whose connect_user_channel role covers Org B, so the dispatcher
+        //    feature pre-check succeeds and the route handler returns 422 organization_selection_invalid).
         const staleOrgRes = await apiRequestWithSelectedOrg(isolated, 'GET', ME_CHANNELS_PATH, {
-          token: splitToken,
+          token: dualOrgToken!,
           selectedOrgId: randomUUID(),
         })
         expect(staleOrgRes.status(), 'stale org cookie should return 422').toBe(422)
@@ -361,7 +363,7 @@ test.describe('TC-CHANNEL-14891: communication_channels me/channels authorized o
         expectClearedSelectedOrgCookie(staleOrgRes)
 
         const unauthorizedOrgCRes = await apiRequestWithSelectedOrg(isolated, 'GET', ME_CHANNELS_PATH, {
-          token: splitToken,
+          token: dualOrgToken!,
           selectedOrgId: orgCId!,
         })
         expect(unauthorizedOrgCRes.status(), 'unauthorized Org C cookie should return 422').toBe(422)
