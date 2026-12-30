@@ -20,7 +20,6 @@
   "packages/core/src/modules/catalog/api/ai-categorization/settings/route.ts": "Legacy catalog AI categorization settings route outside #13899 scope.",
   "packages/core/src/modules/catalog/api/config/omnibus/route.ts": "Legacy catalog omnibus config route outside #13899 scope.",
   "packages/core/src/modules/catalog/api/settings/route.ts": "Legacy catalog settings route outside #13899 scope.",
-  "packages/core/src/modules/communication_channels/api/get/me/channels/route.ts": "Legacy self-service communication channels route outside #13899 scope.",
   "packages/core/src/modules/communication_channels/api/get/oauth/[provider]/callback/route.ts": "Legacy OAuth callback route outside #13899 scope.",
   "packages/core/src/modules/communication_channels/api/get/oauth/[provider]/status/route.ts": "Legacy OAuth status route outside #13899 scope.",
   "packages/core/src/modules/communication_channels/api/post/oauth/[provider]/initiate/route.ts": "Legacy OAuth initiate route outside #13899 scope.",

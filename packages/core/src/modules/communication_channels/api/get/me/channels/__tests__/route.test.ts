@@ -6,11 +6,16 @@
 // The serializer now ships the two adapter facts the column actually needs.
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
+const otherTenantId = '99999999-9999-4999-8999-999999999999'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const selectedOrgId = '44444444-4444-4444-8444-444444444444'
+const secondOrgId = '55555555-5555-4555-8555-555555555555'
 const userId = '33333333-3333-4333-8333-333333333333'
 
 const findWithDecryptionMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const resolveOrganizationScopeForRequestMock = jest.fn()
+const isSelectionRejectedByFeatureScopeMock = jest.fn()
 const adapterGetMock = jest.fn()
 const scheduleActiveMock = jest.fn()
 const scheduleExistsMock = jest.fn()
@@ -35,6 +40,17 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => isSelectionRejectedByFeatureScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -92,6 +108,13 @@ describe('communication_channels me/channels route', () => {
     scheduleActiveMock.mockResolvedValue(true)
     scheduleExistsMock.mockResolvedValue(true)
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId,
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+    })
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
     // Gmail is the one provider implementing `registerPush`; a gateway provider
     // such as Discord implements none but declares real-time push.
     adapterGetMock.mockImplementation((providerKey: string) =>
@@ -202,6 +225,12 @@ describe('communication_channels me/channels route', () => {
 
   it('reports module availability without a schedule lookup when no organization is in scope', async () => {
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: null })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
     findWithDecryptionMock.mockResolvedValue([])
 
     expect(await readAutomaticSyncEnabled()).toBe(true)
@@ -290,5 +319,301 @@ describe('communication_channels me/channels route', () => {
     const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
 
     expect(response.status).toBe(401)
+    expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
+    expect(findWithDecryptionMock).not.toHaveBeenCalled()
+  })
+
+  describe('authorized organization scope enforcement (#14891)', () => {
+    it('scopes query, decryption, and automaticSyncEnabled to resolved selectedId instead of raw home auth.orgId', async () => {
+      getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: selectedOrgId,
+        filterIds: [selectedOrgId],
+        allowedIds: [selectedOrgId],
+      })
+      findWithDecryptionMock.mockResolvedValue([channel('gmail', { realtimePush: false })])
+
+      const req = new Request('http://localhost/api/communication_channels/me/channels', {
+        headers: { cookie: `om_selected_org=${selectedOrgId}` },
+      })
+      const response = await GET(req)
+
+      expect(response.status).toBe(200)
+      expect(resolveOrganizationScopeForRequestMock).toHaveBeenCalledWith({
+        container,
+        auth: { sub: userId, tenantId, orgId: organizationId },
+        request: req,
+      })
+      expect(findWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        expect.anything(),
+        {
+          tenantId,
+          organizationId: selectedOrgId,
+          userId,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'desc' } },
+        { tenantId, organizationId: selectedOrgId },
+      )
+      expect(scheduleActiveMock).toHaveBeenCalledWith(pollTickScheduleId(selectedOrgId))
+      expect(scheduleActiveMock).not.toHaveBeenCalledWith(pollTickScheduleId(organizationId))
+    })
+
+    it('uses the sole allowed organization when selectedId is null and home org is outside scope', async () => {
+      getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: [selectedOrgId],
+        allowedIds: [selectedOrgId],
+      })
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+
+      expect(response.status).toBe(200)
+      expect(findWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        expect.anything(),
+        {
+          tenantId,
+          organizationId: selectedOrgId,
+          userId,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'desc' } },
+        { tenantId, organizationId: selectedOrgId },
+      )
+      expect(scheduleActiveMock).toHaveBeenCalledWith(pollTickScheduleId(selectedOrgId))
+      expect(scheduleActiveMock).not.toHaveBeenCalledWith(pollTickScheduleId(organizationId))
+    })
+
+    it('scopes to $in for a finite multi-organization scope and never probes raw auth.orgId', async () => {
+      getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: [selectedOrgId, secondOrgId],
+        allowedIds: [selectedOrgId, secondOrgId],
+      })
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+
+      expect(response.status).toBe(200)
+      expect(findWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        expect.anything(),
+        {
+          tenantId,
+          organizationId: { $in: [selectedOrgId, secondOrgId] },
+          userId,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'desc' } },
+        { tenantId, organizationId: null },
+      )
+      expect(scheduleActiveMock).not.toHaveBeenCalled()
+    })
+
+    it('scopes to selected parent + descendant filterIds while probing selectedId for automaticSyncEnabled', async () => {
+      getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: selectedOrgId,
+        filterIds: [selectedOrgId, secondOrgId],
+        allowedIds: [selectedOrgId, secondOrgId],
+      })
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+
+      expect(response.status).toBe(200)
+      expect(findWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        expect.anything(),
+        {
+          tenantId,
+          organizationId: { $in: [selectedOrgId, secondOrgId] },
+          userId,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'desc' } },
+        { tenantId, organizationId: selectedOrgId },
+      )
+      expect(scheduleActiveMock).toHaveBeenCalledWith(pollTickScheduleId(selectedOrgId))
+    })
+
+    it('omits organizationId filter under unrestricted All Organizations and does not fall back to auth.orgId', async () => {
+      getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      findWithDecryptionMock.mockResolvedValue([])
+
+      const response = await GET(
+        new Request('http://localhost/api/communication_channels/me/channels', {
+          headers: { cookie: 'om_selected_org=__all__' },
+        }),
+      )
+
+      expect(response.status).toBe(200)
+      expect(findWithDecryptionMock).toHaveBeenCalledWith(
+        em,
+        expect.anything(),
+        {
+          tenantId,
+          userId,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'desc' } },
+        { tenantId, organizationId: null },
+      )
+      expect(scheduleActiveMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 422 organization_selection_invalid and expires om_selected_org on selectionRejected', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        selectionRejected: true,
+      })
+
+      const response = await GET(
+        new Request('http://localhost/api/communication_channels/me/channels', {
+          headers: { cookie: `om_selected_org=${secondOrgId}` },
+        }),
+      )
+
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toEqual({
+        error: 'Your selected organization is no longer available. Please re-select an organization and try again.',
+        code: 'organization_selection_invalid',
+      })
+      expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(scheduleActiveMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 without clearing om_selected_org when selection is rejected by feature scope', async () => {
+      const featureRejectedScope = {
+        tenantId,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [selectedOrgId],
+        selectionRejected: true,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(featureRejectedScope)
+      isSelectionRejectedByFeatureScopeMock.mockImplementation((scope) => scope === featureRejectedScope)
+
+      const response = await GET(
+        new Request('http://localhost/api/communication_channels/me/channels', {
+          headers: { cookie: `om_selected_org=${organizationId}` },
+        }),
+      )
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(scheduleActiveMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 on explicitly empty allowedIds even when selectionRejected is also true', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        selectionRejected: true,
+      })
+
+      const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+      expect(scheduleActiveMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 on explicitly empty filterIds', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [selectedOrgId],
+      })
+
+      const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 on missing or mismatched tenantId', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId: null,
+        selectedId: selectedOrgId,
+        filterIds: [selectedOrgId],
+        allowedIds: [selectedOrgId],
+      })
+      const missingTenantRes = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+      expect(missingTenantRes.status).toBe(403)
+
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId: otherTenantId,
+        selectedId: selectedOrgId,
+        filterIds: [selectedOrgId],
+        allowedIds: [selectedOrgId],
+      })
+      const mismatchedTenantRes = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+      expect(mismatchedTenantRes.status).toBe(403)
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 when selectedId is outside allowedIds or filterIds', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId,
+        selectedId: organizationId,
+        filterIds: [organizationId],
+        allowedIds: [selectedOrgId],
+      })
+      const outsideAllowed = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+      expect(outsideAllowed.status).toBe(403)
+
+      resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+        tenantId,
+        selectedId: organizationId,
+        filterIds: [selectedOrgId],
+        allowedIds: [organizationId, selectedOrgId],
+      })
+      const outsideFilter = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+      expect(outsideFilter.status).toBe(403)
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 when filterIds and allowedIds have an empty intersection', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        tenantId,
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [selectedOrgId],
+      })
+
+      const response = await GET(new Request('http://localhost/api/communication_channels/me/channels'))
+
+      expect(response.status).toBe(403)
+      await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+      expect(findWithDecryptionMock).not.toHaveBeenCalled()
+    })
   })
 })
