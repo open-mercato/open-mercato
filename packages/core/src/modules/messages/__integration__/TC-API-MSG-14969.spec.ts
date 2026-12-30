@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { createQueue } from '@open-mercato/queue'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import {
@@ -43,11 +44,19 @@ function resolveQueueBaseDir(): string {
   return process.env.QUEUE_BASE_DIR?.trim() || path.resolve(resolveAppRoot(), '.mercato/queue')
 }
 
+function areIntegrationWorkersManaged(): boolean {
+  return (
+    parseBooleanToken(process.env.AUTO_SPAWN_WORKERS)
+    ?? parseBooleanToken(process.env.OM_AUTO_SPAWN_WORKERS)
+    ?? true
+  )
+}
+
 function startReleaseWorker(): {
   exited: Promise<number | null>
   hasExited: () => boolean
   output: () => string
-  stop: () => void
+  stop: () => Promise<void>
 } {
   const appRoot = resolveAppRoot()
   const runner = createRequire(path.join(appRoot, 'package.json')).resolve('@open-mercato/core/helpers/integration/queue-runner')
@@ -75,8 +84,19 @@ function startReleaseWorker(): {
     exited,
     hasExited: () => done,
     output: () => output,
-    stop: () => {
-      if (!done) child.kill('SIGTERM')
+    stop: async () => {
+      if (done) return
+      child.kill('SIGTERM')
+      await Promise.race([
+        exited,
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            if (!done) child.kill('SIGKILL')
+            resolve()
+          }, 3_000)
+        }),
+      ])
+      if (!done) await exited
     },
   }
 }
@@ -528,6 +548,7 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
         scheduledAt: scheduledAtInMinutes(30),
       })
 
+      const managedWorkers = areIntegrationWorkersManaged()
       let waiter: { pid: number; query: string } | null = null
       let statusWhileBlocked: string | null = null
       let workerExitedBeforeCommit = false
@@ -548,7 +569,7 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
 
           await makeScheduledMessageDue(messageId as string)
           await enqueueScheduledRelease({ tenantId, organizationId })
-          const startedWorker = startReleaseWorker()
+          const startedWorker = managedWorkers ? null : startReleaseWorker()
           workerRef.current = startedWorker
 
           const deadline = Date.now() + LOCK_WAIT_MS
@@ -556,12 +577,13 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
             waiter = await findLockWaiterForBlocker(deactivationPid)
             if (waiter) break
             const current = await readMessageConcurrencyRow(messageId as string)
-            if (startedWorker.hasExited() && current?.status !== 'releasing') break
+            if (current?.status === 'sent' || current?.status === 'draft') break
+            if (startedWorker?.hasExited() && current?.status !== 'releasing') break
             await new Promise((resolve) => setTimeout(resolve, 100))
           }
 
           statusWhileBlocked = (await readMessageConcurrencyRow(messageId as string))?.status ?? null
-          workerExitedBeforeCommit = startedWorker.hasExited()
+          workerExitedBeforeCommit = startedWorker ? startedWorker.hasExited() : false
 
           await deactivationClient.query('commit')
           committed = true
@@ -571,9 +593,10 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
       })
 
       const activeWorker = workerRef.current
-      expect(activeWorker).not.toBeNull()
-      const exitCode = await activeWorker!.exited
-      expect(exitCode, `release worker exits cleanly: ${activeWorker!.output()}`).toBe(0)
+      if (activeWorker) {
+        const exitCode = await activeWorker.exited
+        expect(exitCode, `release worker exits cleanly: ${activeWorker.output()}`).toBe(0)
+      }
 
       await expect.poll(
         async () => {
@@ -587,10 +610,12 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
 
       expect(
         waiter,
-        `flipReleasedMessage must block on uncommitted author deactivation FOR SHARE lock: ${activeWorker!.output()}`,
+        `flipReleasedMessage must block on uncommitted author deactivation FOR SHARE lock${activeWorker ? `: ${activeWorker.output()}` : ''}`,
       ).not.toBeNull()
       expect(statusWhileBlocked).toBe('releasing')
-      expect(workerExitedBeforeCommit).toBe(false)
+      if (activeWorker) {
+        expect(workerExitedBeforeCommit).toBe(false)
+      }
 
       const settledRow = await readMessageConcurrencyRow(messageId)
       expect(settledRow).toMatchObject({
@@ -631,7 +656,7 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
         expect(captured.filter((email) => email.metadata?.subject === subject)).toHaveLength(0)
       }
     } finally {
-      workerRef.current?.stop()
+      await workerRef.current?.stop()
       await softDeleteMessages([messageId])
       await deleteUserIfExists(request, adminToken, authorId)
       await deleteRoleIfExists(request, adminToken, roleId)
@@ -690,6 +715,7 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
         scheduledAt: scheduledAtInMinutes(30),
       })
 
+      const managedWorkers = areIntegrationWorkersManaged()
       let releaseWaiter: { pid: number; query: string } | null = null
       let deactivationWaiter: { pid: number; query: string } | null = null
       let deactivationSettledBeforeBarrierRelease = true
@@ -710,7 +736,7 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
 
           await makeScheduledMessageDue(messageId as string)
           await enqueueScheduledRelease({ tenantId, organizationId })
-          const startedWorker = startReleaseWorker()
+          const startedWorker = managedWorkers ? null : startReleaseWorker()
           workerRef.current = startedWorker
 
           const releaseDeadline = Date.now() + LOCK_WAIT_MS
@@ -718,12 +744,13 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
             releaseWaiter = await findLockWaiterForBlocker(barrierPid)
             if (releaseWaiter) break
             const current = await readMessageConcurrencyRow(messageId as string)
-            if (startedWorker.hasExited() && current?.status !== 'releasing') break
+            if (current?.status === 'sent' || current?.status === 'draft') break
+            if (startedWorker?.hasExited() && current?.status !== 'releasing') break
             await new Promise((resolve) => setTimeout(resolve, 100))
           }
           expect(
             releaseWaiter,
-            `flipReleasedMessage must pause on participant lock barrier: ${startedWorker.output()}`,
+            `flipReleasedMessage must pause on participant lock barrier${startedWorker ? `: ${startedWorker.output()}` : ''}`,
           ).not.toBeNull()
 
           const releasePid = releaseWaiter!.pid
@@ -739,7 +766,10 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
               .finally(() => {
                 deactivationSettled = true
               })
+            // Attach a noop rejection handler immediately so early exits before `await` never trigger unhandledRejection.
+            deactivationPromise.catch(() => {})
 
+            let pollError: unknown = null
             try {
               const waitDeadline = Date.now() + LOCK_WAIT_MS
               while (Date.now() < waitDeadline) {
@@ -748,9 +778,16 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
                 await new Promise((resolve) => setTimeout(resolve, 100))
               }
               deactivationSettledBeforeBarrierRelease = deactivationSettled
+            } catch (error) {
+              pollError = error
             } finally {
               await barrierClient.query('commit')
               barrierClosed = true
+            }
+
+            if (pollError) {
+              await deactivationPromise.catch(() => {})
+              throw pollError
             }
 
             const deactivationResult = await deactivationPromise
@@ -762,9 +799,10 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
       })
 
       const activeWorker = workerRef.current
-      expect(activeWorker).not.toBeNull()
-      const exitCode = await activeWorker!.exited
-      expect(exitCode, `release worker exits cleanly: ${activeWorker!.output()}`).toBe(0)
+      if (activeWorker) {
+        const exitCode = await activeWorker.exited
+        expect(exitCode, `release worker exits cleanly: ${activeWorker.output()}`).toBe(0)
+      }
 
       expect(
         deactivationWaiter,
@@ -837,7 +875,7 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
         expect(captured.filter((email) => email.metadata?.subject === subject)).toHaveLength(0)
       }
     } finally {
-      workerRef.current?.stop()
+      await workerRef.current?.stop()
       await softDeleteMessages([messageId])
       await deleteUserIfExists(request, adminToken, authorId)
       await deleteRoleIfExists(request, adminToken, roleId)
