@@ -4,7 +4,7 @@ import type { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
 import { randomUUID } from 'crypto'
 import { resolvePartitionRoot } from '../storage'
-import { resolveContainedPath } from '../pathContainment'
+import { assertContainedRealPath, resolveContainedPath } from '../pathContainment'
 import type { PrepareFilePayload, StorageDriver, StoreFilePayload, StoreFileStreamPayload, StoredFile, ReadFileResult } from './types'
 
 function sanitizeFileName(fileName: string): string {
@@ -20,40 +20,6 @@ function resolveOrgSegment(orgId: string | null | undefined): string {
 function resolveTenantSegment(tenantId: string | null | undefined): string {
   if (typeof tenantId === 'string' && tenantId.trim().length > 0) return `tenant_${tenantId}`
   return 'tenant_shared'
-}
-
-async function assertContainedRealPath(root: string, candidatePath: string): Promise<void> {
-  if (typeof fs.realpath !== 'function') return
-  const resolvedRoot = path.resolve(root)
-  let realRoot: string
-  try {
-    realRoot = await fs.realpath(resolvedRoot)
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException)?.code
-    if (code === 'ENOENT') return
-    throw error
-  }
-
-  let probe = path.resolve(candidatePath)
-  while (probe !== resolvedRoot) {
-    try {
-      const realProbe = await fs.realpath(probe)
-      const rel = path.relative(realRoot, realProbe)
-      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-        throw new Error(`Storage path escapes root via symlink: ${candidatePath}`)
-      }
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code === 'ENOENT') {
-        const parent = path.dirname(probe)
-        if (parent === probe) return
-        probe = parent
-        continue
-      }
-      throw error
-    }
-  }
 }
 
 /**

@@ -263,6 +263,23 @@
           "enumItems": [],
           "mappedType": "string"
         },
+        "sub_status": {
+          "name": "sub_status",
+          "type": "varchar(64)",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": 64,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "string"
+        },
         "tenant_id": {
           "name": "tenant_id",
           "type": "uuid",
@@ -728,6 +745,23 @@
         },
         "completion": {
           "name": "completion",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
+        "reminders_sent": {
+          "name": "reminders_sent",
           "type": "jsonb",
           "unsigned": false,
           "autoincrement": false,

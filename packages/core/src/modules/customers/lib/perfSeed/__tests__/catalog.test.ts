@@ -10,13 +10,13 @@ describe('perf seed manifest', () => {
     const counts = { ...emptyManifestCounts(), customer_entities: 2000, customer_tags: 50 }
     const manifest = buildManifest(ctx, counts, { startedAt: '2026-11-26T10:00:00.000Z', finishedAt: new Date('2026-11-26T10:05:00.000Z') })
     expect(Object.keys(manifest).sort()).toEqual(
-      ['anchor', 'checksum', 'counts', 'durationMs', 'finishedAt', 'organizationId', 'profile', 'seed', 'startedAt', 'tenantId', 'tier', 'version'].sort(),
+      ['anchor', 'checksum', 'counts', 'durationMs', 'finishedAt', 'organizationId', 'profile', 'scale', 'seed', 'startedAt', 'suite', 'tenantId', 'tier', 'version'].sort(),
     )
     expect(Object.keys(manifest.counts)).toEqual([...MANIFEST_COUNT_KEYS])
-    expect(manifest).toMatchObject({ version: 1, profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, durationMs: 300000 })
+    expect(manifest).toMatchObject({ version: 1, suite: 'customers', profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, scale: 1, durationMs: 300000 })
     expect(manifest.checksum).toMatch(/^[0-9a-f]{64}$/)
-    expect(manifest.checksum).toBe(manifestChecksum({ profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, counts }))
-    expect(manifestChecksum({ profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, counts: { ...counts, customer_entities: 1 } })).not.toBe(manifest.checksum)
+    expect(manifest.checksum).toBe(manifestChecksum({ profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, scale: 1, counts }))
+    expect(manifestChecksum({ profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, scale: 1, counts: { ...counts, customer_entities: 1 } })).not.toBe(manifest.checksum)
   })
 
   it('serializes canonical JSON with sorted keys', () => {
@@ -30,8 +30,9 @@ describe('perf seed catalog', () => {
 
   it('follows the contract shape and caps every array', () => {
     expect(Object.keys(catalog).sort()).toEqual(
-      ['anchor', 'companies', 'deals', 'dictionaries', 'emailPrefixes', 'heavyOwners', 'hotSet', 'organizationId', 'owners', 'people', 'pipelines', 'profile', 'searchTerms', 'seed', 'tags', 'tenantId', 'tier', 'version'].sort(),
+      ['anchor', 'companies', 'deals', 'dictionaries', 'emailPrefixes', 'heavyOwners', 'hotSet', 'organizationId', 'owners', 'people', 'pipelines', 'profile', 'scale', 'searchTerms', 'seed', 'suite', 'tags', 'tenantId', 'tier', 'version'].sort(),
     )
+    expect(catalog).toMatchObject({ version: 1, suite: 'customers', profile: 'perf-v1', tier: 'XS', seed: 42, anchor: TEST_ANCHOR, scale: 1 })
     expect(Object.keys(catalog.people).sort()).toEqual(['extreme', 'heavy', 'light', 'medium'])
     expect(Object.keys(catalog.searchTerms).sort()).toEqual(['common', 'noHit', 'prefix', 'unique'])
     expect(catalog.hotSet.people).toHaveLength(50)

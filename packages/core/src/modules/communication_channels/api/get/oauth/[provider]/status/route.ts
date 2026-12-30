@@ -6,7 +6,10 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import { resolveOAuthClientCredentials } from '../../../../../lib/oauth-client-config'
-import { resolveProviderRequiredConnectFeatures } from '../../../../../lib/provider-policy'
+import {
+  isCalendarOnlyChannelType,
+  resolveProviderRequiredConnectFeatures,
+} from '../../../../../lib/provider-policy'
 import { resolveValidatedOrganizationScopeForOAuth } from '../../../../../lib/oauth-org-scope'
 
 export const metadata = {
@@ -50,9 +53,19 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   if (validatedOrgScope.rejected || validatedOrgScope.empty) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
   }
+  const activeOrganizationId =
+    !isCalendarOnlyChannelType(adapter.channelType) &&
+    validatedOrgScope.isAllOrganizations &&
+    validatedOrgScope.scope.allowedIds === null &&
+    !auth.orgId?.trim()
+      ? null
+      : validatedOrgScope.organizationId
+  if (activeOrganizationId === null && Array.isArray(validatedOrgScope.scope.allowedIds)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403, headers: statusHeaders })
+  }
   const scope = {
     tenantId: auth.tenantId,
-    organizationId: adapter.channelType === 'calendar' ? validatedOrgScope.organizationId : auth.orgId ?? null,
+    organizationId: activeOrganizationId,
   }
   const rbac = container.resolve<Pick<RbacService, 'userHasAllFeatures'>>('rbacService')
   const requiredFeatures = Array.from(

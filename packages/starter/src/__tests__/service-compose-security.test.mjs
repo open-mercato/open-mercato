@@ -7,7 +7,6 @@ import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { DEFAULT_OPENCODE_BASE_IMAGE } from '../constants.mjs'
 import { startInfraServices, formatInfraProblem } from '../infra-preflight.mjs'
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -23,7 +22,7 @@ function serviceBlock(text, service) {
 }
 
 function resolvedConfig(file, env = {}, envFile) {
-  const shellEnv = { ...process.env, OPENCODE_BASE_IMAGE: '', INFRA_BIND_HOST: '', ...env }
+  const shellEnv = { ...process.env, INFRA_BIND_HOST: '', ...env }
   if (envFile) delete shellEnv.REDIS_PASSWORD
   const result = spawnSync('docker', ['compose', '--project-directory', repoRoot, ...(envFile ? ['--env-file', envFile] : []), '-f', path.join(repoRoot, file), 'config', '--format', 'json'], {
     env: shellEnv,
@@ -41,7 +40,7 @@ for (const file of composeFiles) {
       assert.match(block, /image: \S+@sha256:[a-f0-9]{64}\s*\n/)
       assert.match(block, /ports:\n\s+- "\$\{INFRA_BIND_HOST:-127\.0\.0\.1\}:\$\{[A-Z_]+_PORT:-[0-9]+\}:[0-9]+"/)
     }
-    assert.ok(serviceBlock(text, 'opencode').includes(DEFAULT_OPENCODE_BASE_IMAGE))
+    assert.doesNotMatch(text, /^  opencode:/m)
   })
 
   test(`${file} resolves PostgreSQL, Redis and Meilisearch bindings to 127.0.0.1`, { skip: noCompose }, () => {
@@ -76,13 +75,6 @@ for (const file of composeFiles) {
     for (const service of setupServices) assert.equal(config.services[service].ports[0].host_ip, '192.0.2.10')
   })
 }
-
-test('OpenCode setup constants and build defaults retain the same pinned image', () => {
-  assert.match(DEFAULT_OPENCODE_BASE_IMAGE, /@sha256:[a-f0-9]{64}$/)
-  for (const file of ['docker/opencode/Dockerfile', 'packages/create-app/template/docker/opencode/Dockerfile']) {
-    assert.ok(fs.readFileSync(path.join(repoRoot, file), 'utf8').includes(`ARG OPENCODE_BASE_IMAGE=${DEFAULT_OPENCODE_BASE_IMAGE}\n`))
-  }
-})
 
 
 function preflightOptions(cwd, env, hooks = {}) {

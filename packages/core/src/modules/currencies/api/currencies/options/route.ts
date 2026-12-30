@@ -3,7 +3,11 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { resolveAuthorizedCurrencyOrganizationId } from '../../../lib/organizationScope'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import {
   buildCollectionTags,
@@ -44,7 +48,7 @@ type OptionsItem = {
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId || (!auth.orgId && !auth.isSuperAdmin)) {
+  if (!auth || !auth.tenantId) {
     return NextResponse.json({ items: [] }, { status: 401 })
   }
 
@@ -61,12 +65,30 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let orgId: string | null
+  try {
+    orgId = await resolveAuthorizedCurrencyOrganizationId({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (!isCrudHttpError(error)) throw error
+    return NextResponse.json(
+      error.body,
+      { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+    )
+  }
+  if (!orgId && !isSuperAdminAuth(auth)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
+  }
   const em = container.resolve('em') as EntityManager
 
   const { q, query, search, includeInactive, limit } = parsed.data
   const searchTerm = (q ?? query ?? search ?? '').trim()
   const tenantId = auth.tenantId
-  const orgId = auth.orgId ?? null
   const includeInactiveFlag = includeInactive === 'true'
 
   // Only the unfiltered bootstrap call (no ILIKE search term) is the hot path
