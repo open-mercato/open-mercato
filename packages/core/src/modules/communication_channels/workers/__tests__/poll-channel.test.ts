@@ -1,5 +1,6 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ChannelIngestDeadLetter } from '../../data/entities'
 
 const mockReportError = jest.fn()
@@ -563,3 +564,418 @@ describe('poll-channel worker behaviour', () => {
     expect(channel.channelState).toBeNull()
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('poll-channel concurrent jobs for the same channel', () => {
+  type Row = Record<string, unknown>
+
+  const tenantId = '22222222-2222-2222-2222-222222222222'
+  const organizationId = '33333333-3333-3333-3333-333333333333'
+  const channelId = '11111111-1111-1111-1111-111111111111'
+
+  beforeEach(() => {
+    enqueueMock.mockClear()
+  })
+
+  function encode(state: Record<string, unknown>): string {
+    return Buffer.from(JSON.stringify(state)).toString('base64')
+  }
+
+  function makeRow(channelState: Record<string, unknown> | null): Row {
+    return {
+      id: channelId,
+      tenantId,
+      organizationId,
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      capabilities: { realtimePush: false },
+      lastError: null,
+      lastPolledAt: new Date('2026-01-01T00:00:00.000Z'),
+      channelState,
+    }
+  }
+
+  function makeDatabaseEm(dbRow: Row, commitError?: Error) {
+    const loaded: Array<{ entity: Row; original: Row }> = []
+    const em = {
+      fork: jest.fn(() => makeDatabaseEm(dbRow, commitError)),
+      findOne: jest.fn(async () => {
+        const entity = structuredClone(dbRow)
+        loaded.push({ entity, original: structuredClone(dbRow) })
+        return entity
+      }),
+      flush: jest.fn(async () => {
+        for (const tracked of loaded) {
+          for (const [key, value] of Object.entries(tracked.entity)) {
+            if (JSON.stringify(value) !== JSON.stringify(tracked.original[key])) {
+              dbRow[key] = structuredClone(value)
+              tracked.original[key] = structuredClone(value)
+            }
+          }
+        }
+      }),
+      transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => {
+        const result = await work(em)
+        if (commitError) throw commitError
+        await em.flush()
+        return result
+      }),
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+      persist: jest.fn(),
+    }
+    return em
+  }
+
+  function makeJobCtx(dbRow: Row, fetchHistory: (input?: unknown) => Promise<unknown>, commitError?: Error) {
+    const adapter = { providerKey: 'imap', fetchHistory }
+    return {
+      jobId: 'job',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: ((name: string) => {
+        if (name === 'em') return makeDatabaseEm(dbRow, commitError)
+        if (name === 'channelAdapterRegistry') return { get: () => adapter }
+        if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: {}, logEntry: null })) }
+        if (name === 'integrationCredentialsService') return { resolve: async () => ({}) }
+        return null
+      }) as <T>(name: string) => T,
+    }
+  }
+
+  function makeJob(): QueuedJob<PollChannelJobPayload> {
+    return {
+      id: 'job',
+      createdAt: new Date().toISOString(),
+      payload: { channelId, scope: { tenantId, organizationId }, attempt: 1 },
+    }
+  }
+
+  it('does not let a job that started from an older cursor overwrite a cursor another job already advanced', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    let releaseSlowFetch: () => void = () => undefined
+    const slowFetchGate = new Promise<void>((resolve) => {
+      releaseSlowFetch = resolve
+    })
+    let slowFetchStarted: () => void = () => undefined
+    const slowFetchStartedSignal = new Promise<void>((resolve) => {
+      slowFetchStarted = resolve
+    })
+
+    const slowJob = handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        slowFetchStarted()
+        await slowFetchGate
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 10 }), hasMore: true }
+      }),
+    )
+    await slowFetchStartedSignal
+
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => ({
+        messages: [],
+        nextCursor: encode({ uidValidity: 7, uidNext: 999 }),
+        hasMore: false,
+      })),
+    )
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 999 })
+
+    releaseSlowFetch()
+    await slowJob
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 999 })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps push-delivery keys written while the poll was fetching', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5, pushStatus: 'active', watchExpirationMs: 1000 })
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.channelState = { uidValidity: 7, uidNext: 5, pushStatus: 'active', watchExpirationMs: 2000 }
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: true }
+      }),
+    )
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8, pushStatus: 'active', watchExpirationMs: 2000 })
+    expect(enqueueMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes configured inbound sources to fetchHistory and omits the field for a default channel', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const configured = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(makeJob(), makeJobCtx(configured, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    const defaults = makeRow({ uidValidity: 7, uidNext: 5 })
+    await handler(makeJob(), makeJobCtx(defaults, async (input?: unknown) => {
+      calls.push(input as Record<string, unknown>)
+      return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 5 }), hasMore: false }
+    }))
+    expect(calls[0].inboundSources).toEqual(['Offers'])
+    expect('inboundSources' in calls[1]).toBe(false)
+  })
+
+  it('discards the page when the inbound sources changed while the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.inboundSources = ['Invoices']
+        dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: true }
+      }),
+    )
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('writes no message, cursor or error when the inbound sources change after the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async () => ({ result: {}, logEntry: null }))
+    const ctx = makeJobCtx(dbRow, async () => {
+      dbRow.inboundSources = ['Invoices']
+      dbRow.inboundSourcesUpdatedAt = new Date('2026-01-03T00:00:00.000Z')
+      return { messages: [{ externalMessageId: 'from-removed-folder@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false }
+    })
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute).not.toHaveBeenCalled()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('passes the starting version to every ingest and stops the page, writing nothing, when an ingest reports the sources changed', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers'], inboundSourcesUpdatedAt: new Date('2026-01-02T00:00:00.000Z') }
+    const execute = jest.fn(async (_id: string, args: { input: { message: { externalMessageId: string } } }) => {
+      if (args.input.message.externalMessageId === 'b@x') throw new InboundSourcesChangedError('changed')
+      return { result: {}, logEntry: null }
+    })
+    const ctx = makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'a@x' }, { externalMessageId: 'b@x' }, { externalMessageId: 'c@x' }],
+      nextCursor: encode({ uidValidity: 7, uidNext: 9 }),
+      hasMore: false,
+    }))
+    const baseResolve = ctx.resolve
+    ctx.resolve = (<T>(name: string) => (name === 'commandBus' ? { execute } : baseResolve(name))) as typeof ctx.resolve
+    await handler(makeJob(), ctx)
+    expect(execute.mock.calls.map((call) => call[1].input.message.externalMessageId)).toEqual(['a@x', 'b@x'])
+    expect(execute.mock.calls.every((call) => (call[1].input as { expectedInboundSourcesVersion?: number }).expectedInboundSourcesVersion === new Date('2026-01-02T00:00:00.000Z').getTime())).toBe(true)
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toBeNull()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('treats a failing fence as a transient poll failure: cursor kept, error recorded, retried with backoff', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    ;(withInboundSourcesFence as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'ETIMEDOUT' }))
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [{ externalMessageId: 'm@x' }], nextCursor: encode({ uidValidity: 7, uidNext: 9 }), hasMore: false,
+    })))
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastError).toEqual(expect.stringContaining('timeout'))
+    expect(enqueueMock).toHaveBeenCalledWith(expect.objectContaining({ attempt: 2 }), expect.objectContaining({ delayMs: expect.any(Number) }))
+  })
+
+  it('records unreadable inbound sources in lastError without leaving connected, and clears it on a clean poll', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), inboundSources: ['Offers', 'Gone'] }
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+      sourceIssues: [{ source: 'Gone', code: 'not_found' }],
+    })))
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBe('inbound_source_unavailable:["Gone"]')
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 6 })
+
+    await handler(makeJob(), makeJobCtx(dbRow, async () => ({
+      messages: [],
+      nextCursor: encode({ uidValidity: 7, uidNext: 6 }),
+      hasMore: false,
+    })))
+    expect(dbRow.lastError).toBeNull()
+  })
+
+  it('keeps a requires_reauth status and its error set while the page was fetched', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), status: 'error', lastError: 'ETIMEDOUT' }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.status = 'requires_reauth'
+        dbRow.lastError = 'invalid_grant'
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: false }
+      }),
+    )
+
+    expect(dbRow.status).toBe('requires_reauth')
+    expect(dbRow.lastError).toBe('invalid_grant')
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8 })
+  })
+
+  it('discards the page when the channel was deactivated while the page was fetched', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    const lastPolledAt = dbRow.lastPolledAt
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => {
+        dbRow.isActive = false
+        return { messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: true }
+      }),
+    )
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastPolledAt).toEqual(lastPolledAt)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('recovers an error channel to connected and clears its error on a successful poll', async () => {
+    const dbRow = { ...makeRow({ uidValidity: 7, uidNext: 5 }), status: 'error', lastError: 'ETIMEDOUT' }
+    await handler(
+      makeJob(),
+      makeJobCtx(dbRow, async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: false })),
+    )
+
+    expect(dbRow.status).toBe('connected')
+    expect(dbRow.lastError).toBeNull()
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 8 })
+  })
+
+  it('leaves the channel untouched and enqueues nothing when the commit transaction fails', async () => {
+    const dbRow = makeRow({ uidValidity: 7, uidNext: 5 })
+    const lastPolledAt = dbRow.lastPolledAt
+    await expect(
+      handler(
+        makeJob(),
+        makeJobCtx(
+          dbRow,
+          async () => ({ messages: [], nextCursor: encode({ uidValidity: 7, uidNext: 8 }), hasMore: true }),
+          new Error('could not serialize access'),
+        ),
+      ),
+    ).rejects.toThrow('could not serialize access')
+
+    expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
+    expect(dbRow.lastPolledAt).toEqual(lastPolledAt)
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('skips polling when the personal channel owner is deactivated without calling fetchHistory (#13938)', async () => {
+    const fetchHistory = jest.fn(async () => ({ messages: [] }))
+    const credentialsResolve = jest.fn(async () => ({ accessToken: 'secret' }))
+    const channel = {
+      id: '11111111-1111-1111-1111-111111111111',
+      tenantId: '22222222-2222-2222-2222-222222222222',
+      organizationId: '33333333-3333-3333-3333-333333333333',
+      userId: 'user-deactivated',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      credentialsRef: 'cred-1',
+      capabilities: { realtimePush: false },
+      channelState: null,
+      lastPolledAt: null,
+    }
+    const em = {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) {
+          expect(where).toMatchObject({ id: 'user-deactivated', isConfirmed: true, deletedAt: null })
+          return null
+        }
+        return channel
+      }),
+      flush: jest.fn(async () => undefined),
+      fork: jest.fn((): unknown => em),
+    }
+    const ctx = {
+      jobId: 'job-deactivated',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: ((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'channelAdapterRegistry') return { get: () => ({ fetchHistory }) }
+        if (name === 'integrationCredentialsService') return { resolve: credentialsResolve }
+        return null
+      }) as <T>(name: string) => T,
+    }
+
+    await handler(
+      {
+        id: 'job-deactivated',
+        createdAt: new Date().toISOString(),
+        payload: {
+          channelId: channel.id,
+          scope: { tenantId: channel.tenantId, organizationId: channel.organizationId },
+          attempt: 1,
+        },
+      },
+      ctx,
+    )
+
+    expect(credentialsResolve).not.toHaveBeenCalled()
+    expect(fetchHistory).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('continues polling when the personal channel owner is active (#13938)', async () => {
+    const fetchHistory = jest.fn(async () => ({ messages: [], hasMore: false }))
+    const channel = {
+      id: '11111111-1111-1111-1111-111111111111',
+      tenantId: '22222222-2222-2222-2222-222222222222',
+      organizationId: '33333333-3333-3333-3333-333333333333',
+      userId: 'user-active',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      credentialsRef: null,
+      capabilities: { realtimePush: false },
+      channelState: null,
+      lastPolledAt: null,
+    }
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === User) return { id: 'user-active' }
+        return channel
+      }),
+      flush: jest.fn(async () => undefined),
+      fork: jest.fn((): unknown => em),
+      transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em)),
+    }
+    const ctx = {
+      jobId: 'job-active',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: ((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'channelAdapterRegistry') return { get: () => ({ fetchHistory }) }
+        if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: {} })) }
+        return null
+      }) as <T>(name: string) => T,
+    }
+
+    await handler(
+      {
+        id: 'job-active',
+        createdAt: new Date().toISOString(),
+        payload: {
+          channelId: channel.id,
+          scope: { tenantId: channel.tenantId, organizationId: channel.organizationId },
+          attempt: 1,
+        },
+      },
+      ctx,
+    )
+
+    expect(fetchHistory).toHaveBeenCalledTimes(1)
+  })
+})
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))

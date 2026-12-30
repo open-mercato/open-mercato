@@ -1,5 +1,6 @@
 import handler, { metadata, type GmailHistorySyncJobPayload } from '../gmail-history-sync'
 import type { QueuedJob } from '@open-mercato/queue'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel, ChannelIngestDeadLetter } from '../../data/entities'
 import { PUSH_STATE_KEYS } from '../../lib/push-state'
 
@@ -452,6 +453,21 @@ describe('gmail-history-sync worker behaviour', () => {
         organizationId: tenantId,
         userId: null,
       })
+    })
+
+    it('skips Gmail push history sync when the personal channel owner is deactivated (#13938)', async () => {
+      const applyPushNotification = jest.fn(async () => ({ messages: [], nextCursor: undefined, hasMore: false }))
+      const channel = baseChannel({ tenantId, organizationId, userId: 'user-deactivated' })
+      const { ctx, em } = makeCtx(channel, { applyPushNotification })
+      em.findOne.mockImplementation(async (entity: unknown) => {
+        if (entity === User) return null
+        if (entity === ChannelIngestDeadLetter) return null
+        return channel
+      })
+
+      await handler(makeJob({ scope: { tenantId, organizationId } }), ctx)
+
+      expect(applyPushNotification).not.toHaveBeenCalled()
     })
   })
 })

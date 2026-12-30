@@ -5,6 +5,7 @@ import { CommunicationChannel } from '../data/entities'
 import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { pushRenew } from '../commands/push-renew'
 import { emitCommunicationChannelsEvent } from '../events'
+import { findActiveChannelOwnerIds } from '../lib/owner-active'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('communication_channels').child({ component: 'gmail-renew-watch' })
@@ -70,10 +71,34 @@ export default async function handle(
     scope ? { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null } : undefined,
   )
 
+  const ownersByTenant = new Map<string, Set<string>>()
+  for (const channel of channels) {
+    if (!channel.userId) continue
+    let bucket = ownersByTenant.get(channel.tenantId)
+    if (!bucket) {
+      bucket = new Set()
+      ownersByTenant.set(channel.tenantId, bucket)
+    }
+    bucket.add(channel.userId)
+  }
+  const activeOwnersByTenant = new Map<string, Set<string>>()
+  for (const [tenantId, userIds] of ownersByTenant.entries()) {
+    activeOwnersByTenant.set(
+      tenantId,
+      await findActiveChannelOwnerIds(em, userIds, {
+        tenantId,
+        organizationId: scope?.organizationId ?? null,
+      }),
+    )
+  }
+
   const containerProxy = (ctx as unknown as { container?: unknown }).container
   let renewed = 0
   let failed = 0
   for (const channel of channels) {
+    if (channel.userId && !activeOwnersByTenant.get(channel.tenantId)?.has(channel.userId)) {
+      continue
+    }
     const state =
       (channel.channelState as { watchExpirationMs?: number; pushStatus?: string } | null) ?? null
     if (!state || state.pushStatus !== 'active') continue
