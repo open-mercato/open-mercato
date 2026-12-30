@@ -940,6 +940,17 @@ export class BudgetEnforcer {
   }
 }
 
+// Keep the ledger and trace on the same SDK 7 detail fields and legacy fallbacks.
+function tokenUsageForRecorder(usage: RawStepEvent['usage']) {
+  const { cachedInputTokens, reasoningTokens } = extractStepMeta({ usage }).usage
+  return {
+    inputTokens: usage?.inputTokens,
+    outputTokens: usage?.outputTokens,
+    cachedInputTokens: cachedInputTokens ?? undefined,
+    reasoningTokens: reasoningTokens ?? undefined,
+  }
+}
+
 /**
  * Builds a wrapper-owned `onStepFinish` collector that aggregates per-step
  * usage and tool-call data into a `LoopTrace` object. The collector chains
@@ -2703,10 +2714,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     }
     runCapture?.recordStep(event)
     if (input.container) {
-      const rawEvent = event as unknown as {
-        usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number }
-        finishReason?: string
-      }
+      const rawEvent = event as unknown as RawStepEvent
       void recordTokenUsage(
         {
           authContext: input.authContext,
@@ -2717,12 +2725,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
           stepIndex: capturedStepIndex,
           providerId: resolvedModel.providerId,
           modelId: resolvedModel.modelId,
-          usage: {
-            inputTokens: rawEvent.usage?.inputTokens,
-            outputTokens: rawEvent.usage?.outputTokens,
-            cachedInputTokens: rawEvent.usage?.cachedInputTokens,
-            reasoningTokens: rawEvent.usage?.reasoningTokens,
-          },
+          usage: tokenUsageForRecorder(rawEvent.usage),
           finishReason: rawEvent.finishReason,
           loopAbortReason: budgetEnforcer.abortReason ?? undefined,
         },
@@ -3489,7 +3492,7 @@ export async function runAiAgentObject<TSchema = unknown>(
 
   const recordObjectTokenUsage = (params: {
     stepIndex: number
-    usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number }
+    usage?: RawStepEvent['usage']
     finishReason?: string
     loopAbortReason?: string
   }) => {
@@ -3504,12 +3507,7 @@ export async function runAiAgentObject<TSchema = unknown>(
         stepIndex: params.stepIndex,
         providerId: resolvedObjectModel.providerId,
         modelId: resolvedObjectModel.modelId,
-        usage: {
-          inputTokens: params.usage?.inputTokens,
-          outputTokens: params.usage?.outputTokens,
-          cachedInputTokens: params.usage?.cachedInputTokens,
-          reasoningTokens: params.usage?.reasoningTokens,
-        },
+        usage: tokenUsageForRecorder(params.usage),
         finishReason: params.finishReason,
         loopAbortReason: params.loopAbortReason,
       },
@@ -3617,10 +3615,7 @@ export async function runAiAgentObject<TSchema = unknown>(
           await budgetedOnStepFinish(event)
         }
         objectRunCapture?.recordStep(event)
-        const rawEvent = event as unknown as {
-          usage?: { inputTokens?: number; outputTokens?: number; cachedInputTokens?: number; reasoningTokens?: number }
-          finishReason?: string
-        }
+        const rawEvent = event as unknown as RawStepEvent
         recordObjectTokenUsage({
           stepIndex: capturedIndex,
           usage: rawEvent.usage,
