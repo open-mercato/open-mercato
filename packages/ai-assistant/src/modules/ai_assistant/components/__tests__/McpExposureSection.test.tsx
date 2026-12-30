@@ -3,13 +3,17 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen } from '@testing-library/react'
+import { screen } from '@testing-library/react'
 import { QueryClient } from '@tanstack/react-query'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../../i18n/en.json'
 import { McpExposureSection, McpExposureSectionContent, type McpExposureView } from '../McpExposureSection'
 
 const apiCallMock = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
+  useOrganizationScopeVersion: () => 1,
+}))
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: (...args: unknown[]) => apiCallMock(...args),
@@ -24,6 +28,7 @@ const dict = en as Record<string, string>
 
 const VIEW: McpExposureView = {
   mutationMode: 'approval',
+  envCeiling: null,
   allowlist: ['customers.*'],
   denylist: [],
   agentToolsEnabled: true,
@@ -35,6 +40,7 @@ const VIEW: McpExposureView = {
       hiddenReason: null,
       isMutation: false,
       agentRef: { agentId: 'customers.account_assistant', engine: 'ai-assistant' },
+      effectiveMutationMode: null,
     },
     {
       name: 'catalog.list_products',
@@ -43,6 +49,7 @@ const VIEW: McpExposureView = {
       hiddenReason: 'not_allowlisted',
       isMutation: false,
       agentRef: null,
+      effectiveMutationMode: null,
     },
     {
       name: 'customers.update_person',
@@ -51,28 +58,31 @@ const VIEW: McpExposureView = {
       hiddenReason: null,
       isMutation: true,
       agentRef: null,
+      effectiveMutationMode: 'direct',
+      isDestructive: false,
+    },
+    {
+      name: 'customers.delete_person',
+      module: 'customers',
+      exposed: true,
+      hiddenReason: null,
+      isMutation: true,
+      agentRef: null,
+      effectiveMutationMode: 'approval',
+      isDestructive: true,
     },
   ],
 }
 
 describe('McpExposureSectionContent', () => {
-  it('renders the exposure config and per-tool status with markers', () => {
+  it('renders the 4 posture counts and ENV mutation mode summary', () => {
     renderWithProviders(<McpExposureSectionContent view={VIEW} />, { dict })
 
     expect(screen.getByText(dict['ai_assistant.mcp.exposure.mutationMode.approval'])).toBeTruthy()
-    expect(screen.getByText('customers.*')).toBeTruthy()
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.listNone'])).toBeTruthy()
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.agentToolsOn'])).toBeTruthy()
-    expect(screen.getAllByText(dict['ai_assistant.mcp.exposure.exposed'])).toHaveLength(2)
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.hiddenReason.notAllowlisted'])).toBeTruthy()
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.agentTool'])).toBeTruthy()
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.mutationTool'])).toBeTruthy()
-  })
-
-  it('renders the empty state when no tools are available', () => {
-    renderWithProviders(<McpExposureSectionContent view={{ ...VIEW, allowlist: null, tools: [] }} />, { dict })
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.allowlistAll'])).toBeTruthy()
-    expect(screen.getByText(dict['ai_assistant.mcp.exposure.empty'])).toBeTruthy()
+    expect(screen.getByText('Direct')).toBeTruthy()
+    expect(screen.getByText('Approval')).toBeTruthy()
+    expect(screen.getByText('Deny')).toBeTruthy()
+    expect(screen.getByText('Read-only')).toBeTruthy()
   })
 })
 
@@ -81,21 +91,20 @@ describe('McpExposureSection', () => {
     apiCallMock.mockReset()
   })
 
-  it('loads the mcp view and shows the exposed count', async () => {
+  it('loads the mcp view and renders the link to /backend/config/ai-assistant/mcp-tools', async () => {
     apiCallMock.mockResolvedValue({ ok: true, status: 200, result: VIEW })
     renderWithProviders(<McpExposureSection />, { dict })
 
-    expect(await screen.findByText('2')).toBeTruthy()
+    expect(await screen.findByText(dict['ai_assistant.mcp.exposure.mutationMode.approval'])).toBeTruthy()
     expect(apiCallMock).toHaveBeenCalledWith('/api/ai_assistant/tools?view=mcp')
-    fireEvent.click(screen.getByRole('button'))
-    expect(await screen.findByText('catalog.list_products')).toBeTruthy()
+    const link = screen.getByRole('link', { name: /Manage MCP tools/i })
+    expect(link.getAttribute('href')).toBe('/backend/config/ai-assistant/mcp-tools')
   })
 
   it('shows an error message when the request fails', async () => {
     apiCallMock.mockResolvedValue({ ok: false, status: 500, result: null })
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     renderWithProviders(<McpExposureSection />, { dict, queryClient })
-    fireEvent.click(screen.getByRole('button'))
     expect(await screen.findByText(dict['ai_assistant.mcp.exposure.error'])).toBeTruthy()
   })
 })

@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { withRequireWriteDek } from '@open-mercato/shared/lib/testing/encryptionServiceDouble'
 import { expressionBuilder, type OperationNode } from 'kysely'
+import { createCaptureDb } from '@open-mercato/shared/lib/testing/captureKysely'
 import { HybridQueryEngine, coerceSortDirection, clearBaseColumnsCache, clearBaseTableExistsCache } from '../../query_index/lib/engine'
 import { BasicQueryEngine, clearEncryptedLikeFieldsCache } from '@open-mercato/shared/lib/query/engine'
 import { queryExportContinuation, registerExportContinuation } from '@open-mercato/shared/lib/query/export-continuation'
@@ -81,6 +82,8 @@ type KyselyMockConfig = {
 
 type ChainLog = {
   table: string
+  alias?: string
+  fromSubquery?: ChainLog
   selects: any[]
   wheres: any[]
   joins: Array<{ kind: 'left' | 'inner'; table: string }>
@@ -113,10 +116,17 @@ function createFakeKysely(config: KyselyMockConfig) {
   const mutations: MutationLog[] = []
   const customFieldKeys = config.customFieldKeys ?? DEFAULT_CF_KEYS
 
-  const makeChain = (rawTable: string): any => {
-    const table = rawTable.split(/\s+as\s+/i)[0].trim()
+  const makeChain = (rawSource: any): any => {
+    const isSubquery = Boolean(rawSource && typeof rawSource === 'object' && rawSource._log)
+    const fromSubquery: ChainLog | undefined = isSubquery ? rawSource._log : undefined
+    const table = isSubquery
+      ? String(rawSource._alias ?? fromSubquery?.table ?? '')
+      : String(rawSource).split(/\s+as\s+/i)[0].trim()
     const log: ChainLog = {
-      table, selects: [], wheres: [], joins: [],
+      table,
+      ...(isSubquery && rawSource._alias ? { alias: String(rawSource._alias) } : {}),
+      ...(fromSubquery ? { fromSubquery } : {}),
+      selects: [], wheres: [], joins: [],
       orderBys: [], groupBys: [], havings: [],
       limit: null, offset: null,
     }
@@ -125,7 +135,7 @@ function createFakeKysely(config: KyselyMockConfig) {
     const chain: any = {
       _log: log,
       select: (...cols: any[]) => { log.selects.push(...cols); return chain },
-      selectAll: () => { log.selects.push('*'); return chain },
+      selectAll: (alias?: any) => { log.selects.push(alias ? `${String(alias)}.*` : '*'); return chain },
       distinct: () => chain,
       where: (...args: any[]) => {
         // Capture just the raw args (Kysely expression callbacks are opaque).
@@ -151,7 +161,7 @@ function createFakeKysely(config: KyselyMockConfig) {
         log.joins.push({ kind: 'inner', table: name })
         return chain
       },
-      as: (_alias: string) => chain,
+      as: (alias: string) => ({ ...chain, alias, _alias: alias, _log: log }),
       compile: () => ({ sql: `/* ${table} */`, parameters: [] }),
 
       executeTakeFirst: async () => resolveFirstRow(table, log, config, customFieldKeys),
@@ -180,7 +190,7 @@ function createFakeKysely(config: KyselyMockConfig) {
   const db: any = {
     _chains: chains,
     _mutations: mutations,
-    selectFrom: (table: any) => makeChain(String(table)),
+    selectFrom: (table: any) => makeChain(table),
     insertInto: (table: any) => makeMutatingChain('insert', String(table)),
     updateTable: (table: any) => makeMutatingChain('update', String(table)),
     deleteFrom: (table: any) => makeMutatingChain('delete', String(table)),
@@ -255,13 +265,20 @@ function resolveFirstRow(
   return undefined
 }
 
+function resolveRootTable(log: ChainLog): string {
+  let cursor: ChainLog = log
+  while (cursor.fromSubquery) cursor = cursor.fromSubquery
+  return cursor.table
+}
+
 function resolveRows(
   table: string,
   log: ChainLog,
   config: KyselyMockConfig,
   customFieldKeys: Record<string, string[]>,
 ): any[] {
-  if (table === 'custom_field_defs') {
+  const rootTable = resolveRootTable(log)
+  if (rootTable === 'custom_field_defs') {
     // Flatten all wheres, grab the `entity_id in [...]` arg if present.
     const args = log.wheres.flatMap((entry: any[]) => entry)
     const inIdx = args.findIndex((a: any, i: number) => a === 'entity_id' && args[i + 1] === 'in')
@@ -281,7 +298,7 @@ function resolveRows(
       })),
     )
   }
-  if (table === 'information_schema.columns') {
+  if (rootTable === 'information_schema.columns') {
     if (config.columns) {
       const args = log.wheres.flatMap((entry: any[]) => entry)
       const tableName = args[args.indexOf('table_name') + 2] as string | undefined
@@ -296,8 +313,8 @@ function resolveRows(
       { column_name: 'deleted_at', data_type: 'timestamp' },
     ]
   }
-  if (config.rows?.[table]) {
-    return config.rows[table]
+  if (config.rows?.[rootTable]) {
+    return config.rows[rootTable]
   }
   return []
 }
@@ -5100,6 +5117,452 @@ describe('HybridQueryEngine search-token schema-mismatch retry guard', () => {
     } finally {
       if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
       else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+    }
+  })
+})
+
+describe('HybridQueryEngine deferred LEFT JOIN entity_indexes (#14404)', () => {
+  const TENANT = '00000000-0000-4000-8000-000000000001'
+  const ORG = '00000000-0000-4000-8000-000000000002'
+
+  function createSqlCaptureHarness(columnsByTable: Record<string, string[]>, customFieldKeys: string[] = ['priority']) {
+    const capture = createCaptureDb({
+      columns: columnsByTable,
+      rows: (query) => {
+        if (query.sql.includes('from "entity_indexes"') && query.sql.includes('limit')) {
+          return [{ entity_id: 'row-1' }]
+        }
+        if (query.sql.includes('from "entity_index_coverage"')) {
+          return [{
+            base_count: '10',
+            indexed_count: '10',
+            vector_indexed_count: null,
+            refreshed_at: new Date(),
+            organization_id: null,
+          }]
+        }
+        if (query.sql.includes('from "custom_field_defs"')) {
+          return customFieldKeys.map((key) => ({
+            entity_id: 'catalog:catalog_product',
+            key,
+            is_active: true,
+            kind: 'text',
+            tenant_id: null,
+          }))
+        }
+        return undefined
+      },
+    })
+    const em = { getKysely: () => capture.db } as unknown as EntityManager
+    const fallback = {
+      query: jest.fn(async () => {
+        throw new Error('[internal] Expected HybridQueryEngine to handle query without fallback')
+      }),
+    }
+    const hybrid = new HybridQueryEngine(em, fallback as unknown as BasicQueryEngine)
+    return { capture, hybrid, fallback }
+  }
+
+  function findDataQuery(capture: ReturnType<typeof createCaptureDb>, baseTable = 'catalog_products') {
+    const dataQueries = capture.queries.filter((q) =>
+      q.sql.includes(`"${baseTable}"`) &&
+      !q.sql.includes('"information_schema"') &&
+      !q.sql.includes('from "entity_index_coverage"') &&
+      !/^select count\(\*\)/i.test(q.sql.trim()),
+    )
+    return dataQueries.at(-1)
+  }
+
+  const baseProductCols = [
+    'id',
+    'tenant_id',
+    'organization_id',
+    'deleted_at',
+    'title',
+    'sku',
+    'created_at',
+  ]
+
+  test('Path A (pruned): omits LEFT JOIN entity_indexes completely on non-CF queries', async () => {
+    const { capture, hybrid, fallback } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title'],
+      sort: [{ field: 'title', dir: SortDir.Asc }],
+      page: { page: 2, pageSize: 20 },
+    })
+
+    expect(fallback.query).not.toHaveBeenCalled()
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b"')
+    expect(dataStmt!.sql).not.toContain('entity_indexes')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+    expect(dataStmt!.sql).toContain('order by "b"."title" asc, "b"."id" asc')
+    expect(dataStmt!.sql).toContain('limit $')
+    expect(dataStmt!.sql).toContain('offset $')
+  })
+
+  test('Path A (pruned): readIds single-id path stays flat with zero entity_indexes join', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    const readIdsSpy = jest.fn(async (_db: unknown, _builder: unknown, _col: string, run: () => Promise<string[]>) => {
+      await run()
+      return ['id-1']
+    })
+
+    const result = await queryExportContinuation(
+      hybrid,
+      'catalog:catalog_product',
+      {
+        tenantId: TENANT,
+        organizationId: ORG,
+        fields: ['id'],
+        decryptEncryptedFields: false,
+        page: { page: 1, pageSize: 25 },
+      },
+      { allowPageOne: true, readIds: readIdsSpy },
+    )
+
+    expect(readIdsSpy).toHaveBeenCalledTimes(1)
+    expect(result.items).toEqual([{ id: 'id-1' }])
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b"')
+    expect(dataStmt!.sql).not.toContain('entity_indexes')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Path A (pruned): org-less tables with no cf:* selection omit LEFT JOIN entity_indexes', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({
+      roles: ['id', 'tenant_id', 'deleted_at', 'name'],
+    })
+    await hybrid.query('auth:role', {
+      tenantId: TENANT,
+      fields: ['id', 'name'],
+      sort: [{ field: 'name', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 20 },
+    })
+
+    const dataStmt = findDataQuery(capture, 'roles')
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "roles" as "b"')
+    expect(dataStmt!.sql).not.toContain('entity_indexes')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Path B1 (deferred): builds inner LIMIT page, middle row_number() OVER (), and outer LEFT JOIN entity_indexes + inlineCount', async () => {
+    const { capture, hybrid, fallback } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      inlineListCount: true,
+      sort: [{ field: 'title', dir: SortDir.Asc }],
+      page: { page: 2, pageSize: 15 },
+    })
+
+    expect(fallback.query).not.toHaveBeenCalled()
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    const sqlText = dataStmt!.sql
+
+    // Outer shape: selects requested columns + inline count from numbered subquery aliased as "b"
+    expect(sqlText).toContain('as "cf_priority"')
+    expect(sqlText).toContain('as "__om_list_count"')
+    expect(sqlText).toContain('select "__om_page".*, row_number() over () as "__om_page_ord" from (select ')
+    expect(sqlText).toContain(') as "__om_page") as "b" left join "entity_indexes" as "ei"')
+    expect(sqlText).toContain('order by "b"."__om_page_ord" asc')
+
+    // Inner __om_page must carry ORDER BY + LIMIT + OFFSET and NEVER join entity_indexes or inlineCount
+    const innerMatch = sqlText.match(/row_number\(\) over \(\) as "__om_page_ord" from \((.+?)\) as "__om_page"/)
+    expect(innerMatch).not.toBeNull()
+    const innerBody = innerMatch![1]
+    expect(innerBody).not.toContain('entity_indexes')
+    expect(innerBody).not.toContain('__om_list_count')
+    expect(innerBody).toContain('order by "b"."title" asc, "b"."id" asc')
+    expect(innerBody).toContain('limit $')
+    expect(innerBody).toContain('offset $')
+
+    // Outer SELECT must NOT project __om_page_ord
+    const outerSelectClause = sqlText.slice(0, sqlText.indexOf(' from (select "__om_page".*'))
+    expect(outerSelectClause).not.toContain('__om_page_ord')
+    expect(outerSelectClause).toContain('as "__om_list_count"')
+  })
+
+  test.each([
+    { label: 'cf-only narrow fields', fields: ['cf:priority'], forbiddenOuter: ['"b"."id" as "id"', '"b"."organization_id" as "organization_id"', '"b"."tenant_id" as "tenant_id"'] },
+    { label: 'base + cf narrow fields without id', fields: ['title', 'cf:priority'], forbiddenOuter: ['"b"."id" as "id"', '"b"."organization_id" as "organization_id"', '"b"."tenant_id" as "tenant_id"'] },
+  ])('Path B1 (deferred): $label injects join keys into inner SELECT only, never outer SELECT', async ({ fields, forbiddenOuter }) => {
+    const { capture, hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields,
+      includeCustomFields: ['priority'],
+      sort: [{ field: 'title', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    const sqlText = dataStmt!.sql
+    const outerSelect = sqlText.slice(0, sqlText.indexOf(' from (select "__om_page".*'))
+    const innerMatch = sqlText.match(/from \(select (.+?) from "catalog_products" as "b"/)
+    expect(innerMatch).not.toBeNull()
+    const innerSelect = innerMatch![1]
+
+    // Inner SELECT always includes join keys
+    expect(innerSelect).toContain('"b"."id" as "id"')
+    expect(innerSelect).toContain('"b"."organization_id" as "organization_id"')
+    expect(innerSelect).toContain('"b"."tenant_id" as "tenant_id"')
+
+    // Outer SELECT projects strictly selectFields and never leaks join keys or __om_page_ord
+    expect(outerSelect).toContain('as "cf_priority"')
+    expect(outerSelect).not.toContain('__om_page_ord')
+    for (const forbidden of forbiddenOuter) {
+      expect(outerSelect).not.toContain(forbidden)
+    }
+  })
+
+  test('Legacy fallback: cf:* sort falls back to legacy applyQueryShape', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      sort: [{ field: 'cf:priority', dir: SortDir.Asc }],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Legacy fallback: cf:* filter falls back to legacy applyQueryShape', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      filters: { 'cf:priority': { $eq: 'high' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Legacy fallback: non-base doc filter falls back to legacy applyQueryShape', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title'],
+      filters: { non_base_doc_field: { $eq: 'val' } },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Legacy fallback: $or with cf:* member falls back to legacy applyQueryShape', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      filters: {
+        $or: [
+          { title: { $eq: 'alpha' } },
+          { 'cf:priority': { $eq: 'high' } },
+        ],
+      },
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Legacy fallback: preparedCfSources (customFieldSources) stays on legacy applyQueryShape', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({
+      catalog_products: baseProductCols,
+      product_profiles: ['id', 'product_id', 'tenant_id', 'organization_id'],
+    })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      customFieldSources: [{
+        entityId: 'catalog:product_profile',
+        table: 'product_profiles',
+        alias: 'prod_profile',
+        recordIdColumn: 'id',
+        join: { fromField: 'id', toField: 'product_id' },
+      }],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Legacy fallback: non-base search-token source with ilike filter stays on legacy applyQueryShape', async () => {
+    const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+    process.env.OM_SEARCH_ENABLED = 'true'
+    try {
+      const { capture, hybrid } = createSqlCaptureHarness({
+        catalog_products: baseProductCols,
+        product_profiles: ['id', 'product_id', 'tenant_id', 'organization_id'],
+      })
+      const availability = (hybrid as any).searchAvailability()
+      jest.spyOn(availability, 'staticEnabled').mockResolvedValue(true)
+      jest.spyOn(availability, 'anySourceHasTokens').mockResolvedValue(true)
+
+      await hybrid.query('catalog:catalog_product', {
+        tenantId: TENANT,
+        organizationId: ORG,
+        fields: ['id', 'title'],
+        filters: { title: { $ilike: '%widget%' } },
+        customFieldSources: [{
+          entityId: 'catalog:product_profile',
+          table: 'product_profiles',
+          alias: 'prod_profile',
+          recordIdColumn: 'id',
+          join: { fromField: 'id', toField: 'product_id' },
+        }],
+        page: { page: 1, pageSize: 10 },
+      })
+
+      const dataStmt = findDataQuery(capture)
+      expect(dataStmt).toBeDefined()
+      expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+      expect(dataStmt!.sql).not.toContain('__om_page')
+    } finally {
+      if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+      else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+    }
+  })
+
+  test('Legacy fallback: org-less table projecting cf:* falls back to legacy applyQueryShape', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({
+      roles: ['id', 'tenant_id', 'deleted_at', 'name'],
+    })
+    await hybrid.query('auth:role', {
+      tenantId: TENANT,
+      fields: ['id', 'name', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture, 'roles')
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "roles" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('Legacy fallback: table with colliding __om_page_ord column projecting cf:* falls back to legacy', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({
+      catalog_products: [...baseProductCols, '__om_page_ord'],
+    })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['id', 'title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page"')
+  })
+
+  test('Legacy fallback: table lacking id column projecting cf:* falls back to legacy', async () => {
+    const { capture, hybrid } = createSqlCaptureHarness({
+      catalog_products: ['tenant_id', 'organization_id', 'deleted_at', 'title'],
+    })
+    await hybrid.query('catalog:catalog_product', {
+      tenantId: TENANT,
+      organizationId: ORG,
+      fields: ['title', 'cf:priority'],
+      includeCustomFields: ['priority'],
+      page: { page: 1, pageSize: 10 },
+    })
+
+    const dataStmt = findDataQuery(capture)
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain('from "catalog_products" as "b" left join "entity_indexes" as "ei"')
+    expect(dataStmt!.sql).not.toContain('__om_page')
+  })
+
+  test('emits dataShape telemetry (pruned / deferred / legacy) in debug logs and captureSqlTiming metadata', async () => {
+    const prevDebug = process.env.OM_QUERY_INDEX_DEBUG
+    const prevSqlDebug = process.env.QUERY_ENGINE_DEBUG_SQL
+    process.env.OM_QUERY_INDEX_DEBUG = 'true'
+    process.env.QUERY_ENGINE_DEBUG_SQL = 'true'
+    try {
+      const { hybrid } = createSqlCaptureHarness({ catalog_products: baseProductCols })
+      const debugSpy = jest.spyOn(hybrid as any, 'debug')
+      const timingSpy = jest.spyOn(hybrid as any, 'captureSqlTiming')
+
+      // 1. pruned
+      await hybrid.query('catalog:catalog_product', {
+        tenantId: TENANT,
+        organizationId: ORG,
+        fields: ['id', 'title'],
+        page: { page: 1, pageSize: 10 },
+      })
+      // 2. deferred
+      await hybrid.query('catalog:catalog_product', {
+        tenantId: TENANT,
+        organizationId: ORG,
+        fields: ['id', 'title', 'cf:priority'],
+        includeCustomFields: ['priority'],
+        page: { page: 1, pageSize: 10 },
+      })
+      // 3. legacy
+      await hybrid.query('catalog:catalog_product', {
+        tenantId: TENANT,
+        organizationId: ORG,
+        fields: ['id', 'title', 'cf:priority'],
+        includeCustomFields: ['priority'],
+        filters: { 'cf:priority': { $eq: 'high' } },
+        page: { page: 1, pageSize: 10 },
+      })
+
+      const dataDebugShapes = debugSpy.mock.calls
+        .filter(([label]) => label === 'query:sql:data')
+        .map(([, payload]) => (payload as Record<string, unknown>).dataShape)
+      expect(dataDebugShapes).toEqual(['pruned', 'deferred', 'legacy'])
+
+      const dataTimingShapes = timingSpy.mock.calls
+        .filter(([label]) => label === 'query:sql:data')
+        .map(([, , , meta]) => (meta as Record<string, unknown>).dataShape)
+      expect(dataTimingShapes).toEqual(['pruned', 'deferred', 'legacy'])
+    } finally {
+      if (prevDebug === undefined) delete process.env.OM_QUERY_INDEX_DEBUG
+      else process.env.OM_QUERY_INDEX_DEBUG = prevDebug
+      if (prevSqlDebug === undefined) delete process.env.QUERY_ENGINE_DEBUG_SQL
+      else process.env.QUERY_ENGINE_DEBUG_SQL = prevSqlDebug
     }
   })
 })

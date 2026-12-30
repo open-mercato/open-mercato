@@ -52,6 +52,7 @@ import {
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { SELECTED_ORGANIZATION_COOKIE, SELECTED_TENANT_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('auth.api')
 
@@ -99,6 +100,7 @@ const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT',
   points: 15, duration: 300, keyPrefix: 'login-account',
 })
 const LOGIN_BODY_MAX_BYTES = 16 * 1024
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 
 export const metadata = { requireAuth: false }
 
@@ -295,13 +297,17 @@ async function handleLoginRequest(req: Request) {
       void emitAuthEvent('auth.login.failed', { email: loginEmail, reason }).catch(() => undefined)
     }
   }
-  // Always verify the password — verifyPassword runs a password-hash
-  // verification even when the user is missing or has no hash — so unknown-email,
-  // wrong-password, and multi-tenant cases return an identical 401 with
-  // identical latency.
+  // Always verify the password and check tenant eligibility — verifyPassword runs a
+  // password-hash verification even when the user is missing or has no hash, and
+  // isStaffTenantActive always executes a tenant lookup (falling back to the request
+  // tenantId or a nil-UUID sentinel when no user tenant is resolved) — so unknown-email,
+  // wrong-password, deactivated, inactive-tenant, and multi-tenant cases execute the
+  // same DB queries and return an identical 401 with uniform latency.
   const proof = user ? capturePasswordSessionProof(user) : null
   const ok = await auth.verifyPassword(user, parsed.data.password)
-  const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
+  const tenantLookupId = user?.tenantId ?? tenantId ?? TIMING_EQUALIZATION_TENANT_ID
+  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
+  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
   if (!user || !proof || !ok || user.isConfirmed === false || !tenantActive) {
     // The 401 body stays identical for every branch so the response never reveals
     // which one fired. `reason` goes to the audit stream instead, where separating a
@@ -468,7 +474,7 @@ async function handleLoginRequest(req: Request) {
   if (rateLimitClientToken) {
     res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
       httpOnly: true,
-      path: '/api/auth',
+      path: withBasePath('/api/auth'),
       sameSite: 'lax',
       secure: process.env.NODE_ENV === 'production',
       maxAge: AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,

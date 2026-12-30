@@ -143,7 +143,7 @@ describe('createModelFactory', () => {
     expect(resolution.modelId).toBe('agent-pinned-model')
   })
 
-  it('prefers OM_AI_<MODULE>_MODEL env override over agent default', () => {
+  it('prefers agentDefaultModel over OM_AI_<MODULE>_MODEL env override (Option A — most specific wins)', () => {
     const provider = makeProvider()
     const env = { OM_AI_INBOX_OPS_MODEL: 'env-pinned-model' }
     const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
@@ -151,17 +151,27 @@ describe('createModelFactory', () => {
       moduleId: 'inbox_ops',
       agentDefaultModel: 'agent-pinned-model',
     })
+    expect(resolution.source).toBe('agent_default')
+    expect(resolution.modelId).toBe('agent-pinned-model')
+  })
+
+  it('uses OM_AI_<MODULE>_MODEL when agentDefaultModel is unset', () => {
+    const provider = makeProvider()
+    const env = { OM_AI_INBOX_OPS_MODEL: 'env-pinned-model' }
+    const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
+    const resolution = factory.resolveModel({
+      moduleId: 'inbox_ops',
+    })
     expect(resolution.source).toBe('module_env')
     expect(resolution.modelId).toBe('env-pinned-model')
   })
 
-  it('falls back to legacy <MODULE>_AI_MODEL when OM_AI_<MODULE>_MODEL is unset', () => {
+  it('falls back to legacy <MODULE>_AI_MODEL when OM_AI_<MODULE>_MODEL and agentDefaultModel are unset', () => {
     const provider = makeProvider()
     const env = { INBOX_OPS_AI_MODEL: 'legacy-env-model' }
     const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
     const resolution = factory.resolveModel({
       moduleId: 'inbox_ops',
-      agentDefaultModel: 'agent-pinned-model',
     })
     expect(resolution.source).toBe('module_env')
     expect(resolution.modelId).toBe('legacy-env-model')
@@ -200,17 +210,24 @@ describe('createModelFactory', () => {
     expect(resolution.modelId).toBe('caller-wins')
   })
 
-  it('treats empty callerOverride as "no override" and falls through to env', () => {
+  it('treats empty callerOverride as "no override" and falls through to next tier', () => {
     const provider = makeProvider()
     const env = { OM_AI_INBOX_OPS_MODEL: 'env-pinned-model' }
     const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
-    const resolution = factory.resolveModel({
+    const withAgentDefault = factory.resolveModel({
       moduleId: 'inbox_ops',
       agentDefaultModel: 'agent-pinned-model',
       callerOverride: '   ',
     })
-    expect(resolution.source).toBe('module_env')
-    expect(resolution.modelId).toBe('env-pinned-model')
+    expect(withAgentDefault.source).toBe('agent_default')
+    expect(withAgentDefault.modelId).toBe('agent-pinned-model')
+
+    const withoutAgentDefault = factory.resolveModel({
+      moduleId: 'inbox_ops',
+      callerOverride: '   ',
+    })
+    expect(withoutAgentDefault.source).toBe('module_env')
+    expect(withoutAgentDefault.modelId).toBe('env-pinned-model')
   })
 
   it('skips env-override lookup when moduleId is undefined (does not crash)', () => {
@@ -270,15 +287,6 @@ describe('createModelFactory', () => {
     expect(resolution.modelId).toBe('global-pinned-model')
   })
 
-  it('falls back to legacy OPENCODE_MODEL as env_default when OM_AI_MODEL is unset', () => {
-    const provider = makeProvider()
-    const env = { OPENCODE_MODEL: 'legacy-pinned-model' }
-    const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
-    const resolution = factory.resolveModel({})
-    expect(resolution.source).toBe('env_default')
-    expect(resolution.modelId).toBe('legacy-pinned-model')
-  })
-
   it('lets OM_AI_<MODULE>_MODEL win over OM_AI_MODEL global env', () => {
     const provider = makeProvider()
     const env = {
@@ -305,22 +313,6 @@ describe('createModelFactory', () => {
     expect(resolveFirstConfiguredSpy).toHaveBeenCalledTimes(1)
     expect(resolveFirstConfiguredSpy).toHaveBeenCalledWith(
       expect.objectContaining({ order: ['openai'] }),
-    )
-  })
-
-  it('falls back to OPENCODE_PROVIDER when OM_AI_PROVIDER is unset', () => {
-    const provider = makeProvider({ id: 'anthropic' })
-    const resolveFirstConfiguredSpy = jest.fn(() => provider as unknown as ReturnType<
-      NonNullable<CreateModelFactoryDependencies['registry']>['resolveFirstConfigured']
-    >)
-    const env = { OPENCODE_PROVIDER: 'anthropic' }
-    const factory = createModelFactory(
-      fakeContainer,
-      makeFactoryDeps(provider, env, { resolveFirstConfiguredSpy }),
-    )
-    factory.resolveModel({})
-    expect(resolveFirstConfiguredSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ order: ['anthropic'] }),
     )
   })
 
@@ -497,16 +489,21 @@ describe('createModelFactory', () => {
           OM_AI_CATALOG_PROVIDER: 'lm_studio',
         },
       })
-      const resolution = factory.resolveModel({
+      const moduleOnlyResolution = factory.resolveModel({
         moduleId: 'catalog',
-        agentDefaultProvider: 'openai',
-        agentDefaultModel: 'agent-model',
       })
       expect(spy).toHaveBeenCalledWith(
         expect.objectContaining({ order: ['lm-studio'] }),
       )
-      expect(resolution.providerId).toBe('lm-studio')
-      expect(resolution.modelId).toBe('agent-model')
+      expect(moduleOnlyResolution.providerId).toBe('lm-studio')
+
+      const agentAliasResolution = factory.resolveModel({
+        moduleId: 'catalog',
+        agentDefaultProvider: 'lm_studio',
+        agentDefaultModel: 'agent-model',
+      })
+      expect(agentAliasResolution.providerId).toBe('lm-studio')
+      expect(agentAliasResolution.modelId).toBe('agent-model')
     })
 
     it('agent_default still beats env_default at lower priority', () => {
@@ -537,7 +534,7 @@ describe('createModelFactory', () => {
       expect(resolution.source).toBe('provider_default')
     })
 
-    it('OM_AI_<MODULE>_PROVIDER env beats agentDefaultProvider for the provider axis', () => {
+    it('agentDefaultProvider beats OM_AI_<MODULE>_PROVIDER for the provider axis (Option A)', () => {
       const anthropic = makeProvider({ id: 'anthropic', defaultModel: 'claude-sonnet' })
       const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-4o-mini' })
       const google = makeProvider({ id: 'google', defaultModel: 'gemini-1.5-pro' })
@@ -551,12 +548,12 @@ describe('createModelFactory', () => {
         agentDefaultProvider: 'openai',
       })
       expect(spy).toHaveBeenCalledWith(
-        expect.objectContaining({ order: ['google'] }),
+        expect.objectContaining({ order: ['openai'] }),
       )
-      expect(resolution.providerId).toBe('google')
+      expect(resolution.providerId).toBe('openai')
     })
 
-    it('falls back to legacy <MODULE>_AI_PROVIDER when OM_AI_<MODULE>_PROVIDER is unset', () => {
+    it('falls back to legacy <MODULE>_AI_PROVIDER when OM_AI_<MODULE>_PROVIDER and agentDefaultProvider are unset', () => {
       const anthropic = makeProvider({ id: 'anthropic', defaultModel: 'claude-sonnet' })
       const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-4o-mini' })
       const google = makeProvider({ id: 'google', defaultModel: 'gemini-1.5-pro' })
@@ -567,7 +564,6 @@ describe('createModelFactory', () => {
       })
       const resolution = factory.resolveModel({
         moduleId: 'catalog',
-        agentDefaultProvider: 'openai',
       })
       expect(spy).toHaveBeenCalledWith(
         expect.objectContaining({ order: ['google'] }),
@@ -755,7 +751,7 @@ describe('createModelFactory', () => {
       )
     })
 
-    it('<MODULE>_AI_BASE_URL env beats agentDefaultBaseUrl for the baseURL axis', () => {
+    it('agentDefaultBaseUrl beats <MODULE>_AI_BASE_URL env for the baseURL axis (Option A)', () => {
       const { provider, createModel } = makeBaseUrlProviderWithSpy()
       const env = { CATALOG_AI_BASE_URL: 'https://catalog-env.example.com/v1' }
       const factory = createModelFactory(fakeContainer, makeFactoryDeps(provider, env))
@@ -763,9 +759,9 @@ describe('createModelFactory', () => {
         moduleId: 'catalog',
         agentDefaultBaseUrl: 'https://agent.example.com/v1',
       })
-      expect(resolution.baseURL).toBe('https://catalog-env.example.com/v1')
+      expect(resolution.baseURL).toBe('https://agent.example.com/v1')
       expect(createModel).toHaveBeenCalledWith(
-        expect.objectContaining({ baseURL: 'https://catalog-env.example.com/v1' }),
+        expect.objectContaining({ baseURL: 'https://agent.example.com/v1' }),
       )
     })
 
@@ -931,7 +927,25 @@ describe('Phase 4a — tenantOverride, requestOverride, allowRuntimeOverride (re
     expect(resolution.providerId).toBe('openai')
   })
 
-  it('tenantOverride sits below callerOverride but above module_env', () => {
+  it('per-agent agentOverride beats agentDefaultModel and tenantOverride', () => {
+    const anthropic = makeProvider({ id: 'anthropic' })
+    const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-4o-mini' })
+    const factory = createModelFactory({} as AwilixContainer, {
+      registry: makeMultiRegistry([anthropic, openai]),
+      env: {},
+    })
+    const resolution = factory.resolveModel({
+      agentOverride: { providerId: 'openai', modelId: 'per-agent-model' },
+      agentDefaultProvider: 'anthropic',
+      agentDefaultModel: 'agent-model',
+      tenantOverride: { providerId: 'anthropic', modelId: 'tenant-model' },
+    })
+    expect(resolution.source).toBe('agent_override')
+    expect(resolution.modelId).toBe('per-agent-model')
+    expect(resolution.providerId).toBe('openai')
+  })
+
+  it('agentDefaultModel beats org/tenant default tenantOverride (Option A)', () => {
     const anthropic = makeProvider({ id: 'anthropic' })
     const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-4o-mini' })
     const factory = createModelFactory({} as AwilixContainer, {
@@ -940,11 +954,112 @@ describe('Phase 4a — tenantOverride, requestOverride, allowRuntimeOverride (re
     })
     const resolution = factory.resolveModel({
       tenantOverride: { providerId: 'openai', modelId: 'tenant-model' },
+      agentDefaultProvider: 'anthropic',
       agentDefaultModel: 'agent-model',
+    })
+    expect(resolution.source).toBe('agent_default')
+    expect(resolution.modelId).toBe('agent-model')
+    expect(resolution.providerId).toBe('anthropic')
+  })
+
+  it('agentDefaultProvider without agentDefaultModel does not inherit a different provider model from tenantOverride', () => {
+    const anthropic = makeProvider({ id: 'anthropic', defaultModel: 'claude-default' })
+    const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-4o-mini' })
+    const factory = createModelFactory({} as AwilixContainer, {
+      registry: makeMultiRegistry([anthropic, openai]),
+      env: {},
+    })
+    const resolution = factory.resolveModel({
+      agentDefaultProvider: 'anthropic',
+      tenantOverride: { providerId: 'openai', modelId: 'gpt-5-mini' },
+    })
+    expect(resolution.providerId).toBe('anthropic')
+    expect(resolution.modelId).toBe('claude-default')
+    expect(resolution.source).toBe('provider_default')
+  })
+
+  it('tenantOverride beats module_env, global_env, and provider_default when agent has no explicit model', () => {
+    const anthropic = makeProvider({ id: 'anthropic' })
+    const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-4o-mini' })
+    const factory = createModelFactory({} as AwilixContainer, {
+      registry: makeMultiRegistry([anthropic, openai]),
+      env: {
+        OM_AI_CATALOG_MODEL: 'module-model',
+        OM_AI_MODEL: 'global-model',
+      },
+    })
+    const resolution = factory.resolveModel({
+      moduleId: 'catalog',
+      tenantOverride: { providerId: 'openai', modelId: 'tenant-model' },
     })
     expect(resolution.source).toBe('tenant_override')
     expect(resolution.modelId).toBe('tenant-model')
     expect(resolution.providerId).toBe('openai')
+  })
+
+  it('allowRuntimeOverride: false skips requestOverride, agentOverride, and tenantOverride', () => {
+    const provider = makeProvider({ defaultModel: 'provider-default-model' })
+    const factory = createModelFactory({} as AwilixContainer, makeFactoryDeps(provider, {
+      OM_AI_CATALOG_MODEL: 'module-fallback-model',
+    }))
+
+    const withAgentDefault = factory.resolveModel({
+      allowRuntimeOverride: false,
+      requestOverride: { modelId: 'blocked-request-model' },
+      agentOverride: { modelId: 'blocked-agent-override' },
+      agentDefaultModel: 'agent-wins',
+      tenantOverride: { modelId: 'blocked-tenant-model' },
+      moduleId: 'catalog',
+    })
+    expect(withAgentDefault.source).toBe('agent_default')
+    expect(withAgentDefault.modelId).toBe('agent-wins')
+
+    const withoutAgentDefault = factory.resolveModel({
+      allowRuntimeOverride: false,
+      requestOverride: { modelId: 'blocked-request-model' },
+      agentOverride: { modelId: 'blocked-agent-override' },
+      tenantOverride: { modelId: 'blocked-tenant-model' },
+      moduleId: 'catalog',
+    })
+    expect(withoutAgentDefault.source).toBe('module_env')
+    expect(withoutAgentDefault.modelId).toBe('module-fallback-model')
+  })
+
+  it('allowlist still overrides disallowed agentDefaultModel', () => {
+    const anthropic = makeProvider({ id: 'anthropic', defaultModel: 'claude-haiku-4-5' })
+    const openai = makeProvider({ id: 'openai', defaultModel: 'gpt-5-mini' })
+    const factory = createModelFactory({} as AwilixContainer, {
+      registry: makeMultiRegistry([anthropic, openai]),
+      env: {
+        OM_AI_AVAILABLE_PROVIDERS: 'openai',
+        OM_AI_AVAILABLE_MODELS_OPENAI: 'gpt-5-mini',
+      },
+    })
+    const resolution = factory.resolveModel({
+      agentDefaultProvider: 'anthropic',
+      agentDefaultModel: 'claude-sonnet-4-5',
+      tenantOverride: { providerId: 'openai', modelId: 'gpt-5-mini' },
+    })
+    expect(resolution.source).toBe('allowlist_fallback')
+    expect(resolution.providerId).toBe('openai')
+    expect(resolution.modelId).toBe('gpt-5-mini')
+    expect(resolution.allowlistFallback?.originalProviderId).toBe('anthropic')
+    expect(resolution.allowlistFallback?.originalModelId).toBe('claude-sonnet-4-5')
+
+    // Slash-qualified agentDefaultModel pinned to a disallowed provider must not
+    // bleed onto the replacement provider even when OM_AI_AVAILABLE_MODELS_<PROVIDER> is unset.
+    const providerOnlyAllowlistFactory = createModelFactory({} as AwilixContainer, {
+      registry: makeMultiRegistry([anthropic, openai]),
+      env: {
+        OM_AI_AVAILABLE_PROVIDERS: 'openai',
+      },
+    })
+    const slashFallback = providerOnlyAllowlistFactory.resolveModel({
+      agentDefaultModel: 'anthropic/claude-sonnet-4-5',
+    })
+    expect(slashFallback.source).toBe('allowlist_fallback')
+    expect(slashFallback.providerId).toBe('openai')
+    expect(slashFallback.modelId).toBe('gpt-5-mini')
   })
 
   it('allowRuntimeOverride: false skips requestOverride (step 1)', () => {
@@ -1004,16 +1119,29 @@ describe('Phase 4a — tenantOverride, requestOverride, allowRuntimeOverride (re
     expect(resolution.baseURL).toBe('https://custom.example.com/v1')
   })
 
-  it('tenantOverride baseURL sits below requestOverride but above agentDefaultBaseUrl', () => {
+  it('agentOverride baseURL beats agentDefaultBaseUrl while agentDefaultBaseUrl beats tenantOverride baseURL', () => {
     const provider = makeProvider()
     const factory = createModelFactory({} as AwilixContainer, makeFactoryDeps(provider, {
-      AI_RUNTIME_BASEURL_ALLOWLIST: 'tenant.example.com',
+      AI_RUNTIME_BASEURL_ALLOWLIST: 'agent-override.example.com,tenant.example.com',
     }))
-    const resolution = factory.resolveModel({
-      tenantOverride: { baseURL: 'https://tenant.example.com/v1' },
+    const withAgentOverride = factory.resolveModel({
+      agentOverride: { baseURL: 'https://agent-override.example.com/v1' },
       agentDefaultBaseUrl: 'https://agent.example.com/v1',
+      tenantOverride: { baseURL: 'https://tenant.example.com/v1' },
     })
-    expect(resolution.baseURL).toBe('https://tenant.example.com/v1')
+    expect(withAgentOverride.baseURL).toBe('https://agent-override.example.com/v1')
+
+    const withAgentDefault = factory.resolveModel({
+      agentDefaultBaseUrl: 'https://agent.example.com/v1',
+      tenantOverride: { baseURL: 'https://tenant.example.com/v1' },
+    })
+    expect(withAgentDefault.baseURL).toBe('https://agent.example.com/v1')
+
+    const withTenantDefault = factory.resolveModel({
+      moduleId: 'catalog',
+      tenantOverride: { baseURL: 'https://tenant.example.com/v1' },
+    })
+    expect(withTenantDefault.baseURL).toBe('https://tenant.example.com/v1')
   })
 
   it('allowRuntimeOverride: false suppresses requestOverride baseURL', () => {

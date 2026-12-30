@@ -19,8 +19,12 @@ jest.mock('next/navigation', () => ({
 }))
 
 jest.mock('../AiChat', () => ({
-  AiChat: ({ conversationId }: { conversationId?: string }) => (
-    <div data-testid="mock-ai-chat" data-conversation-id={conversationId ?? ''} />
+  AiChat: ({ agent, conversationId }: { agent?: string; conversationId?: string }) => (
+    <div
+      data-testid="mock-ai-chat"
+      data-agent-id={agent ?? ''}
+      data-conversation-id={conversationId ?? ''}
+    />
   ),
 }))
 
@@ -420,5 +424,192 @@ describe('<AiAssistantLauncher>', () => {
     await waitFor(() => {
       expect(conversationCalls).toBe(2)
     })
+  }, 60_000)
+
+  it('hides showInLauncher: false agents from the picker while keeping visible agents', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'catalog.catalog_assistant', label: 'Catalog Assistant', showInLauncher: true },
+              { id: 'agent_orchestrator.author', label: 'Agent authoring assistant', showInLauncher: false },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Open AI assistant' }).length).toBeGreaterThan(0)
+    })
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(AI_ASSISTANT_LAUNCHER_OPEN_EVENT))
+    })
+
+    expect(await screen.findByRole('dialog', { name: 'AI assistants' })).toBeInTheDocument()
+    expect(screen.getByText('Catalog Assistant')).toBeInTheDocument()
+    expect(screen.queryByText('Agent authoring assistant')).toBeNull()
+  }, 60_000)
+
+  it('ignores AI_ASSISTANT_LAUNCHER_OPEN_EVENT and hides trigger when only showInLauncher: false agents exist', async () => {
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'agent_orchestrator.author', label: 'Agent authoring assistant', showInLauncher: false },
+            ],
+          },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(apiCallMock.mock.calls.some(([url]) => url === '/api/ai_assistant/ai/agents')).toBe(true)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByRole('button', { name: 'Open AI assistant' })).toBeNull()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent(AI_ASSISTANT_LAUNCHER_OPEN_EVENT))
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByRole('dialog', { name: 'AI assistants' })).toBeNull()
+  }, 60_000)
+
+  it('opens an exact openAiConversation deep link for a showInLauncher: false agent even when pickerAgents is empty', async () => {
+    const deepLinkId = 'conv-hidden-agent-1'
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'agent_orchestrator.author', label: 'Agent authoring assistant', showInLauncher: false },
+            ],
+          },
+        }
+      }
+      if (url === `/api/ai_assistant/ai/conversations/${deepLinkId}`) {
+        return {
+          ok: true,
+          result: { conversation: { agentId: 'agent_orchestrator.author' } },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    mockSearch = `openAiConversation=${deepLinkId}`
+    renderWithProviders(<AiAssistantLauncher />)
+
+    const chat = await screen.findByTestId('mock-ai-chat')
+    expect(chat).toHaveAttribute('data-agent-id', 'agent_orchestrator.author')
+    expect(chat).toHaveAttribute('data-conversation-id', deepLinkId)
+    expect(screen.queryByRole('button', { name: 'Open AI assistant' })).toBeNull()
+  }, 60_000)
+
+  it('falls back to pickerAgents[0] on a deep-link miss and never opens a hidden agent when pickerAgents is empty', async () => {
+    const missId = 'conv-miss-1'
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'agent_orchestrator.author', label: 'Agent authoring assistant', showInLauncher: false },
+              { id: 'catalog.catalog_assistant', label: 'Catalog Assistant', showInLauncher: true },
+            ],
+          },
+        }
+      }
+      if (url === `/api/ai_assistant/ai/conversations/${missId}`) {
+        return {
+          ok: true,
+          result: { conversation: { agentId: 'deleted.agent' } },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    mockSearch = `openAiConversation=${missId}`
+    const { unmount } = renderWithProviders(<AiAssistantLauncher />)
+
+    const chat = await screen.findByTestId('mock-ai-chat')
+    expect(chat).toHaveAttribute('data-agent-id', 'catalog.catalog_assistant')
+    unmount()
+
+    // Now with ONLY a hidden agent: a deep-link miss must be a no-op (never open hidden agent).
+    const missEmptyId = 'conv-miss-empty'
+    apiCallMock.mockImplementation(async (url: string) => {
+      if (url === '/api/ai_assistant/health') {
+        return { ok: true, result: { healthy: true } }
+      }
+      if (url === '/api/ai_assistant/ai/agents') {
+        return {
+          ok: true,
+          result: {
+            aiConfigured: true,
+            agents: [
+              { id: 'agent_orchestrator.author', label: 'Agent authoring assistant', showInLauncher: false },
+            ],
+          },
+        }
+      }
+      if (url === `/api/ai_assistant/ai/conversations/${missEmptyId}`) {
+        return {
+          ok: true,
+          result: { conversation: { agentId: 'deleted.agent' } },
+        }
+      }
+      throw new Error(`Unexpected apiCall: ${url}`)
+    })
+
+    mockSearch = `openAiConversation=${missEmptyId}`
+    renderWithProviders(<AiAssistantLauncher />)
+
+    await waitFor(() => {
+      expect(
+        apiCallMock.mock.calls.some(
+          ([url]) => url === `/api/ai_assistant/ai/conversations/${missEmptyId}`,
+        ),
+      ).toBe(true)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId('mock-ai-chat')).toBeNull()
   }, 60_000)
 })

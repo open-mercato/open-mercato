@@ -410,6 +410,7 @@ function resolveDefaultPriceAmount(parsed: ExactDefaultPriceInput): string | nul
 
 const createServiceCommand: CommandHandler<ServiceCreateInput, { serviceId: string }> = {
   id: 'catalog.services.create',
+  replayAuthorization: { features: ['catalog.services.manage'] },
   async execute(input, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(serviceCreateSchema, input)
     const parsed = withExactAmounts(parsedInput, input, SERVICE_EXACT_AMOUNT_FIELDS)
@@ -523,6 +524,7 @@ const createServiceCommand: CommandHandler<ServiceCreateInput, { serviceId: stri
 
 const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: string }> = {
   id: 'catalog.services.update',
+  replayAuthorization: { features: ['catalog.services.manage'] },
   prepare: async (input, ctx) => {
     const id = requireId(input, '[internal] Service id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -535,7 +537,7 @@ const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: stri
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, CatalogService, { id: parsed.id, deletedAt: null })
     if (!record) throw notFound(await translateServiceNotFound())
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, await translateServiceNotFound())
     ensureOrganizationScope(ctx, record.organizationId)
     const nextCategory =
       parsed.categoryId !== undefined
@@ -632,6 +634,7 @@ const updateServiceCommand: CommandHandler<ServiceUpdateInput, { serviceId: stri
 
 const deleteServiceCommand: CommandHandler<{ id: string }, { serviceId: string }> = {
   id: 'catalog.services.delete',
+  replayAuthorization: { features: ['catalog.services.manage'] },
   prepare: async (input, ctx) => {
     const id = requireId(input, '[internal] Service id is required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -643,7 +646,7 @@ const deleteServiceCommand: CommandHandler<{ id: string }, { serviceId: string }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await findOneWithDecryption(em, CatalogService, { id, deletedAt: null })
     if (!record) throw notFound(await translateServiceNotFound())
-    ensureTenantScope(ctx, record.tenantId)
+    ensureTenantScope(ctx, record.tenantId, await translateServiceNotFound())
     ensureOrganizationScope(ctx, record.organizationId)
     record.deletedAt = new Date()
     record.isActive = false

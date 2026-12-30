@@ -4,6 +4,7 @@ import type { RunObservationSnapshot } from '@open-mercato/shared/lib/ai/run-obs
 import { captureTelemetryTrace } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { TraceSpanIngest } from '../../data/validators'
 import { DELEGATE_TOOL_ID, type AgentRegistryEntry } from '../sdk/defineAgent'
+import { resolveAgentDefinitionSource } from '../sdk/agentDefinitionSource'
 import { getSkillEntry } from '../sdk/defineSkill'
 import { getAgentSkill } from '../runtime/fileAgentSkills'
 import {
@@ -14,6 +15,7 @@ import {
   type RunManifestAgentSource,
   type RunManifestCapture,
   type RunManifestInput,
+  type RunManifestInputAttachments,
   type RunManifestRuntime,
   type RunManifestSkill,
   type RunManifestToolAclInput,
@@ -27,6 +29,7 @@ export type AgentRunManifestOptions = {
   traceparent?: string | null
   capture?: RunManifestCapture | null
   toolAcl?: RunManifestToolAclInput | null
+  inputAttachments?: RunManifestInputAttachments | null
 }
 
 function compareCodePoints(left: string, right: string): number {
@@ -36,7 +39,7 @@ function compareCodePoints(left: string, right: string): number {
 }
 
 export function resolveManifestAgentSource(entry: AgentRegistryEntry): RunManifestAgentSource {
-  return entry.sourceFiles ? 'file' : 'code'
+  return resolveAgentDefinitionSource(entry)
 }
 
 export function resolveManifestToolNames(entry: AgentRegistryEntry): string[] {
@@ -107,6 +110,7 @@ export function buildAgentRunManifestInput(options: AgentRunManifestOptions): Ru
     traceparent: options.traceparent ?? null,
     ...(options.capture ? { capture: options.capture } : {}),
     ...(options.toolAcl ? { toolAcl: options.toolAcl } : {}),
+    ...(options.inputAttachments ? { inputAttachments: options.inputAttachments } : {}),
   }
 }
 

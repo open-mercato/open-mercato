@@ -26,8 +26,11 @@ import { StorageDriverFactory } from '../../../lib/drivers';
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope';
 import { createLogger } from '@open-mercato/shared/lib/logger';
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory';
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../lib/audit';
 
 const logger = createLogger('attachments').child({ component: 'file' });
+const attachmentIdSchema = z.string().uuid();
 
 const MISSING_STORAGE_OBJECT_CODES = new Set([
   'ENOENT',
@@ -72,6 +75,13 @@ async function readAttachmentFile(
       { status: 400 },
     );
   }
+  const parsedId = attachmentIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return NextResponse.json(
+      { error: "Invalid attachment id" },
+      { status: 400 },
+    );
+  }
   const auth = await getAuthFromRequest(req);
   const container = await createRequestContainer();
   const em = container.resolve("em") as EntityManager;
@@ -87,7 +97,7 @@ async function readAttachmentFile(
     );
   }
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth;
-  const findFilter: Record<string, unknown> = { id };
+  const findFilter: Record<string, unknown> = { id: parsedId.data };
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
     const scopedBranch: Record<string, unknown> = {};
     if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId;
@@ -181,6 +191,20 @@ async function readAttachmentFile(
     headers["Content-Length"] = String(attachment.fileSize);
   }
 
+  await logCrudAccess({
+    container,
+    auth: scopedAuth,
+    request: req,
+    items: [attachment],
+    idField: 'id',
+    resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+    organizationId: attachment.organizationId ?? scopedAuth?.orgId ?? null,
+    tenantId: attachment.tenantId ?? scopedAuth?.tenantId ?? null,
+    query: { id: attachment.id, download: forceDownload ? '1' : undefined },
+    accessType: 'read:item',
+    fields: ['id', 'fileName', 'mimeType', 'fileSize', 'partitionCode', 'entityId', 'recordId'],
+  });
+
   const responseBody = new Uint8Array(buffer);
 
   return new NextResponse(responseBody, { status: 200, headers });
@@ -207,7 +231,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         {
           status: 400,
-          description: "Missing attachment ID",
+          description: "Missing or invalid attachment ID",
           schema: attachmentErrorSchema,
         },
         {

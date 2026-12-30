@@ -341,6 +341,20 @@ describe('GET /api/catalog/prices/omnibus-preview', () => {
     expect(resolveOmnibusBlocksMock.mock.calls[0][1][0].context.organizationId).toBe(organizationId)
   })
 
+  it('returns 404 when the resolved product organization is outside the caller allowed organization scope', async () => {
+    const foreignOrganizationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    scopeValue = {
+      selectedId: null,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+    }
+    setupRecords({ product: { id: productId, tenantId, organizationId: foreignOrganizationId } })
+    const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))
+    expect(response.status).toBe(404)
+    expect(resolveOmnibusBlocksMock).not.toHaveBeenCalled()
+  })
+
   it('returns 500 when resolution throws', async () => {
     resolveOmnibusBlocksMock.mockRejectedValue(new Error('boom'))
     const response = await GET(previewUrl({ priceKindId, currencyCode: 'PLN', productId }))

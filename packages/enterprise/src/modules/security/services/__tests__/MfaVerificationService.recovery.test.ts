@@ -63,6 +63,7 @@ function createHarness(options: { challenge?: Partial<ChallengeRow> | null; code
       committed = true
       return result
     }),
+    execute: connectionExecute,
     getConnection: () => ({ execute: connectionExecute }),
   }
   const mfaService = {
