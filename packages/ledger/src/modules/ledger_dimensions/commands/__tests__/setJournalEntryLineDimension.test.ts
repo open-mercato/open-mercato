@@ -390,7 +390,7 @@ describe('ledger_dimensions.dimensions.set', () => {
 
       await expect(
         getHandler().undo!({ input: baseInput, ctx: makeCtx(em, TENANT_B, ORG_A), logEntry }),
-      ).rejects.toMatchObject({ status: 403 })
+      ).rejects.toMatchObject({ status: 404 })
       expect(dimensionRows.map((r) => r.dimensionId)).toEqual(['cc-new'])
     })
 

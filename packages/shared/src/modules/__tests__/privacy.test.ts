@@ -301,4 +301,68 @@ describe('retention and tenant purge declarations', () => {
     expect(() => validatePrivacyDeclaration('records', { dataClasses: [], tenantPurge: { records: rule } }))
       .toThrow('tenantPurge.records')
   })
+
+  it('validates retentionInstallationDefault only when retentionSetting is declared', () => {
+    const valid = validatePrivacyDeclaration('records', {
+      dataClasses: [
+        {
+          id: 'records.entries',
+          subjectKinds: [],
+          tables: ['records'],
+          handler: 'recordsPrivacyHandler',
+          eraseMode: 'anonymize',
+          capabilities: ['retention'],
+          retentionSetting: 'records.retention.entryDays',
+          retentionMinDays: 90,
+          retentionRecommendedDays: 365,
+          retentionInstallationDefault: {
+            envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+            defaultDays: 365,
+          },
+        },
+      ],
+    })
+    expect(valid.dataClasses[0].retentionInstallationDefault).toEqual({
+      envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+      defaultDays: 365,
+    })
+
+    expect(() =>
+      validatePrivacyDeclaration('records', {
+        dataClasses: [
+          {
+            id: 'records.entries',
+            subjectKinds: [],
+            tables: ['records'],
+            handler: 'recordsPrivacyHandler',
+            eraseMode: 'anonymize',
+            retentionInstallationDefault: {
+              envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+              defaultDays: 365,
+            },
+          },
+        ],
+      }),
+    ).toThrow('retentionInstallationDefault')
+
+    expect(() =>
+      validatePrivacyDeclaration('records', {
+        dataClasses: [
+          {
+            id: 'records.entries',
+            subjectKinds: [],
+            tables: ['records'],
+            handler: 'recordsPrivacyHandler',
+            eraseMode: 'anonymize',
+            capabilities: ['retention'],
+            retentionSetting: 'records.retention.entryDays',
+            retentionInstallationDefault: {
+              envVar: 'OM_RECORDS_ENTRIES_RETENTION_DAYS',
+              defaultDays: 0,
+            },
+          },
+        ],
+      }),
+    ).toThrow('retentionInstallationDefault')
+  })
 })

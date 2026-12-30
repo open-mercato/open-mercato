@@ -13,6 +13,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -55,7 +56,7 @@ export async function POST(req: Request, context: RouteContext) {
     }
 
     const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
     if (!organizationId) {
       return NextResponse.json(
         { error: translate('ledger.errors.organizationRequired', 'Organization context is required') },
@@ -82,7 +83,7 @@ export async function POST(req: Request, context: RouteContext) {
       auth,
       organizationScope,
       selectedOrganizationId: organizationId,
-      organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+      organizationIds: organizationScope?.filterIds ?? (organizationId ? [organizationId] : null),
       request: req,
     }
 

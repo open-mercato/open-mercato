@@ -3,6 +3,7 @@ import * as native from '@node-rs/argon2'
 import { registerTelemetryRuntime, resetTelemetryRuntime } from '../../telemetry/runtime'
 import { hash as bcryptHash } from 'bcryptjs'
 const bcryptNative = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
+import { disposeDefaultBcryptWorkerPool } from '../bcryptWorker'
 import {
   createPasswordHasher, getPasswordHasher, setPasswordHasher, resolvePasswordHasherConfig,
   PasswordHasherBusyError, type PasswordHasherConfig, type Argon2Module,
@@ -65,6 +66,10 @@ function recorder() {
 }
 
 describe('exact synthetic native verification schedule', () => {
+  afterAll(async () => {
+    await disposeDefaultBcryptWorkerPool()
+  })
+
   const sortedArgon = validateVerificationSchedule(manifest(), [creation, bcrypt]).profiles
     .filter((profile) => profile.algorithm === 'argon2id').map(verificationProfileKey)
   const warm = sortedArgon.map((profile) => `verify:${profile}`)
@@ -93,28 +98,25 @@ describe('exact synthetic native verification schedule', () => {
     for (const encoded of [...fixtures, '$argon2id$broken', '']) {
       for (const password of ['correct', 'wrong']) {
         const { operations, adapter } = recorder()
-        const compareSpy = jest.spyOn(bcryptNative, 'compare').mockImplementation(async (plain, stored) => {
-          operations.push(`verify:bcrypt:${stored.split('$')[2] === '04' ? 4 : Number(stored.split('$')[2])}`)
-          return compare(plain, stored)
-        })
-        const hashSpy = jest.spyOn(bcryptNative, 'hash').mockImplementation(async (plain, cost) => {
-          operations.push(`hash:bcrypt:${cost}`)
-          return hash(plain, cost)
-        })
-        try {
-          const hasher = createPasswordHasher(config(), { loadArgon2: async () => adapter })
-          for (const coldStart of [true, false]) {
-            operations.length = 0
-            if (encoded) expect(await hasher.verify(password, encoded)).toBe(fixtures.includes(encoded) && password === 'correct')
-            else await hasher.equalizeTiming(password)
-            expect(operations).toEqual([
-              ...(coldStart ? expectedProfiles.map((profile) => `hash:${profile}`) : []),
-              ...expectedProfiles.map((profile) => `verify:${profile}`),
-            ])
-          }
-        } finally {
-          compareSpy.mockRestore()
-          hashSpy.mockRestore()
+        const bcryptSpy = {
+          compare: jest.fn(async (plain: string, stored: string) => {
+            operations.push(`verify:bcrypt:${stored.split('$')[2] === '04' ? 4 : Number(stored.split('$')[2])}`)
+            return compare(plain, stored)
+          }),
+          hash: jest.fn(async (plain: string, cost: number) => {
+            operations.push(`hash:bcrypt:${cost}`)
+            return hash(plain, cost)
+          }),
+        }
+        const hasher = createPasswordHasher(config(), { loadArgon2: async () => adapter, bcrypt: bcryptSpy })
+        for (const coldStart of [true, false]) {
+          operations.length = 0
+          if (encoded) expect(await hasher.verify(password, encoded)).toBe(fixtures.includes(encoded) && password === 'correct')
+          else await hasher.equalizeTiming(password)
+          expect(operations).toEqual([
+            ...(coldStart ? expectedProfiles.map((profile) => `hash:${profile}`) : []),
+            ...expectedProfiles.map((profile) => `verify:${profile}`),
+          ])
         }
       }
     }
@@ -137,25 +139,31 @@ describe('exact synthetic native verification schedule', () => {
     schedule.budgets.maxProfileCount = 11
     schedule.budgets.maxBcryptWork = 144
     const compare = bcryptNative.compare
+    const hash = bcryptNative.hash
     const costs: number[] = []
-    const spy = jest.spyOn(bcryptNative, 'compare').mockImplementation(async (password, encoded) => {
-      costs.push(Number(encoded.split('$')[2]))
-      return compare(password, encoded)
-    })
-    try {
-      const hasher = createPasswordHasher({ ...config(), verificationSchedule: schedule })
-      for (const cost of [4, 5]) {
-        const encoded = await fixture({ algorithm: 'bcrypt', cost })
-        for (const password of ['correct', 'wrong']) {
-          costs.length = 0
-          expect(await hasher.verify(password, encoded)).toBe(password === 'correct')
-          expect(costs).toEqual([4, 5])
-        }
+    const hasher = createPasswordHasher(
+      { ...config(), verificationSchedule: schedule },
+      {
+        bcrypt: {
+          hash: (plain, cost) => hash(plain, cost),
+          compare: async (password, encoded) => {
+            costs.push(Number(encoded.split('$')[2]))
+            return compare(password, encoded)
+          },
+        },
+      },
+    )
+    for (const cost of [4, 5]) {
+      const encoded = await fixture({ algorithm: 'bcrypt', cost })
+      for (const password of ['correct', 'wrong']) {
+        costs.length = 0
+        expect(await hasher.verify(password, encoded)).toBe(password === 'correct')
+        expect(costs).toEqual([4, 5])
       }
-      costs.length = 0
-      await hasher.equalizeTiming('absent')
-      expect(costs).toEqual([4, 5])
-    } finally { spy.mockRestore() }
+    }
+    costs.length = 0
+    await hasher.equalizeTiming('absent')
+    expect(costs).toEqual([4, 5])
   })
 
   test('unlisted Argon2 and bcrypt profiles preserve acceptance with explicit extra-work residual', async () => {

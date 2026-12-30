@@ -149,6 +149,7 @@ export const setup: ModuleSetupConfig = {
       'ai_assistant.tools.list',
       'ai_assistant.mcp_servers.view',
       'ai_assistant.mcp_servers.manage',
+      'ai_assistant.mcp_policies.manage',
       'ai_assistant.pending_actions.approve',
       'ai_assistant.runs.view',
       'ai_assistant.runs.view_all',

@@ -698,12 +698,12 @@ describe('sales invoice write path (#7336)', () => {
       await expectStatus(handler('sales.invoices.update').execute(updateScope as never, ctx), 404)
     })
 
-    it('answers 403 for an invoice id from another tenant, as before, and execute finds nothing outside the tenant', async () => {
+    it('answers 404 for an invoice id from another tenant, and execute finds nothing outside the tenant', async () => {
       const state = baseState({ invoice: makeInvoice({ tenantId: '77777777-7777-4777-8777-777777777777' }) })
       const { ctx } = makeCtx(makeFakeEm(state))
       const update = handler('sales.invoices.update')
 
-      await expectStatus(Promise.resolve(update.prepare?.(updateScope as never, ctx)), 403)
+      await expectStatus(Promise.resolve(update.prepare?.(updateScope as never, ctx)), 404)
       await expectStatus(update.execute(updateScope as never, ctx), 404)
     })
 

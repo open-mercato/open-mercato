@@ -64,8 +64,30 @@ export function isHashSnapshot(snapshot: string): boolean {
   return snapshot.startsWith(HASH_PIN_PREFIX)
 }
 
-export function canSubmitEvalRun(options: { caseCount: number; snapshot: string }): boolean {
-  return options.caseCount > 0 || isHashSnapshot(options.snapshot)
+export function parseMinPassScore(
+  value?: string | number | null,
+): { valid: true; value: number | null } | { valid: false; value: null } {
+  if (value === undefined || value === null) return { valid: true, value: null }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) && value >= 0 && value <= 1
+      ? { valid: true, value }
+      : { valid: false, value: null }
+  }
+  const trimmed = value.trim()
+  if (trimmed.length === 0) return { valid: true, value: null }
+  const parsed = Number(trimmed)
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= 1
+    ? { valid: true, value: parsed }
+    : { valid: false, value: null }
+}
+
+export function canSubmitEvalRun(options: {
+  caseCount: number
+  snapshot: string
+  minPassScore?: string | number | null
+}): boolean {
+  if (!(options.caseCount > 0 || isHashSnapshot(options.snapshot))) return false
+  return parseMinPassScore(options.minPassScore).valid
 }
 
 export function buildEvalRunRequestBody(options: {
@@ -75,16 +97,21 @@ export function buildEvalRunRequestBody(options: {
   snapshot: string
   repeatCount: number
   judgeMayGate: boolean
+  minPassScore?: string | number | null
 }): Record<string, unknown> {
   const pinned = options.snapshot !== SNAPSHOT_NONE
   const replaysWholeSet = options.selection === ALL_CASES || isHashSnapshot(options.snapshot)
   const evalCaseIds = replaysWholeSet ? (pinned ? null : [...options.caseIds]) : [options.selection]
+  const parsedMinPassScore = parseMinPassScore(options.minPassScore)
   return {
     agentDefinitionId: options.agentId,
     ...(evalCaseIds ? { evalCaseIds } : {}),
     ...(pinned ? { snapshot: options.snapshot } : {}),
     repeatCount: options.repeatCount,
     judgeMayGate: options.judgeMayGate,
+    ...(parsedMinPassScore.valid && parsedMinPassScore.value !== null
+      ? { minPassScore: parsedMinPassScore.value }
+      : {}),
   }
 }
 
@@ -109,6 +136,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
   const [isLoading, setIsLoading] = React.useState(false)
   const [selection, setSelection] = React.useState<string>(ALL_CASES)
   const [repeatCount, setRepeatCount] = React.useState(1)
+  const [minPassScore, setMinPassScore] = React.useState('')
   const [judgeMayGate, setJudgeMayGate] = React.useState(false)
   const [snapshot, setSnapshot] = React.useState<string>(SNAPSHOT_NONE)
   const [knownHashes, setKnownHashes] = React.useState<string[]>([])
@@ -123,6 +151,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
     if (!open) return
     setSelection(ALL_CASES)
     setRepeatCount(1)
+    setMinPassScore('')
     setJudgeMayGate(false)
     setSnapshot(SNAPSHOT_NONE)
     setKnownHashes([])
@@ -158,8 +187,20 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
     return () => { cancelled = true }
   }, [open, agentId, scopeVersion])
 
+  const minPassScoreInvalid = !parseMinPassScore(minPassScore).valid
+
   const submit = React.useCallback(async () => {
-    if (!canSubmitEvalRun({ caseCount: cases.length, snapshot })) {
+    if (minPassScoreInvalid) {
+      flash(
+        t(
+          'agent_orchestrator.agentDetail.evaluation.run.minPassScoreInvalid',
+          'Enter a number between 0 and 1, or leave blank.',
+        ),
+        'error',
+      )
+      return
+    }
+    if (!canSubmitEvalRun({ caseCount: cases.length, snapshot, minPassScore })) {
       flash(t('agent_orchestrator.agentDetail.evaluation.run.noApproved', 'This agent has no approved cases to evaluate.'), 'error')
       return
     }
@@ -180,6 +221,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
                   snapshot,
                   repeatCount,
                   judgeMayGate,
+                  minPassScore,
                 }),
               ),
             },
@@ -194,12 +236,12 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
     } finally {
       setIsBusy(false)
     }
-  }, [selection, cases, agentId, snapshot, repeatCount, judgeMayGate, runMutation, retryLastMutation, onOpenChange, onStarted, t])
+  }, [selection, cases, agentId, snapshot, repeatCount, judgeMayGate, minPassScore, minPassScoreInvalid, runMutation, retryLastMutation, onOpenChange, onStarted, t])
 
   const noApproved = !isLoading && cases.length === 0
   const hashPinned = isHashSnapshot(snapshot)
   const showForm = !isLoading && (cases.length > 0 || knownHashes.length > 0)
-  const submitBlocked = !canSubmitEvalRun({ caseCount: cases.length, snapshot })
+  const submitBlocked = !canSubmitEvalRun({ caseCount: cases.length, snapshot, minPassScore })
 
   return (
     <Drawer open={open} onOpenChange={onOpenChange}>
@@ -319,6 +361,36 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
                 <p className="text-xs text-muted-foreground">
                   {t('agent_orchestrator.agentDetail.evaluation.run.repeatHint', 'Replay each case this many times to measure model/judge variance.')}
                 </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="run-eval-min-pass-score">
+                  {t('agent_orchestrator.agentDetail.evaluation.run.minPassScore', 'Minimum pass score')}
+                </Label>
+                <Input
+                  id="run-eval-min-pass-score"
+                  type="text"
+                  inputMode="decimal"
+                  aria-invalid={minPassScoreInvalid}
+                  placeholder={t('agent_orchestrator.agentDetail.evaluation.run.minPassScorePlaceholder', 'e.g. 0.8')}
+                  value={minPassScore}
+                  onChange={(event) => setMinPassScore(event.target.value)}
+                />
+                {minPassScoreInvalid ? (
+                  <p role="alert" className="text-xs text-status-error-text">
+                    {t(
+                      'agent_orchestrator.agentDetail.evaluation.run.minPassScoreInvalid',
+                      'Enter a number between 0 and 1, or leave blank.',
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    {t(
+                      'agent_orchestrator.agentDetail.evaluation.run.minPassScoreHint',
+                      'Optional threshold (0–1). Leave blank for no minimum; runs finishing below it fail.',
+                    )}
+                  </p>
+                )}
               </div>
 
               <SwitchField

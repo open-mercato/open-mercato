@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { enforceCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { WMS_SALES_ORDER_SCOPE_LOOKUP } from '../../lib/integrationLabels'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -159,9 +160,10 @@ describe('wms sales order warehouse assignment commands', () => {
     const checkSalesOrderExists = jest.fn()
     const handler = commandRegistry.get('wms.sales-order.assign-warehouse')
     const input = { salesOrderId: 'order-1', warehouseId: 'warehouse-1', ...scope }
+    const expectedStatus = scope.tenantId !== TENANT ? 404 : 403
 
-    await expect(handler!.prepare!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: 403 })
-    await expect(handler!.execute!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: 403 })
+    await expect(handler!.prepare!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: expectedStatus })
+    await expect(handler!.execute!(input, createCtx(em, checkSalesOrderExists))).rejects.toMatchObject({ status: expectedStatus })
     expect(em.findOne).not.toHaveBeenCalled()
     expect(checkSalesOrderExists).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
@@ -446,12 +448,13 @@ describe('wms sales order warehouse assignment commands', () => {
         organizationScope: { tenantId: TENANT, selectedId: ORG, allowedIds: [ORG, 'org-2'], filterIds: [ORG, 'org-2'] },
       }
 
-      await expect(handler.authorizeReplay!({
+      await expect(enforceCommandReplayAuthorization({
+        handler,
         operation: 'undo',
-        ctx,
-        logEntry: { commandPayload: { undo: { before: snapshot } } },
-        input: {},
-      } as never)).rejects.toMatchObject({ status: 403 })
+        ctx: ctx as never,
+        logEntry: { commandPayload: { undo: { before: snapshot } } } as never,
+        em,
+      })).rejects.toMatchObject({ status: 403 })
       expect(userHasAllFeatures).toHaveBeenCalledWith(
         'user-1', ['wms.manage_reservations'], { tenantId: TENANT, organizationId: 'org-2' },
       )

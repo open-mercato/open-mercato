@@ -30,11 +30,16 @@ import {
   inspectMcpListCallerBreadth,
   isToolExposed,
   buildDirectMutationModeWarning,
+  buildMcpPerToolOverrideStartupNotice,
   describeMcpExposureConfig,
   resolveMcpExposureConfig,
   type McpExposureCaller,
   type McpExposureConfig,
 } from './mcp-exposure'
+import {
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+} from './mcp-tool-policies'
 import { runWithMcpToolExecutionObserver } from './mcp-tool-execution-observer'
 import {
   CORRELATION_ID_HEADER,
@@ -95,12 +100,11 @@ export type McpHttpServerOptions = {
   exposureConfig?: McpExposureConfig
   cliArgs?: Record<string, unknown>
   /**
-   * Bind address. Defaults to loopback (`127.0.0.1`) — the only intended client is OpenCode
-   * running in Docker, which reaches host loopback via `host.docker.internal` on Docker Desktop.
-   * On native Linux `host-gateway` is the bridge IP, so `yarn dev` passes a wider host there
-   * (see `resolveDevMcpHost` in `scripts/dev-mcp.mjs`). Omitting a host to `net.Server.listen` binds every interface
-   * (`0.0.0.0`/`::`), which exposes the server (and its shared API key) off-host; pass this
-   * explicitly to opt into that, paired with a firewall and a strong, rotated key.
+   * Bind address. Defaults to loopback (`127.0.0.1`) so the server (and its shared API key)
+   * is not exposed off-host. Omitting a host to `net.Server.listen` binds every interface
+   * (`0.0.0.0`/`::`), which exposes the server off-host; pass this explicitly to opt into
+   * non-loopback access (for example container-to-container traffic in Docker Compose),
+   * paired with network isolation/firewall rules and a strong, rotated key.
    */
   host?: string
   /**
@@ -188,6 +192,8 @@ function buildExposureHealth(exposureConfig: McpExposureConfig) {
     allowlist: exposureConfig.allow !== null,
     denylistCount: exposureConfig.deny.length,
     mutationMode: exposureConfig.mutationMode,
+    maxMutationMode: exposureConfig.maxMutationModeInvalid ? 'deny' : (exposureConfig.maxMutationMode ?? null),
+    perToolPoliciesEnabled: true,
     toolCount: exposedTools.length,
     agentToolCount: exposedTools.filter((tool) => Boolean(tool.agentRef)).length,
   }
@@ -404,6 +410,33 @@ function apiKeyListCaller(
   return { features: context.userFeatures, isSuperAdmin: context.isSuperAdmin }
 }
 
+export type ApiKeyListPrincipal = {
+  caller: ApiKeyListCaller
+  tenantId: string | null
+  organizationId: string | null
+}
+
+/**
+ * Resolve the `tools/list` principal and scope for an API key secret exactly as
+ * the HTTP server does for a request without a session token header.
+ */
+export async function resolveApiKeyListPrincipal(
+  container: AwilixContainer,
+  apiKeySecret: string
+): Promise<ApiKeyListPrincipal | null> {
+  const em = container.resolve<EntityManager>('em')
+  const apiKeyRecord = await findApiKeyBySecret(em, apiKeySecret)
+  if (!apiKeyRecord || !await isStaffTenantActive(em, apiKeyRecord.tenantId)) return null
+  const toolContext = buildApiKeyToolContext(apiKeyRecord, container, apiKeySecret)
+  const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext)
+  const listContext = apiKeyContext ?? toolContext
+  return {
+    caller: apiKeyListCaller(apiKeyRecord, listContext, await isConfiguredDelegationKey(apiKeySecret)),
+    tenantId: listContext.tenantId ?? null,
+    organizationId: listContext.organizationId ?? null,
+  }
+}
+
 /**
  * Resolve the `tools/list` principal for an API key secret exactly as the HTTP server does for a
  * request without a session token header. Returns null when the key is unknown or expired.
@@ -412,13 +445,8 @@ export async function resolveApiKeyListCaller(
   container: AwilixContainer,
   apiKeySecret: string
 ): Promise<ApiKeyListCaller | null> {
-  const em = container.resolve<EntityManager>('em')
-  const apiKeyRecord = await findApiKeyBySecret(em, apiKeySecret)
-  if (!apiKeyRecord || !await isStaffTenantActive(em, apiKeyRecord.tenantId)) return null
-  const toolContext = buildApiKeyToolContext(apiKeyRecord, container, apiKeySecret)
-  const apiKeyContext = await resolveApiKeyContext(apiKeyRecord, toolContext)
-  const listContext = apiKeyContext ?? toolContext
-  return apiKeyListCaller(apiKeyRecord, listContext, await isConfiguredDelegationKey(apiKeySecret))
+  const principal = await resolveApiKeyListPrincipal(container, apiKeySecret)
+  return principal ? principal.caller : null
 }
 
 type ListPrincipal = {
@@ -539,10 +567,17 @@ async function createMcpServerForRequest(
     { capabilities: { tools: {} } }
   )
 
+  const listPolicy = await loadEffectiveMcpPolicyContext(toolContext.container, {
+    tenantId: listPrincipal.tenantId,
+    organizationId: listPrincipal.organizationId,
+    envConfig: exposureConfig,
+    bypassCache: false,
+  })
+
   const tools = await filterRunnableAgentTools(
     listPrincipal.caller.discoveryOnly
-      ? listExposedTools(exposureConfig)
-      : filterToolsForCaller(listRegistryTools(), exposureConfig, listPrincipal.caller),
+      ? listRegistryTools().filter((tool) => isToolExposed(tool, listPolicy.policy.envConfig, listPolicy.policy))
+      : filterToolsForCaller(listRegistryTools(), listPolicy.policy.envConfig, listPrincipal.caller, listPolicy.policy),
     toolContext.container
   )
   const refusalAudit = createRefusalAudit({
@@ -743,6 +778,23 @@ async function createMcpServerForRequest(
             }
           }
 
+          // Live DB policy recheck for mutations and per-call scope re-evaluation (e.g. _sessionToken switching scope)
+          const livePolicy = await resolveLiveToolMutationMode(effectiveContext.container, tool, {
+            tenantId: effectiveContext.tenantId,
+            organizationId: effectiveContext.organizationId,
+            envConfig: exposureConfig,
+          })
+          if (!isToolExposed(tool, livePolicy.policy.envConfig, livePolicy.policy)) {
+            return complete(
+              buildToolErrorResponse({
+                error: `Tool "${tool.name}" not found`,
+                code: 'NOT_FOUND',
+              }),
+              'denied',
+              'NOT_FOUND'
+            )
+          }
+
           try {
             const handlerSignal = readHandlerAbortSignal(extra)
             const executionContext = handlerSignal
@@ -760,8 +812,8 @@ async function createMcpServerForRequest(
               () =>
                 executeTool(tool.name, toolArgs, executionContext, {
                   channel: 'mcp',
-                  mutationMode: exposureConfig.mutationMode,
-                  explicitDirectMode: exposureConfig.explicitDirectMode,
+                  mutationMode: livePolicy.effectiveModeForExecutor,
+                  ...(livePolicy.explicitDirectMode ? { explicitDirectMode: true } : {}),
                   validationLocale: resolveForcedLocale(process.env) ?? resolveLocaleFromAcceptLanguage(acceptLanguage) ?? undefined,
                   requester: {
                     userId: resolveAuditActorUserId({
@@ -929,7 +981,20 @@ export function createMcpHttpRequestHandler(options: McpHttpRequestHandlerOption
       res,
       req.headers['accept-language'],
       {
-        onReject: (reason) => {
+        onReject: async (reason, verifiedApiKey) => {
+          if (reason === 'tenant_inactive' && verifiedApiKey) {
+            await recordMcpTransportAuthFailure(container, {
+              tenantId: verifiedApiKey.tenantId ?? null,
+              organizationId: verifiedApiKey.organizationId ?? null,
+              apiKeyId: verifiedApiKey.id,
+              apiKeySessionUserId: verifiedApiKey.sessionUserId ?? null,
+              apiKeyCreatedBy: verifiedApiKey.createdBy ?? null,
+              reason: 'tenant_inactive',
+              correlationId,
+              mcpServer: 'http',
+            })
+            return
+          }
           logTransportAuthRejection({
             reason,
             keyPrefix: extractSafeApiKeyPrefix(providedApiKey),
@@ -1083,6 +1148,10 @@ function logExposureConfig(exposureConfig: McpExposureConfig): void {
   const directMutationWarning = buildDirectMutationModeWarning(exposureConfig, listRegistryTools())
   if (directMutationWarning) {
     logger.warn(directMutationWarning)
+  }
+  const perToolNotice = buildMcpPerToolOverrideStartupNotice(exposureConfig)
+  if (perToolNotice) {
+    logger.info(perToolNotice)
   }
 }
 

@@ -1,7 +1,48 @@
 type JsonRecord = Record<string, unknown>
 
+export type RoleDeclaringFormVersion = {
+  roles?: readonly unknown[] | null
+  schema?: JsonRecord | null
+}
+
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Union the persisted `roles` column with the schema's `x-om-roles`. Both are
+ * authoritative declarations; the column can lag the schema if a publish
+ * predates the roles-sync, so a role declared in the published schema must
+ * never be rejected at runtime.
+ */
+export function readDeclaredRoles(formVersion: RoleDeclaringFormVersion): string[] {
+  const declared = new Set<string>()
+  const roles = formVersion.roles
+  if (Array.isArray(roles)) {
+    for (const entry of roles) if (typeof entry === 'string') declared.add(entry)
+  }
+  const fromSchema = isRecord(formVersion.schema) ? formVersion.schema['x-om-roles'] : undefined
+  if (Array.isArray(fromSchema)) {
+    for (const entry of fromSchema) if (typeof entry === 'string') declared.add(entry)
+  }
+  return Array.from(declared)
+}
+
+export function readDefaultActorRole(formVersion: Pick<RoleDeclaringFormVersion, 'schema'>): string | null {
+  const value = isRecord(formVersion.schema) ? formVersion.schema['x-om-default-actor-role'] : undefined
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+/**
+ * Resolves the initial actor role for a public form view or submission start:
+ * explicit invitation/caller role first, then the form version's default actor
+ * role (`x-om-default-actor-role`), then the first declared role.
+ */
+export function resolveInitialActorRole(
+  formVersion: RoleDeclaringFormVersion,
+  initialRole?: string | null,
+): string | null {
+  return initialRole ?? readDefaultActorRole(formVersion) ?? readDeclaredRoles(formVersion)[0] ?? null
 }
 
 export function sliceFormDefinition(

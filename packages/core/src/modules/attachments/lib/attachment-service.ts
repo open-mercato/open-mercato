@@ -276,6 +276,35 @@ export type DescribeManyScopedAttachmentsInput = {
   items: Array<Omit<DescribeScopedAttachmentInput, 'auth'>>
 }
 
+export type AuthorizeAttachmentReadInput = {
+  attachmentId: string
+  auth: NonNullable<AuthContext>
+  requirePrivateReadFeature?: boolean
+  maxBytes?: number
+  signal?: AbortSignal
+}
+
+export type AuthorizeManyAttachmentsInput = {
+  attachmentIds: readonly string[]
+  auth: NonNullable<AuthContext>
+  requirePrivateReadFeature?: boolean
+  onDenied?: 'throw' | 'omit'
+}
+
+export type AuthorizedAttachmentMetadata = {
+  id: string
+  fileName: string
+  mimeType: string
+  fileSize: number
+  partitionCode: string
+  entityId: string
+  recordId: string
+}
+
+export type AuthorizedAttachmentContent = AuthorizedAttachmentMetadata & {
+  buffer: Buffer
+}
+
 type ListScopedOwnerAttachmentIdsInput = {
   auth: NonNullable<AuthContext>
   expectedOwner: AttachmentOwner
@@ -395,6 +424,22 @@ export interface AttachmentService {
    * first item's refusal, as a loop over `describeScoped` would.
    */
   describeManyScoped?(input: DescribeManyScopedAttachmentsInput): Promise<DescribedScopedAttachment[]>
+  /**
+   * Read-only batched principal-authorized metadata lookup pinned strictly to
+   * non-null `(auth.tenantId, auth.orgId)`. Evaluates `evaluateAttachmentAccess`
+   * with `requireAuthForPublic: true`, `requireParentEntityAccess: true`, and
+   * `requirePrivateReadFeature` (default `true`), sharing one access context
+   * across the batch. Never calls `em.flush()`.
+   */
+  describeManyAuthorized?(input: AuthorizeManyAttachmentsInput): Promise<AuthorizedAttachmentMetadata[]>
+  /**
+   * Read-only principal-authorized content read pinned strictly to non-null
+   * `(auth.tenantId, auth.orgId)`. Evaluates a fresh `evaluateAttachmentAccess`
+   * per call and enforces bounded streaming via `driver.readStream` when
+   * `maxBytes` is supplied (refusing drivers that fail `supportsBoundedStreamRead`
+   * with 503 `ATTACHMENT_BOUNDED_READ_UNSUPPORTED`, never falling back to `driver.read`).
+   */
+  readAuthorized?(input: AuthorizeAttachmentReadInput): Promise<AuthorizedAttachmentContent>
   listScopedOwnerAttachmentIds?(input: ListScopedOwnerAttachmentIdsInput): Promise<string[]>
   reassignScopedAttachments?(input: ReassignScopedAttachmentsInput, em: EntityManager): Promise<boolean>
   /**
@@ -510,6 +555,135 @@ function toDescribedScopedAttachment(attachment: Attachment): DescribedScopedAtt
     fileSize: attachment.fileSize,
     partitionCode: attachment.partitionCode,
   }
+}
+
+function toAuthorizedAttachmentMetadata(attachment: Attachment): AuthorizedAttachmentMetadata {
+  return {
+    id: attachment.id,
+    fileName: attachment.fileName,
+    mimeType: attachment.mimeType || 'application/octet-stream',
+    fileSize: attachment.fileSize,
+    partitionCode: attachment.partitionCode,
+    entityId: attachment.entityId,
+    recordId: attachment.recordId,
+  }
+}
+
+type StreamCapableDriver = {
+  readStream?: (partitionCode: string, storagePath: string) => Promise<Readable>
+  capabilities?: { streamingDownload?: boolean } | null
+}
+
+export function supportsBoundedStreamRead(
+  driver: StreamCapableDriver,
+): driver is StreamCapableDriver & { readStream: (partitionCode: string, storagePath: string) => Promise<Readable> } {
+  if (typeof driver.readStream !== 'function') return false
+  if ('capabilities' in driver && driver.capabilities != null) {
+    return driver.capabilities.streamingDownload === true
+  }
+  return true
+}
+
+function createAttachmentReadAbortError(): Error {
+  const error = new Error('[internal] Attachment read aborted')
+  error.name = 'AbortError'
+  return error
+}
+
+function destroyStreamSafely(stream: Readable): void {
+  const ignoreStreamError = () => {}
+  stream.on('error', ignoreStreamError)
+  stream.once('close', () => {
+    stream.removeListener('error', ignoreStreamError)
+  })
+  stream.destroy()
+}
+
+async function readStreamWithinLimit(
+  stream: Readable,
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (signal?.aborted) {
+    destroyStreamSafely(stream)
+    throw createAttachmentReadAbortError()
+  }
+  return new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+    let settled = false
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort)
+      stream.removeListener('data', onData)
+      stream.removeListener('end', onEnd)
+      stream.removeListener('error', onError)
+      stream.removeListener('close', onClose)
+    }
+
+    const finishError = (err: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+
+    const onAbort = () => {
+      destroyStreamSafely(stream)
+      finishError(createAttachmentReadAbortError())
+    }
+
+    const onData = (rawChunk: unknown) => {
+      if (settled) return
+      const chunk = Buffer.isBuffer(rawChunk)
+        ? rawChunk
+        : rawChunk instanceof Uint8Array
+          ? Buffer.from(rawChunk.buffer, rawChunk.byteOffset, rawChunk.byteLength)
+          : Buffer.from(String(rawChunk))
+      totalBytes += chunk.byteLength
+      if (totalBytes > maxBytes) {
+        destroyStreamSafely(stream)
+        finishError(
+          new CrudHttpError(413, {
+            error: 'Attachment exceeds the maximum allowed size.',
+            code: 'ATTACHMENT_SIZE_LIMIT_EXCEEDED',
+          }),
+        )
+        return
+      }
+      chunks.push(chunk)
+    }
+
+    const onEnd = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(Buffer.concat(chunks, totalBytes))
+    }
+
+    const onError = (error: unknown) => {
+      if (isAttachmentStorageConfigurationError(error)) {
+        finishError(error)
+        return
+      }
+      finishError(new CrudHttpError(404, { error: 'File not available' }))
+    }
+
+    const onClose = () => {
+      if (settled) return
+      if (signal?.aborted) {
+        finishError(createAttachmentReadAbortError())
+        return
+      }
+      finishError(new CrudHttpError(404, { error: 'File not available' }))
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+    stream.on('data', onData)
+    stream.on('end', onEnd)
+    stream.on('error', onError)
+    stream.on('close', onClose)
+  })
 }
 
 function assignmentMatches(candidate: AttachmentAssignment, expected: AttachmentAssignment): boolean {
@@ -1018,6 +1192,217 @@ export class DefaultAttachmentService implements AttachmentService {
       described.push(toDescribedScopedAttachment(attachment))
     }
     return described
+  }
+
+  async describeManyAuthorized(input: AuthorizeManyAttachmentsInput): Promise<AuthorizedAttachmentMetadata[]> {
+    const onDenied = input.onDenied ?? 'throw'
+    const tenantId = normalizeNonEmptyScopeId(input.auth?.tenantId)
+    const organizationId = normalizeNonEmptyScopeId(input.auth?.orgId)
+    if (!tenantId || !organizationId) {
+      if (onDenied === 'omit') return []
+      return throwAttachmentAccessError(403)
+    }
+    if (input.attachmentIds.length === 0) return []
+
+    const validIds = Array.from(
+      new Set(input.attachmentIds.filter((id) => typeof id === 'string' && ATTACHMENT_ID_SCHEMA.safeParse(id).success)),
+    )
+    if (validIds.length === 0) {
+      if (onDenied === 'omit') return []
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+
+    const scope = { tenantId, organizationId }
+    const pinnedAuth: NonNullable<AuthContext> = { ...input.auth, tenantId, orgId: organizationId }
+    const attachments = await findWithDecryption(
+      this.em,
+      Attachment,
+      { id: { $in: validIds }, tenantId, organizationId },
+      undefined,
+      scope,
+    )
+    const scopedAttachments = attachments.filter(
+      (attachment) => attachment.tenantId === tenantId && attachment.organizationId === organizationId,
+    )
+    const attachmentsById = new Map(scopedAttachments.map((attachment) => [attachment.id, attachment]))
+    const partitionCodes = [...new Set(scopedAttachments.map((attachment) => attachment.partitionCode))]
+    const partitions = partitionCodes.length > 0
+      ? await findWithDecryption(
+          this.em,
+          AttachmentPartition,
+          { code: { $in: partitionCodes }, ...attachmentPartitionVisibility(scope) },
+          undefined,
+          scope,
+        )
+      : []
+    const resolvePartition = indexAttachmentPartitions(partitions)
+
+    const accessContext = this.resolveAccessContext?.()
+    if (accessContext?.parentFeatureCache && scopedAttachments.length > 0) {
+      await primeAttachmentParentFeatures(
+        accessContext.container,
+        scopedAttachments,
+        accessContext.parentFeatureCache,
+        'view',
+        this.em,
+      )
+    }
+
+    const requirePrivateReadFeature = input.requirePrivateReadFeature ?? true
+    const described: AuthorizedAttachmentMetadata[] = []
+    for (const attachmentId of input.attachmentIds) {
+      if (typeof attachmentId !== 'string' || !ATTACHMENT_ID_SCHEMA.safeParse(attachmentId).success) {
+        if (onDenied === 'omit') continue
+        throw new CrudHttpError(404, { error: 'Attachment not found' })
+      }
+      const attachment = attachmentsById.get(attachmentId)
+      if (!attachment) {
+        if (onDenied === 'omit') continue
+        throw new CrudHttpError(404, { error: 'Attachment not found' })
+      }
+      const partition = resolvePartition(attachment.partitionCode, scope)
+      assertAttachmentStoragePartitionExists(Boolean(partition))
+      if (!partition) {
+        if (onDenied === 'omit') continue
+        throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
+      }
+      if (!partitionMatchesScope(partition, tenantId, organizationId)) {
+        if (onDenied === 'omit') continue
+        throw new CrudHttpError(403, { error: 'Attachment partition is not accessible for this scope' })
+      }
+      const access = await evaluateAttachmentAccess({
+        auth: pinnedAuth,
+        attachment,
+        partition,
+        action: 'read',
+        context: accessContext,
+        em: this.em,
+        requireAuthForPublic: true,
+        requireParentEntityAccess: true,
+        requirePrivateReadFeature,
+      })
+      if (!access.ok) {
+        if (onDenied === 'omit') continue
+        await throwAttachmentAccessError(access.status)
+      }
+      described.push(toAuthorizedAttachmentMetadata(attachment))
+    }
+    return described
+  }
+
+  async readAuthorized(input: AuthorizeAttachmentReadInput): Promise<AuthorizedAttachmentContent> {
+    if (input.signal?.aborted) {
+      throw createAttachmentReadAbortError()
+    }
+    const tenantId = normalizeNonEmptyScopeId(input.auth?.tenantId)
+    const organizationId = normalizeNonEmptyScopeId(input.auth?.orgId)
+    if (!tenantId || !organizationId) {
+      return throwAttachmentAccessError(403)
+    }
+    if (typeof input.attachmentId !== 'string' || !ATTACHMENT_ID_SCHEMA.safeParse(input.attachmentId).success) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+
+    const scope = { tenantId, organizationId }
+    const pinnedAuth: NonNullable<AuthContext> = { ...input.auth, tenantId, orgId: organizationId }
+    const attachment = await findOneWithDecryption(
+      this.em,
+      Attachment,
+      { id: input.attachmentId, tenantId, organizationId },
+      undefined,
+      scope,
+    )
+    if (!attachment || attachment.tenantId !== tenantId || attachment.organizationId !== organizationId) {
+      throw new CrudHttpError(404, { error: 'Attachment not found' })
+    }
+    const partition = await resolveAttachmentPartition(this.em, attachment.partitionCode, scope, { decrypt: true })
+    assertAttachmentStoragePartitionExists(Boolean(partition))
+    if (!partition) {
+      throw new CrudHttpError(500, { error: 'Attachment partition is not configured' })
+    }
+    if (!partitionMatchesScope(partition, tenantId, organizationId)) {
+      throw new CrudHttpError(403, { error: 'Attachment partition is not accessible for this scope' })
+    }
+
+    const accessContext = this.resolveAccessContext?.()
+    const access = await evaluateAttachmentAccess({
+      auth: pinnedAuth,
+      attachment,
+      partition,
+      action: 'read',
+      context: accessContext,
+      em: this.em,
+      requireAuthForPublic: true,
+      requireParentEntityAccess: true,
+      requirePrivateReadFeature: input.requirePrivateReadFeature ?? true,
+    })
+    if (!access.ok) {
+      await throwAttachmentAccessError(access.status)
+    }
+
+    const hasMaxBytes = input.maxBytes !== undefined
+    if (hasMaxBytes) {
+      const maxBytes = input.maxBytes!
+      if (!Number.isFinite(maxBytes) || maxBytes < 0 || attachment.fileSize > maxBytes) {
+        throw new CrudHttpError(413, {
+          error: 'Attachment exceeds the maximum allowed size.',
+          code: 'ATTACHMENT_SIZE_LIMIT_EXCEEDED',
+        })
+      }
+    }
+
+    if (input.signal?.aborted) {
+      throw createAttachmentReadAbortError()
+    }
+
+    const driver = await resolveDriverForRecord(this.storageDriverFactory, attachment, scope)
+
+    if (hasMaxBytes) {
+      if (!supportsBoundedStreamRead(driver)) {
+        throw new CrudHttpError(503, {
+          error: 'Attachment storage driver does not support bounded streaming reads.',
+          code: 'ATTACHMENT_BOUNDED_READ_UNSUPPORTED',
+        })
+      }
+      let stream: Readable
+      try {
+        stream = await driver.readStream(attachment.partitionCode, attachment.storagePath)
+      } catch (error) {
+        if (isAttachmentStorageConfigurationError(error)) throw error
+        throw new CrudHttpError(404, { error: 'File not available' })
+      }
+      const buffer = await readStreamWithinLimit(stream, input.maxBytes!, input.signal)
+      return {
+        ...toAuthorizedAttachmentMetadata(attachment),
+        buffer,
+      }
+    }
+
+    if (input.signal && supportsBoundedStreamRead(driver)) {
+      let stream: Readable
+      try {
+        stream = await driver.readStream(attachment.partitionCode, attachment.storagePath)
+      } catch (error) {
+        if (isAttachmentStorageConfigurationError(error)) throw error
+        throw new CrudHttpError(404, { error: 'File not available' })
+      }
+      const buffer = await readStreamWithinLimit(stream, Number.MAX_SAFE_INTEGER, input.signal)
+      return {
+        ...toAuthorizedAttachmentMetadata(attachment),
+        buffer,
+      }
+    }
+
+    try {
+      const stored = await driver.read(attachment.partitionCode, attachment.storagePath)
+      return {
+        ...toAuthorizedAttachmentMetadata(attachment),
+        buffer: stored.buffer,
+      }
+    } catch (error) {
+      if (isAttachmentStorageConfigurationError(error)) throw error
+      throw new CrudHttpError(404, { error: 'File not available' })
+    }
   }
 
   private async findReadableScoped(
