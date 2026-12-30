@@ -1,8 +1,11 @@
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import { createQueue } from '@open-mercato/queue'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { resolveAppRoot } from '@open-mercato/core/helpers/integration/appRoot'
 import {
   createRoleFixture,
   createUserFixture,
@@ -33,11 +36,134 @@ import {
 
 export const integrationMeta = { dependsOnModules: ['auth', 'messages', 'scheduler'] }
 
+const RELEASE_QUEUE = 'messages-scheduled-release'
+const LOCK_WAIT_MS = 15_000
+
 function resolveQueueBaseDir(): string {
-  const appRoot = process.env.OM_TEST_APP_ROOT?.trim()
-    ? path.resolve(process.env.OM_TEST_APP_ROOT as string)
-    : path.resolve(process.cwd(), 'apps/mercato')
-  return process.env.QUEUE_BASE_DIR?.trim() || path.resolve(appRoot, '.mercato/queue')
+  return process.env.QUEUE_BASE_DIR?.trim() || path.resolve(resolveAppRoot(), '.mercato/queue')
+}
+
+function startReleaseWorker(): {
+  exited: Promise<number | null>
+  hasExited: () => boolean
+  output: () => string
+  stop: () => void
+} {
+  const appRoot = resolveAppRoot()
+  const runner = createRequire(path.join(appRoot, 'package.json')).resolve('@open-mercato/core/helpers/integration/queue-runner')
+  const child = spawn(process.execPath, [runner], {
+    cwd: appRoot,
+    env: {
+      ...process.env,
+      OM_INTEGRATION_APP_ROOT: appRoot,
+      OM_INTEGRATION_QUEUE_NAME: RELEASE_QUEUE,
+      OM_INTEGRATION_QUEUE_JOB_LIMIT: '1',
+      OM_CACHE_SAFETY_ALWAYS_CONSISTENT: 'true',
+      QUEUE_BASE_DIR: resolveQueueBaseDir(),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let output = ''
+  let done = false
+  child.stdout?.on('data', (chunk) => { output += chunk.toString() })
+  child.stderr?.on('data', (chunk) => { output += chunk.toString() })
+  const exited = new Promise<number | null>((resolve) => {
+    child.on('error', () => { done = true; resolve(-1) })
+    child.on('close', (code) => { done = true; resolve(code) })
+  })
+  return {
+    exited,
+    hasExited: () => done,
+    output: () => output,
+    stop: () => {
+      if (!done) child.kill('SIGTERM')
+    },
+  }
+}
+
+async function enqueueScheduledRelease(scope: { tenantId: string; organizationId: string }): Promise<void> {
+  const queue = createQueue<{ scope: { tenantId: string; organizationId: string } }>(RELEASE_QUEUE, 'local', {
+    baseDir: resolveQueueBaseDir(),
+  })
+  try {
+    await queue.enqueue({ scope })
+  } finally {
+    await queue.close()
+  }
+}
+
+async function findLockWaiterForBlocker(
+  blockerPid: number,
+  options?: { waiterPid?: number },
+): Promise<{ pid: number; query: string } | null> {
+  return withClient(async (client) => {
+    const result = options?.waiterPid !== undefined
+      ? await client.query<{ pid: number; query: string }>(
+          `select pid, query
+             from pg_stat_activity
+            where datname = current_database()
+              and pid = $2
+              and wait_event_type = 'Lock'
+              and $1 = any(pg_blocking_pids(pid))
+            limit 1`,
+          [blockerPid, options.waiterPid],
+        )
+      : await client.query<{ pid: number; query: string }>(
+          `select pid, query
+             from pg_stat_activity
+            where datname = current_database()
+              and wait_event_type = 'Lock'
+              and $1 = any(pg_blocking_pids(pid))
+            limit 1`,
+          [blockerPid],
+        )
+    return result.rows[0] ?? null
+  })
+}
+
+async function readMessageConcurrencyRow(messageId: string) {
+  return withClient(async (client) => {
+    const res = await client.query<{
+      status: string
+      is_draft: boolean
+      scheduled_at: Date | null
+      sent_at: Date | null
+      scheduled_release_attempts: number
+      external_email_error: string | null
+    }>(
+      `select status, is_draft, scheduled_at, sent_at, scheduled_release_attempts, external_email_error
+         from messages
+        where id = $1`,
+      [messageId],
+    )
+    return res.rows[0] ?? null
+  })
+}
+
+async function readExternalParticipantsDb(messageId: string, tenantId: string) {
+  return withClient(async (client) => {
+    const res = await client.query<{
+      delivery_status: string | null
+      delivery_error: string | null
+      sent_at: Date | null
+    }>(
+      `select delivery_status, delivery_error, sent_at
+         from message_external_participants
+        where message_id = $1 and tenant_id = $2`,
+      [messageId, tenantId],
+    )
+    return res.rows
+  })
+}
+
+async function countMessageNotifications(messageId: string): Promise<number> {
+  return withClient(async (client) => {
+    const res = await client.query<{ total: string }>(
+      'select count(*) as total from notifications where source_entity_id = $1',
+      [messageId],
+    )
+    return Number(res.rows[0]?.total ?? 0)
+  })
 }
 
 async function softDeleteMessages(messageIds: Array<string | null>): Promise<void> {
@@ -59,6 +185,10 @@ async function softDeleteMessages(messageIds: Array<string | null>): Promise<voi
  *    without sending any email.
  * 3. If an email job is already queued when the author is deactivated, `send-email.worker`
  *    refuses delivery and marks the participant permanently failed.
+ * 4. Concurrent PostgreSQL serialization between `flipReleasedMessage` (`SELECT ... FOR SHARE`
+ *    on `users`) and `UPDATE users SET is_confirmed = false`: both deactivation-first and
+ *    release-first orderings serialize via real row locks, assert committed state and
+ *    delivery/event effects, and repeat the release to verify no duplicate effect.
  */
 test.describe('TC-API-MSG-14969: deactivated author scheduled message protection', () => {
   useRaisedExternalEmailBudget()
@@ -341,6 +471,374 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
       }
     } finally {
       await softDeleteMessages([scheduledMessageId, queuedMessageId])
+      await deleteUserIfExists(request, adminToken, authorId)
+      await deleteRoleIfExists(request, adminToken, roleId)
+    }
+  })
+
+  test('serializes concurrent deactivation-first against flipReleasedMessage and reverts to draft with idempotent repeat', async ({ request }) => {
+    test.slow()
+    const adminToken = await getAuthToken(request, 'admin')
+    test.skip(!(await isSchedulingAvailable(request, adminToken)), 'scheduler module is not enabled')
+
+    const { tenantId, organizationId } = getTokenScope(adminToken)
+    const seedingAvailable = await isChannelSeedingAvailable(request, adminToken)
+    if (seedingAvailable) {
+      await seedSystemEmailChannel(request, adminToken)
+      await clearCapturedSystemEmails(request, adminToken)
+    }
+
+    const stamp = randomUUID().slice(0, 8)
+    const password = `${randomUUID()}Aa1!`
+    const authorEmail = `qa-14969-race-deact-${stamp}@example.com`
+    const subject = `QA TC-API-MSG-14969 race deactivation-first ${stamp}`
+
+    let roleId: string | null = null
+    let authorId: string | null = null
+    let messageId: string | null = null
+    const workerRef: { current: ReturnType<typeof startReleaseWorker> | null } = { current: null }
+
+    try {
+      roleId = await createRoleFixture(request, adminToken, {
+        name: `qa-tc-14969-race-deact-${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId,
+        features: ['messages.view', 'messages.compose', 'messages.email'],
+        organizations: [organizationId],
+      })
+
+      authorId = await createUserFixture(request, adminToken, {
+        email: authorEmail,
+        password,
+        organizationId,
+        roles: [roleId],
+        name: 'QA 14969 Race Deactivation First',
+      })
+      const authorToken = await getAuthToken(request, authorEmail, password)
+
+      messageId = await composeMessageWithToken(request, authorToken, {
+        visibility: 'public',
+        externalEmails: [QA_RECIPIENTS[0]],
+        recipients: [],
+        subject,
+        body: 'Concurrent deactivation-first release regression.',
+        sendViaEmail: true,
+        scheduledAt: scheduledAtInMinutes(30),
+      })
+
+      let waiter: { pid: number; query: string } | null = null
+      let statusWhileBlocked: string | null = null
+      let workerExitedBeforeCommit = false
+
+      await withClient(async (deactivationClient) => {
+        await deactivationClient.query('begin')
+        let committed = false
+        try {
+          await deactivationClient.query(`set local statement_timeout = '30s'`)
+          const deactivationPid = (
+            await deactivationClient.query<{ pid: number }>('select pg_backend_pid() as pid')
+          ).rows[0].pid
+          const updated = await deactivationClient.query(
+            'update users set is_confirmed = false where id = $1 and tenant_id = $2',
+            [authorId, tenantId],
+          )
+          expect(updated.rowCount).toBe(1)
+
+          await makeScheduledMessageDue(messageId as string)
+          await enqueueScheduledRelease({ tenantId, organizationId })
+          const startedWorker = startReleaseWorker()
+          workerRef.current = startedWorker
+
+          const deadline = Date.now() + LOCK_WAIT_MS
+          while (Date.now() < deadline) {
+            waiter = await findLockWaiterForBlocker(deactivationPid)
+            if (waiter) break
+            const current = await readMessageConcurrencyRow(messageId as string)
+            if (startedWorker.hasExited() && current?.status !== 'releasing') break
+            await new Promise((resolve) => setTimeout(resolve, 100))
+          }
+
+          statusWhileBlocked = (await readMessageConcurrencyRow(messageId as string))?.status ?? null
+          workerExitedBeforeCommit = startedWorker.hasExited()
+
+          await deactivationClient.query('commit')
+          committed = true
+        } finally {
+          if (!committed) await deactivationClient.query('rollback').catch(() => {})
+        }
+      })
+
+      const activeWorker = workerRef.current
+      expect(activeWorker).not.toBeNull()
+      const exitCode = await activeWorker!.exited
+      expect(exitCode, `release worker exits cleanly: ${activeWorker!.output()}`).toBe(0)
+
+      await expect.poll(
+        async () => {
+          await drainIntegrationQueue(RELEASE_QUEUE)
+          await drainIntegrationQueue('events')
+          await drainIntegrationQueue('messages-email')
+          return (await readMessageConcurrencyRow(messageId as string))?.status ?? null
+        },
+        { timeout: 15_000, message: 'deactivation-first race settles message to draft' },
+      ).toBe('draft')
+
+      expect(
+        waiter,
+        `flipReleasedMessage must block on uncommitted author deactivation FOR SHARE lock: ${activeWorker!.output()}`,
+      ).not.toBeNull()
+      expect(statusWhileBlocked).toBe('releasing')
+      expect(workerExitedBeforeCommit).toBe(false)
+
+      const settledRow = await readMessageConcurrencyRow(messageId)
+      expect(settledRow).toMatchObject({
+        status: 'draft',
+        is_draft: true,
+        scheduled_at: null,
+        sent_at: null,
+        scheduled_release_attempts: 1,
+        external_email_error: null,
+      })
+      expect(await readExternalParticipantsDb(messageId, tenantId)).toEqual([
+        { delivery_status: null, delivery_error: null, sent_at: null },
+      ])
+      expect(await countMessageNotifications(messageId)).toBe(0)
+      if (seedingAvailable) {
+        const captured = await listCapturedSystemEmails(request, adminToken)
+        expect(captured.filter((email) => email.metadata?.subject === subject)).toHaveLength(0)
+      }
+
+      // Deterministic repeat-release: re-running the release tick must not re-claim or send.
+      await runScheduledRelease(adminToken)
+      await drainIntegrationQueue('messages-email')
+
+      expect(await readMessageConcurrencyRow(messageId)).toMatchObject({
+        status: 'draft',
+        is_draft: true,
+        scheduled_at: null,
+        sent_at: null,
+        scheduled_release_attempts: 1,
+        external_email_error: null,
+      })
+      expect(await readExternalParticipantsDb(messageId, tenantId)).toEqual([
+        { delivery_status: null, delivery_error: null, sent_at: null },
+      ])
+      expect(await countMessageNotifications(messageId)).toBe(0)
+      if (seedingAvailable) {
+        const captured = await listCapturedSystemEmails(request, adminToken)
+        expect(captured.filter((email) => email.metadata?.subject === subject)).toHaveLength(0)
+      }
+    } finally {
+      workerRef.current?.stop()
+      await softDeleteMessages([messageId])
+      await deleteUserIfExists(request, adminToken, authorId)
+      await deleteRoleIfExists(request, adminToken, roleId)
+    }
+  })
+
+  test('serializes concurrent release-first so deactivation waits on flipReleasedMessage and repeat release is idempotent', async ({ request }) => {
+    test.slow()
+    const adminToken = await getAuthToken(request, 'admin')
+    test.skip(!(await isSchedulingAvailable(request, adminToken)), 'scheduler module is not enabled')
+
+    const { tenantId, organizationId } = getTokenScope(adminToken)
+    const seedingAvailable = await isChannelSeedingAvailable(request, adminToken)
+    if (seedingAvailable) {
+      await seedSystemEmailChannel(request, adminToken)
+      await clearCapturedSystemEmails(request, adminToken)
+    }
+
+    const stamp = randomUUID().slice(0, 8)
+    const password = `${randomUUID()}Aa1!`
+    const authorEmail = `qa-14969-race-rel-${stamp}@example.com`
+    const subject = `QA TC-API-MSG-14969 race release-first ${stamp}`
+
+    let roleId: string | null = null
+    let authorId: string | null = null
+    let messageId: string | null = null
+    const workerRef: { current: ReturnType<typeof startReleaseWorker> | null } = { current: null }
+
+    try {
+      roleId = await createRoleFixture(request, adminToken, {
+        name: `qa-tc-14969-race-rel-${stamp}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId,
+        features: ['messages.view', 'messages.compose', 'messages.email'],
+        organizations: [organizationId],
+      })
+
+      authorId = await createUserFixture(request, adminToken, {
+        email: authorEmail,
+        password,
+        organizationId,
+        roles: [roleId],
+        name: 'QA 14969 Race Release First',
+      })
+      const authorToken = await getAuthToken(request, authorEmail, password)
+
+      messageId = await composeMessageWithToken(request, authorToken, {
+        visibility: 'public',
+        externalEmails: [QA_RECIPIENTS[0]],
+        recipients: [],
+        subject,
+        body: 'Concurrent release-first regression.',
+        sendViaEmail: true,
+        scheduledAt: scheduledAtInMinutes(30),
+      })
+
+      let releaseWaiter: { pid: number; query: string } | null = null
+      let deactivationWaiter: { pid: number; query: string } | null = null
+      let deactivationSettledBeforeBarrierRelease = true
+
+      await withClient(async (barrierClient) => {
+        await barrierClient.query('begin')
+        let barrierClosed = false
+        try {
+          await barrierClient.query(`set local statement_timeout = '30s'`)
+          const barrierPid = (
+            await barrierClient.query<{ pid: number }>('select pg_backend_pid() as pid')
+          ).rows[0].pid
+          const locked = await barrierClient.query(
+            'select id from message_external_participants where message_id = $1 and tenant_id = $2 for update',
+            [messageId, tenantId],
+          )
+          expect(locked.rowCount).toBe(1)
+
+          await makeScheduledMessageDue(messageId as string)
+          await enqueueScheduledRelease({ tenantId, organizationId })
+          const startedWorker = startReleaseWorker()
+          workerRef.current = startedWorker
+
+          const releaseDeadline = Date.now() + LOCK_WAIT_MS
+          while (Date.now() < releaseDeadline) {
+            releaseWaiter = await findLockWaiterForBlocker(barrierPid)
+            if (releaseWaiter) break
+            const current = await readMessageConcurrencyRow(messageId as string)
+            if (startedWorker.hasExited() && current?.status !== 'releasing') break
+            await new Promise((resolve) => setTimeout(resolve, 100))
+          }
+          expect(
+            releaseWaiter,
+            `flipReleasedMessage must pause on participant lock barrier: ${startedWorker.output()}`,
+          ).not.toBeNull()
+
+          const releasePid = releaseWaiter!.pid
+
+          await withClient(async (deactivationClient) => {
+            await deactivationClient.query(`set statement_timeout = '30s'`)
+            const deactivatePid = (
+              await deactivationClient.query<{ pid: number }>('select pg_backend_pid() as pid')
+            ).rows[0].pid
+            let deactivationSettled = false
+            const deactivationPromise = deactivationClient
+              .query('update users set is_confirmed = false where id = $1 and tenant_id = $2', [authorId, tenantId])
+              .finally(() => {
+                deactivationSettled = true
+              })
+
+            try {
+              const waitDeadline = Date.now() + LOCK_WAIT_MS
+              while (Date.now() < waitDeadline) {
+                deactivationWaiter = await findLockWaiterForBlocker(releasePid, { waiterPid: deactivatePid })
+                if (deactivationWaiter || deactivationSettled) break
+                await new Promise((resolve) => setTimeout(resolve, 100))
+              }
+              deactivationSettledBeforeBarrierRelease = deactivationSettled
+            } finally {
+              await barrierClient.query('commit')
+              barrierClosed = true
+            }
+
+            const deactivationResult = await deactivationPromise
+            expect(deactivationResult.rowCount).toBe(1)
+          })
+        } finally {
+          if (!barrierClosed) await barrierClient.query('rollback').catch(() => {})
+        }
+      })
+
+      const activeWorker = workerRef.current
+      expect(activeWorker).not.toBeNull()
+      const exitCode = await activeWorker!.exited
+      expect(exitCode, `release worker exits cleanly: ${activeWorker!.output()}`).toBe(0)
+
+      expect(
+        deactivationWaiter,
+        'author deactivation must wait on flipReleasedMessage FOR SHARE lock until release commits',
+      ).not.toBeNull()
+      expect(deactivationSettledBeforeBarrierRelease).toBe(false)
+
+      // Release committed sent and announced messages.message.sent; once deactivation committed
+      // immediately after, send-email.worker still refuses external delivery for the deactivated author.
+      await expect.poll(
+        async () => {
+          await drainIntegrationQueue(RELEASE_QUEUE)
+          await drainIntegrationQueue('events')
+          await drainIntegrationQueue('messages-email')
+          const rows = await readExternalParticipantsDb(messageId as string, tenantId)
+          return rows[0]?.delivery_status ?? null
+        },
+        { timeout: 15_000, message: 'queued email delivery fails closed after post-flip deactivation' },
+      ).toBe('failed')
+
+      const committedRow = await readMessageConcurrencyRow(messageId)
+      expect(committedRow).toMatchObject({
+        status: 'sent',
+        is_draft: false,
+        scheduled_at: null,
+        scheduled_release_attempts: 1,
+      })
+      expect(committedRow?.sent_at).not.toBeNull()
+      expect(committedRow?.external_email_error).toBeTruthy()
+      const firstSentAtMs = committedRow!.sent_at!.getTime()
+
+      const authorConfirmed = await withClient(async (client) => {
+        const res = await client.query<{ is_confirmed: boolean }>(
+          'select is_confirmed from users where id = $1 and tenant_id = $2',
+          [authorId, tenantId],
+        )
+        return res.rows[0]?.is_confirmed ?? null
+      })
+      expect(authorConfirmed).toBe(false)
+
+      const participantsBeforeRepeat = await readExternalParticipantsDb(messageId, tenantId)
+      expect(participantsBeforeRepeat).toHaveLength(1)
+      expect(participantsBeforeRepeat[0]).toMatchObject({ delivery_status: 'failed', sent_at: null })
+      expect(participantsBeforeRepeat[0].delivery_error).toBeTruthy()
+
+      if (seedingAvailable) {
+        const captured = await listCapturedSystemEmails(request, adminToken)
+        expect(captured.filter((email) => email.metadata?.subject === subject)).toHaveLength(0)
+      }
+
+      // Deterministic repeat-release: re-running the release tick must produce no duplicate send or attempt.
+      await runScheduledRelease(adminToken)
+      await drainIntegrationQueue('messages-email')
+
+      const afterRepeatRow = await readMessageConcurrencyRow(messageId)
+      expect(afterRepeatRow).toMatchObject({
+        status: 'sent',
+        is_draft: false,
+        scheduled_at: null,
+        scheduled_release_attempts: 1,
+      })
+      expect(afterRepeatRow?.sent_at?.getTime()).toBe(firstSentAtMs)
+
+      const participantsAfterRepeat = await readExternalParticipantsDb(messageId, tenantId)
+      expect(participantsAfterRepeat).toHaveLength(1)
+      expect(participantsAfterRepeat[0]).toMatchObject({ delivery_status: 'failed', sent_at: null })
+
+      if (seedingAvailable) {
+        const captured = await listCapturedSystemEmails(request, adminToken)
+        expect(captured.filter((email) => email.metadata?.subject === subject)).toHaveLength(0)
+      }
+    } finally {
+      workerRef.current?.stop()
+      await softDeleteMessages([messageId])
       await deleteUserIfExists(request, adminToken, authorId)
       await deleteRoleIfExists(request, adminToken, roleId)
     }
