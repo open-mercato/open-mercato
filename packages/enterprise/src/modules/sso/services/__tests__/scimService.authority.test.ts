@@ -1,5 +1,6 @@
 import { EntityManager, LockMode } from '@mikro-orm/postgresql'
 import { Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -7,6 +8,10 @@ import { SsoConfig, SsoIdentity, SsoUserDeactivation } from '../../data/entities
 import type { ScimScope } from '../../api/scim/context'
 import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import { ScimService } from '../scimService'
+
+jest.mock('@open-mercato/core/modules/auth/events', () => ({
+  emitAuthEvent: jest.fn(async () => undefined),
+}))
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
@@ -245,4 +250,118 @@ describe('SCIM authority boundaries', () => {
     expect(authorization.assertConfiguration).not.toHaveBeenCalled()
     expect(em.create).not.toHaveBeenCalled()
   })
+<<<<<<< HEAD
+=======
+
+  it.each([
+    'system+communication_channels@tenant-1.local',
+    'system+communication_channels@11111111-1111-4111-8111-111111111111.local',
+    'employee@tenant-1.local',
+    'system@internal.local',
+    'principal+wf+org@agent.internal',
+  ])('refuses reserved internal address %s on SCIM createUser (#13873)', async (reservedEmail) => {
+    const { service, scope, em } = fixture()
+    await expect(service.createUser({ userName: reservedEmail }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(em.create).not.toHaveBeenCalled()
+  })
+
+  it('refuses reserved internal address on SCIM patchUser (#13873)', async () => {
+    const { service, scope, em } = fixture({ existingUser: true, existingIdentity: true })
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'userName', value: 'system+communication_channels@tenant-1.local' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses linking or patching a non-human service account via SCIM (#13873)', async () => {
+    const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+    user.kind = 'service'
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'displayName', value: 'Hijacked' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('refuses linking or patching an existing user holding a reserved internal email via SCIM (#13873)', async () => {
+    const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+    user.email = 'system+communication_channels@tenant-1.local'
+    await expect(service.createUser({
+      userName: 'normal-new@example.com',
+      externalId: 'staff-id',
+    }, scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    await expect(service.patchUser('identity-1', [
+      { op: 'replace', path: 'displayName', value: 'Changed' },
+    ], scope, baseUrl)).rejects.toMatchObject({ statusCode: 400 })
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  describe('mirrors SCIM active onto the account flag (#13980)', () => {
+    it('deactivates the account on PATCH active=false so notifications and channel sync stop', async () => {
+      const { service, scope, user } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = true
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: false }], scope, baseUrl)
+      expect(user.isConfirmed).toBe(false)
+      expect(emitAuthEvent).toHaveBeenCalledWith(
+        'auth.user.updated',
+        { id: user.id, tenantId: 'tenant-1', organizationId: 'org-1' },
+        { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+    })
+
+    it('deactivates the account on SCIM DELETE and emits auth.user.updated', async () => {
+      const { service, scope, user } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = true
+      await service.deleteUser('identity-1', scope)
+      expect(user.isConfirmed).toBe(false)
+      expect(emitAuthEvent).toHaveBeenCalledWith(
+        'auth.user.updated',
+        { id: user.id, tenantId: 'tenant-1', organizationId: 'org-1' },
+        { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+    })
+
+    it('emits auth.user.updated when SCIM createUser links an existing user with active=false (#13938)', async () => {
+      const { service, scope, user } = fixture({ existingUser: true, existingIdentity: false })
+      user.isConfirmed = true
+      await service.createUser({ userName: user.email, active: false }, scope, baseUrl)
+      expect(user.isConfirmed).toBe(false)
+      expect(emitAuthEvent).toHaveBeenCalledWith(
+        'auth.user.updated',
+        { id: user.id, tenantId: 'tenant-1', organizationId: 'org-1' },
+        { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+    })
+
+    it('restores the account when the last open SCIM deactivation is closed', async () => {
+      const { service, scope, user, em, setDeactivation } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = false
+      const open = { id: 'deactivation-1', userId: user.id, reactivatedAt: null } as unknown as SsoUserDeactivation
+      setDeactivation(open)
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
+      expect(open.reactivatedAt).toBeInstanceOf(Date)
+      expect(em.count).toHaveBeenCalledWith(SsoUserDeactivation, {
+        userId: user.id, reactivatedAt: null, id: { $ne: 'deactivation-1' },
+      })
+      expect(user.isConfirmed).toBe(true)
+    })
+
+    it('keeps the account inactive while another SCIM deactivation is still open', async () => {
+      const { service, scope, user, em, setDeactivation } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = false
+      setDeactivation({ id: 'deactivation-1', userId: user.id, reactivatedAt: null } as unknown as SsoUserDeactivation)
+      em.count.mockResolvedValue(1)
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
+      expect(user.isConfirmed).toBe(false)
+    })
+
+    it('never re-enables a manually deactivated account without an open SCIM deactivation', async () => {
+      const { service, scope, user, em } = fixture({ existingUser: true, existingIdentity: true })
+      user.isConfirmed = false
+      await service.patchUser('identity-1', [{ op: 'replace', path: 'active', value: true }], scope, baseUrl)
+      expect(em.count).not.toHaveBeenCalled()
+      expect(user.isConfirmed).toBe(false)
+    })
+  })
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
 })

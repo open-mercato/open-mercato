@@ -23,6 +23,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelOwnerActive } from '../lib/owner-active'
 
 const logger = createLogger('communication_channels').child({ component: 'gmail-history-sync' })
 
@@ -98,6 +99,19 @@ export default async function handle(
     return
   }
   if (!channel.isActive || channel.status !== 'connected') return
+  if (
+    channel.userId &&
+    !(await isChannelOwnerActive(em, channel.userId, {
+      tenantId: channel.tenantId,
+      organizationId: channel.organizationId ?? scope.organizationId ?? null,
+    }))
+  ) {
+    logger.info('skipping gmail history sync — channel owner is deactivated or deleted', {
+      channelId: channel.id,
+      userId: channel.userId,
+    })
+    return
+  }
 
   const adapter = adapterRegistry?.get(channel.providerKey)
   if (!adapter || typeof adapter.applyPushNotification !== 'function') {
