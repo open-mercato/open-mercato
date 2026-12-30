@@ -396,6 +396,10 @@ test.describe('TC-API-MSG-14968: deactivated staff accounts excluded from messag
       messageId = expectId((await readJsonSafe<{ id?: string }>(composeRes))?.id, 'queued message id')
 
       await deactivateUser(request, superadminToken, deactivatedUserId)
+      // Clear any pre-deactivation inline notification emails (e.g. role assignment or
+      // immediate new-message notification when OM_EVENTS_SINGLE_DELIVERY=false) so
+      // assertions isolate post-deactivation delivery from the messages-email worker.
+      await clearCapturedSystemEmails(request, adminToken)
       await drainIntegrationQueue('events')
       await drainIntegrationQueue('messages-email')
 
