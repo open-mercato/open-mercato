@@ -210,13 +210,118 @@ describe('sendEmail', () => {
     process.env.OM_DISABLE_EMAIL_DELIVERY = 'yes'
     registerEmailTransport({ id: 'test', send: sendMock })
 
-    await sendEmail({
+    const result = await sendEmailWithResult({
       to: 'user@example.com',
       subject: 'Hello',
       react: React.createElement('div', null, 'Hi'),
     })
 
     expect(sendMock).not.toHaveBeenCalled()
+    expect(result).toEqual({ accepted: ['user@example.com'], rejected: [], status: 'skipped' })
+  })
+
+  it('reports a plain sent result for a transport that returns nothing', async () => {
+    registerEmailTransport({ id: 'test', send: sendMock })
+
+    const result = await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+
+    expect(result).toEqual({ accepted: ['user@example.com'], rejected: [], status: 'sent' })
+  })
+
+  it('returns the provider message id a transport reports via sendWithResult', async () => {
+    const withResult = jest.fn().mockResolvedValue({
+      accepted: ['user@example.com'],
+      rejected: [],
+      status: 'sent',
+      providerKey: 'resend',
+      externalMessageId: 'em_123',
+    })
+    registerEmailTransport({ id: 'test', send: sendMock, sendWithResult: withResult })
+
+    const result = await sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })
+
+    expect(result).toEqual({
+      accepted: ['user@example.com'],
+      rejected: [],
+      status: 'sent',
+      providerKey: 'resend',
+      externalMessageId: 'em_123',
+    })
+  })
+
+  it('keeps sendEmail resolving to nothing whatever the transport reports', async () => {
+    const withResult = jest.fn().mockResolvedValue({
+      accepted: ['user@example.com'],
+      rejected: [],
+      status: 'sent',
+      providerKey: 'resend',
+      externalMessageId: 'em_123',
+    })
+    registerEmailTransport({ id: 'test', send: sendMock, sendWithResult: withResult })
+
+    await expect(sendEmail({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })).resolves.toBeUndefined()
+    expect(withResult).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the queued delivery id a transport reports when delivery is queued', async () => {
+    const withResult = jest.fn().mockResolvedValue({
+      accepted: ['user@example.com'],
+      rejected: [],
+      status: 'queued',
+      deliveryId: 'delivery-1',
+    })
+    registerEmailTransport({ id: 'test', send: sendMock, sendWithResult: withResult })
+
+    const result = await sendEmailWithResult({
+      to: 'user@example.com',
+      subject: 'Hello',
+      text: 'Hi',
+      delivery: 'queued',
+    })
+
+    expect(result).toEqual({
+      accepted: ['user@example.com'],
+      rejected: [],
+      status: 'queued',
+      deliveryId: 'delivery-1',
+    })
+  })
+
+  it('collects per-recipient delivery ids when sending separately', async () => {
+    const withResult = jest.fn()
+      .mockResolvedValueOnce({
+        accepted: ['a@example.com'],
+        rejected: [],
+        status: 'sent',
+        providerKey: 'resend',
+        externalMessageId: 'em_1',
+      })
+      .mockResolvedValueOnce({
+        accepted: ['b@example.com'],
+        rejected: [],
+        status: 'sent',
+        providerKey: 'resend',
+        externalMessageId: 'em_2',
+      })
+    registerEmailTransport({ id: 'test', send: sendMock, sendWithResult: withResult })
+
+    const result = await sendEmailWithResult({
+      to: ['a@example.com', 'b@example.com'],
+      sendSeparately: true,
+      subject: 'Hello',
+      text: 'Hi',
+    })
+
+    expect(result).toEqual({
+      accepted: ['a@example.com', 'b@example.com'],
+      rejected: [],
+      status: 'sent',
+      providerKey: 'resend',
+      deliveries: [
+        { recipients: ['a@example.com'], status: 'sent', providerKey: 'resend', externalMessageId: 'em_1' },
+        { recipients: ['b@example.com'], status: 'sent', providerKey: 'resend', externalMessageId: 'em_2' },
+      ],
+    })
   })
 
   it('keeps the established boolean tokens for test-mode delivery suppression', async () => {
@@ -314,6 +419,7 @@ describe('sendEmail', () => {
     await expect(sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' })).resolves.toEqual({
       accepted: ['user@example.com'],
       rejected: [],
+      status: 'sent',
     })
     expect(sendMock.mock.calls[0][0]).not.toHaveProperty('recipients')
   })
@@ -346,14 +452,22 @@ describe('sendEmail', () => {
     registerEmailTransport({ ...legacy, send: delegateToVoid })
 
     await expect(sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' }))
-      .resolves.toEqual({ accepted: ['user@example.com'], rejected: [] })
+      .resolves.toEqual({ accepted: ['user@example.com'], rejected: [], status: 'sent' })
   })
 
   it('falls back to send() with every address accepted per separate call when sendWithResult is absent', async () => {
     registerEmailTransport({ id: 'test', send: sendMock })
 
     await expect(sendEmailWithResult({ to: ['a@example.com', 'b@example.com'], sendSeparately: true, subject: 'Hello', text: 'Hi' }))
-      .resolves.toEqual({ accepted: ['a@example.com', 'b@example.com'], rejected: [] })
+      .resolves.toEqual({
+        accepted: ['a@example.com', 'b@example.com'],
+        rejected: [],
+        status: 'sent',
+        deliveries: [
+          { recipients: ['a@example.com'], status: 'sent' },
+          { recipients: ['b@example.com'], status: 'sent' },
+        ],
+      })
     expect(sendMock).toHaveBeenCalledTimes(2)
   })
 
@@ -389,6 +503,8 @@ describe('sendEmail', () => {
         { address: 'b@example.com', error: 'mailbox unavailable' },
         { address: 'c@example.com', error: 'connection reset' },
       ],
+      status: 'sent',
+      deliveries: [{ recipients: ['a@example.com'], status: 'sent' }],
     })
   })
 
@@ -412,7 +528,11 @@ describe('sendEmail', () => {
     })
     registerEmailTransport({ id: 'test', send: jest.fn(), sendWithResult: sendMock, supportsMultipleRecipients: true })
     await expect(sendEmailWithResult({ to: ['a@example.com', 'b@example.com'], subject: 'Hello', text: 'Hi' }))
-      .resolves.toEqual({ accepted: ['a@example.com'], rejected: [{ address: 'b@example.com', error: 'rejected' }] })
+      .resolves.toEqual({
+        accepted: ['a@example.com'],
+        rejected: [{ address: 'b@example.com', error: 'rejected' }],
+        status: 'sent',
+      })
 
     sendMock.mockResolvedValueOnce({ accepted: [], rejected: [{ address: 'user@example.com', error: 'rejected' }] })
     await expect(sendEmailWithResult({ to: 'user@example.com', subject: 'Hello', text: 'Hi' }))
@@ -467,7 +587,7 @@ describe('sendEmail', () => {
     registerEmailTransport({ id: 'test', send: sendMock })
 
     await expect(sendEmailWithResult({ to: ['a@example.com', 'b@example.com'], subject: 'Joint', text: 'Hi' }))
-      .resolves.toEqual({ accepted: ['a@example.com', 'b@example.com'], rejected: [] })
+      .resolves.toEqual({ accepted: ['a@example.com', 'b@example.com'], rejected: [], status: 'skipped' })
     await sendEmail({ to: ['c@example.com', 'd@example.com'], sendSeparately: true, subject: 'Separate', text: 'Hi' })
 
     const rows = (await readFile(capturePath, 'utf8')).trim().split('\n').map((row) => JSON.parse(row))

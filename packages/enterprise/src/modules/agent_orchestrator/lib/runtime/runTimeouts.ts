@@ -16,15 +16,3 @@ function resolveRunTimeout(envValue: string | undefined, overrideMs?: number): n
 export function resolveNativeRunTimeoutMs(overrideMs?: number): number {
   return resolveRunTimeout(process.env.OM_AGENT_RUN_TIMEOUT_MS, overrideMs)
 }
-
-/**
- * File-defined (OpenCode) runs: `OM_OPENCODE_RUN_TIMEOUT_MS`, default 5 minutes.
- * Completion is normally signalled by the captured outcome or an SSE busy→idle
- * transition, but a wedged container or a silently-dropped stream can leave both
- * pending forever. This deadline guarantees the run terminates and reaches its
- * `finally` cleanup instead of deferring the session token's revocation to its
- * 120m TTL.
- */
-export function resolveOpenCodeRunTimeoutMs(overrideMs?: number): number {
-  return resolveRunTimeout(process.env.OM_OPENCODE_RUN_TIMEOUT_MS, overrideMs)
-}

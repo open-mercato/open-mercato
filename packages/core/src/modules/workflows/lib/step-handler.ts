@@ -13,6 +13,7 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
+import { emitStepChanged } from './step-state-events'
 import {
   WorkflowInstance,
   WorkflowBranchInstance,
@@ -188,6 +189,8 @@ export async function enterStep(
     organizationId: instance.organizationId,
   })
 
+  await emitStepChanged(em, stepInstance, { previousStatus: null, previousSubStatus: null })
+
   return stepInstance
 }
 
@@ -261,6 +264,8 @@ export async function exitStep(
     executionTimeMs = now.getTime() - stepInstance.enteredAt.getTime()
   }
 
+  const previousStatus = stepInstance.status
+
   // Update step instance
   stepInstance.status = 'COMPLETED'
   stepInstance.outputData = outputData || null
@@ -284,6 +289,7 @@ export async function exitStep(
     organizationId: stepInstance.organizationId,
   })
 
+  await emitStepChanged(em, stepInstance, { previousStatus })
   await emitStepMilestone(em, stepInstance)
 }
 
@@ -313,6 +319,7 @@ export async function markStepInstanceFailed(
 ): Promise<void> {
   if (stepInstance.status === 'FAILED') return
 
+  const previousStatus = stepInstance.status
   const now = new Date()
   stepInstance.status = 'FAILED'
   stepInstance.errorData = {
@@ -334,6 +341,8 @@ export async function markStepInstanceFailed(
     tenantId: stepInstance.tenantId,
     organizationId: stepInstance.organizationId,
   })
+
+  await emitStepChanged(em, stepInstance, { previousStatus })
 }
 
 /**

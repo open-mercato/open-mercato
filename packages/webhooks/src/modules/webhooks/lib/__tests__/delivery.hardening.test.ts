@@ -59,6 +59,9 @@ import {
 import { UnsafeWebhookUrlError } from '../url-safety'
 
 const JOB = { deliveryId: 'delivery-1', tenantId: 'tenant-1', organizationId: 'org-1' }
+const TEST_CURRENT_SECRET = ['whsec', Buffer.from('delivery-hardening-current-fixture').toString('base64')].join('_')
+const TEST_PREVIOUS_SECRET_RECENT = ['whsec', Buffer.from('delivery-hardening-recent-fixture').toString('base64')].join('_')
+const TEST_PREVIOUS_SECRET_EXPIRED = ['whsec', Buffer.from('delivery-hardening-expired-fixture').toString('base64')].join('_')
 
 function makeDelivery(overrides: Record<string, unknown> = {}) {
   return {
@@ -90,7 +93,7 @@ function makeWebhook(overrides: Record<string, unknown> = {}) {
   return {
     id: 'webhook-1',
     url: 'https://example.com/hook',
-    secret: 'whsec_currentSecretValue123456',
+    secret: TEST_CURRENT_SECRET,
     previousSecret: null as string | null,
     previousSecretSetAt: null as Date | null,
     httpMethod: 'POST',
@@ -202,7 +205,7 @@ describe('delivery hardening (WHK-05, WHK-06, WHK-08, WHK-11, WHK-14, WHK-15)', 
 
     // Inside grace window (10 minutes ago)
     const recentWebhook = makeWebhook({
-      previousSecret: 'whsec_oldSecretRecent',
+      previousSecret: TEST_PREVIOUS_SECRET_RECENT,
       previousSecretSetAt: new Date(Date.now() - 10 * 60 * 1000),
     })
     const delivery1 = makeDelivery()
@@ -217,13 +220,13 @@ describe('delivery hardening (WHK-05, WHK-06, WHK-08, WHK-11, WHK-14, WHK-15)', 
       expect.any(Number),
       expect.any(String),
       recentWebhook.secret,
-      'whsec_oldSecretRecent',
+      TEST_PREVIOUS_SECRET_RECENT,
     )
-    expect(recentWebhook.previousSecret).toBe('whsec_oldSecretRecent')
+    expect(recentWebhook.previousSecret).toBe(TEST_PREVIOUS_SECRET_RECENT)
 
     // Expired past grace window (2 hours ago)
     const expiredWebhook = makeWebhook({
-      previousSecret: 'whsec_oldSecretExpired',
+      previousSecret: TEST_PREVIOUS_SECRET_EXPIRED,
       previousSecretSetAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
     })
     const delivery2 = makeDelivery()
