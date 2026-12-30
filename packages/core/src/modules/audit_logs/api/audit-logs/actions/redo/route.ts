@@ -1,9 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveFeatureCheckContext, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
@@ -11,7 +11,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { CommandRuntimeContext, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import type { AwilixContainer } from 'awilix'
 import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
@@ -239,7 +238,7 @@ export async function POST(req: Request) {
   const replayRbac = rbac
 
   try {
-    const ctx = await createRuntimeContext(container, auth, req)
+    const ctx = { ...preflightCtx }
     ctx.replayTransactionGuard = async ({ operation, logEntry, transactionalEm }) => {
       const { resolvedScope: txScope } = await resolveAuditReplayTargetScope({
         commandId: logEntry.commandId,
@@ -333,17 +332,6 @@ export async function POST(req: Request) {
   }
 }
 
-async function createRuntimeContext(container: AwilixContainer, auth: AuthContext, request: Request): Promise<CommandRuntimeContext> {
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  return {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: scope.selectedId,
-    organizationIds: scope.filterIds,
-    request,
-  }
-}
 
 function asActionLog(entry: unknown): ActionLog | null {
   if (!entry || typeof entry !== 'object') return null

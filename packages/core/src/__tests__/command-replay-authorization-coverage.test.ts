@@ -90,6 +90,10 @@ type CustomSourceEntry = {
   expectDeny?: true
 }
 
+function hasHttpRouteSource(entries: readonly CustomSourceEntry[]): boolean {
+  return entries.some((entry) => entry.kind === 'route' || entry.kind === 'public-route' || entry.kind === 'dynamic-route' || entry.kind === 'stricter-route')
+}
+
 type RoutelessExpectation = {
   requiresAuthorizeReplay?: true
   policy:
@@ -1609,6 +1613,7 @@ function collectFileContext(
   exportedStrings: Map<string, Map<string, string>>,
   exportedStringMaps: Map<string, Map<string, Map<string, string>>>,
   exportedStringArrays: Map<string, Map<string, string[]>>,
+  atNode: ts.Node = sf,
 ): FileContext {
   const consts = new Map<string, ts.Expression>()
   const funcs = new Map<string, ts.FunctionDeclaration | ts.ArrowFunction | ts.FunctionExpression>()
@@ -1642,60 +1647,57 @@ function collectFileContext(
     }
   }
 
-  // Populate top-level module declarations first so nested function variables
-  // (e.g. a local `const metadata = ...` inside a route handler) never overwrite
-  // top-level `export const metadata = ...`.
-  const topLevelConsts = new Set<string>()
-  for (const stmt of sf.statements) {
-    if (ts.isVariableStatement(stmt)) {
-      const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const)
-      for (const decl of stmt.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && decl.initializer) {
-          const init = unwrap(decl.initializer)
-          if (init) {
-            if (isConst) {
-              consts.set(decl.name.text, init)
-              topLevelConsts.add(decl.name.text)
-            }
-            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
-              funcs.set(decl.name.text, init)
-            }
-          }
+  const scopes: ts.Node[] = []
+  for (let current: ts.Node | undefined = atNode; current; current = current.parent) {
+    if (ts.isSourceFile(current) || ts.isBlock(current) || ts.isFunctionLike(current)) scopes.unshift(current)
+  }
+  const boundNames = new Set([...importedStrings.keys(), ...importedMaps.keys(), ...importedArrays.keys()])
+  for (const scope of scopes) {
+    const declaredNames = new Set<string>()
+    const inheritedNames = new Set(boundNames)
+    const clearBinding = (name: string): void => {
+      consts.delete(name)
+      funcs.delete(name)
+      importedStrings.delete(name)
+      importedMaps.delete(name)
+      importedArrays.delete(name)
+    }
+    const bindName = (name: ts.BindingName, initializer?: ts.Expression, immutable = false): void => {
+      if (!ts.isIdentifier(name)) {
+        for (const element of name.elements) {
+          if (ts.isBindingElement(element)) bindName(element.name)
         }
+        return
       }
-    } else if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
-      funcs.set(stmt.name.text, stmt)
+      clearBinding(name.text)
+      boundNames.add(name.text)
+      if (declaredNames.has(name.text) || inheritedNames.has(name.text)) return
+      declaredNames.add(name.text)
+      const init = immutable && initializer ? unwrap(initializer) : undefined
+      if (!init) return
+      consts.set(name.text, init)
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) funcs.set(name.text, init)
+    }
+    if (ts.isFunctionLike(scope)) {
+      for (const parameter of scope.parameters) bindName(parameter.name)
+    }
+    if (!ts.isSourceFile(scope) && !ts.isBlock(scope)) continue
+    for (const statement of scope.statements) {
+      if (ts.isVariableStatement(statement)) {
+        const immutable = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
+        for (const declaration of statement.declarationList.declarations) {
+          bindName(declaration.name, declaration.initializer, immutable)
+        }
+      } else if (ts.isFunctionDeclaration(statement) && statement.name && statement.body) {
+        const name = statement.name.text
+        clearBinding(name)
+        boundNames.add(name)
+        if (declaredNames.has(name) || inheritedNames.has(name)) continue
+        declaredNames.add(name)
+        funcs.set(name, statement)
+      }
     }
   }
-
-  const ambiguousNestedConsts = new Set<string>()
-  function walk(node: ts.Node): void {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
-      const init = unwrap(node.initializer)
-      if (init) {
-        const isConst =
-          ts.isVariableDeclarationList(node.parent) &&
-          Boolean(node.parent.flags & ts.NodeFlags.Const)
-        if (isConst && !topLevelConsts.has(node.name.text)) {
-          if (ambiguousNestedConsts.has(node.name.text)) {
-            // Already marked ambiguous; keep excluded from consts.
-          } else if (consts.has(node.name.text)) {
-            consts.delete(node.name.text)
-            ambiguousNestedConsts.add(node.name.text)
-          } else {
-            consts.set(node.name.text, init)
-          }
-        }
-        if ((ts.isArrowFunction(init) || ts.isFunctionExpression(init)) && !funcs.has(node.name.text)) {
-          funcs.set(node.name.text, init)
-        }
-      }
-    } else if (ts.isFunctionDeclaration(node) && node.name && node.body && !funcs.has(node.name.text)) {
-      funcs.set(node.name.text, node)
-    }
-    ts.forEachChild(node, walk)
-  }
-  walk(sf)
   return { consts, funcs, importedStrings, importedMaps, importedArrays }
 }
 
@@ -1732,8 +1734,9 @@ function parseMetadataObj(
   return out
 }
 
-function buildRepoIndex(): RepoIndex {
-  const sourceFiles = fg
+function buildRepoIndex(sourceOverrides?: Record<string, string>): RepoIndex {
+  const readSource = (file: string): string => sourceOverrides?.[file] ?? readFileSync(resolve(repoRoot, file), 'utf8')
+  const sourceFiles = sourceOverrides ? Object.keys(sourceOverrides).sort() : fg
     .sync(SOURCE_GLOB, { cwd: repoRoot, ignore: SOURCE_IGNORE })
     .sort((a, b) => a.localeCompare(b))
   const fileSet = new Set(sourceFiles)
@@ -1750,7 +1753,7 @@ function buildRepoIndex(): RepoIndex {
 
   // Pass 0: index exported string constants, string maps, and string arrays
   for (const file of sourceFiles) {
-    const text = readFileSync(resolve(repoRoot, file), 'utf8')
+    const text = readSource(file)
     if (!/export\s+(?:const\s+|\{)/.test(text)) continue
     const sf = ts.createSourceFile(
       file,
@@ -1778,7 +1781,7 @@ function buildRepoIndex(): RepoIndex {
             })
           }
         }
-      } else if (ts.isVariableStatement(stmt)) {
+      } else if (ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0) {
         for (const decl of stmt.declarationList.declarations) {
           if (ts.isIdentifier(decl.name) && decl.initializer) {
             const init = unwrap(decl.initializer)
@@ -1821,6 +1824,7 @@ function buildRepoIndex(): RepoIndex {
     for (const stmt of sf.statements) {
       if (
         ts.isVariableStatement(stmt) &&
+        (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0 &&
         stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
       ) {
         for (const decl of stmt.declarationList.declarations) {
@@ -1920,7 +1924,7 @@ function buildRepoIndex(): RepoIndex {
   }
 
   // Pass 1: collect all declared ACL features across workspace
-  const aclFiles = fg
+  const aclFiles = sourceOverrides ? sourceFiles.filter((file) => file.endsWith('/acl.ts')) : fg
     .sync('{apps/*,packages/*,packages/create-app/template}/src/**/acl.ts', {
       cwd: repoRoot,
       ignore: SOURCE_IGNORE,
@@ -1928,7 +1932,7 @@ function buildRepoIndex(): RepoIndex {
     .sort((a, b) => a.localeCompare(b))
   const declaredAclFeatures = new Set<string>()
   for (const file of aclFiles) {
-    const text = readFileSync(resolve(repoRoot, file), 'utf8')
+    const text = readSource(file)
     const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
     const visitAcl = (node: ts.Node): void => {
       if (
@@ -1962,7 +1966,7 @@ function buildRepoIndex(): RepoIndex {
   }
 
   for (const file of sourceFiles) {
-    const text = readFileSync(resolve(repoRoot, file), 'utf8')
+    const text = readSource(file)
     const hasCommands = /\b(?:registerCommand|registerDictionaryEntryCommands|commandRegistry\s*\.\s*register)\b/.test(text)
     const hasCrud = /\b(?:makeCrudRoute|makeActivityRoute|makeStatusDictionaryRoute|makeSalesLineRoute)\b/.test(text)
     if (!hasCommands && !hasCrud) continue
@@ -1973,14 +1977,6 @@ function buildRepoIndex(): RepoIndex {
       ts.ScriptTarget.Latest,
       true,
       file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-    )
-    const ctx = collectFileContext(
-      file,
-      sf,
-      fileSet,
-      exportedStrings,
-      exportedStringMaps,
-      exportedStringArrays,
     )
 
     const visit = (node: ts.Node): void => {
@@ -2006,11 +2002,15 @@ function buildRepoIndex(): RepoIndex {
             })(),
         )
         const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
+        const ctx = collectFileContext(file, sf, fileSet, exportedStrings, exportedStringMaps, exportedStringArrays, node)
+        const enclosingFunction = node.parent?.parent?.parent
 
         if ((callee === 'registerCommand' || isCommandRegistryRegister) && node.arguments.length >= 1) {
           if (
             file === 'packages/core/src/modules/dictionaries/commands/factory.ts' ||
-            file === 'packages/shared/src/lib/commands/registry.ts'
+            (file === 'packages/shared/src/lib/commands/registry.ts' && isCommandRegistryRegister
+              && enclosingFunction && ts.isFunctionDeclaration(enclosingFunction) && enclosingFunction.name?.text === 'registerCommand'
+              && ts.isIdentifier(node.arguments[0]) && node.arguments[0].text === 'handler')
           ) {
             ts.forEachChild(node, visit)
             return
@@ -2395,7 +2395,7 @@ function buildRepoIndex(): RepoIndex {
   const unresolvedApiCommandBusDispatches: Array<{ file: string; line: number; text: string }> = []
   const COMMAND_BUS_RECEIVER_RE = /commandBus|cmdBus|\bbus\b/i
   for (const file of sourceFiles) {
-    const text = readFileSync(resolve(repoRoot, file), 'utf8')
+    const text = readSource(file)
     if (
       !text.includes('.execute(') &&
       !text.includes('.execute<') &&
@@ -2411,14 +2411,6 @@ function buildRepoIndex(): RepoIndex {
       true,
       file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     )
-    const ctx = collectFileContext(
-      file,
-      sf,
-      fileSet,
-      exportedStrings,
-      exportedStringMaps,
-      exportedStringArrays,
-    )
 
     const recordDispatch = (cmdId: string | null): void => {
       if (!cmdId || !commandsById.has(cmdId)) return
@@ -2431,6 +2423,7 @@ function buildRepoIndex(): RepoIndex {
     const visitExec = (node: ts.Node): void => {
       if (ts.isCallExpression(node)) {
         const expr = unwrap(node.expression)
+        const ctx = collectFileContext(file, sf, fileSet, exportedStrings, exportedStringMaps, exportedStringArrays, node)
         if (
           expr &&
           ts.isPropertyAccessExpression(expr) &&
@@ -2959,15 +2952,7 @@ describe('command replayAuthorization CI guard', () => {
         errors.push(`CUSTOM_ROUTE_SOURCE_INVENTORY[${commandId}]: not an undoable command`)
         continue
       }
-      if (
-        entries.some(
-          (e) =>
-            e.kind === 'route' ||
-            e.kind === 'stricter-route' ||
-            e.kind === 'dynamic-route' ||
-            e.kind === 'public-route',
-        )
-      ) {
+      if (hasHttpRouteSource(entries)) {
         customCoveredCommands.add(commandId)
       }
 
@@ -3157,6 +3142,89 @@ describe('command replayAuthorization CI guard', () => {
     }
 
     expect(errors.sort((a, b) => a.localeCompare(b))).toEqual([])
+  })
+
+  it('discovers direct registry registrations and honors later spread properties', () => {
+    const fixture = buildRepoIndex({
+      'packages/core/src/modules/fixture/commands/actions.ts': `
+        const overrides = { id: 'fixture.actual', replayAuthorization: { features: ['fixture.actual'] } }
+        commandRegistry.register({ id: 'fixture.stale', replayAuthorization: { deny: true }, undo() {}, ...overrides })
+        commandRegistry.register({ ...overrides, id: 'fixture.direct', replayAuthorization: { deny: true }, undo() {} })
+        registerCommand({ id: 'fixture.rule', replayAuthorization: { deny: true }, ...writeHandlers('rule', 'create') })
+      `,
+    })
+
+    expect(fixture.commandsById.has('fixture.stale')).toBe(false)
+    expect(fixture.commandsById.get('fixture.actual')?.[0].policy).toMatchObject({
+      kind: 'declarative', features: [['fixture.actual']],
+    })
+    expect(fixture.commandsById.get('fixture.direct')?.[0].policy).toEqual({ kind: 'deny' })
+    expect(fixture.commandsById.get('fixture.rule')?.[0].policy).toMatchObject({ kind: 'declarative', features: [['business_rules.manage']] })
+  })
+
+  it('requires an HTTP source before custom dispatch inventory satisfies route classification', () => {
+    const dispatchers: CustomSourceEntry[] = [
+      { kind: 'non-route', path: 'subscriber.ts' },
+      { kind: 'route-helper', path: 'helper.ts' },
+      { kind: 'indirect-dispatcher', path: 'command.ts' },
+    ]
+
+    expect(hasHttpRouteSource(dispatchers)).toBe(false)
+    expect(hasHttpRouteSource([...dispatchers, { kind: 'route', path: 'api/route.ts', method: 'POST' }])).toBe(true)
+  })
+
+  it('refuses unresolved writeHandlers registrations', () => {
+    const fixture = buildRepoIndex({
+      'packages/core/src/modules/fixture/commands/actions.ts': `
+        registerCommand({ id: 'fixture.dynamic', ...writeHandlers(dynamicEntity, 'create') })
+      `,
+    })
+
+    expect(fixture.unparsedRegistrations).toEqual([
+      expect.objectContaining({ text: expect.stringContaining('unresolvable writeHandlers entity') }),
+    ])
+  })
+
+  it('does not resolve mutable or shadowed dispatch bindings through an unrelated constant', () => {
+    const fixture = buildRepoIndex({
+      'packages/core/src/modules/fixture/commands/actions.ts': `
+        registerCommand({ id: 'fixture.action', undo() {}, replayAuthorization: { deny: true } })
+      `,
+      'packages/core/src/modules/fixture/api/actions/route.ts': `
+        const command = 'fixture.action'
+        function dynamic(command: string) { commandBus.execute(command) }
+        function immutable() { const target = 'fixture.action'; commandBus.execute(target) }
+        function mutable() { let target = 'fixture.action'; commandBus.execute(target) }
+        function shadowed() { const command = 'fixture.action'; commandBus.execute(command) }
+        function wrapper(target: string) { executeCommand(target) }
+      `,
+    })
+
+    expect(fixture.customDispatches.get('fixture.action')).toEqual(new Set([
+      'packages/core/src/modules/fixture/api/actions/route.ts',
+    ]))
+    expect(fixture.unresolvedApiCommandBusDispatches.map((dispatch) => dispatch.text)).toEqual([
+      'commandBus.execute(command)',
+      'commandBus.execute(target)',
+      'commandBus.execute(command)',
+      'executeCommand(target)',
+    ])
+  })
+
+  it('does not index mutable or duplicate file constants or unrelated nested bindings', () => {
+    const sourceFile = ts.createSourceFile('synthetic.ts', `
+      let mutable = 'fixture.mutable'
+      const duplicate = 'fixture.first'
+      const duplicate = 'fixture.second'
+      const stable = 'fixture.stable'
+      function unrelated() { const stable = 'fixture.shadow'; const local = 'fixture.local' }
+    `, ts.ScriptTarget.Latest, true)
+    const context = collectFileContext('synthetic.ts', sourceFile, new Set(['synthetic.ts']), new Map(), new Map(), new Map())
+
+    expect(context.consts.has('mutable')).toBe(false)
+    expect(context.consts.has('duplicate')).toBe(false)
+    expect(context.consts.has('local')).toBe(false)
+    expect(evalStringCtx(context.consts.get('stable'), context)).toBe('fixture.stable')
   })
 
   it('evalReplayAuth resolves recursive spreads and fails closed on unresolvable or over-deep spreads', () => {

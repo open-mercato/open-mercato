@@ -1,3 +1,4 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type {
   CommandHandler,
   CommandReplayAuthorizationArgs,
@@ -498,12 +499,8 @@ function resolveOptionalCommandEm(ctx: CommandRuntimeContext, explicitEm?: unkno
     return explicitEm as EntityManager
   }
   if (ctx.transactionalEm) return ctx.transactionalEm
-  try {
-    const resolved = ctx.container.resolve('em') as EntityManager | undefined
-    return resolved && typeof resolved.findOne === 'function' ? resolved : null
-  } catch {
-    return null
-  }
+  const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+  return resolved && typeof resolved.findOne === 'function' ? resolved : null
 }
 
 async function resolveOrganizationReplayScope(

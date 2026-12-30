@@ -1,3 +1,4 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
@@ -464,10 +465,11 @@ export function resolveMessageReplayEm(
   }
   if (ctx.transactionalEm) return ctx.transactionalEm
   try {
-    const resolved = ctx.container?.resolve?.('em') as EntityManager | undefined
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
     if (!resolved || typeof resolved !== 'object') return null
     return typeof resolved.fork === 'function' ? resolved.fork() : resolved
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'messages', code: 'messages.replay_em_unavailable' })
     return null
   }
 }
@@ -568,14 +570,9 @@ export async function hasLiveMessagesEmailFeature(
   scope: { tenantId: string; organizationId: string | null },
 ): Promise<boolean> {
   if (!userId || !scope.tenantId) return false
-  let rbac: ReplayRbacService | undefined
   try {
-    rbac = ctx.container?.resolve?.('rbacService') as ReplayRbacService | undefined
-  } catch {
-    return false
-  }
-  if (!rbac || typeof rbac !== 'object') return false
-  try {
+    const rbac = tryResolve<ReplayRbacService>(ctx.container, 'rbacService')
+    if (!rbac || typeof rbac !== 'object') return false
     if (scope.organizationId === null) {
       if (typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
         const access = await rbac.resolveFeatureOrganizationAccessWithEntityManager(

@@ -1,3 +1,5 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type {
@@ -82,10 +84,11 @@ function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): Enti
   if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
   if (ctx.transactionalEm) return ctx.transactionalEm
   try {
-    const resolved = ctx.container?.resolve?.('em') as EntityManager | undefined
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
     if (!resolved || typeof resolved !== 'object') return null
     return typeof resolved.fork === 'function' ? resolved.fork() : resolved
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, { module: 'communication_channels', code: 'communication_channels.replay_em_unavailable' })
     return null
   }
 }

@@ -108,7 +108,7 @@ export function AuditLogsActions({
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
   const [selected, setSelected] = React.useState<ActionLogItem | null>(null)
-  const actionItems = Array.isArray(items) ? items : []
+  const actionItems = React.useMemo(() => Array.isArray(items) ? items : [], [items])
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
     action: formatActionLabel(item, t),
