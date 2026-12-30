@@ -388,6 +388,19 @@ describe('checkAuthRateLimit', () => {
       expect(validRes.error).toBeNull()
       // Returning browser with valid cookie does NOT wait for direct-mode slowdown
       expect(Date.now() - start).toBeLessThan(150)
+
+      // Forged cookie falls back to anonymous global:<emailHash> bucket and is still subject to slowdown & per-account limits
+      const forgedReq = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v1.${'1'.repeat(32)}.${'2'.repeat(64)}` },
+      })
+      const forgedRes = await checkAuthRateLimit({
+        ...baseOptions,
+        directModeSlowdownDelayMs: 0,
+        req: forgedReq,
+        compoundIdentifier: 'staff@example.test',
+      })
+      expect(forgedRes.compoundKey).toBe('global:hash_staff@example.test')
     } finally {
       await service.destroy()
     }

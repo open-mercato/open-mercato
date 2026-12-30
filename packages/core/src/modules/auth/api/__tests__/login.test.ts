@@ -1655,7 +1655,7 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
         body: makeFormData({ email: `burst-${i}-${randomUUID()}@example.invalid`, password: 'wrong-password' }),
       }))).status).toBe(401)
     }
-    process.env.RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS = '300'
+    process.env.RATE_LIMIT_DIRECT_MODE_SLOWDOWN_MS = '400'
     const controller = new AbortController()
     authServiceMock.verifyPassword.mockClear()
     const req = new Request('http://localhost/api/auth/login', {
@@ -1663,7 +1663,7 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       body: makeFormData({ email: `aborted-${randomUUID()}@example.test`, password: 'wrong-password' }),
       signal: controller.signal,
     })
-    setTimeout(() => controller.abort(), 25)
+    setTimeout(() => controller.abort(), 75)
     const aborted = await POST(req)
     expect(aborted.status).toBe(408)
     expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()

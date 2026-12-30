@@ -338,5 +338,21 @@ describe('POST /api/auth/reset/confirm — direct-mode per-token rate limiting (
       body: JSON.stringify({ token: 'abc', password: 'Str0ng-Passw0rd!' }),
     })
     expect((await POST(malformed)).status).toBe(400)
+
+    // Multipart FormData (browser fetch(url, { body: new FormData() })) parses cleanly
+    mockConfirmPasswordReset.mockResolvedValueOnce({
+      id: 'user-1',
+      email: 'staff@example.com',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+    })
+    const formData = new FormData()
+    formData.set('token', 'multipart-reset-token-123456')
+    formData.set('password', 'Str0ng-Passw0rd!')
+    const multipartReq = new Request('https://app.example.com/api/auth/reset/confirm', {
+      method: 'POST',
+      body: formData,
+    })
+    expect((await POST(multipartReq)).status).toBe(200)
   })
 })
