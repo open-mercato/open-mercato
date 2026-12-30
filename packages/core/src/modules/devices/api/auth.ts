@@ -27,13 +27,24 @@ export function resolveDeviceActorUserId(auth: AuthContext | null): string | nul
   return subjectId || null
 }
 
+function normalizeOptionalId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
   if (isExplicitlyEmptyOrganizationScope(scope) || scope.selectionRejected === true) {
     return null
   }
-  if (scope.selectedId) return scope.selectedId
-  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
-  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  const selectedId = normalizeOptionalId(scope.selectedId)
+  if (selectedId) return selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) {
+    return normalizeOptionalId(scope.filterIds[0])
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) {
+    return normalizeOptionalId(scope.allowedIds[0])
+  }
   return null
 }
 
@@ -69,14 +80,10 @@ export async function resolveDeviceAdminOrganizationScope(input: {
     auth: input.auth,
     request: input.request,
   })
-  const actorIsSuperAdmin = input.auth.isSuperAdmin === true
-  const effectiveTenantId = actorIsSuperAdmin
-    ? (scope.tenantId ?? input.auth.tenantId ?? null)
-    : (input.auth.tenantId ?? null)
+  const effectiveTenantId = normalizeOptionalId(input.auth.tenantId)
+  const scopeTenantId = normalizeOptionalId(scope.tenantId)
   const hasEmptyAllowedScope = Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0
-  const tenantMismatch = !effectiveTenantId
-    || !scope.tenantId
-    || (!actorIsSuperAdmin && input.auth.tenantId && scope.tenantId !== input.auth.tenantId)
+  const tenantMismatch = !effectiveTenantId || !scopeTenantId || scopeTenantId !== effectiveTenantId
   if (tenantMismatch || hasEmptyAllowedScope) {
     const { translate } = await resolveTranslations()
     throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
@@ -123,12 +130,6 @@ type DeviceAdminTargetInput = {
   targetUserId: string
   organizationId?: string | null
   tenantId?: string | null
-}
-
-function normalizeOptionalId(value: string | null | undefined): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  return trimmed.length > 0 ? trimmed : null
 }
 
 /**

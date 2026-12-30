@@ -467,8 +467,8 @@ describe('devices admin routes — authorized selected organization scope', () =
     }
   })
 
-  it('allows superadmin operating in a switched tenant scope', async () => {
-    signIn({ isSuperAdmin: true, tenantId: TENANT_A, orgId: ORG_HOME }, { isSuperAdmin: true, organizations: null })
+  it('allows superadmin operating in a verified switched tenant scope and rejects mismatched scope tenant', async () => {
+    signIn({ isSuperAdmin: true, tenantId: TENANT_B, orgId: ORG_HOME }, { isSuperAdmin: true, organizations: null })
     mockUsers.set(EMPLOYEE, { id: EMPLOYEE, tenantId: TENANT_B, organizationId: ORG_OTHER, deletedAt: null })
     mockDevice = makeDevice({ tenantId: TENANT_B, organizationId: ORG_OTHER })
     mockResolveScope.mockResolvedValue({
@@ -492,5 +492,15 @@ describe('devices admin routes — authorized selected organization scope', () =
 
     const getRes = await GET(getRequest(), { params: { id: DEVICE_ROW_ID } })
     expect(getRes.status).toBe(200)
+
+    // Mismatched scope tenant must fail closed even for superadmin auth
+    mockResolveScope.mockResolvedValue({
+      selectedId: ORG_OTHER,
+      filterIds: [ORG_OTHER],
+      allowedIds: null,
+      tenantId: TENANT_A,
+    })
+    const mismatchedRes = await GET(getRequest(), { params: { id: DEVICE_ROW_ID } })
+    expect(mismatchedRes.status).toBe(403)
   })
 })

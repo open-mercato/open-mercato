@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { expect, test, type APIRequestContext, type APIResponse } from '@playwright/test'
+import { expect, test, type APIResponse } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
@@ -109,10 +109,15 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
       return roleId
     }
 
-    async function createUser(label: string, organizationId: string, roles: string[]): Promise<{ id: string; token: string }> {
+    async function createUserOnly(label: string, organizationId: string, roles: string[]): Promise<{ id: string; email: string }> {
       const email = `tc-dev-011-${label}-${stamp}@example.com`
       const id = await createUserFixture(request, rootToken, { email, password, organizationId, roles })
       createdUserIds.push(id)
+      return { id, email }
+    }
+
+    async function createUser(label: string, organizationId: string, roles: string[]): Promise<{ id: string; token: string }> {
+      const { id, email } = await createUserOnly(label, organizationId, roles)
       const token = await getAuthToken(request, email, password)
       return { id, token }
     }
@@ -154,18 +159,18 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
       const multiOrgAdmin = await createUser('multi-admin', orgA, [multiOrgAdminRoleId])
       const unrestrictedAdmin = await createUser('unrestricted-admin', orgA, [unrestrictedAdminRoleId])
       const featureScopedAdmin = await createUser('feature-admin', orgA, [featureOrgARoleId, featureOrgBRoleId])
-      const emptyScopeAdmin = await createUser('empty-admin', orgA, [multiOrgAdminRoleId])
+      const emptyScopeAdmin = await createUserOnly('empty-admin', orgA, [multiOrgAdminRoleId])
       await setUserAclInDb({
         userId: emptyScopeAdmin.id,
         tenantId,
         features: ['devices.admin'],
         organizations: [],
       })
-      const emptyScopeToken = await getAuthToken(request, `tc-dev-011-empty-admin-${stamp}@example.com`, password)
+      const emptyScopeToken = await getAuthToken(request, emptyScopeAdmin.email, password)
 
-      const targetUserOrgA = await createUser('target-orgA', orgA, [ordinaryRoleId])
-      const targetUserOrgB = await createUser('target-orgB', orgB, [ordinaryRoleId])
-      const superTargetOrgB = await createUser('super-orgB', orgB, [superRoleId])
+      const targetUserOrgA = await createUserOnly('target-orgA', orgA, [ordinaryRoleId])
+      const targetUserOrgB = await createUserOnly('target-orgB', orgB, [ordinaryRoleId])
+      const superTargetOrgB = await createUserOnly('super-orgB', orgB, [superRoleId])
 
       // 1. Authorized non-home selected org (orgB while home org is orgA): POST/GET/PUT/DELETE succeed
       const createOrgBRes = await apiRequestWithSelectedOrg(request, 'POST', ADMIN_PATH, {
@@ -325,6 +330,7 @@ test.describe('TC-DEV-011: devices admin authorized organization scope', () => {
         }),
       ]) {
         expect(response.status(), 'feature-scoped admin must get 403 in orgB').toBe(403)
+        expect(hasExpiredSelectedOrgCookie(response), 'feature-scope 403 must not clear cookie').toBe(false)
       }
       expect(await readDevicesForUsers([targetUserOrgB.id])).toEqual(orgBBeforeFeatureDenied)
 
