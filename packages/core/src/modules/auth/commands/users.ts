@@ -24,6 +24,7 @@ import {
   UserAcl,
   Session,
   PasswordReset,
+  LoginToken,
   UserSidebarPreference,
   SidebarVariant,
 } from '@open-mercato/core/modules/auth/data/entities'
@@ -70,7 +71,7 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
-  createCurrentGrantChecks,
+  assertActorCanManageUserTarget,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -605,6 +606,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
         await em.nativeDelete(UserRole, { user: userId })
         await em.nativeDelete(Session, { user: userId })
         await em.nativeDelete(PasswordReset, { user: userId })
+        await em.nativeDelete(LoginToken, { user: userId })
         await em.nativeDelete(UserSidebarPreference, { user: userId })
         await em.nativeDelete(SidebarVariant, { user: userId })
 
@@ -1026,6 +1028,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (hashed || emailChanged) {
           await em.nativeDelete(PasswordReset, { user: String(user.id), usedAt: null })
         }
+        if (hashed || emailChanged || parsed.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
+        }
 
         if (Array.isArray(parsed.roles)) {
           await syncUserRoles(
@@ -1244,6 +1249,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (updated && emailChanged) {
           await em.nativeDelete(Session, { user: userId })
           await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
+        } else if (updated && 'isConfirmed' in replayInput && before.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
         }
 
         if (updated && Array.isArray(replayInput.roles)) {
@@ -1362,6 +1370,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         await em.nativeDelete(UserRole, { user: id })
         await em.nativeDelete(Session, { user: id })
         await em.nativeDelete(PasswordReset, { user: id })
+        await em.nativeDelete(LoginToken, { user: id })
         await em.nativeDelete(UserSidebarPreference, { user: id })
         await em.nativeDelete(SidebarVariant, { user: id })
         const removed = await de.deleteOrmEntity({
@@ -2058,49 +2067,21 @@ function captureUserSnapshots(
   }
 }
 
-async function assertCommandActorCanManageCurrentUser(
+export async function assertCommandActorCanManageCurrentUser(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   where: FilterQuery<User>,
   options?: { requireBoundRbac: boolean },
 ): Promise<void> {
   if (!ctx.auth || ctx.systemActor === true) return
-  const target = await findOneWithDecryption(
-    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
-  )
-  if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
-  }
-  if (ctx.auth.sub === String(target.id)) return
-
-  const tenantId = target.tenantId ? String(target.tenantId) : null
-  const organizationId = target.organizationId ? String(target.organizationId) : null
   const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const grantChecks = createCurrentGrantChecks({
+  await assertActorCanManageUserTarget({
     em,
     rbacService,
     actorUserId: ctx.auth.sub,
-    tenantId,
-    organizationId,
+    targetWhere: where,
     requireBoundRbac: options?.requireBoundRbac,
   })
-  const roles = await resolveUserDestinationRoles({
-    em,
-    targetUserId: String(target.id),
-    destinationTenantId: tenantId,
-    roleTokens: undefined,
-  })
-  await grantChecks.assertRoles(roles)
-  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
-    await grantChecks.assertAcl({
-      tenantId: acl.tenantId,
-      features: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      organizations: acl.organizations,
-      grantee: 'user',
-    })
-  }
 }
 
 async function loadUserAclSnapshots(em: EntityManager, userId: string): Promise<UserAclSnapshot[]> {

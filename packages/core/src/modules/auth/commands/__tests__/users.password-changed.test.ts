@@ -10,7 +10,7 @@ import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { PasswordReset, Session, User } from '../../data/entities'
+import { LoginToken, PasswordReset, Session, User } from '../../data/entities'
 
 const USER_ID = '523e4567-e89b-12d3-a456-426614174901'
 const ADMIN_ID = '523e4567-e89b-12d3-a456-426614174902'
@@ -186,7 +186,8 @@ describe('auth.users.update — credential revocation', () => {
       await getUpdateHandler().execute({ id: USER_ID, ...changes }, ctx)
       expect(em.nativeDelete).toHaveBeenNthCalledWith(1, Session, { user: USER_ID })
       expect(em.nativeDelete).toHaveBeenNthCalledWith(2, PasswordReset, { user: USER_ID, usedAt: null })
-      expect(jest.mocked(em.nativeDelete).mock.invocationCallOrder[1]).toBeLessThan(jest.mocked(em.commit).mock.invocationCallOrder[0])
+      expect(em.nativeDelete).toHaveBeenNthCalledWith(3, LoginToken, { user: USER_ID, usedAt: null })
+      expect(jest.mocked(em.nativeDelete).mock.invocationCallOrder[2]).toBeLessThan(jest.mocked(em.commit).mock.invocationCallOrder[0])
     },
   )
 

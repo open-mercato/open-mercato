@@ -221,13 +221,27 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(mockRunEvalGate.mock.calls[0][1].cases?.agentId).toBe(AGENT)
     })
 
+    it('accepts an eval-set file with a gate-severity llm_judge assertion while keeping allowJudgeGate opt-in', async () => {
+      mockRunEvalGate.mockResolvedValue(gateResult())
+      const withJudgeGate = {
+        ...sampleFile(),
+        assertions: [sampleFile().assertions[0], { ...sampleFile().assertions[1], severity: 'gate' as const }],
+      }
+      const filePath = writeFile('judge-gate.json', JSON.stringify(withJudgeGate))
+      const code = await run('eval', [...scopeArgs, '--cases', filePath, '--gate', 'true'])
+      expect(code).toBeUndefined()
+      expect(mockRunEvalGate).toHaveBeenCalledTimes(1)
+      expect(mockRunEvalGate.mock.calls[0][1].cases?.assertions[1].severity).toBe('gate')
+      expect(mockRunEvalGate.mock.calls[0][1]).not.toHaveProperty('allowJudgeGate')
+    })
+
     it('exits 2 without running on an invalid file and prints issue codes', async () => {
-      const broken = { ...sampleFile(), assertions: [{ ...sampleFile().assertions[1], severity: 'gate' }] }
+      const broken = { ...sampleFile(), assertions: [{ ...sampleFile().assertions[0], scorerKey: 'no_such_scorer' }] }
       const filePath = writeFile('broken.json', JSON.stringify(broken))
       const code = await run('eval', [...scopeArgs, '--cases', filePath, '--gate', 'true'])
       expect(code).toBe(2)
       expect(mockRunEvalGate).not.toHaveBeenCalled()
-      expect(errors.join('\n')).toContain('[judge_gate_refused] assertions.0.severity')
+      expect(errors.join('\n')).toContain('[unknown_scorer] assertions.0.scorerKey')
     })
 
     it('exits 2 for a file of another agent, a missing file, or a pin conflict', async () => {
@@ -323,16 +337,16 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(parseEvalSetText(stdout.join(''), { format: 'yaml' }).agentId).toBe(AGENT)
     })
 
-    it('downgrades a judge assertion stored with gate severity to warn and warns with its key', async () => {
+    it('preserves gate severity on exported llm_judge assertions without downgrading or warning', async () => {
       mockResolveSnapshotPin.mockResolvedValue({ manifest: dbManifest('gate'), version: 'sha256:current' })
       const outPath = path.join(workDir, 'export.json')
       const code = await run('eval-set', ['export', ...scopeArgs, '--out', outPath])
       expect(code).toBeUndefined()
-      expect(errors.join('\n')).toMatch(/llm_judge assertions cannot gate.*tone/)
+      expect(errors.join('\n')).not.toMatch(/llm_judge assertions cannot gate/)
       const read = readEvalSetFile(outPath)
       expect(read.ok).toBe(true)
       if (!read.ok) return
-      expect(read.file.assertions.find((assertion) => assertion.key === 'tone')?.severity).toBe('warn')
+      expect(read.file.assertions.find((assertion) => assertion.key === 'tone')?.severity).toBe('gate')
       expect(read.file.assertions.find((assertion) => assertion.key === 'schema')?.severity).toBe('gate')
     })
 

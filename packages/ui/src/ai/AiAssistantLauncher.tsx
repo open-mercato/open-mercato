@@ -84,6 +84,11 @@ export interface AiAssistantLauncherAgent {
    * row so operators can see at a glance which assistants can write.
    */
   mutationPolicy?: string | null
+  /**
+   * When `false`, the agent is omitted from the global picker/shortcut while
+   * remaining addressable by `openAiConversation` deep links. Defaults to `true`.
+   */
+  showInLauncher?: boolean
   keywords?: string[]
   suggestions?: AiChatSuggestion[]
 }
@@ -129,6 +134,7 @@ interface AgentsResponse {
     moduleId?: string | null
     mutationPolicy?: string | null
     executionMode?: string | null
+    showInLauncher?: boolean | null
     hasOutputSchema?: boolean | null
     keywords?: string[] | null
     suggestions?: Array<{
@@ -195,6 +201,7 @@ function normalizeAgents(payload: AgentsResponse | null | undefined): AiAssistan
       moduleId: typeof raw.moduleId === 'string' ? raw.moduleId : null,
       mutationPolicy:
         typeof raw.mutationPolicy === 'string' ? raw.mutationPolicy : null,
+      showInLauncher: raw.showInLauncher !== false,
       keywords: Array.isArray(raw.keywords)
         ? raw.keywords.filter((value): value is string => typeof value === 'string' && value.length > 0)
         : [],
@@ -277,6 +284,11 @@ function AiAssistantLauncherContent({
   // double-handle the same ID (guards against re-renders and URL staying unchanged).
   const deepLinkHandledRef = React.useRef<string | null>(null)
 
+  const pickerAgents = React.useMemo(
+    () => agents.filter((agent) => agent.showInLauncher !== false),
+    [agents],
+  )
+
   // Reactively update deepLinkConversationId from the URL so client-side navigation
   // (e.g. clicking a notification while already on the app) is also handled — a
   // mount-only useEffect would miss those transitions since AppShell never remounts.
@@ -307,7 +319,7 @@ function AiAssistantLauncherContent({
       .then((res) => {
         if (cancelled || !res.ok || !res.result) return
         const { agentId } = res.result.conversation
-        const matched = agents.find((a) => a.id === agentId) ?? agents[0]
+        const matched = agents.find((a) => a.id === agentId) ?? pickerAgents[0]
         if (!matched) return
         setActiveAgent(matched)
         setChatOpen(true)
@@ -319,7 +331,7 @@ function AiAssistantLauncherContent({
     return () => {
       cancelled = true
     }
-  }, [deepLinkConversationId, agentsLoaded, agents, router, pathname])
+  }, [deepLinkConversationId, agentsLoaded, agents, pickerAgents, router, pathname])
 
   // Health check — best-effort signal only. We do NOT gate the launcher
   // behind it any more: a flaky / slow / transiently-401 health endpoint on
@@ -405,8 +417,8 @@ function AiAssistantLauncherContent({
   }, [agentsEndpoint, agentsLoaded])
 
   const filteredAgents = React.useMemo(
-    () => agents.filter((agent) => matchesQuery(agent, query)),
-    [agents, query],
+    () => pickerAgents.filter((agent) => matchesQuery(agent, query)),
+    [pickerAgents, query],
   )
 
   // Reset highlight when the filtered set changes; clamp to a valid index.
@@ -426,13 +438,14 @@ function AiAssistantLauncherContent({
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return
+    if (healthy === false || !agentsLoaded || pickerAgents.length === 0) return
     const listener = (event: Event) => {
       setOpenContext(readLauncherOpenDetail((event as CustomEvent<unknown>).detail))
       openPicker()
     }
     window.addEventListener(AI_ASSISTANT_LAUNCHER_OPEN_EVENT, listener)
     return () => window.removeEventListener(AI_ASSISTANT_LAUNCHER_OPEN_EVENT, listener)
-  }, [openPicker])
+  }, [agentsLoaded, healthy, openPicker, pickerAgents.length])
 
   const handleSelectAgent = React.useCallback((agent: AiAssistantLauncherAgent) => {
     // Manual agent selection → discard any pending deep-link so the user gets
@@ -464,7 +477,7 @@ function AiAssistantLauncherContent({
     if (disableGlobalShortcut) return
     if (typeof window === 'undefined') return
     if (healthy !== true) return
-    if (!agentsLoaded || agents.length === 0) return
+    if (!agentsLoaded || pickerAgents.length === 0) return
     const listener = (event: KeyboardEvent) => {
       const isModifier = event.metaKey || event.ctrlKey
       if (!isModifier) return
@@ -476,7 +489,7 @@ function AiAssistantLauncherContent({
     }
     window.addEventListener('keydown', listener)
     return () => window.removeEventListener('keydown', listener)
-  }, [agents.length, agentsLoaded, disableGlobalShortcut, healthy, openPicker])
+  }, [agentsLoaded, disableGlobalShortcut, healthy, openPicker, pickerAgents.length])
 
   const handlePickerKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -554,16 +567,16 @@ function AiAssistantLauncherContent({
   // because the agent is already named in the dialog/dock header.
   const launcherContextItems = React.useMemo<AiChatContextItem[]>(() => openContext?.contextItems ?? [], [openContext])
 
-  // Hide the launcher entirely when no agents are accessible. If agents exist
-  // but providers are not configured, still render the trigger and show a
-  // setup prompt inside the picker.
-  // Treat `healthy === false` (an explicit `{ healthy: false }` body) as a
-  // hard veto so we still hide when the runtime explicitly opts out, but
-  // unknown / pending health does NOT block the agents fetch result.
-  const shouldRender =
+  // Hide the launcher trigger when no picker-visible agents are accessible.
+  // Keep the mounted chat sheet rendered when opened via an `openAiConversation`
+  // deep link (even if all accessible agents have `showInLauncher: false`).
+  const shouldRenderTrigger =
     healthy !== false &&
     agentsLoaded &&
-    agents.length > 0
+    pickerAgents.length > 0
+  const shouldRender =
+    shouldRenderTrigger ||
+    (healthy !== false && chatOpen && activeAgent !== null)
 
   if (!shouldRender) return null
 
@@ -571,37 +584,39 @@ function AiAssistantLauncherContent({
 
   return (
     <>
-      {/* Desktop: rounded rectangle pill matching the global-search trigger
-          (variant=ghost, size=sm, icon + label + ⌘L kbd hint). */}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={openPicker}
-        className={cn('hidden sm:inline-flex items-center gap-2 text-foreground [&_svg]:text-foreground', className)}
-        data-ai-launcher-trigger=""
-        aria-label={triggerLabel}
-        title={triggerLabel}
-      >
-        <AiIcon className="size-4 text-foreground" />
-        <span>{shortLabel}</span>
-        <span className="ml-2 rounded border px-1 text-xs text-muted-foreground">
-          ⌘L
-        </span>
-      </Button>
-      {/* Mobile fallback: icon-only button — same pattern as global search. */}
-      <IconButton
-        type="button"
-        variant="ghost"
-        size="sm"
-        className="sm:hidden text-foreground [&_svg]:text-foreground"
-        onClick={openPicker}
-        aria-label={triggerLabel}
-        data-ai-launcher-trigger-mobile=""
-      >
-        <AiIcon className="size-4 text-foreground" />
-      </IconButton>
-      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+      {shouldRenderTrigger ? (
+        <>
+          {/* Desktop: rounded rectangle pill matching the global-search trigger
+              (variant=ghost, size=sm, icon + label + ⌘L kbd hint). */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={openPicker}
+            className={cn('hidden sm:inline-flex items-center gap-2 text-foreground [&_svg]:text-foreground', className)}
+            data-ai-launcher-trigger=""
+            aria-label={triggerLabel}
+            title={triggerLabel}
+          >
+            <AiIcon className="size-4 text-foreground" />
+            <span>{shortLabel}</span>
+            <span className="ml-2 rounded border px-1 text-xs text-muted-foreground">
+              ⌘L
+            </span>
+          </Button>
+          {/* Mobile fallback: icon-only button — same pattern as global search. */}
+          <IconButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="sm:hidden text-foreground [&_svg]:text-foreground"
+            onClick={openPicker}
+            aria-label={triggerLabel}
+            data-ai-launcher-trigger-mobile=""
+          >
+            <AiIcon className="size-4 text-foreground" />
+          </IconButton>
+          <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
         <DialogContent
           className="sm:max-w-lg p-0 gap-0 overflow-hidden"
           data-ai-launcher-picker=""
@@ -646,7 +661,7 @@ function AiAssistantLauncherContent({
               <AiProviderSetupPanel t={t} />
             ) : filteredAgents.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-muted-foreground">
-                {agents.length === 0 ? noneText : emptyText}
+                {pickerAgents.length === 0 ? noneText : emptyText}
               </div>
             ) : (
               filteredAgents.map((agent, index) => {
@@ -732,6 +747,8 @@ function AiAssistantLauncherContent({
           ) : null}
         </DialogContent>
       </Dialog>
+        </>
+      ) : null}
       <Dialog open={chatOpen} onOpenChange={(open) => {
         setChatOpen(open)
         if (!open) {

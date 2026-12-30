@@ -208,6 +208,10 @@ export interface SearchTokenProvider {
   prepareReadContext(db: SearchTokenDbExecutor, input: PrepareSearchTokenReadInput): Promise<SearchTokenReadContext>
   hasTokens(db: SearchTokenDbExecutor, input: SearchTokenPresenceInput): Promise<boolean>
   buildPositiveSubquery(eb: ExpressionBuilder<any, any>, input: SearchTokenSubqueryInput): BuildSearchTokensSubqueryResult
+  buildMultiFieldPositiveSubquery?(
+    eb: SearchTokenDynamicExpressionBuilder,
+    input: SearchTokenMultiFieldSubqueryInput,
+  ): BuildSearchTokensSubqueryResult
   buildPositivePredicate(eb: ExpressionBuilder<any, any>, input: SearchTokenPredicateInput): RawBuilder<boolean>
   buildExclusionPredicate(input: SearchTokenExclusionInput): RawBuilder<boolean>
   findEntityIds(db: SearchTokenDbExecutor, input: LogicalTokenLookupInput): Promise<SearchTokenLookupResult>
@@ -255,6 +259,8 @@ Compile `buildPositiveSubquery` (backing `tokenLookup.ts`'s exported `buildSearc
 Keep `TokenSearchStrategy`, the `tokens` strategy ID, existing facade imports and exports in `packages/shared/src/lib/search/{tokenLookup,availability,dictionary,storageMode}.ts` (preserving `<DB = SearchTokenDictionaryDatabase>` generics in `dictionary.ts` and `isSearchFilterOp`/`hasSearchFilter` exports in `availability.ts`), established DI keys, all HTTP response shapes, the 6 `mercato query_index search-tokens:*` commands, and lifecycle events (`query_index.search_token.swapped`, `query_index.search_token.rekeyed`). Document the package ownership and registration API in `apps/docs/docs/architecture/infrastructure-providers.mdx` and `packages/create-app/agentic/guides/infrastructure-providers.md` (with lockstep updates to `source-link-inventory.json` and `source-link-inventory.test.ts` when linking the new `src/providers/` file).
 
 ## 📝 Migration & Backward Compatibility
+
+Hoisted multi-field `$or` search-token prefiltering extends `SearchTokenProvider` (contract version `1`) with an additive optional method `buildMultiFieldPositiveSubquery?(eb, input: SearchTokenMultiFieldSubqueryInput)` alongside the `supportsMultiFieldSearchTokenSubquery()` and `buildMultiFieldSearchTokensSubquery()` helpers in `@open-mercato/shared/lib/search/tokenLookup`. The existing single-field `SearchTokenSubqueryInput` (`field: string`), `buildPositiveSubquery`, `buildSearchTokensSubquery`, and `buildSearchTokensInPredicate` contracts remain unchanged. `@open-mercato/search-token-provider-postgres` implements `buildMultiFieldPositiveSubquery` (using `field = any($ids::int[])` / `field in (...)` and `GROUP BY entity_id, field` for multi-word queries so cross-field token mixing cannot occur). Existing contract-version-1 providers that omit `buildMultiFieldPositiveSubquery` require no changes: `supportsMultiFieldSearchTokenSubquery()` returns `false`, `buildMultiFieldSearchTokensSubquery()` returns `null`, and `HybridQueryEngine` falls back automatically to per-branch single-field `$or` compilation, preserving matches on every `$or` branch.
 
 The deal board can supply an internal ID reader for a scoped single-source lookup. The built-in provider hands the existing parameterized select to that reader for use in a bounded batch on the same executor and visibility scope. Each reader falls back to its original execution if a batch fails, preserving its own retry behavior. The deal board reuses search definitions within the request and keeps stage filters and candidate limits separate. Regression coverage verifies a single statement for three scoped candidate reads and preserves tenant and organization bindings in the token select.
 
@@ -394,6 +400,8 @@ None.
 - **Fully compliant**: Approved — ready for implementation once `#11893` lands.
 
 ## Changelog
+
+- 2026-12-28 — Added optional `SearchTokenProvider.buildMultiFieldPositiveSubquery?` (`SearchTokenMultiFieldSubqueryInput`) and `tokenLookup` helpers (`supportsMultiFieldSearchTokenSubquery`, `buildMultiFieldSearchTokensSubquery`) for hoisted homogeneous `$or` semi-join prefiltering, preserving `SearchTokenSubqueryInput` unchanged and falling back to per-branch single-field compilation for legacy v1 providers.
 
 - 2026-12-19 — Batch scoped deal board candidate ID reads and single-source token lookups through the existing query engines and PostgreSQL token provider.
 

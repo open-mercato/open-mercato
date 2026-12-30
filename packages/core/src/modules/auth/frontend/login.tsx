@@ -28,6 +28,22 @@ import { LoginBrandPanel } from '@open-mercato/core/modules/auth/components/Logi
 import type { TenantBranding } from '@open-mercato/shared/lib/branding/projection'
 import { SESSION_CHECK_UNAVAILABLE_REASON } from '../lib/sessionCheckUnavailable'
 import { withTenantHintPath } from '../lib/tenantHint'
+import { stripBasePath, withBasePath } from '@open-mercato/shared/lib/url/basePath'
+
+function toAppRouterRedirectTarget(target: string): string {
+  if (typeof window !== 'undefined') {
+    try {
+      const parsed = new URL(target, window.location.origin)
+      if (parsed.origin === window.location.origin) {
+        return `${stripBasePath(parsed.pathname)}${parsed.search}${parsed.hash}`
+      }
+      return target
+    } catch {
+      return stripBasePath(target)
+    }
+  }
+  return stripBasePath(target)
+}
 
 /**
  * The tenant hint that survives an in-app bounce back to a bare `/login`.
@@ -280,7 +296,7 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
             // fall back to /backend
           }
         }
-        router.replace(destination)
+        router.replace(toAppRouterRedirectTarget(destination))
       } catch {
         // ignore — leave login form usable on network failure
       }
@@ -403,13 +419,13 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
       if (requiredRoles.length) form.set('requireRole', requiredRoles.join(','))
       const redirectParam = searchParams.get('redirect')
       if (redirectParam) form.set('redirect', redirectParam)
-      const res = await fetch('/api/auth/login', { method: 'POST', body: form })
+      const res = await fetch(withBasePath('/api/auth/login'), { method: 'POST', body: form })
       if (res.redirected) {
         clearAllOperations()
         clearAllPerspectiveState()
         notifyAuthIdentityChange()
         // NextResponse.redirect from API
-        router.replace(res.url)
+        router.replace(toAppRouterRedirectTarget(res.url))
         return
       }
       if (!res.ok) {
@@ -468,7 +484,7 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
       clearAllPerspectiveState()
       notifyAuthIdentityChange()
       if (data && typeof data.redirect === 'string' && data.redirect.length > 0) {
-        router.replace(data.redirect)
+        router.replace(toAppRouterRedirectTarget(data.redirect))
       }
     } catch (err: unknown) {
       // Handle any errors thrown (e.g., network errors or thrown exceptions)
