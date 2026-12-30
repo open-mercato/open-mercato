@@ -1725,6 +1725,12 @@ function buildRepoIndex(): RepoIndex {
   const exportedStrings = new Map<string, Map<string, string>>()
   const exportedStringMaps = new Map<string, Map<string, Map<string, string>>>()
   const exportedStringArrays = new Map<string, Map<string, string[]>>()
+  const pendingReExports: Array<{
+    file: string
+    exportName: string
+    sourceFile: string
+    sourceName: string
+  }> = []
 
   // Pass 0: index exported string constants, string maps, and string arrays
   for (const file of sourceFiles) {
@@ -1738,8 +1744,25 @@ function buildRepoIndex(): RepoIndex {
       file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
     )
     const localConsts = new Map<string, ts.Expression>()
+    const localImports = new Map<string, { sourceFile: string; sourceName: string }>()
     for (const stmt of sf.statements) {
-      if (ts.isVariableStatement(stmt)) {
+      if (
+        ts.isImportDeclaration(stmt) &&
+        ts.isStringLiteral(stmt.moduleSpecifier) &&
+        stmt.importClause?.namedBindings &&
+        ts.isNamedImports(stmt.importClause.namedBindings)
+      ) {
+        const target = resolveImportPath(file, stmt.moduleSpecifier.text, fileSet)
+        if (target) {
+          for (const el of stmt.importClause.namedBindings.elements) {
+            if (el.isTypeOnly) continue
+            localImports.set(el.name.text, {
+              sourceFile: target,
+              sourceName: (el.propertyName ?? el.name).text,
+            })
+          }
+        }
+      } else if (ts.isVariableStatement(stmt)) {
         for (const decl of stmt.declarationList.declarations) {
           if (ts.isIdentifier(decl.name) && decl.initializer) {
             const init = unwrap(decl.initializer)
@@ -1793,21 +1816,91 @@ function buildRepoIndex(): RepoIndex {
       } else if (
         ts.isExportDeclaration(stmt) &&
         !stmt.isTypeOnly &&
-        !stmt.moduleSpecifier &&
         stmt.exportClause &&
         ts.isNamedExports(stmt.exportClause)
       ) {
-        for (const el of stmt.exportClause.elements) {
-          if (el.isTypeOnly) continue
-          const localName = (el.propertyName ?? el.name).text
-          const init = localConsts.get(localName)
-          if (init) indexExportedBinding(el.name.text, init)
+        if (stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)) {
+          const target = resolveImportPath(file, stmt.moduleSpecifier.text, fileSet)
+          if (target) {
+            for (const el of stmt.exportClause.elements) {
+              if (el.isTypeOnly) continue
+              pendingReExports.push({
+                file,
+                exportName: el.name.text,
+                sourceFile: target,
+                sourceName: (el.propertyName ?? el.name).text,
+              })
+            }
+          }
+        } else if (!stmt.moduleSpecifier) {
+          for (const el of stmt.exportClause.elements) {
+            if (el.isTypeOnly) continue
+            const localName = (el.propertyName ?? el.name).text
+            const init = localConsts.get(localName)
+            if (init) {
+              indexExportedBinding(el.name.text, init)
+            } else {
+              const imported = localImports.get(localName)
+              if (imported) {
+                pendingReExports.push({
+                  file,
+                  exportName: el.name.text,
+                  sourceFile: imported.sourceFile,
+                  sourceName: imported.sourceName,
+                })
+              }
+            }
+          }
         }
       }
     }
     if (sMap.size > 0) exportedStrings.set(file, sMap)
     if (oMap.size > 0) exportedStringMaps.set(file, oMap)
     if (aMap.size > 0) exportedStringArrays.set(file, aMap)
+  }
+
+  // Resolve chained re-exports (e.g. `import { X } from './a'; export { X }` or `export { X } from './a'`)
+  for (let round = 0; round < 4; round += 1) {
+    let changed = false
+    for (const entry of pendingReExports) {
+      const strVal = exportedStrings.get(entry.sourceFile)?.get(entry.sourceName)
+      if (strVal !== undefined) {
+        let dest = exportedStrings.get(entry.file)
+        if (!dest) {
+          dest = new Map<string, string>()
+          exportedStrings.set(entry.file, dest)
+        }
+        if (!dest.has(entry.exportName)) {
+          dest.set(entry.exportName, strVal)
+          changed = true
+        }
+      }
+      const mapVal = exportedStringMaps.get(entry.sourceFile)?.get(entry.sourceName)
+      if (mapVal !== undefined) {
+        let dest = exportedStringMaps.get(entry.file)
+        if (!dest) {
+          dest = new Map<string, Map<string, string>>()
+          exportedStringMaps.set(entry.file, dest)
+        }
+        if (!dest.has(entry.exportName)) {
+          dest.set(entry.exportName, mapVal)
+          changed = true
+        }
+      }
+      const arrVal = exportedStringArrays.get(entry.sourceFile)?.get(entry.sourceName)
+      if (arrVal !== undefined) {
+        let dest = exportedStringArrays.get(entry.file)
+        if (!dest) {
+          dest = new Map<string, string[]>()
+          exportedStringArrays.set(entry.file, dest)
+        }
+        if (!dest.has(entry.exportName)) {
+          dest.set(entry.exportName, arrVal)
+          changed = true
+        }
+      }
+    }
+    if (!changed) break
   }
 
   // Pass 1: collect all declared ACL features across workspace
