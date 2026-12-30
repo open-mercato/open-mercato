@@ -133,6 +133,14 @@
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
     },
+    "./lib/embedded/mode": {
+      "types": "./src/lib/embedded/mode.ts",
+      "default": "./dist/lib/embedded/mode.js"
+    },
+    "./lib/url/basePath": {
+      "types": "./src/lib/url/basePath.ts",
+      "default": "./dist/lib/url/basePath.js"
+    },
     "./lib/url/meetingEntryPoint": {
       "types": "./src/lib/url/meetingEntryPoint.ts",
       "default": "./dist/lib/url/meetingEntryPoint.js"
@@ -285,7 +293,7 @@
     "rate-limiter-flexible": "^11.2.0",
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
-    "sanitize-html": "2.18.1",
+    "sanitize-html": "2.18.2",
     "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"

@@ -1,5 +1,5 @@
 import { EntityManager, LockMode, type FilterQuery, type RequiredEntityData } from '@mikro-orm/postgresql'
-import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
+import { LoginToken, User, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
@@ -567,6 +567,7 @@ export class ScimService {
     await this.setUserActiveInTransaction(txEm, userId, scope, false)
     const sessionWhere: FilterQuery<Session> = { user: userId }
     await txEm.nativeDelete(Session, sessionWhere)
+    await txEm.nativeDelete(LoginToken, { user: userId, usedAt: null })
     const apiKeyTenantId = resolvedTenantId ?? scope.tenantId ?? null
     if (apiKeyTenantId && await isApiKeysModuleAvailable(txEm)) {
       const { deleteSessionApiKeysForUser } = await import('@open-mercato/core/modules/api_keys/lib/privacy')
