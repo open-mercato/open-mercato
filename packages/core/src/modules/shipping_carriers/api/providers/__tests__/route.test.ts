@@ -12,8 +12,10 @@ const userId = '55555555-5555-4555-8555-555555555555'
 type MockAuth = {
   sub?: string | null
   tenantId?: string | null
+  actorTenantId?: string | null
   orgId?: string | null
   isSuperAdmin?: boolean
+  isApiKey?: boolean
 } | null
 
 let authValue: MockAuth = { sub: userId, tenantId, orgId: homeOrgId }
@@ -380,6 +382,7 @@ describe('GET /api/shipping-carriers/providers', () => {
   })
 
   it('fails closed with 403 and reports telemetry error when loadAcl throws', async () => {
+    authValue = { sub: userId, tenantId, orgId: homeOrgId, isSuperAdmin: true }
     loadAclMock.mockRejectedValueOnce(new Error('RBAC backend unavailable'))
 
     const res = await GET(buildRequest())
@@ -391,6 +394,25 @@ describe('GET /api/shipping-carriers/providers', () => {
         code: 'shipping_carriers.providers.acl_load_failed',
       }),
     )
+    expect(listShippingAdaptersMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 503 with Retry-After on transient DB error during loadAcl or feature check', async () => {
+    const transientErr = Object.assign(new Error('connection terminated unexpectedly'), { code: '57P01' })
+    authValue = { sub: userId, tenantId, orgId: homeOrgId, isSuperAdmin: true }
+    loadAclMock.mockRejectedValueOnce(transientErr)
+
+    const aclRes = await GET(buildRequest())
+    expect(aclRes.status).toBe(503)
+    expect(aclRes.headers.get('retry-after')).toBe('2')
+    expect(listShippingAdaptersMock).not.toHaveBeenCalled()
+
+    authValue = { sub: userId, tenantId, orgId: homeOrgId }
+    userHasAllFeaturesMock.mockRejectedValueOnce(transientErr)
+
+    const featureRes = await GET(buildRequest())
+    expect(featureRes.status).toBe(503)
+    expect(featureRes.headers.get('retry-after')).toBe('2')
     expect(listShippingAdaptersMock).not.toHaveBeenCalled()
   })
 
@@ -409,15 +431,134 @@ describe('GET /api/shipping-carriers/providers', () => {
     expect(listShippingAdaptersMock).not.toHaveBeenCalled()
   })
 
-  it('uses dispatcher-provided ctx.auth without re-resolving getAuthFromRequest', async () => {
-    const res = await GET(buildRequest(), {
+  it('uses dispatcher-provided ctx.auth without re-resolving getAuthFromRequest (including null auth)', async () => {
+    const okRes = await GET(buildRequest(), {
       auth: { sub: userId, tenantId, orgId: homeOrgId, roles: [] },
     })
-    expect(res.status).toBe(200)
+    expect(okRes.status).toBe(200)
     expect(getAuthFromRequestMock).not.toHaveBeenCalled()
-    expect(await res.json()).toEqual({
+    expect(await okRes.json()).toEqual({
       providers: [{ providerKey: 'mock_carrier' }, { providerKey: 'inpost' }],
     })
+
+    const unauthRes = await GET(buildRequest(), { auth: null })
+    expect(unauthRes.status).toBe(401)
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+  })
+
+  it('handles malformed cookie scope with 422 and expires cookie on GET without treating it as 403', async () => {
+    scopeValue = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: null,
+      tenantId,
+      selectionRejected: true,
+    }
+
+    const res = await GET(buildRequest('GET'))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(listShippingAdaptersMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without set-cookie on non-GET method when selection is rejected', async () => {
+    scopeValue = {
+      selectedId: null,
+      filterIds: [homeOrgId],
+      allowedIds: [homeOrgId],
+      tenantId,
+      selectionRejected: true,
+    }
+
+    const res = await GET(buildRequest('HEAD'))
+    expect(res.status).toBe(422)
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(listShippingAdaptersMock).not.toHaveBeenCalled()
+  })
+
+  it('authorizes api_key subjects in their resolved organization scope', async () => {
+    const apiKeySub = `api_key:${userId}`
+    authValue = { sub: apiKeySub, tenantId, orgId: homeOrgId, isApiKey: true }
+    scopeValue = {
+      selectedId: selectedOrgId,
+      filterIds: [selectedOrgId],
+      allowedIds: [selectedOrgId],
+      tenantId,
+    }
+
+    const res = await GET(buildRequest())
+    expect(res.status).toBe(200)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(apiKeySub, ['shipping_carriers.manage'], {
+      tenantId,
+      organizationId: selectedOrgId,
+    })
+  })
+
+  it('verifies concrete candidate organizations rather than null when multiple live orgs are in scope', async () => {
+    authValue = { sub: userId, tenantId, orgId: null }
+    scopeValue = {
+      selectedId: null,
+      filterIds: [homeOrgId, selectedOrgId],
+      allowedIds: [homeOrgId, selectedOrgId],
+      tenantId,
+    }
+    featuresByOrg = {
+      [homeOrgId]: ['shipping_carriers.view'],
+      [selectedOrgId]: ['shipping_carriers.view'],
+    }
+
+    const deniedRes = await GET(buildRequest())
+    expect(deniedRes.status).toBe(403)
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['shipping_carriers.manage'], {
+      tenantId,
+      organizationId: homeOrgId,
+    })
+    expect(userHasAllFeaturesMock).toHaveBeenCalledWith(userId, ['shipping_carriers.manage'], {
+      tenantId,
+      organizationId: selectedOrgId,
+    })
+    expect(userHasAllFeaturesMock).not.toHaveBeenCalledWith(userId, ['shipping_carriers.manage'], {
+      tenantId,
+      organizationId: null,
+    })
+
+    featuresByOrg = {
+      [homeOrgId]: ['shipping_carriers.view'],
+      [selectedOrgId]: ['shipping_carriers.manage'],
+    }
+    const allowedRes = await GET(buildRequest())
+    expect(allowedRes.status).toBe(200)
+  })
+
+  it('fails closed with 401 when loadAcl is missing for a tenantless superadmin claim', async () => {
+    authValue = { sub: userId, tenantId: null, orgId: null, isSuperAdmin: true }
+    rbacServiceMock.loadAcl = undefined
+    scopeValue = {
+      selectedId: selectedOrgId,
+      filterIds: [selectedOrgId],
+      allowedIds: [selectedOrgId],
+      tenantId: otherTenantId,
+    }
+
+    const res = await GET(buildRequest())
+    expect(res.status).toBe(401)
+    expect(listShippingAdaptersMock).not.toHaveBeenCalled()
+  })
+
+  it('uses actorTenantId when verifying cross-tenant superadmin ACL', async () => {
+    authValue = { sub: userId, tenantId: otherTenantId, actorTenantId: tenantId, orgId: null, isSuperAdmin: true }
+    isSuperAdminAcl = true
+    scopeValue = {
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: otherTenantId,
+    }
+
+    const res = await GET(buildRequest())
+    expect(res.status).toBe(200)
+    expect(loadAclMock).toHaveBeenCalledWith(userId, { tenantId, organizationId: null })
   })
 
   it('fails closed with 403 when rbacService lacks userHasAllFeatures', async () => {

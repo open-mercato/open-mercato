@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -63,9 +64,15 @@ function isOrganizationOutsideScope(organizationId: string | null, scope: Organi
   )
 }
 
+function resolveCandidateOrganizationIds(scope: OrganizationScope): string[] | null {
+  if (Array.isArray(scope.filterIds)) return scope.filterIds
+  if (Array.isArray(scope.allowedIds)) return scope.allowedIds
+  return null
+}
+
 export const metadata = {
   path: '/shipping-carriers/providers',
-  GET: { requireAuth: true, requireFeatures: [...REQUIRED_FEATURES] },
+  GET: { requireAuth: true, requireFeatures: ['shipping_carriers.manage'] },
 }
 
 export async function GET(req: Request, ctx?: { auth?: AuthContext }) {
@@ -85,7 +92,8 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext }) {
     request: req,
   })
   const scopeOrganizationId = deriveScopeOrganizationId(organizationScope)
-  const aclTenantId = auth.tenantId ?? organizationScope.tenantId ?? null
+  const actorTenantId = (auth as { actorTenantId?: string | null }).actorTenantId ?? auth.tenantId ?? null
+  const aclTenantId = actorTenantId ?? organizationScope.tenantId ?? null
   const aclOrganizationId =
     organizationScope.tenantId !== null
     && aclTenantId !== null
@@ -109,8 +117,13 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext }) {
     )
   }
 
+  const needsSuperAdminVerification =
+    auth.isSuperAdmin === true
+    || !auth.tenantId
+    || (organizationScope.tenantId !== null && organizationScope.tenantId !== auth.tenantId)
+
   let actorIsSuperAdmin = false
-  if (typeof rbacService?.loadAcl === 'function') {
+  if (needsSuperAdminVerification && typeof rbacService?.loadAcl === 'function') {
     try {
       const acl = await rbacService.loadAcl(auth.sub, {
         tenantId: aclTenantId,
@@ -123,6 +136,12 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext }) {
         module: 'shipping_carriers',
         code: 'shipping_carriers.providers.acl_load_failed',
       })
+      if (isTransientDbError(err)) {
+        return NextResponse.json(
+          { error: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
+          { status: 503, headers: { 'retry-after': '2' } },
+        )
+      }
       return NextResponse.json(
         { error: translate('api.errors.forbidden', 'Forbidden') },
         { status: 403 },
@@ -199,16 +218,42 @@ export async function GET(req: Request, ctx?: { auth?: AuthContext }) {
 
   let allowed = false
   try {
-    allowed = await rbacService.userHasAllFeatures(auth.sub, [...REQUIRED_FEATURES], {
-      tenantId: effectiveTenantId,
-      organizationId: scopeOrganizationId,
-    })
+    if (scopeOrganizationId !== null) {
+      allowed = await rbacService.userHasAllFeatures(auth.sub, [...REQUIRED_FEATURES], {
+        tenantId: effectiveTenantId,
+        organizationId: scopeOrganizationId,
+      })
+    } else {
+      const candidateOrgIds = resolveCandidateOrganizationIds(organizationScope)
+      if (candidateOrgIds === null) {
+        allowed = await rbacService.userHasAllFeatures(auth.sub, [...REQUIRED_FEATURES], {
+          tenantId: effectiveTenantId,
+          organizationId: null,
+        })
+      } else {
+        for (const candidateOrgId of candidateOrgIds) {
+          if (await rbacService.userHasAllFeatures(auth.sub, [...REQUIRED_FEATURES], {
+            tenantId: effectiveTenantId,
+            organizationId: candidateOrgId,
+          })) {
+            allowed = true
+            break
+          }
+        }
+      }
+    }
   } catch (err) {
     logger.warn('Failed to verify feature access for shipping providers', { err })
     getTelemetryRuntime()?.reportError(err, {
       module: 'shipping_carriers',
       code: 'shipping_carriers.providers.feature_check_failed',
     })
+    if (isTransientDbError(err)) {
+      return NextResponse.json(
+        { error: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable') },
+        { status: 503, headers: { 'retry-after': '2' } },
+      )
+    }
     return NextResponse.json(
       { error: translate('api.errors.forbidden', 'Forbidden') },
       { status: 403 },
@@ -242,6 +287,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden or empty organization scope', schema: errorSchema },
         { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
+        { status: 503, description: 'Service temporarily unavailable', schema: errorSchema },
       ],
     },
   },

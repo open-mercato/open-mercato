@@ -1,18 +1,22 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { expect, test, type APIResponse } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  apiRequest,
+  getAuthToken,
+  withCredentialIsolatedRequest,
+} from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
+  createOrganizationFixture,
   createRoleFixture,
   createUserFixture,
+  deleteOrganizationIfExists,
   deleteRoleIfExists,
   deleteUserIfExists,
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
   clearUserHomeOrganization,
-  createOrganizationInDb,
-  deleteOrganizationInDb,
   deleteUserAclInDb,
   setUserAclInDb,
 } from '@open-mercato/core/helpers/integration/dbFixtures'
@@ -42,20 +46,22 @@ function hasExpiredSelectedOrgCookie(response: APIResponse): boolean {
  * - Authorized multi-org actor succeeds in a non-home selected org (orgB)
  * - Floating actor (auth.orgId = null) succeeds in an authorized selected org (orgB)
  * - Unrestricted tenant-wide actor and superadmin succeed with om_selected_org=__all__ and valid org
- * - Cross-org / stale nonexistent om_selected_org returns 422 organization_selection_invalid
+ * - Cross-org, stale nonexistent, or malformed om_selected_org returns 422 organization_selection_invalid
  *   and expires om_selected_org cookie on GET (including for superadmin)
  * - Explicitly empty organization scope (organizations: []) returns 403 without clearing cookie
- * - Feature-scope-restricted actor (shipping_carriers.manage in orgA, shipping_carriers.view in orgB)
- *   succeeds in orgA and returns 403 in orgB without clearing cookie
+ * - Feature-scope-restricted actor (home orgB with shipping_carriers.view, non-home orgA with
+ *   shipping_carriers.manage) succeeds in orgA and returns 403 in orgB and under __all__ without clearing cookie
  * - Caller holding only shipping_carriers.view receives 403
- * - Unauthenticated caller receives 401
+ * - Unauthenticated caller receives 401 in a cookie-isolated request context
  */
 test.describe('TC-SHIP-024: shipping carriers providers authorized organization scope', () => {
   test.describe.configure({ timeout: 180_000 })
 
   test('enforces authorized selected org, __all__, 422 invalid selection, and 403 empty/feature scope', async ({ request }) => {
-    const superadminToken = await getAuthToken(request, 'superadmin')
+    const superadminToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, 'superadmin'))
     const { tenantId } = getTokenContext(superadminToken)
+    expect(tenantId, 'superadmin token should include tenantId').toBeTruthy()
+
     const stamp = randomUUID()
     const password = `Aa1!${randomBytes(16).toString('hex')}`
 
@@ -63,6 +69,10 @@ test.describe('TC-SHIP-024: shipping carriers providers authorized organization 
     const createdRoleIds: string[] = []
     const createdUserIds: string[] = []
     const userAclCleanupIds: string[] = []
+
+    async function loginIsolated(email: string): Promise<string> {
+      return withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
+    }
 
     async function createRole(
       label: string,
@@ -103,16 +113,25 @@ test.describe('TC-SHIP-024: shipping carriers providers authorized organization 
       roles: string[],
     ): Promise<{ id: string; token: string }> {
       const { id, email } = await createUserOnly(label, organizationId, roles)
-      const token = await getAuthToken(request, email, password)
+      const token = await loginIsolated(email)
       return { id, token }
     }
 
     try {
-      const orgA = await createOrganizationInDb({ name: `TC-SHIP-024 Org A ${stamp}`, tenantId })
+      const orgA = await createOrganizationFixture(request, superadminToken, {
+        name: `TC-SHIP-024 Org A ${stamp}`,
+        tenantId,
+      })
       createdOrgIds.push(orgA)
-      const orgB = await createOrganizationInDb({ name: `TC-SHIP-024 Org B ${stamp}`, tenantId })
+      const orgB = await createOrganizationFixture(request, superadminToken, {
+        name: `TC-SHIP-024 Org B ${stamp}`,
+        tenantId,
+      })
       createdOrgIds.push(orgB)
-      const orgC = await createOrganizationInDb({ name: `TC-SHIP-024 Org C ${stamp}`, tenantId })
+      const orgC = await createOrganizationFixture(request, superadminToken, {
+        name: `TC-SHIP-024 Org C ${stamp}`,
+        tenantId,
+      })
       createdOrgIds.push(orgC)
 
       const multiOrgManageRoleId = await createRole('multi-org-manage', {
@@ -138,7 +157,7 @@ test.describe('TC-SHIP-024: shipping carriers providers authorized organization 
 
       const multiOrgUser = await createUser('multi-org', orgA, [multiOrgManageRoleId])
       const unrestrictedUser = await createUser('unrestricted', orgA, [unrestrictedManageRoleId])
-      const featureScopedUser = await createUser('feature-scoped', orgA, [
+      const featureScopedUser = await createUser('feature-scoped', orgB, [
         featureOrgAManageRoleId,
         featureOrgBViewRoleId,
       ])
@@ -146,7 +165,8 @@ test.describe('TC-SHIP-024: shipping carriers providers authorized organization 
 
       const floatingUserRecord = await createUserOnly('floating', orgA, [multiOrgManageRoleId])
       await clearUserHomeOrganization(floatingUserRecord.id)
-      const floatingToken = await getAuthToken(request, floatingUserRecord.email, password)
+      const floatingToken = await loginIsolated(floatingUserRecord.email)
+      expect(getTokenContext(floatingToken).organizationId, 'floating user JWT should omit home orgId').toBe('')
 
       const emptyScopeUserRecord = await createUserOnly('empty-scope', orgA, [multiOrgManageRoleId])
       await setUserAclInDb({
@@ -156,133 +176,172 @@ test.describe('TC-SHIP-024: shipping carriers providers authorized organization 
         organizations: [],
       })
       userAclCleanupIds.push(emptyScopeUserRecord.id)
-      const emptyScopeToken = await getAuthToken(request, emptyScopeUserRecord.email, password)
+      const emptyScopeToken = await loginIsolated(emptyScopeUserRecord.email)
 
       const nonexistentOrgId = randomUUID()
 
-      // 1. Multi-org user succeeds in authorized non-home orgB, gets 422 on out-of-scope orgC / stale org
-      const multiOrgBRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: multiOrgUser.token,
-        selectedOrgId: orgB,
-      })
-      expect(multiOrgBRes.status(), 'GET with authorized non-home orgB should return 200').toBe(200)
-      const multiOrgBBody = await readJsonSafe<{ providers?: Array<{ providerKey: string }> }>(multiOrgBRes)
-      expect(Array.isArray(multiOrgBBody?.providers)).toBe(true)
+      // 1. Multi-org user succeeds in authorized non-home orgB, gets 422 on out-of-scope, stale, and malformed orgs
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const multiOrgBRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: multiOrgUser.token,
+          selectedOrgId: orgB,
+        })
+        expect(multiOrgBRes.status(), 'GET with authorized non-home orgB should return 200').toBe(200)
+        const multiOrgBBody = await readJsonSafe<{ providers?: Array<{ providerKey: string }> }>(multiOrgBRes)
+        expect(Array.isArray(multiOrgBBody?.providers)).toBe(true)
 
-      const multiOrgCRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: multiOrgUser.token,
-        selectedOrgId: orgC,
-      })
-      expect(multiOrgCRes.status(), 'GET with unauthorized orgC should return 422').toBe(422)
-      expect((await readJsonSafe<{ code?: string }>(multiOrgCRes))?.code).toBe('organization_selection_invalid')
-      expect(hasExpiredSelectedOrgCookie(multiOrgCRes)).toBe(true)
+        const multiOrgCRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: multiOrgUser.token,
+          selectedOrgId: orgC,
+        })
+        expect(multiOrgCRes.status(), 'GET with unauthorized orgC should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(multiOrgCRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(multiOrgCRes)).toBe(true)
 
-      const multiOrgStaleRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: multiOrgUser.token,
-        selectedOrgId: nonexistentOrgId,
-      })
-      expect(multiOrgStaleRes.status(), 'GET with stale org should return 422').toBe(422)
-      expect((await readJsonSafe<{ code?: string }>(multiOrgStaleRes))?.code).toBe('organization_selection_invalid')
-      expect(hasExpiredSelectedOrgCookie(multiOrgStaleRes)).toBe(true)
+        const multiOrgStaleRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: multiOrgUser.token,
+          selectedOrgId: nonexistentOrgId,
+        })
+        expect(multiOrgStaleRes.status(), 'GET with stale org should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(multiOrgStaleRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(multiOrgStaleRes)).toBe(true)
 
-      // 2. Floating user (auth.orgId = null) succeeds in authorized orgB, gets 422 on out-of-scope orgC
-      const floatingOrgBRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: floatingToken,
-        selectedOrgId: orgB,
+        const multiOrgMalformedRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: multiOrgUser.token,
+          selectedOrgId: 'not-a-uuid',
+        })
+        expect(multiOrgMalformedRes.status(), 'GET with malformed org cookie should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(multiOrgMalformedRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(multiOrgMalformedRes)).toBe(true)
       })
-      expect(floatingOrgBRes.status(), 'GET for floating user in authorized orgB should return 200').toBe(200)
-      const floatingOrgBBody = await readJsonSafe<{ providers?: Array<{ providerKey: string }> }>(floatingOrgBRes)
-      expect(Array.isArray(floatingOrgBBody?.providers)).toBe(true)
 
-      const floatingOrgCRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: floatingToken,
-        selectedOrgId: orgC,
-      })
-      expect(floatingOrgCRes.status(), 'GET for floating user in unauthorized orgC should return 422').toBe(422)
-      expect((await readJsonSafe<{ code?: string }>(floatingOrgCRes))?.code).toBe('organization_selection_invalid')
-      expect(hasExpiredSelectedOrgCookie(floatingOrgCRes)).toBe(true)
+      // 2. Floating user (auth.orgId = null) succeeds in authorized orgB, gets 422 on out-of-scope orgC / malformed org
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const floatingOrgBRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: floatingToken,
+          selectedOrgId: orgB,
+        })
+        expect(floatingOrgBRes.status(), 'GET for floating user in authorized orgB should return 200').toBe(200)
+        const floatingOrgBBody = await readJsonSafe<{ providers?: Array<{ providerKey: string }> }>(floatingOrgBRes)
+        expect(Array.isArray(floatingOrgBBody?.providers)).toBe(true)
 
-      // 3. Unrestricted tenant-wide user succeeds with __all__ and orgB, gets 422 on stale org
-      const unrestrictedAllRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: unrestrictedUser.token,
-        selectedOrgId: '__all__',
-      })
-      expect(unrestrictedAllRes.status(), 'GET with __all__ for unrestricted user should return 200').toBe(200)
+        const floatingOrgCRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: floatingToken,
+          selectedOrgId: orgC,
+        })
+        expect(floatingOrgCRes.status(), 'GET for floating user in unauthorized orgC should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(floatingOrgCRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(floatingOrgCRes)).toBe(true)
 
-      const unrestrictedOrgBRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: unrestrictedUser.token,
-        selectedOrgId: orgB,
+        const floatingMalformedRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: floatingToken,
+          selectedOrgId: 'not-a-uuid',
+        })
+        expect(floatingMalformedRes.status(), 'GET for floating user with malformed org cookie should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(floatingMalformedRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(floatingMalformedRes)).toBe(true)
       })
-      expect(unrestrictedOrgBRes.status(), 'GET with orgB for unrestricted user should return 200').toBe(200)
 
-      const unrestrictedStaleRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: unrestrictedUser.token,
-        selectedOrgId: nonexistentOrgId,
+      // 3. Unrestricted tenant-wide user succeeds with __all__ and orgB, gets 422 on stale / malformed org
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const unrestrictedAllRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: unrestrictedUser.token,
+          selectedOrgId: '__all__',
+        })
+        expect(unrestrictedAllRes.status(), 'GET with __all__ for unrestricted user should return 200').toBe(200)
+
+        const unrestrictedOrgBRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: unrestrictedUser.token,
+          selectedOrgId: orgB,
+        })
+        expect(unrestrictedOrgBRes.status(), 'GET with orgB for unrestricted user should return 200').toBe(200)
+
+        const unrestrictedStaleRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: unrestrictedUser.token,
+          selectedOrgId: nonexistentOrgId,
+        })
+        expect(unrestrictedStaleRes.status(), 'GET with stale org for unrestricted user should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(unrestrictedStaleRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(unrestrictedStaleRes)).toBe(true)
       })
-      expect(unrestrictedStaleRes.status(), 'GET with stale org for unrestricted user should return 422').toBe(422)
-      expect((await readJsonSafe<{ code?: string }>(unrestrictedStaleRes))?.code).toBe('organization_selection_invalid')
-      expect(hasExpiredSelectedOrgCookie(unrestrictedStaleRes)).toBe(true)
 
       // 4. Superadmin succeeds with __all__ and valid org, gets 422 on stale org
-      const superAllRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: superadminToken,
-        selectedOrgId: '__all__',
-      })
-      expect(superAllRes.status(), 'GET with __all__ for superadmin should return 200').toBe(200)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const superAllRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: superadminToken,
+          selectedOrgId: '__all__',
+        })
+        expect(superAllRes.status(), 'GET with __all__ for superadmin should return 200').toBe(200)
 
-      const superOrgBRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: superadminToken,
-        selectedOrgId: orgB,
-      })
-      expect(superOrgBRes.status(), 'GET with orgB for superadmin should return 200').toBe(200)
+        const superOrgBRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: superadminToken,
+          selectedOrgId: orgB,
+        })
+        expect(superOrgBRes.status(), 'GET with orgB for superadmin should return 200').toBe(200)
 
-      const superStaleRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: superadminToken,
-        selectedOrgId: nonexistentOrgId,
+        const superStaleRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: superadminToken,
+          selectedOrgId: nonexistentOrgId,
+        })
+        expect(superStaleRes.status(), 'GET with stale org for superadmin should return 422').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(superStaleRes))?.code).toBe('organization_selection_invalid')
+        expect(hasExpiredSelectedOrgCookie(superStaleRes)).toBe(true)
       })
-      expect(superStaleRes.status(), 'GET with stale org for superadmin should return 422').toBe(422)
-      expect((await readJsonSafe<{ code?: string }>(superStaleRes))?.code).toBe('organization_selection_invalid')
-      expect(hasExpiredSelectedOrgCookie(superStaleRes)).toBe(true)
 
       // 5. Explicitly empty organization scope returns 403 without clearing cookie
-      const emptyScopeRes = await apiRequest(request, 'GET', PROVIDERS_PATH, {
-        token: emptyScopeToken,
-      })
-      expect(emptyScopeRes.status(), 'GET with empty organization scope should return 403').toBe(403)
-      expect(hasExpiredSelectedOrgCookie(emptyScopeRes)).toBe(false)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const emptyScopeRes = await apiRequest(isolated, 'GET', PROVIDERS_PATH, {
+          token: emptyScopeToken,
+        })
+        expect(emptyScopeRes.status(), 'GET with empty organization scope should return 403').toBe(403)
+        expect(hasExpiredSelectedOrgCookie(emptyScopeRes)).toBe(false)
 
-      const emptyScopeStaleRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: emptyScopeToken,
-        selectedOrgId: nonexistentOrgId,
+        const emptyScopeStaleRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: emptyScopeToken,
+          selectedOrgId: nonexistentOrgId,
+        })
+        expect(emptyScopeStaleRes.status(), 'GET with empty scope + stale org should still return 403').toBe(403)
+        expect(hasExpiredSelectedOrgCookie(emptyScopeStaleRes)).toBe(false)
       })
-      expect(emptyScopeStaleRes.status(), 'GET with empty scope + stale org should still return 403').toBe(403)
-      expect(hasExpiredSelectedOrgCookie(emptyScopeStaleRes)).toBe(false)
 
-      // 6. Feature-scope-restricted user succeeds in orgA (manage) and receives 403 in orgB (view only)
-      const featureOrgARes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: featureScopedUser.token,
-        selectedOrgId: orgA,
-      })
-      expect(featureOrgARes.status(), 'GET in orgA with manage feature should return 200').toBe(200)
+      // 6. Feature-scope-restricted user (home orgB with view only, non-home orgA with manage):
+      //    succeeds in non-home orgA and receives 403 in home orgB and under __all__ without clearing cookie
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const featureOrgARes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: featureScopedUser.token,
+          selectedOrgId: orgA,
+        })
+        expect(featureOrgARes.status(), 'GET in non-home orgA with manage feature should return 200').toBe(200)
 
-      const featureOrgBRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: featureScopedUser.token,
-        selectedOrgId: orgB,
+        const featureOrgBRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: featureScopedUser.token,
+          selectedOrgId: orgB,
+        })
+        expect(featureOrgBRes.status(), 'GET in home orgB without manage feature should return 403').toBe(403)
+        expect(hasExpiredSelectedOrgCookie(featureOrgBRes)).toBe(false)
+
+        const featureAllRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: featureScopedUser.token,
+          selectedOrgId: '__all__',
+        })
+        expect(featureAllRes.status(), 'GET under __all__ resolving to home orgB without manage should return 403').toBe(403)
+        expect(hasExpiredSelectedOrgCookie(featureAllRes)).toBe(false)
       })
-      expect(featureOrgBRes.status(), 'GET in orgB without manage feature should return 403').toBe(403)
-      expect(hasExpiredSelectedOrgCookie(featureOrgBRes)).toBe(false)
 
       // 7. View-only user without shipping_carriers.manage receives 403
-      const viewOnlyRes = await apiRequestWithSelectedOrg(request, 'GET', PROVIDERS_PATH, {
-        token: viewOnlyUser.token,
-        selectedOrgId: orgA,
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const viewOnlyRes = await apiRequestWithSelectedOrg(isolated, 'GET', PROVIDERS_PATH, {
+          token: viewOnlyUser.token,
+          selectedOrgId: orgA,
+        })
+        expect(viewOnlyRes.status(), 'GET with view-only feature should return 403').toBe(403)
       })
-      expect(viewOnlyRes.status(), 'GET with view-only feature should return 403').toBe(403)
 
-      // 8. Unauthenticated request receives 401
-      const baseUrl = process.env.BASE_URL?.trim() || 'http://localhost:3000'
-      const unauthRes = await request.get(`${baseUrl}${PROVIDERS_PATH}`)
-      expect(unauthRes.status(), 'Unauthenticated GET should return 401').toBe(401)
+      // 8. Unauthenticated request receives 401 in a clean cookie jar
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const unauthRes = await isolated.get(PROVIDERS_PATH)
+        expect(unauthRes.status(), 'Unauthenticated GET should return 401').toBe(401)
+      })
     } finally {
       for (const userId of userAclCleanupIds) {
         await deleteUserAclInDb(userId).catch(() => undefined)
@@ -294,7 +353,7 @@ test.describe('TC-SHIP-024: shipping carriers providers authorized organization 
         await deleteRoleIfExists(request, superadminToken, roleId)
       }
       for (const orgId of createdOrgIds) {
-        await deleteOrganizationInDb(orgId).catch(() => undefined)
+        await deleteOrganizationIfExists(request, superadminToken, orgId)
       }
     }
   })
