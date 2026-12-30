@@ -10,6 +10,8 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
 }))
 
 import { checkoutTransactionNotificationEnricher } from '../enrichers'
+import { CheckoutTransaction } from '../entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_A = '22222222-2222-4222-8222-222222222222'
@@ -19,15 +21,17 @@ const USER_ID = '44444444-4444-4444-8444-444444444444'
 function makeContext(overrides: {
   organizationId?: string
   userHasAllFeatures?: jest.Mock
-  loadAcl?: jest.Mock
-  emFind?: jest.Mock
+  resolveFeatureOrganizationAccess?: jest.Mock
 } = {}) {
   const userHasAllFeatures = overrides.userHasAllFeatures ?? jest.fn().mockResolvedValue(true)
-  const loadAcl = overrides.loadAcl ?? jest.fn().mockResolvedValue({ organizations: [ORG_A] })
-  const em = { find: overrides.emFind ?? jest.fn().mockResolvedValue([]) }
+  const resolveFeatureOrganizationAccess = overrides.resolveFeatureOrganizationAccess ?? jest.fn().mockResolvedValue({
+    unrestricted: false,
+    filterOrganizationIds: (organizations: Array<{ id: string }>) => organizations.filter((organization) => organization.id === ORG_A).map((organization) => organization.id),
+  })
+  const em = {}
   const container = {
     resolve: jest.fn((name: string) => {
-      if (name === 'rbacService') return { userHasAllFeatures, loadAcl }
+      if (name === 'rbacService') return { userHasAllFeatures, resolveFeatureOrganizationAccess }
       throw new Error(`Unexpected resolve: ${name}`)
     }),
   }
@@ -40,7 +44,7 @@ function makeContext(overrides: {
       container,
     },
     userHasAllFeatures,
-    loadAcl,
+    resolveFeatureOrganizationAccess,
     em,
   }
 }
@@ -113,7 +117,7 @@ describe('checkoutTransactionNotificationEnricher', () => {
     expect(JSON.stringify(result[0])).not.toContain('Stale Payer')
   })
 
-  it('returns anonymous copy immediately after GDPR customer erasure clears transaction PII', async () => {
+  it('returns anonymous copy when no payer PII remains on the transaction', async () => {
     const { context } = makeContext()
     findWithDecryption.mockResolvedValueOnce([
       { id: 'txn-erased', firstName: null, lastName: null, email: null, customerData: null },
@@ -140,48 +144,73 @@ describe('checkoutTransactionNotificationEnricher', () => {
     expect(JSON.stringify(result[0])).not.toContain('erased@example.test')
   })
 
-  it('checks checkout.viewPii per transaction organization under All-organizations scope', async () => {
-    const userHasAllFeatures = jest.fn(async (_u, _f, scope: { organizationId: string }) => scope.organizationId === ORG_A)
-    const loadAcl = jest.fn().mockResolvedValue({ organizations: [ORG_A, ORG_B] })
-    const emFind = jest.fn().mockResolvedValue([
-      { id: 'txn-a', organizationId: ORG_A },
-      { id: 'txn-b', organizationId: ORG_B },
+  it('batches mixed-organization authorization and payer reads for a full notification page', async () => {
+    const organizationIds = Array.from({ length: 100 }, (_, index) => `org-${index}`)
+    const rows = organizationIds.map((organizationId, index) => ({ id: `txn-${index}`, organizationId }))
+    const organizations = organizationIds.map((id) => ({ id, ancestorIds: id === 'org-2' ? ['org-0'] : [] }))
+    const filterOrganizationIds = jest.fn().mockReturnValue(['org-0', 'org-2'])
+    const resolveFeatureOrganizationAccess = jest.fn().mockResolvedValue({ unrestricted: false, filterOrganizationIds })
+    const { context, userHasAllFeatures } = makeContext({ organizationId: '', resolveFeatureOrganizationAccess })
+    findWithDecryption.mockResolvedValueOnce(rows).mockResolvedValueOnce(organizations).mockResolvedValueOnce([
+      { id: 'txn-0', firstName: 'Alice', lastName: 'Allowed', email: null, customerData: null },
+      { id: 'txn-2', firstName: 'Child', lastName: 'Allowed', email: null, customerData: null },
     ])
-    const { context } = makeContext({ organizationId: '', userHasAllFeatures, loadAcl, emFind })
-
-    findWithDecryption.mockResolvedValueOnce([
-      { id: 'txn-a', firstName: 'Alice', lastName: 'OrgA', email: null, customerData: null },
-    ])
-
-    const result = await checkoutTransactionNotificationEnricher.enrichMany!(
-      [
-        {
-          id: 'notif-a',
-          type: 'checkout.transaction.completed',
-          bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
-          bodyVariables: { amount: '10.00', currency: 'USD' },
-          sourceEntityId: 'txn-a',
-        },
-        {
-          id: 'notif-b',
-          type: 'checkout.transaction.completed',
-          bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
-          bodyVariables: { amount: '20.00', currency: 'USD' },
-          sourceEntityId: 'txn-b',
-        },
-      ],
-      context,
-    )
-
-    expect(result[0]).toMatchObject({
-      bodyKey: 'checkout.notifications.transaction.completed.body',
-      bodyVariables: { amount: '10.00', currency: 'USD', customerName: 'Alice OrgA' },
-    })
-    expect(result[1]).toMatchObject({
+    const input = rows.map((row) => ({
+      id: `notif-${row.id}`, type: 'checkout.transaction.completed',
       bodyKey: 'checkout.notifications.transaction.completed.bodyAnonymous',
-      bodyVariables: { amount: '20.00', currency: 'USD' },
-    })
-    expect(findWithDecryption).toHaveBeenCalledTimes(1)
+      bodyVariables: { amount: '10.00', currency: 'USD' }, sourceEntityId: row.id,
+    }))
+
+    const result = await checkoutTransactionNotificationEnricher.enrichMany!(input, context)
+
+    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledTimes(1)
+    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith(USER_ID, ['checkout.view', 'checkout.viewPii'], { tenantId: TENANT_ID })
+    expect(userHasAllFeatures).not.toHaveBeenCalled()
+    expect(filterOrganizationIds).toHaveBeenCalledWith(organizations)
+    expect(findWithDecryption).toHaveBeenCalledTimes(3)
+    expect(findWithDecryption).toHaveBeenNthCalledWith(1, context.em, CheckoutTransaction,
+      { id: { $in: rows.map((row) => row.id) }, tenantId: TENANT_ID },
+      { fields: ['id', 'organizationId'] }, { tenantId: TENANT_ID })
+    expect(findWithDecryption).toHaveBeenNthCalledWith(2, context.em, Organization,
+      { id: { $in: organizationIds }, tenant: TENANT_ID, deletedAt: null },
+      { fields: ['id', 'ancestorIds'] }, { tenantId: TENANT_ID })
+    expect(findWithDecryption).toHaveBeenNthCalledWith(3, context.em, CheckoutTransaction,
+      { id: { $in: rows.map((row) => row.id) }, tenantId: TENANT_ID, organizationId: { $in: ['org-0', 'org-2'] } },
+      undefined, { tenantId: TENANT_ID })
+    expect(result[0].bodyVariables).toEqual({ amount: '10.00', currency: 'USD', customerName: 'Alice Allowed' })
+    expect(result[2].bodyVariables).toEqual({ amount: '10.00', currency: 'USD', customerName: 'Child Allowed' })
+    expect(result.filter((record) => record.bodyKey === 'checkout.notifications.transaction.completed.bodyAnonymous')).toHaveLength(98)
+    expect(input.every((record) => !('customerName' in record.bodyVariables))).toBe(true)
+  })
+
+  it('does not decrypt payer fields when no organization grants both features', async () => {
+    const { context } = makeContext({ organizationId: '', resolveFeatureOrganizationAccess: jest.fn().mockResolvedValue({
+      unrestricted: false, filterOrganizationIds: () => [],
+    }) })
+    findWithDecryption.mockResolvedValueOnce([{ id: 'txn-denied', organizationId: ORG_B }])
+      .mockResolvedValueOnce([{ id: ORG_B, ancestorIds: [] }])
+
+    const result = await checkoutTransactionNotificationEnricher.enrichMany!([{
+      type: 'checkout.transaction.completed', sourceEntityId: 'txn-denied',
+      bodyKey: 'checkout.notifications.transaction.completed.body',
+      bodyVariables: { amount: '10.00', currency: 'USD', customerName: 'Legacy Name' },
+    }], context)
+
+    expect(findWithDecryption).toHaveBeenCalledTimes(2)
+    expect(result[0].bodyKey).toBe('checkout.notifications.transaction.completed.bodyAnonymous')
+    expect(result[0].bodyVariables).toEqual({ amount: '10.00', currency: 'USD' })
+  })
+
+  it('fails closed when batched organization authorization is unavailable', async () => {
+    const boom = new Error('rbac unavailable')
+    const { context } = makeContext({ organizationId: '', resolveFeatureOrganizationAccess: jest.fn().mockRejectedValue(boom) })
+    const result = await checkoutTransactionNotificationEnricher.enrichMany!([{
+      type: 'checkout.transaction.completed', sourceEntityId: 'txn-1',
+      bodyVariables: { customerName: 'Legacy Name' },
+    }], context)
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(result[0].bodyVariables).toEqual({})
+    expect(reportTelemetryError).toHaveBeenCalledWith(boom, expect.objectContaining({ code: 'checkout.notification_enricher_failed' }))
   })
 
   it('fails closed to anonymous copy and reports telemetry when RBAC lookup fails', async () => {

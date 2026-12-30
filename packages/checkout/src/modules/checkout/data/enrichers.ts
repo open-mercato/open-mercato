@@ -1,6 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { EnricherContext, ResponseEnricher } from '@open-mercato/shared/lib/crud/response-enricher'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -76,12 +77,12 @@ function toPersonalizedNotification(
   }
 }
 
-function resolveRbacService(container: unknown): Pick<RbacService, 'loadAcl' | 'userHasAllFeatures'> | null {
+function resolveRbacService(container: unknown): Pick<RbacService, 'resolveFeatureOrganizationAccess' | 'userHasAllFeatures'> | null {
   if (!container || typeof (container as AwilixContainer).resolve !== 'function') return null
   try {
     return (container as AwilixContainer).resolve('rbacService') as Pick<
       RbacService,
-      'loadAcl' | 'userHasAllFeatures'
+      'resolveFeatureOrganizationAccess' | 'userHasAllFeatures'
     >
   } catch {
     return null
@@ -94,7 +95,7 @@ function resolveRbacService(container: unknown): Pick<RbacService, 'loadAcl' | '
  * Payer PII is never stored in `notifications` rows or cached list payloads. Instead,
  * this enricher checks live organization-scoped `checkout.view` + `checkout.viewPii`
  * permissions on every read and resolves payer details from the current
- * `CheckoutTransaction` row (honoring revocations and GDPR customer erasure immediately).
+ * `CheckoutTransaction` row (honoring revocations and changes to retained payer data immediately).
  */
 export const checkoutTransactionNotificationEnricher: ResponseEnricher<NotificationRecord, NotificationRecord> = {
   id: 'checkout.transaction-completed-notification',
@@ -167,45 +168,36 @@ export const checkoutTransactionNotificationEnricher: ResponseEnricher<Notificat
           }
         }
       } else {
-        const acl = await rbacService.loadAcl(userId, { tenantId, organizationId: null })
-        const allowedOrganizations = acl.organizations
-        if (allowedOrganizations === null || allowedOrganizations.length > 0) {
-          const scopeWhere: FilterQuery<CheckoutTransaction> = {
-            id: { $in: transactionIds },
-            tenantId,
-            ...(allowedOrganizations !== null ? { organizationId: { $in: allowedOrganizations } } : {}),
-          }
-          const scopedRows = await em.find(CheckoutTransaction, scopeWhere, {
-            fields: ['id', 'organizationId'],
-          })
-          const idsByOrg = new Map<string, string[]>()
-          for (const row of scopedRows) {
-            if (!row.organizationId) continue
-            const bucket = idsByOrg.get(row.organizationId) ?? []
-            bucket.push(row.id)
-            idsByOrg.set(row.organizationId, bucket)
-          }
-          for (const [orgId, orgTxIds] of idsByOrg.entries()) {
-            const canViewPii = await rbacService.userHasAllFeatures(userId, REQUIRED_PII_FEATURES, {
+        const access = await rbacService.resolveFeatureOrganizationAccess(userId, REQUIRED_PII_FEATURES, { tenantId })
+        const transactionScopes = await findWithDecryption(
+          em,
+          CheckoutTransaction,
+          { id: { $in: transactionIds }, tenantId },
+          { fields: ['id', 'organizationId'] },
+          { tenantId },
+        )
+        const candidateIds = Array.from(new Set(transactionScopes.map((row) => row.organizationId).filter(Boolean)))
+        const organizations = candidateIds.length > 0
+          ? await findWithDecryption(em, Organization, {
+            id: { $in: candidateIds }, tenant: tenantId, deletedAt: null,
+          }, { fields: ['id', 'ancestorIds'] }, { tenantId })
+          : []
+        const allowedOrganizationIds = access.filterOrganizationIds(organizations)
+        if (allowedOrganizationIds.length > 0) {
+          const transactions = await findWithDecryption(
+            em,
+            CheckoutTransaction,
+            {
+              id: { $in: transactionIds },
               tenantId,
-              organizationId: orgId,
-            })
-            if (!canViewPii) continue
-            const transactions = await findWithDecryption(
-              em,
-              CheckoutTransaction,
-              {
-                id: { $in: orgTxIds },
-                tenantId,
-                organizationId: orgId,
-              } as FilterQuery<CheckoutTransaction>,
-              undefined,
-              { tenantId, organizationId: orgId },
-            )
-            for (const tx of transactions) {
-              const payerName = resolveCheckoutPayerDisplayName(tx)
-              if (payerName) payerNameByTransactionId.set(tx.id, payerName)
-            }
+              organizationId: { $in: allowedOrganizationIds },
+            },
+            undefined,
+            { tenantId },
+          )
+          for (const tx of transactions) {
+            const payerName = resolveCheckoutPayerDisplayName(tx)
+            if (payerName) payerNameByTransactionId.set(tx.id, payerName)
           }
         }
       }

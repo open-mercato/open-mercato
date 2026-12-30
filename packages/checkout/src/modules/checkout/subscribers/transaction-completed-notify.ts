@@ -44,6 +44,7 @@ export default async function handle(payload: CompletedPayload) {
         tenantId: payload.tenantId,
         organizationId: payload.organizationId,
       }
+      // Isolate subscriber reads from the event dispatcher's identity map.
       const em = (container.resolve('em') as EntityManager).fork()
       const transaction = await findOneWithDecryption(
         em,
