@@ -214,6 +214,7 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
           form={form}
           catalogActions={[]}
           disabled={false}
+          onActionScopeModeChange={jest.fn()}
           onAllowedActionsChange={onAllowedActionsChange}
           onOutcomeSchemaChange={jest.fn()}
           onOutcomeJsonTextChange={jest.fn()}
@@ -293,5 +294,74 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
 
     fireEvent.click(list.querySelector('[role="checkbox"]') as HTMLElement)
     expect(onChange).toHaveBeenCalledWith('tools', ['customers.get_deal'])
+  })
+
+  it('supports Action scope toggle (Only selected default with Select/Deselect all vs All workflow actions)', () => {
+    const onScopeChange = jest.fn()
+    const onAllowedChange = jest.fn()
+    const actions = [
+      { id: 'SEND_EMAIL', kind: 'activity' as const, label: 'Send email', risk: 'low' as const },
+      { id: 'sales.orders.update_status', kind: 'command' as const, label: 'Update order', risk: 'medium' as const },
+    ]
+    const baseProposalForm = {
+      ...initialCreateForm(),
+      resultKind: 'proposal' as const,
+      actionScopeMode: 'selected' as const,
+      allowedActions: [] as string[],
+    }
+
+    const { rerender } = renderWithProviders(
+      <OutputAndActionsInspector
+        form={baseProposalForm}
+        catalogActions={actions}
+        disabled={false}
+        onActionScopeModeChange={onScopeChange}
+        onAllowedActionsChange={onAllowedChange}
+        onOutcomeSchemaChange={jest.fn()}
+        onOutcomeJsonTextChange={jest.fn()}
+        onVisualValidityChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect(screen.getByTestId('allowed-actions-empty-error')).toBeTruthy()
+    const toggleAllBtn = screen.getByTestId('allowed-actions-toggle-all')
+    expect(toggleAllBtn.textContent).toBe('Select all')
+    fireEvent.click(toggleAllBtn)
+    expect(onAllowedChange).toHaveBeenCalledWith(['SEND_EMAIL', 'sales.orders.update_status'])
+
+    fireEvent.click(screen.getByTestId('action-scope-all'))
+    expect(onScopeChange).toHaveBeenCalledWith('all')
+
+    rerender(
+      <OutputAndActionsInspector
+        form={{ ...baseProposalForm, allowedActions: ['SEND_EMAIL'] }}
+        catalogActions={actions}
+        disabled={false}
+        onActionScopeModeChange={onScopeChange}
+        onAllowedActionsChange={onAllowedChange}
+        onOutcomeSchemaChange={jest.fn()}
+        onOutcomeJsonTextChange={jest.fn()}
+        onVisualValidityChange={jest.fn()}
+      />,
+    )
+    expect(screen.getByTestId('allowed-actions-toggle-all').textContent).toBe('Deselect all')
+    fireEvent.click(screen.getByTestId('allowed-actions-toggle-all'))
+    expect(onAllowedChange).toHaveBeenLastCalledWith([])
+
+    rerender(
+      <OutputAndActionsInspector
+        form={{ ...baseProposalForm, actionScopeMode: 'all', allowedActions: [] }}
+        catalogActions={actions}
+        disabled={false}
+        onActionScopeModeChange={onScopeChange}
+        onAllowedActionsChange={onAllowedChange}
+        onOutcomeSchemaChange={jest.fn()}
+        onOutcomeJsonTextChange={jest.fn()}
+        onVisualValidityChange={jest.fn()}
+      />,
+    )
+    expect(screen.getByTestId('allowed-actions-all-notice')).toBeTruthy()
+    expect(screen.queryByTestId('allowed-actions-list')).toBeNull()
   })
 })

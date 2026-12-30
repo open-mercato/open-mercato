@@ -150,6 +150,8 @@ export function AgentOrbCanvas({
 
     let rafId = 0
     let t = 0
+    let orbitPhase = 0
+    let breathPhase = 0
     let last = 0
     let quality = 1
     let ema = 16
@@ -194,15 +196,24 @@ export function AgentOrbCanvas({
       })
 
       if (!smoothed) smoothed = { ...goal }
-      const ease = still && !cur.busy ? 1 : 1 - Math.exp(-dt * (cur.busy ? 3.5 : 5))
+      const settling = smoothed.E > 0.002
+      const easeRate = cur.busy ? 3.0 : settling ? 2.4 : 4.5
+      const ease = still && !cur.busy && !settling ? 1 : 1 - Math.exp(-dt * easeRate)
       for (const key of Object.keys(goal)) {
         smoothed[key] += (goal[key] - smoothed[key]) * ease
       }
+      if (smoothed.E < 0.001 && !cur.busy) smoothed.E = 0
+
       if (!still) {
         t += dt * smoothed.V
-      } else if (cur.busy) {
-        // Under prefers-reduced-motion, keep idle static but animate gently while a draft test is running
-        t += dt * 0.35
+        orbitPhase += dt * (0.32 + smoothed.E * 0.22)
+        breathPhase += dt * (0.85 + smoothed.E * 0.65)
+      } else if (cur.busy || settling) {
+        // Under prefers-reduced-motion, keep idle still but gently glide in/out while a draft test runs
+        const reducedSpeed = 0.35 * Math.max(cur.busy ? 1 : 0, smoothed.E)
+        t += dt * reducedSpeed
+        orbitPhase += dt * 0.28 * reducedSpeed
+        breathPhase += dt * 1.2 * reducedSpeed
       }
 
       const time = t + 3
@@ -210,7 +221,7 @@ export function AgentOrbCanvas({
       for (let i = 0; i < 10; i += 1) {
         const targetR = i < totalDroplets ? (i < cur.manualToolCount ? 0.085 : 0.12) : 0
         dropletRadius[i] += (targetR - dropletRadius[i]) * ease
-        const angle = i * 2.4 + time * (0.32 + smoothed.E * 0.18)
+        const angle = i * 2.4 + orbitPhase
         const tilt = 0.35 + (i % 3) * 0.55
         const orbitR = dropletRadius[i] > 0.01 ? 0.95 + 0.38 * Math.min(1, dropletRadius[i] / 0.08) : 0
         const x = Math.cos(angle) * orbitR
@@ -234,7 +245,7 @@ export function AgentOrbCanvas({
       gl.uniform1f(loc.A, smoothed.A)
       gl.uniform1f(loc.F, smoothed.F)
       gl.uniform1f(loc.E, smoothed.E)
-      gl.uniform1f(loc.B, Math.sin(time * 0.85) * 0.015 + smoothed.E * Math.sin(time * 1.5) * 0.032)
+      gl.uniform1f(loc.B, Math.sin(breathPhase) * (0.015 + smoothed.E * 0.025))
       gl.uniform3f(loc.C1, smoothed.c00, smoothed.c01, smoothed.c02)
       gl.uniform3f(loc.C2, smoothed.c10, smoothed.c11, smoothed.c12)
       gl.uniform3f(loc.C3, smoothed.c20, smoothed.c21, smoothed.c22)

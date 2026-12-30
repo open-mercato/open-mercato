@@ -29,6 +29,7 @@ export interface AgentDefinitionRecordDto {
   instructions: string
   tools: string[]
   skills: string[]
+  actionScopeMode: 'all' | 'selected'
   allowedActions: string[] | null
   facts: AgentFactView[] | null
   outcomeSchema: Record<string, unknown>
@@ -166,6 +167,7 @@ export interface AgentDefinitionFormState {
   instructions: string
   tools: string[]
   skills: string[]
+  actionScopeMode: 'all' | 'selected'
   allowedActions: string[]
   facts: AgentFactView[]
   outcomeSchema: Record<string, unknown>
@@ -242,6 +244,10 @@ export function recordToForm(record: AgentDefinitionRecordDto): AgentDefinitionF
     instructions: record.instructions,
     tools: [...record.tools],
     skills: [...record.skills],
+    actionScopeMode:
+      record.resultKind === 'proposal' && (!record.allowedActions || record.allowedActions.length === 0)
+        ? 'all'
+        : 'selected',
     allowedActions: record.allowedActions ? [...record.allowedActions] : [],
     facts: record.facts ? [...record.facts] : [],
     outcomeSchema: record.outcomeSchema,
@@ -280,6 +286,7 @@ export function initialCreateForm(): AgentDefinitionFormState {
     instructions: '',
     tools: [],
     skills: [],
+    actionScopeMode: 'selected',
     allowedActions: [],
     facts: [],
     outcomeSchema: defaultResearchSchema(),

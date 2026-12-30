@@ -254,10 +254,30 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       return {
         ...prev,
         resultKind: nextKind,
+        actionScopeMode: nextKind === 'proposal' ? (prev.allowedActions.length > 0 ? 'selected' : 'selected') : 'selected',
         allowedActions: nextKind === 'research' ? [] : prev.allowedActions,
         outcomeSchema: nextSchema,
         outcomeSchemaText: JSON.stringify(nextSchema, null, 2),
       }
+    })
+  }
+
+  const handleActionScopeModeChange = (nextMode: 'all' | 'selected') => {
+    setForm((prev) => {
+      if (nextMode === prev.actionScopeMode) return prev
+      if (nextMode === 'all') {
+        const outcomeSchema = prev.resultKind === 'proposal'
+          ? updateProposalAllowedActions(prev.outcomeSchema, [])
+          : prev.outcomeSchema
+        return {
+          ...prev,
+          actionScopeMode: 'all',
+          allowedActions: [],
+          outcomeSchema,
+          outcomeSchemaText: JSON.stringify(outcomeSchema, null, 2),
+        }
+      }
+      return { ...prev, actionScopeMode: 'selected' }
     })
   }
 
@@ -290,6 +310,14 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     }
     if (!visualFieldsValid) {
       showError(t('agent_orchestrator.errors.validation_failed', 'Validation failed'))
+      return { ok: false }
+    }
+    if (form.resultKind === 'proposal' && form.actionScopeMode === 'selected' && form.allowedActions.length === 0) {
+      const message = t(
+        'agent_orchestrator.authoring.allowedActions.selectAtLeastOneError',
+        'Select at least one action, or switch Action scope to All workflow actions.',
+      )
+      showError(message, { allowedActions: [message] })
       return { ok: false }
     }
     const schemaErrors = validateOutcomeSchemaClient(outcomeSchema, form.resultKind, form.allowedActions)
@@ -630,6 +658,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     updateOutcomeSchema,
     setVisualFieldsValid,
     handleResultKindChange,
+    handleActionScopeModeChange,
     handleAllowedActionsChange,
     handleSave,
     handleSaveAndTest,

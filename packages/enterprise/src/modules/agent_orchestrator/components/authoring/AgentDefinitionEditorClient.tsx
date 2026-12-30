@@ -150,7 +150,9 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
 
   const identityOk = Boolean(form.label.trim()) && (effectiveMode === 'edit' || SLUG_REGEX.test(form.slug.trim()))
   const instructionsOk = Boolean(form.instructions.trim()) && form.instructions.length <= 32_768
-  const outcomeOk = editor.visualFieldsValid && outcomeErrors.length === 0
+  const actionsScopeNeedsSelection =
+    form.resultKind === 'proposal' && form.actionScopeMode === 'selected' && form.allowedActions.length === 0
+  const outcomeOk = editor.visualFieldsValid && outcomeErrors.length === 0 && !actionsScopeNeedsSelection
   const sampleOk = sampleParsed.state !== 'invalid'
 
   const leftSlots: AuthoringSlotMeta[] = [
@@ -236,20 +238,26 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
       name: form.resultKind === 'proposal'
         ? t('agent_orchestrator.authoring.slots.outputAndActions', 'Output & Actions')
         : t('agent_orchestrator.authoring.slots.outcome', 'Outcome'),
-      value: outcomeOk
-        ? form.resultKind === 'proposal'
-          ? form.allowedActions.length > 0
-            ? t('agent_orchestrator.authoring.slots.actionsCount', '{count} actions', {
-                count: form.allowedActions.length,
-              })
-            : t('agent_orchestrator.authoring.slots.unrestricted', 'Unrestricted')
-          : t('agent_orchestrator.authoring.slots.schemaValid', 'Schema valid')
-        : t('agent_orchestrator.authoring.slots.checkSchema', 'Check schema'),
-      sub: t('agent_orchestrator.authoring.tokensCount', '{count} tokens', {
-        count: fmtInt(tokens.outcomeTokens),
-      }),
+      value: actionsScopeNeedsSelection
+        ? t('agent_orchestrator.authoring.slots.selectActions', 'Select actions')
+        : outcomeOk
+          ? form.resultKind === 'proposal'
+            ? form.actionScopeMode === 'all'
+              ? t('agent_orchestrator.authoring.allowedActions.modeAll', 'All workflow actions')
+              : t('agent_orchestrator.authoring.slots.actionsCount', '{count} actions', {
+                  count: form.allowedActions.length,
+                })
+            : t('agent_orchestrator.authoring.slots.schemaValid', 'Schema valid')
+          : t('agent_orchestrator.authoring.slots.checkSchema', 'Check schema'),
+      sub: actionsScopeNeedsSelection
+        ? t('agent_orchestrator.authoring.slots.atLeastOneRequired', 'At least 1 required')
+        : form.resultKind === 'proposal' && form.actionScopeMode === 'all'
+          ? t('agent_orchestrator.authoring.slots.notNarrowed', 'Not narrowed')
+          : t('agent_orchestrator.authoring.tokensCount', '{count} tokens', {
+              count: fmtInt(tokens.outcomeTokens),
+            }),
       configured: outcomeOk,
-      warning: form.resultKind === 'proposal' && form.allowedActions.length === 0,
+      warning: actionsScopeNeedsSelection || (form.resultKind === 'proposal' && form.actionScopeMode === 'all'),
     },
     {
       id: 'facts',
@@ -675,6 +683,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
               form={form}
               catalogActions={catalog.allowedActions}
               disabled={editor.busy}
+              onActionScopeModeChange={editor.handleActionScopeModeChange}
               onAllowedActionsChange={editor.handleAllowedActionsChange}
               onOutcomeSchemaChange={editor.updateOutcomeSchema}
               onOutcomeJsonTextChange={(text) => editor.updateField('outcomeSchemaText', text)}
