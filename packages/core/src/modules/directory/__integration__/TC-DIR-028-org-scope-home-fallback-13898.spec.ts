@@ -12,6 +12,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { buildMinimalFormSchema, uniqueFormKey } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
@@ -87,7 +88,10 @@ async function createDistributionWithInvitationInOrg(
   return { formId, distributionId, recipientEmail }
 }
 
-test('TC-DIR-028: role limited to org B never acts in home org A when no organization is selected (#13898)', async ({ request }) => {
+test.describe('TC-DIR-028: org scope home fallback', () => {
+  useRaisedExternalEmailBudget()
+
+  test('TC-DIR-028: role limited to org B never acts in home org A when no organization is selected (#13898)', async ({ request }) => {
   const adminToken = await getAuthToken(request, 'superadmin')
   const tenantId = expectId(getTokenContext(adminToken).tenantId, 'Tenant context is required')
   const fixtureId = randomUUID().slice(0, 8)
@@ -365,4 +369,5 @@ test('TC-DIR-028: role limited to org B never acts in home org A when no organiz
     await deleteOrganizationIfExists(request, adminToken, orgBId)
     await deleteOrganizationIfExists(request, adminToken, orgAId)
   }
+  })
 })

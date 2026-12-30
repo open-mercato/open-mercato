@@ -61,10 +61,9 @@ async function reserveQuoteExternalEmailBudget(
   tenantId: string,
   recipients: readonly string[],
 ): Promise<Response | null> {
-  const budget = tryResolve<ExternalEmailBudgetService>(container, EXTERNAL_EMAIL_BUDGET_SERVICE)
   const rawSubject = auth?.isApiKey ? (auth.userId ?? auth.keyId) : auth?.sub
   const parsedSubject = budgetSubjectSchema.safeParse(rawSubject)
-  if (!budget || !parsedSubject.success) {
+  if (!parsedSubject.success) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
       { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
@@ -73,7 +72,19 @@ async function reserveQuoteExternalEmailBudget(
   }
 
   try {
-    return await budget.reserve({ tenantId, userId: parsedSubject.data }, recipients)
+    const budget = tryResolve<ExternalEmailBudgetService>(container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    if (!budget) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+        { status: 503 },
+      )
+    }
+    return await budget.reserve(
+      { tenantId, userId: parsedSubject.data },
+      recipients,
+      { windowCost: recipients.length },
+    )
   } catch (err) {
     logger.error('sales.quotes.send external email budget check failed', { err, tenantId })
     reportQuoteSendError(err, 'sales.quote_email_budget_failed')
@@ -416,6 +427,10 @@ export async function POST(req: Request) {
 
       if (outcome.kind === 'committed') {
         committed = outcome
+        break
+      }
+
+      if (attempt + 1 >= 2) {
         break
       }
 

@@ -20,7 +20,7 @@ import {
   createEmailBudgetFixture,
   deleteEmailBudgetSystemChannel,
   readEmailBudgetLedger,
-} from '@open-mercato/core/modules/messages/__integration__/emailBudgetFixture'
+} from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['forms', 'messages', 'configs'],
@@ -115,8 +115,8 @@ test.describe('TC-FORMS-SEC-14952: form invitation external email budget', () =>
       const ledgerAfterCreate = await readEmailBudgetLedger(fixture.tenantId)
       expect(ledgerAfterCreate.recipients).toHaveLength(2)
       expect(ledgerAfterCreate.windows.map((row) => ({ scope: row.scope, count: row.count }))).toEqual([
-        { scope: 'tenant', count: 1 },
-        { scope: 'user', count: 1 },
+        { scope: 'tenant', count: 2 },
+        { scope: 'user', count: 2 },
       ])
 
       if (seedingAvailable) {
@@ -156,8 +156,8 @@ test.describe('TC-FORMS-SEC-14952: form invitation external email budget', () =>
       expect(resendOk.status()).toBe(200)
       const ledgerAfterResend = await readEmailBudgetLedger(fixture.tenantId)
       expect(ledgerAfterResend.windows.map((row) => ({ scope: row.scope, count: row.count }))).toEqual([
-        { scope: 'tenant', count: 2 },
-        { scope: 'user', count: 2 },
+        { scope: 'tenant', count: 3 },
+        { scope: 'user', count: 3 },
       ])
 
       // Exhaust the user's current hourly window (default 20 points) and confirm resend is rejected with 429.

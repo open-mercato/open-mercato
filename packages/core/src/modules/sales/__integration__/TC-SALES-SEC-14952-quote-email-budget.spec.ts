@@ -15,7 +15,7 @@ import {
   createEmailBudgetFixture,
   deleteEmailBudgetSystemChannel,
   readEmailBudgetLedger,
-} from '@open-mercato/core/modules/messages/__integration__/emailBudgetFixture'
+} from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['sales', 'messages', 'configs'],
@@ -100,8 +100,8 @@ test.describe('TC-SALES-SEC-14952: sales quote send external email budget', () =
       const ledgerAfterSend = await readEmailBudgetLedger(fixture.tenantId)
       expect(ledgerAfterSend.recipients).toHaveLength(2)
       expect(ledgerAfterSend.windows.map((row) => ({ scope: row.scope, count: row.count }))).toEqual([
-        { scope: 'tenant', count: 1 },
-        { scope: 'user', count: 1 },
+        { scope: 'tenant', count: 2 },
+        { scope: 'user', count: 2 },
       ])
 
       if (seedingAvailable) {

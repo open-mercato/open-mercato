@@ -23,6 +23,7 @@ const mockRateLimiterService = { trustProxyDepth: 1, consume: jest.fn() }
 const mockApprovalService = { getApproval: jest.fn() }
 const mockExternalEmailBudget = { reserve: jest.fn() }
 let externalEmailBudgetAvailable = true
+let externalEmailBudgetResolveError: Error | null = null
 const QUOTE_SEND_USER_ID = '33333333-3333-4333-8333-333333333333'
 const mockEm: Record<string, jest.Mock> = {
   fork: jest.fn(),
@@ -49,7 +50,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
     resolve: (token: string) => {
       if (token === 'commandBus') return mockCommandBus
       if (token === 'em') return mockEm
-      if (token === 'externalEmailBudget') return externalEmailBudgetAvailable ? mockExternalEmailBudget : null
+      if (token === 'externalEmailBudget') {
+        if (externalEmailBudgetResolveError) throw externalEmailBudgetResolveError
+        return externalEmailBudgetAvailable ? mockExternalEmailBudget : null
+      }
       if (token === 'accessLogService') return null
       if (token === 'customerPurchaseApprovalService') {
         throw new Error('[test] the request-root approval service must not be used by quote acceptance')
@@ -127,6 +131,7 @@ describe('quote send + accept flow', () => {
     jest.clearAllMocks()
     registeredGuards.length = 0
     externalEmailBudgetAvailable = true
+    externalEmailBudgetResolveError = null
     mockExternalEmailBudget.reserve.mockReset()
     mockExternalEmailBudget.reserve.mockResolvedValue(null)
     mockEm.fork.mockReturnValue(mockEm)
@@ -642,7 +647,7 @@ describe('quote send + accept flow', () => {
       return quote
     }
 
-    test('charges primary and deduplicated CC recipients before mutating or sending mail', async () => {
+    test('charges primary and deduplicated CC recipients with proportional windowCost before mutating or sending mail', async () => {
       arrangeBudgetQuote()
 
       const res = await sendQuote(makeRequest({
@@ -656,6 +661,7 @@ describe('quote send + accept flow', () => {
       expect(mockExternalEmailBudget.reserve).toHaveBeenCalledWith(
         { tenantId, userId: QUOTE_SEND_USER_ID },
         ['buyer@example.com', 'copy1@example.com', 'copy2@example.com'],
+        { windowCost: 3 },
       )
       const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
       expect(mockExternalEmailBudget.reserve.mock.invocationCallOrder[0]).toBeLessThan(
@@ -701,7 +707,7 @@ describe('quote send + accept flow', () => {
       expect(sendEmail).not.toHaveBeenCalled()
     })
 
-    test('fails closed with 503 when externalEmailBudget is unavailable or throws', async () => {
+    test('fails closed with 503 and reports error when externalEmailBudget is unavailable, fails construction, or throws', async () => {
       const quote = arrangeBudgetQuote()
       externalEmailBudgetAvailable = false
 
@@ -712,10 +718,22 @@ describe('quote send + accept flow', () => {
       expect(sendEmail).not.toHaveBeenCalled()
 
       externalEmailBudgetAvailable = true
-      mockExternalEmailBudget.reserve.mockRejectedValueOnce(new Error('db dropped'))
+      const resolveErr = new Error('broken di factory')
+      externalEmailBudgetResolveError = resolveErr
+      const diErrRes = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
+      externalEmailBudgetResolveError = null
+      expect(diErrRes.status).toBe(503)
+      expect(quote.status).toBe('draft')
+      expect(mockReportError).toHaveBeenCalledWith(resolveErr, { module: 'sales', code: 'sales.quote_email_budget_failed' })
+      expect(sendEmail).not.toHaveBeenCalled()
+
+      mockReportError.mockClear()
+      const reserveErr = new Error('db dropped')
+      mockExternalEmailBudget.reserve.mockRejectedValueOnce(reserveErr)
       const errorRes = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
       expect(errorRes.status).toBe(503)
       expect(quote.status).toBe('draft')
+      expect(mockReportError).toHaveBeenCalledWith(reserveErr, { module: 'sales', code: 'sales.quote_email_budget_failed' })
       expect(sendEmail).not.toHaveBeenCalled()
     })
 
@@ -737,6 +755,7 @@ describe('quote send + accept flow', () => {
       expect(mockExternalEmailBudget.reserve).toHaveBeenCalledWith(
         { tenantId, userId: apiKeyId },
         ['buyer@example.com'],
+        { windowCost: 1 },
       )
 
       ;(getAuthFromRequest as jest.Mock).mockResolvedValueOnce({
@@ -795,11 +814,126 @@ describe('quote send + accept flow', () => {
 
       expect(res.status).toBe(429)
       expect(mockExternalEmailBudget.reserve).toHaveBeenCalledTimes(2)
-      expect(mockExternalEmailBudget.reserve).toHaveBeenNthCalledWith(1, { tenantId, userId: QUOTE_SEND_USER_ID }, ['old@example.com'])
-      expect(mockExternalEmailBudget.reserve).toHaveBeenNthCalledWith(2, { tenantId, userId: QUOTE_SEND_USER_ID }, ['new@example.com'])
+      expect(mockExternalEmailBudget.reserve).toHaveBeenNthCalledWith(1, { tenantId, userId: QUOTE_SEND_USER_ID }, ['old@example.com'], { windowCost: 1 })
+      expect(mockExternalEmailBudget.reserve).toHaveBeenNthCalledWith(2, { tenantId, userId: QUOTE_SEND_USER_ID }, ['new@example.com'], { windowCost: 1 })
       expect(updatedQuote.status).toBe('draft')
       const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
       expect(sendEmail).not.toHaveBeenCalled()
+    })
+
+    test('completes TOCTOU retry and mails the newly changed recipient when second reservation succeeds', async () => {
+      const staleQuote = {
+        id: budgetQuoteId,
+        tenantId,
+        organizationId,
+        quoteNumber: 'SQ-RACE-OK',
+        currencyCode: 'USD',
+        grandTotalGrossAmount: '10',
+        status: 'draft',
+        statusEntryId: null,
+        metadata: { customerEmail: 'old@example.com' },
+        updatedAt: new Date(),
+        validUntil: null,
+        sentAt: null,
+        acceptanceToken: null,
+      }
+      const updatedQuote = {
+        ...staleQuote,
+        metadata: { customerEmail: 'new@example.com' },
+      }
+      mockEm.findOne.mockImplementation(async (entity: unknown, _where: unknown, options?: { refresh?: boolean }) => {
+        if (entity === SalesQuote) return options?.refresh ? updatedQuote : staleQuote
+        if (entity === Dictionary) return { id: 'dict-1' }
+        if (entity === DictionaryEntry) return { id: 'entry-sent' }
+        return null
+      })
+
+      const res = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
+
+      expect(res.status).toBe(200)
+      expect(mockExternalEmailBudget.reserve).toHaveBeenCalledTimes(2)
+      expect(mockExternalEmailBudget.reserve).toHaveBeenNthCalledWith(1, { tenantId, userId: QUOTE_SEND_USER_ID }, ['old@example.com'], { windowCost: 1 })
+      expect(mockExternalEmailBudget.reserve).toHaveBeenNthCalledWith(2, { tenantId, userId: QUOTE_SEND_USER_ID }, ['new@example.com'], { windowCost: 1 })
+      expect(updatedQuote.status).toBe('sent')
+      const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+      expect(sendEmail).toHaveBeenCalledTimes(1)
+      expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'new@example.com' }))
+    })
+
+    test('returns 409 without an extra budget burn when recipients keep changing across both lock attempts', async () => {
+      const initialQuote = {
+        id: budgetQuoteId,
+        tenantId,
+        organizationId,
+        quoteNumber: 'SQ-RACE-409',
+        currencyCode: 'USD',
+        grandTotalGrossAmount: '10',
+        status: 'draft',
+        statusEntryId: null,
+        metadata: { customerEmail: 'v1@example.com' },
+        updatedAt: new Date(),
+        validUntil: null,
+        sentAt: null,
+        acceptanceToken: null,
+      }
+      let refreshCount = 0
+      mockEm.findOne.mockImplementation(async (entity: unknown, _where: unknown, options?: { refresh?: boolean }) => {
+        if (entity === SalesQuote) {
+          if (!options?.refresh) return initialQuote
+          refreshCount += 1
+          return { ...initialQuote, metadata: { customerEmail: `v${refreshCount + 1}@example.com` } }
+        }
+        return null
+      })
+
+      const res = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
+
+      expect(res.status).toBe(409)
+      await expect(res.json()).resolves.toMatchObject({ code: 'quote_recipients_changed' })
+      expect(mockExternalEmailBudget.reserve).toHaveBeenCalledTimes(2)
+      const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+      expect(sendEmail).not.toHaveBeenCalled()
+    })
+
+    test('skips pre-lock reservation when initial quote has no email and reserves once if concurrent edit adds one', async () => {
+      const initialWithoutEmail = {
+        id: budgetQuoteId,
+        tenantId,
+        organizationId,
+        quoteNumber: 'SQ-ADDED-EMAIL',
+        currencyCode: 'USD',
+        grandTotalGrossAmount: '10',
+        status: 'draft',
+        statusEntryId: null,
+        metadata: {},
+        customerSnapshot: null,
+        updatedAt: new Date(),
+        validUntil: null,
+        sentAt: null,
+        acceptanceToken: null,
+      }
+      const lockedWithEmail = {
+        ...initialWithoutEmail,
+        metadata: { customerEmail: 'added@example.com' },
+      }
+      mockEm.findOne.mockImplementation(async (entity: unknown, _where: unknown, options?: { refresh?: boolean }) => {
+        if (entity === SalesQuote) return options?.refresh ? lockedWithEmail : initialWithoutEmail
+        if (entity === Dictionary) return { id: 'dict-1' }
+        if (entity === DictionaryEntry) return { id: 'entry-sent' }
+        return null
+      })
+
+      const res = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
+
+      expect(res.status).toBe(200)
+      expect(mockExternalEmailBudget.reserve).toHaveBeenCalledTimes(1)
+      expect(mockExternalEmailBudget.reserve).toHaveBeenCalledWith(
+        { tenantId, userId: QUOTE_SEND_USER_ID },
+        ['added@example.com'],
+        { windowCost: 1 },
+      )
+      const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+      expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'added@example.com' }))
     })
 
     test('does not call externalEmailBudget when quote is canceled or missing an email address', async () => {
@@ -1357,6 +1491,7 @@ describe('send - commits send-state before email delivery (fix: #2336, supersede
   beforeEach(async () => {
     jest.clearAllMocks()
     externalEmailBudgetAvailable = true
+    externalEmailBudgetResolveError = null
     mockExternalEmailBudget.reserve.mockReset()
     mockExternalEmailBudget.reserve.mockResolvedValue(null)
     mockEm.fork.mockReturnValue(mockEm)

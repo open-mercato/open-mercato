@@ -56,27 +56,6 @@ function resolveBudgetSubjectId(ctx: CommandRuntimeContext): string | null {
   return parsed.success ? parsed.data : null
 }
 
-/**
- * Group recipient emails into reservation waves so all distinct addresses in a
- * single request reserve atomically in one budget call while repeated addresses
- * in the same batch each consume an additional hourly window slot (preventing
- * duplicate-recipient mail amplification in one bulk request).
- */
-function buildRecipientBudgetWaves(recipients: readonly string[]): string[][] {
-  const occurrenceCounts = new Map<string, number>()
-  const waves: string[][] = []
-  for (const rawEmail of recipients) {
-    const email = rawEmail.trim()
-    if (!email) continue
-    const key = email.toLowerCase()
-    const waveIndex = occurrenceCounts.get(key) ?? 0
-    occurrenceCounts.set(key, waveIndex + 1)
-    if (!waves[waveIndex]) waves[waveIndex] = []
-    waves[waveIndex].push(email)
-  }
-  return waves
-}
-
 function extractBudgetResponseHeaders(response: Response): Headers {
   const headers = new Headers()
   response.headers.forEach((value, key) => {
@@ -87,52 +66,69 @@ function extractBudgetResponseHeaders(response: Response): Headers {
   return headers
 }
 
+function reportInvitationBudgetError(error: unknown, tenantId: string): void {
+  logger.error('forms.invitation external email budget check failed', { err: error, tenantId })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'forms',
+      code: 'forms.invitation_email_budget_failed',
+      attributes: { tenantId },
+    })
+  } catch (reportFailure) {
+    logger.warn('forms.invitation budget error report failed', { err: reportFailure })
+  }
+}
+
 async function reserveInvitationExternalEmailBudget(
   ctx: CommandRuntimeContext,
   tenantId: string,
   recipients: readonly string[],
 ): Promise<void> {
-  const waves = buildRecipientBudgetWaves(recipients)
-  if (waves.length === 0) return
+  const trimmedRecipients = recipients
+    .map((email) => email.trim())
+    .filter((email) => email.length > 0)
+  if (trimmedRecipients.length === 0) return
 
-  const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
   const userId = resolveBudgetSubjectId(ctx)
-  if (!budget || !userId) {
+  if (!userId) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(503, {
       error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
     })
   }
 
-  for (const wave of waves) {
-    let budgetResponse: Response | null
-    try {
-      budgetResponse = await budget.reserve({ tenantId, userId }, wave)
-    } catch (error) {
-      logger.error('forms.invitation external email budget check failed', { err: error, tenantId })
-      try {
-        getTelemetryRuntime()?.reportError(error, {
-          module: 'forms',
-          code: 'forms.invitation_email_budget_failed',
-          attributes: { tenantId },
-        })
-      } catch (reportFailure) {
-        logger.warn('forms.invitation budget error report failed', { err: reportFailure })
-      }
+  let budget: ExternalEmailBudgetService | undefined
+  let budgetResponse: Response | null
+  try {
+    budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    if (!budget) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(503, {
         error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
       })
     }
-    if (budgetResponse) {
-      const parsedBody = await readJsonSafe<unknown>(budgetResponse.clone(), {})
-      const body = parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
-        ? parsedBody as Record<string, unknown>
-        : { error: RATE_LIMIT_UNAVAILABLE_FALLBACK }
-      throw new CrudHttpError(budgetResponse.status, body, {
-        headers: extractBudgetResponseHeaders(budgetResponse),
-      })
-    }
+    budgetResponse = await budget.reserve(
+      { tenantId, userId },
+      trimmedRecipients,
+      { windowCost: trimmedRecipients.length },
+    )
+  } catch (error) {
+    if (error instanceof CrudHttpError) throw error
+    reportInvitationBudgetError(error, tenantId)
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(503, {
+      error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+    })
+  }
+
+  if (budgetResponse) {
+    const parsedBody = await readJsonSafe<unknown>(budgetResponse.clone(), {})
+    const body = parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)
+      ? parsedBody as Record<string, unknown>
+      : { error: RATE_LIMIT_UNAVAILABLE_FALLBACK }
+    throw new CrudHttpError(budgetResponse.status, body, {
+      headers: extractBudgetResponseHeaders(budgetResponse),
+    })
   }
 }
 

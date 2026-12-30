@@ -2,6 +2,7 @@ import 'reflect-metadata'
 
 type Scope = { tenantId: string; organizationId: string }
 const emitted: Array<{ eventId: string; payload: Record<string, unknown>; scope?: Scope }> = []
+const reportErrorMock = jest.fn()
 
 jest.mock('../events', () => ({
   emitFormsEvent: jest.fn(async (eventId: string, payload: Record<string, unknown>, scope?: Scope) => {
@@ -11,6 +12,10 @@ jest.mock('../events', () => ({
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: jest.fn(() => ({ reportError: reportErrorMock })),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -44,7 +49,7 @@ const distributionId = '33333333-3333-4333-8333-333333333333'
 const userId = '66666666-6666-4666-8666-666666666666'
 
 const sendEmailMock = sendEmail as jest.Mock
-const reserveBudgetMock = jest.fn<Promise<Response | null>, [unknown, unknown]>()
+const reserveBudgetMock = jest.fn<Promise<Response | null>, [unknown, unknown, unknown?]>()
 
 function buildEntityManager(distributionMode: 'personal' | 'open' = 'personal') {
   let sequence = 0
@@ -69,6 +74,7 @@ function buildCommandContext(
   options: {
     auth?: Record<string, unknown>
     includeBudget?: boolean
+    resolveBudgetThrows?: Error
   } = {},
 ): CommandRuntimeContext {
   const includeBudget = options.includeBudget ?? true
@@ -76,8 +82,9 @@ function buildCommandContext(
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
-        if (name === EXTERNAL_EMAIL_BUDGET_SERVICE && includeBudget) {
-          return { reserve: reserveBudgetMock }
+        if (name === EXTERNAL_EMAIL_BUDGET_SERVICE) {
+          if (options.resolveBudgetThrows) throw options.resolveBudgetThrows
+          if (includeBudget) return { reserve: reserveBudgetMock }
         }
         return undefined
       },
@@ -124,6 +131,7 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
     emitted.length = 0
     invitationStore.clear()
     sendEmailMock.mockClear()
+    reportErrorMock.mockClear()
     reserveBudgetMock.mockReset()
     reserveBudgetMock.mockResolvedValue(null)
   })
@@ -152,7 +160,11 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
     await deliverSentEvents(em)
 
     expect(reserveBudgetMock).toHaveBeenCalledTimes(1)
-    expect(reserveBudgetMock).toHaveBeenCalledWith({ tenantId, userId }, ['recipient@example.test'])
+    expect(reserveBudgetMock).toHaveBeenCalledWith(
+      { tenantId, userId },
+      ['recipient@example.test'],
+      { windowCost: 1 },
+    )
     expect(sendEmailMock).toHaveBeenCalledTimes(1)
     expect(sendEmailMock).toHaveBeenCalledWith(expect.objectContaining({
       to: 'recipient@example.test',
@@ -229,7 +241,7 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
     )
 
     expect(reserveBudgetMock).toHaveBeenCalledTimes(1)
-    expect(reserveBudgetMock).toHaveBeenCalledWith({ tenantId, userId }, 'legacy@example.test')
+    expect(reserveBudgetMock).toHaveBeenCalledWith({ tenantId, userId }, 'legacy@example.test', { windowCost: 1 })
     expect(sendEmailMock).toHaveBeenCalledTimes(1)
     expect(sendEmailMock).toHaveBeenCalledWith(expect.objectContaining({
       to: 'legacy@example.test',
@@ -289,9 +301,11 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       expect(httpError.status).toBe(429)
       expect(httpError.body).toEqual({ error: 'Daily external recipient limit reached. Try again tomorrow.' })
       expect(new Headers(httpError.headers).get('retry-after')).toBe('3600')
+      expect(reserveBudgetMock).toHaveBeenCalledTimes(1)
       expect(reserveBudgetMock).toHaveBeenCalledWith(
         { tenantId, userId },
         ['first@example.test', 'second@example.test'],
+        { windowCost: 2 },
       )
       expect(em.create).not.toHaveBeenCalled()
       expect(em.persist).not.toHaveBeenCalled()
@@ -300,11 +314,11 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       expect(emitted).toHaveLength(0)
     })
 
-    it('charges duplicate recipients across multiple waves so repeated addresses in one request cannot bypass hourly limits', async () => {
+    it('charges total outbound email count atomically in one call (including duplicate addresses in a batch)', async () => {
       const em = buildEntityManager()
-      reserveBudgetMock
-        .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce(Response.json({ error: 'Too many requests' }, { status: 429, headers: { 'Retry-After': '60' } }))
+      reserveBudgetMock.mockResolvedValueOnce(
+        Response.json({ error: 'Too many requests' }, { status: 429, headers: { 'Retry-After': '60' } }),
+      )
 
       await expect(
         createInvitationCommand.execute(
@@ -322,14 +336,17 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
         ),
       ).rejects.toMatchObject({ status: 429 })
 
-      expect(reserveBudgetMock).toHaveBeenCalledTimes(2)
-      expect(reserveBudgetMock).toHaveBeenNthCalledWith(1, { tenantId, userId }, ['Victim@example.test', 'other@example.test'])
-      expect(reserveBudgetMock).toHaveBeenNthCalledWith(2, { tenantId, userId }, ['victim@example.test'])
+      expect(reserveBudgetMock).toHaveBeenCalledTimes(1)
+      expect(reserveBudgetMock).toHaveBeenCalledWith(
+        { tenantId, userId },
+        ['Victim@example.test', 'other@example.test', 'victim@example.test'],
+        { windowCost: 3 },
+      )
       expect(em.create).not.toHaveBeenCalled()
       expect(sendEmailMock).not.toHaveBeenCalled()
     })
 
-    it('fails closed with 503 when externalEmailBudget is unavailable or throws on invitation create', async () => {
+    it('fails closed with 503 and reports error when externalEmailBudget is unavailable, fails construction, or throws', async () => {
       const em = buildEntityManager()
       await expect(
         createInvitationCommand.execute(
@@ -344,7 +361,27 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       ).rejects.toMatchObject({ status: 503 })
       expect(sendEmailMock).not.toHaveBeenCalled()
 
-      reserveBudgetMock.mockRejectedValueOnce(new Error('db unavailable'))
+      const resolveFailure = new Error('nested DI failure')
+      await expect(
+        createInvitationCommand.execute(
+          {
+            tenantId,
+            organizationId,
+            distributionId,
+            recipients: [{ email: 'recipient@example.test' }],
+          },
+          buildCommandContext(em, { resolveBudgetThrows: resolveFailure }),
+        ),
+      ).rejects.toMatchObject({ status: 503 })
+      expect(reportErrorMock).toHaveBeenCalledWith(resolveFailure, expect.objectContaining({
+        module: 'forms',
+        code: 'forms.invitation_email_budget_failed',
+        attributes: { tenantId },
+      }))
+
+      reportErrorMock.mockClear()
+      const reserveFailure = new Error('db unavailable')
+      reserveBudgetMock.mockRejectedValueOnce(reserveFailure)
       await expect(
         createInvitationCommand.execute(
           {
@@ -356,13 +393,37 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
           buildCommandContext(em),
         ),
       ).rejects.toMatchObject({ status: 503 })
+      expect(reportErrorMock).toHaveBeenCalledWith(reserveFailure, expect.objectContaining({
+        module: 'forms',
+        code: 'forms.invitation_email_budget_failed',
+        attributes: { tenantId },
+      }))
       expect(sendEmailMock).not.toHaveBeenCalled()
     })
 
-    it('uses keyId as budget subject for API-key callers and fails closed for non-UUID subjects', async () => {
+    it('uses userId ahead of keyId for API-key callers and fails closed for non-UUID subjects', async () => {
       const em = buildEntityManager()
       const apiKeyId = '77777777-7777-4777-8777-777777777777'
+      const actingUserId = '88888888-8888-4888-8888-888888888888'
 
+      await createInvitationCommand.execute(
+        {
+          tenantId,
+          organizationId,
+          distributionId,
+          recipients: [{ email: 'apikey-user@example.test' }],
+        },
+        buildCommandContext(em, {
+          auth: { sub: `api_key:${apiKeyId}`, isApiKey: true, userId: actingUserId, keyId: apiKeyId, tenantId, orgId: organizationId },
+        }),
+      )
+      expect(reserveBudgetMock).toHaveBeenCalledWith(
+        { tenantId, userId: actingUserId },
+        ['apikey-user@example.test'],
+        { windowCost: 1 },
+      )
+
+      reserveBudgetMock.mockClear()
       await createInvitationCommand.execute(
         {
           tenantId,
@@ -374,7 +435,11 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
           auth: { sub: `api_key:${apiKeyId}`, isApiKey: true, keyId: apiKeyId, tenantId, orgId: organizationId },
         }),
       )
-      expect(reserveBudgetMock).toHaveBeenCalledWith({ tenantId, userId: apiKeyId }, ['apikey@example.test'])
+      expect(reserveBudgetMock).toHaveBeenCalledWith(
+        { tenantId, userId: apiKeyId },
+        ['apikey@example.test'],
+        { windowCost: 1 },
+      )
 
       await expect(
         createInvitationCommand.execute(
@@ -451,7 +516,7 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       expect(sendEmailMock).not.toHaveBeenCalled()
     })
 
-    it('does not send email in handleInvitationSent when unreserved subscriber check is denied or budget service is unavailable', async () => {
+    it('enforces budget in handleInvitationSent on denial, unavailable service, throw/DI error, and falls back to tenantId subject', async () => {
       const em = buildEntityManager()
       const invitationId = '55555555-5555-4555-8555-555555555555'
       const invitation: Record<string, unknown> = {
@@ -460,11 +525,12 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
         organizationId,
         distributionId,
         recipientEmail: 'direct@example.test',
-        createdBy: userId,
+        createdBy: 'not-a-uuid',
         lastError: null,
       }
       invitationStore.set(invitationId, invitation)
 
+      // 1. Falls back to tenantId when createdBy is not a valid UUID and denies on 429
       reserveBudgetMock.mockResolvedValueOnce(
         Response.json({ error: 'Daily external recipient limit reached. Try again tomorrow.' }, { status: 429 }),
       )
@@ -484,9 +550,11 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
         },
       )
 
+      expect(reserveBudgetMock).toHaveBeenCalledWith({ tenantId, userId: tenantId }, 'direct@example.test', { windowCost: 1 })
       expect(sendEmailMock).not.toHaveBeenCalled()
       expect(invitation.lastError).toBe('Daily external recipient limit reached. Try again tomorrow.')
 
+      // 2. Service unavailable
       invitation.lastError = null
       await handleInvitationSent(
         { invitationId, distributionId, source: 'send' },
@@ -498,9 +566,60 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
           },
         },
       )
-
       expect(sendEmailMock).not.toHaveBeenCalled()
       expect(invitation.lastError).toBe('external email budget unavailable')
+
+      // 3. Budget reserve throws -> reports telemetry and records lastError without throwing
+      invitation.lastError = null
+      const budgetFailure = new Error('budget db failure')
+      reserveBudgetMock.mockRejectedValueOnce(budgetFailure)
+      await handleInvitationSent(
+        { invitationId, distributionId, source: 'send' },
+        {
+          tenantId,
+          organizationId,
+          container: {
+            resolve: <T,>(name: string) => {
+              if (name === 'em') return em as T
+              if (name === EXTERNAL_EMAIL_BUDGET_SERVICE) return { reserve: reserveBudgetMock } as T
+              return undefined as T
+            },
+          },
+        },
+      )
+      expect(sendEmailMock).not.toHaveBeenCalled()
+      expect(invitation.lastError).toBe('external email budget unavailable')
+      expect(reportErrorMock).toHaveBeenCalledWith(budgetFailure, expect.objectContaining({
+        module: 'forms',
+        code: 'forms.invitation_email_budget_failed',
+        attributes: { invitationId },
+      }))
+
+      // 4. Container resolution throws -> reports telemetry and records lastError without throwing
+      invitation.lastError = null
+      reportErrorMock.mockClear()
+      const resolveFailure = new Error('broken di factory')
+      await handleInvitationSent(
+        { invitationId, distributionId, source: 'send' },
+        {
+          tenantId,
+          organizationId,
+          container: {
+            resolve: <T,>(name: string) => {
+              if (name === 'em') return em as T
+              if (name === EXTERNAL_EMAIL_BUDGET_SERVICE) throw resolveFailure
+              return undefined as T
+            },
+          },
+        },
+      )
+      expect(sendEmailMock).not.toHaveBeenCalled()
+      expect(invitation.lastError).toBe('external email budget unavailable')
+      expect(reportErrorMock).toHaveBeenCalledWith(resolveFailure, expect.objectContaining({
+        module: 'forms',
+        code: 'forms.invitation_email_budget_failed',
+        attributes: { invitationId },
+      }))
     })
   })
 })
