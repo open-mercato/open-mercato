@@ -29,6 +29,17 @@ import {
   type MfaEnforcementService,
 } from './MfaEnforcementService'
 
+const RECOVERY_CODE_PATTERN = /^[0-9A-F]{10}$/
+const RECOVERY_CODE_MAX_INPUT_LENGTH = 64
+
+export function normalizeRecoveryCode(input: string): string | null {
+  if (typeof input !== 'string' || input.length > RECOVERY_CODE_MAX_INPUT_LENGTH) {
+    return null
+  }
+  const normalized = input.trim().replace(/[\s-]/g, '').toUpperCase()
+  return RECOVERY_CODE_PATTERN.test(normalized) ? normalized : null
+}
+
 type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
 
 type ProviderDisplay = {
@@ -452,10 +463,15 @@ export class MfaService {
     return true
   }
 
-  async claimRecoveryCode(principal: MfaPrincipal, code: string, em: EntityManager = this.em): Promise<boolean> {
+  async claimRecoveryCode(
+    principal: MfaPrincipal,
+    code: string,
+    em: EntityManager = this.em,
+    tenantId?: string | null,
+  ): Promise<boolean> {
     const userId = principal.id
-    const candidates = this.buildRecoveryCodeCandidates(code)
-    if (candidates.length === 0) {
+    const normalizedCode = normalizeRecoveryCode(code)
+    if (!normalizedCode) {
       return false
     }
 
@@ -463,6 +479,7 @@ export class MfaService {
       MfaRecoveryCode,
       {
         ...principalFilter(principal),
+        ...(tenantId ? { tenantId } : {}),
         isUsed: false,
       },
       {
@@ -471,14 +488,7 @@ export class MfaService {
     )
 
     for (const recoveryCode of recoveryCodes) {
-      let valid = false
-      for (const candidate of candidates) {
-        if (await compare(candidate, recoveryCode.codeHash)) {
-          valid = true
-          break
-        }
-      }
-      if (!valid) continue
+      if (!(await compare(normalizedCode, recoveryCode.codeHash))) continue
       const claimed = await em.execute<Array<{ id: string }>>(
         'UPDATE mfa_recovery_codes SET is_used = true, used_at = ? WHERE id = ? AND user_id = ? AND principal_type = ? AND tenant_id = ? AND is_used = false RETURNING id',
         [new Date(), recoveryCode.id, userId, principalFilter(principal).principalType, recoveryCode.tenantId],
@@ -496,15 +506,6 @@ export class MfaService {
 
   private createRecoveryCode(): string {
     return randomBytes(5).toString('hex').toUpperCase()
-  }
-
-  private buildRecoveryCodeCandidates(input: string): string[] {
-    const trimmed = input.trim()
-    const compact = trimmed.replace(/[\s-]/g, '')
-    const normalized = compact.toUpperCase()
-    const candidates = [trimmed, trimmed.toUpperCase(), compact, normalized]
-      .filter((value) => value.length > 0)
-    return [...new Set(candidates)]
   }
 
   private getLabelFromMetadata(metadata: Record<string, unknown>): string | null {

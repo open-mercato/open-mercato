@@ -2004,6 +2004,7 @@
   "customers.deals.timeline.columns.month": "Mes",
   "customers.deals.timeline.columns.quarter": "Trimestre",
   "customers.deals.timeline.columns.week": "Semana",
+  "customers.deals.timeline.drawer.action.backToTimeline": "Volver a la cronología",
   "customers.deals.timeline.drawer.action.changeStage": "Cambiar etapa",
   "customers.deals.timeline.drawer.action.markLost": "Marcar como perdida",
   "customers.deals.timeline.drawer.action.markWon": "Marcar como ganada",

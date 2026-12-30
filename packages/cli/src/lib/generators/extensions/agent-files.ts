@@ -69,6 +69,8 @@ type DiscoveredAgent = {
   subAgents: string[]
   /** Invoker ACL features from AGENT.md `requiredFeatures` (deduped; empty when undeclared). */
   requiredFeatures: string[]
+  /** Opt-in native input attachment classes from AGENT.md `acceptedMediaTypes` (`image | pdf | file`). */
+  acceptedMediaTypes: ('image' | 'pdf' | 'file')[]
   /** Resolved agent-local skill content (Phase 3). */
   skillsContent: DiscoveredSkill[]
   /**
@@ -145,7 +147,8 @@ type DiscoveredFact = {
 
 const FRONTMATTER_RE = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/
 const JSON_FENCE_RE = /```json\s*\n([\s\S]*?)\n```/
-const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures'] as const
+const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures', 'acceptedMediaTypes'] as const
+const ACCEPTED_MEDIA_TYPE_SET = new Set(['image', 'pdf', 'file'])
 const REQUIRED_FEATURE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.*:-]*$/
 /** Exact truthy tokens from `agent_orchestrator/lib/sdk/agentMarkdown.ts`. */
 const TRUTHY_TOKENS = new Set(['enabled', 'true', 'yes', '1', 'on'])
@@ -173,6 +176,7 @@ type AgentFrontmatter = {
   skills: string[]
   subAgents: string[]
   requiredFeatures: string[]
+  acceptedMediaTypes: string[]
   maxSteps?: number
   filesEnabled?: boolean
   instructions: string
@@ -187,6 +191,7 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
     skills: [],
     subAgents: [],
     requiredFeatures: [],
+    acceptedMediaTypes: [],
     instructions: body.trim(),
   }
   const lines = frontmatterBlock.split('\n')
@@ -238,7 +243,18 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
   }
   if (!meta.id || !meta.label || !meta.description) return null
   meta.requiredFeatures = Array.from(new Set(meta.requiredFeatures))
+  meta.acceptedMediaTypes = Array.from(new Set(meta.acceptedMediaTypes))
   return meta
+}
+
+function assertAcceptedMediaTypesValid(mediaTypes: string[], dir: string): ('image' | 'pdf' | 'file')[] {
+  const invalid = mediaTypes.find((entry) => !ACCEPTED_MEDIA_TYPE_SET.has(entry))
+  if (invalid !== undefined) {
+    throw new Error(
+      `[internal] invalid acceptedMediaTypes entry "${invalid}" in AGENT.md at ${dir}; expected one of: image, pdf, file`,
+    )
+  }
+  return mediaTypes as ('image' | 'pdf' | 'file')[]
 }
 
 function assertRequiredFeaturesValid(features: string[], dir: string): void {
@@ -763,6 +779,7 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
     }
     assertRequiredFeaturesValid(agent.requiredFeatures, dir)
+    const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
     if (agent.filesEnabled) {
       throw new Error(
         `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,
@@ -822,6 +839,7 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       skills: agent.skills,
       subAgents: [],
       requiredFeatures: agent.requiredFeatures,
+      acceptedMediaTypes,
       skillsContent: effectiveSkillsContent,
       subAgentsContent: [],
       maxSteps: agent.maxSteps,
@@ -1081,6 +1099,9 @@ function renderDescriptor(agent: DiscoveredAgent, indent: string): string {
   if (agent.requiredFeatures.length > 0) {
     optional.push(`${indent}  requiredFeatures: ${JSON.stringify(agent.requiredFeatures)},`)
   }
+  if (agent.acceptedMediaTypes.length > 0) {
+    optional.push(`${indent}  acceptedMediaTypes: ${JSON.stringify(agent.acceptedMediaTypes)},`)
+  }
   if (agent.maxSteps != null) optional.push(`${indent}  maxSteps: ${agent.maxSteps},`)
   if (agent.provider != null) optional.push(`${indent}  provider: ${JSON.stringify(agent.provider)},`)
   if (agent.model != null) optional.push(`${indent}  model: ${JSON.stringify(agent.model)},`)
@@ -1249,6 +1270,11 @@ export type FileAgentDescriptor = {
    * \`requiredFeatures\`. Absent when the agent declares none.
    */
   requiredFeatures?: string[]
+  /**
+   * Opt-in native input attachment media-type classes from AGENT.md
+   * \`acceptedMediaTypes\` (\`image | pdf | file\`). Absent when undeclared.
+   */
+  acceptedMediaTypes?: ('image' | 'pdf' | 'file')[]
   maxSteps?: number
   provider?: string
   model?: string
@@ -1309,6 +1335,7 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
       }
       assertRequiredFeaturesValid(agent.requiredFeatures, dir)
+      const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
       if (agent.filesEnabled) {
         throw new Error(
           `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,
@@ -1379,6 +1406,7 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         skills: agent.skills,
         subAgents: agent.subAgents,
         requiredFeatures: agent.requiredFeatures,
+        acceptedMediaTypes,
         skillsContent: effectiveSkillsContent,
         subAgentsContent,
         maxSteps: agent.maxSteps,

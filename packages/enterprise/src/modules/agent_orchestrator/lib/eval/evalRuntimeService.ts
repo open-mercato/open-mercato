@@ -11,6 +11,7 @@ import {
 } from '../../data/entities'
 import { parseCaseAssertionRefs, resolveEffectiveAssertions } from './assertionResolution'
 import { canonicalInputKey } from './canonicalInputKey'
+import { reconstructRunInputWithFiles } from '../runtime/fileInput'
 import { loadRunGuardrailChecks, projectRunView } from './projectRunView'
 import { runScorer } from './registry'
 import { SKIP_REASON, type Json } from './types'
@@ -88,7 +89,7 @@ export async function evaluateRun(
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
       agentDefinitionId: run.agentId,
-      inputKey: canonicalInputKey(run.input),
+      inputKey: canonicalInputKey(reconstructRunInputWithFiles(run.input, run.inputAttachments)),
       status: 'approved',
     },
     { orderBy: { createdAt: 'asc' } },

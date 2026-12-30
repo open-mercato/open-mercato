@@ -1,3 +1,4 @@
+import { promises as fs } from 'fs'
 import path from 'path'
 
 /**
@@ -30,6 +31,44 @@ export function resolveContainedPath(
     throw new Error('[internal] attachment storage path escapes its containment root')
   }
   return candidate
+}
+
+/**
+ * Verify that an existing path (or its nearest existing ancestor) resolves via
+ * `fs.realpath` inside the real path of `root`, blocking symlink escapes.
+ */
+export async function assertContainedRealPath(root: string, candidatePath: string): Promise<void> {
+  if (typeof fs.realpath !== 'function') return
+  const resolvedRoot = path.resolve(root)
+  let realRoot: string
+  try {
+    realRoot = await fs.realpath(resolvedRoot)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT') return
+    throw error
+  }
+
+  let probe = path.resolve(candidatePath)
+  while (probe !== resolvedRoot) {
+    try {
+      const realProbe = await fs.realpath(probe)
+      const rel = path.relative(realRoot, realProbe)
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+        throw new Error(`Storage path escapes root via symlink: ${candidatePath}`)
+      }
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT') {
+        const parent = path.dirname(probe)
+        if (parent === probe) return
+        probe = parent
+        continue
+      }
+      throw error
+    }
+  }
 }
 
 /**
