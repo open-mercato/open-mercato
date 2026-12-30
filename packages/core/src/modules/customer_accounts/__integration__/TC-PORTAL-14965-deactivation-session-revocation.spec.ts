@@ -28,7 +28,7 @@ type AdminUserDetail = {
   ok?: boolean
   isActive?: boolean
   updatedAt?: string | null
-  sessions?: Array<{ id: string }>
+  sessions?: Array<{ id: string; userAgent?: string | null }>
 }
 
 type AdminUserUpdate = {
@@ -40,22 +40,26 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
   test('all pre-deactivation portal sessions stay rejected after deactivate -> reactivate, while fresh login works', async ({
     request,
     page,
+    playwright,
+    baseURL,
   }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const { tenantId } = getTokenContext(adminToken)
     let userId: string | null = null
+    const sessionUserAgent = 'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36'
+    const portalRequest = await playwright.request.newContext({ baseURL, userAgent: sessionUserAgent })
 
     try {
       const user = await createCustomerUserFixture(request, adminToken, {})
       userId = user.id
 
       // 1. Establish two concurrent portal sessions and confirm profile + refresh succeed
-      const oldSessionA = await portalLogin(request, {
+      const oldSessionA = await portalLogin(portalRequest, {
         email: user.email,
         password: user.password,
         tenantId,
       })
-      const oldSessionB = await portalLogin(request, {
+      const oldSessionB = await portalLogin(portalRequest, {
         email: user.email,
         password: user.password,
         tenantId,
@@ -81,6 +85,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       const detailBefore = await readJsonSafe<AdminUserDetail>(detailBeforeRes)
       expect(detailBefore?.isActive).toBe(true)
       expect(detailBefore?.sessions?.length, 'both active sessions are visible in admin detail').toBe(2)
+      expect(detailBefore?.sessions?.map((session) => session.userAgent)).toEqual([sessionUserAgent, sessionUserAgent])
       expect(detailBefore?.updatedAt).toBeTruthy()
 
       // 2. Control: non-deactivating update keeps active sessions intact
@@ -99,7 +104,8 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       expect(profileAfterRename.status(), 'session stays valid after non-deactivating update').toBe(200)
 
       // 3. Deactivate the portal user — must revoke all active sessions immediately
-      await page.setViewportSize({ width: 390, height: 844 })
+      const viewport = { width: 390, height: 844 }
+      await page.setViewportSize(viewport)
       await setAuthSessionCookies(page, adminToken, { locale: 'en' })
       await page.goto(`/backend/customer_accounts/users/${user.id}`)
       await expect(page.getByRole('button', { name: 'Save Changes', exact: true })).toBeVisible()
@@ -107,7 +113,15 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       if (await enterpriseNotice.isVisible()) {
         await enterpriseNotice.getByRole('button', { name: 'Dismiss', exact: true }).click()
       }
-      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+      await expect(page.getByText(sessionUserAgent, { exact: true }).first()).toBeVisible()
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width)
+      const revokeButton = page.getByRole('button', { name: 'Revoke', exact: true }).first()
+      await revokeButton.scrollIntoViewIfNeeded()
+      await expect(revokeButton).toBeInViewport({ ratio: 1 })
+      const revokeBounds = await revokeButton.boundingBox()
+      expect(revokeBounds).not.toBeNull()
+      expect(revokeBounds!.x).toBeGreaterThanOrEqual(0)
+      expect(revokeBounds!.x + revokeBounds!.width).toBeLessThanOrEqual(viewport.width)
       await page.getByLabel('Active', { exact: true }).click()
       const deactivateResponse = page.waitForResponse((response) => (
         response.request().method() === 'PUT'
@@ -186,7 +200,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       ).toBe(401)
 
       // 5. Fresh sign-in after reactivation works, while old cookies stay rejected
-      const freshSession = await portalLogin(request, {
+      const freshSession = await portalLogin(portalRequest, {
         email: user.email,
         password: user.password,
         tenantId,
@@ -219,6 +233,7 @@ test.describe('TC-PORTAL-14965: deactivating a portal user revokes sessions acro
       ).toBe(401)
     } finally {
       await deleteCustomerUserFixture(request, adminToken, userId)
+      await portalRequest.dispose()
     }
   })
 })
