@@ -23,8 +23,13 @@ describe('SearchIndexer.indexRecordsById', () => {
   function makeQueryEngine(recordsByEntity: Record<string, Record<string, unknown>[]>): QueryEngine {
     return {
       query: jest.fn(async (entity, opts) => {
-        const wantedId = (opts?.filters as { id?: string } | undefined)?.id
-        const items = (recordsByEntity[entity as string] ?? []).filter((r) => r.id === wantedId)
+        const idFilter = (opts?.filters as { id?: string | { $in?: string[] } } | undefined)?.id
+        const all = recordsByEntity[entity as string] ?? []
+        const items = typeof idFilter === 'string'
+          ? all.filter((r) => r.id === idFilter)
+          : Array.isArray(idFilter?.$in)
+            ? all.filter((r) => typeof r.id === 'string' && idFilter.$in!.includes(r.id))
+            : []
         return { items, total: items.length } as QueryResult
       }),
     }
@@ -36,9 +41,10 @@ describe('SearchIndexer.indexRecordsById', () => {
       { id: 'rec-2', name: 'Beta' },
       { id: 'rec-3', name: 'Gamma' },
     ]
+    const queryEngine = makeQueryEngine({ 'test:entity': records })
     const searchService = { bulkIndex: jest.fn().mockResolvedValue(undefined) }
     const indexer = new SearchIndexer(searchService as any, moduleConfigs, {
-      queryEngine: makeQueryEngine({ 'test:entity': records }),
+      queryEngine,
     })
 
     const result = await indexer.indexRecordsById({
@@ -51,6 +57,7 @@ describe('SearchIndexer.indexRecordsById', () => {
       organizationId: 'org-456',
     })
 
+    expect(queryEngine.query).toHaveBeenCalledTimes(1)
     expect(searchService.bulkIndex).toHaveBeenCalledTimes(1)
     expect(searchService.bulkIndex).toHaveBeenCalledWith([
       expect.objectContaining({ entityId: 'test:entity', recordId: 'rec-1', tenantId: 'tenant-123', organizationId: 'org-456' }),
@@ -102,8 +109,9 @@ describe('SearchIndexer.indexRecordsById', () => {
       expect.objectContaining({
         tenantId: 'tenant-123',
         organizationId: 'org-456',
-        filters: { id: 'rec-1' },
+        filters: { id: { $in: ['rec-1'] } },
         includeCustomFields: true,
+        page: { page: 1, pageSize: 1 },
         skipAutoReindex: true,
       }),
     )
@@ -129,13 +137,16 @@ describe('SearchIndexer.indexRecordsById', () => {
     expect(result).toEqual({ indexed: 1, skipped: 1 })
   })
 
-  it('keeps indexing the batch when loading one record throws', async () => {
+  it('keeps indexing other entities in the batch when loading one entity throws', async () => {
     const searchService = { bulkIndex: jest.fn().mockResolvedValue(undefined) }
     const queryEngine: QueryEngine = {
-      query: jest.fn(async (_entity, opts) => {
-        const wantedId = (opts?.filters as { id?: string } | undefined)?.id
-        if (wantedId === 'boom') throw new Error('connection lost')
-        return { items: [{ id: wantedId, name: 'Alpha' }], total: 1 } as QueryResult
+      query: jest.fn(async (entity, opts) => {
+        if (entity === 'test:entity') throw new Error('connection lost')
+        const ids = (opts?.filters as { id?: { $in?: string[] } } | undefined)?.id?.$in ?? []
+        return {
+          items: ids.map((id) => ({ id, name: 'Alpha' })),
+          total: ids.length,
+        } as QueryResult
       }),
     }
     const indexer = new SearchIndexer(searchService as any, moduleConfigs, { queryEngine })
@@ -143,8 +154,8 @@ describe('SearchIndexer.indexRecordsById', () => {
     const result = await indexer.indexRecordsById({
       items: [
         { entityId: 'test:entity', recordId: 'rec-1' },
-        { entityId: 'test:entity', recordId: 'boom' },
-        { entityId: 'test:entity', recordId: 'rec-2' },
+        { entityId: 'test:other', recordId: 'other-1' },
+        { entityId: 'test:other', recordId: 'other-2' },
       ],
       tenantId: 'tenant-123',
       organizationId: null,
@@ -152,8 +163,8 @@ describe('SearchIndexer.indexRecordsById', () => {
 
     expect(searchService.bulkIndex).toHaveBeenCalledTimes(1)
     expect(searchService.bulkIndex).toHaveBeenCalledWith([
-      expect.objectContaining({ recordId: 'rec-1' }),
-      expect.objectContaining({ recordId: 'rec-2' }),
+      expect.objectContaining({ entityId: 'test:other', recordId: 'other-1' }),
+      expect.objectContaining({ entityId: 'test:other', recordId: 'other-2' }),
     ])
     expect(result).toEqual({ indexed: 2, skipped: 1 })
   })
@@ -193,9 +204,9 @@ describe('SearchIndexer.indexRecordsById', () => {
     const searchService = { bulkIndex: jest.fn().mockResolvedValue(undefined) }
     const queryEngine: QueryEngine = {
       query: jest.fn(async (_entity, opts) => {
-        const wantedId = (opts?.filters as { id?: string } | undefined)?.id
-        const item = wantedId === 'no-id' ? { name: 'Ghost' } : { id: wantedId, name: 'Alpha' }
-        return { items: [item], total: 1 } as QueryResult
+        const ids = (opts?.filters as { id?: { $in?: string[] } } | undefined)?.id?.$in ?? []
+        const items = ids.map((id) => (id === 'no-id' ? { name: 'Ghost' } : { id, name: 'Alpha' }))
+        return { items, total: items.length } as QueryResult
       }),
     }
     const indexer = new SearchIndexer(searchService as any, moduleConfigs, { queryEngine })
