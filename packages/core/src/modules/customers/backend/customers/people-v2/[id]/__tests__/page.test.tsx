@@ -109,9 +109,21 @@ jest.mock('../../../../../components/detail/PersonDetailHeader', () => ({
   PersonDetailHeader: () => <div>header</div>,
 }))
 
+<<<<<<< HEAD
+=======
+const emailThreadsTabPropsCapture: { current: Record<string, unknown> | null } = { current: null }
+
+jest.mock('../../../../../components/detail/PersonEmailThreadsTab', () => ({
+  PersonEmailThreadsTab: (props: Record<string, unknown>) => {
+    emailThreadsTabPropsCapture.current = props
+    return <div>emails</div>
+  },
+}))
+
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
 jest.mock('../../../../../components/detail/PersonDetailTabs', () => ({
   resolveLegacyTab: (tab?: string | null) => {
-    if (tab === 'activities' || tab === 'companies' || tab === 'tasks' || tab === 'deals' || tab === 'files' || tab === 'changelog' || tab === 'addresses') {
+    if (tab === 'activities' || tab === 'emails' || tab === 'companies' || tab === 'tasks' || tab === 'deals' || tab === 'files' || tab === 'changelog' || tab === 'addresses') {
       return tab
     }
     return 'activities'
@@ -158,6 +170,14 @@ jest.mock('../../../../../components/detail/ChangelogTab', () => ({
 describe('PersonDetailV2Page', () => {
   beforeEach(() => {
     activeTabParam = 'changelog'
+<<<<<<< HEAD
+=======
+    mockGrantedFeatures = ['customers.*', 'audit_logs.view_self']
+    injectedTabWidgets = []
+    taskActionChange = undefined
+    personDetailTabsPropsCapture.current = null
+    emailThreadsTabPropsCapture.current = null
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
     readApiResultOrThrowMock.mockReset()
     readApiResultOrThrowMock.mockResolvedValue({
       person: {
@@ -222,6 +242,165 @@ describe('PersonDetailV2Page', () => {
     })
   })
 
+<<<<<<< HEAD
+=======
+  it('renders the deal-style activity layout scoped to the person (#7494)', async () => {
+    activeTabParam = 'activities'
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    await waitFor(() => expect(screen.getByText('composer')).toBeInTheDocument())
+    expect(crudFormPropsCapture.current?.groups).toContainEqual({ id: 'roles' })
+    const composer = screen.getByText('composer')
+    const planned = screen.getByText('planned')
+    const timeline = screen.getByText('activities')
+    expect(composer.compareDocumentPosition(planned) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(planned.compareDocumentPosition(timeline) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    await waitFor(() => {
+      expect(readApiResultOrThrowMock).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/interactions?entityId=person-123&excludeStatus='),
+      )
+    })
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(expect.stringContaining('dealId='))
+  })
+
+  describe('interaction undo', () => {
+    const personReads = () => readApiResultOrThrowMock.mock.calls
+      .filter(([url]) => url === '/api/customers/people/person-123').length
+
+    it('reloads the person when an activity is undone while the activity tab is closed', async () => {
+      renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+      await waitFor(() => expect(screen.getByText('changelog')).toBeInTheDocument())
+      const readsBeforeUndo = personReads()
+      undoInteractionOperation('undo-person-closed-tab')
+      await waitFor(() => expect(personReads()).toBe(readsBeforeUndo + 1))
+    })
+
+    it('leaves the undo refresh to the mounted activity tab', async () => {
+      activeTabParam = 'activities'
+      renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+      await waitFor(() => expect(screen.getByText('activities')).toBeInTheDocument())
+      const readsBeforeUndo = personReads()
+      undoInteractionOperation('undo-person-open-tab')
+      await act(async () => { await Promise.resolve() })
+      expect(personReads()).toBe(readsBeforeUndo)
+    })
+  })
+
+  it('does not prefetch or display activities without interaction view access', async () => {
+    activeTabParam = 'activities'
+    mockGrantedFeatures = ['customers.people.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    await waitFor(() => expect(screen.getByText('form')).toBeInTheDocument())
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/interactions'),
+    )
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('activities')
+    expect(screen.queryByText('activities')).not.toBeInTheDocument()
+    expect(crudFormPropsCapture.current?.groups).not.toContainEqual({ id: 'roles' })
+  })
+
+  it.each([
+    ['emails', 'emails'],
+    ['companies', 'companies'],
+    ['deals', 'deals'],
+    ['addresses', 'addresses-section'],
+    ['tasks', 'tasks'],
+    ['files', 'attachments'],
+    ['changelog', 'changelog'],
+  ])('hides restricted %s tab without rendering emails for a people-only viewer (#13962)', async (tab, content) => {
+    activeTabParam = tab
+    mockGrantedFeatures = ['customers.people.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    await waitFor(() => expect(screen.getByText('form')).toBeInTheDocument())
+    expect(screen.queryByText(content)).not.toBeInTheDocument()
+    expect(screen.queryByText('emails')).not.toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain(tab)
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('emails')
+    expect(crudFormPropsCapture.current).toMatchObject({
+      readOnly: true,
+      readOnlyDisplay: 'fields',
+      customFieldsManageMode: 'hidden',
+    })
+  })
+
+  it('passes canViewThreads=false when a user can compose email without customers.interactions.view (#13962)', async () => {
+    activeTabParam = 'emails'
+    mockGrantedFeatures = ['customers.people.view', 'customers.email.compose']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).not.toContain('emails')
+    expect(emailThreadsTabPropsCapture.current).toMatchObject({
+      canViewThreads: false,
+      canCompose: true,
+    })
+  })
+
+  it('passes canViewThreads=true when customers.interactions.view is granted (#13962)', async () => {
+    activeTabParam = 'emails'
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('emails')).toBeInTheDocument()
+    expect(emailThreadsTabPropsCapture.current).toMatchObject({
+      canViewThreads: true,
+    })
+  })
+
+  it('falls back to the first visible tab when the deep-linked tab is restricted (#13962)', async () => {
+    activeTabParam = 'files'
+    mockGrantedFeatures = ['customers.people.view', 'customers.companies.view']
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('companies')).toBeInTheDocument()
+    expect(personDetailTabsPropsCapture.current?.activeTab).toBe('companies')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('emails')
+    expect(personDetailTabsPropsCapture.current?.hiddenTabIds).toContain('files')
+  })
+
+  it('sends no interactions request while a non-activity tab is open (#7494)', async () => {
+    activeTabParam = 'addresses'
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    await waitFor(() => expect(screen.getByText('addresses-section')).toBeInTheDocument())
+    expect(readApiResultOrThrowMock).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/interactions'),
+    )
+  })
+
+  it.each([
+    ['customers.interactions.view', true],
+    ['customers.interactions.manage', false],
+    ['customers.*', false],
+    ['*', false],
+  ] as const)('sets task write access for %s', async (feature, readOnly) => {
+    activeTabParam = 'tasks'
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view', feature]
+    renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(await screen.findByText('tasks')).toHaveAttribute('data-read-only', String(readOnly))
+  })
+
+  it('removes a previously registered task action when write access is lost', async () => {
+    activeTabParam = 'tasks'
+    const page = <PersonDetailV2Page params={{ id: 'person-123' }} />
+    const { rerender } = renderWithProviders(page)
+    await screen.findByText('tasks')
+    const action = { label: 'Add task', onClick: jest.fn() }
+    act(() => taskActionChange?.(action))
+    expect(personDetailTabsPropsCapture.current?.sectionAction).toBe(action)
+
+    mockGrantedFeatures = ['customers.people.view', 'customers.interactions.view']
+    rerender(<PersonDetailV2Page params={{ id: 'person-123' }} />)
+
+    expect(personDetailTabsPropsCapture.current?.sectionAction).toBeNull()
+  })
+
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
   it('renders the AddressesSection when the addresses tab is active', async () => {
     activeTabParam = 'addresses'
     renderWithProviders(<PersonDetailV2Page params={{ id: 'person-123' }} />)

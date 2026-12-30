@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -11,11 +12,16 @@ import { CustomerEntity } from '../../../../data/entities'
 import { buildPersonEmailThreads } from '../../../../lib/personEmailThreads'
 import { listGrantsForViewerOnPerson, listSharedChannelIds } from '../../../../lib/conversationShares'
 
+const PRIVATE_RESPONSE_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  Vary: 'Cookie, Authorization, X-Api-Key',
+}
+
 export const metadata = {
   path: '/customers/people/[id]/email-threads',
   GET: {
     requireAuth: true,
-    requireFeatures: ['customers.people.view'],
+    requireFeatures: ['customers.people.view', 'customers.interactions.view'],
   },
 }
 
@@ -62,6 +68,18 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     return NextResponse.json({ error: 'Person not found' }, { status: 404 })
   }
 
+  const rbac = container.resolve<RbacService>('rbacService')
+  if (
+    !rbac ||
+    !(await rbac.userHasAllFeatures(
+      auth.sub,
+      ['customers.people.view', 'customers.interactions.view'],
+      { tenantId: auth.tenantId as string, organizationId },
+    ))
+  ) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
   const viewerUserId = auth.isApiKey ? null : auth.sub ?? null
 
   // Conversation shares this viewer benefits from, scoped to THIS Person, so the
@@ -86,7 +104,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     sharedChannelIds,
   })
 
-  return NextResponse.json({ threads })
+  return NextResponse.json({ threads }, { headers: PRIVATE_RESPONSE_HEADERS })
 }
 
 export const openApi = {
@@ -99,7 +117,7 @@ export const openApi = {
         { status: 200, description: 'Email threads for the person, grouped by conversation' },
         { status: 400, description: 'Invalid person id' },
         { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'Missing customers.people.view feature' },
+        { status: 403, description: 'Missing customers.people.view or customers.interactions.view feature' },
         { status: 404, description: 'Person not found' },
       ],
     },

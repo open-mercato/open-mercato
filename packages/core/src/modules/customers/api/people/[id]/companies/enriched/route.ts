@@ -19,8 +19,12 @@ import {
   CustomerTagAssignment,
   CustomerDealCompanyLink,
   CustomerDeal,
-  CustomerInteraction,
 } from '../../../../../data/entities'
+import {
+  LAST_CONTACT_REQUIRED_FEATURE,
+  loadLastContactedAt,
+  resolveLastContactAccess,
+} from '../../../../../lib/interactionRecency'
 import {
   filterActivePersonCompanyLinks,
   withActiveCustomerPersonCompanyLinkFilter,
@@ -41,6 +45,11 @@ const querySchema = z.object({
   sort: z.enum(['name-asc', 'name-desc', 'recent']).default('name-asc'),
 })
 
+const PRIVATE_RESPONSE_HEADERS = {
+  'Cache-Control': 'private, no-store',
+  Vary: 'Cookie, Authorization, X-Api-Key',
+}
+
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['customers.people.view'] },
 }
@@ -50,6 +59,10 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Get enriched company data for a person\'s linked companies',
+<<<<<<< HEAD
+=======
+      description: 'Requires company view access. Active deals and customer lifetime value require deal view access. Last contact date requires interaction view access.',
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
       query: querySchema,
       responses: [
         {
@@ -186,6 +199,16 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     }
 
     const entityScope = { tenantId: auth.tenantId, organizationId: person.organizationId }
+<<<<<<< HEAD
+=======
+    const rbac = container.resolve<RbacService>('rbacService')
+    const subject = { grantedFeatures: await rbac.getGrantedFeatures(auth.sub, entityScope) }
+    if (!authorizeFeatures(['customers.companies.view'], subject)) {
+      throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
+    }
+    const canViewDeals = authorizeFeatures(['customers.deals.view'], subject)
+    const canViewInteractions = authorizeFeatures([LAST_CONTACT_REQUIRED_FEATURE], subject)
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
     const linkWhere = await withActiveCustomerPersonCompanyLinkFilter(
       em,
       {
@@ -207,17 +230,44 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     const companyIds = links.map((link) => (link.company as CustomerEntity).id)
 
     if (companyIds.length === 0) {
-      return NextResponse.json({
-        items: [],
-        total: 0,
-        page: 1,
-        pageSize: query.pageSize,
-        totalPages: 1,
+      return NextResponse.json(
+        {
+          items: [],
+          total: 0,
+          page: 1,
+          pageSize: query.pageSize,
+          totalPages: 1,
+        },
+        { headers: PRIVATE_RESPONSE_HEADERS },
+      )
+    }
+
+    const loadLastContactByCompany = async (): Promise<Map<string, string | null>> => {
+      if (!canViewInteractions) return new Map()
+      const access = await resolveLastContactAccess({
+        container,
+        auth,
+        request: req,
+        em,
+        tenantId: auth.tenantId!,
+        target: 'entity',
+        organizationIds: [person.organizationId],
+      })
+      if (!access.allowedOrganizationIds.includes(person.organizationId)) {
+        return new Map()
+      }
+      return loadLastContactedAt({
+        em,
+        target: 'entity',
+        parents: companyIds.map((companyId) => ({ id: companyId, organizationId: person.organizationId })),
+        tenantId: auth.tenantId!,
+        access,
+        requestNow: new Date(),
       })
     }
 
     const tenantScope = { tenantId: auth.tenantId, organizationId: person.organizationId }
-    const [allProfiles, allAddresses, allBillings, allTagAssignments, allRoles, allDealLinks, allInteractions] =
+    const [allProfiles, allAddresses, allBillings, allTagAssignments, allRoles, allDealLinks, lastContactByCompany] =
       await Promise.all([
         findWithDecryption(em, CustomerCompanyProfile, { entity: { $in: companyIds }, ...tenantScope }, {}, entityScope),
         findWithDecryption(em, CustomerAddress, { entity: { $in: companyIds }, isPrimary: true, ...tenantScope }, {}, entityScope),
@@ -226,6 +276,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         findWithDecryption(em, CustomerPersonCompanyRole, { personEntity: person, companyEntity: { $in: companyIds }, ...tenantScope }, {}, entityScope),
         // CustomerDealCompanyLink is a pure junction table without tenantId/organizationId columns;
         // scoping flows transitively through the already-tenant-scoped `company` filter.
+<<<<<<< HEAD
         findWithDecryption(em, CustomerDealCompanyLink, { company: { $in: companyIds } }, { populate: ['deal'] }, entityScope),
         findWithDecryption(em, CustomerInteraction, {
           entity: { $in: companyIds },
@@ -233,6 +284,12 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
           deletedAt: null,
           ...tenantScope,
         }, { orderBy: { occurredAt: 'DESC' } }, entityScope),
+=======
+        canViewDeals
+          ? findWithDecryption(em, CustomerDealCompanyLink, { company: { $in: companyIds } }, { populate: ['deal'] }, entityScope)
+          : [],
+        loadLastContactByCompany(),
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
       ])
 
     const profileByCompany = new Map(allProfiles.map((p) => [(p.entity as { id: string }).id, p]))
@@ -263,6 +320,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       dealLinksByCompany.set(entityId, existing)
     }
 
+<<<<<<< HEAD
     const lastInteractionByCompany = new Map<string, CustomerInteraction>()
     for (const interaction of allInteractions) {
       const entityId = (interaction.entity as { id: string }).id
@@ -273,6 +331,10 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
 
     const items = links.map((link) => {
       const company = link.company as CustomerEntity
+=======
+    const items = rows.map((row) => {
+      const company = row.company
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
       const companyId = company.id
       const profile = profileByCompany.get(companyId) ?? null
       const primaryAddress = addressByCompany.get(companyId) ?? null
@@ -280,7 +342,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       const tagAssignments = tagsByCompany.get(companyId) ?? []
       const roles = rolesByCompany.get(companyId) ?? []
       const companyDealLinks = dealLinksByCompany.get(companyId) ?? []
-      const lastInteraction = lastInteractionByCompany.get(companyId) ?? null
+      const lastContactAt = lastContactByCompany.get(companyId) ?? null
 
       const activeDeals = companyDealLinks
         .map((dcl) => dcl.deal as CustomerDeal)
@@ -346,7 +408,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
               valueCurrency: activeDeal.valueCurrency ?? null,
             }
           : null,
-        lastContactAt: lastInteraction?.occurredAt?.toISOString() ?? null,
+        lastContactAt,
         clv,
         status: company.status ?? null,
         lifecycleStage: company.lifecycleStage ?? null,
@@ -376,13 +438,16 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
     const page = Math.min(query.page, totalPages)
     const start = (page - 1) * query.pageSize
 
-    return NextResponse.json({
-      items: sortedItems.slice(start, start + query.pageSize),
-      total,
-      page,
-      pageSize: query.pageSize,
-      totalPages,
-    })
+    return NextResponse.json(
+      {
+        items: sortedItems.slice(start, start + query.pageSize),
+        total,
+        page,
+        pageSize: query.pageSize,
+        totalPages,
+      },
+      { headers: PRIVATE_RESPONSE_HEADERS },
+    )
   } catch (err) {
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
