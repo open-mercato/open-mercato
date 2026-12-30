@@ -2,6 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
 import { Message, MessageAccessToken, MessageRecipient } from '../data/entities'
+import { User } from '../../auth/data/entities'
 import { emitMessagesEvent } from '../events'
 import { hashAuthToken } from '../../auth/lib/tokenHash'
 import { MAX_TOKEN_USE_COUNT, consumeMessageAccessToken } from '../lib/tokenConsumption'
@@ -24,13 +25,6 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
       throw new Error('Invalid or expired link')
     }
 
-    const result = await consumeMessageAccessToken(em, accessToken.id)
-    if (!result.ok) {
-      if (result.reason === 'expired') throw new Error('This link has expired')
-      throw new Error('This link can no longer be used')
-    }
-    em.clear()
-
     const message = await em.findOne(Message, {
       id: accessToken.messageId,
       deletedAt: null,
@@ -39,6 +33,32 @@ const consumeTokenCommand: CommandHandler<unknown, { messageId: string; recipien
     if (!message) {
       throw new Error('Message not found')
     }
+
+    const preCheckRecipient = await em.findOne(MessageRecipient, {
+      messageId: accessToken.messageId,
+      recipientUserId: accessToken.recipientUserId,
+      deletedAt: null,
+    })
+    if (!preCheckRecipient) {
+      throw new Error('Invalid or expired link')
+    }
+
+    const recipientUser = await em.findOne(User, {
+      id: accessToken.recipientUserId,
+      tenantId: message.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    })
+    if (!recipientUser || recipientUser.isConfirmed === false) {
+      throw new Error('Invalid or expired link')
+    }
+
+    const result = await consumeMessageAccessToken(em, accessToken.id)
+    if (!result.ok) {
+      if (result.reason === 'expired') throw new Error('This link has expired')
+      throw new Error('This link can no longer be used')
+    }
+    em.clear()
 
     const recipient = await em.findOne(MessageRecipient, {
       messageId: accessToken.messageId,

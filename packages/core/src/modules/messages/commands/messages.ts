@@ -746,7 +746,10 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
         em,
         input.tenantId,
         input.recipients.map((recipient) => recipient.userId),
-        { allowDeleted: input.inboundFromChannel === true },
+        {
+          allowDeleted: input.inboundFromChannel === true,
+          allowInactive: input.inboundFromChannel === true,
+        },
       )
     }
 
