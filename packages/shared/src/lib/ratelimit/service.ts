@@ -212,7 +212,8 @@ export class RateLimiterService {
       return this.fromStoreDecision({ ...decision, allowed: true })
     }
     const limiter = this.getOrCreateLimiter(config)
-    const res = await limiter.reward(key, points)
+    let res = await limiter.reward(key, points)
+    if (res.consumedPoints < 0) res = await limiter.penalty(key, Math.min(points, -res.consumedPoints))
     return this.toResult(res, true)
   }
 

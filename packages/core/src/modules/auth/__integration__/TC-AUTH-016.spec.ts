@@ -4,8 +4,10 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { postForm } from '@open-mercato/core/modules/core/__integration__/helpers/api';
+import { getAuthToken, postForm } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 import { DEFAULT_CREDENTIALS } from '@open-mercato/core/modules/core/__integration__/helpers/auth';
+import { getTokenContext } from '@open-mercato/core/modules/core/__integration__/helpers/generalFixtures';
+import { createUserFixture, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures';
 
 export const integrationMeta = {
   optionalModules: ['sales', 'shipping_carriers'],
@@ -240,39 +242,53 @@ test.describe('TC-AUTH-016: Rate Limiting on Authentication Endpoints', () => {
     expect(blocked.headers()['x-ratelimit-limit']).toBe('5');
   });
 
-  test('login rate limit — distributed attempts across distinct IPv6 /64 prefixes hit per-account limit (#13907)', async ({ request }) => {
+  test('login rate limit — distributed attempts across distinct IPv6 /64 prefixes hit the per-account limit, which looks like a wrong password (#13907, #14643)', async ({ request, playwright, baseURL }) => {
     test.skip(!authRateLimitingEnabled, 'Auth rate limiting is disabled in this runtime');
 
-    const email = `ratelimit-dist-${Date.now()}-${randomInt(10_000)}@test.invalid`;
     const runTag = randomInt(0x1000, 0xffff).toString(16);
+    const email = `ratelimit-dist-${Date.now()}-${randomInt(10_000)}@example.com`;
+    const unknownEmail = `ratelimit-unknown-${Date.now()}-${randomInt(10_000)}@example.com`;
+    const password = `Distributed-${randomUUID()}-1!`;
+    const token = await getAuthToken(request, 'admin');
+    let userId: string | null = null;
+    let prefixSequence = 0;
 
-    // 15 attempts from 15 completely distinct /64 prefixes
-    for (let i = 1; i <= 15; i += 1) {
-      const res = await postForm(request, '/api/auth/login', {
-        email,
-        password: 'wrong-password',
-      }, {
-        headers: {
-          'x-om-test-rate-limit': 'on',
-          'x-forwarded-for': `2001:db8:${runTag}:${i.toString(16)}::1`,
-        },
-      });
-      expect(res.status()).toBe(401);
+    async function signInFromNewPrefix(fields: { email: string; password: string }) {
+      prefixSequence += 1;
+      const browser = await playwright.request.newContext({ baseURL });
+      try {
+        const response = await postForm(browser, '/api/auth/login', fields, {
+          headers: {
+            'x-om-test-rate-limit': 'on',
+            'x-forwarded-for': `2001:db8:${runTag}:${prefixSequence.toString(16)}::1`,
+          },
+        });
+        const limitHeaders = Object.keys(response.headers()).filter((name) => /^(x-ratelimit-|retry-after$)/.test(name));
+        return { status: response.status(), body: await response.text(), limitHeaders };
+      } finally {
+        await browser.dispose();
+      }
     }
 
-    // 16th attempt from a fresh /64 hits the per-account slowdown cap
-    const blocked = await postForm(request, '/api/auth/login', {
-      email,
-      password: 'wrong-password',
-    }, {
-      headers: {
-        'x-om-test-rate-limit': 'on',
-        'x-forwarded-for': `2001:db8:${runTag}:10::1`,
-      },
-    });
-    expect(blocked.status()).toBe(429);
-    expect(blocked.headers()['x-ratelimit-limit']).toBe('15');
-    expect(blocked.headers()['retry-after']).toBeDefined();
+    try {
+      userId = await createUserFixture(request, token, {
+        email,
+        password,
+        organizationId: getTokenContext(token).organizationId,
+        roles: ['employee'],
+      });
+      expect((await signInFromNewPrefix({ email, password })).status).toBe(200);
+
+      for (let attempt = 1; attempt <= 15; attempt += 1) {
+        expect((await signInFromNewPrefix({ email, password: 'wrong-password' })).status).toBe(401);
+      }
+
+      const limited = await signInFromNewPrefix({ email, password });
+      expect(limited).toEqual({ status: 401, body: expect.any(String), limitHeaders: [] });
+      expect(limited).toEqual(await signInFromNewPrefix({ email: unknownEmail, password }));
+    } finally {
+      await deleteUserIfExists(request, token, userId);
+    }
   });
 
   test('invalid password-reset probes cannot lock a recipient out of later recovery requests (#13907)', async ({ request }) => {

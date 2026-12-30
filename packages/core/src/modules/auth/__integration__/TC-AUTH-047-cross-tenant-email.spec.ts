@@ -15,11 +15,22 @@ async function postAuthForm(
   request: APIRequestContext,
   path: string,
   fields: Record<string, string>,
+  headers: Record<string, string> = {},
 ) {
   return request.post(path, {
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...headers },
     data: new URLSearchParams(fields).toString(),
   })
+}
+
+async function isAuthRateLimitingEnabled(request: APIRequestContext, clientAddress: string): Promise<boolean> {
+  const email = `qa-auth-limit-probe-${Date.now()}@test.invalid`
+  const headers = { 'x-om-test-rate-limit': 'on', 'x-forwarded-for': clientAddress }
+  let status = 0
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    status = (await postAuthForm(request, '/api/auth/login', { email, password: 'WrongSecret!' }, headers)).status()
+  }
+  return status === 429
 }
 
 async function apiRequestWithCookie(
@@ -300,6 +311,93 @@ test.describe('TC-AUTH-047: Per-tenant user email uniqueness', () => {
         return afterA.some((id) => !resetsBeforeDeactivatedCheckA.includes(id))
       }, { timeout: 10_000 }).toBe(true)
       expect(await readActiveResetIds(userBId)).toEqual(resetsBeforeDeactivatedCheckB)
+    } finally {
+      await deleteGeneralEntityIfExists(request, token, '/api/auth/users', userAId)
+      await deleteGeneralEntityIfExists(request, token, '/api/auth/users', userBId)
+      await deleteGeneralEntityIfExists(request, token, '/api/directory/organizations', organizationA)
+      await deleteGeneralEntityIfExists(request, token, '/api/directory/organizations', organizationB)
+      await deleteGeneralEntityIfExists(request, token, '/api/directory/tenants', tenantA)
+      await deleteGeneralEntityIfExists(request, token, '/api/directory/tenants', tenantB)
+    }
+  })
+
+  test('limits password guesses per account when an address is used in two tenants (#14643)', async ({ request, playwright, baseURL }) => {
+    const stamp = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`
+    const token = await getAuthToken(request, 'superadmin')
+    const { tenantId: actorTenantId, organizationId: actorOrganizationId } = getTokenContext(token)
+    const actorCookie = scopeCookie(actorTenantId, actorOrganizationId || null)
+    const sharedEmail = `qa-auth-14643-limit-${stamp}@example.com`
+    const passwordA = 'FirstTenantSecret123!'
+    const passwordB = 'SecondTenantSecret456!'
+    const accountLimit = 15
+    const addressPrefix = `2001:db8:${Math.floor(Math.random() * 0xffff).toString(16)}`
+    let addressSequence = 0
+
+    test.skip(process.env.OM_INTEGRATION_AUTH_RATE_LIMIT_FIXTURE === '1', 'Uses the default endpoint quotas')
+    test.skip(!(await isAuthRateLimitingEnabled(request, `${addressPrefix}:ffff::1`)), 'Auth rate limiting is disabled in this runtime')
+
+    let tenantA: string | null = null
+    let tenantB: string | null = null
+    let organizationA: string | null = null
+    let organizationB: string | null = null
+    let userAId: string | null = null
+    let userBId: string | null = null
+
+    async function signInFromNewBrowser(password: string, options: { tenantId?: string; cookie?: string } = {}) {
+      addressSequence += 1
+      const browser = await playwright.request.newContext({ baseURL })
+      try {
+        const response = await postAuthForm(
+          browser,
+          '/api/auth/login',
+          { email: sharedEmail, password, ...(options.tenantId ? { tenantId: options.tenantId } : {}) },
+          {
+            'x-om-test-rate-limit': 'on',
+            'x-forwarded-for': `${addressPrefix}:${addressSequence.toString(16)}::1`,
+            ...(options.cookie ? { Cookie: options.cookie } : {}),
+          },
+        )
+        const clientCookie = response.headersArray()
+          .filter((header) => header.name.toLowerCase() === 'set-cookie')
+          .map((header) => header.value.split(';')[0])
+          .find((cookie) => cookie.startsWith('om_rl_client='))
+        return { status: response.status(), clientCookie }
+      } finally {
+        await browser.dispose()
+      }
+    }
+
+    try {
+      tenantA = await createTenant(request, token, `QA AUTH 14643 Limit A ${stamp}`)
+      tenantB = await createTenant(request, token, `QA AUTH 14643 Limit B ${stamp}`)
+      organizationA = await createOrganization(request, token, actorCookie, tenantA, `QA AUTH 14643 Limit Org A ${stamp}`)
+      organizationB = await createOrganization(request, token, actorCookie, tenantB, `QA AUTH 14643 Limit Org B ${stamp}`)
+      const createA = await createUser(request, token, organizationA, sharedEmail, { password: passwordA })
+      expect(createA.status()).toBe(201)
+      userAId = expectId((await readJsonSafe<CreateResponse>(createA))?.id, 'account A id')
+      const createB = await createUser(request, token, organizationB, sharedEmail, { password: passwordB })
+      expect(createB.status()).toBe(201)
+      userBId = expectId((await readJsonSafe<CreateResponse>(createB))?.id, 'account B id')
+
+      const returningB = await signInFromNewBrowser(passwordB, { tenantId: tenantB })
+      expect(returningB.status).toBe(200)
+      expect(returningB.clientCookie, 'sign-in should issue a returning-browser cookie').toBeTruthy()
+
+      let clientCookieA: string | undefined
+      for (let attempt = 0; attempt < accountLimit; attempt += 1) {
+        const guess = await signInFromNewBrowser(`WrongSecret-${attempt}!`, {
+          tenantId: attempt % 2 === 0 ? tenantB : undefined,
+          cookie: clientCookieA,
+        })
+        expect(guess.status).toBe(401)
+        const signInA = await signInFromNewBrowser(passwordA, { tenantId: tenantA })
+        expect(signInA.status).toBe(200)
+        clientCookieA = signInA.clientCookie
+      }
+
+      expect((await signInFromNewBrowser(passwordB, { tenantId: tenantB })).status).toBe(401)
+      expect((await signInFromNewBrowser(passwordB, { cookie: clientCookieA })).status).toBe(401)
+      expect((await signInFromNewBrowser(passwordB, { tenantId: tenantB, cookie: returningB.clientCookie })).status).toBe(200)
     } finally {
       await deleteGeneralEntityIfExists(request, token, '/api/auth/users', userAId)
       await deleteGeneralEntityIfExists(request, token, '/api/auth/users', userBId)

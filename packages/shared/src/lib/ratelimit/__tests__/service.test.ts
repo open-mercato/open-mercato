@@ -140,6 +140,13 @@ describe('RateLimiterService', () => {
       expect(result.allowed).toBe(true)
     })
 
+    it('reward never leaves a key with more than its full quota', async () => {
+      expect((await service.reward('ip6-floor', 1, defaultLimitConfig)).consumedPoints).toBe(0)
+      await service.consume('ip6-floor', defaultLimitConfig)
+      await Promise.all(Array.from({ length: 4 }, () => service.reward('ip6-floor', 1, defaultLimitConfig)))
+      expect((await service.get('ip6-floor', defaultLimitConfig))?.consumedPoints).toBe(0)
+    })
+
     it('block prevents access for given duration', async () => {
       await service.block('ip7', 2, defaultLimitConfig)
       const result = await service.consume('ip7', defaultLimitConfig)

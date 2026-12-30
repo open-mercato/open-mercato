@@ -29,7 +29,14 @@ import {
   AUTH_RATE_LIMIT_CLIENT_COOKIE,
   AUTH_RATE_LIMIT_CLIENT_COOKIE_MAX_AGE_SECONDS,
   createAuthRateLimitClientToken,
+  resolveVerifiedRateLimitClient,
 } from '@open-mercato/core/modules/auth/lib/rateLimitClientCookie'
+import {
+  AccountAttemptLimitUnavailableError,
+  resolveAccountAttemptKey,
+  verifyWithinAccountAttemptLimit,
+} from '@open-mercato/core/modules/auth/lib/accountAttemptLimit'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import {
   AUTH_DEVICE_COOKIE,
   buildAuthDeviceCookieOptions,
@@ -202,6 +209,7 @@ export async function POST(req: Request) {
       if (error instanceof WebhookBodyTooLargeError) {
         return { response: NextResponse.json({ ok: false, error: await resolveGenericLoginError() }, { status: 413 }) }
       }
+      if (error instanceof AccountAttemptLimitUnavailableError) return { response: error.response }
       return {
         response: handleAuthRouteError(error, {
           scope: 'auth.login',
@@ -224,24 +232,16 @@ async function handleLoginRequest(req: Request) {
   })
   if (ipRateLimitError) return ipRateLimitError
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
-  // Rate limit — enforce all layers pre-auth before validation and DB work.
+  // Rate limit — enforce the client layers pre-auth before validation and DB work.
   // Without a trusted client IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), returning browsers
   // presenting a valid HMAC-signed `om_rl_client` cookie bound to this email get an isolated
   // bucket while anonymous callers stay strictly pre-auth limited on `global:<emailHash>` (#10695).
-  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
-  // permanently locking out accounts, while returning browsers with a valid `om_rl_client`
-  // cookie bypass the shared anonymous per-account bucket (#13907).
   const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
   const accountConfig = requireShared ? { ...loginAccountRateLimitConfig, requireShared } : loginAccountRateLimitConfig
-  const {
-    error: rateLimitError,
-    compoundKey: rateLimitCompoundKey,
-    accountKey: rateLimitAccountKey,
-  } = await checkAuthRateLimit({
-    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, accountConfig, compoundIdentifier: email,
+  const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
+    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, compoundIdentifier: email,
     isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
     useSignedClientCookieWithoutTrustedIp: true,
-    bypassAccountLimitWithSignedClientCookie: true,
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -259,6 +259,23 @@ async function handleLoginRequest(req: Request) {
   let proof: PasswordSessionProof | null = null
   let failureAuditUser: User | null = null
   let failureReason: StaffLoginFailureReason = 'invalid_credentials'
+  let accountLimited = false
+  const emailHash = computeEmailHash(parsed.data.email)
+  const returningClient = resolveVerifiedRateLimitClient(req, emailHash)
+
+  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
+  // permanently locking out accounts (#13907). It counts per user ID, because one address can
+  // belong to accounts in several tenants (#14643).
+  const verifyPassword = (candidate: User | null, candidatePassword: string) => verifyWithinAccountAttemptLimit({
+    req,
+    emailHash,
+    returningClient,
+    accountId: candidate ? String(candidate.id) : null,
+    accountConfig,
+    requireShared,
+    verify: () => auth.verifyPassword(candidate, candidatePassword),
+    onLimited: () => { accountLimited = true },
+  })
 
   const em = container.resolve<EntityManager>('em')
   if (tenantId) {
@@ -270,7 +287,7 @@ async function handleLoginRequest(req: Request) {
     // wrong-password, deactivated, and inactive-tenant cases execute the same
     // DB queries and return an identical 401 with uniform latency (#13969).
     const hintedProof = hintedUser ? capturePasswordSessionProof(hintedUser) : null
-    const ok = await auth.verifyPassword(hintedUser, parsed.data.password)
+    const ok = await verifyPassword(hintedUser, parsed.data.password)
     const tenantLookupId = hintedUser?.tenantId?.trim() || tenantId || TIMING_EQUALIZATION_TENANT_ID
     const tenantLookupActive = await isStaffTenantActive(em, tenantLookupId)
     const tenantActive = hintedUser ? (hintedUser.tenantId == null ? true : tenantLookupActive) : false
@@ -302,7 +319,7 @@ async function handleLoginRequest(req: Request) {
     const resolution = await resolveUnhintedStaffLoginCandidate({
       users,
       password: parsed.data.password,
-      verifyPassword: (candidate, pwd) => auth.verifyPassword(candidate, pwd),
+      verifyPassword,
       isTenantActive: (candidateTenantId) => isStaffTenantActive(em, candidateTenantId),
       resolveActiveTenantIds: (candidateTenantIds) => findActiveStaffTenantIds(em, candidateTenantIds),
       equalizeTenantLookupId: TIMING_EQUALIZATION_TENANT_ID,
@@ -358,7 +375,7 @@ async function handleLoginRequest(req: Request) {
     // which one fired. `reason` goes to the audit stream instead, where separating a
     // deactivated account from a mistyped password is the whole point — otherwise
     // repeated attempts against a disabled account look like ordinary fat-fingering.
-    logger.warn('Staff sign-in failed', { reason: failureReason })
+    logger.warn('Staff sign-in failed', { reason: failureReason, accountLimited })
     emitLoginFailure(failureReason)
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
@@ -404,8 +421,9 @@ async function handleLoginRequest(req: Request) {
     if (rateLimitCompoundKey) {
       await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
     }
-    if (rateLimitAccountKey) {
-      await resetAuthRateLimit(rateLimitAccountKey, accountConfig)
+    const accountId = String(user.id)
+    for (const attemptKey of new Set([accountId, resolveAccountAttemptKey(accountId, returningClient)])) {
+      await resetAuthRateLimit(attemptKey, accountConfig)
     }
   } catch (error) {
     await revokeProvisionalSession(auth, String(loginSession.id))
@@ -509,7 +527,7 @@ async function handleLoginRequest(req: Request) {
     authTokenForCookie,
     buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
   )
-  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email)
+  const rateLimitClientToken = createAuthRateLimitClientToken(parsed.data.email, String(user.id), returningClient)
   if (rateLimitClientToken) {
     res.cookies.set(AUTH_RATE_LIMIT_CLIENT_COOKIE, rateLimitClientToken, {
       httpOnly: true,

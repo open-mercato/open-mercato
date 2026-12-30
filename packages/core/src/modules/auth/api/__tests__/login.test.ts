@@ -6,7 +6,7 @@ import { createServer } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { RATE_LIMIT_FALLBACK_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RATE_LIMIT_FALLBACK_KEY, setRateLimiterResolver } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { registerApiInterceptors } from '@open-mercato/shared/lib/crud/interceptor-registry'
 import { POST } from '@open-mercato/core/modules/auth/api/login'
@@ -97,6 +97,7 @@ let mockSharedService: RateLimiterService | null = null
 jest.mock('@open-mercato/core/bootstrap', () => ({
   getCachedRateLimiterService: () => mockSharedService,
 }))
+setRateLimiterResolver(() => mockSharedService)
 
 const mockReportError = jest.fn()
 
@@ -1559,6 +1560,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
 
   test('answers a saturated default bcrypt queue with 503 and Retry-After for both existing and unknown accounts', async () => {
     const releases: Array<() => void> = []
+    let saturated = true
     setPasswordHasher(createPasswordHasher(
       {
         algorithm: 'bcrypt',
@@ -1570,7 +1572,8 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
         bcrypt: {
           hash: async () => storedHash,
           compare: () => new Promise<boolean>((resolve) => {
-            releases.push(() => resolve(false))
+            if (saturated) releases.push(() => resolve(false))
+            else resolve(false)
           }),
         },
       },
@@ -1602,6 +1605,7 @@ describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/
     expect(overflowUnknown.headers.get('retry-after')).toBe('1')
     expect(authServiceMock.createSession).not.toHaveBeenCalled()
 
+    saturated = false
     releases.splice(0).forEach((release) => release())
     expect((await active).status).toBe(401)
   })
@@ -1680,7 +1684,7 @@ describeWithRedis('POST /api/auth/login with a real shared Redis limiter', () =>
           mockSharedService.delete(RATE_LIMIT_FALLBACK_KEY, { ...ipConfig, requireShared: true }),
           mockSharedService.delete(`${proxyIp}:${accountHash}`, { ...compoundConfig, requireShared: true }),
           mockSharedService.delete(`${RATE_LIMIT_FALLBACK_KEY}:${accountHash}`, { ...compoundConfig, requireShared: true }),
-          mockSharedService.delete(accountHash, {
+          mockSharedService.delete('1', {
             ...readEndpointRateLimitConfig('LOGIN_ACCOUNT', { points: 15, duration: 300, keyPrefix: 'login-account' }),
             requireShared: true,
           }),
@@ -1845,8 +1849,8 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       expect((await submitLogin(`wrong-${attempt}`)).status).toBe(401)
     }
 
-    const forgedCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v1.${'1'.repeat(32)}.${'2'.repeat(64)}`
-    const otherEmailCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${createAuthRateLimitClientToken('attacker@example.test')}`
+    const forgedCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=v2.${'1'.repeat(32)}.1.${'2'.repeat(64)}`
+    const otherEmailCookie = `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${createAuthRateLimitClientToken('attacker@example.test', '1')}`
 
     authServiceMock.verifyPassword.mockClear()
     expect((await submitLogin('correct-password', { cookie: forgedCookie })).status).toBe(429)
@@ -1929,24 +1933,26 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       expect(res.status).toBe(401)
     }
 
-    // Attempt #16 from a brand-new /64 prefix hits the per-account slowdown limit (429) pre-auth
-    authServiceMock.verifyPassword.mockClear()
-    const distributedBlocked = await submitLogin('wrong-16', {
+    // Attempt #16 from a brand-new /64 prefix is refused even with the right password,
+    // and looks exactly like a wrong password
+    const distributedBlocked = await submitLogin('correct-password', {
       'x-forwarded-for': '2001:db8:a:10::1',
     })
-    expect(distributedBlocked.status).toBe(429)
-    expect(distributedBlocked.headers.get('X-RateLimit-Limit')).toBe('15')
-    // Must stay blocked for the remainder of the 300s window rather than shortening TTL via blockDuration < duration
-    expect(Number(distributedBlocked.headers.get('Retry-After'))).toBeGreaterThan(60)
-    expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+    expect(distributedBlocked.status).toBe(401)
+    expect(await distributedBlocked.json()).toEqual({ ok: false, error: 'Invalid email or password' })
+    expect(distributedBlocked.headers.get('X-RateLimit-Limit')).toBeNull()
 
     // A different staff account from that same new /64 prefix is unaffected
+    const otherEmail = `other-${randomUUID()}@example.test`
+    authServiceMock.findUsersByEmail.mockResolvedValueOnce([
+      { id: 2, email: otherEmail, passwordHash: 'hash', tenantId, organizationId: orgId },
+    ])
     const otherRes = await POST(new Request('http://localhost/api/auth/login', {
       method: 'POST',
       headers: { 'x-forwarded-for': '2001:db8:a:10::2' },
-      body: makeFormData({ email: `other-${randomUUID()}@example.test`, password: 'wrong-password' }),
+      body: makeFormData({ email: otherEmail, password: 'correct-password' }),
     }))
-    expect(otherRes.status).toBe(401)
+    expect(otherRes.status).toBe(200)
 
     // Legitimate returning staff browser (carrying valid om_rl_client cookie) is NOT locked out and clears the account counter on success
     const returningRes = await submitLogin('correct-password', {
@@ -1960,6 +1966,162 @@ describe('POST /api/auth/login — direct-mode lockout protection (issue #10695)
       'x-forwarded-for': '2001:db8:b:1::1',
     })
     expect(freshDevice.status).toBe(200)
+  })
+
+  describe('accounts that share an address across tenants (issue #14643)', () => {
+    const ACCOUNT_LIMIT = 15
+    let accountA: { id: string; email: string; passwordHash: string; tenantId: string; organizationId: string }
+    let accountB: typeof accountA
+    let passwords: Record<string, string>
+    let nextAddress: number
+
+    beforeEach(() => {
+      nextAddress = 0
+      accountA = { id: randomUUID(), email, passwordHash: 'hash-a', tenantId: randomUUID(), organizationId: orgId }
+      accountB = { id: randomUUID(), email, passwordHash: 'hash-b', tenantId: randomUUID(), organizationId: orgId }
+      passwords = { [accountA.id]: 'password-a', [accountB.id]: 'password-b' }
+      const accounts = [accountA, accountB]
+      authServiceMock.findUsersByEmail.mockImplementation((async () => accounts) as never)
+      authServiceMock.findUserByEmailAndTenant.mockImplementation((
+        async (_email: string, requestedTenantId: string) => accounts.find((account) => account.tenantId === requestedTenantId) ?? null
+      ) as never)
+      authServiceMock.verifyPassword.mockImplementation((
+        async (user: { id: string } | null, password: string) => user !== null && passwords[user.id] === password
+      ) as never)
+      installRealRateLimiter(1)
+    })
+
+    afterEach(() => {
+      authServiceMock.findUsersByEmail.mockImplementation(async (address: string) => (
+        [{ id: 1, email: address, passwordHash: 'hash', tenantId, organizationId: orgId }]
+      ))
+      authServiceMock.findUserByEmailAndTenant.mockImplementation(async (address: string) => (
+        { id: 1, email: address, passwordHash: 'hash', tenantId, organizationId: orgId }
+      ))
+    })
+
+    function signIn(password: string, options: { tenant?: string; cookie?: string | null } = {}) {
+      nextAddress += 1
+      return POST(new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': `198.51.${Math.floor(nextAddress / 250)}.${(nextAddress % 250) + 1}`,
+          ...(options.cookie ? { cookie: options.cookie } : {}),
+        },
+        body: makeFormData({ email, password, ...(options.tenant ? { tenantId: options.tenant } : {}) }),
+      }))
+    }
+
+    async function guessAccountB(count: number, options: { tenant?: string; cookie?: string | null } = {}) {
+      for (let attempt = 0; attempt < count; attempt += 1) {
+        expect((await signIn(`wrong-${attempt}`, options)).status).toBe(401)
+      }
+    }
+
+    test.each([
+      { withTenant: true, withCookie: true },
+      { withTenant: true, withCookie: false },
+      { withTenant: false, withCookie: true },
+      { withTenant: false, withCookie: false },
+    ])('sign-ins to one account do not extend guessing on the other (tenant ID: $withTenant, cookie: $withCookie)', async ({ withTenant, withCookie }) => {
+      const tenant = withTenant ? accountB.tenantId : undefined
+      const signInToA = async () => {
+        const response = await signIn('password-a', { tenant: accountA.tenantId })
+        expect(response.status).toBe(200)
+        return extractRateLimitCookie(response)
+      }
+      let cookie = await signInToA()
+      for (let attempt = 0; attempt < ACCOUNT_LIMIT; attempt += 1) {
+        expect((await signIn(`wrong-${attempt}`, { tenant, cookie: withCookie ? cookie : null })).status).toBe(401)
+        cookie = await signInToA()
+      }
+
+      const refusedCookie = withCookie ? cookie : null
+      expect((await signIn('password-b', { tenant: accountB.tenantId, cookie: refusedCookie })).status).toBe(401)
+      expect((await signIn('password-b', { cookie: refusedCookie })).status).toBe(401)
+      expect((await signIn('password-a')).status).toBe(200)
+    })
+
+    test('an account that did not match loses its attempt when another account signs in', async () => {
+      for (let attempt = 0; attempt < ACCOUNT_LIMIT; attempt += 1) {
+        expect((await signIn('password-a')).status).toBe(200)
+      }
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(401)
+    })
+
+    test('a matching password gives the attempt back', async () => {
+      await guessAccountB(ACCOUNT_LIMIT - 1, { tenant: accountB.tenantId })
+      authServiceMock.createSession.mockRejectedValueOnce(new AuthSessionRejectedError() as never)
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(401)
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(200)
+    })
+
+    test('parallel requests cannot check more passwords than the limit allows', async () => {
+      const requestCount = ACCOUNT_LIMIT * 2
+      let release: () => void = () => undefined
+      const allArrived = new Promise<void>((resolve) => { release = resolve })
+      let arrived = 0
+      authServiceMock.verifyPassword.mockImplementation((async () => {
+        arrived += 1
+        if (arrived === requestCount) release()
+        await allArrived
+        return true
+      }) as never)
+
+      const responses = await Promise.all(
+        Array.from({ length: requestCount }, () => signIn('password-b', { tenant: accountB.tenantId })),
+      )
+      expect(responses.filter((response) => response.status === 200)).toHaveLength(ACCOUNT_LIMIT)
+      expect(responses.filter((response) => response.status === 401)).toHaveLength(requestCount - ACCOUNT_LIMIT)
+    })
+
+    test('a limited account does not reveal that a password also matches it', async () => {
+      await guessAccountB(ACCOUNT_LIMIT, { tenant: accountB.tenantId })
+      passwords[accountB.id] = 'password-a'
+      expect((await signIn('password-a')).status).toBe(200)
+    })
+
+    test('a browser that signed in to an account keeps access while that account is limited', async () => {
+      const cookie = extractRateLimitCookie(await signIn('password-b', { tenant: accountB.tenantId }))
+      await guessAccountB(ACCOUNT_LIMIT, { tenant: accountB.tenantId })
+      expect((await signIn('password-b', { tenant: accountB.tenantId })).status).toBe(401)
+      expect((await signIn('password-b', { cookie })).status).toBe(200)
+    })
+
+    test('a browser that signed in to both accounts keeps access to both while they are limited', async () => {
+      const first = extractRateLimitCookie(await signIn('password-a', { tenant: accountA.tenantId }))
+      const both = extractRateLimitCookie(await signIn('password-b', { tenant: accountB.tenantId, cookie: first }))
+      for (let attempt = 0; attempt < ACCOUNT_LIMIT; attempt += 1) await signIn(`wrong-${attempt}`)
+
+      expect((await signIn('password-a')).status).toBe(401)
+      expect((await signIn('password-b')).status).toBe(401)
+      expect((await signIn('password-a', { cookie: both })).status).toBe(200)
+      expect((await signIn('password-b', { cookie: both })).status).toBe(200)
+    })
+
+    test('a returning browser has a limit of its own, which a successful sign-in clears', async () => {
+      const tenant = accountB.tenantId
+      const cookie = extractRateLimitCookie(await signIn('password-b', { tenant }))
+      await guessAccountB(ACCOUNT_LIMIT - 1, { tenant, cookie })
+      expect((await signIn('password-b', { tenant, cookie })).status).toBe(200)
+      await guessAccountB(ACCOUNT_LIMIT, { tenant, cookie })
+      expect((await signIn('password-b', { tenant, cookie })).status).toBe(401)
+      expect((await signIn('password-b', { tenant })).status).toBe(200)
+    })
+
+    test.each([true, false])('answers 503 without a session when only the account counter is unavailable (tenant ID: %s)', async (withTenant) => {
+      process.env.RATE_LIMIT_LOGIN_REQUIRE_SHARED = 'true'
+      const service = mockSharedService!
+      const consume = service.consume.bind(service)
+      jest.spyOn(service, 'consume').mockImplementation(async (key, config, points) => {
+        const result = await consume(key, { ...config, requireShared: false }, points)
+        return config.keyPrefix === 'login-account' ? { ...result, degraded: true } : { ...result, degraded: false }
+      })
+      const response = await signIn('password-b', { tenant: withTenant ? accountB.tenantId : undefined })
+      expect(response.status).toBe(503)
+      expect(authServiceMock.verifyPassword).not.toHaveBeenCalled()
+      expect(authServiceMock.createSession).not.toHaveBeenCalled()
+    })
   })
 })
 
