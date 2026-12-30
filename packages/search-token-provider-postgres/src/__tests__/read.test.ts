@@ -378,6 +378,227 @@ describe('PostgresSearchTokenProvider read & predicate builders', () => {
     expect(crossSourceLookup).toEqual({ matched: true, ids: [] })
   })
 
+  it('builds compact_v2 multi-field positive subquery for single-word and multi-word queries', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    expect(typeof provider.buildMultiFieldPositiveSubquery).toBe('function')
+    const readContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['catalog:catalog_product_variant', 19]]),
+      fieldIds: new Map([
+        ['name', 101],
+        ['sku', 102],
+        ['barcode', 103],
+      ]),
+      readKeys: [key1],
+    }
+
+    const singleWord = db
+      .selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const built = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_mf_1',
+          entity: 'catalog:catalog_product_variant',
+          fields: ['name', 'sku', 'barcode'],
+          tokens: ['jacket'],
+          legacyHashes: ['legacy_jacket'],
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext,
+        })
+        return built.kind === 'subquery' ? sql<boolean>`${sql.ref('b.id')} in ${built.subquery}` : sql<boolean>`false`
+      })
+      .compile()
+
+    expect(singleWord.sql).toContain('"b"."id" in (select distinct "st_mf_1"."entity_id" from "search_tokens" as "st_mf_1"')
+    expect(singleWord.sql).toContain('"st_mf_1"."field" = any($')
+    expect(singleWord.sql).toContain('::int[])')
+    expect(singleWord.sql).not.toContain('group by')
+    expect(singleWord.parameters).toContainEqual([101, 102, 103])
+
+    const multiWord = db
+      .selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const built = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_mf_2',
+          entity: 'catalog:catalog_product_variant',
+          fields: ['name', 'sku', 'barcode'],
+          tokens: ['alpha', 'beta'],
+          legacyHashes: ['legacy_alpha', 'legacy_beta'],
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext,
+        })
+        return built.kind === 'subquery' ? sql<boolean>`${sql.ref('b.id')} in ${built.subquery}` : sql<boolean>`false`
+      })
+      .compile()
+
+    expect(multiWord.sql).toContain('"b"."id" in (select "st_mf_2"."entity_id" from "search_tokens" as "st_mf_2"')
+    expect(multiWord.sql).toContain('"st_mf_2"."field" = any($')
+    expect(multiWord.sql).toContain('::int[])')
+    expect(multiWord.sql).toContain('group by "st_mf_2"."entity_id", "st_mf_2"."field"')
+    expect(multiWord.sql).toContain('coalesce(bit_count((bit_or(1::bigint << (case when')
+    expect(multiWord.sql).toContain('::bit(64)), 0) >=')
+    expect(multiWord.sql).not.toContain('count(distinct')
+    expect(multiWord.parameters).toContainEqual([101, 102, 103])
+
+    // Empty fields list fails closed to never
+    let emptyKind: string | undefined
+    db.selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const built = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_mf_empty',
+          entity: 'catalog:catalog_product_variant',
+          fields: [],
+          tokens: ['jacket'],
+          legacyHashes: ['legacy_jacket'],
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext,
+        })
+        emptyKind = built.kind
+        return sql<boolean>`false`
+      })
+      .compile()
+    expect(emptyKind).toBe('never')
+  })
+
+  it('handles partial and zero fieldIds resolution for compact_v2 multi-field queries', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+
+    // 2 of 3 fields resolved (barcode missing from dictionary)
+    const partialTwoContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['catalog:catalog_product_variant', 19]]),
+      fieldIds: new Map([
+        ['name', 101],
+        ['sku', 102],
+      ]),
+      readKeys: [key1],
+    }
+    let partialTwoKind: string | undefined
+    const partialTwo = db
+      .selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const sub = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_partial_2',
+          entity: 'catalog:catalog_product_variant',
+          fields: ['name', 'sku', 'barcode'],
+          tokens: ['alpha', 'beta'],
+          legacyHashes: ['legacy_alpha', 'legacy_beta'],
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext: partialTwoContext,
+        })
+        partialTwoKind = sub.kind
+        return sub.kind === 'subquery' ? sql<boolean>`${sql.ref('b.id')} in ${sub.subquery}` : sql<boolean>`false`
+      })
+      .compile()
+
+    expect(partialTwoKind).toBe('subquery')
+    expect(partialTwo.sql).toContain('"st_partial_2"."field" = any($')
+    expect(partialTwo.sql).toContain('group by "st_partial_2"."entity_id", "st_partial_2"."field"')
+    expect(partialTwo.parameters).toContainEqual([101, 102])
+
+    // 1 of 3 fields resolved -> uses scalar field = id and group by entity_id
+    const partialOneContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['catalog:catalog_product_variant', 19]]),
+      fieldIds: new Map([['name', 101]]),
+      readKeys: [key1],
+    }
+    const partialOne = db
+      .selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const built = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_partial_1',
+          entity: 'catalog:catalog_product_variant',
+          fields: ['name', 'sku', 'barcode'],
+          tokens: ['alpha', 'beta'],
+          legacyHashes: ['legacy_alpha', 'legacy_beta'],
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext: partialOneContext,
+        })
+        return built.kind === 'subquery' ? sql<boolean>`${sql.ref('b.id')} in ${built.subquery}` : sql<boolean>`false`
+      })
+      .compile()
+
+    expect(partialOne.sql).toContain('"st_partial_1"."field" = $')
+    expect(partialOne.sql).not.toContain('::int[])')
+    expect(partialOne.sql).toContain('group by "st_partial_1"."entity_id"')
+    expect(partialOne.sql).not.toContain('group by "st_partial_1"."entity_id", "st_partial_1"."field"')
+    expect(partialOne.parameters).toContain(101)
+
+    // 0 of 3 fields resolved -> fails closed to never / false
+    const zeroContext: SearchTokenReadContext = {
+      storageMode: 'compact_v2',
+      entityTypeIds: new Map([['catalog:catalog_product_variant', 19]]),
+      fieldIds: new Map([['other_field', 999]]),
+      readKeys: [key1],
+    }
+    let zeroKind: string | undefined
+    const zeroCompiled = db
+      .selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const sub = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_zero',
+          entity: 'catalog:catalog_product_variant',
+          fields: ['name', 'sku', 'barcode'],
+          tokens: ['alpha'],
+          legacyHashes: ['legacy_alpha'],
+          recordIdIsUuid: true,
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext: zeroContext,
+        })
+        zeroKind = sub.kind
+        return sub.kind === 'never' ? sql<boolean>`false` : sql<boolean>`true`
+      })
+      .compile()
+
+    expect(zeroKind).toBe('never')
+    expect(zeroCompiled.sql).toContain('where false')
+  })
+
+  it('builds legacy multi-field positive subquery with field IN and group by entity_id, field', () => {
+    const provider = createPostgresSearchTokenProvider(createMockHost())
+    provider.setStorageModeForTests('legacy_v1')
+
+    const compiled = db
+      .selectFrom('catalog_product_variants as b')
+      .select('b.id')
+      .where((eb) => {
+        const built = provider.buildMultiFieldPositiveSubquery!(eb, {
+          alias: 'st_legacy_mf',
+          entity: 'catalog:catalog_product_variant',
+          fields: ['name', 'sku', 'barcode'],
+          tokens: ['alpha', 'beta'],
+          legacyHashes: ['legacy_alpha', 'legacy_beta'],
+          tenantId: '00000000-0000-4000-8000-000000000001',
+          applyOrganizationScope: (q) => q,
+          readContext: null,
+        })
+        return built.kind === 'subquery' ? sql<boolean>`${sql.ref('b.id')}::text in ${built.subquery}` : sql<boolean>`false`
+      })
+      .compile()
+
+    expect(compiled.sql).toContain('"st_legacy_mf"."field" in ($')
+    expect(compiled.sql).toContain('group by "st_legacy_mf"."entity_id", "st_legacy_mf"."field"')
+    expect(compiled.sql).toContain('having count(distinct "st_legacy_mf"."token_hash") >=')
+    expect(compiled.parameters).toEqual(expect.arrayContaining(['name', 'sku', 'barcode', 'legacy_alpha', 'legacy_beta', 2]))
+  })
+
   describe('bitmask multi-word HAVING helpers', () => {
     it('emits bit_or/bit_count with equality per single-hash word slot for single-key multi-word queries', () => {
       const hashesByWord = [['101'], ['102'], ['103']]

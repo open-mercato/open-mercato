@@ -13,10 +13,12 @@ import type {
   LogicalTokenLookupInput,
   PrepareSearchTokenReadInput,
   SearchTokenDbExecutor,
+  SearchTokenDynamicExpressionBuilder,
   SearchTokenExclusionInput,
   SearchTokenHostCallbacks,
   SearchTokenKeyDeps,
   SearchTokenLookupResult,
+  SearchTokenMultiFieldSubqueryInput,
   SearchTokenOrganizationScope,
   SearchTokenPredicateInput,
   SearchTokenProbeExecutor,
@@ -424,19 +426,31 @@ export function createPostgresReadService(
     }
   }
 
-  const buildPositiveSubquery = (
-    eb: ExpressionBuilder<any, any>,
-    input: SearchTokenSubqueryInput,
+  const buildPositiveSubqueryForFields = (
+    dynamicEb: SearchTokenDynamicExpressionBuilder,
+    input: Omit<SearchTokenSubqueryInput, 'field'>,
+    rawFields: readonly string[],
   ): BuildSearchTokensSubqueryResult => {
-    const { alias, entity, field, tenantId, organizationScope, applyOrganizationScope, readContext } = input
-    const dynamicEb = eb as unknown as ExpressionBuilder<Record<string, Record<string, unknown>>, string>
+    const { alias, entity, tenantId, organizationScope, applyOrganizationScope, readContext } = input
+    const requestedFields = Array.from(
+      new Set(rawFields.filter((candidate) => typeof candidate === 'string' && candidate.length > 0)),
+    )
+    if (!requestedFields.length) return { kind: 'never' }
+    const isAggregateField = requestedFields.includes(AGGREGATE_SEARCH_FIELD)
 
     if (readContext?.storageMode === 'compact_v2') {
       const entityTypeId = readContext.entityTypeIds.get(entity)
       if (entityTypeId === undefined) return { kind: 'never' }
-      const isAggregateField = field === AGGREGATE_SEARCH_FIELD
-      const fieldId = isAggregateField ? null : readContext.fieldIds.get(field)
-      if (!isAggregateField && fieldId === undefined) return { kind: 'never' }
+      const resolvedFieldIds = isAggregateField
+        ? null
+        : Array.from(
+            new Set(
+              requestedFields
+                .map((candidate) => readContext.fieldIds.get(candidate))
+                .filter((id): id is number => id !== undefined),
+            ),
+          )
+      if (resolvedFieldIds !== null && !resolvedFieldIds.length) return { kind: 'never' }
       const normalizedTokens = input.tokens ?? []
       if (!normalizedTokens.length || !readContext.readKeys.length) return { kind: 'never' }
       const { allHashes, hashesByWord } = host.hashSearchTokenCandidates(normalizedTokens, readContext.readKeys)
@@ -449,8 +463,10 @@ export function createPostgresReadService(
         .where(`${alias}.entity_type`, '=', entityTypeId)
         .where(sql<boolean>`${sql.ref(`${alias}.token_hash`)} = any(${sql.val(allHashes)}::bigint[])`)
 
-      if (fieldId !== null) {
-        sub = sub.where(`${alias}.field`, '=', fieldId)
+      if (resolvedFieldIds !== null) {
+        sub = resolvedFieldIds.length === 1
+          ? sub.where(`${alias}.field`, '=', resolvedFieldIds[0])
+          : sub.where(sql<boolean>`${sql.ref(`${alias}.field`)} = any(${sql.val(resolvedFieldIds)}::int[])`)
       }
 
       if (tenantId !== undefined) {
@@ -465,8 +481,9 @@ export function createPostgresReadService(
       if (hashesByWord.length === 1) {
         sub = sub.distinct()
       } else {
+        const isMultiField = resolvedFieldIds !== null && resolvedFieldIds.length > 1
         sub = sub
-          .groupBy(`${alias}.entity_id`)
+          .groupBy(isMultiField ? [`${alias}.entity_id`, `${alias}.field`] : `${alias}.entity_id`)
           .having(
             buildCompactMultiWordHavingSql(
               sql.ref(`${alias}.token_hash`),
@@ -480,15 +497,18 @@ export function createPostgresReadService(
     }
 
     if (!input.legacyHashes.length) return { kind: 'never' }
+    const isMultiLegacyField = !isAggregateField && requestedFields.length > 1
     let sub: any = dynamicEb
       .selectFrom(`search_tokens as ${alias}`)
       .select(`${alias}.entity_id`)
       .where(`${alias}.entity_type`, '=', entity)
       .where(`${alias}.token_hash`, 'in', Array.from(input.legacyHashes))
-      .groupBy(`${alias}.entity_id`)
+      .groupBy(isMultiLegacyField ? [`${alias}.entity_id`, `${alias}.field`] : `${alias}.entity_id`)
       .having(sql<boolean>`count(distinct ${sql.ref(`${alias}.token_hash`)}) >= ${input.legacyHashes.length}`)
-    if (field !== AGGREGATE_SEARCH_FIELD) {
-      sub = sub.where(`${alias}.field`, '=', field)
+    if (!isAggregateField) {
+      sub = isMultiLegacyField
+        ? sub.where(`${alias}.field`, 'in', requestedFields)
+        : sub.where(`${alias}.field`, '=', requestedFields[0])
     }
     if (tenantId !== undefined) {
       sub = tenantId === null
@@ -500,6 +520,22 @@ export function createPostgresReadService(
     }
     return { kind: 'subquery', subquery: sub, recordIdIsUuid: false }
   }
+
+  const buildPositiveSubquery = (
+    eb: ExpressionBuilder<any, any>,
+    input: SearchTokenSubqueryInput,
+  ): BuildSearchTokensSubqueryResult =>
+    buildPositiveSubqueryForFields(
+      eb as unknown as SearchTokenDynamicExpressionBuilder,
+      input,
+      [input.field],
+    )
+
+  const buildMultiFieldPositiveSubquery = (
+    eb: SearchTokenDynamicExpressionBuilder,
+    input: SearchTokenMultiFieldSubqueryInput,
+  ): BuildSearchTokensSubqueryResult =>
+    buildPositiveSubqueryForFields(eb, input, input.fields)
 
   const buildPositivePredicate = (
     eb: ExpressionBuilder<any, any>,
@@ -1129,6 +1165,7 @@ export function createPostgresReadService(
   return {
     prepareReadContext,
     buildPositiveSubquery,
+    buildMultiFieldPositiveSubquery,
     buildPositivePredicate,
     buildExclusionPredicate,
     findEntityIds,
