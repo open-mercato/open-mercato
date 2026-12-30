@@ -2,7 +2,8 @@ import { resolveCurrencyDecimalPlaces } from '@open-mercato/shared/lib/currencyP
 import { padDecimalPlaces, parseDecimal, resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { CheckoutTransaction } from '../data/entities'
-import { DEFAULT_CHECKOUT_DECIMAL_PLACES } from './amountPrecision'
+
+const DEFAULT_NOTIFICATION_DECIMAL_PLACES = 2
 
 type CurrencyContainer = Parameters<typeof resolveCurrencyDecimalPlaces>[0]
 
@@ -65,6 +66,6 @@ export async function formatCheckoutNotificationAmount(
           organizationId: input.organizationId,
         })
       : null
-  ) ?? DEFAULT_CHECKOUT_DECIMAL_PLACES
+  ) ?? DEFAULT_NOTIFICATION_DECIMAL_PLACES
   return padDecimalPlaces(parsed, decimalPlaces)
 }
