@@ -628,9 +628,17 @@ interface CodeModeSlotWaiter {
   cleanup: () => void
 }
 
-function normalizeLimit(value: number | undefined, fallback: number, min: number): number {
+const MAX_SLOT_WAIT_TIMEOUT_MS = 2_147_483_647
+
+function normalizeLimit(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max?: number,
+): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-  return Math.max(min, Math.floor(value))
+  const clamped = Math.max(min, Math.floor(value))
+  return max !== undefined ? Math.min(clamped, max) : clamped
 }
 
 function normalizeSlotKey(value: string | null | undefined): string | null {
@@ -684,6 +692,7 @@ export function createCodeModeConcurrencyLimiter(limits: CodeModeConcurrencyLimi
     limits.waitTimeoutMs,
     CODE_MODE_SLOT_WAIT_TIMEOUT_MS,
     0,
+    MAX_SLOT_WAIT_TIMEOUT_MS,
   )
   const maxWaitQueue = normalizeLimit(limits.maxWaitQueue, CODE_MODE_MAX_WAIT_QUEUE, 0)
   const maxWaitersPerTenant = normalizeLimit(
@@ -816,7 +825,12 @@ export function createCodeModeConcurrencyLimiter(limits: CodeModeConcurrencyLimi
     }
 
     const signal = options.signal
-    const timeoutMs = normalizeLimit(options.timeoutMs, defaultWaitTimeoutMs, 0)
+    const timeoutMs = normalizeLimit(
+      options.timeoutMs,
+      defaultWaitTimeoutMs,
+      0,
+      MAX_SLOT_WAIT_TIMEOUT_MS,
+    )
     if (
       immediate.reason !== 'global' ||
       timeoutMs <= 0 ||
@@ -1020,6 +1034,11 @@ Use BEFORE execute to learn endpoint schemas for CREATE/UPDATE. Use the request 
           logger.warn('search tool rejected due to concurrency limit', { reason: slot.reason })
           return { success: false, error: 'Search is busy. Retry shortly.' }
         }
+        if (ctx.abortSignal?.aborted) {
+          slot.release()
+          logger.warn('search tool aborted before sandbox execution')
+          return { success: false, error: 'Search is busy. Retry shortly.' }
+        }
         const result = await (async () => {
           try {
             const spec = await getCodeModeSpec()
@@ -1108,6 +1127,11 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
         const slot = await codeModeConcurrencyLimiter.acquireOrWait(ctx, { signal: ctx.abortSignal })
         if (!slot.acquired) {
           logger.warn('execute tool rejected due to concurrency limit', { reason: slot.reason })
+          return { success: false, error: 'Execute is busy. Retry shortly.' }
+        }
+        if (ctx.abortSignal?.aborted) {
+          slot.release()
+          logger.warn('execute tool aborted before sandbox execution')
           return { success: false, error: 'Execute is busy. Retry shortly.' }
         }
 

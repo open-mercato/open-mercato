@@ -1031,6 +1031,94 @@ describe('Code Mode concurrency slot limiter (issue #13896)', () => {
       })
       only.release()
     })
+
+    it('keeps a tenant second waiter from stealing reserved headroom, fails fast on reserved via acquireOrWait, prevents re-acquire starvation, and handles partial bucket aborts', async () => {
+      const limiter = createCodeModeConcurrencyLimiter({
+        global: 4,
+        perTenant: 2,
+        perUser: 2,
+        reservedForIdleTenants: 2,
+        waitTimeoutMs: 500,
+        maxWaitersPerTenant: 2,
+      })
+
+      // Fill burst ceiling (2) with t1, leaving 2 reserved slots (global=2 < 4)
+      const t1Slot1 = limiter.acquire({ tenantId: 't1', userId: 'u1' })
+      const t1Slot2 = limiter.acquire({ tenantId: 't1', userId: 'u1' })
+      expect(t1Slot1.acquired && t1Slot2.acquired).toBe(true)
+
+      // Busy tenant calling acquireOrWait when global is in reserved range fails fast with 'reserved'
+      const reservedStart = Date.now()
+      const reservedResult = await limiter.acquireOrWait(
+        { tenantId: 't1', userId: 'u2' },
+        { timeoutMs: 300 },
+      )
+      expect(reservedResult).toMatchObject({ acquired: false, reason: 'tenant' })
+      expect(Date.now() - reservedStart).toBeLessThan(100)
+
+      // Idle t2 acquires slot 3; t2's 2nd slot via acquireOrWait hits 'reserved' and fails fast
+      const t2Slot1 = limiter.acquire({ tenantId: 't2', userId: 'u1' })
+      expect(t2Slot1.acquired).toBe(true)
+      const t2ReservedStart = Date.now()
+      const t2Reserved = await limiter.acquireOrWait(
+        { tenantId: 't2', userId: 'u2' },
+        { timeoutMs: 300 },
+      )
+      expect(t2Reserved).toMatchObject({ acquired: false, reason: 'reserved' })
+      expect(Date.now() - t2ReservedStart).toBeLessThan(100)
+
+      // Idle t3 fills slot 4 (global=4)
+      const t3Slot1 = limiter.acquire({ tenantId: 't3', userId: 'u1' })
+      expect(t3Slot1.acquired).toBe(true)
+
+      // Idle t4 queues two waiters; t1 releases and immediately tries to re-acquire synchronously
+      const t4Req1 = limiter.acquireOrWait({ tenantId: 't4', userId: 'u1' })
+      const t4Req2 = limiter.acquireOrWait({ tenantId: 't4', userId: 'u2' })
+      t1Slot1.release()
+      const t1Reacquire = limiter.acquire({ tenantId: 't1', userId: 'u1' })
+      expect(t1Reacquire).toMatchObject({ acquired: false, reason: 'global' })
+
+      const resT4First = await t4Req1
+      expect(resT4First.acquired).toBe(true)
+
+      // Releasing t1Slot2 drops global to 3 (>= burstCeiling 2); t4 is already active so t4Req2
+      // must NOT steal the reserved slot, leaving it immediately available for idle t5
+      t1Slot2.release()
+      expect(limiter.getSnapshot().global).toBe(3)
+      expect(limiter.getSnapshot().tenants.t4).toBe(1)
+
+      const t5Slot = limiter.acquire({ tenantId: 't5', userId: 'u1' })
+      expect(t5Slot.acquired).toBe(true)
+
+      // Partial bucket abort: t6 queues 2 waiters, aborts the first, second still survives and wins
+      const abortFirst = new AbortController()
+      const t6Aborted = limiter.acquireOrWait(
+        { tenantId: 't6', userId: 'u1' },
+        { signal: abortFirst.signal, timeoutMs: 500 },
+      )
+      const t6Surviving = limiter.acquireOrWait(
+        { tenantId: 't6', userId: 'u2' },
+        { timeoutMs: 500 },
+      )
+      abortFirst.abort()
+      expect(await t6Aborted).toMatchObject({ acquired: false, reason: 'global' })
+
+      // Freeing t5 hands the slot to t6Surviving (not t4Req2, because t4 is still active)
+      t5Slot.release()
+      const resT6Surviving = await t6Surviving
+      expect(resT6Surviving.acquired).toBe(true)
+
+      // Freeing t4's first slot lets t4Req2 acquire now that t4 is idle
+      resT4First.release()
+      const resT4Second = await t4Req2
+      expect(resT4Second.acquired).toBe(true)
+
+      resT4Second.release()
+      resT6Surviving.release()
+      t2Slot1.release()
+      t3Slot1.release()
+      expect(limiter.getSnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+    })
   })
 
   describe('Code Mode search & execute end-to-end integration', () => {
@@ -1421,6 +1509,52 @@ describe('Code Mode concurrency slot limiter (issue #13896)', () => {
       expect(heldResults.every((entry) => entry.success)).toBe(true)
       expect(tenant5Search.success).toBe(true)
       expect(tenant5Search.result).toContain('/api/customers/companies')
+      expect(getCodeModeConcurrencySnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+    })
+
+    it('cancels a queued idle tenant search cleanly when ctx.abortSignal fires before a slot opens', async () => {
+      const executeToolDef = getToolRegistry().getTool('execute')!
+      const searchTool = getToolRegistry().getTool('search')!
+
+      const gate = createDeferred<Response>()
+      let inFlightFetchCount = 0
+      const allGlobalStarted = createDeferred<void>()
+
+      mockedFetchWithTimeout.mockImplementation(async () => {
+        inFlightFetchCount += 1
+        if (inFlightFetchCount === CODE_MODE_MAX_CONCURRENT_GLOBAL) {
+          allGlobalStarted.resolve()
+        }
+        return gate.promise
+      })
+
+      const execCode = 'async () => api.request({ method: "GET", path: "/api/customers/companies" })'
+      const heldCalls = [
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-1', userId: 'u1' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-1', userId: 'u1' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-1', userId: 'u2' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-1', userId: 'u2' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-2', userId: 'u1' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-2', userId: 'u1' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-3', userId: 'u1' })),
+        executeToolDef.handler({ code: execCode }, createContext({ tenantId: 'tenant-4', userId: 'u1' })),
+      ] as Array<Promise<{ success: boolean }>>
+
+      await allGlobalStarted.promise
+
+      const abortController = new AbortController()
+      const queuedSearchPromise = searchTool.handler(
+        { code: 'async () => Object.keys(spec.paths)' },
+        createContext({ tenantId: 'tenant-5', userId: 'u1', abortSignal: abortController.signal }),
+      ) as Promise<{ success: boolean; error?: string }>
+
+      abortController.abort()
+      const abortedSearch = await queuedSearchPromise
+      expect(abortedSearch).toEqual({ success: false, error: 'Search is busy. Retry shortly.' })
+
+      gate.resolve(okResponse())
+      const heldResults = await Promise.all(heldCalls)
+      expect(heldResults.every((entry) => entry.success)).toBe(true)
       expect(getCodeModeConcurrencySnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
     })
   })
