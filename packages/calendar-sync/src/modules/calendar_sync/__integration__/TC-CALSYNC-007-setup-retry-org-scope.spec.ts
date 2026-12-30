@@ -11,7 +11,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteUserAclInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['auth', 'directory', 'calendar_sync', 'communication_channels'],
@@ -35,13 +35,17 @@ function orgCookie(orgId: string): Record<string, string> {
  * POST /api/calendar_sync/setups/retry:
  * 1. Authorized non-home selected organization succeeds for an in-scope channel
  *    and masks an out-of-scope home-organization channel with 404.
- * 2. Retrying an org-less `organization_required` connection succeeds (202)
+ * 2. An org-less channel whose connection is pinned to Org A is masked with 404
+ *    under Org B without consuming the rate-limit bucket, then succeeds (200)
+ *    under Org A.
+ * 3. Retrying an org-less `organization_required` connection succeeds (202)
  *    under a valid authorized selected organization.
- * 3. Stale/unavailable or unauthorized selected organization returns 422
+ * 4. Stale/unavailable or unauthorized selected organization returns 422
  *    `organization_selection_invalid` without clearing `om_selected_org` on POST.
- * 4. Explicitly empty organization scope (`organizations: []`) returns 403.
- * 5. Feature-scope-restricted actor (`calendar_sync.connect` only in Org B,
- *    unrelated feature in Org A) succeeds in Org B and fails closed with 403 in Org A.
+ * 5. Explicitly empty organization scope (`organizations: []`) returns 403.
+ * 6. Feature-scope-restricted actor (`calendar_sync.connect` only in Org B,
+ *    unrelated feature in Org A) fails closed with 403 in Org A and succeeds in Org B.
+ * 7. Superadmin under `__all__` scope succeeds for an owned channel in Org B.
  */
 test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organization scope', () => {
   test.describe.configure({ timeout: 180_000 })
@@ -50,7 +54,7 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
     const suffix = randomUUID().slice(0, 8)
     const password = `QaValid1!${suffix}`
     const superadminToken = await getAuthToken(request, 'superadmin')
-    const { tenantId } = getTokenContext(superadminToken)
+    const { tenantId, userId: superadminUserId } = getTokenScope(superadminToken)
 
     const organizationIds: string[] = []
     const roleIds: string[] = []
@@ -158,27 +162,47 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
       const channelOrgAId = randomUUID()
       const channelOrgBId = randomUUID()
       const channelOrgLessId = randomUUID()
+      const channelOrgLessPinnedAId = randomUUID()
       const splitChannelOrgBId = randomUUID()
-      channelIds.push(channelOrgAId, channelOrgBId, channelOrgLessId, splitChannelOrgBId)
+      const superadminChannelOrgBId = randomUUID()
+      channelIds.push(
+        channelOrgAId,
+        channelOrgBId,
+        channelOrgLessId,
+        channelOrgLessPinnedAId,
+        splitChannelOrgBId,
+        superadminChannelOrgBId,
+      )
 
       const connOrgAId = randomUUID()
       const connOrgBId = randomUUID()
       const connOrgLessId = randomUUID()
+      const connOrgLessPinnedAId = randomUUID()
       const splitConnOrgBId = randomUUID()
-      connectionIds.push(connOrgAId, connOrgBId, connOrgLessId, splitConnOrgBId)
+      const superadminConnOrgBId = randomUUID()
+      connectionIds.push(
+        connOrgAId,
+        connOrgBId,
+        connOrgLessId,
+        connOrgLessPinnedAId,
+        splitConnOrgBId,
+        superadminConnOrgBId,
+      )
 
       await withClient(async (client) => {
         const channelRows: Array<[string, string | null, string, string]> = [
           [channelOrgAId, orgAId, dualUserId, `dual-a-${suffix}@example.test`],
           [channelOrgBId, orgBId, dualUserId, `dual-b-${suffix}@example.test`],
           [channelOrgLessId, null, dualUserId, `dual-orgless-${suffix}@example.test`],
+          [channelOrgLessPinnedAId, null, dualUserId, `dual-orgless-pinned-a-${suffix}@example.test`],
           [splitChannelOrgBId, orgBId, splitUserId, `split-b-${suffix}@example.test`],
+          [superadminChannelOrgBId, orgBId, superadminUserId, `superadmin-b-${suffix}@example.test`],
         ]
         for (const [id, orgId, userId, externalIdentifier] of channelRows) {
           await client.query(
             `insert into communication_channels
-              (id, provider_key, channel_type, display_name, external_identifier, is_active, status, tenant_id, organization_id, user_id)
-             values ($1, 'fixture', 'calendar', 'QA Calendar', $2, true, 'connected', $3, $4, $5)`,
+              (id, provider_key, channel_type, display_name, external_identifier, is_active, status, tenant_id, organization_id, user_id, created_at, updated_at)
+             values ($1, 'fixture', 'calendar', 'QA Calendar', $2, true, 'connected', $3, $4, $5, now(), now())`,
             [id, externalIdentifier, tenantId, orgId, userId],
           )
         }
@@ -187,7 +211,9 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
           [connOrgAId, orgAId, dualUserId, channelOrgAId, 'active', null],
           [connOrgBId, orgBId, dualUserId, channelOrgBId, 'active', null],
           [connOrgLessId, null, dualUserId, channelOrgLessId, 'error', 'organization_required'],
+          [connOrgLessPinnedAId, orgAId, dualUserId, channelOrgLessPinnedAId, 'active', null],
           [splitConnOrgBId, orgBId, splitUserId, splitChannelOrgBId, 'active', null],
+          [superadminConnOrgBId, orgBId, superadminUserId, superadminChannelOrgBId, 'active', null],
         ]
         for (const [id, orgId, userId, chId, status, lastError] of connectionRows) {
           await client.query(
@@ -217,7 +243,24 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
       })
       expect(outOfScopeOrgARes.status()).toBe(404)
 
-      // 2. Dual-org actor selects unavailable / unauthorized Org C -> 422 organization_selection_invalid
+      // 2. Org-less channel whose connection is pinned to Org A is masked with 404 under Org B
+      //    without burning the rate-limit bucket, and succeeds (200) immediately under Org A
+      const pinnedOrgMaskRes = await apiRequest(request, 'POST', RETRY_PATH, {
+        token: dualToken,
+        headers: orgCookie(orgBId),
+        data: { channelId: channelOrgLessPinnedAId },
+      })
+      expect(pinnedOrgMaskRes.status()).toBe(404)
+
+      const pinnedOrgAllowedRes = await apiRequest(request, 'POST', RETRY_PATH, {
+        token: dualToken,
+        headers: orgCookie(orgAId),
+        data: { channelId: channelOrgLessPinnedAId },
+      })
+      expect(pinnedOrgAllowedRes.status()).toBe(200)
+      expect(await readJsonSafe(pinnedOrgAllowedRes)).toEqual({ queued: false })
+
+      // 3. Dual-org actor selects unavailable / unauthorized Org C -> 422 organization_selection_invalid
       //    and POST does NOT clear om_selected_org cookie or consume rate limit
       const invalidOrgRes = await apiRequest(request, 'POST', RETRY_PATH, {
         token: dualToken,
@@ -241,7 +284,7 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
         code: 'organization_selection_invalid',
       })
 
-      // 3. After rejected 422 calls, org-less connection retry still succeeds (202) under valid Org B
+      // 4. After rejected 422 calls, org-less connection retry still succeeds (202) under valid Org B
       //    (confirming rejected requests did not consume the per-channel rate limit)
       const orgLessRetryRes = await apiRequest(request, 'POST', RETRY_PATH, {
         token: dualToken,
@@ -251,14 +294,14 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
       expect(orgLessRetryRes.status()).toBe(202)
       expect(await readJsonSafe(orgLessRetryRes)).toMatchObject({ queued: true })
 
-      // 4. Empty organization scope actor fails closed with 403
+      // 5. Empty organization scope actor fails closed with 403
       const emptyScopeRes = await apiRequest(request, 'POST', RETRY_PATH, {
         token: emptyToken,
         data: { channelId: channelOrgAId },
       })
       expect(emptyScopeRes.status()).toBe(403)
 
-      // 5. Feature-split actor:
+      // 6. Feature-split actor:
       //    - Selecting Org A (where actor lacks calendar_sync.connect) fails closed with 403
       const featureRejectedRes = await apiRequest(request, 'POST', RETRY_PATH, {
         token: splitToken,
@@ -276,6 +319,15 @@ test.describe('TC-CALSYNC-007: calendar_sync setups/retry authorized organizatio
       })
       expect(featureAuthorizedRes.status()).toBe(200)
       expect(await readJsonSafe(featureAuthorizedRes)).toEqual({ queued: false })
+
+      // 7. Superadmin under __all__ scope succeeds for an owned channel in Org B
+      const superadminAllOrgsRes = await apiRequest(request, 'POST', RETRY_PATH, {
+        token: superadminToken,
+        headers: orgCookie('__all__'),
+        data: { channelId: superadminChannelOrgBId },
+      })
+      expect(superadminAllOrgsRes.status()).toBe(200)
+      expect(await readJsonSafe(superadminAllOrgsRes)).toEqual({ queued: false })
     } finally {
       await withClient(async (client) => {
         if (channelIds.length > 0) {

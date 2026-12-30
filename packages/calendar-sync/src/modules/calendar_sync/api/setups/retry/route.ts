@@ -69,7 +69,7 @@ async function resolveRetryOrganizationScope(params: {
   const { scope, tenantId } = params
   const allowedIds = normalizeIdList(scope.allowedIds)
   if (
-    (scope.tenantId !== undefined && scope.tenantId !== tenantId)
+    normalizeNonEmptyId(scope.tenantId) !== tenantId
     || (allowedIds !== null && allowedIds.length === 0)
   ) {
     throw forbidden()
@@ -135,7 +135,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
-    const parsed = calendarSetupRetrySchema.parse(await req.json())
+    let rawBody: unknown
+    try {
+      rawBody = await req.json()
+    } catch {
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.validation') })
+    }
+    const parsed = calendarSetupRetrySchema.parse(rawBody)
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
     const { effectiveOrganizationId, scopedOrganizationIds } = await resolveRetryOrganizationScope({
@@ -152,7 +158,44 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
     ) {
       throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
     }
-    const guardOrganizationId = normalizeNonEmptyId(ownedChannel.organizationId) ?? effectiveOrganizationId
+
+    const existingConnPreview = await em.findOne(
+      CalendarConnection,
+      { channelId: parsed.channelId, tenantId: auth.tenantId, deletedAt: null },
+      { fields: ['id', 'userId', 'organizationId'] },
+    )
+    if (
+      existingConnPreview
+      && (
+        (existingConnPreview.userId && existingConnPreview.userId !== auth.sub)
+        || !isOrganizationAllowed(existingConnPreview.organizationId, scopedOrganizationIds)
+      )
+    ) {
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+    }
+
+    const existingSetupPreview = existingConnPreview
+      ? null
+      : await em.findOne(
+          CalendarChannelSetup,
+          { channelId: parsed.channelId, tenantId: auth.tenantId },
+          { fields: ['channelId', 'userId', 'organizationId'] },
+        )
+    if (
+      existingSetupPreview
+      && (
+        (existingSetupPreview.userId && existingSetupPreview.userId !== auth.sub)
+        || !isOrganizationAllowed(existingSetupPreview.organizationId, scopedOrganizationIds)
+      )
+    ) {
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+    }
+
+    const guardOrganizationId =
+      normalizeNonEmptyId(ownedChannel.organizationId)
+      ?? normalizeNonEmptyId(existingConnPreview?.organizationId)
+      ?? normalizeNonEmptyId(existingSetupPreview?.organizationId)
+      ?? effectiveOrganizationId
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -317,6 +360,11 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
   }
 }
 
+const retryErrorSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+})
+
 export const openApi = {
   tags: ['Calendar Sync'],
   summary: 'Retry pending calendar discovery or organization pinning',
@@ -337,13 +385,13 @@ export const openApi = {
         },
       ],
       errors: [
-        { status: 400, description: 'Invalid payload or unsupported provider' },
-        { status: 401, description: 'Unauthorized' },
-        { status: 403, description: 'Forbidden or empty organization scope' },
-        { status: 404, description: 'Calendar channel not found in authorized scope' },
-        { status: 409, description: 'Calendar channel is not connected' },
-        { status: 422, description: 'Selected organization is no longer available' },
-        { status: 429, description: 'Retry rate limit exceeded' },
+        { status: 400, description: 'Invalid payload or unsupported provider', schema: retryErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: retryErrorSchema },
+        { status: 403, description: 'Forbidden or empty organization scope', schema: retryErrorSchema },
+        { status: 404, description: 'Calendar channel not found in authorized scope', schema: retryErrorSchema },
+        { status: 409, description: 'Calendar channel is not connected', schema: retryErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: retryErrorSchema },
+        { status: 429, description: 'Retry rate limit exceeded', schema: retryErrorSchema },
       ],
     },
   },
