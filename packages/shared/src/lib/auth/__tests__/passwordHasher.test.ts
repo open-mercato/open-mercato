@@ -1,6 +1,7 @@
 /** @jest-environment node */
 import { hash as bcryptHash } from 'bcryptjs'
 import { registerTelemetryRuntime, resetTelemetryRuntime } from '../../telemetry/runtime'
+import { disposeDefaultBcryptWorkerPool } from '../bcryptWorker'
 import {
   DEFAULT_ARGON2ID_PARAMS,
   createPasswordHasher,
@@ -10,6 +11,7 @@ import {
   isPasswordHasherBusyError,
   resolvePasswordHasherConfig,
   setPasswordHasher,
+  type BcryptModule,
   type PasswordHasher,
   type PasswordHasherConfig,
 } from '../passwordHasher'
@@ -135,6 +137,10 @@ describe('detectPasswordHashAlgorithm', () => {
 })
 
 describe('createPasswordHasher', () => {
+  afterAll(async () => {
+    await disposeDefaultBcryptWorkerPool()
+  })
+
   it('hashes with bcrypt by default and verifies the right password only', async () => {
     const hasher = createPasswordHasher(config())
     const stored = await hasher.hash('Secret#1')
@@ -241,10 +247,6 @@ describe('createPasswordHasher', () => {
     }
   }
 
-  function bcryptCompareCount(spy: jest.SpyInstance): number {
-    return spy.mock.calls.length
-  }
-
   it('never loads or runs Argon2 for any bcrypt-configured outcome on bcrypt or unknown hashes', async () => {
     const loadArgon2 = jest.fn()
     const hasher = createPasswordHasher(config(), { loadArgon2 })
@@ -260,13 +262,6 @@ describe('createPasswordHasher', () => {
 
   describe('uniform work profile', () => {
     const bcryptjs = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
-    let compareSpy: jest.SpyInstance
-
-    beforeEach(() => {
-      compareSpy = jest.spyOn(bcryptjs, 'compare')
-    })
-
-    afterEach(() => compareSpy.mockRestore())
 
     async function profileOf(
       algorithm: 'bcrypt' | 'argon2id',
@@ -276,10 +271,14 @@ describe('createPasswordHasher', () => {
       const argon2 = fakeArgon2()
       const storedArgon = argon2Hash()
       argon2.verify.mockImplementation(async (candidate: string, password: string) => candidate === storedArgon && password === 'Secret#1')
-      const hasher = createPasswordHasher(config({ algorithm, ...overrides }), { loadArgon2: async () => argon2 })
-      compareSpy.mockClear()
+      const compareMock = jest.fn((password: string, hashed: string) => bcryptjs.compare(password, hashed))
+      const hashMock = jest.fn((password: string, cost: number) => bcryptjs.hash(password, cost))
+      const hasher = createPasswordHasher(config({ algorithm, ...overrides }), {
+        loadArgon2: async () => argon2,
+        bcrypt: { hash: hashMock, compare: compareMock },
+      })
       await run(hasher)
-      return { hash: argon2.hash.mock.calls.length, verify: argon2.verify.mock.calls.length, bcrypt: bcryptCompareCount(compareSpy), storedArgon }
+      return { hash: argon2.hash.mock.calls.length, verify: argon2.verify.mock.calls.length, bcrypt: compareMock.mock.calls.length, storedArgon }
     }
 
     it.each(['bcrypt', 'argon2id'] as const)(
@@ -565,6 +564,96 @@ describe('createPasswordHasher', () => {
     await expect(hasher.verify('Secret#1', '$argon2id$v=19$m=1024,t=1,p=1$c2FsdA$aGFzaA')).rejects.toThrow('@node-rs/argon2')
   })
 
+  describe('bounded bcrypt work (default configuration)', () => {
+    function deferredBcrypt() {
+      let running = 0
+      let peak = 0
+      const releases: Array<() => void> = []
+      const gate = () => new Promise<void>((resolve) => {
+        running += 1
+        peak = Math.max(peak, running)
+        releases.push(() => {
+          running -= 1
+          resolve()
+        })
+      })
+      const bcrypt: BcryptModule & { hash: jest.Mock; compare: jest.Mock } = {
+        hash: jest.fn(async () => {
+          await gate()
+          return '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe'
+        }),
+        compare: jest.fn(async () => {
+          await gate()
+          return false
+        }),
+      }
+      const releaseAll = async () => {
+        for (let round = 0; round < 50; round += 1) {
+          await new Promise((resolve) => setImmediate(resolve))
+          releases.splice(0).forEach((release) => release())
+        }
+      }
+      return { bcrypt, releaseAll, peak: () => peak, running: () => running }
+    }
+
+    const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+    it('caps parallel bcrypt verify, equalizeTiming, and hash operations to maxConcurrency', async () => {
+      const fake = deferredBcrypt()
+      const hasher = createPasswordHasher(
+        config({ algorithm: 'bcrypt', argon2Limits: { maxConcurrency: 2, maxQueue: 100 } }),
+        { bcrypt: fake.bcrypt },
+      )
+      const stored = '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe'
+      const burst: Array<Promise<unknown>> = [
+        ...Array.from({ length: 6 }, (_unused, index) => hasher.verify(`p${index}`, stored)),
+        ...Array.from({ length: 6 }, (_unused, index) => hasher.equalizeTiming(`d${index}`)),
+        ...Array.from({ length: 4 }, (_unused, index) => hasher.hash(`h${index}`)),
+      ]
+      await flush()
+      expect(fake.running()).toBe(2)
+      await fake.releaseAll()
+      await Promise.all(burst)
+      expect(fake.peak()).toBe(2)
+      expect(fake.bcrypt.compare).toHaveBeenCalledTimes(12)
+      expect(fake.bcrypt.hash).toHaveBeenCalledTimes(4)
+    })
+
+    it.each(['bcrypt', 'absent', 'unknown', 'legacy-argon2id'] as const)(
+      'rejects a saturated %s verification under default bcrypt mode without spending unbounded work and recovers',
+      async (accountType) => {
+        const fake = deferredBcrypt()
+        const hasher = createPasswordHasher(
+          config({ algorithm: 'bcrypt', argon2Limits: { maxConcurrency: 1, maxQueue: 1 } }),
+          { bcrypt: fake.bcrypt },
+        )
+        const stored = '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe'
+        const active = hasher.verify('a', stored)
+        const queued = hasher.equalizeTiming('b')
+        await flush()
+        expect(fake.running()).toBe(1)
+        const callsBeforeOverflow = fake.bcrypt.compare.mock.calls.length
+
+        const rejected = accountType === 'absent'
+          ? hasher.equalizeTiming('overflow')
+          : accountType === 'bcrypt'
+            ? hasher.verify('overflow', stored)
+            : accountType === 'legacy-argon2id'
+              ? hasher.verify('overflow', argon2Hash())
+              : hasher.verify('overflow', 'not-a-hash')
+        await expect(rejected).rejects.toBeInstanceOf(PasswordHasherBusyError)
+        expect(fake.bcrypt.compare.mock.calls.length).toBe(callsBeforeOverflow)
+
+        await fake.releaseAll()
+        await Promise.all([active, queued])
+
+        const recovered = hasher.verify('after', stored)
+        await fake.releaseAll()
+        await expect(recovered).resolves.toBe(false)
+      },
+    )
+  })
+
   describe('bounded Argon2 work', () => {
     function deferredArgon2() {
       let running = 0
@@ -647,13 +736,13 @@ describe('createPasswordHasher', () => {
       await expect(after).resolves.toMatch(/^\$argon2id\$/)
     })
 
-    it.each(['argon2id', 'bcrypt', 'absent'] as const)('spends the bcrypt floor before rejecting a saturated %s verification', async (accountType) => {
-      const bcryptjs = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
-      const compareSpy = jest.spyOn(bcryptjs, 'compare').mockResolvedValue(false as never)
+    it.each(['argon2id', 'bcrypt', 'absent'] as const)('rejects a saturated %s verification uniformly without spending unbounded bcrypt work', async (accountType) => {
+      const compareMock = jest.fn(async () => false)
+      const hashMock = jest.fn(async () => '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe')
       const fake = deferredArgon2()
       const hasher = createPasswordHasher(
         config({ algorithm: 'argon2id', argon2Limits: { maxConcurrency: 1, maxQueue: 1 } }),
-        { loadArgon2: async () => fake.argon2 },
+        { loadArgon2: async () => fake.argon2, bcrypt: { hash: hashMock, compare: compareMock } },
       )
       const accepted: Array<Promise<string>> = []
       try {
@@ -663,24 +752,25 @@ describe('createPasswordHasher', () => {
         accepted.push(hasher.hash('active'), hasher.hash('queued'))
         await flush()
         expect(fake.running()).toBe(1)
-        compareSpy.mockClear()
+        compareMock.mockClear()
         const rejected = accountType === 'absent'
           ? hasher.equalizeTiming('wrong')
           : hasher.verify('wrong', accountType === 'argon2id' ? argon2Hash() : '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe')
         await expect(rejected).rejects.toBeInstanceOf(PasswordHasherBusyError)
-        expect(compareSpy).toHaveBeenCalledTimes(1)
+        expect(compareMock).not.toHaveBeenCalled()
       } finally {
         await fake.releaseAll()
         await Promise.all(accepted)
-        compareSpy.mockRestore()
       }
     })
 
     it('rejects an overflowing login verification instead of reporting a wrong password', async () => {
+      const compareMock = jest.fn(async () => false)
+      const hashMock = jest.fn(async () => '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe')
       const fake = deferredArgon2()
       const hasher = createPasswordHasher(
         config({ algorithm: 'argon2id', argon2Limits: { maxConcurrency: 1, maxQueue: 1 } }),
-        { loadArgon2: async () => fake.argon2 },
+        { loadArgon2: async () => fake.argon2, bcrypt: { hash: hashMock, compare: compareMock } },
       )
       const stored = argon2Hash()
       const warmUp = hasher.equalizeTiming('warm-up')
@@ -697,8 +787,8 @@ describe('createPasswordHasher', () => {
     })
 
     it('holds one admission slot through stored verification and padding', async () => {
-      const bcryptjs = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
-      const compareSpy = jest.spyOn(bcryptjs, 'compare').mockResolvedValue(false as never)
+      const compareMock = jest.fn(async () => false)
+      const hashMock = jest.fn(async () => '$2b$04$abcdefghijklmnopqrstuuVgD6v4QLVs8.eL7pqubCkwVftBZ3rUe')
       const fake = deferredArgon2()
       const hasher = createPasswordHasher(
         config({
@@ -706,7 +796,7 @@ describe('createPasswordHasher', () => {
           argon2id: { ...FAST_ARGON2, timeCost: 2 },
           argon2Limits: { maxConcurrency: 1, maxQueue: 1 },
         }),
-        { loadArgon2: async () => fake.argon2 },
+        { loadArgon2: async () => fake.argon2, bcrypt: { hash: hashMock, compare: compareMock } },
       )
       const accepted: Array<Promise<unknown>> = []
       try {
@@ -731,7 +821,6 @@ describe('createPasswordHasher', () => {
       } finally {
         await fake.releaseAll()
         await Promise.allSettled(accepted)
-        compareSpy.mockRestore()
       }
     })
   })
