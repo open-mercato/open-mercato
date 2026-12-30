@@ -576,9 +576,15 @@ describe('createModelJudge', () => {
       outputTokens: 1500,
       reasoningTokens: 600,
       cachedInputTokens: 1500,
-      cost: restoreMoney({ amount: '0.001688', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
       pricingSource: 'builtin',
     })
+    expect(verdict.telemetry?.cost).not.toBeNull()
+    expect(snapshotMoney(verdict.telemetry!.cost!)).toEqual({
+      amount: '0.001688',
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 2,
+    })
+    expect(verdict.telemetry?.cost?.currency.symbol).toBe('$')
     expect(verdict.telemetry?.durationMs).toBeGreaterThanOrEqual(0)
   })
 
@@ -621,9 +627,15 @@ describe('createModelJudge', () => {
     // 1000 * $10/1M = 10_000 micros + 500 * $20/1M = 10_000 micros = 20_000 micros ($0.02 = 2 minor)
     expect(verdict.telemetry).toMatchObject({
       model: 'custom-tenant-judge',
-      cost: restoreMoney({ amount: '0.02', currencyCode: 'USD', currencyDecimalPlaces: 2 }),
       pricingSource: 'override',
     })
+    expect(verdict.telemetry?.cost).not.toBeNull()
+    expect(snapshotMoney(verdict.telemetry!.cost!)).toEqual({
+      amount: '0.02',
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 2,
+    })
+    expect(verdict.telemetry?.cost?.currency.symbol).toBe('$')
   })
   it('keeps canonical money precision in trusted snapshots and API responses', () => {
     const cost = restoreMoney({ amount: '90071992547409.931688', currencyCode: 'USD', currencyDecimalPlaces: 2 })

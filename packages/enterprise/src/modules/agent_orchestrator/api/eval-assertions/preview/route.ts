@@ -115,7 +115,7 @@ export async function POST(req: Request) {
   }
 
   const verdict = runScorer(input.scorerKey, runView, expected, input.config)
-  return NextResponse.json({ ...serializeJudgeVerdict(verdict), scorerKey: input.scorerKey, runId: run.id })
+  return NextResponse.json({ ...verdict, scorerKey: input.scorerKey, runId: run.id })
 }
 
 export const openApi: OpenApiRouteDoc = {
