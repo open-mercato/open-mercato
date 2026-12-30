@@ -116,9 +116,7 @@ describe('runLlmJudgeForRun', () => {
 describe('createModelJudge', () => {
   const ENV_KEYS = [
     'OM_AI_PROVIDER',
-    'OPENCODE_PROVIDER',
     'OM_AI_MODEL',
-    'OPENCODE_MODEL',
     'OM_AI_AGENT_ORCHESTRATOR_MODEL',
     'AGENT_ORCHESTRATOR_AI_MODEL',
     'OM_AI_AGENT_ORCHESTRATOR_PROVIDER',

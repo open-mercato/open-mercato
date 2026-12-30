@@ -2,11 +2,17 @@
 
 import { PATCH } from '@open-mercato/inbox-ops/modules/inbox_ops/api/proposals/[id]/actions/[actionId]/complete/route'
 import { InboxProposal, InboxProposalAction } from '@open-mercato/inbox-ops/modules/inbox_ops/data/entities'
+import { ExecutionError } from '@open-mercato/inbox-ops/modules/inbox_ops/lib/executionHelpers'
+
+class MockSalesOrder {}
+class MockSalesQuote {}
+class MockCatalogProduct {}
 
 type StoredAction = {
   id: string
   proposalId: string
   actionType: string
+  payload: Record<string, unknown>
   tenantId: string
   organizationId: string
   status: string
@@ -17,6 +23,7 @@ type StoredAction = {
   createdEntityType: string | null
   executionError: string | null
   updatedAt: Date
+  metadata?: Record<string, unknown>
 }
 
 type ActionWhere = {
@@ -29,10 +36,18 @@ type ActionWhere = {
   deletedAt?: null
 }
 
-const store: { action: StoredAction; afterFirstActionRead: ((row: StoredAction) => void) | null; actionReads: number } = {
+const store: {
+  action: StoredAction
+  afterFirstActionRead: ((row: StoredAction) => void) | null
+  actionReads: number
+  linkedRecords: Map<unknown, Set<string>>
+  disabledTokens: Set<string>
+} = {
   action: buildAction('pending'),
   afterFirstActionRead: null,
   actionReads: 0,
+  linkedRecords: new Map(),
+  disabledTokens: new Set(),
 }
 
 function buildAction(status: string): StoredAction {
@@ -40,6 +55,7 @@ function buildAction(status: string): StoredAction {
     id: '22222222-2222-4222-8222-222222222222',
     proposalId: '11111111-1111-4111-8111-111111111111',
     actionType: 'create_order',
+    payload: {},
     tenantId: 'tenant-1',
     organizationId: 'org-1',
     status,
@@ -58,8 +74,7 @@ jest.mock('../../../../../../../lib/errorTranslate', () => ({
   resolveErrorTranslate: async () => mockTranslate,
 }))
 
-const mockFindLinked = jest.fn()
-const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown) => {
+const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where?: Record<string, unknown>) => {
   if (entity === InboxProposalAction) {
     store.actionReads += 1
     const row = store.action
@@ -70,9 +85,19 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown) 
     }
     return row.deletedAt === null ? row : null
   }
-  if (entity === 'SalesOrder' || entity === 'CatalogProduct') return mockFindLinked()
   if (entity === InboxProposal) {
     return { id: '11111111-1111-4111-8111-111111111111', isActive: true, status: 'pending' }
+  }
+  const records = store.linkedRecords.get(entity)
+  if (
+    records
+    && typeof where?.id === 'string'
+    && where.tenantId === 'tenant-1'
+    && where.organizationId === 'org-1'
+    && where.deletedAt === null
+    && records.has(where.id)
+  ) {
+    return { id: where.id, tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null }
   }
   return null
 })
@@ -80,7 +105,7 @@ const mockFindOneWithDecryption = jest.fn(async (_em: unknown, entity: unknown) 
 const mockFindWithDecryption = jest.fn()
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
-  findOneWithDecryption: (...args: [unknown, unknown]) => mockFindOneWithDecryption(...args),
+  findOneWithDecryption: (...args: [unknown, unknown, Record<string, unknown>?]) => mockFindOneWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -127,10 +152,13 @@ const mockEm = {
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => ({
     resolve: jest.fn((token: string) => {
-      if (token === 'SalesOrder' || token === 'CatalogProduct') return token
+      if (store.disabledTokens.has(token)) return undefined
       if (token === 'em') return mockEm
       if (token === 'eventBus') return { emit: mockEmit }
       if (token === 'actionLogService') return { log: mockLog }
+      if (token === 'SalesOrder') return MockSalesOrder
+      if (token === 'SalesQuote') return MockSalesQuote
+      if (token === 'CatalogProduct') return MockCatalogProduct
       return null
     }),
   })),
@@ -153,10 +181,11 @@ jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/cache', () => ({
 }))
 
 const mockRecalculateProposalStatus = jest.fn(async () => {})
+const mockEnsureUserCanExecuteAction = jest.fn(async () => ['sales.orders.manage'])
 
 jest.mock('@open-mercato/inbox-ops/modules/inbox_ops/lib/executionEngine', () => ({
   ACTION_EXECUTABLE_STATUSES: ['pending', 'failed'],
-  ensureUserCanExecuteAction: jest.fn(async () => ['sales.orders.manage']),
+  ensureUserCanExecuteAction: (...args: unknown[]) => mockEnsureUserCanExecuteAction(...args),
   RETRY_RECONCILIATION: 'Retry linking',
   lockActiveProposal: jest.fn(async () => ({ id: '11111111-1111-4111-8111-111111111111' })),
   reconcileCompletedAction: (...args: unknown[]) => mockRecalculateProposalStatus(...args),
@@ -181,11 +210,18 @@ function makeRequest(createdEntityId: string = SALES_ORDER_ID, expectedUpdatedAt
 describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () => {
   beforeEach(() => {
     jest.clearAllMocks()
-    mockFindLinked.mockReturnValue({ id: SALES_ORDER_ID })
+    mockTranslate.mockImplementation((key: string, fallback?: string) => fallback ?? key)
     mockFindWithDecryption.mockResolvedValue([])
+    mockEnsureUserCanExecuteAction.mockResolvedValue(['sales.orders.manage'])
     store.action = buildAction('pending')
     store.afterFirstActionRead = null
     store.actionReads = 0
+    store.disabledTokens = new Set()
+    store.linkedRecords = new Map<unknown, Set<string>>([
+      [MockSalesOrder, new Set([SALES_ORDER_ID, OTHER_ORDER_ID])],
+      [MockSalesQuote, new Set([SALES_ORDER_ID, OTHER_ORDER_ID])],
+      [MockCatalogProduct, new Set([SALES_ORDER_ID, OTHER_ORDER_ID])],
+    ])
   })
 
   it.each(['pending', 'failed'])('completes a %s action with the submitted entity', async (status) => {
@@ -301,7 +337,7 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(mockNativeUpdate).not.toHaveBeenCalled()
   })
 
-  it('checks blocking review errors even without a reservation', async () => {
+  it('checks blocking review errors even without a reservation with localized message', async () => {
     mockFindWithDecryption.mockResolvedValueOnce([
       { actionId: store.action.id, resolved: false, type: 'duplicate_order', severity: 'error' },
     ])
@@ -312,22 +348,19 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(mockNativeUpdate).not.toHaveBeenCalled()
   })
 
-  it('rejects a linked type inconsistent with the action', async () => {
-    const response = await PATCH(requestBody({ createdEntityId: SALES_ORDER_ID, createdEntityType: 'catalog_product' }))
-    expect(response.status).toBe(409)
-    expect(mockFindLinked).not.toHaveBeenCalled()
-    expect(mockNativeUpdate).not.toHaveBeenCalled()
-  })
-
-  it('leaves the action pending when the target is missing from this scope', async () => {
-    mockFindLinked.mockReturnValueOnce(null)
+  it('leaves the action pending with localized error when the target is missing from this scope', async () => {
+    const unknownId = '11111111-1111-4111-8111-111111111111'
     mockTranslate.mockImplementationOnce((key: string) => 'localized:' + key)
-    const response = await PATCH(makeRequest())
+    const response = await PATCH(makeRequest(unknownId))
     expect(response.status).toBe(404)
     await expect(response.json()).resolves.toEqual({ error: 'localized:inbox_ops.errors.linkedEntityNotFound' })
-    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(expect.anything(), 'SalesOrder', {
-      tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null, id: SALES_ORDER_ID,
-    }, expect.anything(), expect.anything())
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockTransaction,
+      MockSalesOrder,
+      { id: unknownId, tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      { fields: ['id'] },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
     expect(mockNativeUpdate).not.toHaveBeenCalled()
   })
 
@@ -439,5 +472,133 @@ describe('PATCH /api/inbox_ops/proposals/[id]/actions/[actionId]/complete', () =
     expect(mockNativeUpdate).not.toHaveBeenCalled()
     expect(mockLog).not.toHaveBeenCalled()
     expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 on direct completion without reservation when target permission is missing', async () => {
+    mockEnsureUserCanExecuteAction.mockRejectedValueOnce(
+      new ExecutionError('Insufficient permissions: sales.orders.manage required', 403),
+    )
+
+    const response = await PATCH(makeRequest('11111111-1111-4111-8111-111111111111'))
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'Insufficient permissions: sales.orders.manage required' })
+    expect(store.action.status).toBe('pending')
+    expect(store.action.createdEntityId).toBeNull()
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+    expect(mockLog).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 on reserved completion if target permission was revoked', async () => {
+    const expectedUpdatedAt = store.action.updatedAt.toISOString()
+    const reservationId = OTHER_ORDER_ID
+    expect((await PATCH(requestBody({ operation: 'reserve', reservationId, expectedUpdatedAt }))).status).toBe(200)
+
+    mockEnsureUserCanExecuteAction.mockRejectedValueOnce(
+      new ExecutionError('Insufficient permissions: sales.orders.manage required', 403),
+    )
+    const response = await PATCH(requestBody({
+      reservationId,
+      expectedUpdatedAt,
+      createdEntityId: SALES_ORDER_ID,
+      createdEntityType: 'sales_order',
+    }))
+
+    expect(response.status).toBe(403)
+    expect(store.action.status).toBe('processing')
+    expect(store.action.createdEntityId).toBeNull()
+    expect(mockLog).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 on direct completion when the action has an unresolved blocking error', async () => {
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { actionId: store.action.id, resolved: false, type: 'duplicate_order', severity: 'error' },
+    ])
+
+    const response = await PATCH(makeRequest())
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toEqual({ error: 'Resolve errors before accepting' })
+    expect(store.action.status).toBe('pending')
+    expect(store.action.createdEntityId).toBeNull()
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+    expect(mockLog).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 on reserved completion if an unresolved blocking error exists', async () => {
+    const expectedUpdatedAt = store.action.updatedAt.toISOString()
+    const reservationId = OTHER_ORDER_ID
+    expect((await PATCH(requestBody({ operation: 'reserve', reservationId, expectedUpdatedAt }))).status).toBe(200)
+
+    mockFindWithDecryption.mockResolvedValueOnce([
+      { actionId: store.action.id, resolved: false, type: 'duplicate_order', severity: 'error' },
+    ])
+    const response = await PATCH(requestBody({
+      reservationId,
+      expectedUpdatedAt,
+      createdEntityId: SALES_ORDER_ID,
+      createdEntityType: 'sales_order',
+    }))
+
+    expect(response.status).toBe(422)
+    expect(store.action.status).toBe('processing')
+    expect(store.action.createdEntityId).toBeNull()
+    expect(mockLog).not.toHaveBeenCalled()
+  })
+
+  it('returns 400 when createdEntityType does not match the action type', async () => {
+    const response = await PATCH(requestBody({
+      createdEntityId: SALES_ORDER_ID,
+      createdEntityType: 'catalog_product',
+    }))
+
+    expect(response.status).toBe(400)
+    expect(store.action.status).toBe('pending')
+    expect(store.action.createdEntityId).toBeNull()
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 when completing an action type that does not support external linking', async () => {
+    store.action.actionType = 'create_contact'
+
+    const response = await PATCH(requestBody({
+      createdEntityId: SALES_ORDER_ID,
+      createdEntityType: 'customer_person',
+    }))
+
+    expect(response.status).toBe(409)
+    expect(store.action.status).toBe('pending')
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('returns 404 when createdEntityId does not exist in caller tenant and organization scope', async () => {
+    const unknownId = '11111111-1111-4111-8111-111111111111'
+    const response = await PATCH(makeRequest(unknownId))
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Linked entity not found' })
+    expect(store.action.status).toBe('pending')
+    expect(store.action.createdEntityId).toBeNull()
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
+    expect(mockFindOneWithDecryption).toHaveBeenCalledWith(
+      mockTransaction,
+      MockSalesOrder,
+      { id: unknownId, tenantId: 'tenant-1', organizationId: 'org-1', deletedAt: null },
+      { fields: ['id'] },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
+  it('returns 503 when the linked entity module is unavailable in DI', async () => {
+    store.disabledTokens.add('SalesOrder')
+
+    const response = await PATCH(makeRequest())
+
+    expect(response.status).toBe(503)
+    expect(store.action.status).toBe('pending')
+    expect(mockNativeUpdate).not.toHaveBeenCalled()
   })
 })

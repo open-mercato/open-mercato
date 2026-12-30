@@ -1,5 +1,6 @@
 import { PassThrough, Readable } from 'node:stream'
 import { z } from 'zod'
+import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import {
   STORAGE_DRIVER_CONTRACT_VERSION,
   StorageDriverError,
@@ -48,6 +49,10 @@ export const AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV =
   'OM_STORAGE_AZURE_ALLOWED_CREDENTIAL_PREFIXES' as const
 export const AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS =
   'OM_STORAGE_AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES' as const
+export const AZURE_BLOB_ALLOWED_CONTAINERS_ENV =
+  'OM_STORAGE_AZURE_ALLOWED_CONTAINERS' as const
+export const AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS =
+  'OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS' as const
 
 export const DEFAULT_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 8 * 1024 * 1024 // 8 MiB
 export const MIN_AZURE_UPLOAD_BUFFER_SIZE_BYTES = 256 * 1024 // 256 KiB
@@ -95,6 +100,7 @@ export const AZURE_BLOB_CONFIG_FIELDS: readonly StorageConfigFieldDescriptor[] =
   Object.freeze({
     key: 'container',
     type: 'text',
+    superAdminOrAllowlistedOnly: true,
     labelKey: 'attachments.partitions.form.containerLabel',
     defaultLabel: 'Container',
     placeholderKey: 'attachments.partitions.form.containerPlaceholder',
@@ -621,6 +627,43 @@ const credentialsEnvPrefixSchema = z
     'credentialsEnvPrefix must start with an uppercase letter and contain only A-Z, 0-9, and _',
   )
 
+function parseAllowedAzureBlobContainers(
+  raw: string | undefined,
+  envName: string = AZURE_BLOB_ALLOWED_CONTAINERS_ENV,
+): string[] {
+  const containers: string[] = []
+  const seen = new Set<string>()
+  for (const trimmed of parseCommaSeparatedList(raw)) {
+    const parsed = containerSchema.safeParse(trimmed)
+    if (!parsed.success) {
+      throw new StorageDriverError(
+        'invalid_settings',
+        `Invalid container "${trimmed}" in ${envName}.`,
+      )
+    }
+    if (!seen.has(parsed.data)) {
+      seen.add(parsed.data)
+      containers.push(parsed.data)
+    }
+  }
+  return containers
+}
+
+function readAzureBlobAllowedContainersFromEnv(
+  env: Record<string, string | undefined>,
+): string[] {
+  const merged = new Set<string>()
+  for (const envName of [
+    AZURE_BLOB_ALLOWED_CONTAINERS_ENV,
+    AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS,
+  ]) {
+    for (const container of parseAllowedAzureBlobContainers(env[envName], envName)) {
+      merged.add(container)
+    }
+  }
+  return [...merged]
+}
+
 interface AuthValidationInput {
   readonly authMode?: AzureBlobAuthMode
   readonly accountName?: string
@@ -843,6 +886,22 @@ export const azureBlobSettingsSchema = z
         .optional(),
     ),
     pathPrefix: z.preprocess(optionalTrimmedString, pathPrefixSchema.optional()),
+    allowedContainers: z
+      .union([
+        z.array(containerSchema),
+        z.string().transform((raw, ctx) => {
+          try {
+            return parseAllowedAzureBlobContainers(raw)
+          } catch (error) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: error instanceof Error ? error.message : 'Invalid allowedContainers',
+            })
+            return z.NEVER
+          }
+        }),
+      ])
+      .optional(),
     allowedCredentialPrefixes: z
       .union([
         z.array(credentialsEnvPrefixSchema),
@@ -955,8 +1014,17 @@ export function readAzureBlobSettingsFromEnv(
     ...parseAllowedCredentialPrefixes(env[AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV_ALIAS]),
   ]
   const rawAllowedPrefixes = mergedAllowedPrefixes.length > 0 ? mergedAllowedPrefixes.join(',') : undefined
+  const rawAllowedContainerParts = [
+    env[AZURE_BLOB_ALLOWED_CONTAINERS_ENV]?.trim(),
+    env[AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS]?.trim(),
+  ].filter((part): part is string => Boolean(part))
+  const rawAllowedContainers =
+    rawAllowedContainerParts.length > 0 ? rawAllowedContainerParts.join(',') : undefined
   return {
-    container: env.OM_STORAGE_AZURE_CONTAINER?.trim() || undefined,
+    container:
+      env.OM_STORAGE_AZURE_CONTAINER?.trim() ||
+      env.OM_STORAGE_AZURE_BLOB_CONTAINER?.trim() ||
+      undefined,
     authMode: env.OM_STORAGE_AZURE_AUTH_MODE?.trim().toLowerCase() || undefined,
     accountName: env.OM_STORAGE_AZURE_ACCOUNT_NAME?.trim() || undefined,
     accountKey: env.OM_STORAGE_AZURE_ACCOUNT_KEY?.trim() || undefined,
@@ -964,6 +1032,7 @@ export function readAzureBlobSettingsFromEnv(
     connectionString: env.OM_STORAGE_AZURE_CONNECTION_STRING?.trim() || undefined,
     endpoint: env.OM_STORAGE_AZURE_ENDPOINT?.trim() || undefined,
     pathPrefix: env.OM_STORAGE_AZURE_PATH_PREFIX?.trim() || undefined,
+    allowedContainers: rawAllowedContainers || undefined,
     allowedCredentialPrefixes: rawAllowedPrefixes || undefined,
     timeoutMs: env.OM_STORAGE_AZURE_TIMEOUT_MS?.trim() || undefined,
     allowInternalEndpoints: allowInternal,
@@ -1766,6 +1835,22 @@ export class AzureBlobStorageDriver implements StorageDriverInstance {
         'Azure Blob requires a container in partition/caller config or OM_STORAGE_AZURE_CONTAINER.',
         { missing: ['OM_STORAGE_AZURE_CONTAINER'] },
       )
+    }
+
+    if (config.container && config.container !== settings.container && options.isSuperAdmin !== true) {
+      const envDefaultContainer =
+        env.OM_STORAGE_AZURE_CONTAINER?.trim() || env.OM_STORAGE_AZURE_BLOB_CONTAINER?.trim()
+      const mergedAllowedContainers = new Set<string>([
+        ...(settings.allowedContainers ?? []),
+        ...readAzureBlobAllowedContainersFromEnv(env),
+        ...(envDefaultContainer ? [envDefaultContainer] : []),
+      ])
+      if (!mergedAllowedContainers.has(config.container)) {
+        throw new StorageDriverError(
+          'permission_denied',
+          `Azure Blob container override "${config.container}" requires superadmin privileges or an allowlisted container in ${AZURE_BLOB_ALLOWED_CONTAINERS_ENV}.`,
+        )
+      }
     }
 
     const allowInternal =
@@ -2824,10 +2909,6 @@ export const azureBlobStorageDriver: StorageDriverDefinition<
   },
   create({ settings, rawConfig }, host: StorageDriverHost): StorageDriverInstance {
     assertEnterpriseStorageEnabled(host.env, AZURE_BLOB_PACKAGE_NAME)
-    const privilegedHost = host as StorageDriverHost & {
-      readonly isSuperAdmin?: boolean
-      readonly trustedCredentialsEnvPrefix?: boolean
-    }
     return new AzureBlobStorageDriver({
       settings,
       config: rawConfig,
@@ -2835,9 +2916,7 @@ export const azureBlobStorageDriver: StorageDriverDefinition<
       scope: host.scope ?? null,
       namespace: host.namespace ?? host.partitionCode,
       logger: host.logger,
-      isSuperAdmin:
-        privilegedHost.isSuperAdmin === true ||
-        privilegedHost.trustedCredentialsEnvPrefix === true,
+      isSuperAdmin: host.isSuperAdmin === true,
     })
   },
 })

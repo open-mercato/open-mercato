@@ -153,9 +153,13 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { status: 403 },
     )
   }
-  const activeOrganizationId = isCalendarOnlyChannelType(adapter.channelType)
-    ? validatedOrgScope.organizationId
-    : auth.orgId ?? null
+  const activeOrganizationId =
+    !isCalendarOnlyChannelType(adapter.channelType) &&
+    validatedOrgScope.isAllOrganizations &&
+    validatedOrgScope.scope.allowedIds === null &&
+    !auth.orgId?.trim()
+      ? null
+      : validatedOrgScope.organizationId
 
   // Server-side reconnect binding: validate owner, tenant, organization, and
   // provider BEFORE evaluating org-scoped RBAC and integration enabled state so
@@ -235,6 +239,17 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
   const policyOrganizationId = boundReconnectChannelId
     ? (reconnectOrgId ?? activeOrganizationId)
     : activeOrganizationId
+
+  if (
+    !boundReconnectChannelId &&
+    activeOrganizationId === null &&
+    Array.isArray(validatedOrgScope.scope.allowedIds)
+  ) {
+    return NextResponse.json(
+      { error: t('communication_channels.profile.connect.organizationMismatch'), code: 'organization_mismatch' },
+      { status: 403 },
+    )
+  }
 
   // Enforce provider-specific connect policy (for example `calendar_sync.connect`
   // for calendar providers) alongside the route's `connect_user_channel` gate.

@@ -18,13 +18,14 @@ import { isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 export function assertPromotionScopeOrNotFound(
   ctx: CommandRuntimeContext,
   promotion: { tenantId: string; organizationId: string },
+  notFoundMessage = 'promotions.errors.not_found',
 ): void {
   try {
-    ensureTenantScope(ctx, promotion.tenantId)
+    ensureTenantScope(ctx, promotion.tenantId, notFoundMessage)
     ensureOrganizationScope(ctx, promotion.organizationId)
   } catch (err) {
     if (isCrudHttpError(err) && err.status === 403) {
-      throw notFound('Promotion not found')
+      throw notFound(notFoundMessage)
     }
     throw err
   }

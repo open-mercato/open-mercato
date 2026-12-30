@@ -20,7 +20,6 @@ export const DENIED_TABLES: Readonly<Record<string, string>> = {
   enterprise_kms_dek_envelopes: 'Wrapped Enterprise data-encryption key envelopes.',
   enterprise_kms_maintenance_checkpoints: 'Enterprise KMS maintenance and rewrap checkpoints.',
   channel_thread_tokens: 'Communication channel reply tokens.',
-  agent_run_sessions: 'Agent run session tokens.',
   record_locks: 'Ephemeral edit locks with lock tokens.',
   consent_subjects: 'Per-subject pseudonymization salts (destroying the salt implements Art. 17 consent erasure; never export salts).',
   onboarding_existing_account_notices: 'Deployment-wide email hash and notice throttling state without tenant ownership.',

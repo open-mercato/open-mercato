@@ -24,10 +24,11 @@
  * (id, label, description) is missing.
  */
 import type { FileAgentFilesConfig } from './defineAgent'
+import { assertNotReservedCustomAgentId } from './agentDefinitionSource'
 
 const FRONTMATTER_RE = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/
 
-const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures'] as const
+const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures', 'acceptedMediaTypes'] as const
 type ListKey = (typeof LIST_KEYS)[number]
 
 const TRUTHY_TOKENS = new Set(['enabled', 'true', 'yes', '1', 'on'])
@@ -46,6 +47,7 @@ export type AgentMarkdown = {
   skills: string[]
   subAgents: string[]
   requiredFeatures: string[]
+  acceptedMediaTypes: string[]
   maxSteps?: number
   files?: FileAgentFilesConfig
   instructions: string
@@ -61,6 +63,7 @@ type Frontmatter = {
   skills?: string[]
   subAgents?: string[]
   requiredFeatures?: string[]
+  acceptedMediaTypes?: string[]
   maxSteps?: number
   filesEnabled?: boolean
   filesBash?: boolean
@@ -142,6 +145,7 @@ export function parseAgentMarkdown(raw: string): AgentMarkdown | null {
   const [, frontmatterBlock, body] = match
   const meta = parseFrontmatter(frontmatterBlock)
   if (!meta.id || !meta.label || !meta.description) return null
+  assertNotReservedCustomAgentId(meta.id)
   return {
     id: meta.id,
     label: meta.label,
@@ -152,6 +156,7 @@ export function parseAgentMarkdown(raw: string): AgentMarkdown | null {
     skills: meta.skills ?? [],
     subAgents: meta.subAgents ?? [],
     requiredFeatures: meta.requiredFeatures ?? [],
+    acceptedMediaTypes: meta.acceptedMediaTypes ?? [],
     maxSteps: meta.maxSteps,
     files: meta.filesEnabled
       ? { enabled: true, inputs: true, outputs: true, bash: meta.filesBash ?? false }

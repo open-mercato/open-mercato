@@ -1,3 +1,4 @@
+import { defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { asValue } from 'awilix'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { E } from '#generated/entities.ids.generated'
@@ -41,3 +42,5 @@ export function register(container: AppContainer): void {
     [WMS_SALES_ORDER_SCOPE_LOOKUP]: asValue(checkScopedSalesOrderExists),
   })
 }
+
+defineProcessDiRegistrar(register)
