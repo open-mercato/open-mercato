@@ -1,6 +1,10 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
   parseWithCustomFields,
@@ -406,6 +410,10 @@ type CreateUserResult = { user: User; warning?: 'invite_email_failed' }
 const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResult> = {
   id: 'auth.users.create',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.delete'],
+    redoFeatures: ['auth.users.create'],
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('create', params),
   authorizeReplay: (params) => authorizeUserReplay('create', params),
   async execute(rawInput, ctx) {
@@ -799,6 +807,9 @@ function isUniqueViolation(error: unknown): boolean {
 const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
   id: 'auth.users.update',
   atomicReplay: true,
+  replayAuthorization: {
+    custom: true,
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('update', params),
   authorizeReplay: (params) => authorizeUserReplay('update', params),
   async prepare(rawInput, ctx) {
@@ -1297,6 +1308,10 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
 const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, User> = {
   id: 'auth.users.delete',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.create'],
+    redoFeatures: ['auth.users.delete'],
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('delete', params),
   authorizeReplay: (params) => authorizeUserReplay('delete', params),
   async prepare(input, ctx) {
@@ -1590,6 +1605,7 @@ function isSelfProfileReplay(
   return Object.keys(input).every((key) => allowedKeys.has(key) || input[key] === undefined)
 }
 
+
 async function authorizeUserReplay(
   commandKind: UserReplayCommandKind,
   params: CommandReplayAuthorizationArgs<unknown>,
@@ -1644,14 +1660,14 @@ async function authorizeUserReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
 
   if (rbacService && currentUser) {
-    const allowedIds = ctx.organizationScope?.allowedIds
-      ?? ctx.organizationIds
-      ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null)
+    const allowedIds = ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+      ? ctx.organizationScope.allowedIds
+      : (ctx.organizationIds ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
     await assertActorCanAccessUserTarget({
       em,
       rbacService,
@@ -1756,7 +1772,9 @@ async function authorizeUserReplay(
       actorUserId: ctx.auth?.sub,
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
-      allowedOrganizationIds: ctx.organizationScope?.allowedIds ?? ctx.organizationIds,
+      allowedOrganizationIds: ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+        ? ctx.organizationScope.allowedIds
+        : ctx.organizationIds,
       destinationTenantId: desiredState.tenantId,
       destinationOrganizationId: desiredState.organizationId,
       roles,
