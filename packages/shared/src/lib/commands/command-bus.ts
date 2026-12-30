@@ -1497,11 +1497,11 @@ export class CommandBus {
             atomicSourceLog,
             replayEm,
           )
+          await this.enforceReplayAuthorization(handler, 'redo', atomicSourceLog, transactionalBaseOptions.ctx, replayEm, preResolvedScope)
           const prepared = await runBeforeExecuteInterceptors(transactionalBaseOptions)
           effectiveOptions = prepared.effectiveOptions
           interceptorMetadata = prepared.metadata
           userFeatures = prepared.userFeatures
-          await this.enforceReplayAuthorization(handler, 'redo', atomicSourceLog, effectiveOptions.ctx, replayEm, preResolvedScope)
           if (handler.authorizeReplay) {
             await handler.authorizeReplay({
               operation: 'redo',
@@ -1874,10 +1874,10 @@ export class CommandBus {
             })
           }
           const preResolvedScope = await this.runReplayTransactionGuard(replayCtx, 'undo', log, replayEm)
+          await this.enforceReplayAuthorization(handler, 'undo', log, replayCtx, replayEm, preResolvedScope)
           const prepared = await runBeforeUndoInterceptors(replayCtx)
           undoInterceptorMetadata = prepared.metadata
           userFeatures = prepared.userFeatures
-          await this.enforceReplayAuthorization(handler, 'undo', log, replayCtx, replayEm, preResolvedScope)
           if (handler.authorizeReplay) {
             await handler.authorizeReplay({
               operation: 'undo',

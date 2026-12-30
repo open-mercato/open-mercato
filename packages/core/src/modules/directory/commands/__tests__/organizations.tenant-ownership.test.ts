@@ -311,7 +311,7 @@ function expectTenantQualifiedUndoTarget(
 ) {
   if (scenario.label === 'update') {
     expect(harness.updateOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: TARGET_ID, tenant: FOREIGN_TENANT_ID },
+      where: { id: TARGET_ID, deletedAt: null, tenant: FOREIGN_TENANT_ID },
     }))
     return
   }
@@ -684,7 +684,7 @@ describe('directory organization command tenant ownership', () => {
     await expect(bus.undo(String(logEntry.undoToken), ctx)).rejects.toMatchObject({ status: 404 })
 
     expect(harness.updateOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: TARGET_ID, tenant: ACTOR_TENANT_ID },
+      where: { id: TARGET_ID, deletedAt: null, tenant: ACTOR_TENANT_ID },
     }))
     expect(child.parentId).toBeNull()
     expectFailedUndoReleasedClaim(harness, logEntry)
@@ -708,7 +708,7 @@ describe('directory organization command tenant ownership', () => {
     await expect(bus.undo(String(logEntry.undoToken), ctx)).rejects.toMatchObject({ status: 404 })
 
     expect(harness.updateOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: TARGET_ID, tenant: ACTOR_TENANT_ID },
+      where: { id: TARGET_ID, deletedAt: null, tenant: ACTOR_TENANT_ID },
     }))
     expect(foreignCollision.name).toBe('Foreign collision')
     expect(foreignCollision.parentId).toBeNull()

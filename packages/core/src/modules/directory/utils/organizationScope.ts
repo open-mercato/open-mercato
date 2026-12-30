@@ -1112,21 +1112,21 @@ export async function isDeletedOrganizationTargetInScope(
     } as FilterQuery<Organization>,
   )
   if (!target || target.deletedAt == null) return false
+  const targetId = String(target.id)
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
   const recordedParentOrganizationId = normalizeOrganizationId(input.recordedParentOrganizationId)
   if (
     recordedParentOrganizationId
     && organizationIdSchema.safeParse(recordedParentOrganizationId).success
+    && (ancestorIds.length === 0 || ancestorIds.includes(recordedParentOrganizationId))
     && input.isParentAllowed?.(recordedParentOrganizationId) === true
-    && (await isOrganizationTargetAuthorizedByFeatureAccess(em, {
-      tenantId,
-      targetOrganizationId: recordedParentOrganizationId,
-      access: input.access,
-    }))
+    && input.access.filterOrganizationIds([{
+      id: targetId,
+      ancestorIds: ancestorIds.length > 0 ? ancestorIds : [recordedParentOrganizationId],
+    }]).includes(targetId)
   ) {
     return true
   }
-  const targetId = String(target.id)
-  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
   return input.access.filterOrganizationIds([{ id: targetId, ancestorIds }]).includes(targetId)
 }
 

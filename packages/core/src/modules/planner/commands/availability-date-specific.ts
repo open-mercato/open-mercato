@@ -188,18 +188,28 @@ function readNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
-function extractStoredDateSpecificRedoInput(
+function extractStoredDateSpecificRedoInputs(
   operation: CommandReplayOperation,
   input: unknown,
   logEntry: CommandUndoLogEntry,
-): Record<string, unknown> | null {
+): Record<string, unknown>[] {
+  const results: Record<string, unknown>[] = []
   const direct = asPlainRecord(input)
   const fromDirect = direct && '__redoInput' in direct ? asPlainRecord(direct.__redoInput) : null
-  if (fromDirect) return fromDirect
   const payload = asPlainRecord(logEntry.commandPayload)
   const fromPayload = payload && '__redoInput' in payload ? asPlainRecord(payload.__redoInput) : null
-  if (fromPayload) return fromPayload
-  return operation === 'redo' ? direct : null
+  if (operation === 'redo') {
+    const liveDirect = fromDirect ?? direct
+    if (liveDirect) results.push(liveDirect)
+    if (fromPayload && fromPayload !== liveDirect) results.push(fromPayload)
+    return results
+  }
+  if (fromDirect) {
+    results.push(fromDirect)
+  } else if (fromPayload) {
+    results.push(fromPayload)
+  }
+  return results
 }
 
 function collectDateKeysFromSnapshots(snapshots: readonly AvailabilityRuleSnapshot[]): Set<string> {
@@ -288,7 +298,7 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
     : Array.isArray(logEntry.snapshotAfter)
       ? (logEntry.snapshotAfter as AvailabilityRuleSnapshot[])
       : []
-  const redoInput = extractStoredDateSpecificRedoInput(operation, input, logEntry)
+  const redoInputs = extractStoredDateSpecificRedoInputs(operation, input, logEntry)
   const allSnapshots = [...before, ...after]
 
   const tenantIds = new Set<string>()
@@ -299,12 +309,14 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
     if (tId) tenantIds.add(tId)
     if (oId) organizationIds.add(oId)
   }
-  const inputTenantId = readNonEmptyString(redoInput?.tenantId)
-  const inputOrgId = readNonEmptyString(redoInput?.organizationId)
+  for (const redoInput of redoInputs) {
+    const inputTenantId = readNonEmptyString(redoInput.tenantId)
+    const inputOrgId = readNonEmptyString(redoInput.organizationId)
+    if (inputTenantId) tenantIds.add(inputTenantId)
+    if (inputOrgId) organizationIds.add(inputOrgId)
+  }
   const logTenantId = readNonEmptyString(logEntry.tenantId)
   const logOrgId = readNonEmptyString(logEntry.organizationId)
-  if (inputTenantId) tenantIds.add(inputTenantId)
-  if (inputOrgId) organizationIds.add(inputOrgId)
   if (logTenantId) tenantIds.add(logTenantId)
   if (logOrgId) organizationIds.add(logOrgId)
 
@@ -330,17 +342,19 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
       organizationId: subjectOrgId,
     })
   }
-  const inputSubjectType = readNonEmptyString(redoInput?.subjectType)
-  const inputSubjectId = readNonEmptyString(redoInput?.subjectId)
-  if (inputSubjectType && inputSubjectId) {
-    const subjectTenantId = inputTenantId ?? defaultTenantId
-    const subjectOrgId = inputOrgId ?? defaultOrgId
-    subjects.set(`${subjectTenantId}:${subjectOrgId}:${inputSubjectType}:${inputSubjectId}`, {
-      subjectType: inputSubjectType,
-      subjectId: inputSubjectId,
-      tenantId: subjectTenantId,
-      organizationId: subjectOrgId,
-    })
+  for (const redoInput of redoInputs) {
+    const inputSubjectType = readNonEmptyString(redoInput.subjectType)
+    const inputSubjectId = readNonEmptyString(redoInput.subjectId)
+    if (inputSubjectType && inputSubjectId) {
+      const subjectTenantId = readNonEmptyString(redoInput.tenantId) ?? defaultTenantId
+      const subjectOrgId = readNonEmptyString(redoInput.organizationId) ?? defaultOrgId
+      subjects.set(`${subjectTenantId}:${subjectOrgId}:${inputSubjectType}:${inputSubjectId}`, {
+        subjectType: inputSubjectType,
+        subjectId: inputSubjectId,
+        tenantId: subjectTenantId,
+        organizationId: subjectOrgId,
+      })
+    }
   }
   if (subjects.size === 0) {
     throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
@@ -394,12 +408,13 @@ async function authorizeDateSpecificAvailabilityReplay(params: {
 
   const requiresUnavailability = allSnapshots.some((snapshot) => snapshot.kind === 'unavailability')
     || liveRecords.some((rule) => rule.kind === 'unavailability')
-    || redoInput?.kind === 'unavailability'
-    || redoInput?.isAvailable === false
+    || redoInputs.some((redoInput) => redoInput.kind === 'unavailability' || redoInput.isAvailable === false)
 
   const affectedDates = collectDateKeysFromSnapshots(allSnapshots)
-  for (const dateKey of collectDateKeysFromInput(redoInput)) {
-    affectedDates.add(dateKey)
+  for (const redoInput of redoInputs) {
+    for (const dateKey of collectDateKeysFromInput(redoInput)) {
+      affectedDates.add(dateKey)
+    }
   }
   for (const rule of liveRecords) {
     const window = parseAvailabilityRuleWindow(rule)

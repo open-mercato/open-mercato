@@ -658,6 +658,7 @@ function makeSenderMessageReplayHooks(kind: SenderMessageReplayKind): {
 } {
   return {
     authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+      if (ctx.systemActor === true && !ctx.auth) return
       const allowed = await evaluateSenderMessageReplayAccess(kind, {
         operation,
         input,
@@ -785,7 +786,7 @@ async function evaluateUpdateDraftReplayAccess(params: {
       }
     }
 
-    const switchingToInternal = storedPayload?.visibility === 'internal'
+    const switchingToInternal = before?.message.visibility === 'public' && storedPayload?.visibility === 'internal'
     const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
       ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
       : undefined
@@ -793,7 +794,7 @@ async function evaluateUpdateDraftReplayAccess(params: {
       ? null
       : (payloadSenderChannelId !== undefined
           ? payloadSenderChannelId
-          : (after?.draftDelivery?.senderChannelId ?? liveMessage?.senderChannelId ?? null))
+          : (after?.draftDelivery?.senderChannelId ?? before?.draftDelivery?.senderChannelId ?? liveMessage?.senderChannelId ?? null))
 
     const afterSentOrScheduled = Boolean(
       storedPayload?.isDraft === false
@@ -822,7 +823,7 @@ async function evaluateUpdateDraftReplayAccess(params: {
         || hasScheduledAtValue(storedPayload?.scheduledAt)
         || liveMessage?.status === 'scheduled'
       if (fallbackActive) {
-        const switchingToInternal = storedPayload?.visibility === 'internal'
+        const switchingToInternal = liveMessage?.visibility === 'public' && storedPayload?.visibility === 'internal'
         const effectiveVisibility = readOptionalString(storedPayload?.visibility) ?? liveMessage?.visibility ?? null
         const effectiveSendViaEmail = typeof storedPayload?.sendViaEmail === 'boolean'
           ? storedPayload.sendViaEmail
@@ -851,7 +852,8 @@ async function evaluateUpdateDraftReplayAccess(params: {
       ))
 
     if (isSending || isScheduling) {
-      const switchingToInternal = storedPayload?.visibility === 'internal'
+      const priorVisibility = liveMessage?.visibility ?? before?.message.visibility ?? null
+      const switchingToInternal = priorVisibility === 'public' && storedPayload?.visibility === 'internal'
       const payloadVisibility = readOptionalString(storedPayload?.visibility)
       const effectiveVisibility = payloadVisibility
         ?? (liveMessage?.visibility ?? after?.message.visibility ?? before?.message.visibility ?? null)
@@ -1015,6 +1017,7 @@ const authorizeUpdateDraftReplay: NonNullable<CommandHandler['authorizeReplay']>
   ctx,
   logEntry,
 }) => {
+  if (ctx.systemActor === true && !ctx.auth) return
   const allowed = await evaluateUpdateDraftReplayAccess({ operation, input, ctx, logEntry })
   if (!allowed) throw await messageReplayForbidden()
 }
@@ -1026,6 +1029,7 @@ const authorizeDeleteForActorReplay: NonNullable<CommandHandler['authorizeReplay
   ctx,
   logEntry,
 }) => {
+  if (ctx.systemActor === true && !ctx.auth) return
   const allowed = await evaluateDeleteForActorReplayAccess({ operation, input, ctx, logEntry })
   if (!allowed) throw await messageReplayForbidden()
 }

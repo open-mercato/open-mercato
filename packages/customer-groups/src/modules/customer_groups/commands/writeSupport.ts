@@ -30,6 +30,7 @@ export async function assertCustomerGroupReplayFeature(
     tenantWide?: boolean
   },
 ): Promise<void> {
+  if (ctx.systemActor === true && !ctx.auth) return
   const rbac = ctx.container.resolve<RbacService>('rbacService')
   if (ctx.auth) {
     const tenantId = options?.tenantId !== undefined ? options.tenantId : (ctx.auth.tenantId ?? null)

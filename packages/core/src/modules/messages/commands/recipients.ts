@@ -270,6 +270,7 @@ async function evaluateRecipientReplayAccess(params: {
 }
 
 const authorizeRecipientReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
   const allowed = await evaluateRecipientReplayAccess({
     operation: args.operation,
     input: args.input,

@@ -830,4 +830,134 @@ describe('planner availability replay authorization', () => {
       })).rejects.toMatchObject({ status: 403 })
     }
   })
+
+  it('denies availability update/delete redo when live input.id differs from log rule id', async () => {
+    const snap = makeRuleSnapshot({
+      id: RULE_ID,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+    })
+    const logEntry: CommandUndoLogEntry = {
+      id: 'log-availability-mismatch-id',
+      resourceId: RULE_ID,
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        undo: { before: snap, after: snap },
+        __redoInput: { id: RULE_ID, tenantId: TENANT_A, organizationId: ORG_A },
+      },
+    }
+    const otherRuleId = 'ffffffff-ffff-4fff-8fff-ffffffffffff'
+    for (const handler of [updateRule, deleteRule]) {
+      const harness = makeHarness({ liveRule: snap })
+      await expect(handler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: otherRuleId, tenantId: TENANT_A, organizationId: ORG_A },
+        ctx: harness.ctx,
+        logEntry,
+      })).rejects.toMatchObject({ status: 403 })
+
+      // Positive control: matching id still succeeds
+      await expect(handler.authorizeReplay!({
+        operation: 'redo',
+        input: { id: RULE_ID, tenantId: TENANT_A, organizationId: ORG_A },
+        ctx: harness.ctx,
+        logEntry,
+      })).resolves.toBeUndefined()
+    }
+  })
+
+  it('authorizes live unwrapped redo input in weekly and date-specific replace even when commandPayload.__redoInput exists', async () => {
+    const selfSnap = makeRuleSnapshot({
+      id: RULE_ID,
+      subjectType: 'member',
+      subjectId: SELF_MEMBER_ID,
+      rrule: DATE_SPECIFIC_RRULE,
+    })
+    const weeklyLog: CommandUndoLogEntry = {
+      id: 'log-weekly-live-input',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        __redoInput: {
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          subjectType: 'member',
+          subjectId: SELF_MEMBER_ID,
+          timezone: 'UTC',
+          windows: [],
+        },
+        undo: { before: [selfSnap], after: [selfSnap] },
+      },
+    }
+    const dateSpecificLog: CommandUndoLogEntry = {
+      id: 'log-date-specific-live-input',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {
+        __redoInput: {
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          subjectType: 'member',
+          subjectId: SELF_MEMBER_ID,
+          date: '2026-06-15',
+          timezone: 'UTC',
+          windows: [],
+          isAvailable: true,
+        },
+        undo: { before: [selfSnap], after: [selfSnap] },
+      },
+    }
+
+    // Live input targeting another member must be denied even though stored __redoInput targets self
+    const weeklyHarness = makeHarness({ liveRule: selfSnap })
+    await expect(replaceWeekly.authorizeReplay!({
+      operation: 'redo',
+      input: {
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        subjectType: 'member',
+        subjectId: OTHER_MEMBER_ID,
+        timezone: 'UTC',
+        windows: [],
+      },
+      ctx: weeklyHarness.ctx,
+      logEntry: weeklyLog,
+    })).rejects.toMatchObject({ status: 403 })
+
+    const dateSubjectHarness = makeHarness({ liveRule: selfSnap })
+    await expect(replaceDateSpecific.authorizeReplay!({
+      operation: 'redo',
+      input: {
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        subjectType: 'member',
+        subjectId: OTHER_MEMBER_ID,
+        date: '2026-06-15',
+        timezone: 'UTC',
+        windows: [],
+        isAvailable: true,
+      },
+      ctx: dateSubjectHarness.ctx,
+      logEntry: dateSpecificLog,
+    })).rejects.toMatchObject({ status: 403 })
+
+    // Live date-specific input setting isAvailable: false (unavailability) must require canManageUnavailability
+    const dateUnavailHarness = makeHarness({ liveRule: selfSnap })
+    await expect(replaceDateSpecific.authorizeReplay!({
+      operation: 'redo',
+      input: {
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        subjectType: 'member',
+        subjectId: SELF_MEMBER_ID,
+        date: '2026-06-15',
+        timezone: 'UTC',
+        windows: [],
+        isAvailable: false,
+      },
+      ctx: dateUnavailHarness.ctx,
+      logEntry: dateSpecificLog,
+    })).rejects.toMatchObject({ status: 403 })
+  })
 })

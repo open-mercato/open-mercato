@@ -480,6 +480,7 @@ describe('replay-authorization evaluator', () => {
           organizationId: ORG_B_ID,
           includeDeletedOrganization: true,
           recordedParentOrganizationId: PARENT_ORG_ID,
+          targetDeleted: true,
         }),
       },
     }
@@ -563,6 +564,7 @@ describe('replay-authorization evaluator', () => {
           organizationId: ORG_B_ID,
           includeDeletedOrganization: true,
           recordedParentOrganizationId: PARENT_ORG_ID,
+          targetDeleted: true,
         }),
       },
     }
@@ -608,7 +610,7 @@ describe('replay-authorization evaluator', () => {
       em: fakeEm,
     })).allowed).toBe(false)
 
-    // Allowed when recordedParentOrganizationId is within acl.organizations
+    // Org-pinned API key pinned to PARENT_ORG_ID must NOT bypass single-org restriction via recordedParentOrganizationId fallback
     const parentAllowedRbac: ReplayRbacService = {
       loadAclWithEntityManager: jest.fn().mockResolvedValue({
         isSuperAdmin: false,
@@ -616,6 +618,35 @@ describe('replay-authorization evaluator', () => {
         organizations: [PARENT_ORG_ID],
       }),
     }
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null, actorUserId: `api_key:${API_KEY_ID}` }),
+      ctx: makeContext({ auth: { sub: `api_key:${API_KEY_ID}`, tenantId: TENANT_ID, orgId: PARENT_ORG_ID, isApiKey: true } as CommandRuntimeContext['auth'] }, parentAllowedRbac),
+      em: fakeEm,
+    })).allowed).toBe(false)
+
+    // Org-pinned API key with resolveFeatureOrganizationAccessWithEntityManager (even without auth.orgId) must also be denied
+    const pinnedFeatureAccessRbac: ReplayRbacService = {
+      loadAclWithEntityManager: jest.fn().mockResolvedValue({
+        isSuperAdmin: false,
+        features: ['directory.organizations.manage'],
+        organizations: [PARENT_ORG_ID],
+      }),
+      resolveFeatureOrganizationAccessWithEntityManager: jest.fn().mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs) => orgs.filter((o) => o.id === PARENT_ORG_ID).map((o) => o.id),
+      }),
+    }
+    expect((await evaluateCommandReplayAuthorization({
+      handler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null, actorUserId: `api_key:${API_KEY_ID}` }),
+      ctx: makeContext({ auth: { sub: `api_key:${API_KEY_ID}`, tenantId: TENANT_ID, orgId: null, isApiKey: true } as CommandRuntimeContext['auth'] }, pinnedFeatureAccessRbac),
+      em: fakeEm,
+    })).allowed).toBe(false)
+
+    // Normal org-restricted user is allowed when recordedParentOrganizationId is within acl.organizations
     expect((await evaluateCommandReplayAuthorization({
       handler,
       operation: 'undo',
@@ -726,6 +757,29 @@ describe('replay-authorization evaluator', () => {
       em: fakeEm,
     })
     expect(res.allowed).toBe(false)
+
+    // Also fails closed when targetDeleted is omitted (undefined)
+    const omittedTargetDeletedHandler: CommandHandler = {
+      id: 'directory.organizations.update',
+      execute: async () => ({}),
+      replayAuthorization: {
+        features: ['directory.organizations.manage'],
+        resolveScope: () => ({
+          tenantId: TENANT_ID,
+          organizationId: ORG_B_ID,
+          includeDeletedOrganization: true,
+          recordedParentOrganizationId: PARENT_ORG_ID,
+        }),
+      },
+    }
+    const omittedRes = await evaluateCommandReplayAuthorization({
+      handler: omittedTargetDeletedHandler,
+      operation: 'undo',
+      logEntry: makeLog({ organizationId: null }),
+      ctx: makeContext({}, parentOnlyRbac),
+      em: fakeEm,
+    })
+    expect(omittedRes.allowed).toBe(false)
   })
 
   test('supports module.* and * wildcard grants and respects removed-feature overrides in ACL fallback paths', async () => {

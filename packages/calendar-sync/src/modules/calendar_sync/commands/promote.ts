@@ -112,6 +112,7 @@ async function evaluatePromoteReplayAccess(params: {
   em?: unknown
 }): Promise<boolean> {
   const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
   const actorUserId = typeof ctx.auth?.sub === 'string' && ctx.auth.isApiKey !== true ? ctx.auth.sub.trim() : ''
   if (!actorUserId) return false
   const em = resolveReplayEm(ctx, explicitEm)

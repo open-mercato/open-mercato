@@ -417,19 +417,30 @@ async function assertOrganizationReplayTargetInScope(
   tenantId: string,
   targetId: string,
   recordedParentId: string | null,
+  allowDeleted = true,
 ): Promise<void> {
   if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
   if (scope.allowedOrganizationIds.includes(targetId)) return
+  if (!allowDeleted) throw notFound()
   const target = await findOneWithDecryption(em, Organization, {
     id: targetId,
     tenant: tenantId,
   } as FilterQuery<Organization>, { refresh: true }, { tenantId, organizationId: targetId })
   if (!target || !target.deletedAt) throw notFound()
-  if (recordedParentId && scope.allowedOrganizationIds.includes(recordedParentId)) return
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
+  const canUseRecordedParent = Boolean(
+    recordedParentId
+    && scope.allowedOrganizationIds.includes(recordedParentId)
+    && (ancestorIds.length === 0 || ancestorIds.includes(recordedParentId)),
+  )
   if (scope.canManageDeletedTarget) {
-    if (scope.canManageDeletedTarget({ id: targetId, ancestorIds: target.ancestorIds })) return
+    const effectiveAncestorIds = ancestorIds.length > 0
+      ? ancestorIds
+      : (canUseRecordedParent && recordedParentId ? [recordedParentId] : [])
+    if (scope.canManageDeletedTarget({ id: targetId, ancestorIds: effectiveAncestorIds })) return
     throw notFound()
   }
+  if (canUseRecordedParent) return
   if (scope.directlyGrantedOrganizationIds?.includes(targetId)) return
   throw notFound()
 }
@@ -443,10 +454,11 @@ async function assertOrganizationReplayAccess(
   childParents: ChildParentSnapshot[],
   removingTarget = false,
   resolvedScope?: OrganizationActorScope,
+  allowDeleted = true,
 ): Promise<void> {
   const scope = resolvedScope ?? await resolveLockedOrganizationActorScope(em, ctx, tenantId)
   if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
-  await assertOrganizationReplayTargetInScope(em, scope, tenantId, snapshot.id, parentId)
+  await assertOrganizationReplayTargetInScope(em, scope, tenantId, snapshot.id, parentId, allowDeleted)
   const replayTargetIds = new Set<string>([snapshot.id])
   const current = await findOneWithDecryption(em, Organization,
     buildOrganizationUndoTargetFilter(snapshot.id, tenantId), { refresh: true }, { tenantId, organizationId: snapshot.id })
@@ -583,12 +595,16 @@ async function resolveOrganizationReplayScope(
       break
     }
   }
-  const recordedParentOrganizationId = snapshotParentResult.present
+  const isRestoringOperation = (commandKind === 'delete' && operation === 'undo')
+    || (commandKind === 'create' && operation === 'redo')
+  const rawRecordedParentOrganizationId = snapshotParentResult.present
     ? snapshotParentResult.value
     : (toOptionalString(liveRow?.parentId) ?? null)
-  const targetDeleted = !liveRow || liveRow.deletedAt != null
+  const targetDeleted = liveRow
+    ? liveRow.deletedAt != null
+    : Boolean(resolvedEm && targetOrganizationId && canLookupLiveRow)
 
-  if (commandKind === 'create' && recordedParentOrganizationId === null) {
+  if (commandKind === 'create' && rawRecordedParentOrganizationId === null) {
     return {
       tenantId,
       organizationId: null,
@@ -597,6 +613,16 @@ async function resolveOrganizationReplayScope(
       targetDeleted,
     }
   }
+
+  const liveAncestorIds = Array.isArray(liveRow?.ancestorIds) ? liveRow.ancestorIds : []
+  const recordedParentOrganizationId = (
+    isRestoringOperation
+    && rawRecordedParentOrganizationId
+    && targetDeleted
+    && (!liveRow || liveAncestorIds.length === 0 || liveAncestorIds.includes(rawRecordedParentOrganizationId))
+  )
+    ? rawRecordedParentOrganizationId
+    : null
 
   return {
     tenantId,
@@ -680,12 +706,13 @@ async function verifyOrganizationReplayAccess(
         snapshot.childParents ?? [],
         false,
         scope,
+        false,
       )
       return
     }
     if (scope.isUnrestricted || scope.allowedOrganizationIds === null) return
     const inputRecord = resolveReplayInputRecord(input, logEntry)
-    await assertOrganizationReplayTargetInScope(effectiveEm, scope, tenantId, snapshot.id, snapshot.parentId)
+    await assertOrganizationReplayTargetInScope(effectiveEm, scope, tenantId, snapshot.id, snapshot.parentId, false)
     const explicitInputId = inputRecord ? toOptionalString(inputRecord.id) : null
     if (explicitInputId && explicitInputId !== snapshot.id) {
       assertOrganizationIdsInScope(scope, [explicitInputId])
@@ -1500,10 +1527,20 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
     await withAtomicFlush(em, [
       async () => {
         await lockOrganizationHierarchyForTenant(em, tenantId)
-        await assertOrganizationReplayAccess(em, ctx, before, tenantId, before.parentId, before.childParents)
+        await assertOrganizationReplayAccess(
+          em,
+          ctx,
+          before,
+          tenantId,
+          before.parentId,
+          before.childParents,
+          false,
+          undefined,
+          false,
+        )
         updated = await de.updateOrmEntity({
           entity: Organization,
-          where: buildOrganizationUndoTargetFilter(before.id, tenantId),
+          where: buildOrganizationMutationFilter(before.id, tenantId),
           apply: (entity) => {
             entity.name = before.name
             if (before.slug !== undefined) entity.slug = before.slug

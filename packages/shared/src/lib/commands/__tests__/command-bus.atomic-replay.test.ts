@@ -562,6 +562,7 @@ describe('CommandBus atomic replay', () => {
     registerCommand({
       id: 'auth.test.feature-race',
       atomicReplay: true,
+      replayAuthorization: { features: ['auth.test.replay'] },
       execute: jest.fn(),
       stabilizeReplay: jest.fn(async ({ ctx }) => {
         expect(ctx.transactionalEm).toBe(em)
@@ -578,7 +579,13 @@ describe('CommandBus atomic replay', () => {
     container.register({
       em: asValue(em),
       actionLogService: asValue(service),
-      rbacService: asValue({ getGrantedFeaturesWithEntityManager }),
+      rbacService: asValue({
+        getGrantedFeaturesWithEntityManager,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((o) => o.id),
+        })),
+      }),
       dataEngine: asValue({ flushOrmEntityChanges: jest.fn(async () => undefined) }),
     })
 
@@ -627,6 +634,7 @@ describe('CommandBus atomic replay', () => {
     registerCommand({
       id: 'auth.test.feature-failure',
       atomicReplay: true,
+      replayAuthorization: { features: ['auth.test.replay'] },
       execute: jest.fn(),
       undo,
     })
@@ -637,7 +645,13 @@ describe('CommandBus atomic replay', () => {
     container.register({
       em: asValue(em),
       actionLogService: asValue(service),
-      rbacService: asValue({ getGrantedFeaturesWithEntityManager }),
+      rbacService: asValue({
+        getGrantedFeaturesWithEntityManager,
+        resolveFeatureOrganizationAccessWithEntityManager: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((o) => o.id),
+        })),
+      }),
       dataEngine: asValue({ flushOrmEntityChanges: jest.fn(async () => undefined) }),
     })
 

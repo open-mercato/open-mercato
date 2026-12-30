@@ -1159,5 +1159,26 @@ describe('calendar_sync replay authorization (#13937)', () => {
       await expect(updateEventLinkCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: blockedSuperAdmin, logEntry: eventLinkLog })).rejects.toMatchObject({ status: 403 })
       await expect(promoteCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: blockedSuperAdmin, logEntry: promoteLog })).rejects.toMatchObject({ status: 403 })
     })
+
+    it('allows pure systemActor (ctx.systemActor === true && !ctx.auth) across all calendar_sync authorizeReplay hooks', async () => {
+      const systemCtx = {
+        container: { resolve: () => { throw new Error('should not resolve container for systemActor') } },
+        auth: null,
+        systemActor: true,
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      } as unknown as CommandRuntimeContext
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: CONN_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        commandPayload: {},
+      }
+      await expect(updateConnectionCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+      await expect(updateSettingsCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+      await expect(updateEventLinkCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+      await expect(promoteCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+    })
   })
 })

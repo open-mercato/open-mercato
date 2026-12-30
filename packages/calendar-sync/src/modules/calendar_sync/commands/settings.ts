@@ -85,6 +85,7 @@ const authorizeSettingsReplay = async ({
   ctx,
   logEntry,
 }: CommandReplayAuthorizationArgs<CalendarSyncSettingsUpdateInput>): Promise<void> => {
+  if (ctx.systemActor === true && !ctx.auth) return
   const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.trim() : ''
   if (!actorUserId) throw forbidden()
 

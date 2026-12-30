@@ -3,6 +3,7 @@ import type { CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/s
 import '@open-mercato/customer-groups/modules/customer_groups/commands/groups'
 import '@open-mercato/customer-groups/modules/customer_groups/commands/groupMemberships'
 import '@open-mercato/customer-groups/modules/customer_groups/commands/groupTerms'
+import '@open-mercato/customer-groups/modules/customer_groups/commands/adjustCredit'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const ORG_A = '22222222-2222-4222-8222-222222222222'
@@ -57,5 +58,35 @@ describe('customer_groups authorizeReplay target-scope resolution', () => {
       [feature],
       { tenantId: TENANT_A, organizationId: ORG_A },
     )
+  })
+
+  it.each([
+    'customer_groups.groups.create',
+    'customer_group.memberships.create',
+    'customer_groups.terms.upsert',
+    'customer_groups.credit.adjust',
+  ])('%s allows pure systemActor (ctx.systemActor === true && !ctx.auth) without resolving rbacService', async (commandId) => {
+    const handler = commandRegistry.get(commandId)!
+    expect(handler).toBeDefined()
+    const systemCtx: CommandRuntimeContext = {
+      container: {
+        resolve: () => { throw new Error('should not resolve rbacService for systemActor') },
+      } as never,
+      auth: null,
+      systemActor: true,
+      organizationScope: null,
+      selectedOrganizationId: null,
+      organizationIds: null,
+    }
+    const logEntry: CommandUndoLogEntry = {
+      resourceId: '55555555-5555-4555-8555-555555555555',
+      tenantId: TENANT_A,
+      organizationId: ORG_A,
+      commandPayload: {},
+    }
+
+    await expect(
+      handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: systemCtx, logEntry }),
+    ).resolves.toBeUndefined()
   })
 })

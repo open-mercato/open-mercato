@@ -1428,5 +1428,140 @@ describe('messages replay authorization (#13937)', () => {
         composeHandler.authorizeReplay!({ operation: 'redo', input: composeRedoInput, ctx: senderCtx, logEntry: composeLog }),
       ).resolves.toBeUndefined()
     })
+
+    it('enforces messages.email and channel thread access when internal draft retains senderChannelId with visibility: internal', async () => {
+      const handler = getHandler('messages.messages.update_draft')
+      const liveDraft = makeMessageRow({
+        isDraft: true,
+        status: 'draft',
+        visibility: 'internal',
+        sendViaEmail: false,
+        senderChannelId: CHANNEL_ID,
+        scheduledAt: null,
+        threadId: MESSAGE_ID,
+      })
+      const em = createMockEm({ messages: { [MESSAGE_ID]: liveDraft } })
+      const before = makeAggregateSnapshot(
+        {
+          isDraft: true,
+          status: 'draft',
+          visibility: 'internal',
+          sendViaEmail: false,
+          scheduledAt: null,
+          threadId: MESSAGE_ID,
+        },
+        { senderChannelId: CHANNEL_ID, emailSendSeparately: false, participants: [] as never[] },
+      )
+      const after = makeAggregateSnapshot(
+        {
+          isDraft: true,
+          status: 'scheduled',
+          visibility: 'internal',
+          sendViaEmail: false,
+          scheduledAt: '2026-12-30T10:00:00.000Z',
+          threadId: MESSAGE_ID,
+        },
+        { senderChannelId: CHANNEL_ID, emailSendSeparately: false, participants: [] as never[] },
+      )
+      const redoInput = {
+        messageId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        userId: SENDER_ID,
+        visibility: 'internal' as const,
+        scheduledAt: '2026-12-30T10:00:00.000Z',
+      }
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        actorUserId: SENDER_ID,
+        commandPayload: { undo: { before, after }, __redoInput: redoInput },
+      }
+
+      // Without messages.email, both undo (cancelling scheduled channel draft) and redo must be denied with 403
+      const noEmailCtx = createCtx({
+        userId: SENDER_ID,
+        em,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.view'] }),
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: noEmailCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
+      await expect(
+        handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: noEmailCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
+
+      // With messages.email but denied channel post, redo must still be denied with 403
+      const denyChannelPost = jest.fn(async () => ({
+        messageThreadId: MESSAGE_ID,
+        externalConversationId: 'ext-conv-internal',
+        channelId: CHANNEL_ID,
+        channelType: 'email',
+        canAccess: false,
+      }))
+      const deniedChannelCtx = createCtx({
+        userId: SENDER_ID,
+        em,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+        extraServices: { communicationChannelsResolveChannelThreadAccess: denyChannelPost },
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: deniedChannelCtx, logEntry }),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(denyChannelPost).toHaveBeenCalled()
+
+      // Positive control: with messages.email and allowed channel post, both undo and redo succeed
+      const allowChannelPost = jest.fn(async () => ({
+        messageThreadId: MESSAGE_ID,
+        externalConversationId: 'ext-conv-internal',
+        channelId: CHANNEL_ID,
+        channelType: 'email',
+        canAccess: true,
+      }))
+      const allowedCtx = createCtx({
+        userId: SENDER_ID,
+        em,
+        rbacService: createRbacService({ grantedFeatures: ['messages.compose', 'messages.email', 'messages.view'] }),
+        extraServices: { communicationChannelsResolveChannelThreadAccess: allowChannelPost },
+      })
+      await expect(
+        handler.authorizeReplay!({ operation: 'undo', input: logEntry.commandPayload, ctx: allowedCtx, logEntry }),
+      ).resolves.toBeUndefined()
+      await expect(
+        handler.authorizeReplay!({ operation: 'redo', input: redoInput, ctx: allowedCtx, logEntry }),
+      ).resolves.toBeUndefined()
+    })
+
+    it('bypasses authorizeReplay for pure systemActor (ctx.systemActor === true && !ctx.auth) across message commands', async () => {
+      const systemCtx = {
+        container: { resolve: () => { throw new Error('should not resolve container for systemActor') } },
+        auth: null,
+        systemActor: true,
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      } as unknown as CommandRuntimeContext
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: MESSAGE_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        commandPayload: {},
+      }
+      for (const commandId of [
+        'messages.messages.compose',
+        'messages.messages.update_draft',
+        'messages.messages.delete_for_actor',
+        'messages.attachments.link_to_draft',
+        'messages.actions.record_terminal',
+        'messages.recipients.mark_read',
+        'messages.confirmations.confirm',
+      ]) {
+        const handler = getHandler(commandId)
+        await expect(
+          handler.authorizeReplay!({ operation: 'undo', input: {}, ctx: systemCtx, logEntry }),
+        ).resolves.toBeUndefined()
+      }
+    })
   })
 })

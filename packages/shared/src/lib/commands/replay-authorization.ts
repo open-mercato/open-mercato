@@ -514,15 +514,53 @@ export async function evaluateCommandReplayAuthorization(
       featureAllowed = aclSatisfiesAnyFeatureSet(targetAcl, featureSets, {
         organizationId: resolvedScope.effectiveOrganizationId,
       })
-      if (!featureAllowed && resolvedScope.recordedParentOrganizationId && resolvedScope.targetDeleted !== false) {
-        const parentAcl = await loadLiveAcl(rbac, em, userId, {
-          tenantId: resolvedScope.tenantId,
-          organizationId: resolvedScope.recordedParentOrganizationId,
-          includeDeletedOrganization: true,
-        })
-        featureAllowed = aclSatisfiesAnyFeatureSet(parentAcl, featureSets, {
-          organizationId: resolvedScope.recordedParentOrganizationId,
-        })
+      const isOrgPinnedApiKey = (auth.isApiKey === true || userId.startsWith('api_key:'))
+        && normalizeScopeId(auth.orgId) !== null
+      if (
+        !featureAllowed
+        && !isOrgPinnedApiKey
+        && resolvedScope.recordedParentOrganizationId
+        && resolvedScope.targetDeleted === true
+      ) {
+        const hasFeatureAccessResolver = (
+          typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
+          || typeof rbac.resolveFeatureOrganizationAccess === 'function'
+        )
+        if (resolvedScope.effectiveOrganizationId && hasFeatureAccessResolver) {
+          for (const featureSet of featureSets) {
+            const access = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function' && em !== undefined
+              ? await rbac.resolveFeatureOrganizationAccessWithEntityManager(em, userId, featureSet, {
+                  tenantId: resolvedScope.tenantId,
+                })
+              : typeof rbac.resolveFeatureOrganizationAccess === 'function'
+                ? await rbac.resolveFeatureOrganizationAccess(userId, featureSet, {
+                    tenantId: resolvedScope.tenantId,
+                  })
+                : null
+            if (
+              access
+              && (
+                access.unrestricted
+                || access.filterOrganizationIds([{
+                  id: resolvedScope.effectiveOrganizationId,
+                  ancestorIds: [resolvedScope.recordedParentOrganizationId],
+                }]).includes(resolvedScope.effectiveOrganizationId)
+              )
+            ) {
+              featureAllowed = true
+              break
+            }
+          }
+        } else {
+          const parentAcl = await loadLiveAcl(rbac, em, userId, {
+            tenantId: resolvedScope.tenantId,
+            organizationId: resolvedScope.recordedParentOrganizationId,
+            includeDeletedOrganization: true,
+          })
+          featureAllowed = aclSatisfiesAnyFeatureSet(parentAcl, featureSets, {
+            organizationId: resolvedScope.recordedParentOrganizationId,
+          })
+        }
       }
     } else {
       for (const featureSet of featureSets) {

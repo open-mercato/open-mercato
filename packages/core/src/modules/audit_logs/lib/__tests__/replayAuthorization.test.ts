@@ -382,8 +382,8 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
       harness.input.recordedParentOrganizationId = ORG_PARENT_UUID
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
-        filterOrganizationIds: (orgs: readonly { id: string }[]) =>
-          orgs.filter((org) => org.id === ORG_PARENT_UUID).map((org) => org.id),
+        filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          orgs.filter((org) => org.id === ORG_PARENT_UUID || org.ancestorIds?.includes(ORG_PARENT_UUID)).map((org) => org.id),
       })
       harness.findOne.mockResolvedValue({
         id: ORG_DELETED_CHILD_UUID,
@@ -393,7 +393,33 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
 
       await expect(harness.authorize()).resolves.toBeUndefined()
 
+      // Org-pinned API key confined strictly to ORG_PARENT_UUID (no descendant access) must be denied
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string }[]) =>
+          orgs.filter((org) => org.id === ORG_PARENT_UUID).map((org) => org.id),
+      })
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+
+      // Soft-deleted org moved to another branch (ancestorIds = [ORG_OTHER_UUID]) must reject stale recordedParentOrganizationId
+      harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: (orgs: readonly { id: string; ancestorIds?: readonly string[] | null }[]) =>
+          orgs.filter((org) => org.id === ORG_PARENT_UUID || org.ancestorIds?.includes(ORG_PARENT_UUID)).map((org) => org.id),
+      })
+      harness.findOne.mockResolvedValue({
+        id: ORG_DELETED_CHILD_UUID,
+        deletedAt: new Date('2026-12-26T10:00:00.000Z'),
+        ancestorIds: [ORG_OTHER_UUID],
+      })
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+
       // Mixed-role bypass: parent is in allowedIds from another role, but audit replay feature is only granted on an unrelated org
+      harness.findOne.mockResolvedValue({
+        id: ORG_DELETED_CHILD_UUID,
+        deletedAt: new Date('2026-12-26T10:00:00.000Z'),
+        ancestorIds: [],
+      })
       harness.resolveFeatureOrganizationAccessWithEntityManager.mockResolvedValue({
         unrestricted: false,
         filterOrganizationIds: (orgs: readonly { id: string }[]) =>

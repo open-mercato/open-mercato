@@ -292,8 +292,8 @@ export interface CommandReplayScope {
   readonly recordedParentOrganizationId?: string | null
   /**
    * Optional indicator for `includeDeletedOrganization` targets specifying whether the target
-   * organization is currently soft-deleted or absent (`true`) vs live (`false`). When explicitly
-   * `false`, declarative replay authorization will not fall back to `recordedParentOrganizationId`.
+   * organization is currently soft-deleted or absent (`true`) vs live (`false`). Declarative
+   * replay authorization only falls back to `recordedParentOrganizationId` when `targetDeleted === true`.
    */
   readonly targetDeleted?: boolean
   /**

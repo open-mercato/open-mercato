@@ -510,28 +510,28 @@ describe('CommandBus fail-closed replay authorization', () => {
         replayTransactionGuard: jest.fn(async () => { order.push('replayTransactionGuard') }),
       }
 
-      // Denied: rolls back before authorizeReplay or claimForUndo
+      // Denied: rolls back before beforeUndo interceptors, authorizeReplay, or claimForUndo
       await expect(new CommandBus().undo('tok-1', ctx)).rejects.toMatchObject({ status: 403 })
-      expect(order).toEqual(['replayTransactionGuard', 'beforeUndo', 'enforceReplayAuthorization'])
+      expect(order).toEqual(['replayTransactionGuard', 'enforceReplayAuthorization'])
       expect(authorizeReplay).not.toHaveBeenCalled()
       expect(service.claimForUndo).not.toHaveBeenCalled()
       expect(em.rollback).toHaveBeenCalledTimes(1)
 
-      // Allowed: runs in strict order
+      // Allowed: runs enforceReplayAuthorization before beforeUndo and authorizeReplay after beforeUndo
       order.length = 0
       allowFeature = true
       await new CommandBus().undo('tok-1', ctx)
       expect(order).toEqual([
         'replayTransactionGuard',
-        'beforeUndo',
         'enforceReplayAuthorization',
+        'beforeUndo',
         'authorizeReplay',
         'claimForUndo',
         'undo',
       ])
     })
 
-    it('runs atomic redo enforceCommandReplayAuthorization after beforeExecute interceptors and before authorizeReplay with replayEm', async () => {
+    it('runs atomic redo enforceCommandReplayAuthorization before beforeExecute interceptors and authorizeReplay after beforeExecute with replayEm', async () => {
       const commandId = 'test.atomic.redo.order'
       const order: string[] = []
       const em = buildTransactionalEm('atomic-redo-em')
@@ -599,21 +599,21 @@ describe('CommandBus fail-closed replay authorization', () => {
         organizationId: ORG_ID,
       }
 
-      // Denied: rolls back before authorizeReplay or claimForRedo
+      // Denied: rolls back before beforeExecute interceptors, authorizeReplay, or claimForRedo
       await expect(new CommandBus().execute(commandId, { input: {}, ctx, redoLogEntry })).rejects.toMatchObject({ status: 403 })
-      expect(order).toEqual(['replayTransactionGuard', 'beforeExecute', 'enforceReplayAuthorization'])
+      expect(order).toEqual(['replayTransactionGuard', 'enforceReplayAuthorization'])
       expect(authorizeReplay).not.toHaveBeenCalled()
       expect(service.claimForRedo).not.toHaveBeenCalled()
       expect(em.rollback).toHaveBeenCalledTimes(1)
 
-      // Allowed: runs in strict order
+      // Allowed: runs enforceReplayAuthorization before beforeExecute and authorizeReplay after beforeExecute
       order.length = 0
       allowFeature = true
       await new CommandBus().execute(commandId, { input: {}, ctx, redoLogEntry })
       expect(order).toEqual([
         'replayTransactionGuard',
-        'beforeExecute',
         'enforceReplayAuthorization',
+        'beforeExecute',
         'authorizeReplay',
         'claimForRedo',
         'redo',

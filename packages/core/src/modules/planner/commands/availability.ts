@@ -199,6 +199,18 @@ async function authorizeAvailabilityRuleReplay(
     ?? readNonEmptyString(logEntry.resourceId)
     ?? readNonEmptyString(redoInput?.id)
 
+  if (operation === 'redo' && commandKind !== 'create') {
+    const redoInputId = readNonEmptyString(redoInput?.id)
+    const canonicalRuleIds = [
+      readNonEmptyString(after?.id),
+      readNonEmptyString(before?.id),
+      readNonEmptyString(logEntry.resourceId),
+    ].filter((id): id is string => Boolean(id))
+    if (redoInputId && canonicalRuleIds.some((candidateId) => candidateId !== redoInputId)) {
+      throw new CrudHttpError(403, { error: translate('planner.availability.errors.unauthorized', 'Unauthorized') })
+    }
+  }
+
   const tenantIds = new Set<string>()
   const organizationIds = new Set<string>()
   for (const candidate of [

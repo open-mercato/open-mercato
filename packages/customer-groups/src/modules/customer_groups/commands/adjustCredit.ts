@@ -233,6 +233,7 @@ const adjustCreditCommand: CommandHandler<CustomerCreditAdjustCommandInput, Cred
   atomicWrite: true,
   atomicReplay: true,
   async authorizeReplay({ ctx, logEntry }) {
+    if (ctx.systemActor === true && !ctx.auth) return
     const { translate } = await resolveTranslations()
     if (!ctx.auth?.sub || !logEntry.tenantId || !logEntry.organizationId) {
       throw new CrudHttpError(403, { error: translate('customer_groups.errors.creditAdjustForbidden') })

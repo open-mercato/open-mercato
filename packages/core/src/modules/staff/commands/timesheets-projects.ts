@@ -589,9 +589,8 @@ function replayTouchesTimeProjectMoney(params: {
     ? (payload.__redoInput as Record<string, unknown>)
     : null
   if (hasProjectMoneyInput(storedRedoInput)) return true
-  if (after) {
-    if (before && projectMoneyFieldsDiffer(before, after)) return true
-    if (liveProject && projectMoneyFieldsDiffer(liveProject, after)) return true
+  if (after && before && projectMoneyFieldsDiffer(before, after)) {
+    return true
   }
   return false
 }

@@ -152,6 +152,7 @@ async function evaluateDraftAttachmentReplayAccess(params: {
 }
 
 const authorizeDraftAttachmentReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
   const allowed = await evaluateDraftAttachmentReplayAccess({
     operation: args.operation,
     input: args.input,

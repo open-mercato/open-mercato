@@ -195,6 +195,7 @@ async function evaluateDeleteChannelReplayAccess(params: {
   em?: unknown
 }): Promise<boolean> {
   const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
   const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
   if (!actorUserId) return false
   const logActorId = normalizeUserId(logEntry.actorUserId)

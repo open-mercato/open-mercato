@@ -181,13 +181,45 @@ describe('isDeletedOrganizationTargetInScope', () => {
       targetOrganizationId: CHILD_ORG,
       recordedParentOrganizationId: PARENT_ORG,
       access: {
-        filterOrganizationIds: (candidates) => candidates.filter((c) => c.id === PARENT_ORG).map((c) => c.id),
+        filterOrganizationIds: (candidates) =>
+          candidates.filter((c) => c.id === PARENT_ORG || c.ancestorIds?.includes(PARENT_ORG)).map((c) => c.id),
       },
       isParentAllowed: (parentId) => parentId === PARENT_ORG,
     })
 
     expect(allowed).toBe(true)
     expect(em.findOne).toHaveBeenCalledWith(Organization, { id: CHILD_ORG, tenant: TENANT_A })
+
+    // Org-pinned API key (matches PARENT_ORG only, no descendant access) must be denied
+    const pinnedApiKeyDenied = await isDeletedOrganizationTargetInScope(em as never, {
+      tenantId: TENANT_A,
+      targetOrganizationId: CHILD_ORG,
+      recordedParentOrganizationId: PARENT_ORG,
+      access: {
+        filterOrganizationIds: (candidates) => candidates.filter((c) => c.id === PARENT_ORG).map((c) => c.id),
+      },
+      isParentAllowed: (parentId) => parentId === PARENT_ORG,
+    })
+    expect(pinnedApiKeyDenied).toBe(false)
+
+    // Stale recordedParentOrganizationId after org moved to OTHER_ORG branch must be denied
+    const movedDeletedChild = makeOrg(CHILD_ORG, {
+      parentId: null,
+      ancestorIds: [OTHER_ORG],
+      deletedAt: new Date('2026-10-01T00:00:00.000Z'),
+    })
+    const movedEm = makeEm([movedDeletedChild])
+    const staleParentDenied = await isDeletedOrganizationTargetInScope(movedEm as never, {
+      tenantId: TENANT_A,
+      targetOrganizationId: CHILD_ORG,
+      recordedParentOrganizationId: PARENT_ORG,
+      access: {
+        filterOrganizationIds: (candidates) =>
+          candidates.filter((c) => c.id === PARENT_ORG || c.ancestorIds?.includes(PARENT_ORG)).map((c) => c.id),
+      },
+      isParentAllowed: (parentId) => parentId === PARENT_ORG,
+    })
+    expect(staleParentDenied).toBe(false)
 
     const mixedRoleDenied = await isDeletedOrganizationTargetInScope(em as never, {
       tenantId: TENANT_A,
@@ -892,5 +924,174 @@ describe('directory.organizations replay authorization', () => {
     await expect(
       deleteHandler.prepare!({ body: { id: CHILD_ORG }, query: {} }, ctx),
     ).rejects.toMatchObject({ status: 404 })
+  })
+
+  it('denies stale recordedParentOrganizationId on update undo and create redo when a soft-deleted org moved to another branch', async () => {
+    const branchA = makeOrg(PARENT_ORG)
+    const branchB = makeOrg(OTHER_ORG)
+    const movedDeletedOrg = makeOrg(CHILD_ORG, {
+      parentId: null,
+      ancestorIds: [OTHER_ORG],
+      deletedAt: new Date('2026-10-01T00:00:00.000Z'),
+      isActive: false,
+    })
+    const { ctx, em, rbacService } = makeContext({
+      orgs: [branchA, branchB, movedDeletedOrg],
+      selectedOrganizationId: PARENT_ORG,
+      allowedIds: [PARENT_ORG],
+      aclOrganizations: [PARENT_ORG],
+      managedOrganizationIds: [PARENT_ORG],
+    })
+
+    const moveUpdateLog: CommandUndoLogEntry = {
+      id: 'log-moved-update',
+      commandId: 'directory.organizations.update',
+      resourceId: CHILD_ORG,
+      tenantId: TENANT_A,
+      organizationId: CHILD_ORG,
+      commandPayload: {
+        undo: {
+          before: {
+            id: CHILD_ORG,
+            tenantId: TENANT_A,
+            name: 'Child',
+            isActive: true,
+            parentId: PARENT_ORG,
+            childParents: [],
+          },
+          after: {
+            id: CHILD_ORG,
+            tenantId: TENANT_A,
+            name: 'Child',
+            isActive: true,
+            parentId: OTHER_ORG,
+            childParents: [],
+          },
+        },
+      },
+    }
+    const oldCreateLog: CommandUndoLogEntry = {
+      id: 'log-old-create',
+      commandId: 'directory.organizations.create',
+      resourceId: CHILD_ORG,
+      tenantId: TENANT_A,
+      organizationId: CHILD_ORG,
+      commandPayload: {
+        undo: {
+          after: {
+            id: CHILD_ORG,
+            tenantId: TENANT_A,
+            name: 'Child',
+            isActive: true,
+            parentId: PARENT_ORG,
+            childParents: [],
+          },
+          childrenBefore: [],
+        },
+      },
+    }
+
+    const updateScope = await resolveEffectiveReplayScope({
+      policy: updateHandler.replayAuthorization,
+      operation: 'undo',
+      ctx,
+      em,
+      logEntry: moveUpdateLog,
+    })
+    expect(updateScope.recordedParentOrganizationId).toBeNull()
+
+    const createScope = await resolveEffectiveReplayScope({
+      policy: createHandler.replayAuthorization,
+      operation: 'redo',
+      ctx,
+      em,
+      logEntry: oldCreateLog,
+    })
+    expect(createScope.recordedParentOrganizationId).toBeNull()
+
+    expect((await evaluateCommandReplayAuthorization({
+      handler: updateHandler,
+      operation: 'undo',
+      logEntry: moveUpdateLog,
+      ctx,
+      em,
+      rbacService,
+    })).allowed).toBe(false)
+    await expect(
+      updateHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: moveUpdateLog }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    expect((await evaluateCommandReplayAuthorization({
+      handler: createHandler,
+      operation: 'redo',
+      logEntry: oldCreateLog,
+      ctx,
+      em,
+      rbacService,
+    })).allowed).toBe(false)
+    await expect(
+      createHandler.authorizeReplay!({ operation: 'redo', input: {}, ctx, logEntry: oldCreateLog }),
+    ).rejects.toMatchObject({ status: 403 })
+  })
+
+  it('denies org-pinned API key in authorizeReplay for soft-deleted child under its pinned parent organization', async () => {
+    const parent = makeOrg(PARENT_ORG)
+    const deletedChild = makeOrg(CHILD_ORG, {
+      parentId: null,
+      ancestorIds: [PARENT_ORG],
+      deletedAt: new Date('2026-10-01T00:00:00.000Z'),
+      isActive: false,
+    })
+    const { ctx, em, rbacService } = makeContext({
+      orgs: [parent, deletedChild],
+      selectedOrganizationId: PARENT_ORG,
+      allowedIds: [PARENT_ORG],
+      aclOrganizations: [PARENT_ORG],
+      managedOrganizationIds: [PARENT_ORG],
+    })
+    // Simulate org-pinned API key: filterOrganizationIds matches ONLY PARENT_ORG (no descendant inheritance)
+    rbacService.resolveFeatureOrganizationAccess.mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+        candidates.filter((c) => c.id === PARENT_ORG).map((c) => c.id),
+    })
+    ctx.auth = {
+      ...ctx.auth!,
+      sub: 'api_key:99999999-9999-4999-8999-999999999999',
+      orgId: PARENT_ORG,
+      isApiKey: true,
+    } as CommandRuntimeContext['auth']
+
+    const deleteLog: CommandUndoLogEntry = {
+      id: 'log-del-child-api-key',
+      commandId: 'directory.organizations.delete',
+      resourceId: CHILD_ORG,
+      tenantId: TENANT_A,
+      organizationId: CHILD_ORG,
+      commandPayload: {
+        undo: {
+          before: {
+            id: CHILD_ORG,
+            tenantId: TENANT_A,
+            name: 'Child',
+            isActive: true,
+            parentId: PARENT_ORG,
+            childParents: [],
+          },
+        },
+      },
+    }
+
+    expect((await evaluateCommandReplayAuthorization({
+      handler: deleteHandler,
+      operation: 'undo',
+      logEntry: deleteLog,
+      ctx,
+      em,
+      rbacService,
+    })).allowed).toBe(false)
+    await expect(
+      deleteHandler.authorizeReplay!({ operation: 'undo', input: {}, ctx, logEntry: deleteLog }),
+    ).rejects.toMatchObject({ status: 403 })
   })
 })

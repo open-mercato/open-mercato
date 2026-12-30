@@ -753,5 +753,26 @@ describe('communication_channels replay authorization (#13937)', () => {
       tenantLessSuperAdminCtx.auth = { ...tenantLessSuperAdminCtx.auth!, isSuperAdmin: true }
       await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: tenantWideReassignLog.commandPayload as never, ctx: tenantLessSuperAdminCtx, logEntry: tenantWideReassignLog })).rejects.toMatchObject({ status: 404 })
     })
+
+    it('allows pure systemActor (ctx.systemActor === true && !ctx.auth) across all communication_channels authorizeReplay hooks', async () => {
+      const systemCtx = {
+        container: { resolve: () => { throw new Error('should not resolve container for systemActor') } },
+        auth: null,
+        systemActor: true,
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+      } as unknown as CommandRuntimeContext
+      const logEntry: CommandUndoLogEntry = {
+        resourceId: CHANNEL_ID,
+        tenantId: TENANT_A,
+        organizationId: ORG_A,
+        commandPayload: {},
+      }
+      await expect(adminDeleteChannelCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+      await expect(deleteChannelCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+      await expect(disconnectChannelCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+      await expect(reassignConversationCommand.authorizeReplay!({ operation: 'undo', input: {} as never, ctx: systemCtx, logEntry })).resolves.toBeUndefined()
+    })
   })
 })

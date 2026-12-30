@@ -1488,13 +1488,21 @@ describe('staff commands replay authorization', () => {
           ...manageOnly,
         })
 
-        // If a manager with rates.view later changed live hourlyRate, undoing the old rename would overwrite it -> 403
+        // If a manager with rates.view later changed live hourlyRate, undoing the old rename would overwrite it -> 403,
+        // while redoing the non-money rename patch leaves live hourlyRate intact -> allowed
         const driftedEnv = buildCtx({
           userId: USER_MANAGER,
           featuresByUser: { [USER_MANAGER]: ['staff.timesheets.projects.manage'] },
           fixture: { timeProjects: [{ ...renamedProject, hourlyRate: '225.00' }] },
         })
         await expectDenied({ commandId: 'staff.timesheets.time_projects.update', operation: 'undo', logEntry, ...driftedEnv })
+        await expectAuthorized({
+          commandId: 'staff.timesheets.time_projects.update',
+          operation: 'redo',
+          logEntry,
+          input: { id: PROJECT_A, name: 'Apollo Renamed' },
+          ...driftedEnv,
+        })
       })
     })
 
