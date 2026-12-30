@@ -667,8 +667,8 @@ describe.each(['undo', 'redo'] as const)('%s replay organization authorization (
         filterOrganizationIds: (orgs: readonly { id: string }[]) => orgs.map((org) => org.id),
       })
 
-      // Non-superadmin must be denied even with non-null targetOrganizationId and unrestricted tenant role
-      await expect(harness.authorize()).rejects.toMatchObject({ status: 400 })
+      // Non-superadmin must be denied with 403 on a same-tenant backfilled log targeting a global/instance resource
+      await expect(harness.authorize()).rejects.toMatchObject({ status: 403 })
       expect(harness.loadAclWithEntityManager).toHaveBeenCalledWith(harness.em, actorId, {
         tenantId: null,
         organizationId: null,

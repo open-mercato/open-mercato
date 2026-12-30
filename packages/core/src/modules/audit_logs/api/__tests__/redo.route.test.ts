@@ -923,7 +923,10 @@ describe('POST /api/audit_logs/audit-logs/actions/redo', () => {
       mockRbac.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: ['audit_logs.redo_self'], organizations: null })
 
       const deniedRes = await POST(makeRequest({ logId: 'log-backfilled' }))
-      expect(deniedRes.status).toBe(400)
+      expect(deniedRes.status).toBe(403)
+      await expect(deniedRes.json()).resolves.toMatchObject({
+        error: "You don't have permission to redo this change.",
+      })
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
 
       // Live global superadmin passes and replayTransactionGuard returns { resolvedScope }

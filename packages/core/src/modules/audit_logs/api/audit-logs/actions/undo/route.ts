@@ -179,6 +179,7 @@ export async function POST(req: Request) {
     request: req,
   }
   let scopeAllowed = false
+  let sameTenantGlobalTargetDenied = false
   try {
     const { resolvedScope } = await resolveAuditReplayTargetScope({
       commandId: target.commandId,
@@ -211,6 +212,12 @@ export async function POST(req: Request) {
             useEntityManager: false,
           })
         : false
+      const targetLogTenantId = typeof target.tenantId === 'string' && target.tenantId.trim().length > 0
+        ? target.tenantId.trim()
+        : null
+      if (!scopeAllowed && rbac && resolvedScope.tenantId === null && targetLogTenantId !== null && targetLogTenantId === actorTenantId) {
+        sameTenantGlobalTargetDenied = true
+      }
     }
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -228,8 +235,12 @@ export async function POST(req: Request) {
       attributes: { commandId: target.commandId },
     })
     scopeAllowed = false
+    sameTenantGlobalTargetDenied = false
   }
   if (!scopeAllowed) {
+    if (sameTenantGlobalTargetDenied) {
+      return NextResponse.json(await formatUndoCrudErrorBody(403, { error: 'Forbidden' }), { status: 403 })
+    }
     return undoTokenUnavailableResponse()
   }
 

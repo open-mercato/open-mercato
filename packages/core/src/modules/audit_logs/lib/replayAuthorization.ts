@@ -15,7 +15,7 @@ import {
   actionLogBelongsToAuth,
   resolveCanonicalAuthSubject,
 } from '@open-mercato/shared/lib/commands/actor-subject'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
@@ -507,5 +507,10 @@ export async function authorizeAuditReplayWithEntityManager(
     recordedParentOrganizationId: input.recordedParentOrganizationId,
     useEntityManager: true,
   })
-  if (!allowed) throw unavailable()
+  if (!allowed) {
+    if (effectiveTargetTenantId === null && logTenantId !== null && logTenantId === actorTenantId) {
+      throw forbidden()
+    }
+    throw unavailable()
+  }
 }

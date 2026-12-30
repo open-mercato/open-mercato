@@ -164,6 +164,7 @@ export async function POST(req: Request) {
     request: req,
   }
   let scopeAllowed = false
+  let sameTenantGlobalTargetDenied = false
   try {
     const { resolvedScope } = await resolveAuditReplayTargetScope({
       commandId: log.commandId,
@@ -196,6 +197,12 @@ export async function POST(req: Request) {
             useEntityManager: false,
           })
         : false
+      const logTenantId = typeof log.tenantId === 'string' && log.tenantId.trim().length > 0
+        ? log.tenantId.trim()
+        : null
+      if (!scopeAllowed && rbac && resolvedScope.tenantId === null && logTenantId !== null && logTenantId === actorTenantId) {
+        sameTenantGlobalTargetDenied = true
+      }
     }
   } catch (err) {
     if (isCrudHttpError(err)) {
@@ -213,8 +220,12 @@ export async function POST(req: Request) {
       attributes: { commandId: log.commandId },
     })
     scopeAllowed = false
+    sameTenantGlobalTargetDenied = false
   }
   if (!scopeAllowed) {
+    if (sameTenantGlobalTargetDenied) {
+      return NextResponse.json(await formatRedoCrudErrorBody(403, { error: 'Forbidden' }), { status: 403 })
+    }
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
 
