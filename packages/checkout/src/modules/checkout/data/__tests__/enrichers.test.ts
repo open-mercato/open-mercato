@@ -213,6 +213,25 @@ describe('checkoutTransactionNotificationEnricher', () => {
     expect(reportTelemetryError).toHaveBeenCalledWith(boom, expect.objectContaining({ code: 'checkout.notification_enricher_failed' }))
   })
 
+  it('reports RBAC construction failures while keeping notifications anonymous', async () => {
+    const boom = new Error('rbac construction failed')
+    const { context } = makeContext()
+    context.container.resolve.mockImplementation(() => { throw boom })
+
+    const result = await checkoutTransactionNotificationEnricher.enrichMany!([{
+      type: 'checkout.transaction.completed', sourceEntityId: 'txn-1',
+      bodyKey: 'checkout.notifications.transaction.completed.body',
+      bodyVariables: { amount: '10.00', currency: 'USD', customerName: 'Legacy Name' },
+    }], context)
+
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(reportTelemetryError).toHaveBeenCalledWith(boom, {
+      module: 'checkout', code: 'checkout.notification_rbac_resolution_failed',
+    })
+    expect(result[0].bodyKey).toBe('checkout.notifications.transaction.completed.bodyAnonymous')
+    expect(result[0].bodyVariables).toEqual({ amount: '10.00', currency: 'USD' })
+  })
+
   it('fails closed to anonymous copy and reports telemetry when RBAC lookup fails', async () => {
     const boom = new Error('rbac unavailable')
     const userHasAllFeatures = jest.fn().mockRejectedValue(boom)

@@ -84,7 +84,11 @@ function resolveRbacService(container: unknown): Pick<RbacService, 'resolveFeatu
       RbacService,
       'resolveFeatureOrganizationAccess' | 'userHasAllFeatures'
     >
-  } catch {
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'checkout',
+      code: 'checkout.notification_rbac_resolution_failed',
+    })
     return null
   }
 }
