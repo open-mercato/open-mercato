@@ -40,4 +40,23 @@ describe('LoginTokenSwitchAccountPage', () => {
     expect(window.location.hash).toBe('')
     expect(screen.getByRole('button', { name: 'Continue as the other user' })).toBeInTheDocument()
   })
+
+  it('auto-submits exactly once under React StrictMode when confirm is false', async () => {
+    window.history.replaceState(null, '', `/login/switch-account#token=${RAW_TOKEN}&redirect=%2Fbackend`)
+    const submitSpy = jest.spyOn(HTMLFormElement.prototype, 'submit').mockImplementation(() => {})
+    try {
+      render(
+        <React.StrictMode>
+          <LoginTokenSwitchAccountPage />
+        </React.StrictMode>,
+      )
+
+      await waitFor(() => {
+        expect(submitSpy).toHaveBeenCalledTimes(1)
+      })
+      expect(window.location.hash).toBe('')
+    } finally {
+      submitSpy.mockRestore()
+    }
+  })
 })

@@ -32,6 +32,7 @@ export function proxy(req: NextRequest): NextResponse | Promise<NextResponse> {
   const isPrefetch =
     req.headers.get('next-router-prefetch') !== null
     || (req.headers.get('purpose') ?? '').toLowerCase().includes('prefetch')
+    || (req.headers.get('sec-purpose') ?? '').toLowerCase().includes('prefetch')
   const embedToggle =
     (req.method === 'GET' || req.method === 'HEAD') && !isPrefetch
       ? parseEmbeddedModeToggle(req.nextUrl.searchParams.get(EMBEDDED_MODE_QUERY_PARAM))

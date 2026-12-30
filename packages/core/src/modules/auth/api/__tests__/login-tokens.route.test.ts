@@ -5,6 +5,7 @@ import { getAuthFromRequest, resolveAuthFromRequestDetailed } from '@open-mercat
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { consumeLoginToken, issueLoginToken, peekLoginToken } from '@open-mercato/core/modules/auth/lib/loginTokens'
+import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const OTHER_TENANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -162,11 +163,18 @@ describe('POST /api/auth/login-tokens', () => {
     expect(issueMock).not.toHaveBeenCalled()
   })
 
-  test('refuses cross-tenant issuance for non-super-admin API keys', async () => {
+  test('refuses cross-tenant issuance for non-super-admin API keys and scopes user lookup to caller tenant', async () => {
     mockFindOne.mockResolvedValue({ ...targetUser, tenantId: OTHER_TENANT_ID })
     const res = await issue(issueRequest({ userId: USER_ID }))
     expect(res.status).toBe(404)
     expect(issueMock).not.toHaveBeenCalled()
+    expect(mockFindOne).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ id: USER_ID, tenantId: TENANT_ID, deletedAt: null }),
+      {},
+      expect.objectContaining({ tenantId: TENANT_ID }),
+    )
   })
 
   test('refuses a tenant hint that does not match the target user', async () => {
@@ -174,11 +182,18 @@ describe('POST /api/auth/login-tokens', () => {
     expect(res.status).toBe(404)
   })
 
-  test('allows super-admin API keys to issue across tenants', async () => {
+  test('allows super-admin API keys to issue across tenants and passes wildcard caller userFeatures to mutation guards', async () => {
     getAuthMock.mockResolvedValue({ sub: 'api_key:2', keyId: 'key-2', isApiKey: true, isSuperAdmin: true, tenantId: TENANT_ID, orgId: null })
     mockFindOne.mockResolvedValue({ ...targetUser, tenantId: OTHER_TENANT_ID })
     const res = await issue(issueRequest({ userId: USER_ID }))
     expect(res.status).toBe(201)
+    expect(runRouteMutationGuards).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({
+        tenantId: OTHER_TENANT_ID,
+        userId: 'api_key:2',
+        userFeatures: ['*'],
+      }),
+    }))
   })
 
   test('refuses super-admin targets', async () => {
@@ -500,5 +515,16 @@ describe('login token exchange', () => {
     expect(new URL(res.headers.get('location') ?? '', 'http://localhost').pathname).toBe('/login')
     expect(authServiceMock.deleteSessionById).toHaveBeenCalledWith('session-1')
     expect(res.headers.get('set-cookie')).toBeNull()
+  })
+
+  test('returns 404 before validating Content-Type or reading body on POST when feature flag is off', async () => {
+    process.env.OM_LOGIN_TOKENS_ENABLED = 'false'
+    const res = await exchangePost(new Request('http://localhost/api/auth/login-tokens/exchange', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: RAW_TOKEN }),
+    }))
+    expect(res.status).toBe(404)
+    expect(res.headers.get('cache-control')).toBe('no-store')
   })
 })

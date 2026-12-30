@@ -93,6 +93,33 @@ describe('buildTenantPurgeTargets', () => {
     expect(items.predicate).toContain('"roles"')
     expect(items.params.length).toBe(3)
   })
+
+  test('honors privacy.tenantPurge metadata: skips global/retained_evidence tables and deletes parent_links children before parents', () => {
+    const withPrivacy: TenantPurgeSchema = {
+      tenantTables: ['messages', 'privacy_governance_operations', 'feature_toggles'],
+      existingTables: ['tenants', 'messages', 'message_recipients', 'message_objects', 'message_access_tokens', 'privacy_governance_operations', 'feature_toggles'],
+      tenantPurgeRules: {
+        privacy_governance_operations: { kind: 'retained_evidence', reason: 'Retained compliance evidence' },
+        feature_toggles: { kind: 'global', reason: 'Global definitions' },
+        message_recipients: { kind: 'parent_links', links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }] },
+        message_objects: { kind: 'parent_links', links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }] },
+        message_access_tokens: { kind: 'parent_links', links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }] },
+        missing_optional_table: { kind: 'parent_links', links: [{ column: 'message_id', parentTable: 'messages', parentColumn: 'id' }] },
+      },
+      foreignKeys: [],
+    }
+    const targets = buildTenantPurgeTargets(withPrivacy, TENANT)
+    const order = targets.map((t) => t.table)
+    expect(order).not.toContain('privacy_governance_operations')
+    expect(order).not.toContain('feature_toggles')
+    expect(order).not.toContain('missing_optional_table')
+    expect(order.indexOf('message_recipients')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('message_objects')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('message_access_tokens')).toBeGreaterThanOrEqual(0)
+    expect(order.indexOf('message_recipients')).toBeLessThan(order.indexOf('messages'))
+    expect(order.indexOf('message_objects')).toBeLessThan(order.indexOf('messages'))
+    expect(order.indexOf('message_access_tokens')).toBeLessThan(order.indexOf('messages'))
+  })
 })
 
 describe('tenant purge configuration', () => {

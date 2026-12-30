@@ -96,7 +96,7 @@ describe('issueLoginToken', () => {
     expect(created[0].tenantId).toBe('tenant-1')
     expect(created[0].organizationId).toBe('org-1')
     expect((created[0].expiresAt as Date).toISOString()).toBe('2026-12-21T10:01:00.000Z')
-    expect(em.nativeDelete).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ tenantId: 'tenant-1' }))
+    expect(em.nativeDelete).not.toHaveBeenCalled()
   })
 
   test('refuses users without a tenant', async () => {

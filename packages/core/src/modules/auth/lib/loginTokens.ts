@@ -11,7 +11,6 @@ export const LOGIN_TOKEN_SESSION_MIN_SECONDS = 60
 export const LOGIN_TOKEN_EXCHANGE_PATH = '/api/auth/login-tokens/exchange'
 export const LOGIN_TOKEN_DEFAULT_REDIRECT = '/backend'
 export const LOGIN_TOKEN_SWITCH_ACCOUNT_PATH = '/login/switch-account'
-const LOGIN_TOKEN_STALE_ROW_GRACE_MS = 60 * 60 * 1000
 const RAW_LOGIN_TOKEN_PATTERN = /^[0-9a-f]{64}$/
 
 type EnvLike = Record<string, string | undefined>
@@ -113,10 +112,6 @@ export async function issueLoginToken(em: EntityManager, input: IssueLoginTokenI
     createdAt: now,
   })
   await em.persist(record).flush()
-  await em.nativeDelete(LoginToken, {
-    tenantId,
-    expiresAt: { $lt: new Date(now.getTime() - LOGIN_TOKEN_STALE_ROW_GRACE_MS) },
-  })
   return { token: rawToken, record }
 }
 

@@ -204,10 +204,10 @@ function applySuperAdminScope(
   return next
 }
 
-async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
+async function resolveApiKeyAuth(secret: string, container?: AppContainer): Promise<AuthContext> {
   return runWithDatabaseExecutionContext(
     { kind: 'identity', tenantId: null, source: 'identity', operation: 'api-key-authentication' },
-    () => resolveApiKeyIdentity(secret),
+    () => resolveApiKeyIdentity(secret, container),
   )
 }
 
@@ -215,7 +215,7 @@ function isKeyStoreUnavailableError(err: unknown): boolean {
   return isEncryptionUnavailableError(err) || (isKmsDriverError(err) && err.code === 'unavailable')
 }
 
-async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
+async function resolveApiKeyIdentity(secret: string, providedContainer?: AppContainer): Promise<AuthContext> {
   if (!secret) return null
   const cache = getSharedApiKeyAuthCache()
   const cached = cache.get(secret)
@@ -227,8 +227,7 @@ async function resolveApiKeyIdentity(secret: string): Promise<AuthContext> {
     ? cached as Exclude<AuthContext, null>
     : null
   try {
-    const { createRequestContainer } = await import('@open-mercato/shared/lib/di/container')
-    const container = await createRequestContainer()
+    const container = providedContainer ?? await (await import('@open-mercato/shared/lib/di/container')).createRequestContainer()
     const em = (container.resolve('em') as EntityManager)
     const { Organization, Tenant } = await import('@open-mercato/core/modules/directory/data/entities')
     const { ApiKey } = await import('@open-mercato/core/modules/api_keys/data/entities')
@@ -588,7 +587,7 @@ export async function resolveAuthFromRequestDetailed(req: Request, container?: A
   }
   let apiAuth: AuthContext
   try {
-    apiAuth = await resolveApiKeyAuth(apiKey)
+    apiAuth = await resolveApiKeyAuth(apiKey, container)
   } catch (err) {
     if (err instanceof ApiKeyVerificationRateLimitError) {
       return { auth: null, status: 'error', retryAfterMs: err.retryAfterMs }

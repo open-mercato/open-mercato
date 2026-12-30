@@ -344,6 +344,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  if (!isLoginTokenFeatureEnabled()) return new NextResponse(null, { status: 404, headers: NO_STORE_HEADERS })
   const contentType = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
   if (contentType !== 'application/x-www-form-urlencoded') return failRedirect(req)
   let rawBody: string

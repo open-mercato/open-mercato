@@ -26,8 +26,11 @@ describe('withBasePath', () => {
     expect(withBasePath('/api/auth/login', '/app')).toBe('/app/api/auth/login')
     expect(withBasePath('/app/api/auth/login', '/app')).toBe('/app/api/auth/login')
     expect(withBasePath('/', '/app')).toBe('/app')
+    expect(withBasePath('/?x=1', '/app')).toBe('/app?x=1')
+    expect(withBasePath('/#top', '/app')).toBe('/app#top')
     expect(withBasePath('/app', '/app')).toBe('/app')
     expect(withBasePath('/app?x=1', '/app')).toBe('/app?x=1')
+    expect(withBasePath('/app#top', '/app')).toBe('/app#top')
     expect(withBasePath('/application', '/app')).toBe('/app/application')
   })
 
@@ -50,8 +53,20 @@ describe('stripBasePath', () => {
     expect(stripBasePath('/app/backend', '/app/')).toBe('/backend')
     expect(stripBasePath('/app/backend', '/')).toBe('/app/backend')
     expect(stripBasePath('/app', '/app')).toBe('/')
+    expect(stripBasePath('/app?x=1', '/app')).toBe('/?x=1')
+    expect(stripBasePath('/app#top', '/app')).toBe('/#top')
     expect(stripBasePath('/application', '/app')).toBe('/application')
     expect(stripBasePath('/backend', '')).toBe('/backend')
+  })
+
+  test('round-trips root query and hash paths with withBasePath', () => {
+    expect(withBasePath(stripBasePath('/app?x=1', '/app'), '/app')).toBe('/app?x=1')
+    expect(withBasePath(stripBasePath('/app#top', '/app'), '/app')).toBe('/app#top')
+  })
+
+  test('does not strip prefix into a protocol-relative or backslash-prefixed URL', () => {
+    expect(stripBasePath('/app//evil.com', '/app')).toBe('/app//evil.com')
+    expect(stripBasePath('/app/\\evil.com', '/app')).toBe('/app/\\evil.com')
   })
 })
 

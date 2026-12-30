@@ -34,6 +34,7 @@ export default function LoginTokenSwitchAccountPage() {
   const t = useT()
   const formRef = useRef<HTMLFormElement>(null)
   const capturedRequestRef = useRef<SwitchRequest | null | undefined>(undefined)
+  const autoSubmittedRef = useRef(false)
   const [state, setState] = useState<PageState>({ kind: 'reading' })
   const [submitting, setSubmitting] = useState(false)
 
@@ -47,7 +48,8 @@ export default function LoginTokenSwitchAccountPage() {
   }, [])
 
   useEffect(() => {
-    if (state.kind !== 'ready' || state.request.confirm) return
+    if (state.kind !== 'ready' || state.request.confirm || autoSubmittedRef.current) return
+    autoSubmittedRef.current = true
     setSubmitting(true)
     formRef.current?.submit()
   }, [state])

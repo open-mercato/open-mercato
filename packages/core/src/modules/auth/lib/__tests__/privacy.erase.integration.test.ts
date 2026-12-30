@@ -48,7 +48,19 @@ describeWithPostgres('privacy root locking against PostgreSQL', () => {
     const owners = ['first', 'second'].map((name) =>
       setup.create(User, { ...scope, email: `${name}@example.test` }),
     )
-    for (const owner of owners) setup.create(UserRole, { role, user: owner })
+    for (const owner of owners) {
+      setup.create(UserRole, { role, user: owner })
+      setup.create(LoginToken, {
+        user: owner,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        token: randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, ''),
+        expiresAt: new Date(Date.now() + 60_000),
+        usedAt: null,
+        embedded: false,
+        createdAt: new Date(),
+      })
+    }
     await setup.flush()
 
     const gate = orm.em.fork()
@@ -84,6 +96,7 @@ describeWithPostgres('privacy root locking against PostgreSQL', () => {
         expect.objectContaining({ reason: 'protected_role_floor' }),
       ])
       expect(await observer.count(User, { tenantId: scope.tenantId, isConfirmed: true })).toBe(1)
+      expect(await observer.count(LoginToken, { tenantId: scope.tenantId })).toBe(1)
     } finally {
       if (gate.isInTransaction()) await gate.rollback()
       await Promise.allSettled(contenders)

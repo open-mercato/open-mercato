@@ -13,10 +13,15 @@ const TARGET = '22222222-2222-4222-8222-222222222222'
 const THIRD_TENANT = '33333333-3333-4333-8333-333333333333'
 
 const rbacMock = { loadAcl: jest.fn() }
+const actionLogMock = { log: jest.fn(async () => undefined) }
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: (name: string) => (name === 'rbacService' ? rbacMock : {}),
+    resolve: (name: string) => {
+      if (name === 'rbacService') return rbacMock
+      if (name === 'actionLogService') return actionLogMock
+      return {}
+    },
   }),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -24,6 +29,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   enforceIpRateLimit: jest.fn(async () => null),
+  getClientIp: jest.fn(() => '203.0.113.9'),
   RATE_LIMIT_FALLBACK_KEY: 'global',
   rateLimitErrorSchema: { _def: {} },
 }))
@@ -128,6 +134,7 @@ describe('POST /api/directory/tenants/purge', () => {
     expect(res.headers.get('cache-control')).toBe('no-store')
     const options = rateLimitMock.mock.calls[0]?.[2]
     expect(options).toMatchObject({
+      failClosed: true,
       telemetryModule: 'directory',
       telemetryCode: 'directory.tenant_purge_rate_limit_failed',
     })
@@ -135,5 +142,41 @@ describe('POST /api/directory/tenants/purge', () => {
     const resolveKey = options?.key as (clientIp: string | null) => string | null
     expect(resolveKey(null)).toBe('actor:root')
     expect(resolveKey('203.0.113.5')).toBe('203.0.113.5')
+  })
+
+  test('sets Cache-Control: no-store on blocked mutation guard responses', async () => {
+    const guardMock = runRouteMutationGuards as jest.MockedFunction<typeof runRouteMutationGuards>
+    guardMock.mockResolvedValueOnce({
+      ok: false,
+      response: NextResponse.json({ error: 'Blocked by guard' }, { status: 422 }),
+    } as never)
+    const res = await POST(request({ tenantId: TARGET, dryRun: false, confirm: TARGET }))
+    expect(res.status).toBe(422)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(purgeMock).not.toHaveBeenCalled()
+  })
+
+  test('writes a best-effort durable action log entry on real purges and skips it on dry runs', async () => {
+    await POST(request({ tenantId: TARGET }))
+    expect(actionLogMock.log).not.toHaveBeenCalled()
+
+    const res = await POST(request({ tenantId: TARGET, dryRun: false, confirm: TARGET }))
+    expect(res.status).toBe(200)
+    expect(actionLogMock.log).toHaveBeenCalledWith(expect.objectContaining({
+      tenantId: OWN_TENANT,
+      actorUserId: 'root',
+      commandId: 'directory.tenants.purge',
+      resourceKind: 'directory.tenant',
+      resourceId: TARGET,
+      context: expect.objectContaining({
+        targetTenantId: TARGET,
+        actorId: 'root',
+        clientIp: '203.0.113.9',
+      }),
+    }))
+
+    actionLogMock.log.mockRejectedValueOnce(new Error('audit db busy'))
+    const okDespiteAuditError = await POST(request({ tenantId: TARGET, dryRun: false, confirm: TARGET }))
+    expect(okDespiteAuditError.status).toBe(200)
   })
 })

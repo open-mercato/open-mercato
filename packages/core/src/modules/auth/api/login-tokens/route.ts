@@ -121,7 +121,14 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   }
 
   const notFound = () => jsonError(translate('auth.users.errors.notFound', 'User not found'), 404)
-  const user = await findOneWithDecryption(em, User, { id: input.userId, deletedAt: null }, {}, { tenantId: null, organizationId: null })
+  if (!callerIsSuperAdmin && !auth.tenantId) return notFound()
+  const userWhere = callerIsSuperAdmin
+    ? { id: input.userId, deletedAt: null }
+    : { id: input.userId, tenantId: auth.tenantId!, deletedAt: null }
+  const userDecryptionScope = callerIsSuperAdmin
+    ? { tenantId: null, organizationId: null }
+    : { tenantId: auth.tenantId!, organizationId: null }
+  const user = await findOneWithDecryption(em, User, userWhere, {}, userDecryptionScope)
   if (!user || !user.tenantId) return notFound()
   const targetTenantId = String(user.tenantId)
   const targetOrganizationId = user.organizationId ? String(user.organizationId) : null
@@ -170,10 +177,29 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
     return jsonError(translate('auth.loginTokens.errors.superAdminTarget', 'Login tokens cannot be issued for super administrators'), 403)
   }
 
+  const callerFeatures = callerIsSuperAdmin
+    ? ['*']
+    : auth.sub
+      ? (typeof rbac.getGrantedFeatures === 'function'
+        ? await rbac.getGrantedFeatures(auth.sub, {
+            tenantId: auth.tenantId ?? null,
+            organizationId: auth.orgId ?? null,
+          })
+        : (await rbac.loadAcl(auth.sub, {
+            tenantId: auth.tenantId ?? null,
+            organizationId: auth.orgId ?? null,
+          }))?.features ?? [])
+      : []
+
   const guardResult = await runRouteMutationGuards({
     container,
     req,
-    auth: { tenantId: targetTenantId, organizationId: targetOrganizationId, userId: auth.sub ?? '' },
+    auth: {
+      tenantId: targetTenantId,
+      organizationId: targetOrganizationId,
+      userId: auth.sub ?? '',
+      userFeatures: callerFeatures,
+    },
     input: {
       resourceKind: 'auth.login_token',
       resourceId: String(user.id),
@@ -242,7 +268,7 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Issue a single-use login token for a staff user',
       description:
-        'Server-to-server endpoint. Requires `OM_LOGIN_TOKENS_ENABLED=true`, the `auth.login_tokens.issue` feature (API keys need it granted by name; wildcards such as `auth.*` do not count), and an API key or super-administrator caller. Non-super-admin callers may only target users of their own tenant and organization scope. Super-administrator targets are refused. The token expires after `ttlSeconds` (default 60, capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`) and can be exchanged exactly once.',
+        'Server-to-server endpoint. Requires `OM_LOGIN_TOKENS_ENABLED=true`, the `auth.login_tokens.issue` feature (non-super-admin API keys need it granted by name; wildcards such as `auth.*` do not count), and an API key or super-administrator caller. Non-super-admin callers may only target users of their own tenant and organization scope. Super-administrator targets are refused. The token expires after `ttlSeconds` (default 60, capped by `OM_LOGIN_TOKEN_MAX_TTL_SECONDS`) and can be exchanged exactly once.',
       requestBody: { contentType: 'application/json', schema: loginTokenIssueSchema },
       responses: [{ status: 201, description: 'Token issued', schema: issueResponseSchema }],
       errors: [

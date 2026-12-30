@@ -11,7 +11,9 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
-import { enforceIpRateLimit, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { enforceIpRateLimit, getClientIp, RATE_LIMIT_FALLBACK_KEY, rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { tenantPurgeSchema } from '@open-mercato/core/modules/directory/data/validators'
@@ -22,7 +24,13 @@ import {
   runTenantHardPurge,
 } from '@open-mercato/core/modules/directory/lib/tenantHardPurge'
 
+const logger = createLogger('directory').child({ component: 'tenant-purge-route' })
+
 const TENANT_PURGE_FEATURE = 'directory.tenants.purge'
+
+type ActionLogServiceLike = {
+  log?: (input: Record<string, unknown>) => Promise<unknown>
+}
 
 const purgeRateLimitConfig = readEndpointRateLimitConfig('TENANT_PURGE', {
   points: 10, duration: 60, blockDuration: 60, keyPrefix: 'tenant-purge',
@@ -62,6 +70,8 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   const rateLimitResponse = await enforceIpRateLimit(req, purgeRateLimitConfig, {
     key: (clientIp) => clientIp ?? (auth.sub ? `actor:${auth.sub}` : RATE_LIMIT_FALLBACK_KEY),
     errorMessage: translate('api.errors.rateLimit', 'Too many requests. Please try again later.'),
+    failClosed: true,
+    unavailableMessage: translate('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.'),
     telemetryModule: 'directory',
     telemetryCode: 'directory.tenant_purge_rate_limit_failed',
   })
@@ -106,7 +116,10 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
       input: { resourceKind: 'directory.tenant', resourceId: tenantId, operation: 'delete' },
       legacyOperation: 'delete',
     })
-    if (!guardResult.ok) return guardResult.response
+    if (!guardResult.ok) {
+      guardResult.response.headers.set('Cache-Control', 'no-store')
+      return guardResult.response
+    }
     runAfterGuardSuccess = guardResult.runAfterSuccess
   }
 
@@ -118,6 +131,33 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
       actorId: auth.sub ?? null,
     })
     if (runAfterGuardSuccess) await runAfterGuardSuccess(tenantId)
+    if (!dryRun) {
+      try {
+        const actionLogService = tryResolve<ActionLogServiceLike>(container, 'actionLogService')
+        if (actionLogService && typeof actionLogService.log === 'function') {
+          await actionLogService.log({
+            tenantId: (actorHomeTenantId ?? auth.tenantId) ?? null,
+            organizationId: null,
+            actorUserId: auth.sub ?? null,
+            commandId: 'directory.tenants.purge',
+            actionLabel: 'Hard-purge tenant',
+            resourceKind: 'directory.tenant',
+            resourceId: tenantId,
+            context: {
+              targetTenantId: tenantId,
+              actorId: auth.sub ?? null,
+              clientIp: getClientIp(req),
+              totalRows: result.totalRows,
+              tables: result.tables.length,
+              isApiKey: auth.isApiKey === true,
+            },
+          })
+        }
+      } catch (auditError) {
+        logger.warn('Failed to write tenant purge action log', { err: auditError, tenantId, actorId: auth.sub ?? null })
+        reportTelemetryError(auditError, { module: 'directory', code: 'directory.tenant_purge_action_log_failed' })
+      }
+    }
     return NextResponse.json(result, { headers: noStoreHeaders })
   } catch (error) {
     if (isCrudHttpError(error)) {
@@ -150,6 +190,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 409, description: 'Own tenant, last tenant, active privacy purge interlock, or blocked by foreign keys', schema: directoryErrorSchema },
         { status: 422, description: 'Validation or confirmation failed', schema: directoryErrorSchema },
         { status: 429, description: 'Rate limited', schema: rateLimitErrorSchema },
+        { status: 503, description: 'Rate limiter unavailable (fail-closed)', schema: directoryErrorSchema },
       ],
     },
   },

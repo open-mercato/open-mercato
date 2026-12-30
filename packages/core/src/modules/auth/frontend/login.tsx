@@ -296,7 +296,7 @@ export default function LoginPage({ branding, demoMode: initialDemoMode }: Login
             // fall back to /backend
           }
         }
-        router.replace(destination)
+        router.replace(toAppRouterRedirectTarget(destination))
       } catch {
         // ignore — leave login form usable on network failure
       }

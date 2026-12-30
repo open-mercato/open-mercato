@@ -198,6 +198,11 @@ describe.each([
     }))
     expect(purposePrefetch.cookies.get('om_embedded')).toBeUndefined()
 
+    const secPurposePrefetch = await handler(new NextRequest('http://localhost/backend?embed=1', {
+      headers: { 'sec-purpose': 'prefetch;prerender' },
+    }))
+    expect(secPurposePrefetch.cookies.get('om_embedded')).toBeUndefined()
+
     const post = await handler(new NextRequest('http://localhost/backend?embed=1', { method: 'POST' }))
     expect(post.cookies.get('om_embedded')).toBeUndefined()
   })

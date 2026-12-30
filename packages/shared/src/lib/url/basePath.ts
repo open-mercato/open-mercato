@@ -42,6 +42,7 @@ export function withBasePath(path: string, basePath: string = getBasePath()): st
   if (!path.startsWith('/') || path.startsWith('//')) return path
   if (hasBasePathPrefix(path, normalizedBase)) return path
   if (path === '/') return normalizedBase
+  if (path.startsWith('/?') || path.startsWith('/#')) return `${normalizedBase}${path.slice(1)}`
   return `${normalizedBase}${path}`
 }
 
@@ -52,5 +53,6 @@ export function stripBasePath(pathname: string, basePath: string = getBasePath()
   if (!hasBasePathPrefix(pathname, normalizedBase)) return pathname
   const rest = pathname.slice(normalizedBase.length)
   if (!rest) return '/'
+  if (rest.startsWith('//') || rest.startsWith('/\\')) return pathname
   return rest.startsWith('/') ? rest : `/${rest}`
 }

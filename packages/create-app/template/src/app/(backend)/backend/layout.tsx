@@ -162,7 +162,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
           currentTitle={currentTitle}
           breadcrumb={breadcrumb}
           sidebarCollapsedDefault={initialCollapsed}
-          rightHeaderSlot={(
+          rightHeaderSlot={embedded ? undefined : (
             <BackendHeaderChrome
               email={auth?.email}
               userId={auth?.sub ?? null}

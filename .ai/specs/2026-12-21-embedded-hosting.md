@@ -29,14 +29,14 @@ A public demo runs as a shell app (Cloudflare) that owns the origin root. It cre
 ## Proposed Solution
 
 ### Phase 1 — One-time staff login tokens
-- `POST /api/auth/login-tokens` issues a 64-hex token. Only its HMAC-SHA256 hash is stored in `login_tokens`. Requires `auth.login_tokens.issue`, plus an API-key caller or a super administrator. An API key must hold the feature by name; wildcard grants (`auth.*`, `*`) do not satisfy it.
+- `POST /api/auth/login-tokens` issues a 64-hex token. Only its HMAC-SHA256 hash is stored in `login_tokens`. Requires `auth.login_tokens.issue`, plus an API-key caller or a super administrator. A non-super-admin API key must hold the feature by name; wildcard grants (`auth.*`, `*`) do not satisfy it.
 - `GET|POST /api/auth/login-tokens/exchange` consumes the token atomically with a conditional `UPDATE … WHERE used_at IS NULL AND expires_at > now`. It creates a normal staff session, sets `auth_token` and `session_token`, optionally sets `om_embedded`, and redirects (303) to a sanitized same-origin path.
 
 ### Phase 2 — Hard tenant purge
-- `runTenantHardPurge` (`directory/lib/tenantHardPurge.ts`) discovers every base table with a `tenant_id` column from the live catalog. It adds child tables whose foreign keys would block the delete (up to depth 4, always anchored on the tenant). It orders deletes children-first and runs everything in one transaction under the tenant lifecycle lock and `SELECT … FOR UPDATE`. Every value is a bound parameter. Identifiers are validated against `^[a-z_][a-z0-9_]*$`.
-- After the commit it invalidates the RBAC tenant cache, clears the tenant's cache, purges search entries per indexed entity, and emits `directory.tenant.purged`.
+- `runTenantHardPurge` (`directory/lib/tenantHardPurge.ts`) discovers every base table with a `tenant_id` column from the live catalog and consults registered module `privacy.tenantPurge` metadata (`@open-mercato/shared/modules/privacy`): `global` and `retained_evidence` tables are skipped, and `parent_links` / `nullable_tenant_fallback` child tables (such as `message_recipients`, `message_objects`, and `message_access_tokens`) plus blocking FK children (up to depth 4, always anchored on the tenant) are deleted before their parents. Dry-run reads counts without taking advisory or `FOR UPDATE` row locks; real purges run in one transaction under the tenant lifecycle lock, privacy purge interlock (`409` on active purge), last-tenant lock, and `SELECT … FOR UPDATE`. Every value is a bound parameter. Identifiers are validated against `^[a-z_][a-z0-9_]*$`.
+- After the commit it invalidates the RBAC tenant cache, clears the tenant's cache, purges search entries per indexed entity, writes a best-effort durable `action_logs` entry on API purges, and emits `directory.tenant.purged`.
 - CLI: `mercato directory purge-tenant --tenant-id <uuid> [--dry-run] [--confirm <uuid>] [--json]`.
-- API: `POST /api/directory/tenants/purge`. Requires the env flag, `directory.tenants.purge` and a super administrator. Dry run is the default.
+- API: `POST /api/directory/tenants/purge`. Requires the env flag, `directory.tenants.purge` (explicit by name for API keys), super administrator, and fail-closed IP/actor rate limiting (`429`/`503`). Dry run is the default.
 
 ### Phase 3 — Embedded layout mode
 - `AppShell` gets an optional `embedded` prop. It hides the desktop sidebar, section sidebar, collapse toggle, mobile menu and drawer, header user slot and footer. It keeps breadcrumbs, topbar actions, main content and every injection spot, including `backend:layout:footer`, where the guided-tour runtime mounts.
@@ -120,8 +120,8 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - `redirect_path` text null
 - `issued_by` text null (`api_key:<id>` or `user:<id>`)
 - `created_at` timestamptz
-- Indexes: `login_tokens_expires_at_idx`, `login_tokens_tenant_id_idx`
-- Lifecycle: expired rows of the same tenant are deleted opportunistically one hour after expiry, at issuance. The table is classified `identity` in the RLS inventory, belongs to the `auth.users` privacy data class, and is excluded from data exit.
+- Indexes: `login_tokens_expires_at_idx`, `login_tokens_tenant_id_idx`, `login_tokens_user_id_idx`
+- Lifecycle: stale used/expired rows are pruned in bounded batches by the daily `auth:retention-prune` worker (`OM_AUTH_LOGIN_TOKENS_RETENTION_DAYS`, default `1` day, `0` opts out). The table is classified `identity` in the RLS inventory, belongs to the `auth.users` privacy data class, and is excluded from data exit.
 - Append-only token row, so no `updated_at` and no optimistic locking (exempt per `core` → Database Entities).
 
 ## API Contracts
@@ -143,13 +143,15 @@ Shell server ──mercato directory purge-tenant / POST /app/api/directory/tena
 - 404 when the flag is off
 
 ### Purge tenant
-- `POST /api/directory/tenants/purge` — `requireFeatures: ['directory.tenants.purge']`, super administrator only
+- `POST /api/directory/tenants/purge` — `requireFeatures: ['directory.tenants.purge']`, super administrator only; API keys must hold `directory.tenants.purge` explicitly by name (wildcards do not count); fail-closed rate limit (`TENANT_PURGE`)
 - Body (strict): `{ tenantId: uuid, dryRun?: boolean = true, confirm?: uuid }`
 - 200 `{ tenantId, dryRun, tables: [{ table, strategy, rows }], totalRows, externalCleanup }`
-- 403 not a super administrator
+- 403 not a super administrator or API key lacks explicit grant
 - 404 flag off or tenant not found
-- 409 own tenant, last tenant, or blocked by foreign keys
+- 409 own tenant, last tenant, active privacy purge interlock, or blocked by foreign keys
 - 422 validation or confirmation failure
+- 429 rate limited
+- 503 rate limiter unavailable (fail-closed)
 
 ## Security Considerations
 - Tokens: 256-bit random; only the HMAC hash is stored; single use enforced in SQL; TTL 60 s by default and at most 600 s.

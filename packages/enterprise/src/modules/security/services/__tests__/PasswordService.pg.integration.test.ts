@@ -52,14 +52,24 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
     const callerToken = randomUUID()
     const otherToken = randomUUID()
     const resetToken = randomUUID()
+    const loginTokenRaw = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '')
     const caller = em.create(Session, { user, token: hashAuthToken(callerToken), expiresAt })
     const other = em.create(Session, { user, token: hashAuthToken(otherToken), expiresAt })
     const reset = em.create(PasswordReset, { user, token: hashAuthToken(resetToken), expiresAt })
-    await em.persist([user, caller, other, reset]).flush()
-    return { user, caller, other, reset, callerToken, otherToken, resetToken }
+    const loginToken = em.create(LoginToken, {
+      user,
+      tenantId: tenant.id,
+      token: hashAuthToken(loginTokenRaw),
+      expiresAt,
+      usedAt: null,
+      embedded: false,
+      createdAt: new Date(),
+    })
+    await em.persist([user, caller, other, reset, loginToken]).flush()
+    return { user, caller, other, reset, loginToken, callerToken, otherToken, resetToken, loginTokenRaw }
   }
 
-  test('preserves caller refresh and rejects other refresh/reset tokens without affecting another tenant', async () => {
+  test('preserves caller refresh and rejects other refresh/reset/login tokens without affecting another tenant', async () => {
     const target = await createCredentials()
     const control = await createCredentials()
     await new PasswordService(orm.em.fork()).changePassword(target.user.id, 'CurrentPass1!', 'StrongPass2!', target.caller.id)
@@ -69,6 +79,8 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
     expect((await auth.refreshFromSessionToken(target.callerToken))?.session.id).toBe(target.caller.id)
     expect(await auth.isPasswordResetTokenValid(target.resetToken)).toBe(false)
     expect(await auth.confirmPasswordReset(target.resetToken, 'ResetAttempt3!')).toBeNull()
+    expect(await orm.em.fork().findOne(LoginToken, { id: target.loginToken.id })).toBeNull()
+    expect(await orm.em.fork().findOne(LoginToken, { id: control.loginToken.id })).not.toBeNull()
     expect((await auth.refreshFromSessionToken(control.otherToken))?.user.id).toBe(control.user.id)
     expect(await auth.isPasswordResetTokenValid(control.resetToken)).toBe(true)
     const stored = await orm.em.fork().findOneOrFail(User, { id: target.user.id })
@@ -94,6 +106,7 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
       expect((await auth.refreshFromSessionToken(target.callerToken))?.session.id).toBe(target.caller.id)
       expect((await auth.refreshFromSessionToken(target.otherToken))?.session.id).toBe(target.other.id)
       expect(await auth.isPasswordResetTokenValid(target.resetToken)).toBe(true)
+      expect(await orm.em.fork().findOne(LoginToken, { id: target.loginToken.id })).not.toBeNull()
       const stored = await orm.em.fork().findOneOrFail(User, { id: target.user.id })
       expect(await compare('CurrentPass1!', stored.passwordHash!)).toBe(true)
       expect(emitSecurityEvent).not.toHaveBeenCalled()

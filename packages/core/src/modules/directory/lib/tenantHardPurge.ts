@@ -5,7 +5,12 @@ import { runWithCacheTenant } from '@open-mercato/cache'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  getPrivacyDeclarations,
+  type PrivacyTableTenantPurgeDeclaration,
+} from '@open-mercato/shared/modules/privacy'
 import { acquireTenantLifecycleLock, assertTenantPurgeInterlock } from './tenantLifecycleLock'
 import { emitDirectoryEvent } from '../events'
 
@@ -38,6 +43,8 @@ export type TenantPurgeSchema = {
   tenantTables: string[]
   nullableTenantTables?: string[]
   organizationTables?: string[]
+  existingTables?: string[]
+  tenantPurgeRules?: Record<string, PrivacyTableTenantPurgeDeclaration>
   foreignKeys: TenantPurgeForeignKey[]
 }
 
@@ -101,7 +108,29 @@ async function runSql<T>(runner: SqlRunner, sql: string, params: unknown[] = [])
   return (Array.isArray(rows) ? rows : []) as T[]
 }
 
+export function collectRegisteredTenantPurgeRules(): Record<string, PrivacyTableTenantPurgeDeclaration> {
+  const modules = tryGetModules()
+  if (!modules || modules.length === 0) return {}
+  const rules: Record<string, PrivacyTableTenantPurgeDeclaration> = {}
+  for (const declaration of getPrivacyDeclarations(modules)) {
+    if (!declaration.tenantPurge) continue
+    for (const [table, rule] of Object.entries(declaration.tenantPurge)) {
+      if (SQL_IDENT_RE.test(table)) rules[table] = rule
+    }
+  }
+  return rules
+}
+
 export async function loadTenantPurgeSchema(runner: SqlRunner): Promise<TenantPurgeSchema> {
+  const existingTableRows = await runSql<{ table_name: string }>(
+    runner,
+    `select cl.relname as table_name
+       from pg_catalog.pg_class cl
+       join pg_catalog.pg_namespace n on n.oid = cl.relnamespace
+      where n.nspname = current_schema()
+        and cl.relkind = 'r'
+      order by cl.relname`,
+  )
   const tenantRows = await runSql<{ table_name: string; is_nullable: boolean }>(
     runner,
     `select cl.relname as table_name, (not a.attnotnull) as is_nullable
@@ -170,6 +199,8 @@ export async function loadTenantPurgeSchema(runner: SqlRunner): Promise<TenantPu
     tenantTables: validTenantRows.map((row) => row.table_name),
     nullableTenantTables: validTenantRows.filter((row) => row.is_nullable).map((row) => row.table_name),
     organizationTables: orgRows.map((row) => row.table_name).filter((name) => SQL_IDENT_RE.test(name)),
+    existingTables: existingTableRows.map((row) => row.table_name).filter((name) => SQL_IDENT_RE.test(name)),
+    tenantPurgeRules: collectRegisteredTenantPurgeRules(),
     foreignKeys: fkRows
       .filter((row) => [row.child_table, row.child_column, row.parent_table, row.parent_column].every((v) => SQL_IDENT_RE.test(v)))
       .map((row) => ({
@@ -193,6 +224,64 @@ export async function loadTenantPurgeSchema(runner: SqlRunner): Promise<TenantPu
 export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: string): TenantPurgeTarget[] {
   const targets = new Map<string, TenantPurgeTarget>()
   const nullableTenantSet = new Set(schema.nullableTenantTables ?? [])
+  const existingTableSet = schema.existingTables ? new Set(schema.existingTables) : null
+  const purgeRules = schema.tenantPurgeRules ?? {}
+  const skippedTables = new Set<string>()
+  const syntheticForeignKeys: TenantPurgeForeignKey[] = []
+
+  for (const [table, rule] of Object.entries(purgeRules)) {
+    if (rule.kind === 'global' || rule.kind === 'retained_evidence') {
+      skippedTables.add(table)
+      continue
+    }
+    if (existingTableSet && !existingTableSet.has(table)) continue
+    quoteIdent(table)
+    if (rule.kind === 'parent_links') {
+      for (const link of rule.links) {
+        quoteIdent(link.column)
+        quoteIdent(link.parentTable)
+        quoteIdent(link.parentColumn)
+        syntheticForeignKeys.push({
+          childTable: table,
+          childColumn: link.column,
+          parentTable: link.parentTable,
+          parentColumn: link.parentColumn,
+          deleteRule: 'a',
+        })
+      }
+    } else if (rule.kind === 'nullable_tenant_fallback') {
+      nullableTenantSet.add(table)
+      for (const link of rule.links) {
+        quoteIdent(link.column)
+        quoteIdent(link.parentTable)
+        quoteIdent(link.parentColumn)
+        syntheticForeignKeys.push({
+          childTable: table,
+          childColumn: link.column,
+          parentTable: link.parentTable,
+          parentColumn: link.parentColumn,
+          deleteRule: 'a',
+        })
+      }
+    } else if (rule.kind === 'discriminator_scope') {
+      quoteIdent(rule.discriminatorColumn)
+      quoteIdent(rule.tenantColumn)
+      for (const link of rule.extraParentLinks ?? []) {
+        quoteIdent(link.column)
+        quoteIdent(link.parentTable)
+        quoteIdent(link.parentColumn)
+        syntheticForeignKeys.push({
+          childTable: table,
+          childColumn: link.column,
+          parentTable: link.parentTable,
+          parentColumn: link.parentColumn,
+          deleteRule: 'a',
+        })
+      }
+    }
+  }
+
+  const allForeignKeys = [...schema.foreignKeys, ...syntheticForeignKeys]
   const selfNullByTable = new Map<string, Set<string>>()
   const selfFksByTable = new Map<string, Map<string, TenantPurgeSelfForeignKey>>()
 
@@ -240,7 +329,7 @@ export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: str
     params: [tenantId],
   }))
   for (const table of schema.tenantTables) {
-    if (table === TENANTS_TABLE) continue
+    if (table === TENANTS_TABLE || skippedTables.has(table)) continue
     quoteIdent(table)
     targets.set(table, withSelfNulls({
       table,
@@ -251,7 +340,7 @@ export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: str
   }
   if (targets.has(ORGANIZATIONS_TABLE)) {
     for (const table of schema.organizationTables ?? []) {
-      if (table === TENANTS_TABLE || targets.has(table)) continue
+      if (table === TENANTS_TABLE || skippedTables.has(table) || targets.has(table)) continue
       quoteIdent(table)
       targets.set(table, withSelfNulls({
         table,
@@ -261,9 +350,22 @@ export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: str
       }))
     }
   }
+  for (const [table, rule] of Object.entries(purgeRules)) {
+    if (rule.kind !== 'discriminator_scope' || skippedTables.has(table) || targets.has(table)) continue
+    if (existingTableSet && !existingTableSet.has(table)) continue
+    targets.set(table, withSelfNulls({
+      table,
+      strategy: 'tenant_column',
+      predicate: `(${quoteIdent(rule.discriminatorColumn)} = ? and ${quoteIdent(rule.tenantColumn)} = ?)`,
+      params: [rule.discriminatorValue, tenantId],
+    }))
+  }
 
-  const blockingKeys = schema.foreignKeys.filter(
-    (fk) => (fk.deleteRule === 'a' || fk.deleteRule === 'r') && fk.childTable !== fk.parentTable,
+  const blockingKeys = allForeignKeys.filter(
+    (fk) =>
+      (fk.deleteRule === 'a' || fk.deleteRule === 'r')
+      && fk.childTable !== fk.parentTable
+      && !skippedTables.has(fk.childTable),
   )
   const baseTargets = new Map<string, { predicate: string; params: string[] }>()
   for (const [table, target] of targets) {
@@ -319,7 +421,7 @@ export function buildTenantPurgeTargets(schema: TenantPurgeSchema, tenantId: str
       }
     }
   }
-  return orderTargetsForDeletion(Array.from(targets.values()), schema.foreignKeys)
+  return orderTargetsForDeletion(Array.from(targets.values()), allForeignKeys)
 }
 
 /** Children before parents (Kahn's algorithm); cycles keep a stable alphabetical tail. */
@@ -489,9 +591,16 @@ async function cleanupExternalStores(container: AwilixContainer, tenantId: strin
     logger.warn('Tenant purge cache cleanup failed', { err: error, tenantId })
     reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_cache_cleanup_failed' })
   }
-  const search = tryResolve<SearchServiceLike>(container, 'searchService')
-  const indexer = tryResolve<SearchIndexerLike>(container, 'searchIndexer')
-  const entityIds = Array.from(new Set((indexer?.getAllEntityConfigs?.() ?? []).map((cfg) => cfg.entityId).filter(Boolean)))
+  let search: SearchServiceLike | undefined
+  let entityIds: string[] = []
+  try {
+    search = tryResolve<SearchServiceLike>(container, 'searchService')
+    const indexer = tryResolve<SearchIndexerLike>(container, 'searchIndexer')
+    entityIds = Array.from(new Set((indexer?.getAllEntityConfigs?.() ?? []).map((cfg) => cfg.entityId).filter(Boolean)))
+  } catch (error) {
+    logger.warn('Tenant purge search service resolution failed', { err: error, tenantId })
+    reportTelemetryError(error, { module: 'directory', code: 'directory.tenant_purge_search_resolve_failed' })
+  }
   if (search && typeof search.purge === 'function') {
     for (const entityId of entityIds) {
       try {
@@ -541,12 +650,18 @@ export async function runTenantHardPurge(
   }
   const isolated = em.fork({ clear: true, freshEventManager: true, useContext: false })
   const tables = await isolated.transactional(async (tx) => {
-    await acquireTenantLifecycleLock(tx, tenantId)
     if (!options.dryRun) {
+      await acquireTenantLifecycleLock(tx, tenantId)
       await assertTenantPurgeInterlock(container, tx, tenantId, 'delete')
       await tx.execute('select pg_advisory_xact_lock(hashtext(?))', [LAST_TENANT_LOCK_KEY], 'run')
     }
-    const tenantRows = await runSql<{ id: string }>(tx, `select id from ${quoteIdent(TENANTS_TABLE)} where id = ? for update`, [tenantId])
+    const tenantRows = await runSql<{ id: string }>(
+      tx,
+      options.dryRun
+        ? `select id from ${quoteIdent(TENANTS_TABLE)} where id = ?`
+        : `select id from ${quoteIdent(TENANTS_TABLE)} where id = ? for update`,
+      [tenantId],
+    )
     if (!tenantRows.length) throw new TenantHardPurgeError('tenant_not_found', '[internal] Tenant not found')
     const otherTenants = await runSql<{ count: string | number }>(
       tx,
@@ -583,6 +698,7 @@ export async function runTenantHardPurge(
   }
   logger.info(options.dryRun ? 'Tenant purge dry run' : 'Tenant purged', {
     tenantId,
+    actorId: options.actorId ?? null,
     tables: nonEmpty.length,
     totalRows,
   })
