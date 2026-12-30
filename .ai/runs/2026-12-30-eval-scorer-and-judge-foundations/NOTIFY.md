@@ -15,3 +15,9 @@
 - Subagent delegations: Step 1.1 (`857a7294892`), Step 1.2 (`19d428259fa`), Step 1.3 (`621efeccc16`), Step 1.4 (`4bce7fc96a5`), Step 1.5 (`dec14af8a5b`).
 - Validation: `@open-mercato/enterprise` typecheck PASS, 15/15 Jest suites (208/208 tests) PASS, `i18n:check-sync` PASS, `i18n:check-usage` PASS.
 - UI browser check skipped: no running dev server and local `yarn db:migrate` is forbidden for the new `min_pass_score` migration; UI logic verified with React unit tests.
+
+## 2026-12-30T00:27:00Z — run completed (final gate + review fixes)
+- Subagent delegations: Step 2.1 (`3ef2089e940`), Step 2.2 (`94ca01071fb`), Step 2.3 (`6744ed73b31`), independent Code & DS Reviewer, plus inline Step 2.4 (`6c50708f7d2`) and Step `2.4-review-fix` (`999d8eda666`).
+- Final gate: `@open-mercato/enterprise` typecheck PASS, build PASS, 450/450 active `agent_orchestrator` test suites (5,351 tests) PASS, `i18n:check-sync`/`check-values --baseline`/`check-usage` PASS, 9/9 post-review-fix suites PASS.
+- Live Playwright integration suite skipped (no running dev server; new `min_pass_score` migration must not be applied locally).
+- PR: https://github.com/open-mercato/open-mercato/pull/14897 (flipped to ready, labeled, lock released).
