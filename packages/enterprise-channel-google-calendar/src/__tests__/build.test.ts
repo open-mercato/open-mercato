@@ -15,8 +15,10 @@ describe('enterprise-channel-google-calendar build.mjs cross-platform glob handl
     expect(source).toContain('absolute: true')
   })
 
-  it('discovers ts/tsx entry points and rewrites .js extensions even when package path contains glob metacharacters', () => {
-    const tempPkgDir = mkdtempSync(join(packageDir, '.tmp-build-[win-glob]-'))
+  it('discovers ts/tsx entry points, ignores test/integration files, and rewrites .js extensions under paths with glob metacharacters', () => {
+    const tmpRoot = join(packageDir, 'tmp')
+    mkdirSync(tmpRoot, { recursive: true })
+    const tempPkgDir = mkdtempSync(join(tmpRoot, 'build-[win-glob]-'))
     try {
       copyFileSync(buildScriptPath, join(tempPkgDir, 'build.mjs'))
       mkdirSync(join(tempPkgDir, 'src', 'sub'), { recursive: true })
@@ -26,17 +28,26 @@ describe('enterprise-channel-google-calendar build.mjs cross-platform glob handl
       writeFileSync(join(tempPkgDir, 'src', 'helper.ts'), 'export const value = 7\n', 'utf-8')
       writeFileSync(join(tempPkgDir, 'src', 'sub', 'index.ts'), 'export const nested = "ok"\n', 'utf-8')
       writeFileSync(
+        join(tempPkgDir, 'src', 'widget.tsx'),
+        'export function CalendarWidget() { return <div>ok</div> }\n',
+        'utf-8',
+      )
+      writeFileSync(
         join(tempPkgDir, 'src', 'index.ts'),
         [
           "export { value } from './helper'",
           "export { nested } from './sub'",
+          "export { CalendarWidget } from './widget'",
           "export const loadHelper = () => import('./helper')",
           '',
         ].join('\n'),
         'utf-8',
       )
-      writeFileSync(join(tempPkgDir, 'src', '__tests__', 'ignored.test.ts'), 'export const ignored = true\n', 'utf-8')
-      writeFileSync(join(tempPkgDir, 'src', '__integration__', 'ignored.spec.ts'), 'export const ignored = true\n', 'utf-8')
+      writeFileSync(join(tempPkgDir, 'src', '__tests__', 'dir-ignored.ts'), 'export const ignored = true\n', 'utf-8')
+      writeFileSync(join(tempPkgDir, 'src', '__integration__', 'dir-ignored.ts'), 'export const ignored = true\n', 'utf-8')
+      writeFileSync(join(tempPkgDir, 'src', 'standalone.test.ts'), 'export const ignoredTest = true\n', 'utf-8')
+      writeFileSync(join(tempPkgDir, 'src', 'standalone.test.tsx'), 'export const IgnoredWidgetTest = () => <div />\n', 'utf-8')
+      writeFileSync(join(tempPkgDir, 'src', 'standalone.spec.ts'), 'export const ignoredSpec = true\n', 'utf-8')
 
       execFileSync(process.execPath, [join(tempPkgDir, 'build.mjs')], {
         cwd: dirname(tempPkgDir),
@@ -47,15 +58,20 @@ describe('enterprise-channel-google-calendar build.mjs cross-platform glob handl
       expect(existsSync(builtIndex)).toBe(true)
       expect(existsSync(join(tempPkgDir, 'dist', 'helper.js'))).toBe(true)
       expect(existsSync(join(tempPkgDir, 'dist', 'sub', 'index.js'))).toBe(true)
-      expect(existsSync(join(tempPkgDir, 'dist', '__tests__', 'ignored.test.js'))).toBe(false)
-      expect(existsSync(join(tempPkgDir, 'dist', '__integration__', 'ignored.spec.js'))).toBe(false)
+      expect(existsSync(join(tempPkgDir, 'dist', 'widget.js'))).toBe(true)
+      expect(existsSync(join(tempPkgDir, 'dist', '__tests__', 'dir-ignored.js'))).toBe(false)
+      expect(existsSync(join(tempPkgDir, 'dist', '__integration__', 'dir-ignored.js'))).toBe(false)
+      expect(existsSync(join(tempPkgDir, 'dist', 'standalone.test.js'))).toBe(false)
+      expect(existsSync(join(tempPkgDir, 'dist', 'standalone.test.tsx'))).toBe(false)
+      expect(existsSync(join(tempPkgDir, 'dist', 'standalone.spec.js'))).toBe(false)
 
       const content = readFileSync(builtIndex, 'utf-8')
       expect(content).toContain('from "./helper.js"')
       expect(content).toContain('from "./sub/index.js"')
+      expect(content).toContain('from "./widget.js"')
       expect(content).toContain('import("./helper.js")')
     } finally {
-      rmSync(tempPkgDir, { recursive: true, force: true })
+      rmSync(tempPkgDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   })
 })
