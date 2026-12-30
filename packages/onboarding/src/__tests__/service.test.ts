@@ -194,6 +194,126 @@ describe('OnboardingService', () => {
       expect(em.flush).toHaveBeenCalledTimes(1)
     })
 
+    it('clears pre-seeded marketing consent when a later signup omits consent after the resend cooldown (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const originalTokenHash = existing.tokenHash
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request, token } = await service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))
+
+      expect(request).toMatchObject({
+        status: 'pending',
+        marketingConsent: false,
+        marketingLabelHash: null,
+        tokenHash: hashToken(token),
+      })
+      expect(request.tokenHash).not.toBe(originalTokenHash)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears pre-seeded marketing consent and preserves resend throttling when a later signup omits consent within cooldown (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const originalTokenHash = hashToken('stranger-token')
+      const lastEmailSentAt = new Date(Date.now() - 2 * 60 * 1000)
+      const existing = makeRequest({
+        tokenHash: originalTokenHash,
+        lastEmailSentAt,
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(existing).toMatchObject({
+        status: 'pending',
+        marketingConsent: false,
+        marketingLabelHash: null,
+        tokenHash: originalTokenHash,
+        lastEmailSentAt,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears pre-seeded marketing consent within cooldown when the wording hash differs (#14966)', async () => {
+      const strangerLabelHash = createHash('sha256').update('Stranger locale wording').digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 2 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: strangerLabelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: 'Owner locale wording' },
+      )).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(existing).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves marketing consent within cooldown when the resubmission agrees on the same wording hash (#14966)', async () => {
+      const label = 'Same marketing wording'
+      const labelHash = createHash('sha256').update(label).digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 2 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: label },
+      )).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(existing).toMatchObject({
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('preserves marketing consent on resend after cooldown when both requests agree on the same wording hash (#14966)', async () => {
+      const label = 'Same marketing wording'
+      const labelHash = createHash('sha256').update(label).digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request } = await service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: label },
+      )
+
+      expect(request).toMatchObject({
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
     it('allows a fresh signup without storing a passwordHash when the pending request has expired', async () => {
       const existing = makeRequest({
         lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),

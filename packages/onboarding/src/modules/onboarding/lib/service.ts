@@ -36,8 +36,12 @@ export class OnboardingService {
     const token = randomBytes(32).toString('hex')
     const tokenHash = hashToken(token)
     const emailHash = hashForLookup(input.email)
+    const incomingMarketingConsent = input.marketingConsent === true
+    const incomingMarketingLabelHash = incomingMarketingConsent && options.renderedMarketingLabel
+      ? createHash('sha256').update(options.renderedMarketingLabel).digest('hex')
+      : null
 
-    return this.em.transactional(async (em) => {
+    const outcome = await this.em.transactional(async (em) => {
       const existing = await findOneWithDecryption(em, OnboardingRequest, {
         $or: [
           { emailHash: { $in: lookupHashCandidates(input.email) } },
@@ -58,17 +62,38 @@ export class OnboardingService {
       if (existing?.status === 'pending') {
         const lastSentAt = existing.lastEmailSentAt ?? existing.updatedAt ?? existing.createdAt
         const remainingMs = RESEND_WINDOW_MS - (now.getTime() - lastSentAt.getTime())
-        if (remainingMs > 0) throw new Error(`PENDING_REQUEST:${Math.ceil(remainingMs / (60 * 1000))}`)
+        const hasMatchingMarketingConsent =
+          existing.marketingConsent === true
+          && incomingMarketingConsent
+          && Boolean(existing.marketingLabelHash)
+          && existing.marketingLabelHash === incomingMarketingLabelHash
+
+        if (remainingMs > 0) {
+          const throttledMinutes = Math.ceil(remainingMs / (60 * 1000))
+          if (existing.expiresAt > now && existing.marketingConsent === true && !hasMatchingMarketingConsent) {
+            existing.marketingConsent = false
+            existing.marketingLabelHash = null
+            existing.updatedAt = now
+            // Commit the fail-closed consent revocation before signaling PENDING_REQUEST so
+            // resend throttling stays intact while a pre-seeded consent cannot survive verification.
+            return { throttledMinutes } as const
+          }
+          throw new Error(`PENDING_REQUEST:${throttledMinutes}`)
+        }
         if (existing.expiresAt > now) {
           existing.tokenHash = tokenHash
           existing.expiresAt = expiresAt
           existing.lastEmailSentAt = now
           existing.passwordHash = null
+          if (!hasMatchingMarketingConsent) {
+            existing.marketingConsent = false
+            existing.marketingLabelHash = null
+          }
           return { request: existing, token }
         }
       }
 
-      if (input.marketingConsent && !options.renderedMarketingLabel) {
+      if (incomingMarketingConsent && !options.renderedMarketingLabel) {
         throw new Error('[internal] Missing server-rendered onboarding marketing label')
       }
 
@@ -81,10 +106,8 @@ export class OnboardingService {
         organizationName: input.organizationName,
         locale: input.locale ?? existing?.locale ?? 'en',
         termsAccepted: true,
-        marketingConsent: input.marketingConsent ?? false,
-        marketingLabelHash: input.marketingConsent && options.renderedMarketingLabel
-          ? createHash('sha256').update(options.renderedMarketingLabel).digest('hex')
-          : null,
+        marketingConsent: incomingMarketingConsent,
+        marketingLabelHash: incomingMarketingLabelHash,
         termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
         termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
         termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
@@ -119,6 +142,11 @@ export class OnboardingService {
       if (isUniqueViolation(error, EMAIL_HASH_UNIQUE_CONSTRAINT)) throw new Error('PENDING_REQUEST:1')
       throw error
     })
+
+    if ('throttledMinutes' in outcome) {
+      throw new Error(`PENDING_REQUEST:${outcome.throttledMinutes}`)
+    }
+    return outcome
   }
 
   async findPendingByToken(token: string) {
