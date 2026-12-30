@@ -936,7 +936,11 @@ describe('<AiChat>', () => {
     expect(onNewConversation).toHaveBeenCalledTimes(1)
   })
 
-  it('renders a warning alert with neutral budget title on mid-turn budget-abort loop-finish', async () => {
+  it.each([
+    ['budget-tool-calls', 'budget_tool_calls', /reached its tool-call limit for this turn/i],
+    ['budget-wall-clock', 'budget_wall_clock', /timed out before finishing this turn/i],
+    ['budget-tokens', 'budget_tokens', /reached its token budget for this turn/i],
+  ])('renders a localized warning without a raw code for %s', async (stopReason, errorCode, expectedMessage) => {
     const fetchMock = apiFetch as unknown as jest.Mock
     fetchMock.mockResolvedValueOnce(
       createUiMessageSseResponse([
@@ -947,7 +951,7 @@ describe('<AiChat>', () => {
           trace: {
             agentId: 'customers.account_assistant',
             turnId: 'turn-1',
-            stopReason: 'budget-tool-calls',
+            stopReason,
             totalDurationMs: 1200,
             totalUsage: { inputTokens: 100, outputTokens: 50 },
             steps: [
@@ -978,10 +982,11 @@ describe('<AiChat>', () => {
     expect(screen.queryByText('Agent dispatch failed')).toBeNull()
     expect(
       screen.getByText(
-        /reached its tool-call limit for this turn/i,
+        expectedMessage,
       ),
     ).toBeInTheDocument()
     const alert = screen.getByText('Assistant stopped before finishing').closest('[data-ai-chat-error]')
-    expect(alert).toHaveAttribute('data-ai-chat-error', 'budget_tool_calls')
+    expect(alert).toHaveAttribute('data-ai-chat-error', errorCode)
+    expect(screen.queryByText(errorCode)).not.toBeInTheDocument()
   })
 })

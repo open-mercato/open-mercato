@@ -1790,7 +1790,8 @@ export function AiChat({
             {resolveChatErrorTitle(chat.error.code, t)}
           </AlertTitle>
           <AlertDescription>
-            {chat.error.code ? (
+            {chat.error.code &&
+            !['budget_tool_calls', 'budget_wall_clock', 'budget_tokens'].includes(chat.error.code) ? (
               <span className="mr-2 font-mono text-xs">{chat.error.code}</span>
             ) : null}
             {resolveChatErrorMessage(chat.error.code, chat.error.message, t)}
