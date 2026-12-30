@@ -1137,7 +1137,8 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
     { path: 'packages/core/src/modules/staff/api/timesheets/support-routing-rules/fallback-project/route.ts', method: 'POST', kind: 'route' },
   ],
   'staff.team-members.create': [
-    { path: 'packages/core/src/modules/staff/api/team-members/self/route.ts', method: 'POST', kind: 'route' },
+    // resolveStaffRouteContext checks alternative self-service grants in the selected organization.
+    { path: 'packages/core/src/modules/staff/api/team-members/self/route.ts', method: 'POST', kind: 'dynamic-route' },
   ],
   'staff.team-members.tags.assign': [
     { path: 'packages/core/src/modules/staff/api/team-members/tags/assign/route.ts', method: 'POST', kind: 'route' },
