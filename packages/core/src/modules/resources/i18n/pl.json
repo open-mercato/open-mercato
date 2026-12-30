@@ -45,6 +45,7 @@
   "resources.availability.errors.unauthorized": "Brak autoryzacji",
   "resources.availability.errors.updateDateSpecific": "Nie udało się zapisać dostępności dla dat.",
   "resources.availability.errors.updateWeekly": "Nie udało się zapisać tygodniowej dostępności.",
+  "resources.availabilityRuleSets.errors.assigned": "Harmonogram jest przypisany do zasobu lub członka zespołu i nie można go usunąć.",
   "resources.errors.activityNotFound": "Nie znaleziono aktywności",
   "resources.errors.commentNotFound": "Nie znaleziono komentarza",
   "resources.errors.tagNotFound": "Nie znaleziono tagu",

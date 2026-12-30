@@ -45,6 +45,7 @@
   "resources.availability.errors.unauthorized": "No autorizado",
   "resources.availability.errors.updateDateSpecific": "No se pudo guardar la disponibilidad por fecha.",
   "resources.availability.errors.updateWeekly": "No se pudo guardar la disponibilidad semanal.",
+  "resources.availabilityRuleSets.errors.assigned": "El horario está asignado a un recurso o miembro del equipo y no se puede eliminar.",
   "resources.errors.activityNotFound": "Actividad no encontrada",
   "resources.errors.commentNotFound": "Comentario no encontrado",
   "resources.errors.tagNotFound": "Etiqueta no encontrada",

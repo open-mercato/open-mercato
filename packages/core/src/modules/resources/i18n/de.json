@@ -45,6 +45,7 @@
   "resources.availability.errors.unauthorized": "Nicht autorisiert",
   "resources.availability.errors.updateDateSpecific": "Datumsspezifische Verfügbarkeit konnte nicht gespeichert werden.",
   "resources.availability.errors.updateWeekly": "Wöchentliche Verfügbarkeit konnte nicht gespeichert werden.",
+  "resources.availabilityRuleSets.errors.assigned": "Der Zeitplan ist einem Resource oder Teammitglied zugewiesen und kann nicht gelöscht werden.",
   "resources.errors.activityNotFound": "Aktivität nicht gefunden",
   "resources.errors.commentNotFound": "Kommentar nicht gefunden",
   "resources.errors.tagNotFound": "Tag nicht gefunden",

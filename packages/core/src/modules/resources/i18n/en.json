@@ -45,6 +45,7 @@
   "resources.availability.errors.unauthorized": "Unauthorized",
   "resources.availability.errors.updateDateSpecific": "Failed to save date-specific availability.",
   "resources.availability.errors.updateWeekly": "Failed to save weekly availability.",
+  "resources.availabilityRuleSets.errors.assigned": "Schedule is assigned to a resource or team member and cannot be deleted.",
   "resources.errors.activityNotFound": "Activity not found",
   "resources.errors.commentNotFound": "Comment not found",
   "resources.errors.tagNotFound": "Tag not found",
