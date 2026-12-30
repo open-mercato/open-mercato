@@ -40,6 +40,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 const mockReserveExternalEmailBudget = jest.fn(async () => null as Response | null)
 let externalEmailBudgetAvailable = true
+let externalEmailBudgetResolveError: Error | null = null
 const DEFAULT_USER_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 let approvalServiceAvailable = true
 const approvalFactoryEms: unknown[] = []
@@ -51,6 +52,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
       if (token === 'em') return mockEm
       if (token === 'accessLogService') return null
       if (token === 'externalEmailBudget') {
+        if (externalEmailBudgetResolveError) throw externalEmailBudgetResolveError
         return externalEmailBudgetAvailable ? { reserve: mockReserveExternalEmailBudget } : null
       }
       if (token === 'customerPurchaseApprovalService') {
@@ -128,6 +130,7 @@ describe('quote send + accept flow', () => {
   beforeEach(async () => {
     jest.clearAllMocks()
     externalEmailBudgetAvailable = true
+    externalEmailBudgetResolveError = null
     mockReserveExternalEmailBudget.mockResolvedValue(null)
     registeredGuards.length = 0
     mockEm.fork.mockReturnValue(mockEm)
@@ -725,6 +728,18 @@ describe('quote send + accept flow', () => {
         code: 'sales.quote_budget_failed',
       })
       const { sendEmail } = await import('@open-mercato/shared/lib/email/send')
+      expect(sendEmail).not.toHaveBeenCalled()
+
+      // Container resolution failure also fails closed with 503 instead of surfacing 400.
+      const resolveFailure = new Error('broken budget factory')
+      externalEmailBudgetResolveError = resolveFailure
+      const resolveRes = await sendQuote(makeRequest({ quoteId: budgetQuoteId, validForDays: 14 }))
+      expect(resolveRes.status).toBe(503)
+      expect(quote.status).toBe('draft')
+      expect(mockReportError).toHaveBeenCalledWith(resolveFailure, {
+        module: 'sales',
+        code: 'sales.quote_budget_failed',
+      })
       expect(sendEmail).not.toHaveBeenCalled()
     })
 
@@ -1325,6 +1340,7 @@ describe('send - commits send-state before email delivery (fix: #2336, supersede
   beforeEach(async () => {
     jest.clearAllMocks()
     externalEmailBudgetAvailable = true
+    externalEmailBudgetResolveError = null
     mockReserveExternalEmailBudget.mockResolvedValue(null)
     mockEm.fork.mockReturnValue(mockEm)
     mockEm.transactional = jest.fn(async (callback: (trx: any) => Promise<unknown>) => callback(mockEm)) as any

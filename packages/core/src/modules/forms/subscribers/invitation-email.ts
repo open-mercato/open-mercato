@@ -196,18 +196,22 @@ export default async function handleInvitationSent(
 
   const recipientEmail = invitation.recipientEmail?.trim() ?? null
   if (recipientEmail && payload.budgetReserved !== true) {
-    const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
     const rawSubject = invitation.createdBy && uuidSchema.safeParse(invitation.createdBy).success
       ? invitation.createdBy
       : uuidSchema.safeParse(tenantId).success
         ? tenantId
         : null
-    if (!budget || !rawSubject) {
+    if (!rawSubject) {
       await recordInvitationError(em, invitation, 'external email budget unavailable')
       return
     }
     let budgetResponse: Response | null
     try {
+      const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+      if (!budget) {
+        await recordInvitationError(em, invitation, 'external email budget unavailable')
+        return
+      }
       budgetResponse = await budget.reserve({ tenantId, userId: rawSubject }, recipientEmail)
     } catch (error) {
       logger.error('forms.invitation-email.externalEmailBudget failed', { err: error, invitationId: invitation.id })

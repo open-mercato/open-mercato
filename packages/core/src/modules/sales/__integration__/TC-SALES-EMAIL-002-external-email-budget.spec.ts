@@ -72,10 +72,6 @@ test.describe('TC-SALES-EMAIL-002: quote send enforces external email budget', (
     }
 
     await fixture.setDailyLimit(2)
-    await apiRequest(request, 'POST', '/api/configs/cache', {
-      token: actorToken,
-      data: { action: 'purgeAll' },
-    })
   })
 
   test.afterEach(async ({ request }) => {
@@ -104,7 +100,11 @@ test.describe('TC-SALES-EMAIL-002: quote send enforces external email budget', (
 
     const createFirst = await apiRequest(request, 'POST', '/api/sales/quotes', {
       token: actorToken,
-      data: { currencyCode: 'USD', metadata: { customerEmail: primaryEmail } },
+      data: {
+        quoteNumber: `SQ-BUDGET-1-${stamp}`,
+        currencyCode: 'USD',
+        metadata: { customerEmail: primaryEmail },
+      },
     })
     expect(createFirst.status()).toBe(201)
     const firstQuoteId = (await readJsonSafe<{ id?: string }>(createFirst))?.id
@@ -151,7 +151,11 @@ test.describe('TC-SALES-EMAIL-002: quote send enforces external email budget', (
     // 3. A second quote to a 3rd external recipient fails with 429 and stays unsent.
     const createSecond = await apiRequest(request, 'POST', '/api/sales/quotes', {
       token: actorToken,
-      data: { currencyCode: 'USD', metadata: { customerEmail: extraEmail } },
+      data: {
+        quoteNumber: `SQ-BUDGET-2-${stamp}`,
+        currencyCode: 'USD',
+        metadata: { customerEmail: extraEmail },
+      },
     })
     expect(createSecond.status()).toBe(201)
     const secondQuoteId = (await readJsonSafe<{ id?: string }>(createSecond))?.id

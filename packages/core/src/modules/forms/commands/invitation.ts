@@ -11,7 +11,7 @@ import {
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   EXTERNAL_EMAIL_BUDGET_SERVICE,
@@ -59,9 +59,8 @@ async function reserveInvitationExternalEmailBudget(
   tenantId: string,
   recipients: string | readonly string[],
 ): Promise<void> {
-  const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
   const userId = resolveExternalEmailBudgetSubject(ctx)
-  if (!budget || !userId) {
+  if (!userId) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(503, {
       error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
@@ -70,8 +69,16 @@ async function reserveInvitationExternalEmailBudget(
 
   let budgetResponse: Response | null
   try {
+    const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    if (!budget) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(503, {
+        error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK),
+      })
+    }
     budgetResponse = await budget.reserve({ tenantId, userId }, recipients)
   } catch (error) {
+    if (isCrudHttpError(error)) throw error
     logger.error('forms.invitation.externalEmailBudget failed', { err: error, tenantId })
     try {
       getTelemetryRuntime()?.reportError(error, {
@@ -272,6 +279,17 @@ const createInvitationCommand: CommandHandler<FormInvitationCreateCommandInput, 
         try {
           await reserveInvitationExternalEmailBudget(ctx, parsed.tenantId, email)
         } catch (error) {
+          if (!isCrudHttpError(error)) {
+            logger.error('forms.invitation.duplicateSendBudget failed', { err: error, invitationId: entry.invitation.id })
+            try {
+              getTelemetryRuntime()?.reportError(error, {
+                module: 'forms',
+                code: 'forms.invitation_email_budget_failed',
+              })
+            } catch (reportError) {
+              logger.warn('forms.invitation.duplicateSendBudget report failed', { err: reportError })
+            }
+          }
           const message = error instanceof Error ? error.message : String(error)
           await recordInvitationError(em, entry.invitation, message)
           continue

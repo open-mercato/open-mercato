@@ -322,6 +322,27 @@ describe('forms invitation e-mail (RL-11 & #14952)', () => {
       ).rejects.toMatchObject({ status: 503 })
       expect(em.create).not.toHaveBeenCalled()
       expect(sendEmailMock).not.toHaveBeenCalled()
+
+      // Container resolution error (e.g. broken nested DI dependency) also fails closed with 503.
+      const brokenCtx = buildCommandContext(em)
+      ;(brokenCtx.container as { resolve: (name: string) => unknown }).resolve = (name: string) => {
+        if (name === 'em') return em
+        if (name === 'externalEmailBudget') throw new Error('broken nested dependency')
+        return undefined
+      }
+      await expect(
+        createInvitationCommand.execute(
+          {
+            tenantId,
+            organizationId,
+            distributionId,
+            recipients: [{ email: 'broken@example.test' }],
+          },
+          brokenCtx,
+        ),
+      ).rejects.toMatchObject({ status: 503 })
+      expect(em.create).not.toHaveBeenCalled()
+      expect(sendEmailMock).not.toHaveBeenCalled()
     })
 
     it('uses API key keyId/userId UUID and fails closed on non-UUID subject', async () => {
