@@ -246,7 +246,44 @@ describe('progress jobs route', () => {
   it('does not fall back to raw home auth.orgId when "All organizations" is selected', async () => {
     mockGetAuthFromRequest.mockResolvedValue({
       sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      isSuperAdmin: true,
+    })
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_org=__all__',
+      },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockResolveForRequest).toHaveBeenCalledTimes(1)
+    expect(mockCreateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'export' }),
+      {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: null,
+        userId: 'superadmin-1',
+      },
+    )
+  })
+
+  it('does not default to home organization when a superadmin switched to another tenant without an org cookie', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
       tenantId: 'tenant-2',
+      actorTenantId: 'tenant-1',
       orgId: 'tenant-1-home-org',
       isSuperAdmin: true,
     })
@@ -259,6 +296,100 @@ describe('progress jobs route', () => {
 
     const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
       method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_tenant=tenant-2',
+      },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockResolveForRequest).toHaveBeenCalledTimes(1)
+    expect(mockCreateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'export' }),
+      {
+        tenantId: 'tenant-2',
+        organizationId: null,
+        organizationIds: null,
+        userId: 'superadmin-1',
+      },
+    )
+  })
+
+  it.each([
+    ['absent om_selected_org cookie', undefined],
+    ['blank om_selected_org cookie', 'om_selected_org='],
+  ])('targets the verified home organization for a same-tenant superadmin with %s', async (_label, cookie) => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: cookie ? null : 'org-1',
+      ...(cookie ? { actorOrgId: 'org-1' } : {}),
+      isSuperAdmin: true,
+    })
+    mockResolveForRequest
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: null,
+      })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cookie ? { cookie } : {}),
+      },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockResolveForRequest).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      tenantId: 'tenant-1',
+      selectedId: 'org-1',
+    }))
+    expect(mockCreateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'export' }),
+      {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        organizationIds: ['org-1'],
+        userId: 'superadmin-1',
+      },
+    )
+  })
+
+  it('keeps organizationId=null when the superadmin home organization cannot be verified in the tenant', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: 'deleted-home-org',
+      isSuperAdmin: true,
+    })
+    mockResolveForRequest
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: [],
+        allowedIds: null,
+        selectionRejected: true,
+      })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
     }))
@@ -267,7 +398,7 @@ describe('progress jobs route', () => {
     expect(mockCreateJob).toHaveBeenCalledWith(
       expect.objectContaining({ jobType: 'export' }),
       {
-        tenantId: 'tenant-2',
+        tenantId: 'tenant-1',
         organizationId: null,
         organizationIds: null,
         userId: 'superadmin-1',

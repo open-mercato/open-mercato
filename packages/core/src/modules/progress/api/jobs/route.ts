@@ -18,6 +18,7 @@ import { buildProgressOrganizationFilter } from '../../lib/organizationScope'
 import {
   hasReadableProgressScope,
   hasWritableProgressScope,
+  resolveProgressCreateScope,
   resolveProgressRequestScope,
 } from '../requestScope'
 
@@ -197,7 +198,7 @@ export async function POST(req: Request) {
 
     const container = await createRequestContainer()
     const progressService = container.resolve('progressService') as import('../../lib/progressService').ProgressService
-    const scope = await resolveProgressRequestScope(container, auth, req)
+    const scope = await resolveProgressCreateScope(container, auth, req)
     if (hasDeniedOrEmptyAllowedScope(scope)) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }

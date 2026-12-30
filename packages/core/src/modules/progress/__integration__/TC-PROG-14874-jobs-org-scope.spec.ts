@@ -117,9 +117,48 @@ test.describe('TC-PROG-14874: progress jobs authorized organization scope', () =
       expect(homeAllDetail?.organizationId, 'All organizations creation must store organizationId=null, never home auth.orgId').toBeNull()
       if (superadminHomeOrgId) {
         expect(homeAllDetail?.organizationId).not.toBe(superadminHomeOrgId)
+
+        // --- Scenario A2: Cold-start superadmin in home tenant with NO om_selected_org cookie ---
+        // Mirrors #11834 (`makeCrudRoute` / `OrganizationSwitcher`): before the switcher writes
+        // `om_selected_org=<homeOrg>`, a same-tenant create lands in the verified home org so
+        // subsequent PUT/DELETE requests arriving with `om_selected_org=<homeOrg>` succeed.
+        const coldHomeJobType = `qa-prog-14874-cold-home-${suffix}`
+        const coldCreateRes = await apiRequest(request, 'POST', '/api/progress/jobs', {
+          token: superadminToken,
+          data: {
+            jobType: coldHomeJobType,
+            name: `QA Prog 14874 Cold Home ${suffix}`,
+            totalCount: 10,
+            cancellable: true,
+          },
+        })
+        expect(coldCreateRes.status(), 'cold-start same-tenant superadmin POST should return 201').toBe(201)
+        const coldJobId = expectId((await readJsonSafe<{ id?: string }>(coldCreateRes))?.id, 'cold-start job id')
+        const homeOrgCookie = tenantSelectedOrgCookie(homeTenantId, superadminHomeOrgId)
+        createdJobs.push({ id: coldJobId, cookie: homeOrgCookie })
+
+        const coldDetailRes = await apiRequest(request, 'GET', `/api/progress/jobs/${coldJobId}`, {
+          token: superadminToken,
+          headers: { Cookie: homeOrgCookie },
+        })
+        expect(coldDetailRes.status(), 'cold-start job must be readable once switcher selects home org').toBe(200)
+        expect((await readJsonSafe<JobDetail>(coldDetailRes))?.organizationId).toBe(superadminHomeOrgId)
+
+        const coldUpdateRes = await apiRequest(request, 'PUT', `/api/progress/jobs/${coldJobId}`, {
+          token: superadminToken,
+          headers: { Cookie: homeOrgCookie },
+          data: { processedCount: 5, totalCount: 10, progressPercent: 50 },
+        })
+        expect(coldUpdateRes.status(), 'cold-start job must be updatable once switcher selects home org').toBe(200)
+
+        const coldCancelRes = await apiRequest(request, 'DELETE', `/api/progress/jobs/${coldJobId}`, {
+          token: superadminToken,
+          headers: { Cookie: homeOrgCookie },
+        })
+        expect(coldCancelRes.status(), 'cold-start job must be cancellable once switcher selects home org').toBe(200)
       }
 
-      // --- Scenario B: Superadmin viewing Tenant 2 under "All organizations" -> no cross-tenant home orgId leak ---
+      // --- Scenario B: Superadmin viewing Tenant 2 under "All organizations" (and with no org cookie) -> no cross-tenant home orgId leak ---
       const foreignAllOrgsCookie = tenantAllOrgsCookie(foreignTenantId)
       const foreignAllJobType = `qa-prog-14874-t2-all-${suffix}`
       const createForeignAllRes = await apiRequest(request, 'POST', '/api/progress/jobs', {
@@ -150,6 +189,30 @@ test.describe('TC-PROG-14874: progress jobs authorized organization scope', () =
       expect(foreignRow, 'job created in tenant 2 should appear in tenant 2 list').toBeDefined()
       expect(foreignRow?.tenantId).toBe(foreignTenantId)
       expect(foreignRow?.organizationId, 'cross-tenant job must have organizationId=null, never Tenant 1 auth.orgId').toBeNull()
+
+      const foreignNoOrgCookie = `om_selected_tenant=${encodeURIComponent(foreignTenantId)}`
+      const foreignNoOrgJobType = `qa-prog-14874-t2-noorg-${suffix}`
+      const createForeignNoOrgRes = await apiRequest(request, 'POST', '/api/progress/jobs', {
+        token: superadminToken,
+        headers: { Cookie: foreignNoOrgCookie },
+        data: {
+          jobType: foreignNoOrgJobType,
+          name: `QA Prog 14874 Tenant 2 NoOrg ${suffix}`,
+          cancellable: true,
+        },
+      })
+      expect(createForeignNoOrgRes.status(), 'superadmin cross-tenant creation with no org cookie should return 201').toBe(201)
+      const foreignNoOrgJobId = expectId((await readJsonSafe<{ id?: string }>(createForeignNoOrgRes))?.id, 'tenant-2 no-org job id')
+      createdJobs.push({ id: foreignNoOrgJobId, cookie: foreignAllOrgsCookie })
+
+      const foreignNoOrgDetailRes = await apiRequest(request, 'GET', `/api/progress/jobs/${foreignNoOrgJobId}`, {
+        token: superadminToken,
+        headers: { Cookie: foreignAllOrgsCookie },
+      })
+      expect(foreignNoOrgDetailRes.status()).toBe(200)
+      const foreignNoOrgDetail = await readJsonSafe<JobDetail>(foreignNoOrgDetailRes)
+      expect(foreignNoOrgDetail?.tenantId).toBe(foreignTenantId)
+      expect(foreignNoOrgDetail?.organizationId, 'cross-tenant no-org-cookie job must store organizationId=null, never Tenant 1 home orgId').toBeNull()
 
       // --- Scenario C: Stale/nonexistent om_selected_org -> 422 organization_selection_invalid ---
       const staleOrgId = randomUUID()
