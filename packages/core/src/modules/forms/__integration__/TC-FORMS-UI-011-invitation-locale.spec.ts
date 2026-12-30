@@ -11,6 +11,10 @@ import {
   deleteFormIfExists,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 const polish = JSON.parse(readFileSync(new URL('../i18n/pl.json', import.meta.url), 'utf8')) as Record<string, string>
 
 /**

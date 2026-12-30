@@ -18,6 +18,10 @@ import {
   uniqueClientIp,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 /**
  * TC-FORMS-INV-012: unknown, revoked and unusable invitation tokens are all
  * refused, and none of them mints an access token.

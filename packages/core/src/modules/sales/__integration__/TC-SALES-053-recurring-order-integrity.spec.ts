@@ -11,6 +11,10 @@ import {
   undoOk,
 } from '@open-mercato/core/helpers/integration/undoHarness'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 /**
  * TC-SALES-053 — recurring order state integrity (spec 2026-10-21-sales-recurring-orders, R7/R10).
  *

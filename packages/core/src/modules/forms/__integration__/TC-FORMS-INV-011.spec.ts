@@ -20,6 +20,10 @@ import {
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 /**
  * TC-FORMS-INV-011: a personal invitation token is redeemable end to end, and the
  * invitation's own status tracks the run.

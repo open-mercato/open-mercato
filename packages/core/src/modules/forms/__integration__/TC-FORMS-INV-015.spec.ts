@@ -28,6 +28,10 @@ import {
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 /**
  * TC-FORMS-INV-015: revoking an invitation ends the access tokens already minted for it.
  *

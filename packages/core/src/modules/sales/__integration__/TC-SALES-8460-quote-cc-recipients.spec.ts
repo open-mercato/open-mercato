@@ -35,7 +35,7 @@ import {
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 
-export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
+export const integrationMeta = { dependsOnModules: ['sales', 'customers', 'messages', 'configs'] }
 
 const QUOTE_LINK_PATTERN = /\/quote\//
 

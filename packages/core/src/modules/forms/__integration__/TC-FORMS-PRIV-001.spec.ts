@@ -26,6 +26,10 @@ import {
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 type ErasurePreviewResponse = {
   canApply: boolean
   planHash: string

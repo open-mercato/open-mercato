@@ -24,7 +24,7 @@ import {
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['customers'],
+  dependsOnModules: ['customers', 'messages', 'configs'],
 }
 
 function extractQuoteToken(body: unknown): string {

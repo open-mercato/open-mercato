@@ -15,6 +15,10 @@ import { seedSystemEmailChannel, deleteChannelIfExists } from '@open-mercato/cor
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import type { QuoteValiditySettings } from '../data/validators'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 const settingsPath = '/api/sales/settings/quote-validity'
 const versionHeader = 'x-om-ext-optimistic-lock-expected-updated-at'
 

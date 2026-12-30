@@ -6,6 +6,10 @@ import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integratio
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
+
 /**
  * TC-SALES-045 — recurrence on quotes and orders (spec 2026-10-21-sales-recurring-orders, phase 1).
  *

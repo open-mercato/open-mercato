@@ -16,7 +16,7 @@ import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integra
 import { expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'directory', 'forms', 'dictionaries', 'wms', 'staff', 'sales'],
+  dependsOnModules: ['auth', 'directory', 'forms', 'dictionaries', 'wms', 'staff', 'sales', 'messages', 'configs'],
 }
 
 async function createDistributionWithInvitationInOrg(

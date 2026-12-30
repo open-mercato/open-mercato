@@ -26,7 +26,7 @@ import {
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
-export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
+export const integrationMeta = { dependsOnModules: ['sales', 'customers', 'messages', 'configs'] }
 
 async function openSendAction(page: Page): Promise<Locator> {
   const sendAction = page.getByRole('menuitem', { name: 'Send to customer', exact: true })

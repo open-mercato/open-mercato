@@ -15,7 +15,7 @@ import {
 } from '@open-mercato/core/helpers/integration/formsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['forms'],
+  dependsOnModules: ['forms', 'messages', 'configs'],
 }
 
 const STAFF_ONLY_LABEL = 'Internal Underwriting Triage Note'
