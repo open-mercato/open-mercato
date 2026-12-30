@@ -201,9 +201,10 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(fs.existsSync(path.join(reportDir, 'junit.xml'))).toBe(true)
   })
 
-  it('narrows a pass to exit 1 when the pass score is below --min-pass-score', async () => {
+  it('narrows a pass to exit 1 when the pass score is below --min-pass-score and forwards minPassScore on pinned runs', async () => {
     mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 0.7 }))
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0.8'])).toBe(1)
+    expect(mockRunEvalGate.mock.calls[0]?.[1]).toMatchObject({ minPassScore: 0.8 })
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0.7'])).toBeUndefined()
     mockRunEvalGate.mockResolvedValue(gateResult({ passScore: null }))
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0'])).toBe(1)

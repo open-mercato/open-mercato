@@ -83,10 +83,10 @@ export function formatEvalSetFileIssues(issues: ReadonlyArray<EvalSetFileIssue>)
 }
 
 /**
- * The file format refuses `gate` on `llm_judge` assertions (files run in CI,
- * where `judgeMayGate` is false), but database rows may carry it for manual
- * workbench runs. Export downgrades those assertions to
- * `warn` and returns their keys so the caller can say so.
+ * Optional helper for callers that explicitly want to downgrade `llm_judge`
+ * assertions with `severity: 'gate'` to `'warn'`. Eval-set files now accept
+ * and preserve `severity: 'gate'` on `llm_judge` assertions (runtime still
+ * enforces `judgeMayGate: false` unless explicitly opted in).
  */
 export function downgradeJudgeGateAssertions(file: EvalSetFile): { file: EvalSetFile; downgradedKeys: string[] } {
   const downgradedKeys: string[] = []

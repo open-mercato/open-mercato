@@ -389,7 +389,7 @@ function JudgeTelemetryRow({ evidence }: { evidence: unknown }) {
   const hasTokens = telemetry.inputTokens != null || telemetry.outputTokens != null
   const hasReasoning = telemetry.reasoningTokens != null && telemetry.reasoningTokens > 0
   return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
       {telemetry.model ? (
         <span className="font-mono">
           {t('agent_orchestrator.evalRuns.detail.judgeModel', undefined, { model: telemetry.model })}
@@ -793,7 +793,7 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                     </span>
                   ) : null}
                   {run.minPassScore != null ? (
-                    <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 text-xs tabular-nums text-muted-foreground">
+                    <span className="rounded-md border border-border bg-muted px-2 py-1 text-xs tabular-nums text-muted-foreground">
                       {t('agent_orchestrator.evalRuns.detail.minPassScore', undefined, {
                         value: formatPassScore(run.minPassScore) ?? '—',
                       })}

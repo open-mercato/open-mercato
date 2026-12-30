@@ -151,10 +151,10 @@ export function mergeAgentAssertions(
   ownRows: ReadonlyArray<AssertionRow>,
   wildcardRows: ReadonlyArray<AssertionRow>,
 ): AssertionRow[] {
-  const activeWildcardGateKeys = new Set<string>()
+  const activeWildcardGates = new Map<string, AssertionRow>()
   for (const row of wildcardRows) {
     if (row.enabled && row.severity === 'gate' && row.key) {
-      activeWildcardGateKeys.add(row.key)
+      activeWildcardGates.set(row.key, row)
     }
   }
 
@@ -162,10 +162,22 @@ export function mergeAgentAssertions(
   for (const row of ownRows) {
     const dedupeKey = row.key || row.id
     if (byKey.has(dedupeKey)) continue
+    const activeWildcardGate = row.key ? activeWildcardGates.get(row.key) : undefined
+    // Mirror `resolveEffectiveAssertions`: an agent-scoped shadow cannot disable
+    // or weaken an active wildcard `gate`, so display the enforced wildcard gate
+    // rather than an inactive/weakened shadow row.
+    if (activeWildcardGate && (!row.enabled || row.severity !== 'gate')) {
+      byKey.set(dedupeKey, {
+        ...activeWildcardGate,
+        wildcard: true,
+        protectedByWildcardGate: true,
+      })
+      continue
+    }
     byKey.set(dedupeKey, {
       ...row,
       wildcard: false,
-      protectedByWildcardGate: Boolean(row.key && activeWildcardGateKeys.has(row.key)),
+      protectedByWildcardGate: Boolean(activeWildcardGate),
     })
   }
   for (const row of wildcardRows) {
@@ -174,7 +186,7 @@ export function mergeAgentAssertions(
     byKey.set(dedupeKey, {
       ...row,
       wildcard: true,
-      protectedByWildcardGate: Boolean(row.key && activeWildcardGateKeys.has(row.key)),
+      protectedByWildcardGate: Boolean(row.key && activeWildcardGates.has(row.key)),
     })
   }
   return Array.from(byKey.values())

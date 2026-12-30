@@ -486,4 +486,47 @@ describe('replayed judge linkage', () => {
       errorMessage: '[internal] mock_required_unused: must-call',
     })
   })
+
+  it('flushes each judge verdict inside runtime audit write scope before invoking onVerdict so partial multi-judge failure stays clean', async () => {
+    const { em, storeFor } = createFakeEm(
+      new Map<unknown, Row[]>([
+        [AgentRun, [agentRun('run-1')]],
+        [AgentEvalAssertion, [judgeAssertion('faithfulness', 'gate'), judgeAssertion('tone', 'gate')]],
+        [AgentEvalSuiteRun, [{ id: 'suite-1', ...SCOPE, judgeMayGate: true }]],
+        [AgentEvalCaseRun, [{ ...caseRun('cr-1', 'suite-1', 'pending'), evalCaseId: 'case-1', trialIndex: 0 }]],
+        [
+          AgentEvalCase,
+          [{ id: 'case-1', ...SCOPE, deletedAt: null, agentDefinitionId: 'agent-a', input: { question: 'q' }, expected: null, assertions: null }],
+        ],
+      ]),
+    )
+    let flushCount = 0
+    const origFlush = em.flush.bind(em)
+    em.flush = jest.fn(async () => {
+      flushCount += 1
+      await origFlush()
+    })
+    let flushesAtOnVerdict = -1
+    const judge = jest.fn<ReturnType<JudgeFn>, Parameters<JudgeFn>>()
+      .mockResolvedValueOnce({ passed: false, score: 0.25, feedback: 'first failed' })
+      .mockRejectedValueOnce(new Error('second judge boom'))
+
+    await expect(
+      runLlmJudgeForRun(em, SCOPE, 'run-1', judge, { judgeMayGate: true }, {
+        evalCaseRunId: 'cr-1',
+        onVerdict: () => {
+          flushesAtOnVerdict = flushCount
+        },
+      }),
+    ).rejects.toThrow('second judge boom')
+
+    expect(flushesAtOnVerdict).toBe(1)
+    expect(storeFor(AgentEvalResult)).toHaveLength(1)
+    expect(storeFor(AgentEvalResult)[0]).toMatchObject({
+      assertionKey: 'faithfulness',
+      severity: 'gate',
+      passed: false,
+      score: 0.25,
+    })
+  })
 })

@@ -89,6 +89,20 @@ describe('list_recall scorer', () => {
     expect(nestedKey).toMatchObject({ passed: true, score: 1 })
   })
 
+  it('does not false-positive when keyField is missing on both actual and expected items', () => {
+    const actualOutput = { findings: [{ clauseId: 'CL-1' }, { clauseId: 'CL-2' }] }
+    const expected = { findings: [{ clauseId: 'CL-99' }] }
+    const verdict = runScorer('list_recall', runView({ output: actualOutput }), expected, {
+      path: 'findings',
+      keyField: 'clause_id',
+    })
+    expect(verdict).toMatchObject({
+      passed: false,
+      score: 0,
+      evidence: { recall: 0, matched: 0, total: 1, missing: [{ clauseId: 'CL-99' }] },
+    })
+  })
+
   it('matches plain objects via subset match when keyField is omitted', () => {
     const actualOutput = {
       items: [

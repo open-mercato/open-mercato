@@ -901,6 +901,7 @@ const evalGate: ModuleCli = {
         repeatCount,
         scope,
         triggeredBy: operator.value ?? EVAL_CLI_SENTINEL_OPERATOR,
+        ...(minPassScore !== undefined && (casesFile || snapshot || evalSetVersion) ? { minPassScore } : {}),
         ...(allowJudgeGate ? { allowJudgeGate: true } : {}),
         ...(callSettings.value ? { callSettings: callSettings.value } : {}),
         ...(toolFixtures.options ? { toolFixtures: toolFixtures.options } : {}),

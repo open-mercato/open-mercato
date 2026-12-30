@@ -736,8 +736,9 @@ async function runCase(
       // ingest never let a stochastic verdict move a gate. Best-effort — a judge
       // failure must not fail an otherwise scored case.
       try {
+        const judgeEm = typeof em.fork === 'function' ? em.fork() : em
         await runLlmJudgeForRun(
-          em,
+          judgeEm,
           scope,
           topLevelRunId,
           createModelJudge(container),

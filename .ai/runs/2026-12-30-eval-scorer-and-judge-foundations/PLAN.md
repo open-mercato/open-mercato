@@ -22,6 +22,7 @@
 | 2 | 2.2 | Wire LLM judge case gating, baseline regressions, and opt-in CI/CLI gate | dispatch | done | e0b9720a4df |
 | 2 | 2.3 | Capture LLM judge token, cost, and span telemetry with eval run UI display | dispatch | done | be18f919e5b |
 | 2 | 2.4 | Add upgrade note and verify end-to-end eval scorer and judge integration coverage | inline | done | b55ec932490 |
+| 2 | 2.4-review-fix | Address code review findings (list_recall missing keyField, judge flush isolation, DS spacing, data-exit, CLI minPassScore) | inline | done | 7fcae33d969 |
 
 ## Goal
 

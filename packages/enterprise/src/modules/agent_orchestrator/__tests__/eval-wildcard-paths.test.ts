@@ -138,6 +138,16 @@ describe('eval path resolvers — wildcard & safety', () => {
       expect(resolvePath(data, badPath)).toBeNull()
     }
   })
+
+  it('does not leak inherited Object.prototype properties such as hasOwnProperty', () => {
+    const data = { items: [{ id: 1 }] }
+    expect(resolvePath(data, 'hasOwnProperty')).toBeNull()
+    expect(resolvePathAll(data, 'hasOwnProperty')).toEqual([])
+    expect(resolvePath(data, 'items[*].hasOwnProperty')).toEqual([])
+    expect(resolvePathAll(data, 'items[*].hasOwnProperty')).toEqual([])
+    expect(resolvePath(data, 'toString')).toBeNull()
+    expect(resolvePath(data, 'items[*].toString')).toEqual([])
+  })
 })
 
 describe('eval text scorers — wildcard & fixed-index paths', () => {

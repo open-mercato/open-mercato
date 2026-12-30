@@ -383,10 +383,17 @@ function listItemMatches(
   caseInsensitive: boolean,
 ): boolean {
   if (keyField) {
-    return listValuesEqual(
-      resolvePath(actualItem, keyField),
-      resolvePath(expectedItem, keyField),
-      caseInsensitive,
+    const actualMatches = resolvePathAll(actualItem, keyField)
+    const expectedMatches = resolvePathAll(expectedItem, keyField)
+    if (!actualMatches.length || !expectedMatches.length) return false
+    if (!hasWildcardPath(keyField)) {
+      return listValuesEqual(actualMatches[0]?.value ?? null, expectedMatches[0]?.value ?? null, caseInsensitive)
+    }
+    return (
+      actualMatches.length === expectedMatches.length &&
+      actualMatches.every((match, index) =>
+        listValuesEqual(match.value, expectedMatches[index]?.value ?? null, caseInsensitive),
+      )
     )
   }
   if (expectedItem !== null && typeof expectedItem === 'object' && !Array.isArray(expectedItem)) {

@@ -383,6 +383,7 @@ export async function runLlmJudgeForRun(
 
   let judged = 0
   let skipped = 0
+  let hasPendingFlush = false
   for (const assertion of targets) {
     if (alreadyJudged.has(assertion.id)) {
       skipped += 1
@@ -406,6 +407,7 @@ export async function runLlmJudgeForRun(
           evidence: { reason: assertion.skipReason ?? 'invalid_config' },
         }),
       )
+      hasPendingFlush = true
       skipped += 1
       continue
     }
@@ -460,6 +462,12 @@ export async function runLlmJudgeForRun(
         )
       }
     }
+    // Flush each judged assertion inside the runtime audit write scope BEFORE
+    // reporting the verdict to callers: if a subsequent judge throws, no dirty
+    // AgentEvalResult/AgentSpan remains pending on the EM and callers only see
+    // verdicts that actually committed.
+    await withRuntimeAuditWrite(() => em.flush())
+    hasPendingFlush = false
     linkage?.onVerdict?.({
       assertionId: assertion.id,
       assertionKey: assertion.key,
@@ -469,7 +477,9 @@ export async function runLlmJudgeForRun(
     })
     judged += 1
   }
-  await withRuntimeAuditWrite(() => em.flush())
+  if (hasPendingFlush) {
+    await withRuntimeAuditWrite(() => em.flush())
+  }
 
   return { judged, skipped }
 }

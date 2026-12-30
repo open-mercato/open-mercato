@@ -175,6 +175,36 @@ describe('wildcard assertion shadow merge and toggle helpers (G24)', () => {
     ])
   })
 
+  it('displays the enforced active wildcard gate when a weakening or disabled agent shadow shares its key', () => {
+    const disabledOwnShadow = makeRow({
+      id: 'own-disabled',
+      key: 'output_present',
+      appliesTo: AGENT_ID,
+      severity: 'gate',
+      wildcard: false,
+      enabled: false,
+    })
+    const activeWildGate = makeRow({
+      id: 'wild-gate',
+      key: 'output_present',
+      appliesTo: '*',
+      severity: 'gate',
+      wildcard: true,
+      enabled: true,
+    })
+
+    const merged = mergeAgentAssertions([disabledOwnShadow], [activeWildGate])
+    expect(merged).toHaveLength(1)
+    expect(merged[0]).toMatchObject({
+      id: 'wild-gate',
+      appliesTo: '*',
+      enabled: true,
+      severity: 'gate',
+      wildcard: true,
+      protectedByWildcardGate: true,
+    })
+  })
+
   it('blocks disabling an active wildcard gate or an active shadow protected by a wildcard gate', () => {
     const activeWildGate = makeRow({
       id: 'wild-gate',
