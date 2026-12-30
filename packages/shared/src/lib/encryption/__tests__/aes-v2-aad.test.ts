@@ -11,6 +11,7 @@ import {
   isRotationCiphertextShape,
   looksLikeEncryptedPayload,
   parseEncryptedPayload,
+  TenantDataEncryptionError,
   TenantDataEncryptionErrorCode,
   type AesGcmAadContext,
 } from '../aes'
@@ -154,5 +155,30 @@ describe('AES-GCM v2 envelope with AAD and keyId (#14953, #13080)', () => {
       .toThrow(expect.objectContaining({ code: TenantDataEncryptionErrorCode.MALFORMED_PAYLOAD }))
     expect(() => encryptWithAesGcm('x', key, { version: 'v2', keyId: 'bad:id' }))
       .toThrow(expect.objectContaining({ code: TenantDataEncryptionErrorCode.MALFORMED_PAYLOAD }))
+  })
+
+  it('enforces strict base64 symmetry to block space-smuggling bypasses and URN false positives', () => {
+    const aad = { tenantId: 't-1', entityId: 'customers:customer_entity', field: 'description', recordId: null }
+    const v2 = encryptWithAesGcm('victim-secret', key, { version: 'v2', aad }).value
+    const v1 = encryptWithAesGcm('victim-v1', key).value
+    const partsV2 = v2.split(':')
+    const smuggledV2 = `${partsV2[0]}:${partsV2[1]} :${partsV2[2]}:${partsV2[3]}:v2`
+    const partsV1 = v1.split(':')
+    const smuggledV1 = `${partsV1[0]} :${partsV1[1]}:${partsV1[2]}:v1`
+
+    expect(isEncryptedPayloadShape(smuggledV2)).toBe(false)
+    expect(decryptWithAesGcm(smuggledV2, key, { aad })).toBeNull()
+    expect(() => decryptWithAesGcmStrict(smuggledV2, key, { aad })).toThrow(TenantDataEncryptionError)
+
+    expect(isEncryptedPayloadShape(smuggledV1)).toBe(false)
+    expect(decryptWithAesGcm(smuggledV1, key)).toBeNull()
+    expect(() => decryptWithAesGcmStrict(smuggledV1, key)).toThrow(TenantDataEncryptionError)
+
+    // Non-base64 colon-delimited URNs must not false-positive as v1 envelopes
+    expect(isEncryptedPayloadShape('arn-aws-services-01:resource-group:account-identifier-12345:v1')).toBe(false)
+    expect(buildEncryptionAad({ tenantId: 'T', entityId: 'E', field: 'Email', recordId: 'r1' }))
+      .toBe(buildEncryptionAad({ tenantId: 't', entityId: 'e', field: 'email', recordId: 'r1' }))
+    expect(buildEncryptionAad({ tenantId: 'T', entityId: 'E', field: 'userID', recordId: 'r1' }))
+      .toBe(buildEncryptionAad({ tenantId: 't', entityId: 'e', field: 'user_id', recordId: 'r1' }))
   })
 })

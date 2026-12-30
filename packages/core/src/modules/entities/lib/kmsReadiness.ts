@@ -875,7 +875,25 @@ export async function runKmsReadinessCheck(options: KmsReadinessRunOptions): Pro
               recordId: params.recordId ?? null,
             }
           : null
-        const outcome = await classifySingle(params.keyId, strValue, params.derivedCopy, aadContext)
+        let outcome = await classifySingle(params.keyId, strValue, params.derivedCopy, aadContext)
+        if (
+          outcome.cls === 'neither'
+          && aadContext
+          && (
+            params.entityId === 'customers:customer_person_profile'
+            || params.entityId === 'customers:customer_company_profile'
+          )
+        ) {
+          const customerEntityOutcome = await classifySingle(
+            params.keyId,
+            strValue,
+            params.derivedCopy,
+            { ...aadContext, entityId: 'customers:customer_entity' },
+          )
+          if (customerEntityOutcome.cls !== 'neither') {
+            outcome = customerEntityOutcome
+          }
+        }
         recordBucket(params.keyId, params.store, params.entityId, outcome.cls)
         if (params.onClassified) {
           await params.onClassified(outcome.cls, path, outcome)

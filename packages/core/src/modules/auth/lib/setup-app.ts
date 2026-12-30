@@ -520,8 +520,9 @@ export async function setupInitialTenant(
           const resolvedPasswordHash = provisionDisabled ? null : (base.passwordHash ?? passwordHash)
           let user = await findOneWithDecryption(tem, User, { email: base.email, tenantId, organizationId, deletedAt: null }, {}, { tenantId, organizationId })
           const confirm = provisionDisabled ? false : (primaryUser.confirm ?? true)
+          const userId = user?.id ?? randomUUID()
           const encryptedPayload = encryptionService
-            ? await encryptionService.encryptEntityPayload('auth:user', { email: base.email }, tenantId, organizationId)
+            ? await encryptionService.encryptEntityPayload('auth:user', { id: userId, email: base.email }, tenantId, organizationId, { recordId: userId })
             : { email: base.email, emailHash: computeEmailHash(base.email) }
           if (user) {
             user.passwordHash = resolvedPasswordHash
@@ -541,6 +542,7 @@ export async function setupInitialTenant(
             userSnapshots.push({ user, roles: base.roles, created: false, generatedPassword: provisionDisabled ? null : (base.generatedPassword ?? null) })
           } else {
             user = tem.create(User, {
+              id: userId,
               email: (encryptedPayload as any).email ?? base.email,
               emailHash: isTenantDataEncryptionEnabled() ? (encryptedPayload as any).emailHash ?? computeEmailHash(base.email) : undefined,
               passwordHash: resolvedPasswordHash,

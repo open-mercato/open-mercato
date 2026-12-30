@@ -1259,6 +1259,12 @@ export class BasicQueryEngine implements QueryEngine {
       && !requestedFields.includes('tenantId')
       && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
       && await this.columnExists(table, 'tenant_id')
+    const injectsIdForDecrypt =
+      encryptionService != null
+      && requestedFields != null
+      && !requestedFields.includes('id')
+      && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+      && await this.columnExists(table, 'id')
 
     const tenantId = opts.tenantId
     const sanitize = (s: string) => s.replace(/[^a-zA-Z0-9_]/g, '_')
@@ -1421,6 +1427,7 @@ export class BasicQueryEngine implements QueryEngine {
           for (const field of encryptedSortFields) cols.add(field)
         }
         if (injectsTenantIdForDecrypt) cols.add('tenant_id')
+        if (injectsIdForDecrypt) cols.add('id')
         for (const c of cols) {
           // Qualify and alias to base names to avoid ambiguity
           q = q.select(sql.ref(qualify(c)).as(c))
@@ -2162,6 +2169,9 @@ export class BasicQueryEngine implements QueryEngine {
 
     if (injectsTenantIdForDecrypt) {
       for (const row of pagedItems) delete row.tenant_id
+    }
+    if (injectsIdForDecrypt) {
+      for (const row of pagedItems) delete row.id
     }
 
     const items = pagedItems as unknown as T[]

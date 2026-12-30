@@ -1398,6 +1398,12 @@ export class HybridQueryEngine implements QueryEngine {
         && !requestedFields.includes('tenant_id')
         && !requestedFields.includes('tenantId')
         && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+      const injectsIdForDecrypt =
+        encSvc != null
+        && requestedFields != null
+        && !requestedFields.includes('id')
+        && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
+        && await this.columnExists(baseTable, 'id')
 
       const cfSortKeys = Array.from(new Set(
         resolvedSorts.filter((sort) => sort.field.startsWith('cf:')).map((sort) => sort.field.slice(3))
@@ -1824,6 +1830,7 @@ export class HybridQueryEngine implements QueryEngine {
         for (const field of encryptedSortFields) selectFieldSet.add(field)
       }
       if (injectsTenantIdForDecrypt) selectFieldSet.add('tenant_id')
+      if (injectsIdForDecrypt) selectFieldSet.add('id')
       if (opts.includeCustomFields === true) {
         const entityIds = Array.from(new Set(indexSources.map((src) => String(src.entityId))))
         try {
@@ -2191,6 +2198,9 @@ export class HybridQueryEngine implements QueryEngine {
       reportDecryptRefusals()
       if (injectsTenantIdForDecrypt) {
         for (const row of items) delete row.tenant_id
+      }
+      if (injectsIdForDecrypt) {
+        for (const row of items) delete row.id
       }
       if (debugEnabled) this.debug('query:complete', { entity, total: counted?.total, items: items.length })
 

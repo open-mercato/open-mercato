@@ -3853,7 +3853,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       const emptyScope = await rejectEmptyWriteScope(ctx, 'update')
       if (emptyScope) return emptyScope
       const rawBody = await request.json().catch(() => ({}))
-      if (containsEncryptedPayloadShape(rawBody)) {
+      const body = await stripUnchangedFieldsForWrite(
+        request,
+        ctx,
+        'PUT',
+        dropUnchangedMaskedFields(ctx, rawBody),
+      )
+      if (containsEncryptedPayloadShape(body)) {
         const { translate } = await resolveTranslations()
         return json(
           {
@@ -3863,12 +3869,6 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           { status: 400 },
         )
       }
-      const body = await stripUnchangedFieldsForWrite(
-        request,
-        ctx,
-        'PUT',
-        dropUnchangedMaskedFields(ctx, rawBody),
-      )
       const scopeOrganizationId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
       const updateContext = ctx as AuthenticatedUpdateContext
       return useCommand

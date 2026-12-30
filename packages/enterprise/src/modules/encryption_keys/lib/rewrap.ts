@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveWriteDek, type KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import {
   DEK_BYTE_LENGTH,
@@ -41,7 +41,7 @@ export type RewrapOperationOptions = {
   resumeCheckpointId?: string
   recoveryArtifactRef?: string | null
   /** Optional sample ciphertexts keyed by logicalKeyId to verify authenticated decrypt pre-activation. */
-  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string>>
+  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string | { ciphertext: string; aad?: AesGcmAadContext }>>
   operationDeadlineMs?: number
   env?: Record<string, string | undefined>
 }
@@ -275,8 +275,13 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
         const samples = options.sampleCiphertexts.get(plan.logicalKeyId)
         if (!samples?.length) continue
         const dekBase64 = plan.dekBytes.toString('base64')
-        for (const ciphertext of samples) {
-          if (decryptWithAesGcm(ciphertext, dekBase64) === null) {
+        for (const sample of samples) {
+          const plaintext = typeof sample === 'string'
+            ? decryptWithAesGcm(sample, dekBase64)
+            : (sample.aad
+                ? decryptEntityFieldWithAesGcm(sample.ciphertext, dekBase64, sample.aad)
+                : decryptWithAesGcm(sample.ciphertext, dekBase64))
+          if (plaintext === null) {
             throw new EnterpriseKmsError(
               'custody_unverified',
               '[internal] Source DEK failed authenticated decryption of sample application ciphertext.',
@@ -460,8 +465,13 @@ export async function runKmsRewrap(options: RewrapOperationOptions): Promise<Rew
         const samples = options.sampleCiphertexts.get(plan.logicalKeyId)
         if (samples?.length) {
           const verifiedBase64 = verifiedBytes.toString('base64')
-          for (const ciphertext of samples) {
-            if (decryptWithAesGcm(ciphertext, verifiedBase64) === null) {
+          for (const sample of samples) {
+            const plaintext = typeof sample === 'string'
+              ? decryptWithAesGcm(sample, verifiedBase64)
+              : (sample.aad
+                  ? decryptEntityFieldWithAesGcm(sample.ciphertext, verifiedBase64, sample.aad)
+                  : decryptWithAesGcm(sample.ciphertext, verifiedBase64))
+            if (plaintext === null) {
               throw new EnterpriseKmsError(
                 'custody_unverified',
                 '[internal] Target-unwrapped DEK failed authenticated decryption of sample ciphertext.',

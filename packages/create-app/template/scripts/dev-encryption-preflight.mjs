@@ -16,7 +16,7 @@ const MAX_ROWS = 100_000
 const SAMPLE_ROWS_PER_SCOPE = 5
 const ENVELOPE_MARKER = '==:v'
 const ENVELOPE_PATTERN = `[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}${ENVELOPE_MARKER}[0-9]+`
-const ENVELOPE_CANDIDATE = new RegExp(`^(?:[A-Za-z0-9._-]{1,64}:)?${ENVELOPE_PATTERN}$`)
+const ENVELOPE_CANDIDATE = new RegExp(`^(?:[A-Za-z0-9._-]{1,32}:)?${ENVELOPE_PATTERN}$`)
 const OPAQUE_BINARY_COLUMNS = new Set([
   'document_contents.yjs_state',
   'document_versions.yjs_snapshot',
@@ -143,6 +143,7 @@ function byteBuffer(value) {
 function toSnakeCaseField(field) {
   return String(field)
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .replace(/[\s-]+/g, '_')
     .toLowerCase()
 }
@@ -167,11 +168,20 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
         candidates.push(id)
       }
     }
+    if (context?.entityType) {
+      push(context.entityType)
+      if (
+        context.entityType === 'customers:customer_person_profile'
+        || context.entityType === 'customers:customer_company_profile'
+      ) {
+        push('customers:customer_entity')
+      }
+    }
     if (context?.tableName === 'onboarding_requests') {
       push('onboarding:onboarding_request')
     }
-    if (context?.fieldName) {
-      const normalizedField = toSnakeCaseField(context.fieldName)
+    for (const fieldName of context?.fieldNames ?? []) {
+      const normalizedField = toSnakeCaseField(fieldName)
       const matched = entityIdsByField.get(normalizedField)
       if (matched) {
         for (const id of matched) push(id)
@@ -185,29 +195,32 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
       const plaintext = decrypt(value, dek.key)
       if (plaintext !== null) return plaintext
     }
-    if (!value.endsWith(':v2') || !context?.fieldName) return null
+    const fieldNames = context?.fieldNames?.length ? context.fieldNames : []
+    if (!value.endsWith(':v2') || fieldNames.length === 0) return null
     const candidates = candidateEntityIdsFor(context)
+    const recordIds = []
+    const seenRecordIds = new Set()
+    for (const candidateRecordId of context?.recordIds ?? []) {
+      if (candidateRecordId != null && String(candidateRecordId).trim() !== '' && !seenRecordIds.has(String(candidateRecordId))) {
+        seenRecordIds.add(String(candidateRecordId))
+        recordIds.push(String(candidateRecordId))
+      }
+    }
+    recordIds.push(null)
     for (const dek of deks) {
       for (const entityId of candidates) {
-        const bound = decrypt(value, dek.key, {
-          aad: {
-            tenantId: keyId,
-            entityId,
-            field: context.fieldName,
-            recordId: context.recordId ?? null,
-          },
-        })
-        if (bound !== null) return bound
-        if (context.recordId != null) {
-          const unboundRecord = decrypt(value, dek.key, {
-            aad: {
-              tenantId: keyId,
-              entityId,
-              field: context.fieldName,
-              recordId: null,
-            },
-          })
-          if (unboundRecord !== null) return unboundRecord
+        for (const fieldName of fieldNames) {
+          for (const recordId of recordIds) {
+            const bound = decrypt(value, dek.key, {
+              aad: {
+                tenantId: keyId,
+                entityId,
+                field: fieldName,
+                recordId,
+              },
+            })
+            if (bound !== null) return bound
+          }
         }
       }
     }
@@ -239,10 +252,20 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
     } else if (Array.isArray(value)) {
       for (const item of value) await inspectValue(item, keyId, depth + 1, context)
     } else if (value && typeof value === 'object') {
+      const nestedRecordIds = [...(context?.recordIds ?? [])]
+      if (value.id != null && !nestedRecordIds.includes(value.id)) nestedRecordIds.unshift(value.id)
+      if (value.entity_id != null && !nestedRecordIds.includes(value.entity_id)) nestedRecordIds.unshift(value.entity_id)
+      const entityType = typeof value.entity_type === 'string' ? value.entity_type : context?.entityType ?? null
       for (const [entryKey, item] of Object.entries(value)) {
-        const nextContext = depth === 0
-          ? { tableName: context?.tableName ?? null, fieldName: entryKey, recordId: context?.recordId ?? null }
-          : context
+        const nextFieldNames = depth === 0
+          ? [entryKey]
+          : [entryKey, ...(context?.fieldNames ?? []).filter(name => name !== entryKey)]
+        const nextContext = {
+          tableName: context?.tableName ?? null,
+          entityType,
+          fieldNames: nextFieldNames,
+          recordIds: nestedRecordIds,
+        }
         await inspectValue(item, keyId, depth + 1, nextContext)
       }
     }
@@ -355,8 +378,9 @@ export async function inspectEncryptionCompatibility({ client, kms, decrypt, res
           }
           await inspectValue(record, keyId, 0, {
             tableName: metadata.name,
-            fieldName: null,
-            recordId: record.id ?? null,
+            entityType: typeof record.entity_type === 'string' ? record.entity_type : null,
+            fieldNames: [],
+            recordIds: [record.entity_id, record.id].filter(candidate => candidate != null),
           })
         }
       }

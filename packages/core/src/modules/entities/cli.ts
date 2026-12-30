@@ -1048,6 +1048,7 @@ const rotateEncryptionKey: ModuleCli = {
                 const targetDek = await encryptionService.requireWriteDek(keyId, { secret: true })
                 return targetDek?.key ?? failCli('[internal] No target key available for integration credential rotation.')
               },
+              { tenantId: keyId, entityId, field: rule.field, recordId },
             )
             if (result.kind === 'rotated') updates[col] = formatValueForColumn(resolved.prop, result.ciphertext)
             if (result.kind === 'unreadable') {

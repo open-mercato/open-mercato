@@ -1,4 +1,10 @@
-import { decryptWithAesGcm, encryptWithAesGcm, isRotationCiphertextShape } from '@open-mercato/shared/lib/encryption/aes'
+import {
+  decryptEntityFieldWithAesGcm,
+  decryptWithAesGcm,
+  encryptWithAesGcm,
+  isRotationCiphertextShape,
+  type AesGcmAadContext,
+} from '@open-mercato/shared/lib/encryption/aes'
 import { parseRotationFieldValue } from '@open-mercato/shared/lib/encryption/rotationJson'
 import { ENCRYPTED_CREDENTIALS_BLOB_KEY } from '@open-mercato/shared/lib/encryption/integrationCredentialsEnvelope'
 
@@ -6,8 +12,10 @@ type CredentialRotationResult =
   | { kind: 'unhandled' | 'unchanged' | 'unreadable' | 'preview' }
   | { kind: 'rotated'; ciphertext: string }
 
-function openWithKey(ciphertext: string, key: string | undefined): string | null {
-  return key ? decryptWithAesGcm(ciphertext, key, { requireValidUtf8: true }) : null
+function openWithKey(ciphertext: string, key: string | undefined, aadContext?: AesGcmAadContext): string | null {
+  if (!key) return null
+  if (aadContext) return decryptEntityFieldWithAesGcm(ciphertext, key, aadContext, { requireValidUtf8: true })
+  return decryptWithAesGcm(ciphertext, key, { requireValidUtf8: true })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -19,10 +27,11 @@ export async function rotateIntegrationCredentialEnvelope(
   currentKey: string | undefined,
   previousKey: string | undefined,
   getTargetKey?: () => Promise<string>,
+  aadContext?: AesGcmAadContext,
 ): Promise<CredentialRotationResult> {
   const sealed = typeof value === 'string' && isRotationCiphertextShape(value)
-  const currentOuter = sealed ? openWithKey(value, currentKey) : null
-  const outer = sealed ? currentOuter ?? openWithKey(value, previousKey) : value
+  const currentOuter = sealed ? openWithKey(value, currentKey, aadContext) : null
+  const outer = sealed ? currentOuter ?? openWithKey(value, previousKey, aadContext) : value
   const wrapper = typeof outer === 'string' ? parseRotationFieldValue(outer.trimStart()) : outer
   if (!isRecord(wrapper) || !Object.hasOwn(wrapper, ENCRYPTED_CREDENTIALS_BLOB_KEY)) return { kind: 'unhandled' }
 
@@ -37,5 +46,9 @@ export async function rotateIntegrationCredentialEnvelope(
   const key = await getTargetKey()
   const targetEnvelope = currentInner !== null && currentKey === key ? envelope : encryptWithAesGcm(plaintext, key).raw
   const targetWrapper = { ...wrapper, [ENCRYPTED_CREDENTIALS_BLOB_KEY]: targetEnvelope }
-  return { kind: 'rotated', ciphertext: encryptWithAesGcm(JSON.stringify(targetWrapper), key).raw }
+  const serializedWrapper = JSON.stringify(targetWrapper)
+  const outerCiphertext = aadContext
+    ? encryptWithAesGcm(serializedWrapper, key, { version: 'v2', aad: aadContext }).raw
+    : encryptWithAesGcm(serializedWrapper, key).raw
+  return { kind: 'rotated', ciphertext: outerCiphertext }
 }

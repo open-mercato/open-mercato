@@ -372,6 +372,56 @@ function isEncryptedWithDek(value: unknown, dek: TenantDek, aad?: AesGcmAadConte
  * The field name is safe to report (it comes from the encryption map, not user input); the
  * value never is, so it stays out of both the error message and the log.
  */
+type ProcessSealReceipt = {
+  entityId: string
+  field: string
+  keyId: string
+  recordId: string | null
+}
+
+const MAX_PROCESS_SEAL_RECEIPTS = 2048
+const recentProcessSeals = new Map<string, ProcessSealReceipt>()
+
+function recordProcessSealReceipt(ciphertext: string, receipt: ProcessSealReceipt): void {
+  if (recentProcessSeals.has(ciphertext)) {
+    recentProcessSeals.delete(ciphertext)
+  } else if (recentProcessSeals.size >= MAX_PROCESS_SEAL_RECEIPTS) {
+    const oldest = recentProcessSeals.keys().next().value
+    if (oldest !== undefined) recentProcessSeals.delete(oldest)
+  }
+  recentProcessSeals.set(ciphertext, receipt)
+}
+
+/**
+ * @internal Checks whether `ciphertext` was freshly sealed in this process by
+ * `TenantDataEncryptionService.encryptEntityPayload` for the exact `(entityId, field, keyId)`
+ * scope (and matching `recordId` or unbound `recordId: null` awaiting ORM flush).
+ */
+export function hasMatchingProcessSealReceipt(
+  ciphertext: unknown,
+  expected: { entityId?: string | null; field: string; keyId?: string | null; recordId?: string | null },
+): boolean {
+  if (typeof ciphertext !== 'string') return false
+  const receipt = recentProcessSeals.get(ciphertext)
+  if (!receipt) return false
+  if (!expected.entityId || !expected.keyId) return false
+  if (receipt.entityId !== expected.entityId) return false
+  if (toSnakeCase(receipt.field) !== toSnakeCase(expected.field)) return false
+  if (receipt.keyId !== expected.keyId) return false
+  if (receipt.recordId !== null && receipt.recordId !== (expected.recordId ?? null)) return false
+  return true
+}
+
+function consumeProcessSealReceipt(
+  ciphertext: unknown,
+  expected: { entityId?: string | null; field: string; keyId?: string | null; recordId?: string | null },
+): ProcessSealReceipt | null {
+  if (!hasMatchingProcessSealReceipt(ciphertext, expected) || typeof ciphertext !== 'string') return null
+  const receipt = recentProcessSeals.get(ciphertext) ?? null
+  recentProcessSeals.delete(ciphertext)
+  return receipt
+}
+
 function assertNotSealedUnderAnotherKey(value: unknown, field: string): void {
   if (!isEncryptedPayloadShape(value)) return
   logger.error('Refusing to re-encrypt a value sealed under a different key', { field })
@@ -1752,7 +1802,13 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyedHashFields?: ReadonlySet<string>,
-    context?: { entityId?: string | null; keyId?: string | null; recordId?: string | null; rejectPreEncrypted?: boolean },
+    context?: {
+      entityId?: string | null
+      keyId?: string | null
+      recordId?: string | null
+      rejectPreEncrypted?: boolean
+      recordProcessSeal?: boolean
+    },
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
     const recordId = extractRecordId(clone, context?.recordId)
@@ -1766,10 +1822,30 @@ export class TenantDataEncryptionService {
       if (value === null && hashField && keyedOnly) clone[findKey(clone, hashField) ?? hashField] = null
       if (value === null || value === undefined) continue
       const exactAad = buildFieldAadContext(aadScope, rule.field, true)
+      if (context?.rejectPreEncrypted && typeof value === 'string' && isEncryptedPayloadShape(value)) {
+        const receipt = consumeProcessSealReceipt(value, {
+          entityId: context.entityId,
+          field: rule.field,
+          keyId: context.keyId,
+          recordId,
+        })
+        if (receipt) {
+          if (receipt.recordId === null && recordId !== null && exactAad) {
+            const unboundAad = buildFieldAadContext(aadScope, rule.field, false)
+            const reopened = unboundAad ? decryptWithAesGcm(value, dek.key, { aad: unboundAad }) : null
+            if (reopened !== null) {
+              clone[key] = encryptWithAesGcm(reopened, dek.key, { version: 'v2', aad: exactAad }).value
+              continue
+            }
+          } else if (isEncryptedWithDek(value, dek, exactAad)) {
+            continue
+          }
+        }
+      }
       // Avoid double-encrypting payloads that genuinely decrypt under this DEK and,
       // for v2 envelopes, match the exact (tenant, entity, field, recordId) AAD.
-      // Newly created records reject any pre-encrypted envelope (v1 or v2) so a copied
-      // legacy v1 ciphertext cannot be persisted through a direct ORM/service write.
+      // Newly created records reject any pre-encrypted envelope (v1 or v2) unless it carries
+      // a single-use in-process seal receipt for this exact entity/field/key/record scope.
       if (!context?.rejectPreEncrypted && isEncryptedWithDek(value, dek, exactAad)) continue
       // Failing that check does not prove the value is plaintext. A well-formed
       // envelope sealed under a *different* key — or a v2 envelope bound to a different
@@ -1781,6 +1857,14 @@ export class TenantDataEncryptionService {
         ? encryptWithAesGcm(serialized, dek.key, { version: 'v2', aad: exactAad })
         : encryptWithAesGcm(serialized, dek.key)
       clone[key] = payload.value
+      if (context?.recordProcessSeal && context.entityId && context.keyId && typeof payload.value === 'string') {
+        recordProcessSealReceipt(payload.value, {
+          entityId: context.entityId,
+          field: rule.field,
+          keyId: context.keyId,
+          recordId,
+        })
+      }
       if (hashField) {
         const hash = hashForLookup(serialized)
         const missingPepper = keyedOnly && !hash.startsWith('v2:')
@@ -1830,13 +1914,17 @@ export class TenantDataEncryptionService {
       exactAad: AesGcmAadContext | null,
       fieldOnlyAad: AesGcmAadContext | null,
     ): string | null => {
+      const outer = parseEncryptedPayload(payload)
+      if (!outer) return null
       const first = decryptEnvelopeWithDek(payload, dek, exactAad, fieldOnlyAad)
       if (first === null) return null
-      // Handle accidental double-encryption: if the first pass still holds an envelope
-      // valid for this same context, unwrap once more.
+      // Handle accidental double-encryption only within the same envelope version and
+      // never via a weaker recordId:null fallback inside an outer v2 envelope (#14953).
       const inner = parseEncryptedPayload(first)
-      if (inner) {
-        const second = decryptEnvelopeWithDek(first, dek, exactAad, fieldOnlyAad)
+      if (inner && inner.version === outer.version) {
+        const second = inner.version === 'v2'
+          ? (exactAad ? decryptWithAesGcm(first, dek.key, { aad: exactAad }) : null)
+          : decryptWithAesGcm(first, dek.key)
         return second ?? first
       }
       return first
@@ -1979,6 +2067,7 @@ export class TenantDataEncryptionService {
     return this.sealFields(entityId, payload, fields, decision.writeDek, decision.keyId, {
       recordId: options?.recordId,
       rejectPreEncrypted: options?.rejectPreEncrypted,
+      recordProcessSeal: false,
     })
   }
 
@@ -1988,7 +2077,7 @@ export class TenantDataEncryptionService {
     fields: EncryptedFieldRule[],
     dek: TenantDek,
     keyId: string | null,
-    options?: { recordId?: string | null; rejectPreEncrypted?: boolean },
+    options?: { recordId?: string | null; rejectPreEncrypted?: boolean; recordProcessSeal?: boolean },
   ): Promise<Record<string, unknown>> {
     debug('🔒 encrypt_entity', { entityId, fields: fields.length })
     const recordId = extractRecordId(payload, options?.recordId)
@@ -1999,6 +2088,7 @@ export class TenantDataEncryptionService {
     return this.encryptFields(reopened, fields, dek, this.keyedHashFields.get(entityId), {
       ...context,
       rejectPreEncrypted: options?.rejectPreEncrypted,
+      recordProcessSeal: options?.recordProcessSeal ?? true,
     })
   }
 

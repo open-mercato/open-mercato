@@ -370,6 +370,53 @@ test('authenticates v2 AAD-bound entity envelopes using encryption_maps and fail
   }).raw
   const onboardingInput = fixture([{ id: recordId, tenant_id: tenant, email: onboardingV2 }], { table: 'onboarding_requests' })
   assert.equal(await inspectEncryptionCompatibility(onboardingInput), 'verified')
+
+  const indexRowId = '00000000-0000-4000-8000-000000000077'
+  const personEntityId = '00000000-0000-4000-8000-000000000078'
+  const indexedEmailV2 = encryptWithAesGcm('indexed@example.com', correct, {
+    version: 'v2',
+    aad: { tenantId: tenant, entityId: 'customers:customer_entity', field: 'primary_email', recordId: personEntityId },
+  }).raw
+  const indexClient = (() => {
+    let fetched = false
+    return {
+      async query(sql) {
+        if (sql.includes('FROM pg_class')) {
+          return {
+            rows: [
+              { schema: 'public', name: 'entity_indexes', kind: 'r', rls: false, column: 'id', type: 'uuid', builtin_type: true },
+              { schema: 'public', name: 'entity_indexes', kind: 'r', rls: false, column: 'tenant_id', type: 'uuid', builtin_type: true },
+              { schema: 'public', name: 'entity_indexes', kind: 'r', rls: false, column: 'entity_type', type: 'text', builtin_type: true },
+              { schema: 'public', name: 'entity_indexes', kind: 'r', rls: false, column: 'entity_id', type: 'text', builtin_type: true },
+              { schema: 'public', name: 'entity_indexes', kind: 'r', rls: false, column: 'doc', type: 'jsonb', builtin_type: true },
+            ],
+          }
+        }
+        if (sql.startsWith('SELECT EXISTS')) return { rows: [{ populated: true }] }
+        if (sql.includes('SELECT DISTINCT tenant_id')) return { rows: [{ scope: tenant }] }
+        if (sql.startsWith('FETCH')) {
+          const rows = fetched ? [] : [{
+            record: {
+              id: indexRowId,
+              tenant_id: tenant,
+              entity_type: 'customers:customer_person_profile',
+              entity_id: personEntityId,
+              doc: { id: personEntityId, primary_email: indexedEmailV2 },
+            },
+          }]
+          fetched = true
+          return { rows }
+        }
+        return { rows: [] }
+      },
+    }
+  })()
+  assert.equal(await inspectEncryptionCompatibility({
+    client: indexClient,
+    kms: kms(correct),
+    decrypt: decryptWithAesGcm,
+    resolveKeyId: id => `system:${id}`,
+  }), 'verified')
 })
 
 test('empty, plaintext-only and unavailable KMS have distinct safe outcomes', async () => {

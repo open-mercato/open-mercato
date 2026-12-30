@@ -102,7 +102,7 @@ const PROCESS_INSTANCE_ENTITY_ID = 'agent_orchestrator:process_instance'
  * and a raw-SQL read bypasses the ORM decrypt hook, so each row is opened here
  * with the caller's tenant key before the KPI engine sees it.
  */
-export async function decryptCaseRows<Row extends Pick<CaseRow, 'subject_facets' | 'subject_title'>>(
+export async function decryptCaseRows<Row extends Pick<CaseRow, 'subject_facets' | 'subject_title'> & { id?: string }>(
   em: EntityManager,
   scope: ProcessScope,
   rows: Row[],
@@ -117,7 +117,7 @@ export async function decryptCaseRows<Row extends Pick<CaseRow, 'subject_facets'
       { subject_facets: row.subject_facets, subject_title: row.subject_title },
       scope.tenantId,
       scope.organizationId,
-      { em },
+      { em, recordId: row.id ?? null },
     )
     decryptedRows.push({
       ...row,

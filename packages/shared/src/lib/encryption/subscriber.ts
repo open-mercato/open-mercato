@@ -7,6 +7,7 @@ import { isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptio
 import { resolveEntityIdFromMetadata } from './entityIds'
 import {
   TenantDataEncryptionService,
+  hasMatchingProcessSealReceipt,
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
   resetPlaintextWriteWarningsForTests,
@@ -410,7 +411,11 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     const columnTypes = Array.isArray(prop.columnTypes) ? prop.columnTypes : []
     const isUuid = type === 'uuid' || columnTypes.some((entry) => typeof entry === 'string' && entry.toLowerCase() === 'uuid')
     const defaultRaw = typeof prop.defaultRaw === 'string' ? prop.defaultRaw.toLowerCase() : ''
-    if (!isUuid || !defaultRaw.includes('gen_random_uuid')) return null
+    const autoGeneratesUuid =
+      defaultRaw.includes('gen_random_uuid')
+      || defaultRaw.includes('uuid_generate_v4')
+      || (defaultRaw === '' && prop.autoincrement !== true)
+    if (!isUuid || !autoGeneratesUuid) return null
     const generated = crypto.randomUUID()
     target[pk.propName] = generated
     if (changeSet && typeof changeSet === 'object') {
@@ -456,6 +461,15 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
         ? (original[prop?.name ?? field] ?? original[camel] ?? original[snake] ?? original[colName])
         : undefined
       if (originalValue === nextValue) continue
+      const recordId = this.resolveSinglePrimaryKey(decided.meta, target)?.value ?? null
+      if (hasMatchingProcessSealReceipt(nextValue, {
+        entityId: decided.entityId,
+        field,
+        keyId: decided.decision.keyId,
+        recordId,
+      })) {
+        continue
+      }
       logger.error('Refusing to persist a newly supplied encrypted envelope on update', { entityId: decided.entityId, field })
       throw new TenantDataEncryptionError(
         TenantDataEncryptionErrorCode.WRONG_KEY,

@@ -19,7 +19,7 @@ export const PROTECTED_ACTION_LOG_RESOURCE_KIND_PREFIXES = [
 ] as const
 
 const PROTECTED_RESOURCE_KIND_SET = new Set<string>(PROTECTED_ACTION_LOG_RESOURCE_KINDS)
-const ENCRYPTED_ENVELOPE_REGEX = /^[^:]+:[^:]*:[^:]+:v\d+$/
+const ENCRYPTED_ENVELOPE_REGEX = /^(?:[^:]+:)?[^:]+:[^:]*:[^:]+:v\d+$/
 
 export type ActionLogPruneClassification = 'prunable' | 'protected' | 'unreadable'
 

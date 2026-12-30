@@ -310,4 +310,81 @@ describe('AAD-bound ciphertext & replay prevention (#14953)', () => {
     )
     expect(reread.description).toBe('Updated description')
   })
+
+  it('allows internal process pre-sealing (e.g. setup-app / SignInActivityService) while blocking replay into a second record', async () => {
+    const { service, subscriber, em } = createTestService()
+    const companyMeta = {
+      className: 'CustomerEntity',
+      tableName: 'customer_entities',
+      primaryKeys: ['id'],
+      properties: {
+        id: { name: 'id', fieldName: 'id', type: 'uuid', defaultRaw: 'gen_random_uuid()' },
+        tenantId: { name: 'tenantId', fieldName: 'tenant_id', type: 'uuid' },
+        organizationId: { name: 'organizationId', fieldName: 'organization_id', type: 'uuid' },
+        description: { name: 'description', fieldName: 'description', type: 'text' },
+      },
+    } as never
+    const preSealed = await service.encryptEntityPayload(
+      COMPANY_ENTITY,
+      { description: 'internal-presealed-value' },
+      TENANT_ID,
+      ORG_A,
+    )
+    const recordA: Record<string, unknown> = {
+      tenantId: TENANT_ID,
+      organizationId: ORG_A,
+      description: preSealed.description,
+    }
+    const changeSetA = { payload: { tenant_id: TENANT_ID, organization_id: ORG_A, description: preSealed.description } }
+    await subscriber.beforeCreate({
+      entity: recordA,
+      meta: companyMeta,
+      em,
+      changeSet: changeSetA,
+    } as never)
+    expect(typeof recordA.id).toBe('string')
+    expect(typeof recordA.description).toBe('string')
+    expect(recordA.description).not.toBe(preSealed.description)
+
+    const readA = await service.decryptEntityPayload(
+      COMPANY_ENTITY,
+      { id: recordA.id, description: recordA.description },
+      TENANT_ID,
+      ORG_A,
+    )
+    expect(readA.description).toBe('internal-presealed-value')
+
+    const recordB: Record<string, unknown> = {
+      tenantId: TENANT_ID,
+      organizationId: ORG_B,
+      description: preSealed.description,
+    }
+    await expect(
+      subscriber.beforeCreate({
+        entity: recordB,
+        meta: companyMeta,
+        em,
+        changeSet: { payload: { description: preSealed.description } },
+      } as never),
+    ).rejects.toMatchObject({ code: TenantDataEncryptionErrorCode.WRONG_KEY })
+  })
+
+  it('never double-unwraps a v1 inner ciphertext nested inside an attacker v2 envelope', async () => {
+    const { service } = createTestService()
+    const victimV1 = encryptWithAesGcm('victim-legacy-secret', TENANT_KEY).value
+    const attackerRecordId = '33333333-3333-4333-8333-333333333333'
+    const outerV2 = encryptWithAesGcm(victimV1, TENANT_KEY, {
+      version: 'v2',
+      aad: { tenantId: TENANT_ID, entityId: COMPANY_ENTITY, field: 'description', recordId: attackerRecordId },
+    }).value
+
+    const decrypted = await service.decryptEntityPayload(
+      COMPANY_ENTITY,
+      { id: attackerRecordId, description: outerV2 },
+      TENANT_ID,
+      ORG_B,
+    )
+    expect(decrypted.description).toBe(victimV1)
+    expect(decrypted.description).not.toBe('victim-legacy-secret')
+  })
 })

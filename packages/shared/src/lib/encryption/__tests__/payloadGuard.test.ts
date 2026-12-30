@@ -107,5 +107,40 @@ describe('Encrypted payload request guard (#14953)', () => {
       })
       await expect(inspectRequestForEncryptedPayload(delReq, 'DELETE')).resolves.toBe(false)
     })
+
+    it('blocks node-budget padding attacks, spoofed content-types, and nested JSON string smuggling without false-positiving on URNs', async () => {
+      const padding = Array.from({ length: 21_000 }, () => ({}))
+      const paddedBody = JSON.stringify({ _pad: padding, customFields: { note: v1Envelope } })
+      const paddedReq = new Request('http://localhost/api/customers/companies', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: paddedBody,
+      })
+      await expect(inspectRequestForEncryptedPayload(paddedReq, 'POST')).resolves.toBe(true)
+      expect(containsEncryptedPayloadShape(JSON.parse(paddedBody))).toBe(true)
+
+      for (const ct of ['text/json', 'application/octet-stream']) {
+        const spoofedReq = new Request('http://localhost/api/custom/route', {
+          method: 'POST',
+          headers: { 'content-type': ct },
+          body: JSON.stringify({ description: v1Envelope }),
+        })
+        await expect(inspectRequestForEncryptedPayload(spoofedReq, 'POST')).resolves.toBe(true)
+      }
+
+      const nestedJsonReq = new Request('http://localhost/api/customers/companies', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ rawJson: JSON.stringify({ email: v1Envelope }) }),
+      })
+      await expect(inspectRequestForEncryptedPayload(nestedJsonReq, 'POST')).resolves.toBe(true)
+
+      const urnReq = new Request('http://localhost/api/integrations/config', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ref: 'arn-aws-services-01:resource-group:account-identifier-12345:v1' }),
+      })
+      await expect(inspectRequestForEncryptedPayload(urnReq, 'POST')).resolves.toBe(false)
+    })
   })
 })

@@ -61,7 +61,11 @@ const KEY_ID_PART = /^[A-Za-z0-9._-]{1,32}$/
 export const DEFAULT_ENVELOPE_V2_KEY_ID = '-'
 
 const toAadSnakeCase = (value: string): string =>
-  value.replace(/([A-Z])/g, '_$1').replace(/__/g, '_').toLowerCase()
+  value
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .replace(/[\s-]+/g, '_')
+    .toLowerCase()
 
 function normalizeAadSegment(value: string | null | undefined, lowercase = false): string | null {
   if (typeof value !== 'string') return null
@@ -248,18 +252,25 @@ const AES_GCM_TAG_BYTES = 16
  * question is "will the encrypt/decrypt path accept this?", since it matches the same byte-length
  * validation {@link decryptWithAesGcmStrict} performs.
  */
+function isValidEnvelopeBase64Parts(parsed: ParsedEncryptedPayload): boolean {
+  if (
+    parsed.ivB64.length !== 16
+    || !BASE64_PART.test(parsed.ivB64)
+    || parsed.tagB64.length !== 24
+    || !parsed.tagB64.endsWith('==')
+    || !BASE64_PART.test(parsed.tagB64)
+  ) {
+    return false
+  }
+  if (parsed.ciphertextB64 !== '' && !BASE64_PART.test(parsed.ciphertextB64)) {
+    return false
+  }
+  return true
+}
+
 export function isEncryptedPayloadShape(value: unknown): value is string {
   const parsed = parseEncryptedPayload(value)
-  if (!parsed) return false
-  if (parsed.version === 'v2') {
-    if (
-      !BASE64_PART.test(parsed.ivB64)
-      || !BASE64_PART.test(parsed.tagB64)
-      || (parsed.ciphertextB64 !== '' && !BASE64_PART.test(parsed.ciphertextB64))
-    ) {
-      return false
-    }
-  }
+  if (!parsed || !isValidEnvelopeBase64Parts(parsed)) return false
   try {
     return (
       Buffer.from(parsed.ivB64, 'base64').length === AES_GCM_IV_BYTES
@@ -306,11 +317,12 @@ export function decryptWithAesGcm(
 ): string | null {
   if (!payload) return null
   const parsed = parseEncryptedPayload(payload)
-  if (!parsed) return null
+  if (!parsed || !isValidEnvelopeBase64Parts(parsed)) return null
   const dek = Buffer.from(dekBase64, 'base64')
   const iv = Buffer.from(parsed.ivB64, 'base64')
   const ciphertext = Buffer.from(parsed.ciphertextB64, 'base64')
   const tag = Buffer.from(parsed.tagB64, 'base64')
+  if (iv.length !== AES_GCM_IV_BYTES || tag.length !== AES_GCM_TAG_BYTES) return null
   const aad = parsed.version === 'v2' ? resolveV2GcmAad(parsed.keyId, options?.aad) : undefined
   try {
     const result = runAesGcmDecrypt(dek, iv, ciphertext, tag, options?.requireValidUtf8, aad)
@@ -481,17 +493,10 @@ export function decryptWithAesGcmStrict(
     )
   }
   const { ivB64, ciphertextB64, tagB64 } = parsed
-  if (
-    parsed.version === 'v2'
-    && (
-      !BASE64_PART.test(ivB64)
-      || !BASE64_PART.test(tagB64)
-      || (ciphertextB64 !== '' && !BASE64_PART.test(ciphertextB64))
-    )
-  ) {
+  if (!isValidEnvelopeBase64Parts(parsed)) {
     throw new TenantDataEncryptionError(
       TenantDataEncryptionErrorCode.MALFORMED_PAYLOAD,
-      'Invalid AES-GCM v2 payload: non-base64 envelope component',
+      'Invalid AES-GCM payload: non-base64 or malformed envelope component',
     )
   }
   let dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buffer
