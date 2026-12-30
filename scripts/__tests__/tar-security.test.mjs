@@ -24,13 +24,34 @@ function compareSemver(left, right) {
 }
 
 function isTarEightBelowPatch(version) {
-  return version.startsWith('8.') && compareSemver(version, '8.1.6') < 0
+  return version.startsWith('8.') && compareSemver(version, '8.1.9') < 0
 }
 
-test('GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m: resolved tar 8.x is 8.1.6 or later', () => {
+function tarHeader(name, type, link = '') {
+  const block = Buffer.alloc(512)
+  const put = (value, offset, length) => Buffer.from(String(value)).copy(block, offset, 0, length)
+  const octal = (value, offset, length) => put(`${value.toString(8).padStart(length - 1, '0')}\0`, offset, length)
+  put(name, 0, 100)
+  octal(type === '5' ? 0o755 : 0o644, 100, 8)
+  octal(0, 108, 8)
+  octal(0, 116, 8)
+  octal(0, 124, 12)
+  octal(1_700_000_000, 136, 12)
+  put('        ', 148, 8)
+  put(type, 156, 1)
+  put(link, 157, 100)
+  put('ustar\0', 257, 6)
+  put('00', 263, 2)
+  let checksum = 0
+  for (const byte of block) checksum += byte
+  put(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8)
+  return block
+}
+
+test('GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m / GHSA-4fq2-59rh-c7cw: resolved tar 8.x is 8.1.9 or later', () => {
   assert.ok(
-    compareSemver(tarPackage.version, '8.1.6') >= 0,
-    `tar ${tarPackage.version} is still in the GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m affected range`
+    compareSemver(tarPackage.version, '8.1.9') >= 0,
+    `tar ${tarPackage.version} is still in the GHSA-q6pp-gp3x-fc7h / GHSA-qxp6-2fh7-hvwj / GHSA-2h56-6pjq-xv8m / GHSA-4fq2-59rh-c7cw affected range`
   )
   const lockfile = fs.readFileSync(path.join(repositoryRoot, 'yarn.lock'), 'utf8')
   const resolved = [...lockfile.matchAll(/^"?tar@npm:([^"]+)"?:$/gm)].map((match) => match[1])
@@ -106,6 +127,67 @@ test('GHSA-qxp6-2fh7-hvwj: extract() of a gzip stream that fails partway rejects
         0,
         `failing gzip extract must reject without crashing on attempt ${attempt + 1}\n${worker.stdout}\n${worker.stderr}`
       )
+    }
+  } finally {
+    fs.rmSync(fixtureDirectory, { recursive: true, force: true })
+  }
+})
+
+test('GHSA-4fq2-59rh-c7cw: extract() does not create a symlink that resolves outside cwd', async () => {
+  const fixtureDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'tar-symlink-escape-'))
+  try {
+    const extractDirectory = path.join(fixtureDirectory, 'out')
+    const outsideFile = path.join(fixtureDirectory, 'outside-secret.txt')
+    fs.mkdirSync(extractDirectory)
+    fs.writeFileSync(outsideFile, 'outside-secret\n')
+
+    const depth = 8
+    const directories = []
+    let current = 'g0'
+    for (let index = 0; index < depth; index += 1) {
+      directories.push(current)
+      current += `/g${index + 1}`
+    }
+    const bottom = directories[directories.length - 1]
+    const climb = Array(depth).fill('..').join('/')
+    const archivePath = path.join(fixtureDirectory, 'escape.tar')
+    fs.writeFileSync(archivePath, Buffer.concat([
+      ...directories.map((directory) => tarHeader(`${directory}/`, '5')),
+      tarHeader(`${bottom}/.\\.`, '2', climb),
+      tarHeader(`${bottom}/leak`, '2', `.\\./${'../'.repeat(depth)}outside-secret.txt`),
+      Buffer.alloc(1024),
+    ]))
+
+    await tar.x({ file: archivePath, cwd: extractDirectory })
+
+    const leakPath = path.join(extractDirectory, bottom, 'leak')
+    assert.equal(
+      fs.lstatSync(leakPath, { throwIfNoEntry: false })?.isSymbolicLink() ?? false,
+      false,
+      'extract must not create the escaping symlink'
+    )
+    const pending = [extractDirectory]
+    while (pending.length > 0) {
+      const directory = pending.pop()
+      for (const name of fs.readdirSync(directory)) {
+        const absolute = path.join(directory, name)
+        const stat = fs.lstatSync(absolute)
+        if (stat.isSymbolicLink()) {
+          let resolved
+          try {
+            resolved = fs.realpathSync.native(absolute)
+          } catch (error) {
+            assert.fail(`symlink ${path.relative(extractDirectory, absolute)} could not be resolved: ${error}`)
+          }
+          assert.equal(
+            resolved === extractDirectory || resolved.startsWith(`${extractDirectory}${path.sep}`),
+            true,
+            `symlink ${path.relative(extractDirectory, absolute)} resolved outside cwd to ${resolved}`
+          )
+        } else if (stat.isDirectory()) {
+          pending.push(absolute)
+        }
+      }
     }
   } finally {
     fs.rmSync(fixtureDirectory, { recursive: true, force: true })

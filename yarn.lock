@@ -24097,7 +24097,7 @@ __metadata:
     "@types/node": "npm:^26.4.0"
     esbuild: "npm:^0.28.2"
     picocolors: "npm:^1.1.0"
-    tar: "npm:^8.1.6"
+    tar: "npm:^8.1.9"
     ts-morph: "npm:^28.0.0"
     tsx: "npm:^4.23.12"
     typescript: "npm:7.0.2"
@@ -40454,10 +40454,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"tar@npm:8.1.6":
-  version: 8.1.6
-  resolution: "tar@npm:8.1.6"
-  checksum: 10/0d34bab6e5fa1aa7f3191362251fbda88fa36bf2317754922ba12e66bfe51352ec81c84af8a04cdcecb7ccb8504d6b96284442c132e35bd6c58b1921d43a2e1f
+"tar@npm:8.1.9":
+  version: 8.1.9
+  resolution: "tar@npm:8.1.9"
+  checksum: 10/79a84535f1b7d84bcae0575194b04d24e46529fc002488c95b347e996929d1c23cca76995382c3f001652327ed48a9bb90bb0bf5527dfb382da89a9ff69185a7
   languageName: node
   linkType: hard
 
