@@ -36,6 +36,7 @@ export default async function handler(payload: AuthUserUpdatedPayload, ctx: Subs
     ? payload.organizationId.trim()
     : null
 
+  // Fork the shared worker EntityManager so this subscriber runs with an isolated identity map.
   const em = ctx.resolve<EntityManager>('em').fork()
   const user = await findOneWithDecryption(
     em,

@@ -307,17 +307,30 @@ test.describe('TC-API-MSG-14969: deactivated author scheduled message protection
         await emailQueue.close()
       }
 
-      await drainIntegrationQueue('messages-email')
+      await expect.poll(
+        async () => {
+          await drainIntegrationQueue('messages-email')
+          const rows = await withClient(async (client) => {
+            const res = await client.query<{ delivery_status: string | null; sent_at: Date | null }>(
+              'select delivery_status, sent_at from message_external_participants where message_id = $1 and tenant_id = $2',
+              [queuedMessageId, tenantId],
+            )
+            return res.rows
+          })
+          return rows[0] ?? null
+        },
+        { timeout: 15_000, message: 'send-email worker refuses queued delivery for deactivated author' },
+      ).toMatchObject({ delivery_status: 'failed', sent_at: null })
 
-      const participantStates = await withClient(async (client) => {
-        const res = await client.query<{ delivery_status: string | null; sent_at: Date | null }>(
-          'select delivery_status, sent_at from message_external_participants where message_id = $1 and tenant_id = $2',
+      const queuedSummary = await withClient(async (client) => {
+        const res = await client.query<{ external_email_sent_at: Date | null; external_email_error: string | null }>(
+          'select external_email_sent_at, external_email_error from messages where id = $1 and tenant_id = $2',
           [queuedMessageId, tenantId],
         )
-        return res.rows
+        return res.rows[0] ?? null
       })
-      expect(participantStates).toHaveLength(1)
-      expect(participantStates[0]).toMatchObject({ delivery_status: 'failed', sent_at: null })
+      expect(queuedSummary?.external_email_sent_at).toBeNull()
+      expect(queuedSummary?.external_email_error).toBeTruthy()
 
       if (seedingAvailable) {
         const captured = await listCapturedSystemEmails(request, adminToken)
