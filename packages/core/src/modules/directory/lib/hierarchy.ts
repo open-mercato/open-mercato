@@ -229,8 +229,8 @@ export function computeHierarchyForOrganizations(organizations: Organization[], 
 export async function rebuildHierarchyForTenant(em: EntityManager, tenantId: string): Promise<ComputedHierarchy> {
   const organizations = await em.find(Organization, { tenant: tenantId as any, deletedAt: null }, { orderBy: { name: 'ASC' } })
   const hierarchy = computeHierarchyForOrganizations(organizations, tenantId)
-  const now = new Date()
 
+  // `updatedAt` is the optimistic-lock version: leave it to `onUpdate`, so only rows that change get a new one.
   for (const org of organizations) {
     const computed = hierarchy.map.get(String(org.id))
     if (!computed) {
@@ -241,7 +241,6 @@ export async function rebuildHierarchyForTenant(em: EntityManager, tenantId: str
       org.ancestorIds = []
       org.childIds = []
       org.descendantIds = []
-      org.updatedAt = now
       continue
     }
     org.parentId = computed.parentId
@@ -251,7 +250,6 @@ export async function rebuildHierarchyForTenant(em: EntityManager, tenantId: str
     org.ancestorIds = computed.ancestorIds
     org.childIds = computed.childIds
     org.descendantIds = computed.descendantIds
-    org.updatedAt = now
   }
 
   await em.flush()
