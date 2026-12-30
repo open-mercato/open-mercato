@@ -170,7 +170,7 @@ An endpoint whose response is not declared with a Zod schema simply **omits `res
 
 ## Agent Outcome Contracts (INVOKE_AGENT)
 
-When the enterprise agent-orchestration module is present, `INVOKE_AGENT`'s output contract is resolved through an **optional** method on the existing `agentWorkflowBridge` DI service, `listAgentOutcomeContracts()`, read duck-typed by core. Core never imports the enterprise module, no new DI key is introduced, and when the peer is absent every agent contract degrades to `unknown` instead of throwing. See the agent-orchestrator module guide for the enterprise side.
+When the enterprise agent-orchestration module is present, `INVOKE_AGENT`'s output contract is resolved through an **optional** method on the existing `agentWorkflowBridge` DI service, `listAgentOutcomeContracts(scope?)`, read duck-typed by core. Passing `scope: { tenantId, organizationId }` includes organization-scoped published UI-defined agents alongside static code/file agents without sharing process-global state across organizations; omitting `scope` (or passing a null `organizationId`) falls back to static-only agents. Core never imports the enterprise module, no new DI key is introduced, and when the peer is absent every agent contract degrades to `unknown` instead of throwing. See the agent-orchestrator module guide for the enterprise side.
 
 ## The Context Ledger
 

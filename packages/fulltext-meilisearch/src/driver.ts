@@ -249,6 +249,7 @@ export function createMeilisearchDriver(
 
   const driver: FullTextSearchDriver = {
     id: 'meilisearch',
+    supportsFieldFilter: true,
 
     async ensureReady(): Promise<void> {
       // Client is lazily initialized
@@ -269,6 +270,17 @@ export function createMeilisearchDriver(
     },
 
     async search(query: string, options: FullTextSearchQuery): Promise<FullTextSearchHit[]> {
+      const allowedFields = options.fields !== undefined
+        ? Array.from(new Set(
+            options.fields
+              .map((value) => (typeof value === 'string' ? value.trim() : ''))
+              .filter((value) => value.length > 0 && value !== '*' && !value.startsWith('_')),
+          ))
+        : undefined
+      if (allowedFields !== undefined && allowedFields.length === 0) {
+        return []
+      }
+
       const meiliClient = getClient()
       const indexName = buildIndexName(options.tenantId)
 
@@ -280,6 +292,7 @@ export function createMeilisearchDriver(
           limit: options.limit ?? defaultLimit,
           offset: options.offset,
           filter: filters.length > 0 ? filters.join(' AND ') : undefined,
+          ...(allowedFields !== undefined ? { attributesToSearchOn: allowedFields } : {}),
           showRankingScore: true,
         })
 

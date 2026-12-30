@@ -53,6 +53,44 @@ function runPath(agentId: string): string {
 }
 
 test.describe('TC-AGENT-RUN-CALLSETTINGS-001: call-time model settings on AO run doors', () => {
+  test('accepts portable reasoning effort on run and rerun before unknown-record lookup', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    for (const reasoningEffort of ['none', 'low', 'medium', 'high']) {
+      const callSettings = { reasoningEffort, maxOutputTokens: 256 }
+      const run = await apiRequest(request, 'POST', runPath(`qa_missing_module.reasoning_${randomUUID().replaceAll('-', '')}`), {
+        token,
+        data: { input: {}, callSettings },
+      })
+      expect(run.status(), `${reasoningEffort}: ${await run.text()}`).toBe(404)
+
+      const rerun = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${randomUUID()}/rerun`, {
+        token,
+        data: { callSettings },
+      })
+      expect(rerun.status(), `${reasoningEffort}: ${await rerun.text()}`).toBe(404)
+    }
+  })
+
+  test('rejects native-only tiers and raw provider options on both run doors', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    for (const callSettings of [
+      ...['minimal', 'xhigh', 'max', 'ultra', ''].map((reasoningEffort) => ({ reasoningEffort })),
+      { reasoningEffort: 'none', providerOptions: { openai: { reasoningEffort: 'high' } } },
+    ]) {
+      const run = await apiRequest(request, 'POST', runPath(`qa_missing_module.reasoning_${randomUUID().replaceAll('-', '')}`), {
+        token,
+        data: { input: {}, callSettings },
+      })
+      expect(run.status(), await run.text()).toBe(422)
+
+      const rerun = await apiRequest(request, 'POST', `/api/agent_orchestrator/runs/${randomUUID()}/rerun`, {
+        token,
+        data: { callSettings },
+      })
+      expect(rerun.status(), await rerun.text()).toBe(422)
+    }
+  })
+
   test('rejects invalid callSettings with 422 before running', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const agents = await listAgents(request, token)

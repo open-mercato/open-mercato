@@ -28,11 +28,37 @@ function runView(overrides: Partial<ScorerRunView> = {}): ScorerRunView {
 }
 
 describe('scorer registry — catalog', () => {
-  it('registers 23 definitions: 22 deterministic + 1 judge', () => {
+  it('registers 25 definitions: 24 deterministic + 1 judge', () => {
     const definitions = listScorerDefinitions()
-    expect(definitions).toHaveLength(23)
-    expect(definitions.filter((definition) => definition.kind === 'deterministic')).toHaveLength(22)
+    expect(definitions).toHaveLength(25)
+    expect(definitions.filter((definition) => definition.kind === 'deterministic')).toHaveLength(24)
     expect(definitions.filter((definition) => definition.kind === 'llm_judge')).toHaveLength(1)
+  })
+
+  it('registers list_recall and input_quote_match with expected metadata and invariants', () => {
+    const listRecall = getScorerDefinition('list_recall')
+    expect(listRecall?.group).toBe('structured')
+    expect(listRecall?.kind).toBe('deterministic')
+    expect(listRecall?.fields.map((field) => field.name)).toEqual([
+      'source',
+      'value',
+      'path',
+      'keyField',
+      'caseInsensitive',
+      'minRecall',
+    ])
+
+    const quoteMatch = getScorerDefinition('input_quote_match')
+    expect(quoteMatch?.group).toBe('text')
+    expect(quoteMatch?.kind).toBe('deterministic')
+    expect(quoteMatch?.fields.map((field) => field.name)).toEqual([
+      'path',
+      'inputPath',
+      'normalizeWhitespace',
+      'caseInsensitive',
+      'minMatchRatio',
+      'allowEmpty',
+    ])
   })
 
   it('exposes unique scorer keys and a fields array on every definition', () => {

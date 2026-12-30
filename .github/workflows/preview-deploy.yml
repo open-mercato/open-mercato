@@ -28,7 +28,6 @@ jobs:
     if: github.ref == 'refs/heads/main'
     environment: preview-sandbox
     env:
-      MERCATO_API_TOKEN: ${{ secrets.MERCATO_API_TOKEN }}
       BRANCH: ${{ inputs.branch }}
       AUTO_DELETE_AFTER_HOURS: ${{ inputs.auto_delete_after_hours }}
     defaults:
@@ -44,7 +43,6 @@ jobs:
       - name: Prepare CLI
         run: |
           set -euo pipefail
-          : "${MERCATO_API_TOKEN:?Set the MERCATO_API_TOKEN secret of the preview-sandbox environment with sandbox:read and sandbox:write scopes}"
           git check-ref-format "refs/heads/$BRANCH"
           if [[ ! "$AUTO_DELETE_AFTER_HOURS" =~ ^[1-9][0-9]{0,2}$ ]] || (( AUTO_DELETE_AFTER_HOURS > 168 )); then
             echo "::error::auto_delete_after_hours must be a whole number from 1 to 168"
@@ -63,8 +61,21 @@ jobs:
           BASH
           echo "BASH_ENV=$RUNNER_TEMP/mercato-preview.bash" >> "$GITHUB_ENV"
 
+      # The token needs the sandbox:read and sandbox:write scopes.
+      - name: Load the Mercato token
+        id: mercato
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          MERCATO_API_TOKEN: op://open-mercato-sandbox/mercato-sandbox/api-token
+
       - name: Create Sandbox
         id: sandbox
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           branch_slug=$(printf '%s' "$BRANCH" | LC_ALL=C tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')
@@ -87,6 +98,8 @@ jobs:
           printf 'Created sandbox %s\n' "$sandbox_name"
 
       - name: Clean custom template and clone selected branch
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           repository_url="https://github.com/${GITHUB_REPOSITORY}.git"
@@ -98,6 +111,8 @@ jobs:
           ' bash "$repository_url" "$BRANCH"
 
       - name: Prepare environment file
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           mercato sandbox port expose "$SANDBOX_ID" 3000 > /dev/null
@@ -156,6 +171,8 @@ jobs:
           ' bash "$app_url" "$admin_email" "$admin_password" "$preview_url"
 
       - name: Install dependencies
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           sandbox_exec timeout --kill-after=10s 840s bash -euo pipefail -c '
@@ -165,11 +182,15 @@ jobs:
           '
 
       - name: Build Open Mercato
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           sandbox_exec timeout --kill-after=10s 840s env NODE_ENV=production yarn build
 
       - name: Initialize Open Mercato
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           sandbox_exec timeout --kill-after=10s 840s bash -euo pipefail -c '
@@ -186,6 +207,8 @@ jobs:
           '
 
       - name: Configure and start production service
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           sandbox_exec bash -euo pipefail -c '
@@ -200,6 +223,8 @@ jobs:
           '
 
       - name: Check preview health
+        env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
         run: |
           set -euo pipefail
           health=$(sandbox_exec curl \
@@ -225,6 +250,7 @@ jobs:
         if: ${{ (failure() || cancelled()) && steps.sandbox.outputs.sandbox_id != '' }}
         timeout-minutes: 5
         env:
+          MERCATO_API_TOKEN: ${{ steps.mercato.outputs.MERCATO_API_TOKEN }}
           SANDBOX_ID: ${{ steps.sandbox.outputs.sandbox_id }}
         run: |
           set -euo pipefail

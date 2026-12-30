@@ -83,10 +83,10 @@ export function formatEvalSetFileIssues(issues: ReadonlyArray<EvalSetFileIssue>)
 }
 
 /**
- * The file format refuses `gate` on `llm_judge` assertions (files run in CI,
- * where `judgeMayGate` is false), but database rows may carry it for manual
- * workbench runs. Export downgrades those assertions to
- * `warn` and returns their keys so the caller can say so.
+ * Optional helper for callers that explicitly want to downgrade `llm_judge`
+ * assertions with `severity: 'gate'` to `'warn'`. Eval-set files now accept
+ * and preserve `severity: 'gate'` on `llm_judge` assertions (runtime still
+ * enforces `judgeMayGate: false` unless explicitly opted in).
  */
 export function downgradeJudgeGateAssertions(file: EvalSetFile): { file: EvalSetFile; downgradedKeys: string[] } {
   const downgradedKeys: string[] = []
@@ -104,15 +104,18 @@ export type EvalSetFileExport =
   | { ok: false; issues: EvalSetFileIssue[]; downgradedKeys: string[] }
 
 /**
- * Turns a frozen manifest into an eval-set file for export (CLI and API): judge
- * `gate` assertions are downgraded to `warn`, then the file is validated so an
- * export never produces a file that `--cases` or the import API would refuse.
+ * Turns a frozen manifest into an eval-set file for export (CLI and API) and
+ * validates it so an export never produces a file that `--cases` or the import
+ * API would refuse. Preserves `severity: 'gate'` on `llm_judge` assertions —
+ * runtime execution still enforces `judgeMayGate: false` by default unless
+ * explicitly opted in (e.g. manual workbench run or `--allow-judge-gate true`).
  */
 export function evalSetFileForExport(
   manifest: EvalSetManifest,
   options: { maxBytes?: number; caseVersions?: ReadonlyMap<string, string> } = {},
 ): EvalSetFileExport {
-  const { file, downgradedKeys } = downgradeJudgeGateAssertions(fileFromManifest(manifest))
+  const file = fileFromManifest(manifest)
+  const downgradedKeys: string[] = []
   for (const entry of file.cases) {
     const updatedAt = options.caseVersions?.get(entry.key)
     if (updatedAt) entry.updatedAt = updatedAt

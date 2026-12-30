@@ -1,4 +1,5 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
@@ -69,7 +70,7 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
-  createCurrentGrantChecks,
+  assertActorCanManageUserTarget,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -2057,49 +2058,21 @@ function captureUserSnapshots(
   }
 }
 
-async function assertCommandActorCanManageCurrentUser(
+export async function assertCommandActorCanManageCurrentUser(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   where: FilterQuery<User>,
   options?: { requireBoundRbac: boolean },
 ): Promise<void> {
   if (!ctx.auth || ctx.systemActor === true) return
-  const target = await findOneWithDecryption(
-    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
-  )
-  if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
-  }
-  if (ctx.auth.sub === String(target.id)) return
-
-  const tenantId = target.tenantId ? String(target.tenantId) : null
-  const organizationId = target.organizationId ? String(target.organizationId) : null
   const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const grantChecks = createCurrentGrantChecks({
+  await assertActorCanManageUserTarget({
     em,
     rbacService,
     actorUserId: ctx.auth.sub,
-    tenantId,
-    organizationId,
+    targetWhere: where,
     requireBoundRbac: options?.requireBoundRbac,
   })
-  const roles = await resolveUserDestinationRoles({
-    em,
-    targetUserId: String(target.id),
-    destinationTenantId: tenantId,
-    roleTokens: undefined,
-  })
-  await grantChecks.assertRoles(roles)
-  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
-    await grantChecks.assertAcl({
-      tenantId: acl.tenantId,
-      features: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      organizations: acl.organizations,
-      grantee: 'user',
-    })
-  }
 }
 
 async function loadUserAclSnapshots(em: EntityManager, userId: string): Promise<UserAclSnapshot[]> {
@@ -2148,21 +2121,30 @@ async function invalidateUserCache(
   userId: string,
   tenantId?: string | null,
 ) {
+  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   try {
-    const rbacService = ctx.container.resolve('rbacService') as { invalidateUserCache: (uid: string) => Promise<void> }
-    await rbacService.invalidateUserCache(userId)
+    const rbacService = ctx.container.resolve('rbacService') as {
+      invalidateUserCache: (uid: string, tenantId?: string | null) => Promise<void>
+    }
+    await rbacService.invalidateUserCache(userId, effectiveTenantId)
   } catch {
     // RBAC not available
   }
 
   try {
     const cache = ctx.container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<void> }
-    if (cache?.deleteByTags) await cache.deleteByTags([`rbac:user:${userId}`])
+    if (cache?.deleteByTags) {
+      const targetTenant = effectiveTenantId ?? getCurrentCacheTenant()
+      if (targetTenant === getCurrentCacheTenant()) {
+        await cache.deleteByTags([`rbac:user:${userId}`])
+      } else {
+        await runWithCacheTenant(targetTenant, () => cache.deleteByTags!([`rbac:user:${userId}`]))
+      }
+    }
   } catch {
     // cache not available
   }
 
-  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   if (!effectiveTenantId) return
   try {
     const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(
