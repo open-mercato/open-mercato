@@ -1,14 +1,16 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { systemAccessSubject } from '@open-mercato/shared/lib/access'
+import { buildAccessSubject } from '@open-mercato/shared/lib/access'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { QueryEngine, Where } from '@open-mercato/shared/lib/query/types'
 import {
   createCrudOpenApiFactory,
@@ -24,6 +26,16 @@ import {
 } from '../../data/validators'
 import { accessScopeGrantCrudEvents, snapshotGrant, type AccessScopeGrantSnapshot } from '../../commands/grants'
 import { resolveAccessScopeDimension } from '../../services/dimensionCatalog'
+import { resolveCallerDimensionReach } from '../../services/dimensionValues'
+import type { GrantorReach } from '../../lib/antiEscalation'
+import {
+  buildGrantorReach,
+  loadTenantOrganizations,
+  resolveAccessScopeRbac,
+} from '../../services/grantAdministration'
+
+const logger = createLogger('access_scopes.grants')
+const VIEW_FEATURE = 'access_scopes.grants.view'
 
 const manageFeatures = ['access_scopes.grants.manage', 'auth.users.edit']
 
@@ -96,6 +108,7 @@ function readLabelText(value: unknown): string {
 async function resolveGrantRestrictionLabels(
   container: RequestContainer,
   em: EntityManager,
+  auth: NonNullable<AuthContext>,
   tenantId: string,
   items: readonly AccessScopeGrantSnapshot[],
   translate: (key: string, fallback: string) => string,
@@ -118,6 +131,33 @@ async function resolveGrantRestrictionLabels(
   if (valuesByCode.size === 0) return { dimensionLabels, restrictionValueLabels }
 
   const queryEngine = tryResolve<QueryEngine>(container, 'queryEngine')
+  const accessSubject = buildAccessSubject({ auth, requiredFeatures: [VIEW_FEATURE] }) ?? undefined
+  let cachedReach: GrantorReach | null | undefined
+  const loadCallerReach = async (): Promise<GrantorReach | null> => {
+    if (cachedReach !== undefined) return cachedReach
+    if (!auth.sub) {
+      cachedReach = null
+      return null
+    }
+    try {
+      cachedReach = await buildGrantorReach({
+        rbacService: resolveAccessScopeRbac(container),
+        actorUserId: auth.sub,
+        tenantId,
+        features: [VIEW_FEATURE],
+        organizations: await loadTenantOrganizations(em, tenantId),
+      })
+    } catch (error) {
+      logger.warn('Failed to resolve caller reach for grant label enrichment', { err: error })
+      reportTelemetryError(error, {
+        module: 'access_scopes',
+        code: 'access_scopes.grant_label_reach_failed',
+      })
+      cachedReach = null
+    }
+    return cachedReach
+  }
+
   for (const [code, valueSet] of valuesByCode) {
     const dimension = await resolveAccessScopeDimension(em, tenantId, code)
     if (!dimension) continue
@@ -136,39 +176,77 @@ async function resolveGrantRestrictionLabels(
             labelMap[entry.value] = translate(entry.labelKey, entry.value)
           }
         }
-      } else if (queryEngine) {
+      } else if (queryEngine && accessSubject) {
         try {
+          const reach = await loadCallerReach()
+          const caller = reach ? resolveCallerDimensionReach(reach, [VIEW_FEATURE], code) : null
+          if (!caller || caller.organizationIds?.length === 0) continue
+          if (!caller.reach.unrestricted && caller.reach.values.length === 0) continue
+          const allowedSet = caller.reach.unrestricted ? null : new Set(caller.reach.values)
+          const scopedValues = allowedSet ? values.filter((value) => allowedSet.has(value)) : values
+          if (scopedValues.length === 0) continue
           const valueField = source.valueField ?? 'id'
           const result = await queryEngine.query<Record<string, unknown>>(source.entityId, {
             tenantId,
+            ...(caller.organizationIds ? { organizationIds: caller.organizationIds } : {}),
             fields: Array.from(new Set([valueField, source.labelField])),
-            filters: { [valueField]: { $in: values } } as Where<Record<string, unknown>>,
-            page: { page: 1, pageSize: Math.max(values.length, 1) },
-            accessSubject: systemAccessSubject(tenantId, 'access_scopes.grants.label_enrichment'),
+            filters: { [valueField]: { $in: scopedValues } } as Where<Record<string, unknown>>,
+            page: { page: 1, pageSize: Math.max(scopedValues.length, 1) },
+            accessSubject,
           })
           for (const row of result.items) {
             const key = readLabelText(row[valueField])
             if (key) labelMap[key] = readLabelText(row[source.labelField]) || key
           }
-        } catch {
-          // Best-effort enrichment for entity-backed labels.
+        } catch (error) {
+          logger.warn('Failed to enrich grant restriction labels from entity source', {
+            dimensionCode: code,
+            entityId: source.entityId,
+            err: error,
+          })
+          reportTelemetryError(error, {
+            module: 'access_scopes',
+            code: 'access_scopes.grant_label_enrichment_failed',
+            attributes: { dimensionCode: code, sourceKind: 'entity' },
+          })
         }
       }
     } else if (dimension.custom.valueSource === 'dictionary' && dimension.custom.dictionaryId) {
-      const entries = await findWithDecryption(
-        em,
-        DictionaryEntry,
-        {
+      try {
+        const reach = await loadCallerReach()
+        const caller = reach ? resolveCallerDimensionReach(reach, [VIEW_FEATURE], code) : null
+        if (!caller || caller.organizationIds?.length === 0) continue
+        if (!caller.reach.unrestricted && caller.reach.values.length === 0) continue
+        const allowedSet = caller.reach.unrestricted ? null : new Set(caller.reach.values)
+        const scopedValues = allowedSet ? values.filter((value) => allowedSet.has(value)) : values
+        if (scopedValues.length === 0) continue
+        const where: Record<string, unknown> = {
           tenantId,
           dictionary: dimension.custom.dictionaryId,
-          deletedAt: null,
-          value: { $in: values },
-        } as FilterQuery<DictionaryEntry>,
-        { limit: values.length },
-        { tenantId, organizationId: null },
-      )
-      for (const entry of Array.isArray(entries) ? entries : []) {
-        labelMap[entry.value] = entry.label || entry.value
+          value: { $in: scopedValues },
+        }
+        if (caller.organizationIds) where.organizationId = { $in: caller.organizationIds }
+        const entries = await findWithDecryption(
+          em,
+          DictionaryEntry,
+          where as FilterQuery<DictionaryEntry>,
+          { limit: scopedValues.length },
+          { tenantId, organizationId: null },
+        )
+        for (const entry of Array.isArray(entries) ? entries : []) {
+          labelMap[entry.value] = entry.label || entry.value
+        }
+      } catch (error) {
+        logger.warn('Failed to enrich grant restriction labels from dictionary source', {
+          dimensionCode: code,
+          dictionaryId: dimension.custom.dictionaryId,
+          err: error,
+        })
+        reportTelemetryError(error, {
+          module: 'access_scopes',
+          code: 'access_scopes.grant_label_enrichment_failed',
+          attributes: { dimensionCode: code, sourceKind: 'dictionary' },
+        })
       }
     } else {
       for (const value of values) labelMap[value] = value
@@ -213,6 +291,7 @@ export async function GET(req: Request) {
   const { dimensionLabels, restrictionValueLabels } = await resolveGrantRestrictionLabels(
     container,
     em,
+    auth,
     auth.tenantId,
     items,
     translate,

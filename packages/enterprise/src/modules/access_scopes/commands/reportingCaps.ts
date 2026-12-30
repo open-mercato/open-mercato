@@ -1,6 +1,7 @@
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -52,6 +53,18 @@ async function loadSnapshot(ctx: CommandRuntimeContext): Promise<ReportingCapsSt
   return loadReportingCapsState(store as ReportingCapsStore, tenantId)
 }
 
+const HIERARCHY_MANAGE_FEATURES = ['access_scopes.hierarchy.manage'] as const
+
+async function assertReportingCapsTenantWideAccess(ctx: CommandRuntimeContext, tenantId: string | null): Promise<void> {
+  await requireTenantWideWriteAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId,
+    features: HIERARCHY_MANAGE_FEATURES,
+    systemActor: ctx.systemActor === true,
+  })
+}
+
 const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateInput, ReportingCapsUpdateResult> = {
   id: 'access_scopes.reporting_caps.update',
   async prepare(_rawInput, ctx) {
@@ -61,6 +74,7 @@ const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateI
   async execute(rawInput, ctx) {
     const input = accessScopeReportingCapsUpdateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
+    await assertReportingCapsTenantWideAccess(ctx, tenantId)
     const store = await requireReportingCapsStore(ctx)
     const current = await loadReportingCapsState(store, tenantId)
     if (current.updatedAt) {
@@ -93,12 +107,23 @@ const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateI
       payload: { undo: { before, after } satisfies ReportingCapsUndoPayload },
     }
   },
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    await assertReportingCapsTenantWideAccess(ctx, ctx.auth?.tenantId ?? logEntry.tenantId ?? null)
+  },
   undo: async ({ ctx, logEntry }) => {
     const payload = extractUndoPayload<ReportingCapsUndoPayload>(logEntry)
     const tenantId = ctx.auth?.tenantId ?? null
+    await assertReportingCapsTenantWideAccess(ctx, tenantId)
     const before = payload?.before ?? null
     if (!before || !tenantId || before.tenantId !== tenantId) return
     const store = await requireReportingCapsStore(ctx)
+    const current = await loadReportingCapsState(store, tenantId)
+    if (payload?.after?.updatedAt && current.updatedAt && current.updatedAt !== payload.after.updatedAt) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('access_scopes.errors.reportingCapsUndoConflict', 'Hierarchy limits changed after the action you are undoing.'),
+      })
+    }
     await writeReportingCaps(store, tenantId, { depthCap: before.depthCapStored, reachCap: before.reachCapStored })
     await invalidateReportingCapsCaches(ctx.container, tenantId)
   },

@@ -2,6 +2,7 @@ import type { AwilixContainer } from 'awilix'
 import { createRecordReadGuard, type PrincipalAccessSubject } from '@open-mercato/shared/lib/access'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES, type AccessScopeFieldRevealInput } from '../data/validators'
 import { resolveGovernedField } from '../lib/fieldAccess'
 import { getAccessScopeEntityBindings } from '../lib/registry'
@@ -30,7 +31,7 @@ export type FieldRevealedEventPayload = {
 
 export type FieldRevealOutcome =
   | { ok: true; field: string; value: unknown; revealRequiresAction: boolean }
-  | { ok: false; status: 403 | 404 | 422; code: string | null }
+  | { ok: false; status: 403 | 404 | 422 | 503; code: string | null }
 
 export type FieldRevealDeps = {
   resolveFieldAccess: FieldAccessResolverFactory
@@ -70,8 +71,7 @@ const defaultReadOrganizationsOf: FieldRevealDeps['readOrganizationsOf'] = async
 const defaultEmitRevealed: FieldRevealDeps['emitRevealed'] = async (container, payload) => {
   const bus = tryResolve<EventBusLike>(container, 'eventBus')
   if (!bus) {
-    logger.warn('No event bus: the field reveal audit event was not emitted', { entityId: payload.entityId, field: payload.field })
-    return
+    throw new Error('Event bus is unavailable for field reveal audit')
   }
   await bus.emitEvent(FIELD_REVEALED_EVENT, payload, {
     persistent: true,
@@ -137,16 +137,31 @@ export async function revealField(
   const combined = access.governed.get(field) ?? []
   const protectedValue = combined.some((policy) => policy.defaultAccess !== 'read_only')
   if (protectedValue) {
-    await deps.emitRevealed(container, {
-      tenantId: subject.tenantId,
-      organizationId: target.organizationId,
-      userId: subject.userId,
-      apiKeyId: subject.apiKeyId ?? null,
-      entityId: input.entityId,
-      recordId: input.recordId,
-      field,
-      revealedAt: deps.now().toISOString(),
-    })
+    try {
+      await deps.emitRevealed(container, {
+        tenantId: subject.tenantId,
+        organizationId: target.organizationId,
+        userId: subject.userId,
+        apiKeyId: subject.apiKeyId ?? null,
+        entityId: input.entityId,
+        recordId: input.recordId,
+        field,
+        revealedAt: deps.now().toISOString(),
+      })
+    } catch (error) {
+      logger.error('Field reveal blocked because audit event emission failed', {
+        entityId: input.entityId,
+        recordId: input.recordId,
+        field,
+        err: error,
+      })
+      reportTelemetryError(error, {
+        module: 'access_scopes',
+        code: 'access_scopes.field_reveal_audit_failed',
+        attributes: { entityId: input.entityId, field },
+      })
+      return { ok: false, status: 503, code: ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES.auditUnavailable }
+    }
   }
   return {
     ok: true,

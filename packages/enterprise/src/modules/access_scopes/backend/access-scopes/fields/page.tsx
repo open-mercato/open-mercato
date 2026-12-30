@@ -111,14 +111,20 @@ export default function AccessScopeFieldPoliciesPage() {
   const load = React.useCallback(async () => {
     setIsLoading(true)
     setLoadFailed(false)
-    const [policies, warningResponse] = await Promise.all([
-      apiCall<{ items?: AccessScopeFieldPolicyItem[] }>(FIELD_POLICIES_API),
-      apiCall<AccessScopeFieldPolicyWarningsResponse>(FIELD_POLICY_WARNINGS_API),
-    ])
-    if (policies.ok) setItems(Array.isArray(policies.result?.items) ? policies.result.items : [])
-    else setLoadFailed(true)
-    setWarnings(warningResponse.ok && warningResponse.result ? warningResponse.result : null)
-    setIsLoading(false)
+    try {
+      const [policies, warningResponse] = await Promise.all([
+        apiCall<{ items?: AccessScopeFieldPolicyItem[] }>(FIELD_POLICIES_API),
+        apiCall<AccessScopeFieldPolicyWarningsResponse>(FIELD_POLICY_WARNINGS_API).catch(() => ({ ok: false, result: null })),
+      ])
+      if (policies.ok) setItems(Array.isArray(policies.result?.items) ? policies.result.items : [])
+      else setLoadFailed(true)
+      setWarnings(warningResponse.ok && warningResponse.result ? warningResponse.result : null)
+    } catch {
+      setLoadFailed(true)
+      setWarnings(null)
+    } finally {
+      setIsLoading(false)
+    }
   }, [])
 
   React.useEffect(() => {

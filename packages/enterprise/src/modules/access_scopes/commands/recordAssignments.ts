@@ -345,6 +345,61 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
         },
       }
     },
+    authorizeReplay: async ({ operation, ctx, logEntry }) => {
+      const tenantId = commandTenantId(ctx)
+      if (!tenantId) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+      const payload = extractUndoPayload<RecordAssignmentUndoPayload>(logEntry)
+      const after = (logEntry.snapshotAfter as AccessScopeRecordAssignmentSnapshot | undefined) ?? null
+      const em = forkEm(ctx)
+      const createdRow = payload?.created ? await loadAssignmentById(em, tenantId, payload.created) : null
+      const displacedRows: AccessScopeRecordAssignment[] = []
+      for (const id of payload?.displaced ?? []) {
+        const row = await loadAssignmentById(em, tenantId, id)
+        if (row) displacedRows.push(row)
+      }
+      const ref = createdRow ?? displacedRows[0] ?? after
+      if (!ref || ref.tenantId !== tenantId) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+      const env = environmentFactory(ctx)
+      const { binding, record, callerUserId } = await loadAccessibleRecord(env, {
+        tenantId,
+        entityId: ref.entityId,
+        recordId: ref.recordId,
+      })
+      const permissions = await resolveAssignmentPermissions(env, {
+        entityId: ref.entityId,
+        recordId: ref.recordId,
+        binding,
+        record,
+        callerUserId,
+      })
+      const live = (await findLiveRecordAssignments(em, tenantId, ref.entityId, ref.recordId)).map(toLiveAssignment)
+      if (operation === 'undo') {
+        if (createdRow) {
+          const decision = decideRevocation({ assignment: toLiveAssignment(createdRow), ...permissions })
+          if (!decision.ok) throw await assignmentError(decision.code)
+        }
+        for (const row of displacedRows) {
+          const decision = decideAssignment({
+            target: { userId: row.userId ?? null, teamId: row.teamId ?? null },
+            relation: row.relation,
+            live,
+            columnOwnerUserIds: record.columnOwnerUserIds,
+            ...permissions,
+          })
+          if (!decision.ok) throw await assignmentError(decision.code)
+        }
+        return
+      }
+      if (!after) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+      const decision = decideAssignment({
+        target: { userId: after.userId ?? null, teamId: after.teamId ?? null },
+        relation: after.relation,
+        live,
+        columnOwnerUserIds: record.columnOwnerUserIds,
+        ...permissions,
+      })
+      if (!decision.ok) throw await assignmentError(decision.code)
+    },
     undo: async ({ ctx, logEntry }) => {
       const payload = extractUndoPayload<RecordAssignmentUndoPayload>(logEntry)
       await undoAssignmentChange(ctx, payload)
@@ -419,6 +474,46 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
         snapshotAfter: null,
         payload: { undo: { deleted: before?.id ?? null } satisfies RecordAssignmentUndoPayload },
       }
+    },
+    authorizeReplay: async ({ operation, ctx, logEntry }) => {
+      const tenantId = commandTenantId(ctx)
+      if (!tenantId) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+      const before = (logEntry.snapshotBefore as AccessScopeRecordAssignmentSnapshot | undefined) ?? null
+      const payload = extractUndoPayload<RecordAssignmentUndoPayload>(logEntry)
+      const em = forkEm(ctx)
+      const row = payload?.deleted ? await loadAssignmentById(em, tenantId, payload.deleted) : null
+      const ref = row ?? before
+      if (!ref || ref.tenantId !== tenantId) throw await assignmentError(ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied)
+      const env = environmentFactory(ctx)
+      const { binding, record, callerUserId } = await loadAccessibleRecord(env, {
+        tenantId,
+        entityId: ref.entityId,
+        recordId: ref.recordId,
+      })
+      const permissions = await resolveAssignmentPermissions(env, {
+        entityId: ref.entityId,
+        recordId: ref.recordId,
+        binding,
+        record,
+        callerUserId,
+      })
+      if (operation === 'undo') {
+        const live = (await findLiveRecordAssignments(em, tenantId, ref.entityId, ref.recordId)).map(toLiveAssignment)
+        const decision = decideAssignment({
+          target: { userId: ref.userId ?? null, teamId: ref.teamId ?? null },
+          relation: ref.relation,
+          live,
+          columnOwnerUserIds: record.columnOwnerUserIds,
+          ...permissions,
+        })
+        if (!decision.ok) throw await assignmentError(decision.code)
+        return
+      }
+      const decision = decideRevocation({
+        assignment: { id: ref.id, relation: ref.relation, userId: ref.userId ?? null, teamId: ref.teamId ?? null },
+        ...permissions,
+      })
+      if (!decision.ok) throw await assignmentError(decision.code)
     },
     undo: async ({ ctx, logEntry }) => {
       const payload = extractUndoPayload<RecordAssignmentUndoPayload>(logEntry)

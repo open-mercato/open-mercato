@@ -43,7 +43,7 @@ export const metadata = {
   GET: { requireAuth: true, requireFeatures: [RECORD_SHARES_VIEW_FEATURE] },
   POST: { requireAuth: true, requireFeatures: [RECORD_SHARES_SHARE_FEATURE] },
   PUT: { requireAuth: true, requireFeatures: [RECORD_SHARES_SHARE_FEATURE] },
-  DELETE: { requireAuth: true, requireFeatures: [RECORD_SHARES_SHARE_FEATURE] },
+  DELETE: { requireAuth: true, requireFeatures: [RECORD_SHARES_VIEW_FEATURE] },
 }
 
 type RouteAuth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>

@@ -325,6 +325,37 @@ describe('action log redactor (audit-log list, export and record history)', () =
     expect(maskChangeSet({ 'deal.valueAmount': { from: 1, to: 2 }, 'custom.margin': { from: 'a', to: 'b' }, title: 'x' }, access, NORTH))
       .toEqual({ 'custom.margin': { from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK }, title: 'x' })
   })
+
+  test('m14: masks and hides governed custom fields inside array-shaped custom-field containers', () => {
+    const access = {
+      governed: new Map([
+        ['cf:margin', [policy('cf:margin')]],
+        ['cf:secret_note', [policy('cf:secret_note', { defaultAccess: 'hidden' })]],
+      ]),
+      cell: (field: string) => (field === 'cf:margin'
+        ? { level: 'masked' as const, mask: null }
+        : { level: 'hidden' as const, mask: null }),
+    }
+    const payload = {
+      customFields: [
+        { key: 'margin', value: '0.31' },
+        { key: 'secret_note', value: 'classified' },
+        { key: 'region', value: 'north' },
+      ],
+      customValues: [
+        { key: 'margin', from: '0.20', to: '0.31' },
+      ],
+    }
+    expect(maskChangeSet(payload, access, NORTH)).toEqual({
+      customFields: [
+        { key: 'margin', value: ACCESS_SCOPE_DEFAULT_MASK },
+        { key: 'region', value: 'north' },
+      ],
+      customValues: [
+        { key: 'margin', from: ACCESS_SCOPE_DEFAULT_MASK, to: ACCESS_SCOPE_DEFAULT_MASK },
+      ],
+    })
+  })
 })
 
 describe('action log fieldName filter guard', () => {

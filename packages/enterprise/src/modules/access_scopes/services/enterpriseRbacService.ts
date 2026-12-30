@@ -603,6 +603,11 @@ export class EnterpriseRbacService extends RbacService {
       }
       const orgScopes: OrganizationScope[] = []
       const restrictionScopes: RestrictionScope[] = []
+      let cachedCandidates: Array<{ id: string; ancestorIds: string[] }> | null = null
+      const loadCandidates = async () => {
+        if (!cachedCandidates) cachedCandidates = await this.loadTenantOrganizationCandidates(tenantId)
+        return cachedCandidates
+      }
       if (roleCtx) {
         orgScopes.push(features.length
           ? resolveFeatureScope(roleCtx.snapshot.grants, features, this.resolutionOptions(roleCtx)).intersection
@@ -610,6 +615,11 @@ export class EnterpriseRbacService extends RbacService {
         restrictionScopes.push(features.length
           ? resolveFeatureRestrictions(roleCtx.snapshot.grants, features).intersection
           : resolveRestrictionsAcrossGrants(roleCtx.snapshot.grants))
+      } else if (features.length) {
+        const keyAccess = await super.resolveFeatureOrganizationAccess(principal, features, { tenantId })
+        if (!keyAccess.unrestricted) {
+          orgScopes.push(keyAccess.filterOrganizationIds(await loadCandidates()))
+        }
       }
       if (ownerCtx) {
         orgScopes.push(features.length
@@ -618,6 +628,11 @@ export class EnterpriseRbacService extends RbacService {
         restrictionScopes.push(features.length
           ? resolveFeatureRestrictions(ownerCtx.snapshot.grants, features).intersection
           : resolveRestrictionsAcrossGrants(ownerCtx.snapshot.grants))
+      } else if (keyCtx.bound && keyCtx.ownerId && features.length) {
+        const ownerAccess = await super.resolveFeatureOrganizationAccess(keyCtx.ownerId, features, { tenantId: keyCtx.tenantId })
+        if (!ownerAccess.unrestricted) {
+          orgScopes.push(ownerAccess.filterOrganizationIds(await loadCandidates()))
+        }
       }
       if (keyCtx.keyOrganizationId) {
         orgScopes.push([keyCtx.keyOrganizationId])
@@ -692,19 +707,23 @@ export class EnterpriseRbacService extends RbacService {
       const keyCtx = await this.resolveApiKeyContext(principal, tenantId)
       if (keyCtx.status === 'invalid') return { subjectId: null, organizations: [] }
       if (!required.length) {
-        const acl = await this.loadAcl(principal, { tenantId, organizationId: null })
-        return { subjectId: keyCtx.ownerId, organizations: acl.organizations === null ? null : [...acl.organizations] }
+        const roleCtx = await this.loadApiKeyRoleGrantContext(keyCtx)
+        const ownerCtx = keyCtx.bound && keyCtx.ownerId
+          ? await this.loadGrantContext(keyCtx.ownerId, keyCtx.tenantId)
+          : null
+        const organizations = await this.resolveAllFeatureOrganizationScope(principal, tenantId, Boolean(roleCtx || ownerCtx))
+        return { subjectId: keyCtx.ownerId, organizations }
       }
       const access = await this.resolveFeatureOrganizationAccess(principal, required, { tenantId })
       if (access.unrestricted) return { subjectId: keyCtx.ownerId, organizations: null }
       const candidates = await this.loadTenantOrganizationCandidates(tenantId)
       return { subjectId: keyCtx.ownerId, organizations: access.filterOrganizationIds(candidates) }
     }
-    if (!required.length) {
-      const acl = await this.loadAcl(principal, { tenantId, organizationId: null })
-      return { subjectId: principal, organizations: acl.organizations === null ? null : [...acl.organizations] }
-    }
     const context = await this.loadGrantContext(principal, tenantId)
+    if (!required.length) {
+      const organizations = await this.resolveAllFeatureOrganizationScope(principal, tenantId, Boolean(context))
+      return { subjectId: principal, organizations }
+    }
     if (context) {
       return { subjectId: principal, organizations: (await this.resolveCachedFeatureScope(context, required)).intersection }
     }
@@ -712,6 +731,25 @@ export class EnterpriseRbacService extends RbacService {
     if (access.unrestricted) return { subjectId: principal, organizations: null }
     const candidates = await this.loadTenantOrganizationCandidates(tenantId)
     return { subjectId: principal, organizations: access.filterOrganizationIds(candidates) }
+  }
+
+  private async resolveAllFeatureOrganizationScope(
+    principal: string,
+    tenantId: string,
+    hasGrantContext: boolean,
+  ): Promise<string[] | null> {
+    const acl = await this.loadAcl(principal, { tenantId, organizationId: null })
+    if (acl.isSuperAdmin || acl.organizations === null || acl.organizations.includes(ACCESS_SCOPE_ALL)) {
+      return null
+    }
+    if (acl.organizations.length === 0) return []
+    if (hasGrantContext) return [...acl.organizations]
+    const roots = new Set(acl.organizations)
+    const candidates = await this.loadTenantOrganizationCandidates(tenantId)
+    const expanded = candidates
+      .filter((candidate) => roots.has(candidate.id) || candidate.ancestorIds.some((ancestorId) => roots.has(ancestorId)))
+      .map((candidate) => candidate.id)
+    return expanded.length > 0 ? expanded : [...acl.organizations]
   }
 
   async resolveEffectiveOrganization(input: ResolveEffectiveOrganizationInput): Promise<EffectiveOrganizationResolution | null> {
@@ -723,14 +761,19 @@ export class EnterpriseRbacService extends RbacService {
     let subjectContext: GrantContext | null = null
     let keyOrganizationId: string | null = null
     let roleContext: GrantContext | null = null
-    if (principal.startsWith(API_KEY_PREFIX)) {
+    let boundOwnerId: string | null = null
+    let boundOwnerTenantId: string = tenantId
+    const isApiKey = principal.startsWith(API_KEY_PREFIX)
+    if (isApiKey) {
       const keyCtx = await this.resolveApiKeyContext(principal, tenantId)
       if (keyCtx.status === 'invalid') return null
       keyOrganizationId = keyCtx.keyOrganizationId
       roleContext = await this.loadApiKeyRoleGrantContext(keyCtx)
-      subjectContext = keyCtx.bound && keyCtx.ownerId
-        ? await this.loadGrantContext(keyCtx.ownerId, keyCtx.tenantId)
-        : null
+      if (keyCtx.bound && keyCtx.ownerId) {
+        boundOwnerId = keyCtx.ownerId
+        boundOwnerTenantId = keyCtx.tenantId
+        subjectContext = await this.loadGrantContext(keyCtx.ownerId, keyCtx.tenantId)
+      }
       if (!roleContext && !subjectContext) return null
     } else {
       subjectContext = await this.loadGrantContext(principal, tenantId)
@@ -741,14 +784,29 @@ export class EnterpriseRbacService extends RbacService {
       required,
       ...(input.legacyFeatureSets ?? []).map((featureSet) => normalizeRequiredFeatures(featureSet)).filter((set) => set.length > 0),
     ]
+    let cachedCandidates: Array<{ id: string; ancestorIds: string[] }> | null = null
+    const loadCandidates = async () => {
+      if (!cachedCandidates) cachedCandidates = await this.loadTenantOrganizationCandidates(tenantId)
+      return cachedCandidates
+    }
     const scopes: OrganizationScope[] = []
     for (const featureSet of featureSets) {
       const parts: OrganizationScope[] = []
       if (roleContext) {
         parts.push(resolveFeatureScope(roleContext.snapshot.grants, featureSet, this.resolutionOptions(roleContext)).intersection)
+      } else if (isApiKey) {
+        const keyAccess = await super.resolveFeatureOrganizationAccess(principal, featureSet, { tenantId })
+        if (!keyAccess.unrestricted) {
+          parts.push(keyAccess.filterOrganizationIds(await loadCandidates()))
+        }
       }
       if (subjectContext) {
         parts.push((await this.resolveCachedFeatureScope(subjectContext, featureSet)).intersection)
+      } else if (boundOwnerId) {
+        const ownerAccess = await super.resolveFeatureOrganizationAccess(boundOwnerId, featureSet, { tenantId: boundOwnerTenantId })
+        if (!ownerAccess.unrestricted) {
+          parts.push(ownerAccess.filterOrganizationIds(await loadCandidates()))
+        }
       }
       if (keyOrganizationId) parts.push([keyOrganizationId])
       scopes.push(intersectOrganizationScopes(parts))

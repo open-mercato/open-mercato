@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { withUniqueViolationAs } from '../lib/uniqueConflicts'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -169,11 +170,24 @@ async function findAnyDimension(em: EntityManager, id: string, tenantId: string)
   )
 }
 
+const DIMENSIONS_MANAGE_FEATURES = ['access_scopes.dimensions.manage'] as const
+
+async function assertDimensionsTenantWideAccess(ctx: CommandRuntimeContext, tenantId: string | null): Promise<void> {
+  await requireTenantWideWriteAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId,
+    features: DIMENSIONS_MANAGE_FEATURES,
+    systemActor: ctx.systemActor === true,
+  })
+}
+
 const createDimensionCommand: CommandHandler<AccessScopeDimensionCreateInput, { id: string; updatedAt: string }> = {
   id: 'access_scopes.dimensions.create',
   async execute(rawInput, ctx) {
     const input = accessScopeDimensionCreateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
+    await assertDimensionsTenantWideAccess(ctx, tenantId)
     const em = forkEm(ctx)
     await assertCodeAvailable(em, tenantId, input.code)
     const dictionaryId = input.valueSource === 'dictionary' ? input.dictionaryId ?? null : null
@@ -196,9 +210,13 @@ const createDimensionCommand: CommandHandler<AccessScopeDimensionCreateInput, { 
     const after = (snapshots.after as AccessScopeDimensionSnapshot | undefined) ?? null
     return buildDimensionLog('access_scopes.audit.dimensions.create', 'Create access scope dimension', null, after)()
   },
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    await assertDimensionsTenantWideAccess(ctx, ctx.auth?.tenantId ?? logEntry.tenantId ?? null)
+  },
   undo: async ({ ctx, logEntry }) => {
     const after = extractUndoPayload<DimensionUndoPayload>(logEntry)?.after ?? null
     const tenantId = ctx.auth?.tenantId ?? null
+    await assertDimensionsTenantWideAccess(ctx, tenantId)
     if (!after || !tenantId || after.tenantId !== tenantId) return
     const em = forkEm(ctx)
     const dimension = await findCustomDimension(em, tenantId, { id: after.id })
@@ -220,6 +238,7 @@ const updateDimensionCommand: CommandHandler<AccessScopeDimensionUpdateInput, { 
   async execute(rawInput, ctx) {
     const input = accessScopeDimensionUpdateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
+    await assertDimensionsTenantWideAccess(ctx, tenantId)
     const em = forkEm(ctx)
     const dimension = await findCustomDimension(em, tenantId, { id: input.id })
     if (!dimension) return dimensionNotFound()
@@ -250,9 +269,13 @@ const updateDimensionCommand: CommandHandler<AccessScopeDimensionUpdateInput, { 
     const after = (snapshots.after as AccessScopeDimensionSnapshot | undefined) ?? null
     return buildDimensionLog('access_scopes.audit.dimensions.update', 'Update access scope dimension', before, after)()
   },
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    await assertDimensionsTenantWideAccess(ctx, ctx.auth?.tenantId ?? logEntry.tenantId ?? null)
+  },
   undo: async ({ ctx, logEntry }) => {
     const before = extractUndoPayload<DimensionUndoPayload>(logEntry)?.before ?? null
     const tenantId = ctx.auth?.tenantId ?? null
+    await assertDimensionsTenantWideAccess(ctx, tenantId)
     if (!before || !tenantId || before.tenantId !== tenantId) return
     const em = forkEm(ctx)
     const dimension = await findCustomDimension(em, tenantId, { id: before.id })
@@ -272,6 +295,7 @@ const deleteDimensionCommand: CommandHandler<DimensionDeleteInput, { id: string 
   },
   async execute(rawInput, ctx) {
     const tenantId = await requireTenantId(ctx)
+    await assertDimensionsTenantWideAccess(ctx, tenantId)
     const id = typeof rawInput?.id === 'string' ? rawInput.id : null
     if (!id) return dimensionNotFound()
     const em = forkEm(ctx)
@@ -287,9 +311,13 @@ const deleteDimensionCommand: CommandHandler<DimensionDeleteInput, { id: string 
     const before = (snapshots.before as AccessScopeDimensionSnapshot | undefined) ?? null
     return buildDimensionLog('access_scopes.audit.dimensions.delete', 'Delete access scope dimension', before, null)()
   },
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    await assertDimensionsTenantWideAccess(ctx, ctx.auth?.tenantId ?? logEntry.tenantId ?? null)
+  },
   undo: async ({ ctx, logEntry }) => {
     const before = extractUndoPayload<DimensionUndoPayload>(logEntry)?.before ?? null
     const tenantId = ctx.auth?.tenantId ?? null
+    await assertDimensionsTenantWideAccess(ctx, tenantId)
     if (!before || !tenantId || before.tenantId !== tenantId) return
     const em = forkEm(ctx)
     const dimension = await findAnyDimension(em, before.id, tenantId)

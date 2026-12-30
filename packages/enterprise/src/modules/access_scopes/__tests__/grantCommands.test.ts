@@ -40,6 +40,7 @@ function createContext(existing: StoredGrant | null = null) {
     persist: jest.fn((entity: StoredGrant) => { persisted.push(entity) }),
     flush: jest.fn(async () => undefined),
     findOne: jest.fn(async () => existing),
+    find: jest.fn(async () => []),
     fork: () => em,
   }
   const dataEngine = { markOrmEntityChange: jest.fn() }

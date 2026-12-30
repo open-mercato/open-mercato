@@ -351,3 +351,112 @@ describe('EnterpriseRbacService H7a cache-tenant partitioning and invalidation o
     expect(await service.userHasAllFeatures('u-cache', ['customers.deals.view'], { tenantId: TENANT, organizationId: ORG_B })).toBe(false)
   })
 })
+
+describe('EnterpriseRbacService review regressions (M9 & m7)', () => {
+  it('M9: intersects OSS ACL on the ungranted side for delegated API keys in resolveEffectiveOrganization and resolveRowAccessScope', async () => {
+    const data: Dataset = {
+      users: [user('u-owner', ORG_A)],
+      userAcls: [],
+      userRoles: [assignment('ua-owner', 'u-owner', 'r-owner')],
+      roleAcls: [
+        roleAcl('r-owner', ['customers.deals.view'], [ORG_A, ORG_B]),
+        roleAcl('r-key-oss', ['customers.deals.view'], [ORG_A]),
+        roleAcl('r-key-scoped', ['customers.deals.view'], [ORG_A, ORG_B]),
+        roleAcl('r-owner-oss', ['customers.deals.view'], [ORG_B]),
+      ],
+      organizations,
+      apiKeys: [
+        // Case 1: Only owner has scoped grants ([ORG_A, ORG_B]); key role relies on OSS ACL ([ORG_A]).
+        {
+          id: 'key-owner-only-grants',
+          tenantId: TENANT,
+          organizationId: null,
+          rolesJson: ['r-key-oss'],
+          createdBy: 'u-owner',
+          actingUserId: 'u-owner',
+          expiresAt: null,
+          deletedAt: null,
+        },
+        // Case 2: Only key role has scoped grants ([ORG_A, ORG_B]); owner relies on OSS ACL ([ORG_B]).
+        {
+          id: 'key-role-only-grants',
+          tenantId: TENANT,
+          organizationId: null,
+          rolesJson: ['r-key-scoped'],
+          createdBy: 'u-owner-oss',
+          actingUserId: 'u-owner-oss',
+          expiresAt: null,
+          deletedAt: null,
+        },
+      ],
+      grants: [
+        grant({
+          subjectKind: 'role_assignment',
+          subjectId: 'u-owner',
+          roleId: 'r-owner',
+          organizationIds: [ORG_A, ORG_B],
+          replacesGeneral: true,
+        }),
+        grant({
+          subjectKind: 'role',
+          subjectId: 'r-key-scoped',
+          organizationIds: [ORG_A, ORG_B],
+          replacesGeneral: true,
+        }),
+      ],
+    }
+    data.users.push(user('u-owner-oss', ORG_B))
+    data.userRoles.push(assignment('ua-owner-oss', 'u-owner-oss', 'r-owner-oss'))
+    const { service } = buildService(data)
+
+    const eff1 = await service.resolveEffectiveOrganization({
+      auth: { sub: 'api_key:key-owner-only-grants', tenantId: TENANT, orgId: ORG_A },
+      tenantId: TENANT,
+      requiredFeatures: ['customers.deals.view'],
+      headerOrganizationId: ORG_B,
+      cookieOrganizationId: null,
+      method: 'GET',
+    })
+    expect(eff1?.allowedOrganizationIds).toEqual([ORG_A])
+    expect(eff1?.outsideScope).toBe(true)
+
+    const row1 = await service.resolveRowAccessScope('api_key:key-owner-only-grants', ['customers.deals.view'], { tenantId: TENANT })
+    expect(row1.scope?.organizations).toEqual([ORG_A])
+
+    const eff2 = await service.resolveEffectiveOrganization({
+      auth: { sub: 'api_key:key-role-only-grants', tenantId: TENANT, orgId: ORG_B },
+      tenantId: TENANT,
+      requiredFeatures: ['customers.deals.view'],
+      headerOrganizationId: ORG_A,
+      cookieOrganizationId: null,
+      method: 'GET',
+    })
+    expect(eff2?.allowedOrganizationIds).toEqual([ORG_B])
+    expect(eff2?.outsideScope).toBe(true)
+
+    const row2 = await service.resolveRowAccessScope('api_key:key-role-only-grants', ['customers.deals.view'], { tenantId: TENANT })
+    expect(row2.scope?.organizations).toEqual([ORG_B])
+  })
+
+  it('m7: resolveFeatureOrganizationScope with empty features normalizes __all__ UserAcl and expands OSS child companies', async () => {
+    const childOrg = '40000000-0000-4000-8000-000000000009'
+    const data: Dataset = {
+      users: [user('u-all', ORG_A), user('u-parent', ORG_A)],
+      userAcls: [
+        { user: 'u-all', tenantId: TENANT, featuresJson: ['customers.deals.view'], organizationsJson: ['__all__'], isSuperAdmin: false, deletedAt: null },
+      ],
+      userRoles: [assignment('ua-parent', 'u-parent', 'r-parent')],
+      roleAcls: [roleAcl('r-parent', ['customers.deals.view'], [ORG_A])],
+      organizations: [...organizations, { id: childOrg, tenant: TENANT, ancestorIds: [ORG_A], deletedAt: null }],
+      apiKeys: [],
+      grants: [],
+    }
+    const { service } = buildService(data)
+
+    const allScope = await service.resolveFeatureOrganizationScope('u-all', [], { tenantId: TENANT })
+    expect(allScope).toEqual({ subjectId: 'u-all', organizations: null })
+
+    const parentScope = await service.resolveFeatureOrganizationScope('u-parent', [], { tenantId: TENANT })
+    expect(parentScope.organizations).toEqual(expect.arrayContaining([ORG_A, childOrg]))
+  })
+})

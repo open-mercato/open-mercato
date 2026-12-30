@@ -69,6 +69,7 @@ export type RecordShareDialogProps = {
   recordId: string
   recordLabel?: string | null
   canShare: boolean
+  currentUserId?: string | null
   checker?: RecordShareCheckerConfig | null
 }
 
@@ -101,7 +102,7 @@ function useGranteeLabels(shares: readonly AccessScopeRecordShareItem[], canShar
   }, [roles, serverLabels, teams, users])
 }
 
-export function RecordShareDialog({ open, onOpenChange, entityId, recordId, recordLabel, canShare, checker }: RecordShareDialogProps) {
+export function RecordShareDialog({ open, onOpenChange, entityId, recordId, recordLabel, canShare, currentUserId = null, checker }: RecordShareDialogProps) {
   const t = useT()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<ShareMutationContext>({
@@ -137,7 +138,15 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
     setIsLoading(true)
     setLoadFailed(false)
     const params = new URLSearchParams({ entityId, recordId, pageSize: SHARES_PAGE_SIZE })
-    const response = await apiCall<{ items?: AccessScopeRecordShareItem[] }>(`${RECORD_SHARES_API}?${params.toString()}`)
+    let response: Awaited<ReturnType<typeof apiCall<{ items?: AccessScopeRecordShareItem[] }>>>
+    try {
+      response = await apiCall<{ items?: AccessScopeRecordShareItem[] }>(`${RECORD_SHARES_API}?${params.toString()}`)
+    } catch {
+      if (loadSeqRef.current !== seq) return []
+      setLoadFailed(true)
+      setIsLoading(false)
+      return []
+    }
     if (loadSeqRef.current !== seq) return []
     if (!response.ok) {
       setLoadFailed(true)
@@ -486,7 +495,21 @@ export function RecordShareDialog({ open, onOpenChange, entityId, recordId, reco
                         </Button>
                       </div>
                     ) : (
-                      <StatusBadge variant={share.access === 'edit' ? 'info' : 'neutral'}>{levelLabel(share.access)}</StatusBadge>
+                      <div className="flex items-center gap-2">
+                        <StatusBadge variant={share.access === 'edit' ? 'info' : 'neutral'}>{levelLabel(share.access)}</StatusBadge>
+                        {currentUserId && share.granteeKind === 'user' && share.granteeId === currentUserId ? (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void revoke(share)}
+                            disabled={isSaving}
+                            data-testid={`record-share-revoke-${share.id}`}
+                          >
+                            {t('access_scopes.recordShares.revoke', 'Revoke')}
+                          </Button>
+                        ) : null}
+                      </div>
                     )}
                   </li>
                 ))}

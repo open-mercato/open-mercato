@@ -32,7 +32,7 @@ import {
   type FieldWriteRewrite,
   type FieldWriteTarget,
 } from '../lib/fieldWrites'
-import { defaultCreateWriteGuard, inferCommandAction, readCommandTarget } from '../lib/recordInterceptors'
+import { defaultCreateWriteGuard, inferCommandAction, normalizeUndoSnapshot, readCommandTarget } from '../lib/recordInterceptors'
 import { getAccessScopeEntityBindings, getAccessScopeRegistry, type AccessScopeEntityBindings } from '../lib/registry'
 import { compareCodeUnits } from '../lib/resolution'
 import { tableHasColumn } from '../lib/tableColumns'
@@ -278,9 +278,9 @@ export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
 }
 
 function readUndoSnapshotBefore(logEntry: unknown): Record<string, unknown> | null {
-  if (isRecord(logEntry) && isRecord(logEntry.snapshotBefore)) return logEntry.snapshotBefore
+  if (isRecord(logEntry) && isRecord(logEntry.snapshotBefore)) return normalizeUndoSnapshot(logEntry.snapshotBefore)
   const undo = extractUndoPayload<Record<string, unknown>>(logEntry as Parameters<typeof extractUndoPayload>[0])
-  return isRecord(undo?.before) ? undo.before : null
+  return isRecord(undo?.before) ? normalizeUndoSnapshot(undo.before) : null
 }
 
 function readUndoRecordId(

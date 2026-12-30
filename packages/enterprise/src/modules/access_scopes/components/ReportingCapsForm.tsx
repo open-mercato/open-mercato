@@ -49,15 +49,20 @@ export function ReportingCapsForm({ canManage }: { canManage: boolean }) {
   const load = React.useCallback(async () => {
     setIsLoading(true)
     setLoadFailed(false)
-    const response = await apiCall<AccessScopeReportingCapsResponse>(REPORTING_CAPS_API)
-    if (response.ok && response.result) {
-      setCaps(response.result)
-      setDraft(toDraft(response.result))
-      setErrors({})
-    } else {
+    try {
+      const response = await apiCall<AccessScopeReportingCapsResponse>(REPORTING_CAPS_API)
+      if (response.ok && response.result) {
+        setCaps(response.result)
+        setDraft(toDraft(response.result))
+        setErrors({})
+      } else {
+        setLoadFailed(true)
+      }
+    } catch {
       setLoadFailed(true)
+    } finally {
+      setIsLoading(false)
     }
-    setIsLoading(false)
   }, [])
 
   React.useEffect(() => {

@@ -99,6 +99,17 @@ export type DeclaredRouteGuardDeps = {
   verifyRecordReadable?: RecordReadableVerifier
 }
 
+export type RecordExistsCheckInput = {
+  entityId: string
+  recordId: string
+  tenantId: string | null
+}
+
+export type RecordExistsChecker = (
+  container: AwilixContainer,
+  input: RecordExistsCheckInput,
+) => Promise<boolean>
+
 export type DeclaredCommandGuardDeps = {
   commands: () => ReadonlyMap<string, DeclaredCommand>
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
@@ -110,6 +121,7 @@ export type DeclaredCommandGuardDeps = {
   checkOwnerChange?: OwnerChangeChecker
   planShareCleanup?: ShareCleanupPlanner
   verifyRecordReadable?: RecordReadableVerifier
+  recordExists?: RecordExistsChecker
 }
 
 export const SHARE_CLEANUP_METADATA_KEY = 'accessScopeShareCleanup'
@@ -354,6 +366,21 @@ export const defaultVerifyRecordReadable: RecordReadableVerifier = async (contai
   return rowOrgId !== null && readOrgs.includes(rowOrgId)
 }
 
+export const defaultRecordExists: RecordExistsChecker = async (container, input) => {
+  if (!input.recordId || !input.tenantId) return false
+  const em = tryResolve<EntityManager>(container, 'em')
+  if (!em || typeof em.getKysely !== 'function') return true
+  const table = resolveRegisteredEntityTableName(em, input.entityId)
+  if (!table) return false
+  const hasMetadata = typeof em.getMetadata === 'function'
+  const hasTenantColumn = hasMetadata ? tableHasColumn(em, table, 'tenant_id') : true
+  const database = em.getKysely() as unknown as Kysely<Record<string, Record<string, unknown>>>
+  let query = database.selectFrom(table).select(['id']).where('id', '=', input.recordId)
+  if (hasTenantColumn) query = query.where('tenant_id', '=', input.tenantId)
+  const row = await query.limit(1).executeTakeFirst()
+  return Boolean(row)
+}
+
 async function canReadRecord(guard: RecordGuard, entityId: string, id: string | null): Promise<boolean> {
   if (!guard.isActive) return true
   if (!id) return false
@@ -593,6 +620,7 @@ function defaultDeclaredCommandGuardDeps(): DeclaredCommandGuardDeps {
     checkOwnerChange: defaultCheckOwnerChange,
     planShareCleanup: defaultPlanShareCleanup,
     verifyRecordReadable: defaultVerifyRecordReadable,
+    recordExists: defaultRecordExists,
   }
 }
 
@@ -715,14 +743,36 @@ function unwrapUndoInput(input: unknown): unknown {
   return input
 }
 
+/**
+ * Flattens nested entity undo snapshots (e.g. `{ deal: { id, ownerUserId, ... }, custom: { ... } }`
+ * or `{ interaction: { id, dealId, ... } }`) so owner, restriction, parent and field-write guards
+ * read the exact keys stored by core commands.
+ */
+export function normalizeUndoSnapshot(snapshot: Record<string, unknown>): Record<string, unknown> {
+  const normalized: Record<string, unknown> = { ...snapshot }
+  if (typeof snapshot.id !== 'string') {
+    for (const [key, value] of Object.entries(snapshot)) {
+      if (key === 'custom' || key === 'customFields' || key === 'customValues') continue
+      if (isRecord(value) && typeof value.id === 'string') {
+        Object.assign(normalized, value)
+        break
+      }
+    }
+  }
+  if (isRecord(snapshot.custom) && normalized.customValues === undefined && normalized.customFields === undefined) {
+    normalized.customValues = snapshot.custom
+  }
+  return normalized
+}
+
 function extractUndoSnapshot(logEntry: unknown, key: 'before' | 'after'): Record<string, unknown> | null {
   if (isRecord(logEntry)) {
     const direct = logEntry[key === 'before' ? 'snapshotBefore' : 'snapshotAfter']
-    if (isRecord(direct)) return direct
+    if (isRecord(direct)) return normalizeUndoSnapshot(direct)
   }
   const undo = extractUndoPayload<Record<string, unknown>>(logEntry as Parameters<typeof extractUndoPayload>[0])
   const candidate = undo?.[key]
-  return isRecord(candidate) ? candidate : null
+  return isRecord(candidate) ? normalizeUndoSnapshot(candidate) : null
 }
 
 function resolveUndoTargetId(
@@ -783,13 +833,46 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
 
     try {
       if (!targetId) throw await recordNotFound()
-      if (!(await canReadRecord(readGuard, entityId, targetId))) throw await recordNotFound()
-      if (!(await canReadRecord(writeGuard, entityId, targetId))) {
+      const tenantId = commandTenantId(context)
+      const snapshotOrgId = readIdValue(beforeSnapshot?.organizationId) ?? readIdValue(beforeSnapshot?.organization_id)
+      const readableInDb = await canReadRecord(readGuard, entityId, targetId)
+      let physicallyRemovedDelete = false
+      if (!readableInDb) {
+        if (originalAction === 'delete' && deps.recordExists) {
+          const existsInDb = await deps.recordExists(context.container, {
+            entityId,
+            recordId: targetId,
+            tenantId,
+          })
+          if (!existsInDb) {
+            if (!beforeSnapshot) throw await recordNotFound()
+            const snapshotTenantId = readIdValue(beforeSnapshot.tenantId) ?? readIdValue(beforeSnapshot.tenant_id)
+            if (snapshotTenantId && tenantId && snapshotTenantId !== tenantId) {
+              throw await recordNotFound()
+            }
+            if (readSubject && snapshotOrgId) {
+              const readScope = await deps.resolveScope(context.container, readSubject)
+              if (readScope?.organizations !== null && readScope?.organizations !== undefined && !readScope.organizations.includes(snapshotOrgId)) {
+                throw await recordNotFound()
+              }
+            }
+            if (writeSubject && snapshotOrgId) {
+              const writeScope = await deps.resolveScope(context.container, writeSubject)
+              if (writeScope?.organizations !== null && writeScope?.organizations !== undefined && !writeScope.organizations.includes(snapshotOrgId)) {
+                throw await writeDenied()
+              }
+            }
+            physicallyRemovedDelete = true
+          }
+        }
+        if (!physicallyRemovedDelete) throw await recordNotFound()
+      }
+      if (!physicallyRemovedDelete && !(await canReadRecord(writeGuard, entityId, targetId))) {
         if (deps.verifyRecordReadable) {
           const readable = await deps.verifyRecordReadable(context.container, {
             entityId,
             recordId: targetId,
-            tenantId: commandTenantId(context),
+            tenantId,
             readFeatures,
             subject: readSubject,
             includeDeleted: originalAction === 'delete',
@@ -811,7 +894,6 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
             const source = readInputField(commandInput, derivation.input)
             const sourceId = source.present ? readIdValue(source.value) : null
             if (!sourceId) continue
-            const tenantId = commandTenantId(context)
             if (!deps.lookupRestrictionValue || !tenantId) throw await valueOutsideScope()
             const value = await deps.lookupRestrictionValue(context.container, {
               entityId: derivation.lookup.entityId,
@@ -828,12 +910,15 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
         if (relationship && deps.checkOwnerChange) {
           const changes = readOwnerColumnChanges(relationship.owner ?? [], beforeSnapshot)
           if (changes.length > 0) {
+            const effectiveWriteSubject = physicallyRemovedDelete && writeSubject?.kind === 'principal' && snapshotOrgId
+              ? { ...writeSubject, effectiveOrganizationId: snapshotOrgId }
+              : writeSubject
             await deps.checkOwnerChange(context.container, {
               entityId,
               binding: relationship,
               changes,
-              recordIds: [targetId],
-              subject: writeSubject,
+              recordIds: physicallyRemovedDelete ? [] : [targetId],
+              subject: effectiveWriteSubject,
             })
           }
         }

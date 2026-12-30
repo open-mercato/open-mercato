@@ -42,12 +42,16 @@ function createStore(initial: Record<string, ConfigRecord> = {}) {
   }
 }
 
-function createContext(store: ReturnType<typeof createStore>) {
+function createContext(store: ReturnType<typeof createStore>, options: { tenantWide?: boolean } = {}) {
   const cache = { deleteByTags: jest.fn(async () => 1) }
+  const rbacService = {
+    resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: options.tenantWide !== false, filterOrganizationIds: () => [] })),
+  }
   const container = {
     resolve: (name: string) => {
       if (name === 'moduleConfigService') return store
       if (name === 'cache') return cache
+      if (name === 'rbacService') return rbacService
       if (name === 'commandBus') {
         return {
           execute: async (_id: string, options: { input: unknown; ctx: CommandRuntimeContext }) => ({

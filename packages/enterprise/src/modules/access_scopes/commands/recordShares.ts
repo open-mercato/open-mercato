@@ -155,7 +155,7 @@ async function shareNotFound(): Promise<CrudHttpError> {
 
 export async function loadShareableRecord(
   env: RecordShareEnvironment,
-  input: { tenantId: string; entityId: string; recordId: string },
+  input: { tenantId: string; entityId: string; recordId: string; requireShareFeature?: boolean },
 ) {
   const binding = sharingBindingOf(input.entityId)
   if (!binding) throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.unsupported)
@@ -166,7 +166,7 @@ export async function loadShareableRecord(
   if (!(await env.canRead(input.entityId, input.recordId, readFeature ? [readFeature] : []))) throw await recordNotFound()
   const callerUserId = await env.resolveCallerUserId()
   if (!callerUserId) throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
-  if (!(await env.hasFeatures([RECORD_SHARES_SHARE_FEATURE], record.organizationId))) {
+  if (input.requireShareFeature !== false && !(await env.hasFeatures([RECORD_SHARES_SHARE_FEATURE], record.organizationId))) {
     throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
   }
   return { binding, record, callerUserId }
@@ -191,8 +191,14 @@ async function permissionsFor(
   tenantId: string,
   entityId: string,
   recordId: string,
+  options?: { requireShareFeature?: boolean },
 ) {
-  const { binding, record, callerUserId } = await loadShareableRecord(env, { tenantId, entityId, recordId })
+  const { binding, record, callerUserId } = await loadShareableRecord(env, {
+    tenantId,
+    entityId,
+    recordId,
+    requireShareFeature: options?.requireShareFeature,
+  })
   const permissions = await resolveSharePermissions(env, {
     entityId,
     recordId,
@@ -202,6 +208,20 @@ async function permissionsFor(
     tenantId,
   })
   return { record, permissions }
+}
+
+async function authorizeShareRevocation(
+  env: RecordShareEnvironment,
+  tenantId: string,
+  share: Pick<AccessScopeRecordShareSnapshot, 'entityId' | 'recordId' | 'granteeKind' | 'granteeId' | 'sharedByUserId'>,
+): Promise<void> {
+  const callerUserId = await env.resolveCallerUserId()
+  const isSelfGrantee = Boolean(callerUserId && share.granteeKind === 'user' && share.granteeId === callerUserId)
+  const { permissions } = await permissionsFor(env, tenantId, share.entityId, share.recordId, {
+    requireShareFeature: !isSelfGrantee,
+  })
+  const decision = decideShareRevocation({ share, ...permissions })
+  if (!decision.ok) throw await shareError(decision.code)
 }
 
 async function invalidateFor(ctx: CommandRuntimeContext, row: AccessScopeRecordShare): Promise<void> {
@@ -225,6 +245,43 @@ function snapshotOf(value: unknown): AccessScopeRecordShareSnapshot | null {
 }
 
 export function createRecordShareCommands(environmentFactory: RecordShareEnvironmentFactory = defaultEnvironmentFactory) {
+  async function authorizeReplayOfShareLog(
+    ctx: CommandRuntimeContext,
+    logEntry: {
+      tenantId?: string | null
+      snapshotBefore?: unknown
+      snapshotAfter?: unknown
+      payload?: unknown
+    },
+    operation: 'undo' | 'redo',
+    kind: 'create' | 'update' | 'delete',
+  ): Promise<void> {
+    const tenantId = commandTenantId(ctx)
+    if (!tenantId) throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
+    const before = snapshotOf(logEntry.snapshotBefore)
+    const after = snapshotOf(logEntry.snapshotAfter)
+    const reference = (operation === 'undo' ? before ?? after : after ?? before)
+    if (!reference || reference.tenantId !== tenantId) {
+      throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
+    }
+    const env = environmentFactory(ctx)
+    const restoresOrWritesAccess =
+      (kind === 'create' && operation === 'redo')
+      || (kind === 'delete' && operation === 'undo')
+      || kind === 'update'
+    if (restoresOrWritesAccess) {
+      const target = operation === 'undo' ? before : after
+      if (!target) throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
+      const { permissions } = await permissionsFor(env, tenantId, target.entityId, target.recordId)
+      const decision = decideShare({ access: target.access, ...permissions })
+      if (!decision.ok) throw await shareError(decision.code)
+      return
+    }
+    const revoked = operation === 'undo' ? after : before
+    if (!revoked) throw await shareError(ACCESS_SCOPE_SHARE_ERROR_CODES.denied)
+    await authorizeShareRevocation(env, tenantId, revoked)
+  }
+
   const share: CommandHandler<AccessScopeRecordShareCommandCreateInput, RecordShareChangeResult> = {
     id: 'access_scopes.record_shares.create',
     async execute(rawInput, ctx) {
@@ -295,6 +352,7 @@ export function createRecordShareCommands(environmentFactory: RecordShareEnviron
         payload: { undo: { created: result?.changed ? result.id : null } satisfies RecordShareUndoPayload },
       }
     },
+    authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfShareLog(ctx, logEntry, operation, 'create'),
     undo: async ({ ctx, logEntry }) => {
       await undoShareChange(ctx, extractUndoPayload<RecordShareUndoPayload>(logEntry))
     },
@@ -361,6 +419,7 @@ export function createRecordShareCommands(environmentFactory: RecordShareEnviron
         },
       }
     },
+    authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfShareLog(ctx, logEntry, operation, 'update'),
     undo: async ({ ctx, logEntry }) => {
       await undoShareChange(ctx, extractUndoPayload<RecordShareUndoPayload>(logEntry))
     },
@@ -381,9 +440,7 @@ export function createRecordShareCommands(environmentFactory: RecordShareEnviron
       const em = forkEm(ctx)
       const current = await loadLiveShare(em, tenantId, input.id)
       const env = environmentFactory(ctx)
-      const { permissions } = await permissionsFor(env, tenantId, current.entityId, current.recordId)
-      const decision = decideShareRevocation({ share: current, ...permissions })
-      if (!decision.ok) throw await shareError(decision.code)
+      await authorizeShareRevocation(env, tenantId, current)
       await withAtomicFlush(em, [
         async () => {
           await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -414,6 +471,7 @@ export function createRecordShareCommands(environmentFactory: RecordShareEnviron
         payload: { undo: { deleted: before?.id ?? null } satisfies RecordShareUndoPayload },
       }
     },
+    authorizeReplay: async ({ operation, ctx, logEntry }) => authorizeReplayOfShareLog(ctx, logEntry, operation, 'delete'),
     undo: async ({ ctx, logEntry }) => {
       await undoShareChange(ctx, extractUndoPayload<RecordShareUndoPayload>(logEntry))
     },

@@ -39,15 +39,21 @@ export default function AccessScopeVisibilityPage() {
   const load = React.useCallback(async (entityId?: string) => {
     if (!entityId) setIsLoading(true)
     setLoadFailed(false)
-    const response = await apiCall<{ items?: AccessScopeVisibilityPolicyItem[] }>(VISIBILITY_POLICIES_API)
-    if (response.ok) {
-      const refreshed = Array.isArray(response.result?.items) ? response.result.items : []
-      setItems((current) => entityId
-        ? current.map((item) => item.entityId === entityId ? refreshed.find((next) => next.entityId === entityId) ?? item : item)
-        : refreshed)
-    } else if (!entityId) setLoadFailed(true)
-    else flash(t('access_scopes.visibility.errors.load', 'Could not load the visibility policies.'), 'error')
-    setIsLoading(false)
+    try {
+      const response = await apiCall<{ items?: AccessScopeVisibilityPolicyItem[] }>(VISIBILITY_POLICIES_API)
+      if (response.ok) {
+        const refreshed = Array.isArray(response.result?.items) ? response.result.items : []
+        setItems((current) => entityId
+          ? current.map((item) => item.entityId === entityId ? refreshed.find((next) => next.entityId === entityId) ?? item : item)
+          : refreshed)
+      } else if (!entityId) setLoadFailed(true)
+      else flash(t('access_scopes.visibility.errors.load', 'Could not load the visibility policies.'), 'error')
+    } catch {
+      if (!entityId) setLoadFailed(true)
+      else flash(t('access_scopes.visibility.errors.load', 'Could not load the visibility policies.'), 'error')
+    } finally {
+      setIsLoading(false)
+    }
   }, [t])
 
   React.useEffect(() => {

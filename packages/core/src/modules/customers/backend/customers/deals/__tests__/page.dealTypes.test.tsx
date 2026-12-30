@@ -23,7 +23,8 @@ let mockUseRealDataTable = false
 const mockDealListUrls: string[] = []
 const mockTokens = ['renewal', 'Renewal', 'none', 'Renewal', null]
 const captured = { columns: [] as TestColumn[], externalPopover: false, exportUrl: '' }
-const mockFilterWidgets: Array<{ filters: Array<{ id: string; label: string; type: string; strategy: string; options: Array<{ value: string; label: string }> }> }> = []
+let mockFilterWidgets: Array<{ filters: Array<{ id: string; label: string; type: string; strategy: string; options: Array<{ value: string; label: string }> }> }> = []
+let mockFilterWidgetsLoading = false
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ replace: jest.fn() }),
@@ -50,7 +51,10 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
   },
 }))
 jest.mock('@open-mercato/ui/backend/injection/useInjectionDataWidgets', () => ({
-  useInjectionDataWidgets: (spotId: string) => ({ widgets: spotId.endsWith(':filters') ? mockFilterWidgets : [] }),
+  useInjectionDataWidgets: (spotId: string) => ({
+    widgets: spotId.endsWith(':filters') ? mockFilterWidgets : [],
+    isLoading: spotId.endsWith(':filters') ? mockFilterWidgetsLoading : false,
+  }),
 }))
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: async (url: string) => {
@@ -82,8 +86,35 @@ const items = [
   { id: 'new', value: 'new_business', label: 'First sale' },
 ]
 
+const scrollDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView')
+const pointerCaptureDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hasPointerCapture')
+const releasePointerCaptureDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'releasePointerCapture')
+
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: jest.fn() })
+  Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', { configurable: true, value: () => false })
+  Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', { configurable: true, value: jest.fn() })
+})
+
+afterAll(() => {
+  if (scrollDescriptor) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', scrollDescriptor)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  if (pointerCaptureDescriptor) Object.defineProperty(HTMLElement.prototype, 'hasPointerCapture', pointerCaptureDescriptor)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'hasPointerCapture')
+  if (releasePointerCaptureDescriptor) Object.defineProperty(HTMLElement.prototype, 'releasePointerCapture', releasePointerCaptureDescriptor)
+  else Reflect.deleteProperty(HTMLElement.prototype, 'releasePointerCapture')
+})
+
+async function chooseSelectOption(label: string, optionName: string) {
+  const trigger = await screen.findByLabelText(label)
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
+  fireEvent.click(trigger)
+  fireEvent.click(await screen.findByRole('option', { name: optionName }))
+}
+
 beforeEach(() => {
   mockFilterWidgets.length = 0
+  mockFilterWidgetsLoading = false
   captured.columns = []
   mockScopeVersion = 0
   mockSearch = ''
@@ -174,17 +205,61 @@ it('keeps reloaded exclusions and a literal JSON-looking token selectable and se
   expect([...listQuery.values()]).toEqual(expect.arrayContaining(['[ "renewal" ]', JSON.stringify(['retired_a', 'retired_b'])]))
 })
 
-it('renders injected server controls with the external popover and applies them to list and export requests', async () => {
+it('renders injected server controls with the external popover and allows switching options directly without clearing', async () => {
   mockReadDealTypes.mockResolvedValue({ items })
-  mockFilterWidgets.push({ filters: [{ id: 'accessScopeView', label: 'Access view', type: 'select', strategy: 'server', options: [{ value: 'mine', label: 'Mine' }] }] })
+  mockFilterWidgets.push({
+    filters: [{
+      id: 'accessScopeView',
+      label: 'Access view',
+      type: 'select',
+      strategy: 'server',
+      options: [
+        { value: 'mine', label: 'Mine' },
+        { value: 'shared', label: 'Shared with me' },
+      ],
+    }],
+  })
   renderWithProviders(<CustomersDealsPage />, { dict: messages })
   expect(captured.externalPopover).toBe(true)
-  fireEvent.focus(await screen.findByLabelText('Access view'))
-  fireEvent.click(await screen.findByRole('option', { name: 'Mine' }))
+  await chooseSelectOption('Access view', 'Mine')
   await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine'))
   expect(new URL(captured.exportUrl, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine')
-  fireEvent.click(screen.getByRole('button', { name: 'Clear value' }))
+
+  // Switching directly from Mine to Shared with me works without clearing first (CI1 / spec 018)
+  await chooseSelectOption('Access view', 'Shared with me')
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('shared'))
+
+  await chooseSelectOption('Access view', 'All')
   await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.has('accessScopeView')).toBe(false))
+})
+
+it('only waits for filter widgets when the URL carries an unknown parameter', async () => {
+  mockReadDealTypes.mockResolvedValue({ items })
+  mockFilterWidgetsLoading = true
+  mockSearch = 'search=Harbor'
+  const { unmount } = renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  await waitFor(() => expect(mockDealListUrls.length).toBeGreaterThan(0))
+  expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('search')).toBe('Harbor')
+  unmount()
+
+  mockDealListUrls.length = 0
+  mockSearch = 'accessScopeView=mine'
+  const { rerender } = renderWithProviders(<CustomersDealsPage />, { dict: messages })
+  await waitFor(() => expect(mockReadDealTypes).toHaveBeenCalled())
+  expect(mockDealListUrls).toHaveLength(0)
+
+  mockFilterWidgets = [{
+    filters: [{
+      id: 'accessScopeView',
+      label: 'Access view',
+      type: 'select',
+      strategy: 'server',
+      options: [{ value: 'mine', label: 'Mine' }],
+    }],
+  }]
+  mockFilterWidgetsLoading = false
+  rerender(<CustomersDealsPage />)
+  await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine'))
 })
 
 it('preserves the real table search, advanced filters and selection actions with injected controls', async () => {
@@ -204,8 +279,7 @@ it('preserves the real table search, advanced filters and selection actions with
   fireEvent.click(screen.getByRole('checkbox', { name: 'Select all rows' }))
   expect(await screen.findByRole('button', { name: 'Reassign owner' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
-  fireEvent.focus(screen.getByLabelText('Access view'))
-  fireEvent.click(await screen.findByRole('option', { name: 'Mine' }))
+  await chooseSelectOption('Access view', 'Mine')
   await waitFor(() => expect(new URL(mockDealListUrls.at(-1)!, 'http://localhost').searchParams.get('accessScopeView')).toBe('mine'))
   expect(screen.getByPlaceholderText(messages['customers.deals.list.searchPlaceholder'])).toHaveValue('renewal')
 })

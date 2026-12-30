@@ -40,20 +40,25 @@ export function useScopeGrants(subjectKind: GrantSubjectKind, subjectId: string 
     }
     setIsLoading(true)
     setLoadFailed(false)
-    const search = new URLSearchParams({ subjectKind, subjectId, ...(roleId ? { roleId } : {}) })
-    const response = await apiCall<{
-      items?: ScopeGrantRecord[]
-      dimensionLabels?: Record<string, string>
-      restrictionValueLabels?: Record<string, Record<string, string>>
-    }>(`${GRANTS_API}?${search.toString()}`)
-    if (response.ok) {
-      setGrants(Array.isArray(response.result?.items) ? response.result.items : [])
-      setDimensionLabels(response.result?.dimensionLabels ?? {})
-      setRestrictionValueLabels(response.result?.restrictionValueLabels ?? {})
-    } else {
+    try {
+      const search = new URLSearchParams({ subjectKind, subjectId, ...(roleId ? { roleId } : {}) })
+      const response = await apiCall<{
+        items?: ScopeGrantRecord[]
+        dimensionLabels?: Record<string, string>
+        restrictionValueLabels?: Record<string, Record<string, string>>
+      }>(`${GRANTS_API}?${search.toString()}`)
+      if (response.ok) {
+        setGrants(Array.isArray(response.result?.items) ? response.result.items : [])
+        setDimensionLabels(response.result?.dimensionLabels ?? {})
+        setRestrictionValueLabels(response.result?.restrictionValueLabels ?? {})
+      } else {
+        setLoadFailed(true)
+      }
+    } catch {
       setLoadFailed(true)
+    } finally {
+      setIsLoading(false)
     }
-    setIsLoading(false)
   }, [roleId, subjectId, subjectKind])
 
   React.useEffect(() => {

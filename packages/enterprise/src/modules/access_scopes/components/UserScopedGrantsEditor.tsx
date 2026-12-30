@@ -33,6 +33,7 @@ type UserGrantDraft = {
   grant: ScopeGrantRecord | null
   featureText: string
   organizationIds: Array<string | null>
+  includeDescendants: boolean
   replacesGeneral: boolean
   restrictions: ScopeRestrictionRow[]
 }
@@ -52,6 +53,7 @@ function toDraft(grant: ScopeGrantRecord): UserGrantDraft {
     grant,
     featureText: (grant.featurePatterns ?? []).join(', '),
     organizationIds: [...(grant.organizationIds ?? [])],
+    includeDescendants: grant.includeDescendants,
     replacesGeneral: grant.replacesGeneral,
     restrictions: restrictionsToRows(grant.restrictions),
   }
@@ -66,13 +68,19 @@ function readErrorMessage(error: unknown): string | null {
   return null
 }
 
+function normalizeRestrictionRowsForCompare(rows: readonly ScopeRestrictionRow[]): Array<{ code: string; mode: string; values: string[] }> {
+  return rows.map((row) => ({ code: row.code, mode: row.mode, values: [...row.values] }))
+}
+
 function isDraftClean(draft: UserGrantDraft): boolean {
   if (!draft.grant) return false
   const baseline = toDraft(draft.grant)
   return draft.featureText === baseline.featureText
+    && draft.includeDescendants === baseline.includeDescendants
     && draft.replacesGeneral === baseline.replacesGeneral
     && JSON.stringify(draft.organizationIds) === JSON.stringify(baseline.organizationIds)
-    && JSON.stringify(draft.restrictions) === JSON.stringify(baseline.restrictions)
+    && JSON.stringify(normalizeRestrictionRowsForCompare(draft.restrictions))
+      === JSON.stringify(normalizeRestrictionRowsForCompare(baseline.restrictions))
 }
 
 export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; canManage: boolean }) {
@@ -99,7 +107,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
       const merged = serverDrafts.map((serverDraft) => {
         const local = existingByKey.get(serverDraft.key)
         if (!local || local.key === settledKey || isDraftClean(local)) return serverDraft
-        return { ...local, grant: serverDraft.grant }
+        return local
       })
       const unsavedNew = current.filter((draft) => draft.grant === null && draft.key !== settledKey)
       return [...merged, ...unsavedNew]
@@ -119,7 +127,12 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
       flash(t('access_scopes.limitScope.saved', 'Scope saved.'), 'success')
       await load()
     } catch (error) {
-      if (!surfaceRecordConflict(error, t, { onRefresh: () => void load() })) {
+      if (!surfaceRecordConflict(error, t, {
+        onRefresh: () => {
+          settledKeyRef.current = key
+          void load()
+        },
+      })) {
         flash(readErrorMessage(error) ?? t('access_scopes.limitScope.errors.save', 'Could not save the scope.'), 'error')
       }
     } finally {
@@ -133,6 +146,10 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
       flash(t('access_scopes.userGrants.errors.featuresRequired', 'Enter at least one feature.'), 'error')
       return
     }
+    if (draft.organizationIds.some((id) => !id)) {
+      flash(t('access_scopes.limitScope.errors.companyRequired', 'Choose a company for each row, or remove empty rows.'), 'error')
+      return
+    }
     if (findIncompleteRestriction(draft.restrictions)) {
       flash(t('access_scopes.restrictions.errors.valuesRequired', 'Choose at least one value for each restriction, or allow all values.'), 'error')
       return
@@ -142,7 +159,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
       level: 'view_edit' as const,
       featurePatterns,
       organizationIds: organizationIds.length ? organizationIds : null,
-      includeDescendants: false,
+      includeDescendants: draft.includeDescendants,
       replacesGeneral: draft.replacesGeneral,
       restrictions: rowsToRestrictions(draft.restrictions),
     }
@@ -257,6 +274,12 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
                   restrictionValueLabels={restrictionValueLabels}
                 />
                 <SwitchField
+                  label={t('access_scopes.limitScope.includeDescendants', 'Include child companies')}
+                  checked={draft.includeDescendants}
+                  onCheckedChange={(checked) => patch(draft.key, (current) => ({ ...current, includeDescendants: checked === true }))}
+                  disabled={disabled}
+                />
+                <SwitchField
                   label={t('access_scopes.limitScope.replacesGeneral', 'Replaces general scope')}
                   checked={draft.replacesGeneral}
                   onCheckedChange={(checked) => patch(draft.key, (current) => ({ ...current, replacesGeneral: checked === true }))}
@@ -282,7 +305,7 @@ export function UserScopedGrantsEditor({ userId, canManage }: { userId: string; 
               disabled={savingKey !== null}
               onClick={() => setDrafts((current) => [
                 ...current,
-                { key: nextKey(), grant: null, featureText: '', organizationIds: [], replacesGeneral: false, restrictions: [] },
+                { key: nextKey(), grant: null, featureText: '', organizationIds: [], includeDescendants: false, replacesGeneral: false, restrictions: [] },
               ])}
             >
               <Plus className="size-4" />

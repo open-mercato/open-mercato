@@ -54,6 +54,11 @@ function createEm(rows: GrantRow[], links: LinkRow[]) {
       if (entity === UserRole) return links.filter((link) => filter.user?.$in.includes(link.user)).map((link) => ({ ...link }))
       return []
     }),
+    begin: jest.fn(async () => undefined),
+    commit: jest.fn(async () => undefined),
+    rollback: jest.fn(async () => undefined),
+    flush: jest.fn(async () => undefined),
+    execute: jest.fn(async () => []),
     fork: () => em,
   }
   return em

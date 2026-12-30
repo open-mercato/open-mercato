@@ -70,14 +70,16 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
   const t = useT()
   const [selected, setSelected] = React.useState<string | null>(fields[0]?.key ?? null)
   const [states, setStates] = React.useState<Record<string, RevealState>>({})
-  const requestSeqRef = React.useRef(0)
+  const resetEpochRef = React.useRef(0)
+  const fieldSeqRef = React.useRef<Record<string, number>>({})
   const { runMutation, retryLastMutation } = useGuardedMutation<RevealMutationContext>({
     contextId: `access_scopes.field-reveal:${recordId}`,
   })
   const fieldsSignature = fields.map((field) => `${field.key}:${field.level}`).join('|')
 
   React.useEffect(() => {
-    requestSeqRef.current += 1
+    resetEpochRef.current += 1
+    fieldSeqRef.current = {}
     setStates({})
     setSelected((current) => (current && fields.some((field) => field.key === current) ? current : (fields[0]?.key ?? null)))
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,15 +87,17 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
 
   React.useEffect(() => {
     if (!open) {
-      requestSeqRef.current += 1
+      resetEpochRef.current += 1
+      fieldSeqRef.current = {}
       setStates({})
     }
   }, [open])
 
   const reveal = React.useCallback(async (field: string | null) => {
     if (!field || !open) return
-    const requestSeq = requestSeqRef.current + 1
-    requestSeqRef.current = requestSeq
+    const epoch = resetEpochRef.current
+    const fieldSeq = (fieldSeqRef.current[field] ?? 0) + 1
+    fieldSeqRef.current[field] = fieldSeq
     setStates((current) => ({ ...current, [field]: { status: 'loading' } }))
     const fallback = t('access_scopes.fieldReveal.errors.reveal', 'Could not reveal the value.')
     let response: Awaited<ReturnType<typeof apiCall<AccessScopeFieldRevealResponse & { error?: string }>>>
@@ -108,14 +112,14 @@ export function FieldRevealDialog({ open, onOpenChange, entityId, recordId, fiel
         }),
       })
     } catch (error) {
-      if (requestSeqRef.current !== requestSeq) return
+      if (resetEpochRef.current !== epoch || fieldSeqRef.current[field] !== fieldSeq) return
       const message = error instanceof Error && error.message.trim().length > 0 && !error.message.startsWith('[internal]')
         ? error.message
         : fallback
       setStates((current) => ({ ...current, [field]: { status: 'error', message } }))
       return
     }
-    if (requestSeqRef.current !== requestSeq) return
+    if (resetEpochRef.current !== epoch || fieldSeqRef.current[field] !== fieldSeq) return
     if (response.ok && response.result) {
       setStates((current) => ({ ...current, [field]: { status: 'revealed', value: response.result?.value } }))
       return

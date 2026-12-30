@@ -9,8 +9,8 @@ import { pipelinesQueryOptions } from '../../../components/pipelineQueries'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { ComboboxInput } from '@open-mercato/ui/backend/inputs/ComboboxInput'
-import { FormField } from '@open-mercato/ui/primitives/form-field'
+import { Label } from '@open-mercato/ui/primitives/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import type { FilterDef } from '@open-mercato/ui/backend/FilterOverlay'
 import { useInjectionDataWidgets } from '@open-mercato/ui/backend/injection/useInjectionDataWidgets'
 import { DataTableInjectionSpots } from '@open-mercato/ui/backend/injection/spotIds'
@@ -180,6 +180,15 @@ type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 type DictionaryKey = Extract<CustomerDictionaryKind, 'deal-statuses' | 'pipeline-stages' | typeof DEAL_TYPE_ROUTE_KIND>
 
 const PAGE_SIZE = 20
+const INJECTED_FILTER_ALL_VALUE = '__all__'
+const KNOWN_DEAL_LIST_URL_PARAMS = new Set([
+  'page',
+  'search',
+  'personId',
+  'companyId',
+  'needsAttention',
+  'hasExpectedCloseAt',
+])
 function formatDateValue(value: string | null | undefined, fallback: string, locale?: string): string {
   if (!value) return fallback
   return formatDisplayDate(value, locale) ?? fallback
@@ -232,6 +241,16 @@ export default function CustomersDealsPage() {
   const queryClient = useQueryClient()
 
   const { widgets: filterWidgets, isLoading: filterWidgetsLoading } = useInjectionDataWidgets(DataTableInjectionSpots.filters(extensionPoints.hosts.dealsTable.tableId))
+  const hasUnknownUrlParam = React.useMemo(() => {
+    if (!searchParams) return false
+    for (const [key] of searchParams.entries()) {
+      if (!KNOWN_DEAL_LIST_URL_PARAMS.has(key) && !key.startsWith('filter[')) {
+        return true
+      }
+    }
+    return false
+  }, [searchParams])
+  const waitForFilterWidgets = filterWidgetsLoading && hasUnknownUrlParam
   const injectedFilters = React.useMemo<FilterDef[]>(() => {
     const filters = new Map<string, FilterDef>()
     for (const widget of filterWidgets) {
@@ -432,7 +451,7 @@ export default function CustomersDealsPage() {
   }), [currentParams])
 
   React.useEffect(() => {
-    if (filterWidgetsLoading) return
+    if (waitForFilterWidgets) return
     const controller = new AbortController()
     const { signal } = controller
     async function load() {
@@ -471,7 +490,7 @@ export default function CustomersDealsPage() {
     }
     load()
     return () => { controller.abort() }
-  }, [filterWidgetsLoading, queryParams, reloadToken, scopeVersion, t])
+  }, [waitForFilterWidgets, queryParams, reloadToken, scopeVersion, t])
 
   React.useEffect(() => {
     // A capped totalPages is a floor — pages past it hold reachable rows, so
@@ -483,7 +502,7 @@ export default function CustomersDealsPage() {
 
   const queryRef = React.useRef(searchParams?.toString() ?? '')
   React.useEffect(() => {
-    if (!pathname || filterWidgetsLoading) return
+    if (!pathname || waitForFilterWidgets) return
     const params = new URLSearchParams(injectedParams)
     if (search.trim().length) params.set('search', search.trim())
     if (selectedPersonIds.length) selectedPersonIds.forEach((id) => params.append('personId', id))
@@ -499,7 +518,7 @@ export default function CustomersDealsPage() {
     if (queryRef.current === next) return
     queryRef.current = next
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false })
-  }, [filterWidgetsLoading, pathname, router, injectedParams, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
+  }, [waitForFilterWidgets, pathname, router, injectedParams, page, search, selectedPersonIds, selectedCompanyIds, needsAttentionOnly, hasExpectedCloseAt, advancedFilterState])
 
   const handleRefresh = React.useCallback(() => {
     void Promise.all([
@@ -1354,20 +1373,44 @@ export default function CustomersDealsPage() {
           titleHeadingLevel={1}
           actions={injectedFilters.length > 0 || canManageDeals ? (
             <div className="flex flex-wrap items-center gap-2">
-              {injectedFilters.map((filter) => (
-                <FormField key={filter.id} label={filter.label} orientation="horizontal" className="gap-x-2">
-                  <ComboboxInput
-                    value={typeof injectedFilterValues[filter.id] === 'string' ? injectedFilterValues[filter.id] as string : ''}
-                    suggestions={filter.options}
-                    allowCustomValues={false}
-                    clearable
-                    onChange={(value) => {
-                      setInjectedFilterValues((values) => ({ ...values, [filter.id]: value }))
-                      setPage(1)
-                    }}
-                  />
-                </FormField>
-              ))}
+              {injectedFilters.map((filter) => {
+                const selectId = `deals-injected-filter-${filter.id}`
+                const currentValue = typeof injectedFilterValues[filter.id] === 'string'
+                  ? injectedFilterValues[filter.id] as string
+                  : ''
+                const allLabel = t('customers.deals.kanban.filter.all', 'All')
+                return (
+                  <div key={filter.id} className="flex items-center gap-2">
+                    <Label htmlFor={selectId} className="shrink-0">
+                      {filter.label}
+                    </Label>
+                    <Select
+                      value={currentValue || INJECTED_FILTER_ALL_VALUE}
+                      onValueChange={(value) => {
+                        setInjectedFilterValues((values) => ({
+                          ...values,
+                          [filter.id]: value === INJECTED_FILTER_ALL_VALUE ? '' : value,
+                        }))
+                        setPage(1)
+                      }}
+                    >
+                      <SelectTrigger id={selectId} className="w-auto min-w-40">
+                        <SelectValue placeholder={allLabel} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={INJECTED_FILTER_ALL_VALUE}>
+                          {allLabel}
+                        </SelectItem>
+                        {(filter.options ?? []).map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )
+              })}
               {canManageDeals ? (
                 <Button asChild>
                   <Link href="/backend/customers/deals/create">

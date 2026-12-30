@@ -81,10 +81,19 @@ export function ReportingLineEditor({ userId, canManage }: { userId: string; can
     setLoadFailed(false)
     const own = new URLSearchParams({ userId, pageSize: '1' })
     const reports = new URLSearchParams({ managerUserId: userId, pageSize: String(DIRECT_REPORTS_PAGE_SIZE) })
-    const [lineResponse, reportsResponse] = await Promise.all([
-      apiCall<{ items?: AccessScopeReportingLineItem[] }>(`${REPORTING_LINES_API}?${own.toString()}`),
-      apiCall<{ items?: AccessScopeReportingLineItem[]; total?: number }>(`${REPORTING_LINES_API}?${reports.toString()}`),
-    ])
+    let lineResponse: Awaited<ReturnType<typeof apiCall<{ items?: AccessScopeReportingLineItem[] }>>>
+    let reportsResponse: Awaited<ReturnType<typeof apiCall<{ items?: AccessScopeReportingLineItem[]; total?: number }>>>
+    try {
+      ;[lineResponse, reportsResponse] = await Promise.all([
+        apiCall<{ items?: AccessScopeReportingLineItem[] }>(`${REPORTING_LINES_API}?${own.toString()}`),
+        apiCall<{ items?: AccessScopeReportingLineItem[]; total?: number }>(`${REPORTING_LINES_API}?${reports.toString()}`),
+      ])
+    } catch {
+      if (loadSeqRef.current !== seq) return
+      setLoadFailed(true)
+      setIsLoading(false)
+      return
+    }
     if (loadSeqRef.current !== seq) return
     if (!lineResponse.ok || !reportsResponse.ok) {
       setLoadFailed(true)

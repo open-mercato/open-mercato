@@ -189,6 +189,32 @@ describe('field reveal', () => {
     await expect(revealField(container, subject, input('description'), deps)).resolves.toMatchObject({ ok: true, value: 'Secret terms' })
     expect(emitted).toEqual([])
   })
+
+  test('m11: fails closed with 503 when eventBus is missing or audit emission rejects', async () => {
+    const { deps } = setup({ policies: [policy('value_amount')], grants: { [REVEAL_VALUE]: [NORTH] } })
+    const noEventBusContainer = {
+      resolve: () => { throw new Error('missing eventBus') },
+      hasRegistration: () => false,
+    } as unknown as AwilixContainer
+    const { defaultFieldRevealDeps } = await import('../services/fieldReveal')
+    await expect(revealField(noEventBusContainer, subject, input(), {
+      ...deps,
+      emitRevealed: defaultFieldRevealDeps.emitRevealed,
+    })).resolves.toEqual({
+      ok: false,
+      status: 503,
+      code: 'ACCESS_SCOPE_FIELD_REVEAL_AUDIT_UNAVAILABLE',
+    })
+
+    await expect(revealField(container, subject, input(), {
+      ...deps,
+      emitRevealed: async () => { throw new Error('bus down') },
+    })).resolves.toEqual({
+      ok: false,
+      status: 503,
+      code: 'ACCESS_SCOPE_FIELD_REVEAL_AUDIT_UNAVAILABLE',
+    })
+  })
 })
 
 describe('field revealed audit subscriber', () => {

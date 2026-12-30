@@ -45,7 +45,7 @@ function storedPolicy(): StoredPolicy {
   }
 }
 
-function createContext(existing: StoredPolicy | null = null) {
+function createContext(existing: StoredPolicy | null = null, options: { tenantWide?: boolean } = {}) {
   const persisted: StoredPolicy[] = []
   const em = {
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
@@ -60,8 +60,11 @@ function createContext(existing: StoredPolicy | null = null) {
     fork: () => em,
   }
   const dataEngine = { markOrmEntityChange: jest.fn() }
+  const rbacService = {
+    resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: options.tenantWide !== false, filterOrganizationIds: () => [] })),
+  }
   const ctx = {
-    container: { resolve: (name: string) => (name === 'em' ? em : name === 'dataEngine' ? dataEngine : {}) },
+    container: { resolve: (name: string) => (name === 'em' ? em : name === 'dataEngine' ? dataEngine : name === 'rbacService' ? rbacService : {}) },
     auth: { sub: 'admin', tenantId: TENANT, orgId: null },
     organizationScope: null,
     selectedOrganizationId: null,

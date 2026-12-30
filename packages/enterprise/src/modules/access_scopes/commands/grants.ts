@@ -178,7 +178,7 @@ async function restoredFallbackShapesOnDelete(
   subject: GrantSubject,
   deleted: AccessScopeGrantSnapshot,
 ): Promise<GrantShape[]> {
-  if (subject.kind === 'user') return []
+  if (subject.kind === 'user' || subject.orphaned) return []
   const roleId = subject.roleIds[0] ?? deleted.roleId ?? (subject.kind === 'role' ? subject.id : null)
   if (!roleId) return []
   if (subject.kind === 'role_assignment') {
@@ -223,6 +223,36 @@ async function restoredFallbackShapesOnDelete(
   }]
 }
 
+async function displacedRoleGrantShapesOnCreate(
+  em: EntityManager,
+  subject: GrantSubject,
+  created: AccessScopeGrantSnapshot,
+): Promise<GrantShape[]> {
+  if (subject.kind !== 'role_assignment') return []
+  const roleId = subject.roleIds[0] ?? created.roleId ?? null
+  if (!roleId) return []
+  const existingAssignment = await em.findOne(AccessScopeGrant, {
+    tenantId: subject.tenantId,
+    subjectKind: 'role_assignment',
+    subjectId: subject.id,
+    roleId,
+    deletedAt: null,
+    ...(created.id ? { id: { $ne: created.id } } : {}),
+  })
+  if (existingAssignment) return []
+  const roleGrants = await em.find(AccessScopeGrant, {
+    tenantId: subject.tenantId,
+    subjectKind: 'role',
+    subjectId: roleId,
+    deletedAt: null,
+  })
+  const shapes: GrantShape[] = []
+  for (const roleGrant of roleGrants) {
+    shapes.push(...releasedGrantShapes(subject, snapshotGrant(roleGrant), created))
+  }
+  return shapes
+}
+
 async function buildChangeShapesForTransition(
   em: EntityManager,
   subject: GrantSubject,
@@ -237,6 +267,8 @@ async function buildChangeShapesForTransition(
     if (next === null) {
       shapes.push(...await restoredFallbackShapesOnDelete(em, subject, before))
     }
+  } else if (next) {
+    shapes.push(...await displacedRoleGrantShapesOnCreate(em, subject, next))
   }
   return shapes
 }
@@ -419,7 +451,14 @@ async function authorizeReplayOfLog(
 
   const em = forkEm(ctx)
   const reference = snapshots[0]
-  const subject = await loadGrantSubject(em, tenantId, reference.subjectKind, reference.subjectId, reference.roleId ?? null)
+  const subject = await loadGrantSubject(
+    em,
+    tenantId,
+    reference.subjectKind,
+    reference.subjectId,
+    reference.roleId ?? null,
+    { allowOrphaned: toSnapshot === null },
+  )
   const liveGrant = await findLiveGrant(em, reference.id, tenantId)
   const currentLive = liveGrant ? snapshotGrant(liveGrant) : null
   const shapes = await buildChangeShapesForTransition(em, subject, fromSnapshot, toSnapshot)
@@ -443,7 +482,22 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
       restrictions: input.restrictions ?? {},
     }
     await assertKnownRestrictionDimensions(em, tenantId, shape.restrictions)
-    await authorizeGrantChange(ctx, em, subject, [shape])
+    const candidate: AccessScopeGrantSnapshot = {
+      id: '',
+      tenantId,
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId,
+      roleId: input.subjectKind === 'role_assignment' ? input.roleId ?? null : null,
+      featurePatterns: shape.featurePatterns,
+      organizationIds: shape.organizationIds,
+      includeDescendants: shape.includeDescendants,
+      replacesGeneral: input.replacesGeneral ?? false,
+      restrictions: shape.restrictions,
+      source: input.source ?? 'manual',
+      note: input.note ?? null,
+      updatedAt: '',
+    }
+    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, null, candidate))
     const grant = em.create(AccessScopeGrant, {
       tenantId,
       subjectKind: input.subjectKind,
@@ -563,7 +617,14 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     const grant = await findLiveGrant(em, id, tenantId)
     if (!grant) return grantNotFound()
     const before = snapshotGrant(grant)
-    const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
+    const subject = await loadGrantSubject(
+      em,
+      tenantId,
+      grant.subjectKind,
+      grant.subjectId,
+      grant.roleId ?? null,
+      { allowOrphaned: true },
+    )
     await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, null))
     grant.deletedAt = new Date()
     await em.flush()

@@ -820,6 +820,7 @@ export const ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES = {
   denied: 'ACCESS_SCOPE_FIELD_REVEAL_DENIED',
   notProtected: 'ACCESS_SCOPE_FIELD_NOT_PROTECTED',
   notRevealable: 'ACCESS_SCOPE_FIELD_NOT_REVEALABLE',
+  auditUnavailable: 'ACCESS_SCOPE_FIELD_REVEAL_AUDIT_UNAVAILABLE',
 } as const
 
 export const accessScopeFieldRevealSchema = z.object({

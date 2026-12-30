@@ -19,10 +19,12 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { OrganizationSelect } from '@open-mercato/core/modules/directory/components/OrganizationSelect'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
 import {
+  canEditAsSingleScopeDraft,
   createScopeRow,
   emptyScopeDraft,
   findIncompleteRestriction,
   grantsToScopeDraft,
+  isScopeDraftUnchanged,
   parseFeaturePatterns,
   planScopeGrantWrites,
   scopeDraftToPayloads,
@@ -64,11 +66,16 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
   const [featureText, setFeatureText] = React.useState('')
   const [isSaving, setIsSaving] = React.useState(false)
 
+  const editableAsSingleDraft = React.useMemo(
+    () => canEditAsSingleScopeDraft(manualGrants, viewFeatures),
+    [manualGrants, viewFeatures],
+  )
+
   React.useEffect(() => {
-    const next = grantsToScopeDraft(manualGrants)
+    const next = grantsToScopeDraft(manualGrants, viewFeatures)
     setDraft(next)
     setFeatureText(next.featurePatterns.join(', '))
-  }, [manualGrants])
+  }, [manualGrants, viewFeatures])
 
   const companyCount = React.useMemo(() => {
     const ids = new Set<string>()
@@ -97,7 +104,15 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
     setDraft((current) => ({ ...current, rows: [...current.rows, createScopeRow(null, 'view_edit')] }))
   }, [])
 
-  const save = React.useCallback(async (target: ScopeDraft) => {
+  const save = React.useCallback(async (target: ScopeDraft, options?: { allowReset?: boolean }) => {
+    if (!options?.allowReset && !editableAsSingleDraft) {
+      flash(t('access_scopes.limitScope.multiGrantWarning', 'This subject has multiple scope grants with different rules. Manage them via the API or reset all manual limits to edit as a single scope.'), 'error')
+      return
+    }
+    if (target.rows.some((row) => !row.organizationId)) {
+      flash(t('access_scopes.limitScope.errors.companyRequired', 'Choose a company for each row, or remove empty rows.'), 'error')
+      return
+    }
     if (findIncompleteRestriction(target.restrictions)) {
       flash(t('access_scopes.restrictions.errors.valuesRequired', 'Choose at least one value for each restriction, or allow all values.'), 'error')
       return
@@ -105,6 +120,9 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
     const hasViewOnly = target.rows.some((row) => row.level === 'view_only' && row.organizationId)
     if (hasViewOnly && viewOnlyPatterns(viewFeatures, target.featurePatterns).length === 0) {
       flash(t('access_scopes.limitScope.errors.noViewFeatures', 'This role has no view features, so View only cannot be used.'), 'error')
+      return
+    }
+    if (!options?.allowReset && isScopeDraftUnchanged(manualGrants, target, viewFeatures)) {
       return
     }
     const writes = planScopeGrantWrites(manualGrants, scopeDraftToPayloads(target, viewFeatures))
@@ -121,7 +139,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
     } finally {
       setIsSaving(false)
     }
-  }, [applyWrites, load, manualGrants, t, viewFeatures])
+  }, [applyWrites, editableAsSingleDraft, load, manualGrants, t, viewFeatures])
 
   const handleSave = React.useCallback(() => {
     void save({ ...draft, featurePatterns: parseFeaturePatterns(featureText) })
@@ -134,10 +152,11 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
       variant: 'destructive',
     })
     if (!confirmed) return
-    await save(emptyScopeDraft())
+    await save(emptyScopeDraft(), { allowReset: true })
   }, [confirm, save, t])
 
   const disabled = !canManage || isSaving
+  const formDisabled = disabled || !editableAsSingleDraft
 
   return (
     <CollapsibleSection
@@ -161,6 +180,13 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
               </AlertDescription>
             </Alert>
           ) : null}
+          {!editableAsSingleDraft ? (
+            <Alert status="warning" data-testid="access-scope-multi-grant-warning">
+              <AlertDescription>
+                {t('access_scopes.limitScope.multiGrantWarning', 'This subject has multiple scope grants with different rules. Manage them via the API or reset all manual limits to edit as a single scope.')}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           <div className="space-y-2">
             {draft.rows.map((row) => (
               <div key={row.key} className="flex flex-wrap items-center gap-2" data-testid="access-scope-row">
@@ -172,7 +198,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
                     onChange={(value) => updateRow(row.key, { organizationId: value })}
                     includeEmptyOption
                     emptyOptionLabel={t('access_scopes.limitScope.chooseCompany', 'Choose a company')}
-                    disabled={disabled}
+                    disabled={formDisabled}
                     className="h-9 min-w-0 flex-1 rounded-md border border-input bg-control pl-2 pr-7 text-sm"
                   />
                 )}
@@ -180,7 +206,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
                   size="sm"
                   value={row.level}
                   onValueChange={(value) => updateRow(row.key, { level: value === 'view_only' ? 'view_only' : 'view_edit' })}
-                  disabled={disabled}
+                  disabled={formDisabled}
                   aria-label={t('access_scopes.limitScope.levelLabel', 'Access level')}
                 >
                   <SegmentedControlItem value="view_edit">{t('access_scopes.limitScope.level.viewEdit', 'View and edit')}</SegmentedControlItem>
@@ -193,7 +219,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
                     size="sm"
                     aria-label={t('access_scopes.limitScope.removeCompany', 'Remove company')}
                     onClick={() => removeRow(row.key)}
-                    disabled={disabled}
+                    disabled={formDisabled}
                   >
                     <Trash2 className="size-4" />
                   </IconButton>
@@ -201,7 +227,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
               </div>
             ))}
             {canManage ? (
-              <Button type="button" variant="outline" size="sm" onClick={addRow} disabled={disabled}>
+              <Button type="button" variant="outline" size="sm" onClick={addRow} disabled={formDisabled}>
                 <Plus className="size-4" />
                 {t('access_scopes.limitScope.addCompany', 'Add company')}
               </Button>
@@ -215,7 +241,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
               onChange={(event) => setFeatureText(event.target.value)}
               onKeyDown={preventEnterSubmit}
               placeholder={t('access_scopes.limitScope.featuresPlaceholder', 'For example sales.*, customers.people.view')}
-              disabled={disabled}
+              disabled={formDisabled}
             />
             <p className="text-xs text-muted-foreground">
               {t('access_scopes.limitScope.featuresHint', 'Leave empty to cover every feature of the role.')}
@@ -225,8 +251,8 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
             idPrefix={`access-scope-restrictions-${fieldIdSuffix}`}
             rows={draft.restrictions}
             onChange={(restrictions) => setDraft((current) => ({ ...current, restrictions }))}
-            disabled={disabled}
-            canManage={canManage}
+            disabled={formDisabled}
+            canManage={canManage && editableAsSingleDraft}
             dimensionLabels={dimensionLabels}
             restrictionValueLabels={restrictionValueLabels}
           />
@@ -234,14 +260,14 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
             label={t('access_scopes.limitScope.includeDescendants', 'Include child companies')}
             checked={draft.includeDescendants}
             onCheckedChange={(checked) => setDraft((current) => ({ ...current, includeDescendants: checked === true }))}
-            disabled={disabled}
+            disabled={formDisabled}
           />
           <SwitchField
             label={t('access_scopes.limitScope.replacesGeneral', 'Replaces general scope')}
             description={t('access_scopes.limitScope.replacesGeneralHint', 'For the covered features, these companies replace the companies of the other roles.')}
             checked={draft.replacesGeneral}
             onCheckedChange={(checked) => setDraft((current) => ({ ...current, replacesGeneral: checked === true }))}
-            disabled={disabled}
+            disabled={formDisabled}
           />
           {canManage ? (
             <div className="flex flex-wrap justify-end gap-2">
@@ -250,7 +276,7 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
                   {t('access_scopes.limitScope.reset', 'Use all companies of the role')}
                 </Button>
               ) : null}
-              <Button type="button" onClick={handleSave} disabled={disabled}>
+              <Button type="button" onClick={handleSave} disabled={formDisabled}>
                 {t('access_scopes.limitScope.save', 'Save scope')}
               </Button>
             </div>

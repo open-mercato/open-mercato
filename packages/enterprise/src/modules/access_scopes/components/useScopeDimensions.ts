@@ -26,14 +26,20 @@ export function useScopeDimensions(enabled = true) {
     }
     setIsLoading(true)
     setLoadFailed(false)
-    const response = await apiCall<{ items?: AccessScopeDimensionItem[] }>(DIMENSIONS_API)
-    if (response.ok) {
-      setItems(Array.isArray(response.result?.items) ? response.result.items : [])
-    } else {
+    try {
+      const response = await apiCall<{ items?: AccessScopeDimensionItem[] }>(DIMENSIONS_API)
+      if (response.ok) {
+        setItems(Array.isArray(response.result?.items) ? response.result.items : [])
+      } else {
+        setItems([])
+        setLoadFailed(true)
+      }
+    } catch {
       setItems([])
       setLoadFailed(true)
+    } finally {
+      setIsLoading(false)
     }
-    setIsLoading(false)
   }, [enabled])
 
   React.useEffect(() => {

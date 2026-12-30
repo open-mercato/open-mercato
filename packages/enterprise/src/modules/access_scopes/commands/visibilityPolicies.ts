@@ -3,7 +3,8 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
@@ -136,6 +137,25 @@ async function loadSnapshot(ctx: CommandRuntimeContext, entityId: string): Promi
   return policy ? snapshotVisibilityPolicy(policy) : null
 }
 
+const VISIBILITY_MANAGE_FEATURES = ['access_scopes.visibility.manage'] as const
+
+async function assertVisibilityTenantWideAccess(ctx: CommandRuntimeContext, tenantId: string | null): Promise<void> {
+  await requireTenantWideWriteAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId,
+    features: VISIBILITY_MANAGE_FEATURES,
+    systemActor: ctx.systemActor === true,
+  })
+}
+
+async function visibilityPolicyUndoConflict(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate('access_scopes.errors.visibilityPolicyUndoConflict', 'This visibility policy changed after the action you are undoing.'),
+  })
+}
+
 export type VisibilityPolicyUpdateResult = { id: string; entityId: string; updatedAt: string }
 
 const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyUpdateInput, VisibilityPolicyUpdateResult> = {
@@ -148,6 +168,7 @@ const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyU
   async execute(rawInput, ctx) {
     const input = accessScopeVisibilityPolicyUpdateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
+    await assertVisibilityTenantWideAccess(ctx, tenantId)
     await assertRelationshipBound(input.entityId)
     const em = forkEm(ctx)
     const stored = storeVisibilityPresets(input.readPreset, input.writePreset ?? null)
@@ -187,14 +208,24 @@ const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyU
       payload: { undo: { before, after } satisfies VisibilityPolicyUndoPayload },
     }
   },
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    const tenantId = ctx.auth?.tenantId ?? logEntry.tenantId ?? null
+    await assertVisibilityTenantWideAccess(ctx, tenantId)
+  },
   undo: async ({ ctx, logEntry }) => {
     const payload = extractUndoPayload<VisibilityPolicyUndoPayload>(logEntry)
     const tenantId = ctx.auth?.tenantId ?? null
+    await assertVisibilityTenantWideAccess(ctx, tenantId)
     const target = payload?.after ?? payload?.before ?? null
     if (!target || !tenantId || target.tenantId !== tenantId) return
     const em = forkEm(ctx)
     const policy = await findAnyPolicy(em, target.id, tenantId)
     if (!policy) return
+    if (payload?.after) {
+      if (policy.deletedAt !== null || policy.updatedAt.toISOString() !== payload.after.updatedAt) {
+        await visibilityPolicyUndoConflict()
+      }
+    }
     const before = payload?.before ?? null
     if (before && before.id === policy.id) {
       applySnapshot(policy, before)

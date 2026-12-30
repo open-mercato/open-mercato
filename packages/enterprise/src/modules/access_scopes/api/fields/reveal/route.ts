@@ -40,6 +40,10 @@ const ERROR_MESSAGES: Record<string, { key: string; fallback: string }> = {
     key: 'access_scopes.errors.fieldNotRevealable',
     fallback: 'This value is computed from other fields and cannot be revealed.',
   },
+  [ACCESS_SCOPE_FIELD_REVEAL_ERROR_CODES.auditUnavailable]: {
+    key: 'access_scopes.errors.fieldRevealAuditUnavailable',
+    fallback: 'Could not record the field reveal audit event.',
+  },
 }
 
 export async function POST(req: Request) {
@@ -108,6 +112,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'Record not found or not readable', schema: errorSchema },
         { status: 422, description: 'Field not protected (ACCESS_SCOPE_FIELD_NOT_PROTECTED) or derived (ACCESS_SCOPE_FIELD_NOT_REVEALABLE)', schema: errorSchema },
         { status: 429, description: 'Too many reveals', schema: errorSchema },
+        { status: 503, description: 'Reveal audit event could not be recorded (ACCESS_SCOPE_FIELD_REVEAL_AUDIT_UNAVAILABLE)', schema: errorSchema },
       ],
     },
   },

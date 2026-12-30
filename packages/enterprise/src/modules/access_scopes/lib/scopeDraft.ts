@@ -138,22 +138,91 @@ function pickDraftRestrictions(grants: readonly ScopeGrantRecord[]): ScopeRestri
   return preferred?.restrictions ?? {}
 }
 
-export function grantsToScopeDraft(grants: readonly ScopeGrantRecord[]): ScopeDraft {
+function sameSortedStrings(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  const a = [...left].sort(compareCodeUnits)
+  const b = [...right].sort(compareCodeUnits)
+  return a.every((value, index) => value === b[index])
+}
+
+export function grantsToScopeDraft(
+  grants: readonly ScopeGrantRecord[],
+  viewFeatures: readonly string[] = [],
+): ScopeDraft {
   if (!grants.length) return emptyScopeDraft()
   const rows: ScopeCompanyRow[] = []
-  let featurePatterns: string[] = []
+  let editFeaturePatterns: string[] | null = null
+  let viewOnlyFeaturePatterns: string[] | null = null
   for (const grant of grants) {
-    const level: ScopeAccessLevel = isViewOnlyGrant(grant) ? 'view_only' : 'view_edit'
-    if (level === 'view_edit' && grant.featurePatterns) featurePatterns = [...grant.featurePatterns]
+    const viewOnly = isViewOnlyGrant(grant)
+    const isFeatureOnly = grant.organizationIds === null
+    const level: ScopeAccessLevel = viewOnly && !isFeatureOnly ? 'view_only' : 'view_edit'
+    if (level === 'view_edit' && grant.featurePatterns) {
+      editFeaturePatterns = [...grant.featurePatterns]
+    } else if (level === 'view_only' && grant.featurePatterns) {
+      const coversAllViewFeatures = viewFeatures.length > 0 && sameSortedStrings(grant.featurePatterns, viewFeatures)
+      if (!coversAllViewFeatures) viewOnlyFeaturePatterns = [...grant.featurePatterns]
+    }
     for (const organizationId of grant.organizationIds ?? []) rows.push(createScopeRow(organizationId, level))
   }
   return {
     rows,
-    featurePatterns,
+    featurePatterns: editFeaturePatterns ?? viewOnlyFeaturePatterns ?? [],
     replacesGeneral: grants.some((grant) => grant.replacesGeneral),
     includeDescendants: grants.every((grant) => grant.includeDescendants),
     restrictions: restrictionsToRows(pickDraftRestrictions(grants)),
   }
+}
+
+function canonicalGrantSignature(grant: Pick<ScopeGrantPayload, 'featurePatterns' | 'organizationIds' | 'includeDescendants' | 'replacesGeneral' | 'restrictions'>): string {
+  const restrictions: Record<string, string[]> = {}
+  for (const code of Object.keys(grant.restrictions ?? {}).sort(compareCodeUnits)) {
+    const values = Array.from(new Set(grant.restrictions[code] ?? [])).sort(compareCodeUnits)
+    if (values.length > 0) restrictions[code] = values
+  }
+  return JSON.stringify({
+    featurePatterns: grant.featurePatterns === null
+      ? null
+      : Array.from(new Set(grant.featurePatterns)).sort(compareCodeUnits),
+    organizationIds: grant.organizationIds === null
+      ? null
+      : Array.from(new Set(grant.organizationIds)).sort(compareCodeUnits),
+    includeDescendants: grant.includeDescendants,
+    replacesGeneral: grant.replacesGeneral,
+    restrictions,
+  })
+}
+
+function sameGrantSet(
+  existing: readonly ScopeGrantRecord[],
+  payloads: readonly ScopeGrantPayload[],
+): boolean {
+  if (existing.length !== payloads.length) return false
+  const left = existing.map(canonicalGrantSignature).sort(compareCodeUnits)
+  const right = payloads.map(canonicalGrantSignature).sort(compareCodeUnits)
+  return left.every((signature, index) => signature === right[index])
+}
+
+/**
+ * True when `grants` can be losslessly represented and saved by the single-draft `LimitScopeEditor`
+ * without merging distinct grants or dropping per-grant rules.
+ */
+export function canEditAsSingleScopeDraft(
+  grants: readonly ScopeGrantRecord[],
+  viewFeatures: readonly string[],
+): boolean {
+  if (grants.length === 0) return true
+  const draft = grantsToScopeDraft(grants, viewFeatures)
+  const payloads = scopeDraftToPayloads(draft, viewFeatures)
+  return sameGrantSet(grants, payloads)
+}
+
+export function isScopeDraftUnchanged(
+  grants: readonly ScopeGrantRecord[],
+  draft: ScopeDraft,
+  viewFeatures: readonly string[],
+): boolean {
+  return sameGrantSet(grants, scopeDraftToPayloads(draft, viewFeatures))
 }
 
 export function isScopeDraftEmpty(draft: ScopeDraft): boolean {

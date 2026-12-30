@@ -1,9 +1,11 @@
 import {
+  canEditAsSingleScopeDraft,
   createRestrictionRow,
   createScopeRow,
   emptyScopeDraft,
   findIncompleteRestriction,
   isScopeDraftEmpty,
+  isScopeDraftUnchanged,
   restrictionsToRows,
   rowsToRestrictions,
   expandViewFeatures,
@@ -107,5 +109,60 @@ describe('scope draft model', () => {
     expect(findIncompleteRestriction([complete, empty])).toBe(empty)
     expect(restrictionsToRows(null)).toEqual([])
     expect(isScopeDraftEmpty({ ...emptyScopeDraft(), restrictions: [empty] })).toBe(true)
+  })
+
+  test('M5: preserves narrowed view-only featurePatterns and feature-only grants across reload', () => {
+    const viewFeatures = ['transport.tours.view', 'sales.orders.view']
+    const narrowedViewOnly = grant({
+      id: '00000000-0000-4000-8000-0000000000v1',
+      organizationIds: [SOUTH],
+      featurePatterns: ['transport.tours.view'],
+    })
+    const draft1 = grantsToScopeDraft([narrowedViewOnly], viewFeatures)
+    expect(draft1.featurePatterns).toEqual(['transport.tours.view'])
+    expect(scopeDraftToPayloads(draft1, viewFeatures)).toEqual([
+      {
+        level: 'view_only',
+        featurePatterns: ['transport.tours.view'],
+        organizationIds: [SOUTH],
+        includeDescendants: true,
+        replacesGeneral: false,
+        restrictions: {},
+      },
+    ])
+
+    const featureOnlyView = grant({
+      id: '00000000-0000-4000-8000-0000000000v2',
+      organizationIds: null,
+      featurePatterns: ['customers.people.view'],
+    })
+    const draft2 = grantsToScopeDraft([featureOnlyView], viewFeatures)
+    expect(isScopeDraftEmpty(draft2)).toBe(false)
+    expect(draft2.featurePatterns).toEqual(['customers.people.view'])
+    expect(scopeDraftToPayloads(draft2, viewFeatures)).toEqual([
+      {
+        level: 'view_edit',
+        featurePatterns: ['customers.people.view'],
+        organizationIds: null,
+        includeDescendants: true,
+        replacesGeneral: false,
+        restrictions: {},
+      },
+    ])
+  })
+
+  test('M6: detects non-lossless multi-grant subjects and unchanged single-draft saves', () => {
+    const viewFeatures = ['transport.tours.view', 'sales.orders.view']
+    const g1 = grant({ id: '00000000-0000-4000-8000-0000000000a1', organizationIds: [NORTH], featurePatterns: ['sales.*'] })
+    const g2 = grant({ id: '00000000-0000-4000-8000-0000000000a2', organizationIds: [SOUTH], featurePatterns: ['transport.*'] })
+    expect(canEditAsSingleScopeDraft([g1, g2], viewFeatures)).toBe(false)
+
+    const clean = [
+      grant({ id: '00000000-0000-4000-8000-0000000000e1', organizationIds: [NORTH] }),
+      grant({ id: '00000000-0000-4000-8000-0000000000e2', organizationIds: [SOUTH], featurePatterns: viewFeatures }),
+    ]
+    expect(canEditAsSingleScopeDraft(clean, viewFeatures)).toBe(true)
+    const draft = grantsToScopeDraft(clean, viewFeatures)
+    expect(isScopeDraftUnchanged(clean, draft, viewFeatures)).toBe(true)
   })
 })

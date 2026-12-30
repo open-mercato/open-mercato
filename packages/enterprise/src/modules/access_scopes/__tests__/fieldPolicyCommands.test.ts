@@ -59,7 +59,7 @@ function storedPolicy(overrides: Record<string, unknown> = {}): StoredPolicy {
   }
 }
 
-function createContext(existing: StoredPolicy | null = null) {
+function createContext(existing: StoredPolicy | null = null, options: { tenantWide?: boolean } = {}) {
   const persisted: StoredPolicy[] = []
   const em = {
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
@@ -83,7 +83,10 @@ function createContext(existing: StoredPolicy | null = null) {
   }
   const dataEngine = { markOrmEntityChange: jest.fn() }
   const eventBus = { emitEvent: jest.fn(async () => undefined) }
-  const services: Record<string, unknown> = { em, dataEngine, eventBus }
+  const rbacService = {
+    resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: options.tenantWide !== false, filterOrganizationIds: () => [] })),
+  }
+  const services: Record<string, unknown> = { em, dataEngine, eventBus, rbacService }
   const ctx = {
     container: {
       resolve: (name: string) => services[name] ?? {},

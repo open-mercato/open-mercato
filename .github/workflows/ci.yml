@@ -341,7 +341,7 @@ jobs:
                   runConfigsOmitted: true,
                 }
             const full = !skip && result.modules.length === 0 && existingSpecs.length === 0
-            const accessScopesPathPattern = /^(?:packages\/enterprise\/src\/modules\/access_scopes\/|packages\/enterprise\/src\/modules\/access_scope_fixtures\/|packages\/enterprise\/src\/modules\/sso\/|packages\/shared\/src\/lib\/access\/|packages\/core\/src\/modules\/customers\/|packages\/core\/src\/modules\/auth\/services\/rbacService\.ts|\.github\/workflows\/ci\.yml$)/
+            const accessScopesPathPattern = /^(?:packages\/enterprise\/src\/modules\/access_scopes\/|packages\/enterprise\/src\/modules\/access_scope_fixtures\/|packages\/enterprise\/src\/modules\/sso\/|packages\/shared\/src\/lib\/access\/|packages\/core\/src\/modules\/(?:customers|query_index|audit_logs|directory|catalog)\/|packages\/core\/src\/modules\/auth\/services\/rbacService\.ts|\.github\/workflows\/ci\.yml$)/
             const runAccessScopesIntegration = result.level === 'full' || changedFiles.some((file) => accessScopesPathPattern.test(file))
             fs.appendFileSync(env.GITHUB_OUTPUT, [
               `level=${result.level}`,

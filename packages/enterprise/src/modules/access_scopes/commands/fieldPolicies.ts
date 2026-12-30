@@ -4,6 +4,7 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
@@ -201,13 +202,34 @@ async function buildFieldPolicyLog(
   }
 }
 
+const FIELD_POLICIES_MANAGE_FEATURES = ['access_scopes.fields.manage'] as const
+
+async function assertFieldPolicyTenantWideAccess(ctx: CommandRuntimeContext, tenantId: string | null): Promise<void> {
+  await requireTenantWideWriteAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId,
+    features: FIELD_POLICIES_MANAGE_FEATURES,
+    systemActor: ctx.systemActor === true,
+  })
+}
+
 async function undoFieldPolicy(ctx: CommandRuntimeContext, payload: FieldPolicyUndoPayload | null): Promise<void> {
   const tenantId = ctx.auth?.tenantId ?? null
+  await assertFieldPolicyTenantWideAccess(ctx, tenantId)
   const target = payload?.before ?? payload?.after ?? null
   if (!target || !tenantId || target.tenantId !== tenantId) return
   const em = forkEm(ctx)
   const policy = await findAnyPolicy(em, target.id, tenantId)
   if (!policy) return
+  if (payload?.after && !payload.after.deleted) {
+    if (policy.deletedAt !== null || policy.updatedAt.toISOString() !== payload.after.updatedAt) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(409, {
+        error: translate('access_scopes.errors.fieldPolicyUndoConflict', 'This field policy changed after the action you are undoing.'),
+      })
+    }
+  }
   const before = payload?.before ?? null
   const wasLive = policy.deletedAt === null
   const restores = !!before && before.id === policy.id && !before.deleted
@@ -244,6 +266,7 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
   async execute(rawInput, ctx) {
     const input = accessScopeFieldPolicyUpdateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
+    await assertFieldPolicyTenantWideAccess(ctx, tenantId)
     await assertEligible(input.entityId, input.field)
     const em = forkEm(ctx)
     const values = valuesFromInput(input)
@@ -284,6 +307,9 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
     return loadSnapshot(ctx, parsed.entityId, parsed.field)
   },
   buildLog: async ({ snapshots }) => buildFieldPolicyLog('access_scopes.audit.fieldPolicies.update', 'Update field access policy', snapshots),
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    await assertFieldPolicyTenantWideAccess(ctx, ctx.auth?.tenantId ?? logEntry.tenantId ?? null)
+  },
   undo: async ({ ctx, logEntry }) => undoFieldPolicy(ctx, extractUndoPayload<FieldPolicyUndoPayload>(logEntry)),
 }
 
@@ -297,6 +323,7 @@ const deleteFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyDeleteInput
   async execute(rawInput, ctx) {
     const input = accessScopeFieldPolicyDeleteSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
+    await assertFieldPolicyTenantWideAccess(ctx, tenantId)
     const em = forkEm(ctx)
     const policy = await findFieldPolicy(em, tenantId, input.entityId, input.field)
     if (!policy) {
@@ -321,6 +348,9 @@ const deleteFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyDeleteInput
       'Remove field access policy',
       { before, after: before ? { ...before, deleted: true } : null },
     )
+  },
+  authorizeReplay: async ({ ctx, logEntry }) => {
+    await assertFieldPolicyTenantWideAccess(ctx, ctx.auth?.tenantId ?? logEntry.tenantId ?? null)
   },
   undo: async ({ ctx, logEntry }) => {
     const payload = extractUndoPayload<FieldPolicyUndoPayload>(logEntry)

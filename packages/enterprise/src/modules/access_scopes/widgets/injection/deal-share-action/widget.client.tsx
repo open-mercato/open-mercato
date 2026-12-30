@@ -5,6 +5,7 @@ import { Share2 } from 'lucide-react'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import { useCurrentUserId } from '@open-mercato/ui/backend/utils/useCurrentUserId'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RecordShareDialog } from '../../../components/RecordShareDialog'
 import { RECORD_SHARES_SHARE_FEATURE, RECORD_SHARES_VIEW_FEATURE } from '../../../lib/recordShareContract'
@@ -29,6 +30,7 @@ function readString(value: unknown): string | null {
 export default function DealShareActionWidget({ context, data }: { context?: DealShareContext; data?: DealShareData }) {
   const t = useT()
   const { payload } = useBackendChrome()
+  const currentUserId = useCurrentUserId()
   const [open, setOpen] = React.useState(false)
   const granted = payload?.grantedFeatures
   const recordId = readString(context?.resourceId) ?? readString(context?.dealId) ?? readString(data?.deal?.id)
@@ -51,6 +53,7 @@ export default function DealShareActionWidget({ context, data }: { context?: Dea
           recordId={recordId}
           recordLabel={readString(data?.deal?.title)}
           canShare={canShare}
+          currentUserId={currentUserId || null}
           checker={checker}
         />
       ) : null}

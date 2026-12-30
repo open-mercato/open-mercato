@@ -45,6 +45,7 @@ export class AccessScopeReportingLineSync implements SsoReportingLineSyncHook {
           organizationScope: null,
           selectedOrganizationId: null,
           organizationIds: null,
+          systemActor: true,
         },
       })
       if (result.skipped === 'protected_source') return { status: 'protected' }

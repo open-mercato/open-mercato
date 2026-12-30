@@ -57,7 +57,7 @@ function matches(row: Row, where: Row): boolean {
   })
 }
 
-function createStore(options: { users?: string[]; caps?: { depth?: number; reach?: number } } = {}) {
+function createStore(options: { users?: string[]; caps?: { depth?: number; reach?: number }; tenantWide?: boolean } = {}) {
   const users: Row[] = (options.users ?? [ALICE, BOB, CAROL, DAVE, ERIN, FRANK]).map((id) => ({ id, tenantId: TENANT, deletedAt: null }))
   const lines: Row[] = []
   let closure: Row[] = []
@@ -95,7 +95,11 @@ function createStore(options: { users?: string[]; caps?: { depth?: number; reach
     }),
   }
   const dataEngine = { markOrmEntityChange: jest.fn() }
-  const services: Record<string, unknown> = { em, dataEngine, moduleConfigService: configService }
+  const rbacService = {
+    resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: options.tenantWide !== false, filterOrganizationIds: () => [] })),
+    loadAcl: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })),
+  }
+  const services: Record<string, unknown> = { em, dataEngine, moduleConfigService: configService, rbacService }
   const container = {
     resolve: (name: string) => {
       if (name in services) return services[name]

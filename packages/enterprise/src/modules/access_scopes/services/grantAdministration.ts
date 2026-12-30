@@ -31,6 +31,7 @@ export type GrantSubject = {
   roleIds: string[]
   roleFeatures: string[]
   roleOrganizations?: string[] | null
+  orphaned?: boolean
 }
 
 export type GrantShape = {
@@ -108,6 +109,7 @@ export async function loadGrantSubject(
   kind: AccessScopeGrantSubjectKind,
   subjectId: string,
   roleId: string | null = null,
+  options?: { allowOrphaned?: boolean },
 ): Promise<GrantSubject> {
   if (kind === 'user') {
     const user = await findOneWithDecryption(
@@ -140,7 +142,11 @@ export async function loadGrantSubject(
     {},
     { tenantId, organizationId: null },
   )
-  if (!link) return subjectNotFound()
+  if (!link) {
+    if (!options?.allowOrphaned) return subjectNotFound()
+    const summary = await loadRoleSummary(em, tenantId, [roleId])
+    return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [roleId], ...summary, orphaned: true }
+  }
   const summary = await loadRoleSummary(em, tenantId, [roleId])
   return { kind, id: subjectId, tenantId, userId: subjectId, roleIds: [roleId], ...summary }
 }

@@ -4,7 +4,8 @@ import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -113,34 +114,63 @@ type ChangeInput = {
   managerUserId: string | null
   source: AccessScopeReportingLineSource
   expectedUpdatedAt: string | null
+  expectedCurrentManagerId?: string | null
+  requireCurrentAbsent?: boolean
   enforceLock: boolean
   protectSources: boolean
   undo?: boolean
 }
 
+const HIERARCHY_MANAGE_FEATURES = ['access_scopes.hierarchy.manage'] as const
+
+async function assertHierarchyTenantWideAccess(ctx: CommandRuntimeContext, tenantId: string | null): Promise<void> {
+  await requireTenantWideWriteAccess({
+    container: ctx.container,
+    userId: ctx.auth?.sub,
+    tenantId,
+    features: HIERARCHY_MANAGE_FEATURES,
+    systemActor: ctx.systemActor === true,
+  })
+}
+
+async function assertActorCanModifyReportingTarget(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  tenantId: string,
+  targetUserId: string,
+): Promise<void> {
+  if (!ctx.auth?.sub || ctx.systemActor === true) return
+  const container = ctx.container as { hasRegistration?: (name: string) => boolean; resolve: typeof ctx.container.resolve }
+  const rbacService = typeof container.hasRegistration === 'function' && !container.hasRegistration('rbacService')
+    ? undefined
+    : tryResolve<RbacService>(container, 'rbacService')
+  if (!rbacService) return
+  await assertActorCanModifySuperAdminUserTarget({
+    em,
+    rbacService,
+    actorUserId: ctx.auth.sub,
+    tenantId,
+    targetUserId,
+  })
+}
+
+async function reportingLineUndoConflict(): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(409, {
+    error: translate('access_scopes.errors.reportingLineUndoConflict', 'This reporting line changed after the action you are undoing.'),
+  })
+}
+
 async function changeReportingLine(ctx: CommandRuntimeContext, input: ChangeInput): Promise<ReportingLineChangeResult> {
+  await assertHierarchyTenantWideAccess(ctx, input.tenantId)
   const em = forkEm(ctx)
   if (input.managerUserId) {
     await assertUsersExist(em, input.tenantId, [input.userId, input.managerUserId])
-    if (ctx.auth?.sub && input.source !== 'sso') {
-      const container = ctx.container as { hasRegistration?: (name: string) => boolean; resolve: typeof ctx.container.resolve }
-      const rbacService = typeof container.hasRegistration === 'function' && !container.hasRegistration('rbacService')
-        ? undefined
-        : tryResolve<RbacService>(container, 'rbacService')
-      if (rbacService) {
-        await assertActorCanModifySuperAdminUserTarget({
-          em,
-          rbacService,
-          actorUserId: ctx.auth.sub,
-          tenantId: input.tenantId,
-          targetUserId: input.userId,
-        })
-      }
-    }
   } else {
     const existing = await findReportingLine(em, input.tenantId, input.userId)
     if (!existing) await assertUsersExist(em, input.tenantId, [input.userId])
   }
+  await assertActorCanModifyReportingTarget(ctx, em, input.tenantId, input.userId)
   const caps = await readReportingCaps(tryResolve<ReportingCapsConfigService>(ctx.container, 'moduleConfigService'), input.tenantId)
   let line: AccessScopeReportingLine | null = null
   let skipped: ReportingLineChangeResult['skipped'] = null
@@ -153,6 +183,14 @@ async function changeReportingLine(ctx: CommandRuntimeContext, input: ChangeInpu
       if (input.protectSources && isProtectedFromSource(line?.source ?? null, input.source)) {
         skipped = 'protected_source'
         return
+      }
+      if (input.requireCurrentAbsent && line !== null) {
+        await reportingLineUndoConflict()
+      }
+      if (input.expectedCurrentManagerId !== undefined) {
+        if (!line || line.managerUserId !== input.expectedCurrentManagerId) {
+          await reportingLineUndoConflict()
+        }
       }
       if (line && input.enforceLock) {
         await enforceCommandOptimisticLockWithGuards(ctx.container, {
@@ -271,20 +309,44 @@ async function buildReportingLog(
   }
 }
 
-async function undoReportingLine(ctx: CommandRuntimeContext, payload: ReportingLineUndoPayload | null): Promise<void> {
+async function authorizeReportingLineReplay(
+  ctx: CommandRuntimeContext,
+  logEntry: { tenantId?: string | null; payload?: unknown; snapshotBefore?: unknown; snapshotAfter?: unknown },
+): Promise<void> {
+  const payload = extractUndoPayload<ReportingLineUndoPayload>(logEntry as never)
+  const tenantId = commandTenantId(ctx) ?? logEntry.tenantId ?? payload?.after?.tenantId ?? payload?.before?.tenantId ?? null
+  await assertHierarchyTenantWideAccess(ctx, tenantId)
+  const userId = payload?.userId ?? payload?.after?.userId ?? payload?.before?.userId ?? null
+  if (tenantId && userId) {
+    await assertActorCanModifyReportingTarget(ctx, forkEm(ctx), tenantId, userId)
+  }
+}
+
+async function undoReportingLine(
+  ctx: CommandRuntimeContext,
+  payload: ReportingLineUndoPayload | null,
+  options: { requireAbsentWhenAfterNull?: boolean } = {},
+): Promise<void> {
   const tenantId = commandTenantId(ctx)
+  await assertHierarchyTenantWideAccess(ctx, tenantId)
   const userId = payload?.userId ?? payload?.after?.userId ?? payload?.before?.userId ?? null
   if (!tenantId || !userId) return
   const target = payload?.after ?? payload?.before ?? null
   if (target && target.tenantId !== tenantId) return
   const before = payload?.before ?? null
+  const after = payload?.after ?? null
   await changeReportingLine(ctx, {
     tenantId,
     userId,
     managerUserId: before?.managerUserId ?? null,
     source: before?.source ?? 'manual',
-    expectedUpdatedAt: null,
-    enforceLock: false,
+    expectedUpdatedAt: after?.updatedAt ?? null,
+    ...(after
+      ? { expectedCurrentManagerId: after.managerUserId }
+      : options.requireAbsentWhenAfterNull
+        ? { requireCurrentAbsent: true }
+        : {}),
+    enforceLock: Boolean(after),
     protectSources: false,
     undo: true,
   })
@@ -316,6 +378,7 @@ const setReportingLineCommand: CommandHandler<AccessScopeReportingLineSetInput, 
     'access_scopes.audit.reportingLines.set',
     'Set manager',
   ),
+  authorizeReplay: async ({ ctx, logEntry }) => authorizeReportingLineReplay(ctx, logEntry),
   undo: async ({ ctx, logEntry }) => undoReportingLine(ctx, extractUndoPayload<ReportingLineUndoPayload>(logEntry)),
 }
 
@@ -345,7 +408,12 @@ const clearReportingLineCommand: CommandHandler<AccessScopeReportingLineClearInp
     'access_scopes.audit.reportingLines.clear',
     'Clear manager',
   ),
-  undo: async ({ ctx, logEntry }) => undoReportingLine(ctx, extractUndoPayload<ReportingLineUndoPayload>(logEntry)),
+  authorizeReplay: async ({ ctx, logEntry }) => authorizeReportingLineReplay(ctx, logEntry),
+  undo: async ({ ctx, logEntry }) => undoReportingLine(
+    ctx,
+    extractUndoPayload<ReportingLineUndoPayload>(logEntry),
+    { requireAbsentWhenAfterNull: true },
+  ),
 }
 
 registerCommand(setReportingLineCommand)

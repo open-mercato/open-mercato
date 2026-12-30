@@ -65,7 +65,39 @@ export function maskChangeSet(
   inCustomContainer = false,
 ): unknown {
   if (depth > MAX_CHANGE_SET_DEPTH) return value
-  if (Array.isArray(value)) return value.map((entry) => maskChangeSet(entry, access, organizationId, depth + 1, false))
+  if (Array.isArray(value)) {
+    if (!inCustomContainer) {
+      return value.map((entry) => maskChangeSet(entry, access, organizationId, depth + 1, false))
+    }
+    const projected: unknown[] = []
+    for (const entry of value) {
+      if (isRecord(entry) && typeof entry.key === 'string') {
+        const field = governedFieldOfKey(entry.key, access.governed, true)
+        if (field) {
+          const decision = access.cell(field, organizationId)
+          if (decision.level === 'hidden') continue
+          if (decision.level === 'masked') {
+            const nextEntry: Record<string, unknown> = { ...entry }
+            if (Object.prototype.hasOwnProperty.call(entry, 'value')) {
+              nextEntry.value = maskValue(decision, entry.value)
+            }
+            if (Object.prototype.hasOwnProperty.call(entry, 'from')) {
+              nextEntry.from = applyMaskRule(decision.mask, entry.from)
+            }
+            if (Object.prototype.hasOwnProperty.call(entry, 'to')) {
+              nextEntry.to = applyMaskRule(decision.mask, entry.to)
+            }
+            projected.push(nextEntry)
+            continue
+          }
+          projected.push(entry)
+          continue
+        }
+      }
+      projected.push(maskChangeSet(entry, access, organizationId, depth + 1, false))
+    }
+    return projected
+  }
   if (!isRecord(value)) return value
   const masked: Record<string, unknown> = {}
   for (const [key, child] of Object.entries(value)) {
