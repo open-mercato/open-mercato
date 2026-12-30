@@ -6,24 +6,16 @@ import {
   type AiAgentDefinition,
   type AiAgentPageContextInput,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
-import { AGENTS_AUTHOR_FEATURE } from './agentDefinitionValidation'
 import {
   AGENT_AUTHOR_ID,
+  AGENTS_AUTHOR_FEATURE,
   AGENT_AUTHOR_NEW_RECORD_ID,
   AGENT_AUTHOR_PAGE_ENTITY_TYPE,
   AGENT_DRAFT_CARD_COMPONENT_ID,
   AUTHOR_INSPECT_CATALOG_TOOL_ID,
   AUTHOR_PROPOSE_DRAFT_TOOL_ID,
 } from './authoringConstants'
-import {
-  CUSTOM_AGENT_ID_REGEX,
-  INSTRUCTIONS_PREVIEW_CAP,
-  OUTCOME_SCHEMA_PREVIEW_CAP,
-  SAMPLE_INPUT_PREVIEW_CAP,
-  extractPreservedModelSettings,
-  loadAuthoringBaseDraft,
-  type AuthoringBaseDraft,
-} from './authoringTools'
+import type { AuthoringBaseDraft } from './authoringTools'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'authoring-agent' })
 
@@ -83,10 +75,16 @@ function escapeHydratedDraftBoundary(value: string): string {
   return value.replace(/<(\/?\s*current_authoring_draft\b)/gi, '&lt;$1')
 }
 
-function formatHydratedDraftBlock(
+async function formatHydratedDraftBlock(
   base: AuthoringBaseDraft,
   existingAgentId: string | undefined,
-): string {
+): Promise<string> {
+  const {
+    INSTRUCTIONS_PREVIEW_CAP,
+    OUTCOME_SCHEMA_PREVIEW_CAP,
+    SAMPLE_INPUT_PREVIEW_CAP,
+    extractPreservedModelSettings,
+  } = await import('./authoringTools')
   const { draft, source, truncatedFields } = base
   const isEdit = Boolean(existingAgentId)
   const instructionsPreview = truncateText(draft.instructions, INSTRUCTIONS_PREVIEW_CAP)
@@ -157,12 +155,13 @@ export async function hydrateAgentAuthoringPageContext(
   input: AiAgentPageContextInput,
 ): Promise<string | null> {
   if (input.entityType !== AGENT_AUTHOR_PAGE_ENTITY_TYPE) return null
-  const isNewMode = input.recordId === AGENT_AUTHOR_NEW_RECORD_ID
-  const isEditMode = !isNewMode && CUSTOM_AGENT_ID_REGEX.test(input.recordId)
-  if (!isNewMode && !isEditMode) return null
   if (!input.tenantId || !input.organizationId || !input.userId) return null
 
   try {
+    const { CUSTOM_AGENT_ID_REGEX, loadAuthoringBaseDraft } = await import('./authoringTools')
+    const isNewMode = input.recordId === AGENT_AUTHOR_NEW_RECORD_ID
+    const isEditMode = !isNewMode && CUSTOM_AGENT_ID_REGEX.test(input.recordId)
+    if (!isNewMode && !isEditMode) return null
     // Forked read-only EM isolates page-context hydration queries from the request identity map.
     const em = (input.container.resolve('em') as EntityManager).fork()
     const existingAgentId = isEditMode ? input.recordId : undefined
@@ -176,7 +175,7 @@ export async function hydrateAgentAuthoringPageContext(
       existingAgentId,
     })
     if (!base) return null
-    return formatHydratedDraftBlock(base, existingAgentId)
+    return await formatHydratedDraftBlock(base, existingAgentId)
   } catch (error) {
     logger.warn('Failed to hydrate agent authoring page context; continuing without hydration', {
       entityType: input.entityType,

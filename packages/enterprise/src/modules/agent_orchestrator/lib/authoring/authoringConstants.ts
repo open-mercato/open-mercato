@@ -10,3 +10,5 @@ export const AUTHOR_PROPOSE_DRAFT_TOOL_ID = 'agent_orchestrator.author_propose_d
 export const AGENT_DRAFT_CARD_COMPONENT_ID = 'agent_orchestrator:draft-card' as const
 export const AGENT_AUTHOR_PAGE_ENTITY_TYPE = 'agent_orchestrator:agent_definition' as const
 export const AGENT_AUTHOR_NEW_RECORD_ID = '__new__' as const
+
+export const AGENTS_AUTHOR_FEATURE = 'agent_orchestrator.agents.author' as const

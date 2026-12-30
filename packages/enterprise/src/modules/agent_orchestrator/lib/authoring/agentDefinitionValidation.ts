@@ -37,9 +37,11 @@ import {
   type CompiledAgentDefinition,
 } from '../sdk/compileAgentDefinition'
 import { features as aoFeatures } from '../../acl'
+import { AGENTS_AUTHOR_FEATURE } from './authoringConstants'
+
+export { AGENTS_AUTHOR_FEATURE }
 
 export const AGENT_DEFINITION_RESOURCE_KIND = 'agent_orchestrator.agent_definition' as const
-export const AGENTS_AUTHOR_FEATURE = 'agent_orchestrator.agents.author' as const
 
 export interface AgentDefinitionRecord {
   id: string
