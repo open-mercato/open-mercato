@@ -274,7 +274,7 @@
     "@open-mercato/search-token-provider-postgres": "workspace:*",
     "@types/big.js": "^7.0.0",
     "@types/html-to-text": "^9.0.4",
-    "@types/sanitize-html": "^2.16.1",
+    "@types/sanitize-html": "^2.16.2",
     "bcryptjs": "^3.0.3",
     "big.js": "^7.0.1",
     "clsx": "^2.1.1",
@@ -285,7 +285,7 @@
     "rate-limiter-flexible": "^11.2.0",
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
-    "sanitize-html": "2.18.2",
+    "sanitize-html": "2.19.0",
     "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"
