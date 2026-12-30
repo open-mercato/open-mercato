@@ -6,6 +6,7 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
@@ -60,6 +61,11 @@ function normalizeIdList(values: readonly string[] | null | undefined): string[]
   )
 }
 
+async function localizedError(key: string, fallback: string, status: number): Promise<{ response: Response }> {
+  const { translate } = await resolveTranslations()
+  return { response: NextResponse.json({ error: translate(key, fallback) }, { status }) }
+}
+
 /**
  * Load a Discord channel for a provider-owned route, scoped and authorized the
  * same way the hub's own channel-scoped routes do.
@@ -88,7 +94,7 @@ export async function loadDiscordChannelForRequest(params: {
   const notFound = { response: NextResponse.json({ error: 'Channel not found' }, { status: 404 }) }
   const tenantId = normalizeNonEmptyId(auth.tenantId)
   if (!auth.sub || !tenantId) {
-    return { response: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }
+    return localizedError('api.errors.unauthorized', 'Unauthorized', 401)
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth: auth as never, request: req })
@@ -97,12 +103,12 @@ export async function loadDiscordChannelForRequest(params: {
     (scope.tenantId !== undefined && scope.tenantId !== tenantId)
     || (allowedIds !== null && allowedIds.length === 0)
   ) {
-    return { response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+    return localizedError('api.errors.forbidden', 'Forbidden', 403)
   }
 
   if (scope.selectionRejected === true) {
     if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
-      return { response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+      return localizedError('api.errors.forbidden', 'Forbidden', 403)
     }
     const { translate } = await resolveTranslations()
     const headers = (req.method ?? '').toUpperCase() === 'GET'
@@ -123,7 +129,7 @@ export async function loadDiscordChannelForRequest(params: {
   }
 
   if (isExplicitlyEmptyOrganizationScope(scope)) {
-    return { response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+    return localizedError('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const filterIds = normalizeIdList(scope.filterIds)
@@ -135,7 +141,7 @@ export async function loadDiscordChannelForRequest(params: {
       || (filterIds !== null && !filterIds.includes(selectedOrganizationId))
     )
   ) {
-    return { response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+    return localizedError('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const allowedSet = allowedIds !== null ? new Set(allowedIds) : null
@@ -150,12 +156,13 @@ export async function loadDiscordChannelForRequest(params: {
         : rawScopedOrganizationIds)
     : null
   if (scopedOrganizationIds !== null && scopedOrganizationIds.length === 0) {
-    return { response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+    return localizedError('api.errors.forbidden', 'Forbidden', 403)
   }
 
   const effectiveOrganizationId = selectedOrganizationId
     ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
 
+  // Isolate decrypted channel reads from any ambient unit of work.
   const em = (container.resolve('em') as EntityManager).fork()
   const channel = await findOneWithDecryption(
     em,
@@ -182,17 +189,27 @@ export async function loadDiscordChannelForRequest(params: {
   }
 
   let userFeatures: string[] = []
-  try {
-    const rbac = container.resolve('rbacService') as RbacServiceLike
-    const acl = await rbac.loadAcl(auth.sub, {
-      tenantId,
-      organizationId: targetOrganizationId,
-    })
-    userFeatures = acl.features
-  } catch {
-    // A failed ACL load leaves `userFeatures` empty, which only makes the guard
-    // below stricter — it can deny, never grant.
-    userFeatures = []
+  if (mode === 'manage' && channel.userId == null) {
+    try {
+      const rbac = container.resolve('rbacService') as RbacServiceLike
+      const acl = await rbac.loadAcl(auth.sub, {
+        tenantId,
+        organizationId: targetOrganizationId,
+      })
+      userFeatures = acl.features
+    } catch (err) {
+      // A failed ACL load leaves `userFeatures` empty, which only makes the guard
+      // below stricter — it can deny, never grant.
+      try {
+        getTelemetryRuntime()?.reportError(err, {
+          module: 'channel_discord',
+          code: 'channel_discord.channel_access_acl_failed',
+        })
+      } catch {
+        // Telemetry failures must never prevent fail-closed denial.
+      }
+      userFeatures = []
+    }
   }
 
   try {

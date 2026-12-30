@@ -13,6 +13,7 @@ const findOneWithDecryptionMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
 const isSelectionRejectedByFeatureScopeMock = jest.fn()
 const loadAclMock = jest.fn()
+const reportErrorMock = jest.fn()
 
 const em = { fork: () => em }
 const container = {
@@ -31,6 +32,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     translate: (_key: string, fallback?: string) => fallback ?? _key,
   })),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -84,7 +89,7 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     })
   })
 
-  it('scopes lookup, decryption, RBAC, and returned access to the selected organization instead of home auth.orgId', async () => {
+  it('scopes lookup, decryption, and returned access to the selected organization instead of home auth.orgId', async () => {
     const req = makeRequest('PUT', OTHER_ORG_ID)
     const auth = { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID }
 
@@ -117,19 +122,20 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
       $or: [{ organizationId: { $in: [OTHER_ORG_ID] } }, { organizationId: null }],
     })
     expect(decryptionScope).toEqual({ tenantId: TENANT_ID, organizationId: OTHER_ORG_ID })
-    expect(loadAclMock).toHaveBeenCalledWith(USER_ID, {
-      tenantId: TENANT_ID,
-      organizationId: OTHER_ORG_ID,
-    })
+    // Personal channel management is strict owner-only and skips redundant ACL lookup.
+    expect(loadAclMock).not.toHaveBeenCalled()
   })
 
-  it('never falls back to home auth.orgId when home org is outside allowedIds', async () => {
+  it('never falls back to home auth.orgId when home org is outside allowedIds (including shared-channel RBAC)', async () => {
     resolveOrganizationScopeForRequestMock.mockResolvedValue({
       tenantId: TENANT_ID,
       selectedId: null,
       filterIds: [OTHER_ORG_ID],
       allowedIds: [OTHER_ORG_ID],
     })
+    findOneWithDecryptionMock.mockResolvedValue(
+      makeChannel({ organizationId: null, userId: null }),
+    )
 
     const result = await loadDiscordChannelForRequest({
       container: container as never,
@@ -377,7 +383,7 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     }
   })
 
-  it('masks another user’s personal channel and unmanageable shared channels with 404', async () => {
+  it('masks another user’s personal channel and reports + masks shared channel ACL load failure with 404', async () => {
     findOneWithDecryptionMock.mockResolvedValueOnce(
       makeChannel({ organizationId: OTHER_ORG_ID, userId: OTHER_USER_ID }),
     )
@@ -397,7 +403,8 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     findOneWithDecryptionMock.mockResolvedValueOnce(
       makeChannel({ organizationId: OTHER_ORG_ID, userId: null }),
     )
-    loadAclMock.mockRejectedValueOnce(new Error('rbac unavailable'))
+    const aclError = new Error('rbac unavailable')
+    loadAclMock.mockRejectedValueOnce(aclError)
 
     const sharedResult = await loadDiscordChannelForRequest({
       container: container as never,
@@ -410,6 +417,10 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     if ('response' in sharedResult) {
       expect(sharedResult.response.status).toBe(404)
     }
+    expect(reportErrorMock).toHaveBeenCalledWith(aclError, {
+      module: 'channel_discord',
+      code: 'channel_discord.channel_access_acl_failed',
+    })
   })
 
   it('returns 401 when auth is missing sub or tenantId', async () => {
