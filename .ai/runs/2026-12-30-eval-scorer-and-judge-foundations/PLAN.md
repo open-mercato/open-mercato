@@ -21,7 +21,7 @@
 | 2 | 2.1 | Add optional fenced run.input context to LLM judge rubric and runner | dispatch | done | 942baced232 |
 | 2 | 2.2 | Wire LLM judge case gating, baseline regressions, and opt-in CI/CLI gate | dispatch | done | e0b9720a4df |
 | 2 | 2.3 | Capture LLM judge token, cost, and span telemetry with eval run UI display | dispatch | done | be18f919e5b |
-| 2 | 2.4 | Add upgrade note and verify end-to-end eval scorer and judge integration coverage | inline | todo | — |
+| 2 | 2.4 | Add upgrade note and verify end-to-end eval scorer and judge integration coverage | inline | done | b55ec932490 |
 
 ## Goal
 
