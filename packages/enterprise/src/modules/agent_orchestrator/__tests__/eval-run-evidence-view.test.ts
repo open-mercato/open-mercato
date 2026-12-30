@@ -1,4 +1,4 @@
-import { mapEvalCase, readEvidenceMismatches, residualEvidence } from '../components/evalRunTypes'
+import { mapEvalCase, readEvidenceMismatches, readJudgeTelemetry, residualEvidence } from '../components/evalRunTypes'
 
 describe('eval run evidence view models', () => {
   it('reads the expected/actual diff a json_match result carries', () => {
@@ -64,5 +64,55 @@ describe('eval run evidence view models', () => {
 
   it('returns null for a payload with no id', () => {
     expect(mapEvalCase({ status: 'approved' })).toBeNull()
+  })
+
+  it('reads judge usage and cost telemetry from assertion evidence', () => {
+    const evidence = {
+      feedback: 'well grounded',
+      usage: {
+        model: 'gpt-4o-mini',
+        provider: 'openai',
+        samples: 3,
+        inputTokens: 6000,
+        outputTokens: 1500,
+        reasoningTokens: 600,
+        cachedInputTokens: 1500,
+        durationMs: 420,
+      },
+      cost: {
+        costMicros: 1688,
+        costMinor: 0,
+        currency: 'USD',
+        pricingSource: 'builtin',
+      },
+    }
+
+    expect(readJudgeTelemetry(evidence)).toEqual({
+      model: 'gpt-4o-mini',
+      provider: 'openai',
+      samples: 3,
+      inputTokens: 6000,
+      outputTokens: 1500,
+      reasoningTokens: 600,
+      cachedInputTokens: 1500,
+      durationMs: 420,
+      costMicros: 1688,
+      costMinor: 0,
+      currency: 'USD',
+      pricingSource: 'builtin',
+    })
+    expect(residualEvidence(evidence)).toEqual({ feedback: 'well grounded' })
+  })
+
+  it('returns null for evidence without judge telemetry and omits usage/cost from residualEvidence', () => {
+    expect(readJudgeTelemetry(null)).toBeNull()
+    expect(readJudgeTelemetry({ feedback: 'plain feedback' })).toBeNull()
+    expect(readJudgeTelemetry({ usage: {}, cost: {} })).toBeNull()
+    expect(
+      residualEvidence({
+        usage: { model: 'gpt-4o-mini', inputTokens: 100, outputTokens: 20, durationMs: 50 },
+        cost: { costMicros: 27, costMinor: 0, currency: 'USD' },
+      }),
+    ).toBeNull()
   })
 })

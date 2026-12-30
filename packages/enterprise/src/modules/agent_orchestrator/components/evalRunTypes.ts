@@ -90,6 +90,21 @@ export type EvalMismatchRow = {
   actual: unknown
 }
 
+export type JudgeEvidenceTelemetry = {
+  model: string | null
+  provider: string | null
+  samples: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  reasoningTokens: number | null
+  cachedInputTokens: number | null
+  durationMs: number | null
+  costMicros: number | null
+  costMinor: number | null
+  currency: string | null
+  pricingSource: string | null
+}
+
 export type EvalAssertionResultRow = {
   id: string
   assertionId: string
@@ -261,8 +276,45 @@ export function readEvidenceMismatches(evidence: unknown): {
   }
 }
 
-/** Evidence keys already rendered by the mismatch table — not repeated as raw JSON. */
-const RENDERED_EVIDENCE_KEYS = new Set(['mismatches', 'diff', 'diffOmitted'])
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/** Reads compact LLM judge usage and cost telemetry attached to assertion evidence. */
+export function readJudgeTelemetry(evidence: unknown): JudgeEvidenceTelemetry | null {
+  const record = asRecord(evidence)
+  if (!record) return null
+  const usage = asRecord(record.usage)
+  const cost = asRecord(record.cost)
+  if (!usage && !cost) return null
+  const telemetry: JudgeEvidenceTelemetry = {
+    model: usage ? readString(usage, 'model') : null,
+    provider: usage ? readString(usage, 'provider') : null,
+    samples: usage ? readNumber(usage, 'samples') : null,
+    inputTokens: usage ? readNumber(usage, 'inputTokens') : null,
+    outputTokens: usage ? readNumber(usage, 'outputTokens') : null,
+    reasoningTokens: usage ? readNumber(usage, 'reasoningTokens') : null,
+    cachedInputTokens: usage ? readNumber(usage, 'cachedInputTokens') : null,
+    durationMs: usage ? readNumber(usage, 'durationMs') : null,
+    costMicros: cost ? readNumber(cost, 'costMicros') : null,
+    costMinor: cost ? readNumber(cost, 'costMinor') : null,
+    currency: cost ? readString(cost, 'currency') : null,
+    pricingSource: cost ? readString(cost, 'pricingSource') : null,
+  }
+  const hasAny =
+    telemetry.model !== null ||
+    telemetry.inputTokens !== null ||
+    telemetry.outputTokens !== null ||
+    telemetry.durationMs !== null ||
+    telemetry.costMicros !== null ||
+    telemetry.costMinor !== null
+  return hasAny ? telemetry : null
+}
+
+/** Evidence keys already rendered by dedicated UI blocks — not repeated as raw JSON. */
+const RENDERED_EVIDENCE_KEYS = new Set(['mismatches', 'diff', 'diffOmitted', 'usage', 'cost'])
 
 /** The evidence left over once the mismatch table has consumed its own keys. */
 export function residualEvidence(evidence: unknown): unknown {

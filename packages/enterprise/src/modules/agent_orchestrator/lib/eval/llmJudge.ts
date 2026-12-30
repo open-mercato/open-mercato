@@ -4,7 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
-import { AgentRun, AgentEvalAssertion, AgentEvalResult } from '../../data/entities'
+import { AgentRun, AgentSpan, AgentEvalAssertion, AgentEvalResult } from '../../data/entities'
 import {
   aggregateScores,
   buildJudgePrompt,
@@ -16,12 +16,34 @@ import {
 import { withRuntimeAuditWrite } from '../identity/agentWriteScope'
 import { resolveEffectiveAssertions, type EvalCaseAssertionRef } from './assertionResolution'
 import { collectRubricRefs, ensureRubricLibrary, resolveJudgeRubric, type JudgeRubricResolution } from './rubrics'
+import { normalizeAiSdkUsage } from '../pricing/usageNormalizer'
+import { resolvePriceSchedule, resolveStaticPriceSchedule } from '../pricing/priceResolver'
+import { breakdownToMinor, computeCost, sumCostBreakdowns } from '../pricing/costCalculator'
+import type { CostBreakdown, NormalizedUsage, PriceSchedule } from '../pricing/types'
+import { GEN_AI_ATTRIBUTES, GEN_AI_OPERATIONS, OM_EVAL_ATTRIBUTES, OM_LLM_ATTRIBUTES } from '../trace/genAiAttributes'
+
+export const judgeTelemetrySchema = z.object({
+  model: z.string(),
+  provider: z.string().nullable().optional(),
+  samples: z.number().int().min(1),
+  inputTokens: z.number().int().nonnegative(),
+  outputTokens: z.number().int().nonnegative(),
+  reasoningTokens: z.number().int().nonnegative().optional(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
+  costMicros: z.number().int().nonnegative().nullable(),
+  costMinor: z.number().int().nonnegative().nullable(),
+  currency: z.string().nullable(),
+  pricingSource: z.string().nullable().optional(),
+  durationMs: z.number().int().nonnegative(),
+})
+export type JudgeTelemetry = z.infer<typeof judgeTelemetrySchema>
 
 export const judgeVerdictSchema = z.object({
   /** `null` means the judge skipped — excluded from aggregation, never a failure. */
   passed: z.boolean().nullable(),
   score: z.number().min(0).max(1).nullable(),
   feedback: z.string().default(''),
+  telemetry: judgeTelemetrySchema.optional(),
 })
 export type JudgeVerdict = z.infer<typeof judgeVerdictSchema>
 
@@ -36,6 +58,32 @@ export type JudgeFn = (args: {
   expected?: unknown
   runInput?: unknown
 }) => Promise<JudgeVerdict>
+
+function tryResolveEntityManager(container: AwilixContainer | null | undefined): EntityManager | null {
+  if (!container || typeof container.resolve !== 'function') return null
+  try {
+    const resolved = container.resolve<EntityManager>('em')
+    return resolved && typeof resolved.find === 'function' ? resolved : null
+  } catch {
+    return null
+  }
+}
+
+async function resolveJudgePriceSchedule(
+  container: AwilixContainer | null | undefined,
+  model: string,
+  provider: string | null,
+): Promise<PriceSchedule | null> {
+  const em = tryResolveEntityManager(container)
+  if (em) {
+    try {
+      return await resolvePriceSchedule(em, { model, provider })
+    } catch {
+      return resolveStaticPriceSchedule({ model, provider })
+    }
+  }
+  return resolveStaticPriceSchedule({ model, provider })
+}
 
 /**
  * The production judge: resolve a model via the shared factory and score with the
@@ -55,10 +103,18 @@ export function createModelJudge(container: AwilixContainer): JudgeFn {
     // Repeat sampling MEASURES variance rather than assuming it away. Inspect's
     // guidance is temperature 0 AND a seed AND multiple epochs — a seed alone
     // buys no reproducibility guarantee from any provider.
+    const startedAt = Date.now()
     const scores: Array<number | null> = []
+    const sampleUsages: NormalizedUsage[] = []
+    let responseModel = resolution.modelId
+    const provider = resolution.providerId ?? null
+    let inputTokens = 0
+    let outputTokens = 0
+    let reasoningTokens = 0
+    let cachedInputTokens = 0
     let lastReasoning = ''
     for (let sample = 0; sample < rubric.samples; sample += 1) {
-      const { object } = await generateObject({
+      const result = await generateObject({
         model: resolution.model as Parameters<typeof generateObject>[0]['model'],
         ...(resolution.download ? { experimental_download: resolution.download } : {}),
         schema,
@@ -66,16 +122,59 @@ export function createModelJudge(container: AwilixContainer): JudgeFn {
         temperature: rubric.temperature,
         ...(rubric.seed !== undefined ? { seed: rubric.seed + sample } : {}),
       })
+      const { object, usage, response } = result ?? {}
+      if (typeof response?.modelId === 'string' && response.modelId.trim().length > 0) {
+        responseModel = response.modelId.trim()
+      }
+      const normalized = normalizeAiSdkUsage(usage)
+      if (normalized) {
+        sampleUsages.push(normalized)
+        inputTokens += Math.round(normalized.promptTotal)
+        outputTokens += Math.round(normalized.output + normalized.reasoning + normalized.outputAudio)
+        reasoningTokens += Math.round(normalized.reasoning)
+        cachedInputTokens += Math.round(normalized.cacheRead)
+      }
       const verdict = object as Record<string, unknown>
       if (typeof verdict.reasoning === 'string') lastReasoning = verdict.reasoning
       scores.push(scoreVerdict(rubric, verdict))
     }
 
+    const schedule =
+      sampleUsages.length > 0
+        ? await resolveJudgePriceSchedule(container, responseModel, provider)
+        : null
+    const breakdowns: CostBreakdown[] = []
+    if (schedule) {
+      for (const sampleUsage of sampleUsages) {
+        const part = computeCost(sampleUsage, schedule)
+        if (part) breakdowns.push(part)
+      }
+    }
+    const totalBreakdown =
+      breakdowns.length > 0 && breakdowns.length === sampleUsages.length
+        ? sumCostBreakdowns(breakdowns)
+        : null
+    const durationMs = Math.max(0, Date.now() - startedAt)
+    const telemetry: JudgeTelemetry = {
+      model: responseModel,
+      provider,
+      samples: rubric.samples,
+      inputTokens,
+      outputTokens,
+      ...(reasoningTokens > 0 ? { reasoningTokens } : {}),
+      ...(cachedInputTokens > 0 ? { cachedInputTokens } : {}),
+      costMicros: totalBreakdown ? totalBreakdown.totalMicros : null,
+      costMinor: totalBreakdown ? breakdownToMinor(totalBreakdown) : null,
+      currency: totalBreakdown ? totalBreakdown.currency : null,
+      pricingSource: totalBreakdown ? totalBreakdown.source : null,
+      durationMs,
+    }
+
     const score = aggregateScores(rubric, scores)
     // A judge that skipped every sample yields no verdict — recorded as SKIPPED
     // rather than as a failure.
-    if (score === null) return { passed: null, score: null, feedback: lastReasoning }
-    return { passed: meetsThreshold(rubric, score), score, feedback: lastReasoning }
+    if (score === null) return { passed: null, score: null, feedback: lastReasoning, telemetry }
+    return { passed: meetsThreshold(rubric, score), score, feedback: lastReasoning, telemetry }
   }
 }
 
@@ -164,6 +263,69 @@ async function liveJudgeTargets(
   })
 }
 
+function buildJudgeEvidence(verdict: JudgeVerdict): Record<string, unknown> {
+  const evidence: Record<string, unknown> = { feedback: verdict.feedback }
+  if (verdict.telemetry) {
+    evidence.usage = {
+      model: verdict.telemetry.model,
+      ...(verdict.telemetry.provider ? { provider: verdict.telemetry.provider } : {}),
+      samples: verdict.telemetry.samples,
+      inputTokens: verdict.telemetry.inputTokens,
+      outputTokens: verdict.telemetry.outputTokens,
+      ...(verdict.telemetry.reasoningTokens != null ? { reasoningTokens: verdict.telemetry.reasoningTokens } : {}),
+      ...(verdict.telemetry.cachedInputTokens != null ? { cachedInputTokens: verdict.telemetry.cachedInputTokens } : {}),
+      durationMs: verdict.telemetry.durationMs,
+    }
+    evidence.cost = {
+      costMicros: verdict.telemetry.costMicros,
+      costMinor: verdict.telemetry.costMinor,
+      currency: verdict.telemetry.currency,
+      ...(verdict.telemetry.pricingSource ? { pricingSource: verdict.telemetry.pricingSource } : {}),
+    }
+  }
+  return evidence
+}
+
+function buildJudgeSpanAttributes(
+  verdict: JudgeVerdict & { telemetry: JudgeTelemetry },
+  rubric: JudgeRubric,
+  assertionKey: string,
+): Record<string, unknown> {
+  const { telemetry } = verdict
+  const attributes: Record<string, unknown> = {
+    [GEN_AI_ATTRIBUTES.operationName]: GEN_AI_OPERATIONS.chat,
+    [GEN_AI_ATTRIBUTES.requestModel]: rubric.model ?? telemetry.model,
+    [GEN_AI_ATTRIBUTES.responseModel]: telemetry.model,
+    [GEN_AI_ATTRIBUTES.usageInputTokens]: telemetry.inputTokens,
+    [GEN_AI_ATTRIBUTES.usageOutputTokens]: telemetry.outputTokens,
+    [GEN_AI_ATTRIBUTES.evaluationName]: assertionKey,
+    [OM_LLM_ATTRIBUTES.stepKind]: 'llm_judge',
+    [OM_EVAL_ATTRIBUTES.assertionKey]: assertionKey,
+    [OM_EVAL_ATTRIBUTES.samples]: telemetry.samples,
+    [OM_LLM_ATTRIBUTES.latencyMs]: telemetry.durationMs,
+  }
+  if (telemetry.provider) attributes[GEN_AI_ATTRIBUTES.providerName] = telemetry.provider
+  if (telemetry.reasoningTokens != null && telemetry.reasoningTokens > 0) {
+    attributes[GEN_AI_ATTRIBUTES.usageReasoningOutputTokens] = telemetry.reasoningTokens
+  }
+  if (telemetry.cachedInputTokens != null && telemetry.cachedInputTokens > 0) {
+    attributes[GEN_AI_ATTRIBUTES.usageCacheReadInputTokens] = telemetry.cachedInputTokens
+  }
+  if (verdict.score != null) {
+    attributes[GEN_AI_ATTRIBUTES.evaluationScoreValue] = verdict.score
+  }
+  if (telemetry.costMicros != null) {
+    attributes[OM_LLM_ATTRIBUTES.costMicros] = telemetry.costMicros
+  }
+  if (telemetry.currency) {
+    attributes[OM_LLM_ATTRIBUTES.costCurrency] = telemetry.currency
+  }
+  if (telemetry.pricingSource) {
+    attributes[OM_LLM_ATTRIBUTES.costPricingSource] = telemetry.pricingSource
+  }
+  return attributes
+}
+
 /**
  * Run the enabled `llm_judge` assertions for a run and append `warn` results.
  * Idempotent: an assertion that already has a result for this run is skipped, so
@@ -196,6 +358,28 @@ export async function runLlmJudgeForRun(
 
   const existing = await em.find(AgentEvalResult, { agentRunId: run.id, tenantId: scope.tenantId, organizationId: scope.organizationId })
   const alreadyJudged = new Set(existing.map((result) => result.assertionId))
+
+  let spanState: { nextSequence: number; externalIds: Set<string> } | null = null
+  const ensureSpanState = async () => {
+    if (spanState) return spanState
+    const existingSpans = await em.find(
+      AgentSpan,
+      { agentRunId: run.id, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      { fields: ['sequence', 'externalSpanId'] },
+    )
+    let maxSequence = -1
+    const externalIds = new Set<string>()
+    for (const span of existingSpans) {
+      if (typeof span.sequence === 'number' && Number.isFinite(span.sequence) && span.sequence > maxSequence) {
+        maxSequence = span.sequence
+      }
+      if (typeof span.externalSpanId === 'string' && span.externalSpanId.length > 0) {
+        externalIds.add(span.externalSpanId)
+      }
+    }
+    spanState = { nextSequence: maxSequence + 1, externalIds }
+    return spanState
+  }
 
   let judged = 0
   let skipped = 0
@@ -248,9 +432,34 @@ export async function runLlmJudgeForRun(
         passed: verdict.passed,
         score: verdict.score,
         severity: effectiveSeverity,
-        evidence: { feedback: verdict.feedback },
+        evidence: buildJudgeEvidence(verdict),
       }),
     )
+    if (verdict.telemetry) {
+      const state = await ensureSpanState()
+      const externalSpanId = `llm_judge:${run.id}:${assertion.id}`
+      if (!state.externalIds.has(externalSpanId)) {
+        state.externalIds.add(externalSpanId)
+        const endedAt = new Date()
+        const startedAt = new Date(endedAt.getTime() - verdict.telemetry.durationMs)
+        em.persist(
+          em.create(AgentSpan, {
+            tenantId: scope.tenantId,
+            organizationId: scope.organizationId,
+            agentRunId: run.id,
+            externalSpanId,
+            sequence: state.nextSequence++,
+            name: 'eval.llm_judge',
+            kind: 'system',
+            status: 'ok',
+            startedAt,
+            endedAt,
+            durationMs: verdict.telemetry.durationMs,
+            attributes: buildJudgeSpanAttributes({ ...verdict, telemetry: verdict.telemetry }, rubric, assertion.key),
+          }),
+        )
+      }
+    }
     linkage?.onVerdict?.({
       assertionId: assertion.id,
       assertionKey: assertion.key,
