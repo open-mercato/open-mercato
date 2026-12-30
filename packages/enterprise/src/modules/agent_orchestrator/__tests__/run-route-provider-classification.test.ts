@@ -92,6 +92,24 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
     jest.clearAllMocks()
   })
 
+  it('returns 404 for an unknown agent after the queue drops the error prototype', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(Object.assign(new Error('unknown agent'), {
+      name: 'AgentNotFoundError', code: 'agent_not_found',
+    }))
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
+    expect(res.status).toBe(404)
+    expect(await res.json()).toEqual({ error: 'Agent not found', code: 'agent_not_found' })
+  })
+
+  it('keeps an unrelated provider error with the same code classified as a server error', async () => {
+    await mockAuthAndScope()
+    await setupContainerThrowing(Object.assign(new Error('unknown provider'), { code: 'agent_not_found' }))
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
+    expect(res.status).toBe(500)
+    expect((await res.json()).code).toBe('agent_run_failed')
+  })
+
   it('answers 503 for a pinned provider that is not configured, prototype or not', async () => {
     await mockAuthAndScope()
     await setupContainerThrowing(
