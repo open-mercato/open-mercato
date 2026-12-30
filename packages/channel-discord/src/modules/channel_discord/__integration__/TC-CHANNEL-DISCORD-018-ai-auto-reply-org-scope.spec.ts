@@ -34,6 +34,7 @@ async function insertDiscordChannelInDb(input: {
     ...(input.aiAgentId ? { aiAgentId: input.aiAgentId } : {}),
   })
   await withClient(async (client) => {
+    const visibility = input.userId == null ? 'shared' : 'private'
     await client.query(
       `insert into communication_channels (
         id, provider_key, channel_type, display_name, is_active,
@@ -41,10 +42,10 @@ async function insertDiscordChannelInDb(input: {
         lifecycle_generation, tenant_id, organization_id, created_at, updated_at
       ) values (
         $1, 'discord', 'discord', $2, true,
-        $3, false, 'private', 'connected', $4::json,
-        0, $5, $6, now(), now()
+        $3, false, $4, 'connected', $5::jsonb,
+        0, $6, $7, now(), now()
       )`,
-      [input.id, input.displayName, input.userId, channelState, input.tenantId, input.organizationId],
+      [input.id, input.displayName, input.userId, visibility, channelState, input.tenantId, input.organizationId],
     )
   })
 }
@@ -216,6 +217,30 @@ test.describe('TC-CHANNEL-DISCORD-018: channel_discord ai-auto-reply authorized 
         organizations: [],
       })
       const emptyToken = await getAuthToken(request, emptyEmail, password)
+
+      // 4. All-orgs Discord actor with Org-A-only communication_channels.manage:
+      // must NOT borrow Org-A-only manage grant under __all__ for a tenant-wide shared channel.
+      const allOrgsDiscordRoleName = `qa_discord_018_allorgs_discord_${suffix}`
+      const allOrgsDiscordRoleId = await createRoleFixture(request, superadminToken, {
+        tenantId,
+        name: allOrgsDiscordRoleName,
+      })
+      roleIds.push(allOrgsDiscordRoleId)
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: allOrgsDiscordRoleId,
+        features: CHANNEL_DISCORD_FEATURES,
+        organizations: null,
+      })
+      const allOrgsEmail = `qa-discord-018-allorgs-${suffix}@example.test`
+      const allOrgsUserId = await createUserFixture(request, superadminToken, {
+        email: allOrgsEmail,
+        password,
+        organizationId: orgAId,
+        roles: [allOrgsDiscordRoleName, splitOtherRoleName],
+        name: `QA Discord 018 AllOrgs ${suffix}`,
+      })
+      userIds.push(allOrgsUserId)
+      const allOrgsToken = await getAuthToken(request, allOrgsEmail, password)
 
       // Seed Discord channels in Org A (home), Org B (non-home), and tenant-wide shared (organization_id = NULL).
       const dualOrgAChannelId = randomUUID()
@@ -457,7 +482,21 @@ test.describe('TC-CHANNEL-DISCORD-018: channel_discord ai-auto-reply authorized 
         aiAutoReplyEnabled: true,
       })
 
-      // --- 5. Superadmin unrestricted all-organizations scope & stale org fail-closed ---
+      // --- 5. All-orgs caller must NOT borrow Org-A-only manage grant under __all__ ---
+      const allOrgsPutShared = await requestAiAutoReply(request, 'PUT', sharedTenantChannelId, {
+        token: allOrgsToken,
+        selectedOrgId: '__all__',
+        data: { aiAutoReplyEnabled: false },
+      })
+      expect(
+        allOrgsPutShared.status(),
+        'PUT on tenant-wide shared channel under __all__ must not borrow Org-A-only communication_channels.manage',
+      ).toBe(404)
+      expect(await readChannelStateInDb(sharedTenantChannelId, tenantId)).toMatchObject({
+        aiAutoReplyEnabled: true,
+      })
+
+      // --- 6. Superadmin unrestricted all-organizations scope & stale org fail-closed ---
       const superadminPutShared = await requestAiAutoReply(request, 'PUT', sharedTenantChannelId, {
         token: superadminToken,
         selectedOrgId: '__all__',

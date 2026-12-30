@@ -13,7 +13,7 @@ const findOneWithDecryptionMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
 const isSelectionRejectedByFeatureScopeMock = jest.fn()
 const loadAclMock = jest.fn()
-const reportErrorMock = jest.fn()
+const reportTelemetryErrorMock = jest.fn()
 
 const em = { fork: () => em }
 const container = {
@@ -35,7 +35,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
-  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+  reportTelemetryError: (...args: unknown[]) => reportTelemetryErrorMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -190,7 +190,7 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     })
   })
 
-  it('keeps tenant-wide bot channels reachable under unrestricted all-organizations scope without leaking home auth.orgId', async () => {
+  it('passes tenantWide: true to RBAC for tenant-wide shared channels when targetOrganizationId is null, preventing org-restricted role borrowing', async () => {
     resolveOrganizationScopeForRequestMock.mockResolvedValue({
       tenantId: TENANT_ID,
       selectedId: null,
@@ -219,6 +219,39 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     expect(loadAclMock).toHaveBeenCalledWith(USER_ID, {
       tenantId: TENANT_ID,
       organizationId: null,
+      tenantWide: true,
+    })
+  })
+
+  it('honors acl.isSuperAdmin even when acl.features is empty on shared channel management', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    findOneWithDecryptionMock.mockResolvedValue(
+      makeChannel({ organizationId: null, userId: null }),
+    )
+    loadAclMock.mockResolvedValueOnce({
+      isSuperAdmin: true,
+      features: [],
+      organizations: null,
+    })
+
+    const result = await loadDiscordChannelForRequest({
+      container: container as never,
+      req: makeRequest('PUT'),
+      auth: { sub: USER_ID, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      channelId: CHANNEL_ID,
+      mode: 'manage',
+    })
+
+    expect('response' in result).toBe(false)
+    expect(loadAclMock).toHaveBeenCalledWith(USER_ID, {
+      tenantId: TENANT_ID,
+      organizationId: null,
+      tenantWide: true,
     })
   })
 
@@ -316,8 +349,8 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 
-  it('returns 403 on tenant mismatch or null scope tenant', async () => {
-    for (const tenantId of [OTHER_TENANT_ID, null]) {
+  it('returns 403 on tenant mismatch, null scope tenant, or missing scope tenant', async () => {
+    for (const tenantId of [OTHER_TENANT_ID, null, undefined]) {
       resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
         tenantId,
         selectedId: OTHER_ORG_ID,
@@ -417,24 +450,30 @@ describe('loadDiscordChannelForRequest — authorized organization scope', () =>
     if ('response' in sharedResult) {
       expect(sharedResult.response.status).toBe(404)
     }
-    expect(reportErrorMock).toHaveBeenCalledWith(aclError, {
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(aclError, {
       module: 'channel_discord',
       code: 'channel_discord.channel_access_acl_failed',
     })
   })
 
-  it('returns 401 when auth is missing sub or tenantId', async () => {
-    const result = await loadDiscordChannelForRequest({
-      container: container as never,
-      req: makeRequest('GET'),
-      auth: { sub: null, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
-      channelId: CHANNEL_ID,
-      mode: 'read',
-    })
+  it('returns 401 when auth is missing or has whitespace-only sub or tenantId', async () => {
+    for (const auth of [
+      { sub: null, tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      { sub: '   ', tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+      { sub: USER_ID, tenantId: '   ', orgId: HOME_ORG_ID },
+    ]) {
+      const result = await loadDiscordChannelForRequest({
+        container: container as never,
+        req: makeRequest('GET'),
+        auth,
+        channelId: CHANNEL_ID,
+        mode: 'read',
+      })
 
-    expect('response' in result).toBe(true)
-    if ('response' in result) {
-      expect(result.response.status).toBe(401)
+      expect('response' in result).toBe(true)
+      if ('response' in result) {
+        expect(result.response.status).toBe(401)
+      }
     }
     expect(resolveOrganizationScopeForRequestMock).not.toHaveBeenCalled()
   })

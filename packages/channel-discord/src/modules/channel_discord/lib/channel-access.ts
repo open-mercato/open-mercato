@@ -6,7 +6,7 @@ import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   isSelectionRejectedByFeatureScope,
   resolveOrganizationScopeForRequest,
@@ -30,7 +30,7 @@ type RouteAuth = {
 type RbacServiceLike = {
   loadAcl: (
     userId: string,
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
   ) => Promise<{ isSuperAdmin: boolean; features: string[]; organizations: string[] | null }>
 }
 
@@ -66,6 +66,10 @@ async function localizedError(key: string, fallback: string, status: number): Pr
   return { response: NextResponse.json({ error: translate(key, fallback) }, { status }) }
 }
 
+function channelNotFound(): Promise<{ response: Response }> {
+  return localizedError('communication_channels.detail.notFound', 'Channel not found', 404)
+}
+
 /**
  * Load a Discord channel for a provider-owned route, scoped and authorized the
  * same way the hub's own channel-scoped routes do.
@@ -91,16 +95,16 @@ export async function loadDiscordChannelForRequest(params: {
   mode: 'read' | 'manage'
 }): Promise<DiscordChannelAccess | { response: Response }> {
   const { container, req, auth, channelId, mode } = params
-  const notFound = { response: NextResponse.json({ error: 'Channel not found' }, { status: 404 }) }
+  const userId = normalizeNonEmptyId(auth.sub)
   const tenantId = normalizeNonEmptyId(auth.tenantId)
-  if (!auth.sub || !tenantId) {
+  if (!userId || !tenantId) {
     return localizedError('api.errors.unauthorized', 'Unauthorized', 401)
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth: auth as never, request: req })
   const allowedIds = normalizeIdList(scope.allowedIds)
   if (
-    (scope.tenantId !== undefined && scope.tenantId !== tenantId)
+    normalizeNonEmptyId(scope.tenantId) !== tenantId
     || (allowedIds !== null && allowedIds.length === 0)
   ) {
     return localizedError('api.errors.forbidden', 'Forbidden', 403)
@@ -177,7 +181,7 @@ export async function loadDiscordChannelForRequest(params: {
     undefined,
     { tenantId, organizationId: effectiveOrganizationId },
   )
-  if (!channel) return notFound
+  if (!channel) return channelNotFound()
 
   const targetOrganizationId = normalizeNonEmptyId(channel.organizationId) ?? effectiveOrganizationId
   if (
@@ -185,41 +189,40 @@ export async function loadDiscordChannelForRequest(params: {
     && scopedOrganizationIds !== null
     && !scopedOrganizationIds.includes(targetOrganizationId)
   ) {
-    return notFound
+    return channelNotFound()
   }
 
   let userFeatures: string[] = []
   if (mode === 'manage' && channel.userId == null) {
     try {
       const rbac = container.resolve('rbacService') as RbacServiceLike
-      const acl = await rbac.loadAcl(auth.sub, {
+      const acl = await rbac.loadAcl(userId, {
         tenantId,
         organizationId: targetOrganizationId,
+        ...(targetOrganizationId === null ? { tenantWide: true } : {}),
       })
-      userFeatures = acl.features
+      userFeatures = acl?.isSuperAdmin
+        ? ['*']
+        : (Array.isArray(acl?.features) ? acl.features : [])
     } catch (err) {
       // A failed ACL load leaves `userFeatures` empty, which only makes the guard
       // below stricter — it can deny, never grant.
-      try {
-        getTelemetryRuntime()?.reportError(err, {
-          module: 'channel_discord',
-          code: 'channel_discord.channel_access_acl_failed',
-        })
-      } catch {
-        // Telemetry failures must never prevent fail-closed denial.
-      }
+      reportTelemetryError(err, {
+        module: 'channel_discord',
+        code: 'channel_discord.channel_access_acl_failed',
+      })
       userFeatures = []
     }
   }
 
   try {
     if (mode === 'manage') {
-      assertCanManageChannel(channel, auth.sub, userFeatures, 'communication_channels.manage')
+      assertCanManageChannel(channel, userId, userFeatures, 'communication_channels.manage')
     } else {
-      assertCanAccessChannel(channel, auth.sub, userFeatures)
+      assertCanAccessChannel(channel, userId, userFeatures)
     }
   } catch (err) {
-    if (err instanceof ChannelAccessDeniedError) return notFound
+    if (err instanceof ChannelAccessDeniedError) return channelNotFound()
     throw err
   }
 
