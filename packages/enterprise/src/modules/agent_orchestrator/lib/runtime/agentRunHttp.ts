@@ -9,21 +9,21 @@ import { AgentProposal } from '../../data/entities'
 import {
   AGENT_ATTACHMENT_ERROR_CODES,
   AGENT_ATTACHMENT_ERROR_STATUS,
+  AGENT_DEFINITION_STALE_CODE,
   AgentGuardrailBlockedError,
   AgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
-  type AgentAttachmentErrorCode,
-  type AgentAttachmentErrorLike,
-} from './errors'
-import {
   isAgentAttachmentError,
   isAgentCallSettingsUnsupportedError,
+  isAgentDefinitionStaleError,
   isAgentInvokeDeniedError,
   isAgentPrincipalMissingError,
   isAgentRunCancelledError,
   isAgentRuntimeUnsupportedError,
   isRuntimeOverrideDisabledError,
+  type AgentAttachmentErrorCode,
+  type AgentAttachmentErrorLike,
 } from './errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { attachmentStorageErrorResponse } from '@open-mercato/core/modules/attachments/lib/storageErrors'
@@ -94,6 +94,12 @@ export const outcomeSchemaRejectedErrorSchema = agentRunErrorSchema.extend({
 /** 503 body for a deployment whose LLM provider is missing or unusable. */
 export const modelUnavailableErrorSchema = agentRunErrorSchema.extend({
   code: z.enum(['no_provider_configured', 'api_key_missing', 'provider_rejected']),
+})
+
+/** 503 body when a UI-defined agent references a removed or forbidden tool/skill. */
+export const agentDefinitionStaleErrorSchema = agentRunErrorSchema.extend({
+  code: z.literal(AGENT_DEFINITION_STALE_CODE),
+  reason: z.string().optional(),
 })
 
 /** Typed native attachment error schema across 403/404/422/503/504 responses. */
@@ -186,7 +192,6 @@ export async function agentAttachmentErrorResponse(
     { status },
   )
 }
-
 export const agentRunSuccessResponseSchema = baseAgentResultSchema.and(
   z.object({
     runId: z.string().uuid().nullable(),
@@ -268,14 +273,19 @@ function isProviderRefusal(err: unknown): boolean {
 }
 
 export type ParsedAgentRunRequest =
-  | { ok: true; input: unknown; callSettings?: AiAgentHttpCallSettings }
+  | { ok: true; input: unknown; callSettings?: AiAgentHttpCallSettings; lifecycle?: 'published' | 'draft' }
   | { ok: false; response: NextResponse }
 
 export function parseAgentRunRequest(body: unknown): ParsedAgentRunRequest {
   const parsed = agentRunRequestSchema.safeParse(body)
   if (parsed.success) {
-    const { input, callSettings } = parsed.data
-    return callSettings ? { ok: true, input, callSettings } : { ok: true, input }
+    const { input, callSettings, lifecycle } = parsed.data
+    return {
+      ok: true,
+      input,
+      ...(callSettings ? { callSettings } : {}),
+      ...(lifecycle ? { lifecycle } : {}),
+    }
   }
   return {
     ok: false,
@@ -388,6 +398,16 @@ export async function agentRunErrorResponse(
     return NextResponse.json(
       { error: 'Agent run capacity is exhausted — retry shortly', code: 'agent_capacity_exhausted' },
       { status: 429, headers: { 'Retry-After': String(retryAfterSeconds) } },
+    )
+  }
+  if (isAgentDefinitionStaleError(err)) {
+    return NextResponse.json(
+      {
+        error: 'Agent definition references a removed or incompatible tool or skill',
+        code: AGENT_DEFINITION_STALE_CODE,
+        ...(options.exposeReason === false || !err.reason ? {} : { reason: err.reason.slice(0, 300) }),
+      },
+      { status: 503 },
     )
   }
   // A deployment with no LLM provider (or a provider whose key never
