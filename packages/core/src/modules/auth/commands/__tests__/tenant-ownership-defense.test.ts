@@ -10,9 +10,13 @@ jest.mock('#generated/entities.ids.generated', () => ({
   },
 }))
 
+let translatedUserNotFound = 'User not found'
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? _key,
+    translate: (key: string, fallback?: string) => (
+      key === 'auth.users.errors.notFound' ? translatedUserNotFound : (fallback ?? key)
+    ),
   }),
 }))
 
@@ -86,6 +90,7 @@ function getHandler<T = unknown>(id: string): CommandHandler<Record<string, unkn
 }
 
 beforeEach(() => {
+  translatedUserNotFound = 'User not found'
   mockFindOneWithDecryption.mockReset()
 })
 
@@ -106,6 +111,32 @@ describe('auth.users command tenant defense-in-depth', () => {
     mockFindOneWithDecryption.mockResolvedValue({ id: userId, tenantId: tenantB, organizationId: null })
     const handler = getHandler('auth.users.update')
     await expect(handler.prepare!({ id: userId, name: 'X' }, makeCtx({ isSuperAdmin: true, tenantId: tenantB }))).resolves.toBeTruthy()
+  })
+
+  test('update and delete commands return localized 404 for unknown and foreign-tenant users (#14964)', async () => {
+    translatedUserNotFound = 'Nie znaleziono użytkownika'
+    const updateHandler = getHandler('auth.users.update')
+    const deleteHandler = getHandler('auth.users.delete')
+
+    mockFindOneWithDecryption.mockResolvedValue(null)
+    await expect(updateHandler.execute({ id: userId, name: 'X' }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
+    await expect(deleteHandler.execute({ id: userId }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
+
+    mockFindOneWithDecryption.mockResolvedValue({ id: userId, tenantId: tenantB, organizationId: null })
+    await expect(updateHandler.execute({ id: userId, name: 'X' }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
+    await expect(deleteHandler.execute({ id: userId }, makeCtx())).rejects.toMatchObject({
+      status: 404,
+      body: { error: 'Nie znaleziono użytkownika' },
+    })
   })
 })
 

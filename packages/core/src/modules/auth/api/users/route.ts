@@ -206,8 +206,8 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       mapInput: async ({ parsed, ctx }) => {
         if (ctx.request) {
           if (typeof parsed.id === 'string' && parsed.id.length) {
-            await assertCanModifySuperAdminTarget(ctx.request, parsed.id)
             await assertCanAccessUserTarget(ctx.request, parsed.id)
+            await assertCanModifySuperAdminTarget(ctx.request, parsed.id)
           }
           if (typeof parsed.organizationId === 'string' && parsed.organizationId.length) {
             const destinationChanged = await assertCanAssignUserDestination(ctx.request, parsed)
@@ -240,12 +240,12 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
           tenantId: ctx.auth.tenantId ?? null,
           organizationId: ctx.selectedOrganizationId,
         }
-        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
         await assertActorCanAccessUserTarget({
           ...targetContext,
           targetUserId: input.id,
           organizationScope,
         })
+        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
         return input
       },
       response: () => ({ ok: true }),
