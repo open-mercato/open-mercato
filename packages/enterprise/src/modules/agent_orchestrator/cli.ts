@@ -601,7 +601,7 @@ const EVAL_REPORT_FILE_NAMES: Record<EvalReportFormat, string> = {
   junit: 'junit.xml',
 }
 const EVAL_GATE_USAGE =
-  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--max-output-tokens <int>] [--reasoning-effort <none|low|medium|high>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
+  'Usage: mercato agent_orchestrator eval --agent <agentId> --tenant <tenantId> --org <organizationId> [--release <id>] [--eval-set-version <v> | --snapshot <sha256:...|latest> | --cases <file.json|.yaml|.yml>] [--require-snapshot true] [--baseline <suiteRunId>] [--repeat <n>] [--gate true] [--allow-judge-gate true|false] [--report <dir>] [--format json,md,junit] [--include-payloads true] [--fail-on-flaky true] [--min-pass-score <0..1>] [--temperature <n>] [--seed <int>] [--max-output-tokens <int>] [--reasoning-effort <none|low|medium|high>] [--record <dir> | --replay <dir>] [--offline true] [--on-fixture-miss error|live] [--fixture-match strict|ordered] [--fixtures-from-run <runId> --record <dir> [--case <key>]] [--user <userId>]\n' +
   '  --tenant/--org fall back to OM_EVAL_TENANT_ID/OM_EVAL_ORG_ID.\n' +
   '  --user (or OM_EVAL_USER_ID) runs the cases as that operator; without it they run as the agent\'s principal.'
 
@@ -762,6 +762,12 @@ const evalGate: ModuleCli = {
       process.exitCode = 2
       return
     }
+    const allowJudgeGate = parseOptionalBooleanFlag(args['allow-judge-gate'])
+    if (allowJudgeGate === null) {
+      console.error('--allow-judge-gate takes true or false')
+      process.exitCode = 2
+      return
+    }
     const minPassScore = parseMinPassScore(args['min-pass-score'])
     if (minPassScore === null) {
       console.error('--min-pass-score must be a number between 0 and 1')
@@ -901,6 +907,8 @@ const evalGate: ModuleCli = {
         repeatCount,
         scope,
         triggeredBy: operator.value ?? EVAL_CLI_SENTINEL_OPERATOR,
+        ...(minPassScore !== undefined && (casesFile || snapshot || evalSetVersion) ? { minPassScore } : {}),
+        ...(allowJudgeGate ? { allowJudgeGate: true } : {}),
         ...(callSettings.value ? { callSettings: callSettings.value } : {}),
         ...(toolFixtures.options ? { toolFixtures: toolFixtures.options } : {}),
         ...(modelFixtures.options ? { modelFixtures: modelFixtures.options } : {}),
