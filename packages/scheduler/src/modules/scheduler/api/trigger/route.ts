@@ -112,6 +112,14 @@ export async function POST(req: NextRequest) {
     // write, so a failing audit store surfaces here with the job already queued.
     // Record it loudly: the run stays traceable even when its entry was lost.
     logger.error('Manual trigger failed', { err: error })
+<<<<<<< HEAD
+=======
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.trigger_failed' })
+    } catch (telemetryError) {
+      logger.warn('Failed to report manual trigger error to telemetry', { err: telemetryError })
+    }
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
     return NextResponse.json(
       { error: error instanceof Error ? error.message : translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
       { status: 400 }
