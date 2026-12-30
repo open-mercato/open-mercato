@@ -55,7 +55,12 @@ export async function POST(
       tenantId: auth.tenantId,
       baseRevisionId: parsed.data.base_revision_id,
       submittedBy: auth.sub,
+<<<<<<< HEAD
       submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata),
+=======
+      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata, { container }),
+      submittedByPortalCustomer: true,
+>>>>>>> 27aa13fb90 (fix(forms): derive signing and audit client IPs via trusted proxy depth (#14596))
     })
     return NextResponse.json({ submission: serializeSubmission(submission) })
   } catch (error) {
