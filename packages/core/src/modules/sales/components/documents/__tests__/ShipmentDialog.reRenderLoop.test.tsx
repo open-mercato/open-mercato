@@ -49,7 +49,11 @@ jest.mock('@open-mercato/ui/backend/utils/customFieldValues', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
-  createCrudFormError: (message: string) => new Error(message),
+  createCrudFormError: (message: string, fieldErrors?: Record<string, string>) => {
+    const error = new Error(message) as Error & { fieldErrors?: Record<string, string> }
+    if (fieldErrors && Object.keys(fieldErrors).length) error.fieldErrors = fieldErrors
+    return error
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
@@ -161,8 +165,13 @@ jest.mock('@open-mercato/ui/backend/CrudForm', () => {
 
 // Stable translator reference (mirrors the production I18nProvider, whose `t` is
 // memoized on [locale, dict]) so the test isolates the snapshot-reference bug.
-const translate = (key: string, fallback?: unknown) =>
-  typeof fallback === 'string' ? fallback : key
+const translate = (key: string, fallback?: unknown, params?: Record<string, unknown>) => {
+  const template = typeof fallback === 'string' ? fallback : key
+  if (!params) return template
+  return template.replace(/\{\{(\w+)\}\}/g, (_, token) =>
+    params[token] === undefined ? `{{${token}}}` : String(params[token]),
+  )
+}
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useT: () => translate,
@@ -292,7 +301,13 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
     render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
     await act(async () => {})
     await act(async () => {
-      await expect(capturedShipmentSubmit?.({ shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true })).rejects.toThrow('Enter net and gross shipping charges')
+      await expect(capturedShipmentSubmit?.({ shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true })).rejects.toMatchObject({
+        message: expect.stringContaining('Enter net and gross shipping charges'),
+        fieldErrors: {
+          shippingChargeNet: 'Enter the net shipping charge in PLN.',
+          shippingChargeGross: 'Enter the gross shipping charge in PLN.',
+        },
+      })
     })
     expect(createCrud).not.toHaveBeenCalled()
     await act(async () => {
@@ -303,12 +318,12 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
   })
 
   it.each([
-    { amount: '80', currencyCode: 'PLN', succeeds: true },
-    { amount: '80', currencyCode: 'USD', succeeds: false },
-    { amount: '-1', currencyCode: 'PLN', succeeds: false },
-    { amount: 'invalid', currencyCode: 'PLN', succeeds: false },
-    { amount: '1.001', currencyCode: 'PLN', succeeds: false },
-  ])('validates explicit document-currency charge before mutations: %j', async ({ amount, currencyCode, succeeds }) => {
+    { amount: '80', currencyCode: 'PLN', succeeds: true, expectedError: null },
+    { amount: '80', currencyCode: 'USD', succeeds: false, expectedError: 'Enter the shipping charge in PLN.' },
+    { amount: '-1', currencyCode: 'PLN', succeeds: false, expectedError: 'Shipping charge cannot be negative.' },
+    { amount: 'invalid', currencyCode: 'PLN', succeeds: false, expectedError: 'Enter a valid shipping charge in PLN.' },
+    { amount: '1.001', currencyCode: 'PLN', succeeds: false, expectedError: 'Too many decimal places for PLN (max 2).' },
+  ])('validates explicit document-currency charge before mutations: %j', async ({ amount, currencyCode, succeeds, expectedError }) => {
     mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
       url.startsWith('/api/sales/orders?') ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }] :
       url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
@@ -327,7 +342,12 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       shippingChargeTaxRateId: 'tax-23', shippingChargeNet: { amount, currencyCode }, shippingChargeGross: { amount: '98.40', currencyCode: 'PLN' } }
     await act(async () => {
       if (succeeds) await capturedShipmentSubmit?.(values)
-      else await expect(capturedShipmentSubmit?.(values)).rejects.toThrow('Enter net and gross shipping charges')
+      else {
+        await expect(capturedShipmentSubmit?.(values)).rejects.toMatchObject({
+          message: expectedError,
+          fieldErrors: { shippingChargeNet: expectedError },
+        })
+      }
     })
     if (!succeeds) {
       expect(createCrud).not.toHaveBeenCalled()
@@ -339,6 +359,147 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       amountNet: '80', amountGross: '98.4', currencyCode: 'PLN', calculatorKey: 'shipping-provider:flat-rate',
       metadata: expect.objectContaining({ shipmentId: 'shipment-id', calculation: 'manual_document_currency', manualOverride: true, taxRateId: 'tax-23', taxRate: 23 }),
     }), expect.anything())
+  })
+
+  it('marks only Tax class when net and gross manual shipping charges differ without a tax class (#14994)', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
+      url.startsWith('/api/sales/orders?') ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }] :
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
+      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }] : [],
+    } }))
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    let caughtError: (Error & { fieldErrors?: Record<string, string> }) | null = null
+    await act(async () => {
+      try {
+        await capturedShipmentSubmit?.({
+          shipmentNumber: 'S-14994',
+          shippingMethodId: 'usd-method',
+          items: { 'line-1': 1 },
+          addShippingAdjustment: true,
+          shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+          shippingChargeGross: { amount: '12.30', currencyCode: 'PLN' },
+          shippingChargeTaxRateId: '',
+        })
+      } catch (err) {
+        caughtError = err as Error & { fieldErrors?: Record<string, string> }
+      }
+    })
+    expect(caughtError).not.toBeNull()
+    expect(caughtError?.message).toBe('Select a tax class when net and gross shipping charges differ.')
+    expect(caughtError?.fieldErrors).toEqual({
+      shippingChargeTaxRateId: 'Select a tax class when net and gross shipping charges differ.',
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+  })
+
+  it('marks only Tax class when the selected tax class is invalid or from another organization', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
+      url.startsWith('/api/sales/orders?') ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }] :
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
+      url.includes('tax-rates') ? [{ id: 'tax-other', name: 'Other Org VAT', rate: '23', organizationId: 'other-org', tenantId: 'tenant-1' }] :
+      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }] : [],
+    } }))
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    let caughtError: (Error & { fieldErrors?: Record<string, string> }) | null = null
+    await act(async () => {
+      try {
+        await capturedShipmentSubmit?.({
+          shipmentNumber: 'S-14994-TAX',
+          shippingMethodId: 'usd-method',
+          items: { 'line-1': 1 },
+          addShippingAdjustment: true,
+          shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+          shippingChargeGross: { amount: '12.30', currencyCode: 'PLN' },
+          shippingChargeTaxRateId: 'tax-other',
+        })
+      } catch (err) {
+        caughtError = err as Error & { fieldErrors?: Record<string, string> }
+      }
+    })
+    expect(caughtError).not.toBeNull()
+    expect(caughtError?.message).toBe('Select a valid tax class for this organization.')
+    expect(caughtError?.fieldErrors).toEqual({
+      shippingChargeTaxRateId: 'Select a valid tax class for this organization.',
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+  })
+
+  it('marks only the missing or invalid amount field without flagging the already valid amount field', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
+      url.startsWith('/api/sales/orders?') ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }] :
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
+      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }] : [],
+    } }))
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-1',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '', currencyCode: 'PLN' },
+      })).rejects.toMatchObject({
+        message: 'Enter the gross shipping charge in PLN.',
+        fieldErrors: { shippingChargeGross: 'Enter the gross shipping charge in PLN.' },
+      })
+    })
+
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-1',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '-2', currencyCode: 'PLN' },
+      })).rejects.toMatchObject({
+        message: 'Shipping charge cannot be negative.',
+        fieldErrors: { shippingChargeGross: 'Shipping charge cannot be negative.' },
+      })
+    })
+
+    await act(async () => {
+      await expect(capturedShipmentSubmit?.({
+        shipmentNumber: 'S-1',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '10', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '12.345', currencyCode: 'PLN' },
+      })).rejects.toMatchObject({
+        message: 'Too many decimal places for PLN (max 2).',
+        fieldErrors: { shippingChargeGross: 'Too many decimal places for PLN (max 2).' },
+      })
+    })
+    expect(createCrud).not.toHaveBeenCalled()
+  })
+
+  it('allows equal net and gross manual charges (including zero) without a tax class', async () => {
+    mockApiCall.mockImplementation(async (url: string) => ({ ok: true, result: { items:
+      url.startsWith('/api/sales/orders?') ? [{ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1', currencyCode: 'PLN', shippingMethodSnapshot: null }] :
+      url.includes('shipping-methods') ? [{ id: 'usd-method', name: 'Ground', providerKey: 'flat-rate', currencyCode: 'USD', baseRateNet: '9.90', baseRateGross: '9.90' }] :
+      url.includes('currencies/currencies') ? [{ code: 'PLN', decimalPlaces: 2, tenantId: 'tenant-1', organizationId: 'org-1' }] : [],
+    } }))
+    jest.mocked(createCrud).mockResolvedValue({ ok: true, result: { id: 'shipment-id' } } as Awaited<ReturnType<typeof createCrud>>)
+    render(<ShipmentDialog open mode="create" shipment={null} lines={baseLines} orderId="order-1" currencyCode="PLN" organizationId="org-1" tenantId="tenant-1" computeAvailable={computeAvailable} shippingAddressSnapshot={makeSnapshot()} onClose={noop} onSaved={noopAsync} />)
+    await act(async () => {})
+    await act(async () => {
+      await capturedShipmentSubmit?.({
+        shipmentNumber: 'S-ZERO',
+        shippingMethodId: 'usd-method',
+        items: { 'line-1': 1 },
+        addShippingAdjustment: true,
+        shippingChargeNet: { amount: '0', currencyCode: 'PLN' },
+        shippingChargeGross: { amount: '0.00', currencyCode: 'PLN' },
+        shippingChargeTaxRateId: '',
+      })
+    })
+    expect(createCrud).toHaveBeenCalledTimes(2)
   })
 
   it.each(['wrong-organization', 'denied', 'missing'] as const)('refuses manual shipping before writes when order precision is %s', async (failure) => {
@@ -356,7 +517,13 @@ describe('ShipmentDialog re-render stability (issue #3529)', () => {
       await expect(capturedShipmentSubmit?.({
         shipmentNumber: 'S-1', shippingMethodId: 'usd-method', items: { 'line-1': 2 }, addShippingAdjustment: true,
         shippingChargeNet: { amount: '80', currencyCode: 'PLN' }, shippingChargeGross: { amount: '98.40', currencyCode: 'PLN' },
-      })).rejects.toThrow('Enter net and gross shipping charges')
+      })).rejects.toMatchObject({
+        message: 'Could not verify currency precision for PLN. Try again or contact an administrator.',
+        fieldErrors: {
+          shippingChargeNet: 'Could not verify currency precision for PLN. Try again or contact an administrator.',
+          shippingChargeGross: 'Could not verify currency precision for PLN. Try again or contact an administrator.',
+        },
+      })
     })
     expect(createCrud).not.toHaveBeenCalled()
   })
