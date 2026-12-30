@@ -1,8 +1,12 @@
+const resolveAuthorizedOrganizationIdMock = jest.fn(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    resolveAuthorizedOrganizationIdMock(...(args as [{ auth: { orgId?: string } }])),
   resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
 }))
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
 import type { AiAgentDefinition } from '../../../../../../lib/ai-agent-definition'
 import {
@@ -12,6 +16,7 @@ import {
 
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const repoGetMock = jest.fn()
 const repoSetMock = jest.fn()
@@ -76,9 +81,16 @@ describe('mutation-policy route (Step 5.4)', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(
+      async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+    )
     loadAclMock.mockResolvedValue({
       features: ['ai_assistant.view', 'ai_assistant.settings.manage'],
       isSuperAdmin: false,
+    })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
     })
     createRequestContainerMock.mockResolvedValue({
       resolve: (name: string) => {
@@ -87,6 +99,7 @@ describe('mutation-policy route (Step 5.4)', () => {
             loadAcl: loadAclMock,
             hasAllFeatures: (required: string[], granted: string[]) =>
               required.every((feature) => granted.includes(feature)),
+            resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
           }
         }
         if (name === 'em') {
@@ -279,6 +292,41 @@ describe('mutation-policy route (Step 5.4)', () => {
       expect(json.code).toBe('forbidden')
     })
 
+    it('returns 403 when the caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+      resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-1'],
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+
+      const response = await POST(
+        buildRequest({ mutationPolicy: 'read-only' }) as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(403)
+      expect(repoSetMock).not.toHaveBeenCalled()
+    })
+
+    it('propagates CrudHttpError from organization scope resolution', async () => {
+      resolveAuthorizedOrganizationIdMock.mockRejectedValueOnce(
+        new CrudHttpError(422, { error: 'Invalid organization', code: 'organization_selection_invalid' }),
+      )
+
+      const response = await POST(
+        buildRequest({ mutationPolicy: 'read-only' }) as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+      expect(repoSetMock).not.toHaveBeenCalled()
+    })
+
     it('returns 404 for an unknown agent id', async () => {
       seedAgentRegistryForTests([
         makeAgent({ id: 'catalog.assistant', moduleId: 'catalog' }),
@@ -422,6 +470,27 @@ describe('mutation-policy route (Step 5.4)', () => {
         buildParams('catalog.assistant'),
       )
       expect(response.status).toBe(403)
+    })
+
+    it('returns 403 when the caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+      resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-1'],
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+
+      const response = await DELETE(
+        buildRequest(null, 'DELETE') as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(403)
+      expect(repoClearMock).not.toHaveBeenCalled()
     })
 
     it('clears the override and subsequent GET returns override: null', async () => {

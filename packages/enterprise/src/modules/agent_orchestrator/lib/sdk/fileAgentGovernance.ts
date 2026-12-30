@@ -59,26 +59,3 @@ export function applyFileAgentGovernance(
   if (modelSettings) entry.modelSettings = modelSettings
   if (typeof governance.outputRepair === 'boolean') entry.outputRepair = governance.outputRepair
 }
-
-/**
- * The governance declarations the OpenCode runtime cannot honour: it screens no
- * untrusted inputs, applies no model settings, runs tools under the caller's
- * session ACL only (so a principal in `intersect` mode — declared, or inherited
- * from `OM_AGENT_TOOL_ACL_MODE` via `resolveToolAclMode` — would silently widen), and has no
- * step hook to force a `prepare_step` tool consultation. A file agent that
- * declares any of them must run natively or not at all.
- */
-export function listOpenCodeUnsupportedGovernance(
-  entry: Pick<AgentRegistryEntry, 'principal' | 'integrity' | 'untrustedInputs' | 'modelSettings'>,
-  resolveToolAclMode: (entry: Pick<AgentRegistryEntry, 'principal'>) => string | undefined = (target) =>
-    target.principal?.toolAcl,
-): string[] {
-  const unsupported: string[] = []
-  if (entry.untrustedInputs?.length) unsupported.push('untrustedInputs')
-  if (entry.modelSettings) unsupported.push('modelSettings')
-  if (entry.principal && resolveToolAclMode(entry) === 'intersect') unsupported.push('principal.toolAcl=intersect')
-  if (entry.integrity?.some((rule) => rule.kind === 'tool_consulted' && rule.enforce === 'prepare_step')) {
-    unsupported.push('integrity.enforce=prepare_step')
-  }
-  return unsupported
-}
