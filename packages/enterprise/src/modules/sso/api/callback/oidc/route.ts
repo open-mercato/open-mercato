@@ -3,6 +3,12 @@ import {
   publicRequestBodyTooLargeErrorSchema,
   readPublicRequestBytes,
 } from '@open-mercato/shared/lib/http/publicRequestBody'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  enforceIpRateLimit,
+  RATE_LIMIT_FALLBACK_KEY,
+  rateLimitErrorSchema,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { NextResponse } from 'next/server'
 import {
   buildClearSessionCookieOptions,
@@ -22,41 +28,140 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('sso').child({ component: 'callback' })
 
+export const MAX_OIDC_CALLBACK_FORM_BYTES = 16 * 1024
+
+const SSO_OIDC_CALLBACK_RATE_LIMIT_DEFAULTS = {
+  points: 60,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'sso-oidc-callback',
+} as const
+
+const FORBIDDEN_FORM_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const utf8Decoder = new TextDecoder()
+const utf8Encoder = new TextEncoder()
+
 export const metadata = {
   GET: { requireAuth: false },
   POST: { requireAuth: false },
 }
 
+function getSsoOidcCallbackRateLimitConfig() {
+  return readEndpointRateLimitConfig('SSO_OIDC_CALLBACK', SSO_OIDC_CALLBACK_RATE_LIMIT_DEFAULTS)
+}
+
+function hexNibble(code: number): number {
+  if (code >= 0x30 && code <= 0x39) return code - 0x30
+  if (code >= 0x41 && code <= 0x46) return code - 0x41 + 10
+  if (code >= 0x61 && code <= 0x66) return code - 0x61 + 10
+  return -1
+}
+
+function decodeFormComponent(raw: string): string {
+  if (!raw.includes('+') && !raw.includes('%')) return raw
+  const withSpaces = raw.includes('+') ? raw.replaceAll('+', ' ') : raw
+  if (!withSpaces.includes('%')) return withSpaces
+  try {
+    return decodeURIComponent(withSpaces)
+  } catch {
+    const bytes: number[] = []
+    let literalStart = 0
+    const flushLiteral = (end: number) => {
+      if (end <= literalStart) return
+      const encoded = utf8Encoder.encode(withSpaces.slice(literalStart, end))
+      for (let j = 0; j < encoded.length; j += 1) bytes.push(encoded[j])
+    }
+    for (let i = 0; i < withSpaces.length; i += 1) {
+      if (withSpaces.charCodeAt(i) === 0x25 && i + 2 < withSpaces.length) {
+        const hi = hexNibble(withSpaces.charCodeAt(i + 1))
+        const lo = hexNibble(withSpaces.charCodeAt(i + 2))
+        if (hi !== -1 && lo !== -1) {
+          flushLiteral(i)
+          bytes.push((hi << 4) | lo)
+          i += 2
+          literalStart = i + 1
+        }
+      }
+    }
+    flushLiteral(withSpaces.length)
+    return utf8Decoder.decode(Uint8Array.from(bytes))
+  }
+}
+
+/**
+ * Strictly O(N) `application/x-www-form-urlencoded` parser.
+ *
+ * Node's built-in `Response.prototype.formData()` and `URLSearchParams` exhibit O(N^2)
+ * CPU growth on crafted payloads with many `&`-separated fields lacking `=`.
+ * Tracking `nextEq` monotonically guarantees each character is scanned at most once.
+ */
+export function parseUrlEncodedFormParams(
+  raw: string,
+  target: Record<string, string> = {},
+): Record<string, string> {
+  if (!raw) return target
+  const length = raw.length
+  let start = 0
+  let nextEq = raw.indexOf('=')
+  while (start <= length) {
+    let end = raw.indexOf('&', start)
+    if (end === -1) end = length
+    if (end > start) {
+      if (nextEq !== -1 && nextEq < start) {
+        nextEq = raw.indexOf('=', start)
+      }
+      const hasEq = nextEq !== -1 && nextEq < end
+      const rawKey = raw.slice(start, hasEq ? nextEq : end)
+      const key = decodeFormComponent(rawKey)
+      if (!FORBIDDEN_FORM_KEYS.has(key)) {
+        const rawValue = hasEq ? raw.slice(nextEq + 1, end) : ''
+        target[key] = decodeFormComponent(rawValue)
+      }
+    }
+    if (end === length) break
+    start = end + 1
+  }
+  return target
+}
+
 function parseCookie(req: Request, name: string): string | null {
   const cookie = req.headers.get('cookie') || ''
   const m = cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'))
-  return m ? decodeURIComponent(m[1]) : null
+  if (!m) return null
+  try {
+    return decodeURIComponent(m[1])
+  } catch {
+    return null
+  }
 }
 
 async function handleCallback(req: Request): Promise<NextResponse> {
+  const rateLimitResponse = await enforceIpRateLimit(req, getSsoOidcCallbackRateLimitConfig(), {
+    fallbackKey: RATE_LIMIT_FALLBACK_KEY,
+    telemetryModule: 'sso',
+    telemetryCode: 'sso.oidc_callback_rate_limit_failed',
+  })
+  if (rateLimitResponse) return rateLimitResponse
+
   try {
-    const url = new URL(req.url)
-    const callbackParams: Record<string, string> = {}
-    url.searchParams.forEach((value, key) => {
-      callbackParams[key] = value
-    })
-
-    if (req.method === 'POST') {
-      const contentType = req.headers.get('content-type') || ''
-      if (contentType.includes('application/x-www-form-urlencoded')) {
-        const body = Buffer.from(await readPublicRequestBytes(req))
-        const form = await new Response(body, {
-          headers: { 'content-type': contentType },
-        }).formData()
-        form.forEach((value, key) => {
-          callbackParams[key] = String(value)
-        })
-      }
-    }
-
     const stateCookie = parseCookie(req, 'sso_state')
     if (!stateCookie) {
       return NextResponse.redirect(toAbsoluteUrl(req, '/login?error=sso_state_missing'))
+    }
+
+    const url = new URL(req.url)
+    const callbackParams: Record<string, string> = {}
+    if (url.search.length > 1) {
+      parseUrlEncodedFormParams(url.search.slice(1), callbackParams)
+    }
+
+    if (req.method === 'POST') {
+      const contentType = req.headers.get('content-type') || ''
+      const mediaType = contentType.split(';', 1)[0].trim().toLowerCase()
+      if (mediaType === 'application/x-www-form-urlencoded') {
+        const bodyBytes = await readPublicRequestBytes(req, MAX_OIDC_CALLBACK_FORM_BYTES)
+        parseUrlEncodedFormParams(utf8Decoder.decode(bodyBytes), callbackParams)
+      }
     }
 
     if (callbackParams.error) {
@@ -146,6 +251,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 302, description: 'Redirect to application with auth cookies set', mediaType: 'text/html' },
       ],
+      errors: [
+        { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
+      ],
     },
     POST: {
       summary: 'Handle OIDC callback (POST)',
@@ -154,7 +262,10 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 302, description: 'Redirect to application with auth cookies set', mediaType: 'text/html' },
       ],
-      errors: [{ status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema }],
+      errors: [
+        { status: 413, description: 'Request body exceeds 16 KiB', schema: publicRequestBodyTooLargeErrorSchema },
+        { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
+      ],
     },
   },
 }
