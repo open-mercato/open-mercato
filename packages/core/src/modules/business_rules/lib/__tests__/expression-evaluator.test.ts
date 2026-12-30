@@ -1,7 +1,6 @@
 import { describe, test, expect } from '@jest/globals'
 import {
   evaluateExpression,
-  MAX_NUMERIC_STRING_LENGTH,
   type SimpleCondition,
   type GroupCondition,
   type EvaluationContext,
@@ -650,6 +649,8 @@ describe('RuleExpressionEvaluator', () => {
       const longInvalidDigits = `${'1'.repeat(100_000)}a`
       const longZeroFraction = `0.${'0'.repeat(100_000)}1`
       const longAllDigits = '9'.repeat(100_000)
+      const longAllZeros = '0'.repeat(100_000)
+      const longHugeExponent = `1e${'9'.repeat(100_000)}`
       const longDateLike = `2026-01-01T00:00:00.${'0'.repeat(100_000)}x`
 
       const numericGtZero: SimpleCondition = { field: 'itemCount', operator: '>', value: 0 }
@@ -658,37 +659,77 @@ describe('RuleExpressionEvaluator', () => {
 
       const startedAt = performance.now()
       expect(evaluateExpression(numericGtZero, { itemCount: longInvalidDigits }, {})).toBe(false)
-      expect(evaluateExpression(numericGtZero, { itemCount: longZeroFraction }, {})).toBe(false)
-      expect(evaluateExpression(numericGtZero, { itemCount: longAllDigits }, {})).toBe(false)
+      expect(evaluateExpression(numericGtZero, { itemCount: longZeroFraction }, {})).toBe(true)
+      expect(evaluateExpression(numericGtZero, { itemCount: longAllDigits }, {})).toBe(true)
+      expect(evaluateExpression(numericGtZero, { itemCount: longAllZeros }, {})).toBe(false)
+      expect(evaluateExpression(numericGtZero, { itemCount: longHugeExponent }, {})).toBe(true)
       expect(evaluateExpression(numericGtZero, { itemCount: longDateLike }, {})).toBe(false)
+      expect(evaluateExpression(stringGtZero, { itemCount: longZeroFraction }, {})).toBe(true)
+      expect(evaluateExpression(stringGtZero, { itemCount: longAllZeros }, {})).toBe(false)
       expect(evaluateExpression(equalsZero, { itemCount: longInvalidDigits }, {})).toBe(false)
       expect(evaluateExpression(equalsZero, { itemCount: longZeroFraction }, {})).toBe(false)
       expect(evaluateExpression(equalsZero, { itemCount: longAllDigits }, {})).toBe(false)
+      expect(evaluateExpression(equalsZero, { itemCount: longAllZeros }, {})).toBe(true)
       expect(performance.now() - startedAt).toBeLessThan(100)
-
-      // String-to-string fallback (`localeCompare`) may initialize ICU collator once in a cold worker
-      const stringStartedAt = performance.now()
-      expect(evaluateExpression(stringGtZero, { itemCount: longInvalidDigits }, {})).toBe(true)
-      expect(evaluateExpression(stringGtZero, { itemCount: longZeroFraction }, {})).toBe(true)
-      expect(performance.now() - stringStartedAt).toBeLessThan(1_000)
     })
 
-    test('should enforce MAX_NUMERIC_STRING_LENGTH boundary while preserving ordinary numeric comparisons', () => {
-      const maxLenInteger = '1'.repeat(MAX_NUMERIC_STRING_LENGTH)
-      const overMaxLenInteger = '1'.repeat(MAX_NUMERIC_STRING_LENGTH + 1)
-      const maxLenDecimal = `0.${'0'.repeat(MAX_NUMERIC_STRING_LENGTH - 3)}1`
-      const overMaxLenDecimal = `0.${'0'.repeat(MAX_NUMERIC_STRING_LENGTH - 2)}1`
+    test('should preserve exact numeric comparison semantics for long strings, string thresholds, and negated conditions', () => {
+      const longZeros = '0'.repeat(80)
+      const longNegative = `-${'0'.repeat(80)}1`
+      const longNegativeFraction = `-0.${'0'.repeat(80)}1`
+      const longPositiveFraction = `0.${'0'.repeat(80)}1`
+      const longHundred = `${'0'.repeat(40)}100.${'0'.repeat(40)}`
 
-      // Within the 64-character limit: numeric comparison still applies
-      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: maxLenInteger }, {})).toBe(true)
-      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: maxLenDecimal }, {})).toBe(true)
-      expect(evaluateExpression({ field: 'n', operator: '=', value: maxLenInteger }, { n: maxLenInteger }, {})).toBe(true)
+      // String thresholds must compare numerically, never falling back to localeCompare
+      expect(evaluateExpression({ field: 'itemCount', operator: '>', value: '0' }, { itemCount: longZeros }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'itemCount', operator: '>', value: '0' }, { itemCount: longNegative }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'itemCount', operator: '>', value: '0' }, { itemCount: longNegativeFraction }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'itemCount', operator: '>', value: '0' }, { itemCount: longPositiveFraction }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'itemCount', operator: '>=', value: '1' }, { itemCount: longZeros }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'itemCount', operator: '=', value: '0' }, { itemCount: longZeros }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'itemCount', operator: '=', value: '100' }, { itemCount: longHundred }, {})).toBe(true)
+      expect(evaluateExpression({ field: 'itemCount', operator: '<', value: '0' }, { itemCount: longNegative }, {})).toBe(true)
 
-      // Above the 64-character limit: treated as non-numeric string
-      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: overMaxLenInteger }, {})).toBe(false)
-      expect(evaluateExpression({ field: 'n', operator: '>', value: 0 }, { n: overMaxLenDecimal }, {})).toBe(false)
-      expect(evaluateExpression({ field: 'n', operator: '=', value: 0 }, { n: '0'.repeat(MAX_NUMERIC_STRING_LENGTH + 1) }, {})).toBe(false)
-      expect(evaluateExpression({ field: 'n', operator: '=', value: overMaxLenInteger }, { n: overMaxLenInteger }, {})).toBe(true)
+      // Negated conditions and != must also preserve exact numeric semantics (fail closed)
+      expect(evaluateExpression({ field: 'itemCount', operator: '!=', value: '0' }, { itemCount: longZeros }, {})).toBe(false)
+      expect(evaluateExpression({ field: 'itemCount', operator: '!=', value: 0 }, { itemCount: longZeros }, {})).toBe(false)
+      const notLteZeroString: GroupCondition = {
+        operator: 'NOT',
+        rules: [{ field: 'itemCount', operator: '<=', value: '0' }],
+      }
+      const notLteZeroNumber: GroupCondition = {
+        operator: 'NOT',
+        rules: [{ field: 'itemCount', operator: '<=', value: 0 }],
+      }
+      expect(evaluateExpression(notLteZeroString, { itemCount: longZeros }, {})).toBe(false)
+      expect(evaluateExpression(notLteZeroString, { itemCount: longNegative }, {})).toBe(false)
+      expect(evaluateExpression(notLteZeroString, { itemCount: longPositiveFraction }, {})).toBe(true)
+      expect(evaluateExpression(notLteZeroNumber, { itemCount: longZeros }, {})).toBe(false)
+      expect(evaluateExpression(notLteZeroNumber, { itemCount: longNegative }, {})).toBe(false)
+      expect(evaluateExpression(notLteZeroNumber, { itemCount: longPositiveFraction }, {})).toBe(true)
+
+      // Very large scientific exponents adjust mantissa shift accurately without overflow
+      expect(
+        evaluateExpression(
+          { field: 'n', operator: '=', value: `1e${'9'.repeat(20)}` },
+          { n: `0.1e1${'0'.repeat(20)}` },
+          {},
+        ),
+      ).toBe(true)
+      expect(
+        evaluateExpression(
+          { field: 'n', operator: '=', value: `1e-${'9'.repeat(20)}` },
+          { n: `10e-1${'0'.repeat(20)}` },
+          {},
+        ),
+      ).toBe(true)
+      expect(
+        evaluateExpression(
+          { field: 'n', operator: '>', value: `1e${'9'.repeat(20)}` },
+          { n: `2e${'9'.repeat(20)}` },
+          {},
+        ),
+      ).toBe(true)
 
       // Ordinary decimals, signs, leading/trailing zeros, and scientific notation compare as before
       expect(evaluateExpression({ field: 'n', operator: '=', value: '100' }, { n: '00100.000' }, {})).toBe(true)

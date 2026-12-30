@@ -59,13 +59,17 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
     const employeeToken = await getAuthToken(request, 'employee')
     const suffix = `${Date.now()}_${randomInt(1_000_000)}`
     const gtRuleId = `qa_14948_gt_${suffix}`
+    const strGtRuleId = `qa_14948_str_gt_${suffix}`
     const eqRuleId = `qa_14948_eq_${suffix}`
     const gtWorkflowId = `qa-14948-gt-${suffix.replace('_', '-')}`
+    const strGtWorkflowId = `qa-14948-str-gt-${suffix.replace('_', '-')}`
     const eqWorkflowId = `qa-14948-eq-${suffix.replace('_', '-')}`
 
     let gtRuleRowId: string | null = null
+    let strGtRuleRowId: string | null = null
     let eqRuleRowId: string | null = null
     let gtDefinitionId: string | null = null
+    let strGtDefinitionId: string | null = null
     let eqDefinitionId: string | null = null
 
     try {
@@ -79,6 +83,21 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
           field: 'workflowContext.cart.itemCount',
           operator: '>',
           value: 0,
+        },
+        enabled: true,
+        priority: 100,
+      })
+
+      strGtRuleRowId = await createBusinessRuleFixture(request, superadminToken, {
+        ...getTokenContext(superadminToken),
+        ruleId: strGtRuleId,
+        ruleName: 'QA 14948 string-threshold greater-than guard',
+        ruleType: 'GUARD',
+        entityType: 'qa_workflow',
+        conditionExpression: {
+          field: 'workflowContext.cart.itemCount',
+          operator: '>',
+          value: '0',
         },
         enabled: true,
         priority: 100,
@@ -103,6 +122,12 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
         request,
         superadminToken,
         buildPreConditionDefinition(gtWorkflowId, gtRuleId),
+      )
+
+      strGtDefinitionId = await createWorkflowDefinitionFixture(
+        request,
+        superadminToken,
+        buildPreConditionDefinition(strGtWorkflowId, strGtRuleId),
       )
 
       eqDefinitionId = await createWorkflowDefinitionFixture(
@@ -134,9 +159,10 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
       expect(exactDecimal.body?.canStart).toBe(true)
 
       // Long number-like strings within the 64 KiB context budget must not trigger ReDoS
-      // and must be treated as non-numeric once above MAX_NUMERIC_STRING_LENGTH (64)
+      // and must preserve exact numeric comparison semantics (never falling back to lexical compare)
       const longInvalidDigits = `${'1'.repeat(40_000)}a`
       const longZeroFraction = `0.${'0'.repeat(40_000)}1`
+      const longZeros = '0'.repeat(100)
 
       const invalidDigitsResult = await postValidateStart(request, employeeToken, gtWorkflowId, {
         cart: { itemCount: longInvalidDigits },
@@ -149,18 +175,26 @@ test.describe('TC-WF-14948: business_rules numeric ReDoS protection and validate
         cart: { itemCount: longZeroFraction },
       })
       expect(zeroFractionResult.status).toBe(200)
-      expect(zeroFractionResult.body?.canStart).toBe(false)
+      expect(zeroFractionResult.body?.canStart).toBe(true)
       expect(zeroFractionResult.elapsedMs).toBeLessThan(5_000)
+
+      const longZerosStringGuardResult = await postValidateStart(request, employeeToken, strGtWorkflowId, {
+        cart: { itemCount: longZeros },
+      })
+      expect(longZerosStringGuardResult.status).toBe(200)
+      expect(longZerosStringGuardResult.body?.canStart).toBe(false)
 
       const overLengthEqual = await postValidateStart(request, employeeToken, eqWorkflowId, {
         amount: `100.${'0'.repeat(70)}`,
       })
       expect(overLengthEqual.status).toBe(200)
-      expect(overLengthEqual.body?.canStart).toBe(false)
+      expect(overLengthEqual.body?.canStart).toBe(true)
     } finally {
       await deleteWorkflowDefinitionIfExists(request, superadminToken, eqDefinitionId)
+      await deleteWorkflowDefinitionIfExists(request, superadminToken, strGtDefinitionId)
       await deleteWorkflowDefinitionIfExists(request, superadminToken, gtDefinitionId)
       await deleteBusinessRuleIfExists(request, superadminToken, eqRuleRowId)
+      await deleteBusinessRuleIfExists(request, superadminToken, strGtRuleRowId)
       await deleteBusinessRuleIfExists(request, superadminToken, gtRuleRowId)
     }
   })

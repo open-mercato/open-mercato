@@ -252,12 +252,18 @@ function applyOperator(left: any, operator: ComparisonOperator, right: any): boo
   }
 }
 
-export const MAX_NUMERIC_STRING_LENGTH = 64
 const MAX_ISO_DATE_STRING_LENGTH = 64
 
-const NUMERIC_STRING_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
-const EXACT_DECIMAL_RE = /^([+-]?)(\d+)(?:\.(\d+))?$/
 const ANCHORED_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)?$/
+
+type ParsedNumber =
+  | { kind: 'zero' }
+  | { kind: 'inf'; negative: boolean }
+  | { kind: 'finite'; negative: boolean; sigDigits: string; expNeg: boolean; expDigits: string }
+
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57
+}
 
 function stripLeadingZeros(digits: string): string {
   let start = 0
@@ -267,71 +273,248 @@ function stripLeadingZeros(digits: string): string {
   return start === 0 ? digits : digits.slice(start)
 }
 
-function stripTrailingZeros(digits: string): string {
-  let end = digits.length
-  while (end > 0 && digits.charCodeAt(end - 1) === 48) {
-    end -= 1
+function addUintToDecimal(digits: string, addend: number): string {
+  if (addend === 0) return digits
+  let carry = addend
+  let i = digits.length - 1
+  const suffix: number[] = []
+  while (i >= 0 && carry > 0) {
+    const sum = (digits.charCodeAt(i) - 48) + carry
+    suffix.push(sum % 10)
+    carry = Math.floor(sum / 10)
+    i -= 1
   }
-  return end === digits.length ? digits : digits.slice(0, end)
+  const carryPrefix = carry > 0 ? String(carry) : ''
+  const untouched = i >= 0 ? digits.slice(0, i + 1) : ''
+  suffix.reverse()
+  return `${carryPrefix}${untouched}${suffix.join('')}`
 }
 
-function isNumericOperand(value: unknown): value is number | string {
-  if (typeof value === 'number') {
-    return !Number.isNaN(value)
+function subUintFromDecimal(digits: string, subtrahend: number): string {
+  if (subtrahend === 0) return digits
+  let borrow = subtrahend
+  let i = digits.length - 1
+  const suffix: number[] = []
+  while (i >= 0 && borrow > 0) {
+    const digit = digits.charCodeAt(i) - 48
+    const stepBorrow = borrow % 10
+    let nextBorrow = Math.floor(borrow / 10)
+    let diff = digit - stepBorrow
+    if (diff < 0) {
+      diff += 10
+      nextBorrow += 1
+    }
+    suffix.push(diff)
+    borrow = nextBorrow
+    i -= 1
   }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    return (
-      trimmed.length > 0 &&
-      trimmed.length <= MAX_NUMERIC_STRING_LENGTH &&
-      NUMERIC_STRING_RE.test(trimmed)
-    )
-  }
-  return false
+  const untouched = i >= 0 ? digits.slice(0, i + 1) : ''
+  suffix.reverse()
+  return stripLeadingZeros(`${untouched}${suffix.join('')}`)
 }
 
-function parseExactDecimal(value: number | string): { negative: boolean; intPart: string; fracPart: string } | null {
-  const raw = typeof value === 'number'
-    ? (Number.isFinite(value) ? String(value) : '')
-    : value.trim()
-  if (raw.length === 0 || raw.length > MAX_NUMERIC_STRING_LENGTH) {
+function parseNumericString(raw: string): ParsedNumber | null {
+  const trimmed = raw.trim()
+  const len = trimmed.length
+  if (len === 0) return null
+
+  let idx = 0
+  let negative = false
+  const firstCode = trimmed.charCodeAt(0)
+  if (firstCode === 43 || firstCode === 45) {
+    negative = firstCode === 45
+    idx = 1
+  }
+
+  const intStart = idx
+  while (idx < len && isAsciiDigit(trimmed.charCodeAt(idx))) {
+    idx += 1
+  }
+  const intEnd = idx
+
+  let fracStart = idx
+  let fracEnd = idx
+  if (idx < len && trimmed.charCodeAt(idx) === 46) {
+    idx += 1
+    fracStart = idx
+    while (idx < len && isAsciiDigit(trimmed.charCodeAt(idx))) {
+      idx += 1
+    }
+    fracEnd = idx
+  }
+
+  if (intEnd === intStart && fracEnd === fracStart) {
     return null
   }
-  const normalized = raw.startsWith('.')
-    ? `0${raw}`
-    : raw.startsWith('+.')
-      ? `+0${raw.slice(1)}`
-      : raw.startsWith('-.')
-        ? `-0${raw.slice(1)}`
-        : raw
-  const match = EXACT_DECIMAL_RE.exec(normalized)
-  if (!match) return null
-  const sign = match[1]
-  const intPart = stripLeadingZeros(match[2])
-  const fracPart = stripTrailingZeros(match[3] ?? '')
-  const isZero = intPart === '0' && fracPart.length === 0
+
+  let expNeg = false
+  let expStart = idx
+  let expEnd = idx
+  if (idx < len) {
+    const expMarker = trimmed.charCodeAt(idx)
+    if (expMarker !== 101 && expMarker !== 69) {
+      return null
+    }
+    idx += 1
+    if (idx < len) {
+      const expSign = trimmed.charCodeAt(idx)
+      if (expSign === 43 || expSign === 45) {
+        expNeg = expSign === 45
+        idx += 1
+      }
+    }
+    expStart = idx
+    while (idx < len && isAsciiDigit(trimmed.charCodeAt(idx))) {
+      idx += 1
+    }
+    expEnd = idx
+    if (expEnd === expStart) {
+      return null
+    }
+  }
+
+  if (idx !== len) {
+    return null
+  }
+
+  // Locate first non-zero digit across integer and fractional parts
+  let firstNonZeroInInt = -1
+  for (let i = intStart; i < intEnd; i += 1) {
+    if (trimmed.charCodeAt(i) !== 48) {
+      firstNonZeroInInt = i
+      break
+    }
+  }
+  let firstNonZeroInFrac = -1
+  if (firstNonZeroInInt === -1) {
+    for (let i = fracStart; i < fracEnd; i += 1) {
+      if (trimmed.charCodeAt(i) !== 48) {
+        firstNonZeroInFrac = i
+        break
+      }
+    }
+  }
+  if (firstNonZeroInInt === -1 && firstNonZeroInFrac === -1) {
+    return { kind: 'zero' }
+  }
+
+  // Locate last non-zero digit across fractional and integer parts
+  let lastNonZeroInFrac = -1
+  for (let i = fracEnd - 1; i >= fracStart; i -= 1) {
+    if (trimmed.charCodeAt(i) !== 48) {
+      lastNonZeroInFrac = i
+      break
+    }
+  }
+  let lastNonZeroInInt = -1
+  if (lastNonZeroInFrac === -1) {
+    for (let i = intEnd - 1; i >= intStart; i -= 1) {
+      if (trimmed.charCodeAt(i) !== 48) {
+        lastNonZeroInInt = i
+        break
+      }
+    }
+  }
+
+  let sigDigits: string
+  let mantissaShift: number
+  if (firstNonZeroInInt !== -1) {
+    mantissaShift = intEnd - 1 - firstNonZeroInInt
+    if (lastNonZeroInFrac !== -1) {
+      sigDigits = trimmed.slice(firstNonZeroInInt, intEnd) + trimmed.slice(fracStart, lastNonZeroInFrac + 1)
+    } else {
+      sigDigits = trimmed.slice(firstNonZeroInInt, lastNonZeroInInt + 1)
+    }
+  } else {
+    mantissaShift = -(firstNonZeroInFrac - fracStart + 1)
+    sigDigits = trimmed.slice(firstNonZeroInFrac, lastNonZeroInFrac + 1)
+  }
+
+  const rawExpDigits = expEnd > expStart ? stripLeadingZeros(trimmed.slice(expStart, expEnd)) : '0'
+  if (rawExpDigits.length <= 14) {
+    const rawExp = rawExpDigits === '0' ? 0 : (expNeg ? -Number(rawExpDigits) : Number(rawExpDigits))
+    const totalExp = rawExp + mantissaShift
+    return {
+      kind: 'finite',
+      negative,
+      sigDigits,
+      expNeg: totalExp < 0,
+      expDigits: String(Math.abs(totalExp)),
+    }
+  }
+
+  // Exponent magnitude >= 10^14 >> |mantissaShift|, so sign cannot flip
+  const sameSign = (mantissaShift >= 0) === !expNeg
+  const adjustedExpDigits = sameSign
+    ? addUintToDecimal(rawExpDigits, Math.abs(mantissaShift))
+    : subUintFromDecimal(rawExpDigits, Math.abs(mantissaShift))
   return {
-    negative: !isZero && sign === '-',
-    intPart,
-    fracPart,
+    kind: 'finite',
+    negative,
+    sigDigits,
+    expNeg,
+    expDigits: adjustedExpDigits,
   }
 }
 
-function compareNumericValues(left: number | string, right: number | string): number {
-  const leftDecimal = parseExactDecimal(left)
-  const rightDecimal = parseExactDecimal(right)
-  if (leftDecimal && rightDecimal) {
-    const scale = Math.max(leftDecimal.fracPart.length, rightDecimal.fracPart.length)
-    const leftScaled = BigInt(`${leftDecimal.negative ? '-' : ''}${leftDecimal.intPart}${leftDecimal.fracPart.padEnd(scale, '0')}`)
-    const rightScaled = BigInt(`${rightDecimal.negative ? '-' : ''}${rightDecimal.intPart}${rightDecimal.fracPart.padEnd(scale, '0')}`)
-    if (leftScaled < rightScaled) return -1
-    if (leftScaled > rightScaled) return 1
-    return 0
+function parseNumericOperand(value: unknown): ParsedNumber | null {
+  if (typeof value === 'number') {
+    if (Number.isNaN(value)) return null
+    if (value === Infinity) return { kind: 'inf', negative: false }
+    if (value === -Infinity) return { kind: 'inf', negative: true }
+    return parseNumericString(String(value))
   }
-  const leftNum = Number(left)
-  const rightNum = Number(right)
-  if (Number.isNaN(leftNum) || Number.isNaN(rightNum)) return NaN
-  return leftNum - rightNum
+  if (typeof value === 'string') {
+    return parseNumericString(value)
+  }
+  return null
+}
+
+function compareUnsignedDecimalStrings(left: string, right: string): number {
+  if (left.length !== right.length) {
+    return left.length < right.length ? -1 : 1
+  }
+  if (left === right) return 0
+  return left < right ? -1 : 1
+}
+
+function compareParsedNumbers(left: ParsedNumber, right: ParsedNumber): number {
+  if (left.kind === 'inf' || right.kind === 'inf') {
+    if (left.kind === 'inf' && right.kind === 'inf') {
+      if (left.negative === right.negative) return 0
+      return left.negative ? -1 : 1
+    }
+    if (left.kind === 'inf') return left.negative ? -1 : 1
+    return right.kind === 'inf' && right.negative ? 1 : -1
+  }
+
+  if (left.kind === 'zero') {
+    return right.kind === 'zero' ? 0 : (right.negative ? 1 : -1)
+  }
+  if (right.kind === 'zero') {
+    return left.negative ? -1 : 1
+  }
+
+  if (left.negative !== right.negative) {
+    return left.negative ? -1 : 1
+  }
+
+  let magCmp: number
+  if (left.expNeg !== right.expNeg) {
+    magCmp = left.expNeg ? -1 : 1
+  } else {
+    const expRawCmp = compareUnsignedDecimalStrings(left.expDigits, right.expDigits)
+    const expCmp = left.expNeg ? -expRawCmp : expRawCmp
+    if (expCmp !== 0) {
+      magCmp = expCmp
+    } else if (left.sigDigits === right.sigDigits) {
+      magCmp = 0
+    } else {
+      magCmp = left.sigDigits < right.sigDigits ? -1 : 1
+    }
+  }
+
+  return left.negative ? -magCmp : magCmp
 }
 
 function parseBooleanTokenOperand(value: unknown): boolean | null {
@@ -381,8 +564,10 @@ function equals(left: any, right: any): boolean {
   }
 
   // Exact numeric/decimal comparison (excludes booleans, arrays, blank strings, objects)
-  if (isNumericOperand(left) && isNumericOperand(right)) {
-    return compareNumericValues(left, right) === 0
+  const leftNumber = parseNumericOperand(left)
+  const rightNumber = parseNumericOperand(right)
+  if (leftNumber && rightNumber) {
+    return compareParsedNumbers(leftNumber, rightNumber) === 0
   }
 
   // Anchored ISO date string equality (e.g. '2026-05-01' vs '2026-05-01T00:00:00.000Z')
@@ -419,8 +604,10 @@ function compare(left: any, right: any): number {
   }
 
   // Strict numeric / exact decimal comparison (excludes blank strings, arrays, objects)
-  if (isNumericOperand(left) && isNumericOperand(right)) {
-    return compareNumericValues(left, right)
+  const leftNumber = parseNumericOperand(left)
+  const rightNumber = parseNumericOperand(right)
+  if (leftNumber && rightNumber) {
+    return compareParsedNumbers(leftNumber, rightNumber)
   }
 
   // Never fall through to lexicographical comparison when one side is numeric and the other is blank/non-numeric
@@ -431,7 +618,7 @@ function compare(left: any, right: any): number {
   // Only compare strings lexicographically
   if (typeof left === 'string' && typeof right === 'string') {
     if (left.trim() === '' !== (right.trim() === '')) {
-      if (isNumericOperand(left) || isNumericOperand(right)) return NaN
+      if (leftNumber || rightNumber) return NaN
     }
     return left.localeCompare(right)
   }
