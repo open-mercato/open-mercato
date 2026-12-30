@@ -19,3 +19,16 @@ it('round trips a binary upload and text metadata through a runtime-generated bo
   expect(upload.name).toBe('test.bin')
   expect(new Uint8Array(await upload.arrayBuffer())).toEqual(new Uint8Array([0, 1, 255]))
 })
+
+
+it.each(['example text', ['first', 'second'], null, 42])('ignores a non-record multipart example %p', (example) => {
+  expect(multipartFields({ properties: { title: { default: 'Example' } } }, example)).toEqual([
+    { name: 'title', file: false, required: false, initial: 'Example' },
+  ])
+})
+
+it('retains declared object example fields', () => {
+  expect(multipartFields(undefined, { title: 'Example' })).toEqual([
+    { name: 'title', file: false, required: false, initial: 'Example' },
+  ])
+})

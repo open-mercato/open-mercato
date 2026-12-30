@@ -3,14 +3,17 @@ type MultipartSchema = {
   required?: string[]
 }
 
-export function multipartFields(schema?: MultipartSchema, example?: Record<string, unknown>) {
+export function multipartFields(schema?: MultipartSchema, example?: unknown) {
+  const exampleFields = example !== null && typeof example === 'object' && !Array.isArray(example)
+    ? example as Record<string, unknown>
+    : {}
   const properties = schema?.properties ?? {}
-  const names = new Set([...Object.keys(properties), ...Object.keys(example ?? {})])
+  const names = new Set([...Object.keys(properties), ...Object.keys(exampleFields)])
   if (!names.size) names.add('file')
   return Array.from(names, (name) => {
     const property = properties[name]
     const file = name === 'file' || property?.format === 'binary'
-    const value = example?.[name] ?? property?.example ?? property?.default
+    const value = exampleFields[name] ?? property?.example ?? property?.default
     return {
       name,
       file,

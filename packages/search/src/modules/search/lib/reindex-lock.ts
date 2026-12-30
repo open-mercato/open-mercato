@@ -173,13 +173,14 @@ export async function getReindexLockStatus(
     const entityType = LOCK_ENTITY_TYPES[lockType]
 
     try {
-      const job = await db
-        .selectFrom('entity_index_jobs' as any)
+      const jobs = await db
+        .selectFrom('entity_index_jobs')
         .selectAll()
-        .where('entity_type' as any, '=', entityType)
+        .where('entity_type', '=', entityType)
         .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
-        .where('finished_at' as any, 'is', null)
-        .executeTakeFirst() as {
+        .where('finished_at', 'is', null)
+        .where(sql<boolean>`partition_index is null and partition_count is null`)
+        .execute() as Array<{
           id: string
           status?: string | null
           started_at?: Date | string | null
@@ -187,44 +188,44 @@ export async function getReindexLockStatus(
           organization_id?: string | null
           processed_count?: number | null
           total_count?: number | null
-        } | undefined
+        }>
 
-      if (!job) continue
+      for (const job of jobs) {
+        // Check heartbeat staleness
+        const heartbeatAt = job.heartbeat_at
+          ? new Date(job.heartbeat_at as string | Date).getTime()
+          : 0
+        const elapsed = Date.now() - heartbeatAt
 
-      // Check heartbeat staleness
-      const heartbeatAt = job.heartbeat_at
-        ? new Date(job.heartbeat_at as string | Date).getTime()
-        : 0
-      const elapsed = Date.now() - heartbeatAt
+        if (elapsed > HEARTBEAT_STALE_MS) {
+          if (!options?.reclaimStale) continue
+          const retired = await db
+            .updateTable('entity_index_jobs')
+            .set({ finished_at: sql`now()` })
+            .where('id', '=', job.id)
+            .where('status', '=', job.status)
+            .where('finished_at', 'is', null)
+            .where(sql<boolean>`(heartbeat_at is null or heartbeat_at < clock_timestamp() - ${HEARTBEAT_STALE_MS} * interval '1 millisecond')`)
+            .executeTakeFirst()
+          if (retired.numUpdatedRows > 0) continue
+        }
 
-      if (elapsed > HEARTBEAT_STALE_MS) {
-        if (!options?.reclaimStale) continue
-        const retired = await db
-          .updateTable('entity_index_jobs' as any)
-          .set({ finished_at: sql`now()` } as any)
-          .where('id' as any, '=', job.id)
-          .where('status', '=', job.status)
-          .where('finished_at', 'is', null)
-          .where(sql<boolean>`(heartbeat_at is null or heartbeat_at < clock_timestamp() - ${HEARTBEAT_STALE_MS} * interval '1 millisecond')`)
-          .executeTakeFirst()
-        if (retired.numUpdatedRows > 0) continue
+        // started_at comes as string from Kysely, convert if needed
+        const startedAtStr = job.started_at
+          ? (typeof job.started_at === 'string' ? job.started_at : new Date(job.started_at).toISOString())
+          : new Date().toISOString()
+
+        const result = {
+          type: lockType,
+          action: job.status && !isManagedReindex(job.status) ? job.status : 'reindexing',
+          startedAt: startedAtStr,
+          tenantId,
+          organizationId: job.organization_id ?? null,
+          processedCount: job.processed_count ?? null,
+          totalCount: job.total_count ?? null,
+        }
+        return result
       }
-
-      // started_at comes as string from Kysely, convert if needed
-      const startedAtStr = job.started_at
-        ? (typeof job.started_at === 'string' ? job.started_at : new Date(job.started_at).toISOString())
-        : new Date().toISOString()
-
-      const result = {
-        type: lockType,
-        action: job.status && !isManagedReindex(job.status) ? job.status : 'reindexing',
-        startedAt: startedAtStr,
-        tenantId,
-        organizationId: job.organization_id ?? null,
-        processedCount: job.processed_count ?? null,
-        totalCount: job.total_count ?? null,
-      }
-      return result
     } catch (error) {
       if (options?.reclaimStale) throw error
       continue

@@ -194,6 +194,18 @@ describe('directory.organizations replay refuses to write a parent cycle', () =>
     expect(parentOf(rows, ORG_C)).toBe(ORG_B)
   })
 
+  it.each([ORG_P, null])('allows a target-scoped actor to undo only a rename after moving to %s', async (parentId) => {
+    const target = makeRow(ORG_A, parentId, { name: 'Renamed' })
+    const rows = [target, makeRow(ORG_P, null), makeRow(ORG_B, null)]
+    const before = makeSnapshot(ORG_A, ORG_B)
+    const ctx = makeCtx(rows)
+    ctx.organizationScope = { tenantId: TENANT_ID, allowedIds: [ORG_A], filterIds: [ORG_A], selectedId: ORG_A }
+    const handler = commandRegistry.get('directory.organizations.update') as CommandHandler
+    await handler.undo!({ input: {}, ctx, logEntry: logEntry({ before, after: { ...before, name: 'Renamed' } }) })
+    expect(target.name).toBe(before.name)
+    expect(target.parentId).toBe(parentId)
+  })
+
   it('refuses to undo a reparent when the same child has since moved again', async () => {
     const rows = [makeRow(ORG_A, null), makeRow(ORG_C, ORG_B), makeRow(ORG_B, null)]
     const entry = logEntry({

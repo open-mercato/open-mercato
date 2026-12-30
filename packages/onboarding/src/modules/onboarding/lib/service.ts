@@ -5,7 +5,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { OnboardingRequest } from '../data/entities'
 import type { OnboardingStartInput } from '../data/validators'
-import { ONBOARDING_PROCESSING_LOCK_MS } from './provisioning-lease'
+import { ONBOARDING_PROCESSING_LOCK_MS, PROVISIONING_LEASE_STALE_MS, ProvisioningLeaseLostError, startProvisioningLeaseHeartbeat } from './provisioning-lease'
 
 export type OnboardingTermsSnapshot = {
   termsDocumentId: string | null
@@ -265,22 +265,61 @@ export class OnboardingService {
   }
 
   async deliverReadyEmailOnce(request: OnboardingRequest, deliver: (current: OnboardingRequest) => Promise<void>) {
-    return this.em.transactional(async (transaction) => {
-      const current = await findOneWithDecryption(transaction, OnboardingRequest, {
-        id: request.id,
-        tokenHash: request.tokenHash,
-        tenantId: request.tenantId,
-        organizationId: request.organizationId,
-        status: 'completed',
-        preparationCompletedAt: { $ne: null },
-        readyEmailSentAt: null,
-        deletedAt: null,
-      }, { lockMode: LockMode.PESSIMISTIC_PARTIAL_WRITE, refresh: true })
+    const binding = {
+      id: request.id,
+      tokenHash: request.tokenHash,
+      tenantId: request.tenantId,
+      organizationId: request.organizationId,
+      status: 'completed' as const,
+      preparationCompletedAt: { $ne: null },
+      readyEmailSentAt: null,
+      deletedAt: null,
+    }
+    const claimedAt = new Date()
+    const claimed = await this.em.nativeUpdate(OnboardingRequest, {
+      ...binding,
+      $or: [
+        { processingStartedAt: null },
+        { processingStartedAt: { $lt: new Date(claimedAt.getTime() - PROVISIONING_LEASE_STALE_MS) } },
+      ],
+    }, { processingStartedAt: claimedAt, updatedAt: claimedAt })
+    if (!claimed) return false
+
+    const leaseEm = this.em.fork()
+    const lease = startProvisioningLeaseHeartbeat({
+      renewProcessing: async (_requestId, expected, renewedAt) => {
+        const renewed = await leaseEm.nativeUpdate(OnboardingRequest, {
+          ...binding, processingStartedAt: expected,
+        }, { processingStartedAt: renewedAt, updatedAt: renewedAt })
+        return renewed > 0
+      },
+    }, request.id, claimedAt)
+    let completed = false
+    try {
+      const current = await findOneWithDecryption(leaseEm, OnboardingRequest, {
+        ...binding, processingStartedAt: claimedAt,
+      }, { refresh: true })
       if (!current) return false
+      lease.assertHeld()
       await deliver(current)
-      await new OnboardingService(transaction).markReadyEmailSent(current, new Date())
+      const heldSince = await lease.release()
+      if (!heldSince) throw new ProvisioningLeaseLostError()
+      const sentAt = new Date()
+      const marked = await this.em.nativeUpdate(OnboardingRequest, {
+        ...binding, processingStartedAt: heldSince,
+      }, { readyEmailSentAt: sentAt, processingStartedAt: null, updatedAt: sentAt })
+      if (!marked) throw new ProvisioningLeaseLostError()
+      completed = true
+      request.readyEmailSentAt = sentAt
       return true
-    })
+    } finally {
+      const heldSince = await lease.release()
+      if (!completed && heldSince) {
+        await this.em.nativeUpdate(OnboardingRequest, {
+          ...binding, processingStartedAt: heldSince,
+        }, { processingStartedAt: null, updatedAt: new Date() })
+      }
+    }
   }
 
   async markReadyEmailSent(request: OnboardingRequest, sentAt: Date) {

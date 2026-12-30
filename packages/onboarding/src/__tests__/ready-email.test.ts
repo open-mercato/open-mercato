@@ -2,10 +2,9 @@ jest.mock('../modules/onboarding/lib/tenant-continuation', () => ({
   ...jest.requireActual('../modules/onboarding/lib/tenant-continuation'),
   hasPersistedWorkspace: jest.fn(async () => true),
 }))
-import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { OnboardingRequest } from '../modules/onboarding/data/entities'
 
-let locked = false
 const sendEmailMock = jest.fn().mockResolvedValue(undefined)
 const findByIdMock = jest.fn()
 const markReadyEmailSentMock = jest.fn().mockResolvedValue(undefined)
@@ -14,28 +13,32 @@ const workspaceReadyEmailMock = jest.fn().mockReturnValue(null)
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn().mockResolvedValue({
     dispose: jest.fn(async () => {}),
-    resolve: () => ({
-      findOne: findByIdMock,
-      transactional: async (run: (transaction: EntityManager) => Promise<boolean>) => {
-        let acquired = false
-        const transaction = {
-          findOne: async (_entity: unknown, _where: unknown, options: { lockMode: LockMode }) => {
-            if (options.lockMode === LockMode.PESSIMISTIC_PARTIAL_WRITE) {
-              if (locked) return null
-              locked = true
-              acquired = true
+    resolve: () => {
+      const em = {
+        findOne: findByIdMock,
+        fork: () => em as unknown as EntityManager,
+        nativeUpdate: async (_entity: unknown, where: Record<string, unknown>, changes: Record<string, unknown>) => {
+          const request = await findByIdMock()
+          if (!request) return 0
+          const matches = (filter: Record<string, unknown>): boolean => Object.entries(filter).every(([key, expected]) => {
+            if (key === '$or') return (expected as Record<string, unknown>[]).some(matches)
+            const actual = request[key] ?? null
+            if (expected !== null && typeof expected === 'object' && !(expected instanceof Date)) {
+              if ('$ne' in expected) return actual !== expected.$ne
+              if ('$lt' in expected) return actual instanceof Date && expected.$lt instanceof Date && actual < expected.$lt
             }
-            return findByIdMock()
-          },
-          flush: markReadyEmailSentMock,
-        }
-        try {
-          return await run(transaction as unknown as EntityManager)
-        } finally {
-          if (acquired) locked = false
-        }
-      },
-    }),
+            return actual instanceof Date && expected instanceof Date
+              ? actual.getTime() === expected.getTime()
+              : actual === (expected ?? null)
+          })
+          if (!matches(where)) return 0
+          if (changes.readyEmailSentAt instanceof Date) await markReadyEmailSentMock()
+          Object.assign(request, changes)
+          return 1
+        },
+      }
+      return em
+    },
   }),
 }))
 
@@ -73,6 +76,8 @@ function makeReadyRequest(overrides: Record<string, unknown> = {}) {
     tenantId: 'tenant-uuid',
     organizationId: 'organization-uuid',
     readyEmailSentAt: null,
+    processingStartedAt: null,
+    deletedAt: null,
     ...overrides,
   })
 }

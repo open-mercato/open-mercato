@@ -108,3 +108,18 @@ describe('setReindexLockTotal', () => {
     expect(queries[2].parameters).toEqual([17, 'search:reindex:fulltext', 'tenant', 'org', 'reindexing:current'])
   })
 })
+
+
+describe('sibling organization reindex locks', () => {
+  it.each([false, true])('retains the live lock when the stale sibling comes first=%s', async (staleFirst) => {
+    const { queries, db } = recordingDatabase()
+    const stale = { id: 'stale', status: 'reindexing:old', organization_id: 'old-org', heartbeat_at: new Date(0) }
+    const live = { id: 'live', status: 'reindexing:new', organization_id: 'live-org', heartbeat_at: new Date() }
+    const connection = db.withPlugin({
+      transformQuery: ({ node }) => node,
+      transformResult: async () => ({ rows: staleFirst ? [stale, live] : [live, stale] }),
+    })
+    expect(await getReindexLockStatus(connection, 'tenant', { type: 'vector' })).toMatchObject({ organizationId: 'live-org' })
+    expect(queries[0].sql).toContain('partition_index is null and partition_count is null')
+  })
+})

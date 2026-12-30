@@ -1166,7 +1166,11 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
         const childSnapshots = (before.childParents ?? []).filter(({ childId, parentId }) =>
           !expectedParents || (expectedParents.has(childId) && expectedParents.get(childId) !== parentId),
         )
-        await assertOrganizationReplayAccess(em, ctx, before, tenantId, before.parentId, childSnapshots)
+        const fields = ['name', 'slug', 'logoUrl', 'logoPreserveAspectRatio', 'isActive', 'parentId'] as const
+        const changedFields = fields.filter((field) => before[field] !== undefined && before[field] !== after?.[field])
+        const currentRow = locked.find((organization) => organization.id === before.id)
+        const targetParentId = changedFields.includes('parentId') ? before.parentId : (currentRow ? currentRow.parentId ?? null : before.parentId)
+        await assertOrganizationReplayAccess(em, ctx, before, tenantId, targetParentId, childSnapshots)
         const { translate } = await resolveTranslations()
         const stale = () => conflict(translate('directory.organizations.errors.replayStale'))
         const reset = buildCustomFieldResetMap(before.custom, after?.custom)
@@ -1183,8 +1187,6 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
             if (Object.keys(reset).some((key) => Object.hasOwn(later, key))) throw stale()
           }
         }
-        const fields = ['name', 'slug', 'logoUrl', 'logoPreserveAspectRatio', 'isActive', 'parentId'] as const
-        const changedFields = fields.filter((field) => before[field] !== undefined && before[field] !== after?.[field])
         updated = await de.updateOrmEntity({
           entity: Organization,
           where: buildOrganizationUndoTargetFilter(before.id, tenantId),

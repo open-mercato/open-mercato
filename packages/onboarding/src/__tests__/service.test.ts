@@ -553,22 +553,100 @@ describe('OnboardingService', () => {
 })
 
 describe('deferred preparation lifecycle binding', () => {
-  it('locks only an unsent, ready request in the same workspace and skips an already claimed row', async () => {
-    const request = makeRequest({ tenantId: 'tenant', organizationId: 'org', status: 'completed', preparationCompletedAt: new Date() })
-    const em = createMockEm()
-    const service = new OnboardingService(em)
-    const deliver = jest.fn().mockResolvedValue(undefined)
-    await expect(service.deliverReadyEmailOnce(request, deliver)).resolves.toBe(false)
-    expect(deliver).not.toHaveBeenCalled()
-    expect(em.findOne).toHaveBeenCalledWith(OnboardingRequest, {
-      id: request.id, tokenHash: request.tokenHash, tenantId: 'tenant', organizationId: 'org',
-      status: 'completed', preparationCompletedAt: { $ne: null }, readyEmailSentAt: null, deletedAt: null,
-    }, expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_PARTIAL_WRITE }))
-    em.findOne.mockResolvedValue(request)
-    deliver.mockRejectedValueOnce(new Error('delivery failed'))
+  function readyRequest() {
+    return makeRequest({ tenantId: 'tenant', organizationId: 'org', status: 'completed', preparationCompletedAt: new Date() })
+  }
+
+  function readyEmailManager(request: OnboardingRequest) {
+    const matches = (where: Record<string, unknown>): boolean => Object.entries(where).every(([key, expected]) => {
+      if (key === '$or') return (expected as Record<string, unknown>[]).some(matches)
+      const actual = (request as unknown as Record<string, unknown>)[key] ?? null
+      if (expected !== null && typeof expected === 'object' && !(expected instanceof Date)) {
+        if ('$ne' in expected) return !sameValue(actual, expected.$ne)
+        if ('$lt' in expected) return actual instanceof Date && expected.$lt instanceof Date && actual < expected.$lt
+      }
+      return sameValue(actual, expected)
+    })
+    const em = {
+      nativeUpdate: jest.fn(async (_entity: unknown, where: Record<string, unknown>, changes: Record<string, unknown>) => {
+        if (!matches(where)) return 0
+        Object.assign(request, changes)
+        return 1
+      }),
+      findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => matches(where) ? request : null),
+      fork: jest.fn(),
+      transactional: jest.fn(),
+    }
+    em.fork.mockReturnValue(em)
+    return em
+  }
+
+  it('claims a ready email without holding a transaction while delivery waits and rejects a duplicate sender', async () => {
+    const request = readyRequest()
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const entered = Promise.withResolvers<void>()
+    const delivery = Promise.withResolvers<void>()
+    const deliver = jest.fn(async () => { entered.resolve(); await delivery.promise })
+    const pending = service.deliverReadyEmailOnce(request, deliver)
+    await entered.promise
+    try {
+      expect(request.processingStartedAt).toBeInstanceOf(Date)
+      expect(em.transactional).not.toHaveBeenCalled()
+      expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(false)
+      expect(deliver).toHaveBeenCalledTimes(1)
+    } finally {
+      delivery.resolve()
+    }
+    expect(await pending).toBe(true)
+    expect(request.readyEmailSentAt).toBeInstanceOf(Date)
+    expect(request.processingStartedAt).toBeNull()
+    expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(false)
+  })
+
+  it('releases only its own failed delivery claim so a retry can send', async () => {
+    const request = readyRequest()
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const deliver = jest.fn().mockRejectedValueOnce(new Error('delivery failed')).mockResolvedValue(undefined)
     await expect(service.deliverReadyEmailOnce(request, deliver)).rejects.toThrow('delivery failed')
+    expect(request.processingStartedAt).toBeNull()
     expect(request.readyEmailSentAt).toBeNull()
-    await expect(service.deliverReadyEmailOnce(request, deliver)).resolves.toBe(true)
+    expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(true)
+  })
+
+  it('reclaims a crashed stale delivery and preserves a replacement claim after ownership loss', async () => {
+    const request = readyRequest()
+    request.processingStartedAt = new Date(0)
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const replacement = new Date(Date.now() + 10_000)
+    await expect(service.deliverReadyEmailOnce(request, async () => {
+      request.processingStartedAt = replacement
+    })).rejects.toThrow('PROVISIONING_LEASE_LOST')
+    expect(request.processingStartedAt).toBe(replacement)
+    expect(request.readyEmailSentAt).toBeNull()
+  })
+
+  it('renews a slow delivery so another caller cannot reclaim it after the stale window', async () => {
+    jest.useFakeTimers()
+    const request = readyRequest()
+    const em = readyEmailManager(request)
+    const service = new OnboardingService(em as unknown as EntityManager)
+    const entered = Promise.withResolvers<void>()
+    const delivery = Promise.withResolvers<void>()
+    const deliver = jest.fn(async () => { entered.resolve(); await delivery.promise })
+    const pending = service.deliverReadyEmailOnce(request, deliver)
+    try {
+      await entered.promise
+      await jest.advanceTimersByTimeAsync(70_000)
+      expect(await service.deliverReadyEmailOnce(request, deliver)).toBe(false)
+      expect(deliver).toHaveBeenCalledTimes(1)
+    } finally {
+      delivery.resolve()
+      await pending
+      jest.useRealTimers()
+    }
     expect(request.readyEmailSentAt).toBeInstanceOf(Date)
   })
 

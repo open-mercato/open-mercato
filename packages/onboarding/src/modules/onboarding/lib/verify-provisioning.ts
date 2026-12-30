@@ -198,8 +198,13 @@ async function awaitWorkspaceBinding(em: EntityManager, request: OnboardingReque
   for (let attempt = 0; attempt < 20; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 500))
     const current = await service.findById(request.id)
-    if (!current || current.deletedAt || current.tokenHash !== request.tokenHash
-      || (current.status !== 'completed' && (current.status !== 'processing' || current.expiresAt <= new Date()))) {
+    if (!current || current.deletedAt || current.tokenHash !== request.tokenHash) {
+      return { kind: 'invalid' } as const
+    }
+    if (current.status === 'pending' && current.expiresAt > new Date() && !current.tenantId) {
+      return { kind: 'preparing', tenantId: null, requestId: request.id } as const
+    }
+    if (current.status !== 'completed' && (current.status !== 'processing' || current.expiresAt <= new Date())) {
       return { kind: 'invalid' } as const
     }
     if (!current.tenantId) continue

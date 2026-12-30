@@ -35,13 +35,17 @@ jest.mock('@open-mercato/shared/lib/indexers/status-log', () => ({
 }))
 
 let activeGeneration = 'reindexing:active'
+let mockTransactionDepth = 0
 const mockSetReindexLockTotal = jest.fn(async (_db, _tenantId, _type, totalCount) => ({ totalCount, processedCount: 0 }))
 const mockGetReindexLockStatus = jest.fn().mockResolvedValue(null)
 const mockAcquireReindexLock = jest.fn().mockResolvedValue({ acquired: true })
 const mockClearReindexLock = jest.fn().mockResolvedValue(undefined)
 jest.mock('../../lib/reindex-lock', () => ({
   ...jest.requireActual('../../lib/reindex-lock'),
-  withReindexTransaction: async (em, _tenantId, _type, callback) => callback(em),
+  withReindexTransaction: async (em, _tenantId, _type, callback) => {
+    mockTransactionDepth += 1
+    try { return await callback(em) } finally { mockTransactionDepth -= 1 }
+  },
   getActiveReindexLock: async () => activeGeneration,
   setReindexLockTotal: (...args: unknown[]) => mockSetReindexLockTotal(...args),
   updateReindexProgress: async () => ({ processedCount: 0, totalCount: null }),
@@ -93,6 +97,17 @@ describe('POST /api/search/embeddings/reindex', () => {
     expect(mockCancelReindexProgress).not.toHaveBeenCalled()
   })
 
+  test('honors a superadmin selected organization instead of rejecting its JWT home mismatch', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant', orgId: 'home', sub: 'user', isSuperAdmin: true })
+    mockResolveOrganizationScope.mockResolvedValueOnce({ tenantId: 'tenant', selectedId: 'selected', filterIds: null, allowedIds: null })
+    mockGetReindexLockStatus.mockResolvedValueOnce({ type: 'vector', organizationId: 'selected', startedAt: new Date().toISOString() })
+    const services: Record<string, unknown> = { em: { getKysely: () => ({}) }, rbacService: {} }
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => services[name], dispose: jest.fn() })
+    const response = await vectorReindexPost(new Request('http://localhost/api/search/embeddings/reindex', { method: 'POST' }))
+    expect(response.status).toBe(409)
+    expect(mockGetReindexLockStatus).toHaveBeenCalled()
+  })
+
   test('does not disclose another organization’s progress in lock conflicts', async () => {
     mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant', orgId: 'home', sub: 'user' })
     mockResolveOrganizationScope.mockResolvedValueOnce({ tenantId: 'tenant', selectedId: 'selected', filterIds: ['selected'] })
@@ -129,6 +144,24 @@ describe('POST /api/search/embeddings/reindex', () => {
     expect(updateProgress).toHaveBeenCalledWith('progress-1', { processedCount: 1, totalCount }, expect.anything())
     expect(mockCompleteReindexProgress).toHaveBeenCalledTimes(totalCount === 1 ? 1 : 0)
     expect(mockClearReindexLock).toHaveBeenCalledTimes(totalCount === 1 ? 1 : 0)
+  })
+
+  test('serializes the failed-progress write with concurrent cancellation', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({ tenantId: 'tenant', orgId: 'org', sub: 'user' })
+    const indexer = { reindexEntityToVector: jest.fn().mockRejectedValue(new Error('index unavailable')) }
+    const services: Record<string, unknown> = {
+      em: { getKysely: () => ({}) }, rbacService: {}, searchIndexer: indexer,
+      progressService: { updateProgress: jest.fn() },
+    }
+    mockResolveOrganizationScope.mockResolvedValueOnce({ tenantId: 'tenant', selectedId: 'org', filterIds: ['org'] })
+    mockCreateRequestContainer.mockResolvedValue({ resolve: (name: string) => services[name], dispose: jest.fn() })
+    mockFailReindexProgress.mockImplementationOnce(async () => { expect(mockTransactionDepth).toBe(1) })
+    const response = await vectorReindexPost(new Request('http://localhost/api/search/embeddings/reindex', {
+      method: 'POST', body: JSON.stringify({ entityId: 'catalog:catalog_product_variant' }),
+    }))
+    expect(response.status).toBe(500)
+    expect(mockFailReindexProgress).toHaveBeenCalledTimes(1)
+    expect(mockTransactionDepth).toBe(0)
   })
 
   test('uses the selected organization for indexing, progress, and lock cleanup when no jobs are queued', async () => {

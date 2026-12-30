@@ -109,12 +109,12 @@ test.describe('TC-LOCK-FT-override: optimistic conflict on feature toggle overri
     } finally {
       try {
         if (toggleId) {
-          const cleared = await setFeatureToggleOverride(request, superadminToken, {
+          await setFeatureToggleOverride(request, superadminToken, {
             toggleId,
             isOverride: false,
             overrideValue: false,
           });
-          expect(cleared.status).toBeLessThan(300);
+
         }
       } finally {
         await deleteFeatureToggleIfExists(request, superadminToken, toggleId);

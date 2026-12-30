@@ -359,6 +359,29 @@ describe('onboarding verify provisioning lease', () => {
     expect(events).toEqual(['seedDefaults:start', 'seedDefaults:end', 'markCompleted', 'runDeferredProvisioning'])
   })
 
+  it('keeps a concurrent confirmation retryable after the first request resets processing to pending', async () => {
+    Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
+    const duplicate = POST(verifyConfirmRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    Object.assign(row, { status: 'pending', processingStartedAt: null, tenantId: null })
+    await jest.advanceTimersByTimeAsync(500)
+    const response = await duplicate
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'processing' })
+    expect(row.status).toBe('pending')
+  })
+
+  it('keeps the concurrent redirect token after processing resets to pending', async () => {
+    Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
+    const duplicate = GET(verifyRedirectRequest())
+    await jest.advanceTimersByTimeAsync(100)
+    Object.assign(row, { status: 'pending', processingStartedAt: null, tenantId: null })
+    await jest.advanceTimersByTimeAsync(500)
+    const response = await duplicate
+    expect(response.headers.get('location')).toBe(`https://app.example.com/onboarding/verify?token=${TOKEN}`)
+    expect(row.status).toBe('pending')
+  })
+
   it('keeps the confirmation form retryable if the workspace remains unbound', async () => {
     Object.assign(row, { status: 'processing', processingStartedAt: new Date() })
     const duplicate = POST(verifyConfirmRequest())

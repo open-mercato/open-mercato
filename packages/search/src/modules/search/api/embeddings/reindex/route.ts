@@ -319,15 +319,15 @@ async function runVectorReindex(
       stack: error instanceof Error ? error.stack : undefined,
       status,
     })
-    await failReindexProgress({
-      em,
+    await withinRun((transaction) => failReindexProgress({
+      em: transaction,
       progressService,
       type: 'vector',
       tenantId,
       organizationId,
       progressJobId,
       errorMessage: error instanceof Error ? error.message : 'Vector reindex failed',
-    })
+    }))
     return NextResponse.json(
       { error: t('search.api.errors.reindexFailed', 'Vector reindex failed. Please try again or contact support.') },
       { status: status >= 400 ? status : 500 }

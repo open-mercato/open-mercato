@@ -60,6 +60,13 @@ function deliverSignal<Result>(name: string, send: () => Result, output: Pick<Lo
     try {
       output.warn(`Telemetry provider ${name} failed`, { err: error as Error })
     } catch {
+      if (output !== logger) {
+        try {
+          logger.warn(`Telemetry provider ${name} failed`, { err: error as Error })
+        } catch {
+          return undefined
+        }
+      }
       return undefined
     }
     return undefined

@@ -2,6 +2,7 @@ import { reportError } from '../index'
 import {
   createLogger,
   resetLoggerExtension,
+  registerLoggerExtension,
   resetLoggerRegistry,
 } from '@open-mercato/shared/lib/logger'
 import {
@@ -352,6 +353,24 @@ describe('reportError scoped local presentation', () => {
     expect(errorLogs(logs)).toHaveLength(1)
     expect(metrics.some(point => point.name === 'om.errors')).toBe(true)
     expect(reported).toHaveLength(1)
+  })
+
+  it('uses the canonical warning logger when both a provider signal and injected warning logger fail', async () => {
+    const { provider } = recordingProvider({ withErrorSink: true, onReportError: () => { throw new Error('provider failed') } })
+    await activate(provider)
+    const warnings: string[] = []
+    const dispose = registerLoggerExtension({ emit: (record) => {
+      if (record.namespace === 'telemetry' && record.level === 'warn') warnings.push(record.message)
+    } })
+    try {
+      reportError(new Error('original'), {
+        module: 'test', code: 'test.operation_failed',
+        logger: { error: jest.fn(), warn: () => { throw new Error('injected logger failed') } },
+      })
+      expect(warnings).toContain('Telemetry provider error sink failed')
+    } finally {
+      dispose()
+    }
   })
 
   it('falls back to canonical logging without losing signals when an injected logger throws', async () => {

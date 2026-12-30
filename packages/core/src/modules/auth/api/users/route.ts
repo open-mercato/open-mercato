@@ -571,6 +571,10 @@ export async function GET(req: Request) {
     { limit, offset: fullExport ? 0 : (page - 1) * pageSize, orderBy: { id: 'ASC' } },
     scope,
   )
+  const exportMaxPages = 1000
+  if (fullExport && count > limit * exportMaxPages) {
+    throw new Error(`[internal] export exceeded ${exportMaxPages} pages; refusing to return a partial export`)
+  }
   const options = { actorTenantId, effectiveTenantId, scopeOrganizationId, includePasswordStatus: !!id && !exportFormat }
   let visibleRows = rows
   if (view) {
@@ -579,7 +583,12 @@ export async function GET(req: Request) {
   }
   const items = await buildUserListItems(em, visibleRows, options)
   let cursor = rows.at(-1)?.id
+  let exportPages = 1
   while (fullExport && cursor && items.length < count) {
+    if (exportPages >= exportMaxPages) {
+      throw new Error(`[internal] export exceeded ${exportMaxPages} pages; refusing to return a partial export`)
+    }
+    exportPages += 1
     const next = await findWithDecryption(
       em,
       User,

@@ -269,6 +269,14 @@ describe('GET /api/auth/users', () => {
     expect(mockLogDataExport).toHaveBeenCalledWith(expect.objectContaining({ format: 'csv', filtered, rowCount: rows }))
   })
 
+  test('refuses an oversized full export before loading related fields or returning partial rows', async () => {
+    mockEm.findAndCount.mockResolvedValueOnce([[{ id: '423e4567-e89b-12d3-a456-000000000001', tenantId }], 100_001])
+    await expect(GET(makeRequest('/api/auth/users?all=true&format=json'))).rejects.toThrow('export exceeded 1000 pages')
+    expect(mockLogDataExport).not.toHaveBeenCalled()
+    expect(mockLogCrudAccess).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
   test('continues a full export past the first batch with the same scope and a stable cursor', async () => {
     const users = Array.from({ length: 101 }, (_, index) => ({
       id: `423e4567-e89b-12d3-a456-${String(index).padStart(12, '0')}`,
