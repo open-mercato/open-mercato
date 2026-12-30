@@ -7,7 +7,6 @@
   "apps/mercato/src/modules/example/api/todos/summary/route.ts": "Example module demo endpoint outside #13899 scope.",
   "packages/ai-assistant/src/modules/ai_assistant/api/mcp-key/route.ts": "Legacy AI assistant MCP key endpoint outside #13899 scope.",
   "packages/calendar-sync/src/modules/calendar_sync/api/setups/retry/route.ts": "Legacy calendar-sync setup retry route outside #13899 scope; uses auth.orgId as org hint.",
-  "packages/channel-discord/src/modules/channel_discord/api/channels/[id]/ai-auto-reply/route.ts": "Legacy Discord channel ai-auto-reply route outside #13899 scope.",
   "packages/content/src/modules/content/api/legal-documents/[id]/publish/route.ts": "Legacy legal documents publish route outside #13899 scope.",
   "packages/content/src/modules/content/api/legal-documents/public-access/route.ts": "Legacy legal documents public-access route outside #13899 scope.",
   "packages/core/src/modules/attachments/api/route.ts": "Legacy attachments route outside #13899 scope.",

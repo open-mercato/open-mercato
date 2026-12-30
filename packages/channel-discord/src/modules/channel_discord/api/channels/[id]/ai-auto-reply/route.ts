@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { withScopedAuthOrg } from '@open-mercato/core/modules/communication_channels/lib/request-org-scope'
 import { validateRouteMutationGuard } from '@open-mercato/core/modules/communication_channels/lib/route-mutation-guard'
 import { CHANNEL_DISCORD_AUTO_REPLY_AGENT_ID } from '../../../../ai-agents'
 import {
@@ -40,6 +41,7 @@ export const metadata = {
 
 type RouteContext = {
   params: Promise<{ id: string }> | { id: string }
+  auth?: AuthContext
 }
 
 function fieldError(field: string, message: string, extra?: Record<string, unknown>): Response {
@@ -79,7 +81,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     return NextResponse.json({ error: 'Invalid channel id' }, { status: 400 })
   }
 
-  const auth = await getAuthFromRequest(req)
+  const auth = context.auth ?? (await getAuthFromRequest(req))
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
@@ -144,11 +146,10 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     return NextResponse.json({ error: 'Invalid channel id' }, { status: 400 })
   }
 
-  const auth = await getAuthFromRequest(req)
+  const auth = context.auth ?? (await getAuthFromRequest(req))
   if (!auth?.sub || !auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
-  const organizationId = (auth as { orgId?: string | null }).orgId ?? null
 
   const rawBody = await req.json().catch(() => null)
   if (rawBody == null || typeof rawBody !== 'object') {
@@ -202,10 +203,11 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     }
   }
 
+  const scopedAuth = withScopedAuthOrg(auth, access.rbacOrganizationId)
   const guard = await validateRouteMutationGuard({
     container,
     req,
-    auth,
+    auth: scopedAuth,
     input: {
       resourceKind: CHANNEL_DISCORD_CHANNEL_RESOURCE_KIND,
       resourceId: id,
@@ -225,6 +227,8 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
       organizationIds: access.organizationIds,
     },
   }
+  const commandOrganizationIds =
+    access.organizationIds ?? (access.rbacOrganizationId ? [access.rbacOrganizationId] : null)
 
   let result: UpdateAiAutoReplyResult
   try {
@@ -234,10 +238,10 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
         input,
         ctx: {
           container,
-          auth: auth as never,
-          organizationScope: null,
-          selectedOrganizationId: organizationId,
-          organizationIds: organizationId ? [organizationId] : null,
+          auth: scopedAuth as never,
+          organizationScope: access.organizationScope ?? null,
+          selectedOrganizationId: access.rbacOrganizationId,
+          organizationIds: commandOrganizationIds,
           request: req,
         },
       },
@@ -247,7 +251,10 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
     // The optimistic-lock guard throws the shared structured 409 so the form's
     // conflict bar renders the same way it does anywhere else in the product.
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(
+        err.body,
+        { status: err.status, ...(err.headers ? { headers: err.headers } : {}) },
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -282,7 +289,9 @@ export const openApi = {
         { status: 200, description: 'Current settings plus the agents this channel may be pointed at' },
         { status: 400, description: 'Invalid channel id' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Forbidden or empty organization scope' },
         { status: 404, description: 'Channel not found, not a Discord channel in scope, or not the caller’s to see' },
+        { status: 422, description: 'Selected organization is no longer available' },
       ],
     },
     PUT: {
@@ -296,8 +305,10 @@ export const openApi = {
             'Invalid payload, AI module absent, agent not eligible, or the auto-reply principal lacks the agent’s required features',
         },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Forbidden or empty organization scope' },
         { status: 404, description: 'Channel not found, or not a Discord channel in this scope' },
         { status: 409, description: 'The channel changed since the form was loaded' },
+        { status: 422, description: 'Selected organization is no longer available' },
       ],
     },
   },

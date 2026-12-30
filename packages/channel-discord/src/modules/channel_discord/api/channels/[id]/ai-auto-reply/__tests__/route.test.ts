@@ -18,6 +18,7 @@
  */
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const selectedOrganizationId = '55555555-5555-4555-8555-555555555555'
 const channelId = '33333333-3333-4333-8333-333333333333'
 const userId = '44444444-4444-4444-8444-444444444444'
 
@@ -307,5 +308,141 @@ describe('GET /channel_discord/channels/{id}/ai-auto-reply — picker data', () 
     expect(body.aiAutoReplyEnabled).toBe(true)
     expect(body.aiAutoReplyLastError).toBe('agent customers.support: agent_features_denied')
     expect(body.aiAutoReplyLastErrorAt).toBe('2026-08-03T10:00:00.000Z')
+  })
+})
+
+describe('GET/PUT /channel_discord/channels/{id}/ai-auto-reply — authorized organization scope', () => {
+  it('passes authorized selected organization scope to principal, mutation guard, and command bus instead of raw home auth.orgId', async () => {
+    const resolvedScope = {
+      tenantId,
+      selectedId: selectedOrganizationId,
+      filterIds: [selectedOrganizationId],
+      allowedIds: [organizationId, selectedOrganizationId],
+    }
+    loadDiscordChannelForRequestMock.mockResolvedValue({
+      channel: { ...channel, organizationId: selectedOrganizationId },
+      organizationScope: resolvedScope,
+      organizationIds: [selectedOrganizationId],
+      rbacOrganizationId: selectedOrganizationId,
+    })
+
+    const req = putRequest({ aiAutoReplyEnabled: true, aiAgentId: PROVIDER_AGENT.id })
+    const response = await PUT(req, context)
+
+    expect(response.status).toBe(200)
+    expect(resolveDiscordAiPrincipalMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: { tenantId, organizationId: selectedOrganizationId },
+      }),
+    )
+    expect(validateRouteMutationGuardMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({
+          sub: userId,
+          tenantId,
+          orgId: selectedOrganizationId,
+        }),
+      }),
+    )
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'channel_discord.channel.update_ai_auto_reply',
+      expect.objectContaining({
+        input: expect.objectContaining({
+          channelId,
+          scope: {
+            tenantId,
+            organizationId: selectedOrganizationId,
+            organizationIds: [selectedOrganizationId],
+          },
+        }),
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({
+            sub: userId,
+            tenantId,
+            orgId: selectedOrganizationId,
+          }),
+          organizationScope: resolvedScope,
+          selectedOrganizationId,
+          organizationIds: [selectedOrganizationId],
+          request: req,
+        }),
+      }),
+    )
+  })
+
+  it('does not leak home auth.orgId to mutation guard or command bus for tenant-wide unrestricted scope', async () => {
+    const resolvedScope = {
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    loadDiscordChannelForRequestMock.mockResolvedValue({
+      channel: { ...channel, organizationId: null },
+      organizationScope: resolvedScope,
+      organizationIds: null,
+      rbacOrganizationId: null,
+    })
+
+    const response = await PUT(putRequest({ aiAutoReplyEnabled: false }), context)
+
+    expect(response.status).toBe(200)
+    expect(validateRouteMutationGuardMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: expect.objectContaining({ orgId: null }),
+      }),
+    )
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'channel_discord.channel.update_ai_auto_reply',
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({ orgId: null }),
+          organizationScope: resolvedScope,
+          selectedOrganizationId: null,
+          organizationIds: null,
+        }),
+      }),
+    )
+  })
+
+  it('forwards 422 invalid selection and 403 forbidden scope responses before touching agents, guard, or command bus', async () => {
+    const invalidSelection = new Response(
+      JSON.stringify({ error: 'Invalid selection', code: 'organization_selection_invalid' }),
+      { status: 422 },
+    )
+    loadDiscordChannelForRequestMock.mockResolvedValueOnce({ response: invalidSelection })
+
+    const putInvalid = await PUT(
+      putRequest({ aiAutoReplyEnabled: true, aiAgentId: PROVIDER_AGENT.id }),
+      context,
+    )
+    expect(putInvalid.status).toBe(422)
+    await expect(putInvalid.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(listDiscordEligibleAgentsMock).not.toHaveBeenCalled()
+    expect(validateRouteMutationGuardMock).not.toHaveBeenCalled()
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+    const forbidden = new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 })
+    loadDiscordChannelForRequestMock.mockResolvedValueOnce({ response: forbidden })
+
+    const getForbidden = await GET(getRequest(), context)
+    expect(getForbidden.status).toBe(403)
+    expect(listDiscordEligibleAgentsMock).not.toHaveBeenCalled()
+    expect(resolveDiscordAiPrincipalMock).not.toHaveBeenCalled()
+  })
+
+  it('prefers dispatcher-provided context.auth over getAuthFromRequest on GET and PUT', async () => {
+    const dispatcherAuth = { sub: userId, tenantId, orgId: organizationId }
+
+    const getRes = await GET(getRequest(), { params: { id: channelId }, auth: dispatcherAuth as never })
+    expect(getRes.status).toBe(200)
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
+
+    const putRes = await PUT(putRequest({ aiAutoReplyEnabled: false }), {
+      params: { id: channelId },
+      auth: dispatcherAuth as never,
+    })
+    expect(putRes.status).toBe(200)
+    expect(getAuthFromRequestMock).not.toHaveBeenCalled()
   })
 })
