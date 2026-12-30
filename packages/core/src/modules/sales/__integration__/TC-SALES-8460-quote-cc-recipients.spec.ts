@@ -33,6 +33,7 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
 
@@ -59,6 +60,7 @@ async function openSendDialog(page: Page): Promise<Locator> {
 }
 
 test.describe('TC-SALES-8460: CC recipients on quote send', () => {
+  useRaisedExternalEmailBudget()
   test('sends with CC, stores the list on the quote and rejects invalid addresses', async ({ request }) => {
     const token = await getAuthToken(request, 'admin')
     const stamp = Date.now()

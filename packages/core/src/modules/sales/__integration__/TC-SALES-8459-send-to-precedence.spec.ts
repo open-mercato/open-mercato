@@ -24,6 +24,7 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
 
@@ -75,6 +76,7 @@ async function saveCustomerCard(page: Page): Promise<void> {
 }
 
 test.describe('TC-SALES-8459: Send to precedence', () => {
+  useRaisedExternalEmailBudget()
   test('the API reports the document address and the quote e-mail goes there', async ({ page, request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')

@@ -5,7 +5,16 @@ import { normalizeQuoteValidityDays } from '../../../lib/quoteValidity'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import {
+  EXTERNAL_EMAIL_BUDGET_SERVICE,
+  type ExternalEmailBudgetService,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -36,12 +45,44 @@ import { formatQuoteValidUntil } from '../../../lib/quoteEmailDates'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+const budgetSubjectSchema = z.string().uuid()
 
-function reportQuoteSendError(error: unknown, code: 'sales.quote_email_failed' | 'sales.quote_send_failed'): void {
+function reportQuoteSendError(
+  error: unknown,
+  code: 'sales.quote_email_failed' | 'sales.quote_send_failed' | 'sales.quote_budget_failed',
+): void {
   try {
     getTelemetryRuntime()?.reportError(error, { module: 'sales', code })
   } catch (reportFailure) {
     logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
+  }
+}
+
+async function reserveQuoteExternalEmailBudget(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  recipients: readonly string[],
+  translate: (key: string, fallback?: string) => string,
+): Promise<Response | null> {
+  const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+  const rawSubject = ctx.auth?.isApiKey ? (ctx.auth.userId ?? ctx.auth.keyId) : ctx.auth?.sub
+  const parsedSubject = budgetSubjectSchema.safeParse(rawSubject)
+  if (!budget || !parsedSubject.success) {
+    return NextResponse.json(
+      { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+      { status: 503 },
+    )
+  }
+
+  try {
+    return await budget.reserve({ tenantId, userId: parsedSubject.data }, recipients)
+  } catch (err) {
+    logger.error('sales.quotes.send externalEmailBudget failed', { err, tenantId })
+    reportQuoteSendError(err, 'sales.quote_budget_failed')
+    return NextResponse.json(
+      { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+      { status: 503 },
+    )
   }
 }
 
@@ -278,7 +319,7 @@ export async function POST(req: Request) {
     const rawAcceptanceToken = crypto.randomUUID()
 
     // Persist send state before delivering a link to the recipients of the committed quote.
-    const { quote, email, cc, recurrence, validUntil } = await em.transactional(async (tx) => {
+    const txResult = await em.transactional(async (tx) => {
       const scope = { tenantId: initialQuote.tenantId, organizationId: initialQuote.organizationId }
       if (!(await lockSalesDocumentRow(tx, 'sales_quotes', initialQuote.id, scope))) {
         throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
@@ -305,6 +346,10 @@ export async function POST(req: Request) {
         const lineCount = await tx.count(SalesQuoteLine, { quote: quote.id, ...scope, deletedAt: null })
         await assertRecurringQuoteConvertible(recurrence, lineCount)
       }
+      const budgetResponse = await reserveQuoteExternalEmailBudget(ctx, quote.tenantId, [email, ...cc], translate)
+      if (budgetResponse) {
+        return { budgetResponse } as const
+      }
       quote.validUntil = validUntil
       quote.acceptanceToken = hashAuthToken(rawAcceptanceToken)
       quote.sentAt = now
@@ -317,8 +362,13 @@ export async function POST(req: Request) {
       quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
       quote.updatedAt = now
       tx.persist(quote)
-      return { quote, email, cc, recurrence, validUntil }
+      return { quote, email, cc, recurrence, validUntil } as const
     })
+
+    if ('budgetResponse' in txResult) {
+      return txResult.budgetResponse
+    }
+    const { quote, email, cc, recurrence, validUntil } = txResult
 
     // Started alongside delivery instead of ahead of it: the primary e-mail never waits on
     // the cache backend, and a failed delivery still leaves the list flush under way.
@@ -425,6 +475,8 @@ export const openApi: OpenApiRouteDoc = {
           schema: recurringQuoteConversionErrorSchema,
         },
         { status: 423, description: 'Record locked', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 429, description: 'External email budget exhausted', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'External email budget unavailable', schema: z.object({ error: z.string() }) },
       ],
     },
   },

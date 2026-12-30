@@ -9,6 +9,7 @@ import {
   deleteDistributionIfExists,
   deleteFormIfExists,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 const polish = JSON.parse(readFileSync(new URL('../i18n/pl.json', import.meta.url), 'utf8')) as Record<string, string>
 
@@ -21,6 +22,7 @@ const polish = JSON.parse(readFileSync(new URL('../i18n/pl.json', import.meta.ur
  * than the route's loading message.
  */
 test.describe('TC-FORMS-UI-011: personal invitation locale', () => {
+  useRaisedExternalEmailBudget()
   test.use({ locale: 'en-US' })
 
   test('renders the runner in the invitation locale and names the tab after the form', async ({ page, request }) => {

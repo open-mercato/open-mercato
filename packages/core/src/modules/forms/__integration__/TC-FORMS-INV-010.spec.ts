@@ -11,6 +11,7 @@ import {
   deleteFormIfExists,
   listInvitations,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 async function capturedInvitationMessages(recipient: string) {
   const path = process.env.OM_TEST_EMAIL_CAPTURE_PATH?.trim() || join(process.cwd(), '.ai', 'qa', 'email-capture.jsonl')
@@ -47,6 +48,7 @@ async function capturedInvitationMessages(recipient: string) {
  * `findWithDecryption` on `FormInvitation`.
  */
 test.describe('TC-FORMS-INV-010: bulk invitation creation', () => {
+  useRaisedExternalEmailBudget()
   test('mints one raw token per recipient and never echoes it again', async ({ request }) => {
     test.slow()
 

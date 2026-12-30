@@ -25,11 +25,23 @@
  */
 
 import * as React from 'react'
+import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import {
+  EXTERNAL_EMAIL_BUDGET_SERVICE,
+  type ExternalEmailBudgetService,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
 import { FormInvitation } from '../data/entities'
+
+const logger = createLogger('forms').child({ component: 'invitation-email' })
+const uuidSchema = z.string().uuid()
 
 export const metadata = {
   event: 'forms.invitation.sent',
@@ -52,6 +64,7 @@ type InvitationSentPayload = {
   invitationId: string
   distributionId: string
   source?: 'create' | 'send'
+  budgetReserved?: boolean
 }
 
 type InvitationEmailCopy = {
@@ -86,7 +99,7 @@ function buildInvitationEmailElement(copy: InvitationEmailCopy): React.ReactElem
 /**
  * Persist a delivery error on the invitation row. Best-effort: never throws.
  */
-async function recordInvitationError(
+export async function recordInvitationError(
   em: EntityManager,
   invitation: FormInvitation,
   message: string,
@@ -146,6 +159,8 @@ export async function enqueueInvitationEmail(args: {
       to: email,
       subject: copy.subject,
       react: buildInvitationEmailElement(copy),
+      tenantId: invitation.tenantId,
+      organizationId: invitation.organizationId,
     })
     return true
   } catch (error) {
@@ -179,11 +194,49 @@ export default async function handleInvitationSent(
   )
   if (!invitation) return
 
+  const recipientEmail = invitation.recipientEmail?.trim() ?? null
+  if (recipientEmail && payload.budgetReserved !== true) {
+    const budget = tryResolve<ExternalEmailBudgetService>(ctx.container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    const rawSubject = invitation.createdBy && uuidSchema.safeParse(invitation.createdBy).success
+      ? invitation.createdBy
+      : uuidSchema.safeParse(tenantId).success
+        ? tenantId
+        : null
+    if (!budget || !rawSubject) {
+      await recordInvitationError(em, invitation, 'external email budget unavailable')
+      return
+    }
+    let budgetResponse: Response | null
+    try {
+      budgetResponse = await budget.reserve({ tenantId, userId: rawSubject }, recipientEmail)
+    } catch (error) {
+      logger.error('forms.invitation-email.externalEmailBudget failed', { err: error, invitationId: invitation.id })
+      try {
+        getTelemetryRuntime()?.reportError(error, {
+          module: 'forms',
+          code: 'forms.invitation_email_budget_failed',
+        })
+      } catch (reportError) {
+        logger.warn('forms.invitation-email.externalEmailBudget report failed', { err: reportError })
+      }
+      await recordInvitationError(em, invitation, 'external email budget unavailable')
+      return
+    }
+    if (budgetResponse) {
+      const body = await readJsonSafe<Record<string, unknown>>(budgetResponse.clone(), {})
+      const errorMessage = typeof body?.error === 'string' && body.error.trim().length > 0
+        ? body.error.trim()
+        : `external email budget rejected (${budgetResponse.status})`
+      await recordInvitationError(em, invitation, errorMessage)
+      return
+    }
+  }
+
   // Resend path: the raw token is unrecoverable, so no fresh link is built.
   await enqueueInvitationEmail({
     em,
     invitation,
-    recipientEmail: invitation.recipientEmail ?? null,
+    recipientEmail,
     link: null,
   })
 }

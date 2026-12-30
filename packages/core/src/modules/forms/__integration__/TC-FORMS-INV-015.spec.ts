@@ -26,6 +26,7 @@ import {
   uniqueClientIp,
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 /**
  * TC-FORMS-INV-015: revoking an invitation ends the access tokens already minted for it.
@@ -70,6 +71,7 @@ async function expectUnauthorized(label: string, response: { status(): number; t
 }
 
 test.describe('TC-FORMS-INV-015: revoked invitations end issued access tokens', () => {
+  useRaisedExternalEmailBudget()
   test('old and refreshed tokens are refused on every public route after revoke', async ({ request }) => {
     test.setTimeout(240_000)
 

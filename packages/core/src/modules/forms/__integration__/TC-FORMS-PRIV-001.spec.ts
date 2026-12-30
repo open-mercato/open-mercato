@@ -24,6 +24,7 @@ import {
   uniqueClientIp,
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 type ErasurePreviewResponse = {
   canApply: boolean
@@ -283,6 +284,7 @@ async function cleanupFormsOrgData(args: {
 }
 
 test.describe('TC-FORMS-PRIV-001: Forms mixed-subject erasure fallback and fail-closed API regression', () => {
+  useRaisedExternalEmailBudget()
   test('public/start and portal paths: strict hard_delete refuses with fallback option; approved fallback anonymizes public/start, hard-deletes portal, preserves admin audit and control', async ({
     request,
   }) => {

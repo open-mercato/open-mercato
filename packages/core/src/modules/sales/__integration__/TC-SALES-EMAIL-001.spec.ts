@@ -21,10 +21,13 @@ import {
   seedSystemEmailChannel,
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 export const integrationMeta = {
   dependsOnModules: ['customers'],
 }
+
+useRaisedExternalEmailBudget()
 
 function extractQuoteToken(body: unknown): string {
   const text = String(body ?? '')

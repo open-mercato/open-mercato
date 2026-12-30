@@ -12,7 +12,10 @@ import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } fr
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { createOrganizationInDb, deleteOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { seedSystemEmailChannel, deleteChannelIfExists } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 import type { QuoteValiditySettings } from '../data/validators'
+
+useRaisedExternalEmailBudget()
 
 const settingsPath = '/api/sales/settings/quote-validity'
 const versionHeader = 'x-om-ext-optimistic-lock-expected-updated-at'

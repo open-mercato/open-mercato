@@ -18,6 +18,7 @@ import {
   uniqueClientIp,
   waitForAutosaveWindow,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/modules/messages/__integration__/scheduledSendFixtures'
 
 /**
  * TC-FORMS-INV-011: a personal invitation token is redeemable end to end, and the
@@ -30,6 +31,7 @@ import {
  * the link can call it — so it must not echo the recipient's email or name.
  */
 test.describe('TC-FORMS-INV-011: invitation redemption end to end', () => {
+  useRaisedExternalEmailBudget()
   test('resolves the token, starts, autosaves, submits and advances the invitation status', async ({ request }) => {
     test.setTimeout(180_000)
 
