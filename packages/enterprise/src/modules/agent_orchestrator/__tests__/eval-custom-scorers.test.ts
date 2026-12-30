@@ -519,4 +519,32 @@ describe('custom eval scorer registry API', () => {
     const removedBody = (await removedResponse.json()) as { scorers: Array<{ scorerKey: string }> }
     expect(removedBody.scorers.some((entry) => entry.scorerKey === 'contracts.min_findings')).toBe(false)
   })
+
+  it('list_recall skips with invalidConfig when source is expected with a wildcard path missing or non-array in expected, while passing on genuine empty array', () => {
+    const missing = runScorer(
+      'list_recall',
+      runView({ output: { findings: [] } }),
+      { other: [] },
+      { source: 'expected', path: 'findings[*].clauseId' },
+    )
+    expect(missing.passed).toBeNull()
+    expect(missing.evidence).toMatchObject({ reason: SKIP_REASON.invalidConfig })
+
+    const nonArray = runScorer(
+      'list_recall',
+      runView({ output: { findings: [] } }),
+      { findings: 'not-an-array' },
+      { source: 'expected', path: 'findings[*].clauseId' },
+    )
+    expect(nonArray.passed).toBeNull()
+    expect(nonArray.evidence).toMatchObject({ reason: SKIP_REASON.invalidConfig })
+
+    const genuineEmpty = runScorer(
+      'list_recall',
+      runView({ output: { findings: [] } }),
+      { findings: [] },
+      { source: 'expected', path: 'findings[*].clauseId' },
+    )
+    expect(genuineEmpty).toMatchObject({ passed: true, score: 1 })
+  })
 })

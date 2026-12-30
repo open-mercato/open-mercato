@@ -529,4 +529,85 @@ describe('replayed judge linkage', () => {
       score: 0.25,
     })
   })
+
+  it('fails closed (status error) when judgeMayGate is true and the judge throws', async () => {
+    const { em, storeFor } = createFakeEm(
+      new Map<unknown, Row[]>([
+        [AgentRun, [agentRun('run-1')]],
+        [AgentEvalAssertion, [judgeAssertion('faithfulness', 'gate')]],
+        [AgentEvalSuiteRun, [{ id: 'suite-1', ...SCOPE, judgeMayGate: true }]],
+        [AgentEvalCaseRun, [{ ...caseRun('cr-1', 'suite-1', 'pending'), evalCaseId: 'case-1', trialIndex: 0 }]],
+        [
+          AgentEvalCase,
+          [{ id: 'case-1', ...SCOPE, deletedAt: null, agentDefinitionId: 'agent-a', input: { question: 'q' }, expected: null, assertions: null }],
+        ],
+      ]),
+    )
+    const providerError = new Error('decrypted prompt secret must not leak')
+    providerError.name = 'APICallError'
+    mockModelJudge.mockRejectedValue(providerError)
+    const runtime = {
+      run: jest.fn(async (_agentId: string, _input: unknown, ctx: { onRunPersisted?: (runId: string) => void }) => {
+        ctx.onRunPersisted?.('run-1')
+        return {}
+      }),
+    }
+    const container = { resolve: (name: string) => (name === 'em' ? em : runtime) } as unknown as AwilixContainer
+
+    const outcome = await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+
+    expect(outcome).toEqual({ caseRunId: 'cr-1', status: 'error', passed: false, score: null })
+    expect(storeFor(AgentEvalCaseRun)[0]).toMatchObject({
+      status: 'error',
+      passed: false,
+      score: null,
+      errorMessage: '[internal] llm_judge_failed: APICallError',
+    })
+    expect(String(storeFor(AgentEvalCaseRun)[0].errorMessage)).not.toContain('decrypted prompt secret')
+  })
+
+  it('keeps best-effort warn behavior when judgeMayGate is false and the judge throws', async () => {
+    const { em, storeFor } = createFakeEm(
+      new Map<unknown, Row[]>([
+        [AgentRun, [agentRun('run-1')]],
+        [
+          AgentEvalAssertion,
+          [
+            {
+              id: 'det-1',
+              ...SCOPE,
+              key: 'non_empty',
+              type: 'deterministic',
+              scorerKey: 'output_present',
+              severity: 'gate',
+              appliesTo: 'agent-a',
+              enabled: true,
+              deletedAt: null,
+              config: {},
+            },
+            judgeAssertion('faithfulness', 'gate'),
+          ],
+        ],
+        [AgentEvalSuiteRun, [{ id: 'suite-1', ...SCOPE, judgeMayGate: false }]],
+        [AgentEvalCaseRun, [{ ...caseRun('cr-1', 'suite-1', 'pending'), evalCaseId: 'case-1', trialIndex: 0 }]],
+        [
+          AgentEvalCase,
+          [{ id: 'case-1', ...SCOPE, deletedAt: null, agentDefinitionId: 'agent-a', input: { question: 'q' }, expected: null, assertions: null }],
+        ],
+      ]),
+    )
+    mockModelJudge.mockRejectedValue(new Error('transient rate limit'))
+    const runtime = {
+      run: jest.fn(async (_agentId: string, _input: unknown, ctx: { onRunPersisted?: (runId: string) => void }) => {
+        ctx.onRunPersisted?.('run-1')
+        return {}
+      }),
+    }
+    const container = { resolve: (name: string) => (name === 'em' ? em : runtime) } as unknown as AwilixContainer
+
+    const outcome = await executeCaseRun(container, 'cr-1', SCOPE, 'user-1')
+
+    expect(outcome).toEqual({ caseRunId: 'cr-1', status: 'passed', passed: true, score: 1 })
+    expect(storeFor(AgentEvalCaseRun)[0]).toMatchObject({ status: 'passed', passed: true })
+  })
 })

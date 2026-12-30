@@ -94,7 +94,7 @@ export async function POST(req: Request) {
     }
     const rubric = resolution.rubric
     try {
-      const verdict = await createModelJudge(container)({
+      const verdict = await createModelJudge(container, scope)({
         rubric,
         runOutput: run.output,
         expected,

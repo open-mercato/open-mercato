@@ -71,12 +71,12 @@ function withoutAgentRubricText(entries: RubricDescriptor[]): RubricDescriptor[]
  * scope the dispatcher uses); others get the key and title.
  */
 export async function GET(req: Request, ctx?: { auth?: AuthContext | null }) {
+  await ensureAgentRubricsLoaded()
   const scorers = describeScorers()
   const url = new URL(req.url)
   const query = querySchema.safeParse({ agentDefinitionId: url.searchParams.get('agentDefinitionId') ?? undefined })
   const agentId = query.success ? query.data.agentDefinitionId ?? null : null
   if (!agentId) return NextResponse.json({ scorers, rubrics: listRubrics(null) })
-  await ensureAgentRubricsLoaded()
   const rubrics = listRubrics(agentId)
   const visible = rubrics.some((entry) => entry.source === 'agent') && !(await canReadAgentSource(req, ctx?.auth))
     ? withoutAgentRubricText(rubrics)

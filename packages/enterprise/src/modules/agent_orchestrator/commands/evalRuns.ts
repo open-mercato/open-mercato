@@ -397,8 +397,7 @@ const completeEvalRunCommand: CommandHandler<CompleteEvalRunCommandInput, Comple
             // When `minPassScore` is null/omitted no absolute threshold is applied.
             const belowMinPassScore =
               suiteRun.minPassScore != null &&
-              aggregate.passScore !== null &&
-              aggregate.passScore < suiteRun.minPassScore
+              (aggregate.passScore === null || aggregate.passScore < suiteRun.minPassScore)
             suiteRun.outcome = !suiteRun.evalSetVersion
               ? (belowMinPassScore ? 'failed' : 'advisory')
               : comparison.safetyRegressions.length || belowMinPassScore

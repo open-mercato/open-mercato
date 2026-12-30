@@ -6,9 +6,9 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSetSnapshot, AgentEvalSuiteRun } from '../../../data/entities'
+import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../../../data/entities'
 import { evalCaseRunListQuerySchema } from '../../../data/validators'
-import { loadEvalSetSnapshotRef } from '../../../lib/eval/manifest'
+import { loadEvalSetSnapshotFileCaseNames, loadEvalSetSnapshotRef } from '../../../lib/eval/manifest'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -89,24 +89,10 @@ export async function GET(req: Request, ctx: RouteContext) {
   const uniqueCaseIds = [...new Set(caseRuns.map((caseRun) => caseRun.evalCaseId).filter(Boolean))]
   const caseNameById = new Map<string, string | null>()
   if (uniqueCaseIds.length > 0 && evalSet?.source === 'file' && suiteRun.evalSetSnapshotId) {
-    const snapshot = await findOneWithDecryption(
-      em,
-      AgentEvalSetSnapshot,
-      { id: suiteRun.evalSetSnapshotId, ...scope },
-      undefined,
-      scope,
-    )
-    const manifest = snapshot?.manifest
-    const manifestCases =
-      manifest && typeof manifest === 'object' && !Array.isArray(manifest) && Array.isArray((manifest as { cases?: unknown }).cases)
-        ? (manifest as { cases: unknown[] }).cases
-        : []
-    for (const entry of manifestCases) {
-      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
-      const record = entry as { id?: unknown; key?: unknown; name?: unknown }
-      if (typeof record.name !== 'string' || !record.name.trim()) continue
-      if (typeof record.key === 'string' && record.key) caseNameById.set(record.key, record.name)
-      if (typeof record.id === 'string' && record.id) caseNameById.set(record.id, record.name)
+    const manifestCaseNames = await loadEvalSetSnapshotFileCaseNames(em, scope, suiteRun.evalSetSnapshotId)
+    for (const caseId of uniqueCaseIds) {
+      const name = manifestCaseNames.get(caseId)
+      if (name) caseNameById.set(caseId, name)
     }
   } else if (uniqueCaseIds.length > 0 && evalSet?.source !== 'file') {
     const evalCases = await findWithDecryption(

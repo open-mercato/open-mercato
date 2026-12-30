@@ -1081,7 +1081,7 @@
   "agent_orchestrator.evalRuns.detail.judgeDuration": "Czas {value}",
   "agent_orchestrator.evalRuns.detail.judgeMayGate": "Sędzia może blokować",
   "agent_orchestrator.evalRuns.detail.judgeModel": "Sędzia {model}",
-  "agent_orchestrator.evalRuns.detail.judgeSamples": "{count} próbki",
+  "agent_orchestrator.evalRuns.detail.judgeSamples": "Próbki: {count}",
   "agent_orchestrator.evalRuns.detail.judgeTokens": "{input} wej. / {output} wyj. tokenów",
   "agent_orchestrator.evalRuns.detail.judgeTokensWithReasoning": "{input} wej. / {output} wyj. ({reasoning} rozumowanie) tokenów",
   "agent_orchestrator.evalRuns.detail.latency": "Czas odpowiedzi",

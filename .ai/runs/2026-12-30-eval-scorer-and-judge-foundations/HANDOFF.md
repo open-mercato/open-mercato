@@ -23,5 +23,5 @@
 - Database/migration state: stacked migration + `.snapshot-open-mercato.json` + migration unit test committed
 
 ## Worktree
-- Path: /Users/kris/Programming/open-mercato-folder/open-mercato/.ai/cezar/worktrees/c8e6c544-5361-4216-96b4-366a8baafeae
+- Path: `.ai/cezar/worktrees/c8e6c544-5361-4216-96b4-366a8baafeae`
 - Created this run: no

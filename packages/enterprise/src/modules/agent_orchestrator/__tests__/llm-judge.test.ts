@@ -574,4 +574,50 @@ describe('createModelJudge', () => {
     })
     expect(verdict.telemetry?.durationMs).toBeGreaterThanOrEqual(0)
   })
+
+  it('forwards tenant/organization scope to DB price schedule lookup so tenant overrides apply', async () => {
+    mockGenerateObject.mockResolvedValue({
+      object: { reasoning: 'ok', choice: 'PASS' },
+      usage: { inputTokens: 1000, outputTokens: 500 },
+      response: { modelId: 'custom-tenant-judge' },
+    } as never)
+
+    const overrideRow = {
+      id: 'price-override-1',
+      tenantId: SCOPE.tenantId,
+      organizationId: SCOPE.organizationId,
+      provider: 'openai',
+      model: 'custom-tenant-judge',
+      source: 'override',
+      currency: 'USD',
+      effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
+      rules: [
+        { meter: 'input', usdPerMillion: '10.00' },
+        { meter: 'output', usdPerMillion: '20.00' },
+      ],
+      contextWindow: null,
+    }
+    const emFind = jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+      const orClauses = (where.$or as Array<Record<string, unknown>> | undefined) ?? []
+      const hasTenantClause = orClauses.some((clause) => clause.tenantId === SCOPE.tenantId)
+      return hasTenantClause ? [overrideRow] : []
+    })
+    const fakeEm = { find: emFind, fork: () => fakeEm }
+    const container = { resolve: (key: string) => (key === 'em' ? fakeEm : null) } as unknown as AwilixContainer
+
+    const judge = createModelJudge(container, SCOPE)
+    const verdict = await withModelFactoryOverride(
+      (_input, resolveLive) => resolveLive(),
+      () => judge({ rubric: buildRubric({ model: 'openai/custom-tenant-judge', samples: 1 }), runOutput: { answer: 'hi' } }),
+    )
+
+    // 1000 * $10/1M = 10_000 micros + 500 * $20/1M = 10_000 micros = 20_000 micros ($0.02 = 2 minor)
+    expect(verdict.telemetry).toMatchObject({
+      model: 'custom-tenant-judge',
+      costMicros: 20_000,
+      costMinor: 2,
+      currency: 'USD',
+      pricingSource: 'override',
+    })
+  })
 })

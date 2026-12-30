@@ -12,6 +12,7 @@ import {
   subsetScore,
   summarizeJsonValue,
   verdict,
+  wildcardPrefixHasArray,
   type JsonMismatch,
 } from './shared'
 
@@ -462,13 +463,18 @@ export const listRecall: ScorerDefinition<ListRecallConfig> = {
       expectedList = parsed as Array<Json | null>
     } else {
       if (expected === null) return skipped(SKIP_REASON.noExpected)
-      const rawExpected = hasWildcardPath(config.path)
-        ? resolvePathAll(expected, config.path).map((match) => match.value)
-        : resolvePath(expected, config.path)
-      if (!Array.isArray(rawExpected)) {
-        return skipped(SKIP_REASON.invalidConfig, { reason: 'expected path did not resolve to an array' })
+      if (hasWildcardPath(config.path)) {
+        if (!wildcardPrefixHasArray(expected, config.path)) {
+          return skipped(SKIP_REASON.invalidConfig, { reason: 'expected path did not resolve to an array' })
+        }
+        expectedList = resolvePathAll(expected, config.path).map((match) => match.value)
+      } else {
+        const rawExpected = resolvePath(expected, config.path)
+        if (!Array.isArray(rawExpected)) {
+          return skipped(SKIP_REASON.invalidConfig, { reason: 'expected path did not resolve to an array' })
+        }
+        expectedList = rawExpected
       }
-      expectedList = rawExpected
     }
 
     if (expectedList.length === 0) {

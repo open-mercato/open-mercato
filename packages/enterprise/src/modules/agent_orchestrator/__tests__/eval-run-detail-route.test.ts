@@ -2,6 +2,7 @@
 import { GET } from '../api/eval-runs/[id]/route'
 import { AgentEvalCase, AgentEvalSetSnapshot } from '../data/entities'
 import { mapEvalCaseRun } from '../components/evalRunTypes'
+import { resetEvalSetSnapshotCaseNameCache } from '../lib/eval/manifest'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -37,6 +38,7 @@ const snapshotFindOne = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resetEvalSetSnapshotCaseNameCache()
   getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: TENANT, orgId: ORG })
   const em = { fork: () => em, findOne: snapshotFindOne }
   createRequestContainer.mockResolvedValue({
@@ -330,12 +332,35 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
       expect.anything(),
       AgentEvalSetSnapshot,
       { id: SNAPSHOT_ID, tenantId: TENANT, organizationId: ORG },
-      undefined,
+      { fields: ['id', 'manifest'] },
       { tenantId: TENANT, organizationId: ORG },
     ])
     expect(payload.run).not.toHaveProperty('manifest')
     expect(payload.run.eval_set).not.toHaveProperty('manifest')
     expect(JSON.stringify(payload)).not.toContain('DO_NOT_LEAK_MANIFEST_SECRET')
+
+    // Subsequent poll of the same immutable file snapshot hits the compact case-name
+    // cache without querying or decrypting AgentEvalSetSnapshot a second time.
+    findOneWithDecryption.mockResolvedValueOnce(suiteRunRow)
+    findWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'cr-file-1',
+        evalCaseId: FILE_CASE_NAMED,
+        agentRunId: 'run-file-1',
+        trialIndex: 0,
+        status: 'passed',
+        passed: true,
+        score: 1,
+        createdAt: new Date('2026-10-26T10:01:00.000Z'),
+      },
+    ])
+    const pollResponse = await GET(new Request(`http://localhost/api/agent_orchestrator/eval-runs/${SUITE_RUN_ID}`), {
+      params: Promise.resolve({ id: SUITE_RUN_ID }),
+    })
+    expect(pollResponse.status).toBe(200)
+    const pollPayload = (await pollResponse.json()) as { caseRuns: Array<Record<string, unknown>> }
+    expect(pollPayload.caseRuns[0].eval_case_name).toBe('Refund within 30 days (file)')
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(3)
   })
 
   it('falls back to eval_case_name null when file-backed snapshot row has no manifest (G25)', async () => {

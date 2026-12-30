@@ -10,6 +10,7 @@ import {
 import { createModelJudge, runLlmJudgeForRun } from '../lib/eval/llmJudge'
 import { enqueueOtelExportForRunEvent } from '../lib/trace/otel/exportJob'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('agent_orchestrator').child({ worker: 'llm-judge' })
 
@@ -38,15 +39,21 @@ export default async function handle(job: QueuedJob<LlmJudgeJobPayload>, _ctx: J
   const em = (container.resolve('em') as EntityManager).fork()
   let committedResults = 0
   try {
-    const result = await runLlmJudgeForRun(em, scope, runId, createModelJudge(container))
+    const result = await runLlmJudgeForRun(em, scope, runId, createModelJudge(container, scope))
     committedResults = result.judged + result.skipped
   } catch (error) {
     // Warn-only tier: a judge/provider failure must not fail the job loudly or
-    // affect the run's gate verdict. Log only the error shape (never the raw
-    // error object or message, which can carry decrypted prompt/input/output).
+    // affect the run's gate verdict. Log and report only the error shape (never
+    // the raw error object or message, which can carry decrypted prompt/input/output).
+    const errorName = error instanceof Error ? error.name : 'unknown'
     logger.warn('llm_judge scoring failed', {
       runId,
-      errorName: error instanceof Error ? error.name : 'unknown',
+      errorName,
+    })
+    getTelemetryRuntime()?.reportError(new Error(errorName), {
+      module: 'agent_orchestrator',
+      code: 'llm_judge_scoring_failed',
+      attributes: { runId },
     })
   }
   if (committedResults === 0) return

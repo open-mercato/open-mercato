@@ -122,6 +122,22 @@ export function hasWildcardPath(path?: string | null): boolean {
   return segments.some((segment) => segment.type === 'wildcard')
 }
 
+/**
+ * Returns `true` when the prefix before the first `[*]` wildcard resolves to at
+ * least one array container in `value`. Distinguishes a genuine empty array
+ * (`findings: []`) from a missing or non-array path (`{}` or `findings: "x"`).
+ */
+export function wildcardPrefixHasArray(value: Json | null, path?: string | null): boolean {
+  if (!path) return false
+  const segments = parseEvalPath(path)
+  if (!segments) return false
+  const wildcardIndex = segments.findIndex((segment) => segment.type === 'wildcard')
+  if (wildcardIndex === -1) return false
+  const prefix = segments.slice(0, wildcardIndex)
+  if (prefix.length === 0) return Array.isArray(value)
+  return walkEvalPath(value, prefix).some((match) => Array.isArray(match.value))
+}
+
 export function resolvePathAll(value: Json | null, path?: string | null): EvalPathMatch[] {
   if (!path) return [{ value, concretePath: '' }]
   const segments = parseEvalPath(path)

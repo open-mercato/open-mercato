@@ -1,14 +1,15 @@
 ---
+pr: 14897
 ---
 
-## Agent Orchestrator: Eval Scorer Foundations, Suite Pass Threshold & LLM Judge Gating/Telemetry
+## Agent Orchestrator: Eval Scorer Foundations, Suite Pass Threshold & LLM Judge Gating/Telemetry (#14897)
 
 Extends the `agent_orchestrator` evaluation plane with wildcard path traversal, two new built-in deterministic scorers, an extensible custom scorer registration SDK, an optional suite-level `min_pass_score` threshold, wildcard assertion shadow-override toggling, file eval-set case name resolution, optional fenced `run.input` context for LLM judges, real opt-in LLM judge gating, and isolated judge token/cost/span telemetry.
 
 ### Database & Migrations
 
 - **Stacked migration:** Run `yarn db:migrate` to apply `Migration20261230120000_eval_suite_min_pass_score`, which adds the nullable `min_pass_score` (`real`) column to `agent_eval_suite_runs`.
-- **Backward compatibility:** Existing suite runs have `min_pass_score = null` and preserve prior outcome behavior unchanged. When `minPassScore` (`0..1`) is set via `POST /api/agent_orchestrator/eval-runs`, `evalRuns.start`, or `RunEvaluationDrawer`, `evalRuns.complete` marks the suite run `outcome = 'failed'` if `passScore !== null && passScore < minPassScore`.
+- **Backward compatibility:** Existing suite runs have `min_pass_score = null` and preserve prior outcome behavior unchanged. When `minPassScore` (`0..1`) is set via `POST /api/agent_orchestrator/eval-runs`, `evalRuns.start`, or `RunEvaluationDrawer`, `evalRuns.complete` marks the suite run `outcome = 'failed'` if `passScore === null || passScore < minPassScore`.
 
 ### Eval Scorers & Custom Registry SDK
 

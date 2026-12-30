@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { resolveNativeRunTimeoutMs } from '../runtime/runTimeouts'
@@ -24,8 +25,10 @@ import { createModelJudge, runLlmJudgeForRun, type JudgeCaseLinkage, type JudgeR
 import {
   EVAL_SET_CASE_MISSING,
   EVAL_SET_UNRESOLVED,
+  evictEvalSetSnapshotCaseNames,
   loadEvalSetSnapshotRef,
   loadSnapshotManifest,
+  resetEvalSetSnapshotCaseNameCache,
   resolveManifestCaseAssertions,
   type EvalSetManifest,
   type EvalSetManifestCase,
@@ -159,6 +162,7 @@ const manifestCache = createEvalSetManifestCache()
 
 export function resetEvalSetManifestCache(): void {
   manifestCache.clear()
+  resetEvalSetSnapshotCaseNameCache()
 }
 
 /** Drops erased snapshots from this process's manifest cache. */
@@ -166,6 +170,7 @@ export function evictEvalSetManifests(snapshots: ReadonlyArray<{ id: string; ten
   for (const snapshot of snapshots) {
     manifestCache.delete(evalSetManifestCacheKey(snapshot, snapshot.id))
   }
+  evictEvalSetSnapshotCaseNames(snapshots)
 }
 
 type SuiteManifest = { pinned: false } | { pinned: true; manifest: EvalSetManifest | null }
@@ -728,20 +733,23 @@ async function runCase(
 
       const judgeMayGate = suiteRun?.judgeMayGate ?? false
       const judgeVerdicts: JudgeRecordedVerdict[] = []
+      let judgeFailedErrorName: string | null = null
 
       // Judge assertions run on their own async path AFTER the deterministic tier,
       // because a verdict needs a model round-trip. The suite's stored policy decides
       // whether a judge may gate: a human reads a manual run (or explicit CI opt-in),
       // so a gate-severity rubric can decide pass/fail there; default CI and online
-      // ingest never let a stochastic verdict move a gate. Best-effort — a judge
-      // failure must not fail an otherwise scored case.
+      // ingest never let a stochastic verdict move a gate. When `judgeMayGate` is
+      // false, judge failures are best-effort; when `judgeMayGate` is true, judge
+      // failures fail closed so a gated run cannot silently pass on a crashed judge.
       try {
+        // Fork isolates per-verdict audit flushes from `caseRun` mutations if a later judge throws.
         const judgeEm = typeof em.fork === 'function' ? em.fork() : em
         await runLlmJudgeForRun(
           judgeEm,
           scope,
           topLevelRunId,
-          createModelJudge(container),
+          createModelJudge(container, scope),
           { judgeMayGate },
           {
             ...judgeLinkageFor(source, caseRun.id),
@@ -751,27 +759,45 @@ async function runCase(
           },
         )
       } catch (error) {
-        // Log the SHAPE of the failure, never the error object. Vercel AI SDK errors
-        // carry `requestBodyValues.prompt` as an own enumerable property, and that
-        // prompt embeds the decrypted agent output and expected value — console
-        // serialization would push both past the tenant encryption boundary into the
-        // log aggregator, once per failing case.
+        // Log and report only the SHAPE of the failure, never the error object.
+        // Vercel AI SDK errors carry `requestBodyValues.prompt` as an own enumerable
+        // property, and that prompt embeds the decrypted agent output and expected
+        // value — raw serialization would push both past the tenant encryption
+        // boundary into logs/telemetry, once per failing case.
+        const errorName = error instanceof Error ? error.name : 'unknown'
         logger.warn('llm_judge scoring failed during replay', {
           caseRunId: caseRun.id,
-          errorName: error instanceof Error ? error.name : 'unknown',
+          errorName,
         })
+        getTelemetryRuntime()?.reportError(new Error(errorName), {
+          module: 'agent_orchestrator',
+          code: 'llm_judge_scoring_failed',
+          attributes: { caseRunId: caseRun.id, runId: topLevelRunId },
+        })
+        if (judgeMayGate) judgeFailedErrorName = errorName
       }
 
       const combinedVerdicts: CaseVerdictEntry[] = judgeMayGate
         ? [...deterministic.verdicts, ...judgeVerdicts.filter((verdict) => verdict.severity === 'gate')]
         : deterministic.verdicts
-      const scored: CaseRunResult = {
-        ...computeCaseVerdict(combinedVerdicts),
-        agentRunId: deterministic.agentRunId,
-        latencyMs: deterministic.latencyMs,
-        costMinor: deterministic.costMinor,
-        currency: deterministic.currency,
-      }
+      const scored: CaseRunResult = judgeFailedErrorName
+        ? {
+            status: 'error',
+            passed: false,
+            score: null,
+            errorMessage: `[internal] llm_judge_failed: ${judgeFailedErrorName}`,
+            agentRunId: deterministic.agentRunId,
+            latencyMs: deterministic.latencyMs,
+            costMinor: deterministic.costMinor,
+            currency: deterministic.currency,
+          }
+        : {
+            ...computeCaseVerdict(combinedVerdicts),
+            agentRunId: deterministic.agentRunId,
+            latencyMs: deterministic.latencyMs,
+            costMinor: deterministic.costMinor,
+            currency: deterministic.currency,
+          }
 
       // Applied AFTER combined verdicts so a passing judge can never overwrite a
       // required-mock failure back to 'passed'.

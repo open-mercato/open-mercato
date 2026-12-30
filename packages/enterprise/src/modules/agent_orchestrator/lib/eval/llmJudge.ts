@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createModelFactory } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/model-factory'
 import { AgentRun, AgentSpan, AgentEvalAssertion, AgentEvalResult } from '../../data/entities'
 import {
@@ -73,12 +74,23 @@ async function resolveJudgePriceSchedule(
   container: AwilixContainer | null | undefined,
   model: string,
   provider: string | null,
+  scope?: { tenantId: string; organizationId: string },
 ): Promise<PriceSchedule | null> {
   const em = tryResolveEntityManager(container)
   if (em) {
     try {
-      return await resolvePriceSchedule(em, { model, provider })
-    } catch {
+      return await resolvePriceSchedule(em, {
+        model,
+        provider,
+        ...(scope ? { tenantId: scope.tenantId, organizationId: scope.organizationId } : {}),
+      })
+    } catch (error) {
+      const errorName = error instanceof Error ? error.name : 'unknown'
+      getTelemetryRuntime()?.reportError(new Error(errorName), {
+        module: 'agent_orchestrator',
+        code: 'llm_judge_price_resolve_failed',
+        attributes: { model, provider: provider ?? 'unknown' },
+      })
       return resolveStaticPriceSchedule({ model, provider })
     }
   }
@@ -90,7 +102,10 @@ async function resolveJudgePriceSchedule(
  * Vercel AI SDK in object mode. Throws if no provider is configured — the worker
  * treats that as best-effort (llm_judge is warn-only and never blocks production).
  */
-export function createModelJudge(container: AwilixContainer): JudgeFn {
+export function createModelJudge(
+  container: AwilixContainer,
+  scope?: { tenantId: string; organizationId: string },
+): JudgeFn {
   return async ({ rubric, runOutput, expected, runInput }) => {
     const resolution = createModelFactory(container).resolveModel({
       moduleId: 'agent_orchestrator',
@@ -141,7 +156,7 @@ export function createModelJudge(container: AwilixContainer): JudgeFn {
 
     const schedule =
       sampleUsages.length > 0
-        ? await resolveJudgePriceSchedule(container, responseModel, provider)
+        ? await resolveJudgePriceSchedule(container, responseModel, provider, scope)
         : null
     const breakdowns: CostBreakdown[] = []
     if (schedule) {

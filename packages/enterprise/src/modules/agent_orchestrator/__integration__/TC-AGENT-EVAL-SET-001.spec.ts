@@ -474,10 +474,18 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
         expect(rejected.status(), `callSettings ${JSON.stringify(callSettings)} must be rejected`).toBe(400)
       }
 
+      for (const invalidMinPassScore of [-0.1, 1.5]) {
+        const rejected = await apiRequest(request, 'POST', '/api/agent_orchestrator/eval-runs', {
+          token,
+          data: { ...baseRun, minPassScore: invalidMinPassScore },
+        })
+        expect(rejected.status(), `minPassScore ${invalidMinPassScore} must be rejected`).toBe(400)
+      }
+
       const callSettings = { temperature: 0.3, seed: 7, maxOutputTokens: 256 }
       const accepted = await apiRequest(request, 'POST', '/api/agent_orchestrator/eval-runs', {
         token,
-        data: { ...baseRun, callSettings },
+        data: { ...baseRun, callSettings, minPassScore: 0.85 },
       })
       expect(accepted.status(), await accepted.text()).toBe(200)
       const suiteRunId = (await readJsonSafe<{ suiteRunId?: string }>(accepted))?.suiteRunId ?? ''
@@ -488,8 +496,20 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
         token,
       })
       expect(detailRes.status(), await detailRes.text()).toBe(200)
-      const detail = await readJsonSafe<{ run?: { call_settings?: unknown } }>(detailRes)
+      const detail = await readJsonSafe<{ run?: { call_settings?: unknown; min_pass_score?: number | null } }>(detailRes)
       expect(detail?.run?.call_settings).toEqual(callSettings)
+      expect(detail?.run?.min_pass_score).toBeCloseTo(0.85, 5)
+
+      const listRes = await apiRequest(
+        request,
+        'GET',
+        `/api/agent_orchestrator/eval-runs?agentDefinitionId=${encodeURIComponent(agentId)}`,
+        { token },
+      )
+      expect(listRes.status(), await listRes.text()).toBe(200)
+      const listed = await readJsonSafe<{ items?: Array<{ id?: string; min_pass_score?: number | null }> }>(listRes)
+      const listedRun = (listed?.items ?? []).find((entry) => entry.id === suiteRunId)
+      expect(listedRun?.min_pass_score).toBeCloseTo(0.85, 5)
 
       const reportRes = await apiRequest(
         request,

@@ -13,16 +13,16 @@
 
 | Phase | Step | Title | Exec | Status | Commit |
 |-------|------|-------|------|--------|--------|
-| 1 | 1.1 | Support array wildcard paths in eval assertion resolvers and scorers | dispatch | done | 5cb365f8526 |
-| 1 | 1.2 | Add list_recall and input_quote_match scorers plus custom scorer registry API | dispatch | done | c4b8367499f |
-| 1 | 1.3 | Add nullable min_pass_score column, migration, and backend suite threshold gating | dispatch | done | 038e772d501 |
-| 1 | 1.4 | Expose minPassScore in eval run UI, types, and all locale files | dispatch | done | 945b29caffe |
-| 1 | 1.5 | Fix wildcard assertion shadow toggle and file eval-set case name resolution | dispatch | done | 2f84f17da8f |
-| 2 | 2.1 | Add optional fenced run.input context to LLM judge rubric and runner | dispatch | done | 942baced232 |
-| 2 | 2.2 | Wire LLM judge case gating, baseline regressions, and opt-in CI/CLI gate | dispatch | done | e0b9720a4df |
-| 2 | 2.3 | Capture LLM judge token, cost, and span telemetry with eval run UI display | dispatch | done | be18f919e5b |
-| 2 | 2.4 | Add upgrade note and verify end-to-end eval scorer and judge integration coverage | inline | done | b55ec932490 |
-| 2 | 2.4-review-fix | Address code review findings (list_recall missing keyField, judge flush isolation, DS spacing, data-exit, CLI minPassScore) | inline | done | 7fcae33d969 |
+| 1 | 1.1 | Support array wildcard paths in eval assertion resolvers and scorers | dispatch | done | 857a7294892 |
+| 1 | 1.2 | Add list_recall and input_quote_match scorers plus custom scorer registry API | dispatch | done | 19d428259fa |
+| 1 | 1.3 | Add nullable min_pass_score column, migration, and backend suite threshold gating | dispatch | done | 621efeccc16 |
+| 1 | 1.4 | Expose minPassScore in eval run UI, types, and all locale files | dispatch | done | 4bce7fc96a5 |
+| 1 | 1.5 | Fix wildcard assertion shadow toggle and file eval-set case name resolution | dispatch | done | dec14af8a5b |
+| 2 | 2.1 | Add optional fenced run.input context to LLM judge rubric and runner | dispatch | done | 3ef2089e940 |
+| 2 | 2.2 | Wire LLM judge case gating, baseline regressions, and opt-in CI/CLI gate | dispatch | done | 94ca01071fb |
+| 2 | 2.3 | Capture LLM judge token, cost, and span telemetry with eval run UI display | dispatch | done | 6744ed73b31 |
+| 2 | 2.4 | Add upgrade note and verify end-to-end eval scorer and judge integration coverage | inline | done | 6c50708f7d2 |
+| 2 | 2.4-review-fix | Address code review findings (list_recall missing keyField, judge flush isolation, DS spacing, data-exit, CLI minPassScore) | inline | done | 999d8eda666 |
 
 ## Goal
 
