@@ -206,9 +206,18 @@ function harness(lineIds?: string[]) {
     catalogOmnibusService: asValue(service),
     currencyPrecisionService: asValue({ getDecimalPlaces: async () => 2 }),
     catalogReferenceReader: asValue(catalogReferenceReader),
+    rbacService: asValue({
+      userHasAllFeaturesWithEntityManager: jest.fn(async (_em: unknown, _sub: string, required: string[]) => (
+        required.every((feature) => feature === 'sales.orders.manage' || feature === 'sales.quotes.manage')
+      )),
+    }),
   })
   const ctx: CommandRuntimeContext = {
-    container, auth: null, organizationScope: null, selectedOrganizationId: organizationId, organizationIds: [organizationId],
+    container,
+    auth: { sub: 'user-1', tenantId, orgId: organizationId } as CommandRuntimeContext['auth'],
+    organizationScope: null,
+    selectedOrganizationId: organizationId,
+    organizationIds: [organizationId],
   }
   return { em, ctx, service, logs, actionLogService, bus: new CommandBus() }
 }
