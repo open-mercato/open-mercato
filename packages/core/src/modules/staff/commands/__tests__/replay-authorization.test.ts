@@ -339,6 +339,59 @@ describe('staff commands replay authorization', () => {
       await expectAuthorized({ commandId: 'staff.team-members.create', operation, logEntry, ...env })
     })
 
+    it.each(['undo', 'redo'] as const)('requires management permission for historical self-profile custom fields (%s)', async (operation) => {
+      const logEntry: CommandUndoLogEntry = {
+        commandId: 'staff.team-members.create',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: MEMBER_OWNER,
+        commandPayload: {
+          undo: {
+            after: selfSnapshot,
+            customAfter: { approval_status: 'manager-assigned' },
+          },
+        },
+      }
+      const fixture = { teamMembers: [{ ...selfSnapshot, availabilityRuleSetId: null }] }
+      const selfOnly = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.leave_requests.send'] },
+        fixture,
+      })
+      await expectDenied({ commandId: 'staff.team-members.create', operation, logEntry, ...selfOnly })
+
+      const manager = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.manage_team'] },
+        fixture,
+      })
+      await expectAuthorized({ commandId: 'staff.team-members.create', operation, logEntry, ...manager })
+
+      const systemActor = buildCtx({ userId: null, systemActor: true, fixture })
+      await expectAuthorized({ commandId: 'staff.team-members.create', operation, logEntry, ...systemActor })
+    })
+
+    it.each([
+      ['empty', {}],
+      ['null', null],
+    ] as const)('preserves self-profile replay with %s custom-field snapshots', async (_customState, customAfter) => {
+      const env = buildCtx({
+        userId: USER_OWNER,
+        featuresByUser: { [USER_OWNER]: ['staff.leave_requests.send'] },
+        fixture: { teamMembers: [{ ...selfSnapshot, availabilityRuleSetId: null }] },
+      })
+      const logEntry: CommandUndoLogEntry = {
+        commandId: 'staff.team-members.create',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        resourceId: MEMBER_OWNER,
+        commandPayload: { undo: { after: selfSnapshot, customAfter } },
+      }
+      for (const operation of ['undo', 'redo'] as const) {
+        await expectAuthorized({ commandId: 'staff.team-members.create', operation, logEntry, ...env })
+      }
+    })
+
     it.each(['undo', 'redo'] as const)('denies other user with staff.leave_requests.send (%s)', async (operation) => {
       const env = buildCtx({
         userId: USER_OTHER,

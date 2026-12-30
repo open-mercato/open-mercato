@@ -285,6 +285,7 @@ async function evaluateTeamMemberCreateReplayAccess(params: {
   if (!(await hasStaffReplayFeature(ctx, 'staff.leave_requests.send', scope, replayEm))) {
     return false
   }
+  if (payload?.customAfter && Object.keys(payload.customAfter).length > 0) return false
 
   const targetId = afterSnapshot?.id ?? normalizeStaffReplayId(logEntry.resourceId)
   const liveMember = targetId
