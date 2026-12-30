@@ -24,6 +24,7 @@ import {
 import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
 import { resolveComposeSourceChannelType } from '../lib/composeSourceChannelType'
 import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { User } from '../../auth/data/entities'
 import {
   Message,
   MessageChannelInboxState,
@@ -2381,7 +2382,8 @@ const SCHEDULED_SEND_FAILURE_KEYS = {
   invalid: 'messages.notifications.scheduledSendFailed.invalid',
 } as const
 
-type ScheduledSendFailure = keyof typeof SCHEDULED_SEND_FAILURE_KEYS
+type ScheduledSendNotificationFailure = keyof typeof SCHEDULED_SEND_FAILURE_KEYS
+type ScheduledSendFailure = ScheduledSendNotificationFailure | 'authorInactive'
 
 const isEmailAddress = (value: string) => z.string().email().safeParse(value).success
 
@@ -2391,6 +2393,21 @@ async function validateScheduledDelivery(
   message: Message,
   scope: ScheduledReleaseScope,
 ): Promise<'ready' | ScheduledSendFailure> {
+  const author = message.senderUserId
+    ? await findOneWithDecryption(
+      em.fork(),
+      User,
+      {
+        id: message.senderUserId,
+        tenantId: scope.tenantId,
+        deletedAt: null,
+        isConfirmed: true,
+      },
+      { fields: ['id', 'isConfirmed'] },
+      scope,
+    )
+    : null
+  if (!author || author.isConfirmed === false) return 'authorInactive'
   if (!message.subject?.trim() || !message.body?.trim()) return 'invalid'
   const messageId = message.id
   const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, undefined, scope)
@@ -2577,7 +2594,7 @@ async function notifyScheduledSendFailed(
   em: EntityManager,
   messageId: string,
   scope: ScheduledReleaseScope,
-  reason?: ScheduledSendFailure,
+  reason?: ScheduledSendNotificationFailure,
 ) {
   const typeDef = notificationTypes.find((type) => type.type === 'messages.scheduled_send_failed')
   if (!typeDef) return
@@ -2630,6 +2647,7 @@ async function revertFailedRelease(
   })
   if (!reverted) return 'superseded'
   if (!toDraft) return 'reverted'
+  if (reason === 'authorInactive') return 'returnedToDraft'
   try {
     await notifyScheduledSendFailed(container, em, claimed.id, scope, reason)
   } catch (error) {
@@ -2657,7 +2675,7 @@ const releaseScheduledCommand: CommandHandler<unknown, ReleaseScheduledResult> =
     for (const item of claimed) {
       try {
         const outcome = await handOffReleasedMessage(ctx.container, em, item, scope)
-        const finalOutcome = outcome === 'budgetExceeded' || outcome === 'invalid'
+        const finalOutcome = outcome === 'budgetExceeded' || outcome === 'invalid' || outcome === 'authorInactive'
           ? await revertFailedRelease(ctx.container, em, item, scope, outcome)
           : outcome
         record(finalOutcome, item.id)

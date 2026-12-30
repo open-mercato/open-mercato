@@ -93,6 +93,7 @@ flowchart TD
 | Release sweeper | `schedulerService.register` in `messages/setup.ts` `seedDefaults` + upgrade action `messages.register-scheduled-release` (soft: `hasRegistration('schedulerService')`) | `messages` | scheduling disabled: UI hides, API 422 |
 | Mailbox release | DI soft-resolve `communicationChannelsSendAsUser` (existing pattern) | `messages` | release marks external participants `failed`, `delivery_error = 'mailbox unavailable'`, notification |
 | Author deleted | subscriber `messages:cancel-scheduled-on-user-deleted` on `auth.user.deleted` | `messages` | n/a |
+| Author deactivated | subscriber `messages:cancel-scheduled-on-user-deactivated` on `auth.user.updated` (`isConfirmed === false`), plus active-author enforcement in `validateScheduledDelivery` (reverts to draft without notifying) and `send-email.worker.ts` (refuses delivery for deactivated/deleted senders) | `messages` | n/a |
 | Wall-time helper | `@open-mercato/shared/lib/time/wall-time` | `shared` | n/a |
 
 ### Commands & Events

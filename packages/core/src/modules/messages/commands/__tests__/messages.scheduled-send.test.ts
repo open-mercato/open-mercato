@@ -745,6 +745,69 @@ describe('messages scheduled send commands', () => {
       )
     })
 
+    it('returns the message to drafts without delivering, charging budget, or notifying when the author is deactivated or deleted', async () => {
+      const { em, ctx, eventBus } = setupExternal()
+      const handOff = jest.fn()
+      ctx.container.resolve = jest.fn((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'eventBus') return eventBus
+        if (name === 'communicationChannelsSendAsUser') return handOff
+        throw new Error(`Unknown dependency: ${name}`)
+      }) as never
+      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === User) return null
+        return draftMessage({
+          status: 'releasing',
+          isDraft: true,
+          sentAt: null,
+          visibility: 'public',
+          externalEmail: 'a@example.com',
+          senderChannelId,
+        })
+      })
+      claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 1 }])
+
+      const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
+
+      expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [messageId] })
+      expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+        expect.anything(),
+        User,
+        { id: senderUserId, tenantId, deletedAt: null, isConfirmed: true },
+        { fields: ['id', 'isConfirmed'] },
+        scope,
+      )
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Message,
+        { id: messageId, ...scope, status: 'releasing', scheduledReleaseAttempts: 1 },
+        { status: 'draft', isDraft: true, sentAt: null, scheduledAt: null },
+      )
+      expect(assertExternalEmailBudgetMock).not.toHaveBeenCalled()
+      expect(handOff).not.toHaveBeenCalled()
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
+      expect(createBatchMock).not.toHaveBeenCalled()
+    })
+
+    it('returns the message to drafts when the author row reports isConfirmed: false', async () => {
+      const { em, ctx } = setup()
+      findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === User) return { id: senderUserId, isConfirmed: false }
+        return draftMessage({ status: 'releasing', isDraft: true, sentAt: null })
+      })
+      claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 1 }])
+
+      const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
+
+      expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [messageId] })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Message,
+        { id: messageId, ...scope, status: 'releasing', scheduledReleaseAttempts: 1 },
+        { status: 'draft', isDraft: true, sentAt: null, scheduledAt: null },
+      )
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
+      expect(createBatchMock).not.toHaveBeenCalled()
+    })
+
     it('returns the message to drafts and notifies the author after the attempt cap', async () => {
       const { em, ctx } = setup()
       claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 3 }])
