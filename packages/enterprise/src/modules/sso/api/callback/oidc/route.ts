@@ -38,7 +38,7 @@ const SSO_OIDC_CALLBACK_RATE_LIMIT_DEFAULTS = {
 } as const
 
 const FORBIDDEN_FORM_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
-const utf8Decoder = new TextDecoder()
+const utf8Decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 const utf8Encoder = new TextEncoder()
 
 export const metadata = {
@@ -125,14 +125,32 @@ export function parseUrlEncodedFormParams(
 }
 
 function parseCookie(req: Request, name: string): string | null {
-  const cookie = req.headers.get('cookie') || ''
-  const m = cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'))
-  if (!m) return null
-  try {
-    return decodeURIComponent(m[1])
-  } catch {
-    return null
+  const cookie = req.headers.get('cookie')
+  if (!cookie) return null
+  const length = cookie.length
+  let start = 0
+  let nextEq = cookie.indexOf('=')
+  while (start <= length) {
+    let end = cookie.indexOf(';', start)
+    if (end === -1) end = length
+    if (end > start) {
+      if (nextEq !== -1 && nextEq < start) {
+        nextEq = cookie.indexOf('=', start)
+      }
+      if (nextEq !== -1 && nextEq < end && cookie.slice(start, nextEq).trim() === name) {
+        const rawValue = cookie.slice(nextEq + 1, end).trim()
+        if (!rawValue) return null
+        try {
+          return decodeURIComponent(rawValue)
+        } catch {
+          return null
+        }
+      }
+    }
+    if (end === length) break
+    start = end + 1
   }
+  return null
 }
 
 async function handleCallback(req: Request): Promise<NextResponse> {

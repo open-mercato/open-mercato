@@ -125,6 +125,23 @@ describe('OIDC callback DoS hardening (#14951)', () => {
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
 
+    it('redirects POST with whitespace-only sso_state cookie before reading body', async () => {
+      const req = new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          cookie: 'other=1; sso_state=   ',
+        },
+        body: 'a&'.repeat(32 * 1024),
+      })
+
+      const res = await POST(req)
+
+      expect(res.status).toBe(307)
+      expect(res.headers.get('location')).toBe('https://app.example/login?error=sso_state_missing')
+      expect(readBoundedRequestBytes).not.toHaveBeenCalled()
+    })
+
     it('redirects GET without sso_state cookie immediately', async () => {
       const req = new Request('https://app.example/api/sso/callback/oidc?code=abc&state=xyz')
 
@@ -172,6 +189,24 @@ describe('OIDC callback DoS hardening (#14951)', () => {
 
       expect(res.status).toBe(413)
       expect(await res.json()).toEqual({ error: 'payload_too_large' })
+    })
+
+    it('does not read POST body when content-type spoofs form-urlencoded in parameters', async () => {
+      const req = new Request('https://app.example/api/sso/callback/oidc', {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain; x=application/x-www-form-urlencoded',
+          cookie: 'sso_state=encrypted-state',
+        },
+        body: 'code=abc&state=xyz',
+      })
+
+      const res = await POST(req)
+
+      expect(res.status).toBe(307)
+      expect(res.headers.get('location')).toBe('https://app.example/login?error=sso_missing_params')
+      expect(readBoundedRequestBytes).not.toHaveBeenCalled()
+      expect(mockHandleOidcCallback).not.toHaveBeenCalled()
     })
 
     it('accepts a valid form_post body within 16 KiB and decodes params accurately', async () => {
@@ -236,21 +271,37 @@ describe('OIDC callback DoS hardening (#14951)', () => {
       expect(elapsedMs).toBeLessThan(250)
     })
 
-    it('handles malformed percent-encoding, embedded "=", empty segments, and trailing "=" without throwing', () => {
+    it('handles GET with a large "="-less query string linearly without blocking', async () => {
+      const qs = 'a&'.repeat(32 * 1024)
+      const start = performance.now()
+      const res = await GET(new Request(`https://app.example/api/sso/callback/oidc?${qs}`, {
+        headers: { cookie: 'sso_state=encrypted-state' },
+      }))
+      const elapsedMs = performance.now() - start
+
+      expect(res.status).toBe(307)
+      expect(res.headers.get('location')).toBe('https://app.example/login?error=sso_missing_params')
+      expect(elapsedMs).toBeLessThan(250)
+      expect(mockHandleOidcCallback).not.toHaveBeenCalled()
+    })
+
+    it('handles malformed percent-encoding, embedded "=", empty segments, BOM, and percent-encoded prototype keys without throwing', () => {
       const parsed = parseUrlEncodedFormParams(
-        '&code=a=b=c&&bad=%E0%A4%A&pct=%ZZ&trailing=%&space=hello+world&bare&end=&__proto__=x&constructor=y&prototype=z&',
+        '&code=a=b=c&&bad=%E0%A4%A&pct=%ZZ&trailing=%&bom=%EF%BB%BFhello%ZZ&space=hello+world&bare&end=&__proto__=x&%5f%5fproto%5f%5f=polluted&%63onstructor=y&%70rototype=z&',
       )
 
       expect(parsed.code).toBe('a=b=c')
       expect(parsed.bad).toBe('\uFFFD%A')
       expect(parsed.pct).toBe('%ZZ')
       expect(parsed.trailing).toBe('%')
+      expect(parsed.bom).toBe('\uFEFFhello%ZZ')
       expect(parsed.space).toBe('hello world')
       expect(parsed.bare).toBe('')
       expect(parsed.end).toBe('')
       expect(Object.hasOwn(parsed, '__proto__')).toBe(false)
       expect(Object.hasOwn(parsed, 'constructor')).toBe(false)
       expect(Object.hasOwn(parsed, 'prototype')).toBe(false)
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined()
     })
   })
 
