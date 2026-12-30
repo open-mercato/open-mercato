@@ -5,6 +5,7 @@
 // separate write: when it fails or is blocked, the timer still stops, the typed
 // text stays in the field, and the user is told the note was not saved.
 import * as React from 'react'
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -409,6 +410,41 @@ describe('TimerBar — Stop does not wait for the read that follows a saved note
     expect(noteInput()).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Stop timer' })).not.toBeDisabled()
     expect(flashMock).not.toHaveBeenCalled()
+  })
+
+  it('uses the saved note version for an immediate stop while the timer refresh is pending', async () => {
+    jest.useFakeTimers()
+    stallEveryRefresh()
+    const savedVersion = '2026-01-01T08:03:00.000Z'
+    apiCallOrThrowMock.mockImplementation(async (url: string, init?: { method?: string }) => {
+      if (url === NOTES_URL && init?.method === 'PUT') {
+        return {
+          ok: true,
+          result: { ok: true },
+          response: { headers: new Headers({ [OPTIMISTIC_LOCK_RESPONSE_HEADER_NAME]: savedVersion }) },
+        }
+      }
+      return { ok: true, result: { ok: true } }
+    })
+
+    renderTimerBar()
+    await waitFor(() => expect(noteInput()).toHaveValue('Build task'))
+    fireEvent.change(noteInput(), { target: { value: 'Last edit in window X' } })
+    await act(async () => {
+      fireEvent.keyDown(noteInput(), { key: 'Enter' })
+    })
+    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Stop timer' }))
+    })
+
+    expect(notesPutCalls()).toHaveLength(1)
+    expect(stopCalls()).toHaveLength(1)
+    const scoped = jest.requireMock('@open-mercato/ui/backend/utils/apiCall').withScopedApiRequestHeaders as jest.Mock
+    expect(scoped.mock.calls.at(-1)?.[0]).toEqual({ [OPTIMISTIC_LOCK_HEADER_NAME]: savedVersion })
+    await act(async () => {
+      jest.advanceTimersByTime(STALLED_READ_BOUND_MS)
+    })
   })
 
   it('sends timer-stop after a blur save whose refresh is still pending', async () => {
