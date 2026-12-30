@@ -27,6 +27,7 @@ import {
   FormsAccessAuditLogger,
   type AccessAuditLogger,
 } from '../../../../../services/access-audit-logger'
+import { resolveTrustedFormsClientIp } from '../../../../runtime-helpers'
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -86,14 +87,16 @@ export async function GET(
       subjectId,
       locale,
     })
+    const clientIp = resolveTrustedFormsClientIp(req, { container })
+    const userAgent = req.headers.get('user-agent') ?? null
     for (const submissionId of submissionIds) {
       await auditor.log(em, {
         organizationId: auth.orgId,
         submissionId,
         accessedBy: resolveAccessAuditActorId(auth),
         accessPurpose: 'export',
-        ip: req.headers.get('x-forwarded-for') ?? null,
-        ua: req.headers.get('user-agent') ?? null,
+        ip: clientIp,
+        ua: userAgent,
       })
     }
     const filenameSubjectType = subjectType.replace(/[^a-zA-Z0-9._-]/g, '_')
