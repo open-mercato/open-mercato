@@ -633,4 +633,38 @@ describe('useAgentDefinitionEditor', () => {
     expect(result.current.detail).toBeNull()
     expect(result.current.confirmKind).toBeNull()
   })
+
+  it('saves edits in place without toggling full-page loading or re-fetching catalog and detail', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const savedDraft = {
+      ...DETAIL.draft!,
+      description: 'Updated description in place',
+      updatedAt: '2026-12-29T10:15:00.000Z',
+    }
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 200, result: { item: savedDraft } })
+
+    const loadingStates: boolean[] = []
+    const { result } = renderHook(() => {
+      const state = useAgentDefinitionEditor('edit', 'custom.demo')
+      loadingStates.push(state.loading)
+      return state
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+
+    loadingStates.length = 0
+    act(() => {
+      result.current.updateField('description', 'Updated description in place')
+    })
+    expect(result.current.hasUnsavedChanges).toBe(true)
+
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+
+    expect(loadingStates).not.toContain(true)
+    expect(apiCallMock).toHaveBeenCalledTimes(2)
+    expect(result.current.hasUnsavedChanges).toBe(false)
+    expect(result.current.detail?.draft?.updatedAt).toBe('2026-12-29T10:15:00.000Z')
+  })
 })

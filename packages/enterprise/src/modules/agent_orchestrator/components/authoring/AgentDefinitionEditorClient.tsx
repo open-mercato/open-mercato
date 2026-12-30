@@ -330,7 +330,6 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
     instructions: {
       title: t('agent_orchestrator.authoring.slots.instructions', 'Instructions'),
       help: t('agent_orchestrator.authoring.help.instructions', 'What the agent is told on every run.'),
-      tokenBadge: tokens.instructionsTokens,
     },
     tools: {
       title: t('agent_orchestrator.authoring.slots.tools', 'Tools'),
@@ -391,7 +390,6 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
     sample: {
       title: t('agent_orchestrator.authoring.slots.sample', 'Sample input'),
       help: t('agent_orchestrator.authoring.help.sample', 'The case used when you test the draft.'),
-      tokenBadge: tokens.sampleTokens,
     },
   }
 

@@ -26,7 +26,7 @@ c=mix(c,C3,smoothstep(.62,1.,.5+.5*sin(w*5.2-n.x*2.6+n.y*1.7-T*.3+1.8))*.6);
 float df=.5+.5*dot(n,normalize(vec3(-.45,.75,.6)));c*=mix(.62,1.1,df);
 float fr=pow(1.-clamp(n.z,0.,1.),2.6);c=mix(c,mix(C2,vec3(1.),.55),fr*.6);
 float h=max(dot(n,normalize(vec3(-.4,.65,1.3))),0.);c+=pow(h,90.)*.85+pow(h,14.)*.16;
-c+=E*.1*C2;c=clamp(c,0.,1.);gl_FragColor=vec4(c*al,al);}`
+c+=E*.035*fr*C3;c=clamp(c,0.,1.);gl_FragColor=vec4(c*al,al);}`
 
 const UNIFORM_NAMES = ['R', 'T', 'A', 'F', 'E', 'B', 'C1', 'C2', 'C3', 'P', 'S'] as const
 type UniformName = (typeof UNIFORM_NAMES)[number]
@@ -178,10 +178,10 @@ export function AgentOrbCanvas({
       const clampedSteps = Math.min(25, Math.max(1, cur.maxSteps))
 
       const goal: Record<string, number> = {
-        A: 0.15 + clampedTemp * 0.24 + busyVal * 0.07,
+        A: 0.15 + clampedTemp * 0.22 + busyVal * 0.06,
         F: 1.75 + clampedSteps * 0.07,
         E: busyVal,
-        V: 0.45 + clampedTemp * 0.9 + busyVal * 1.5,
+        V: 0.42 + clampedTemp * 0.7 + busyVal * 0.35,
         px: pointerRef.current.x,
         py: pointerRef.current.y,
         on: pointerRef.current.on,
@@ -194,18 +194,23 @@ export function AgentOrbCanvas({
       })
 
       if (!smoothed) smoothed = { ...goal }
-      const ease = still ? 1 : 1 - Math.exp(-dt * 5)
+      const ease = still && !cur.busy ? 1 : 1 - Math.exp(-dt * (cur.busy ? 3.5 : 5))
       for (const key of Object.keys(goal)) {
         smoothed[key] += (goal[key] - smoothed[key]) * ease
       }
-      if (!still) t += dt * smoothed.V
+      if (!still) {
+        t += dt * smoothed.V
+      } else if (cur.busy) {
+        // Under prefers-reduced-motion, keep idle static but animate gently while a draft test is running
+        t += dt * 0.35
+      }
 
       const time = t + 3
       const totalDroplets = Math.min(10, cur.manualToolCount + cur.inheritedToolCount)
       for (let i = 0; i < 10; i += 1) {
         const targetR = i < totalDroplets ? (i < cur.manualToolCount ? 0.085 : 0.12) : 0
         dropletRadius[i] += (targetR - dropletRadius[i]) * ease
-        const angle = i * 2.4 + time * 0.32
+        const angle = i * 2.4 + time * (0.32 + smoothed.E * 0.18)
         const tilt = 0.35 + (i % 3) * 0.55
         const orbitR = dropletRadius[i] > 0.01 ? 0.95 + 0.38 * Math.min(1, dropletRadius[i] / 0.08) : 0
         const x = Math.cos(angle) * orbitR
@@ -229,7 +234,7 @@ export function AgentOrbCanvas({
       gl.uniform1f(loc.A, smoothed.A)
       gl.uniform1f(loc.F, smoothed.F)
       gl.uniform1f(loc.E, smoothed.E)
-      gl.uniform1f(loc.B, Math.sin(time * 0.9) * 0.015 + smoothed.E * Math.sin(time * 3) * 0.025)
+      gl.uniform1f(loc.B, Math.sin(time * 0.85) * 0.015 + smoothed.E * Math.sin(time * 1.5) * 0.032)
       gl.uniform3f(loc.C1, smoothed.c00, smoothed.c01, smoothed.c02)
       gl.uniform3f(loc.C2, smoothed.c10, smoothed.c11, smoothed.c12)
       gl.uniform3f(loc.C3, smoothed.c20, smoothed.c21, smoothed.c22)
@@ -259,7 +264,7 @@ export function AgentOrbCanvas({
         <div
           role="img"
           aria-label={ariaLabel}
-          className="absolute inset-[14%] rounded-full shadow-lg"
+          className={busy ? 'absolute inset-[14%] animate-pulse rounded-full shadow-lg' : 'absolute inset-[14%] rounded-full shadow-lg'}
           style={{ background: orbPaletteSwatchStyle(palette) }}
         />
       ) : (

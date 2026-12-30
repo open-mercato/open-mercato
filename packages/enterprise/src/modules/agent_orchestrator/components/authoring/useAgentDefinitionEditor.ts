@@ -270,7 +270,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     })
   }
 
-  const performSave = async (options?: { skipNavigate?: boolean }): Promise<{
+  const performSave = async (): Promise<{
     ok: boolean
     savedAgentId?: string
     parsedSample?: unknown
@@ -326,35 +326,34 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.created', 'Draft created'), 'success')
         if (created?.agentId) {
-          if (options?.skipNavigate) {
-            const promotedScopeKey = `edit:${created.agentId}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
-            loadedScopeKeyRef.current = promotedScopeKey
-            setDetail({
-              agentId: created.agentId,
-              published: null,
-              draft: created,
-              latestArchived: null,
-              versions: [
-                {
-                  version: created.version,
-                  lifecycle: created.lifecycle,
-                  definitionHash: created.definitionHash,
-                  publishedAt: created.publishedAt,
-                  updatedAt: created.updatedAt,
-                },
-              ],
-            })
-            setCreatedAgentId(created.agentId)
-            setSavedFormSnapshot(JSON.stringify(recordToForm(created)))
-            if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
-              window.history.replaceState(
-                null,
-                '',
-                `/backend/agents/${encodeURIComponent(created.agentId)}/edit`,
-              )
-            }
-          } else {
-            router.push(`/backend/agents/${encodeURIComponent(created.agentId)}/edit`)
+          const promotedScopeKey = `edit:${created.agentId}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
+          loadedScopeKeyRef.current = promotedScopeKey
+          const nextForm = recordToForm(created)
+          setDetail({
+            agentId: created.agentId,
+            published: null,
+            draft: created,
+            latestArchived: null,
+            versions: [
+              {
+                version: created.version,
+                lifecycle: created.lifecycle,
+                definitionHash: created.definitionHash,
+                publishedAt: created.publishedAt,
+                updatedAt: created.updatedAt,
+              },
+            ],
+          })
+          setCreatedAgentId(created.agentId)
+          setForm(nextForm)
+          setSavedFormSnapshot(JSON.stringify(nextForm))
+          setVisualFieldsValid(true)
+          if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+            window.history.replaceState(
+              null,
+              '',
+              `/backend/agents/${encodeURIComponent(created.agentId)}/edit`,
+            )
           }
           return { ok: true, savedAgentId: created.agentId, parsedSample }
         }
@@ -380,9 +379,29 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         })
         dismissRecordConflict()
         flash(t('agent_orchestrator.authoring.flash.saved', 'Draft saved'), 'success')
-        if (savedItem && options?.skipNavigate) {
-          setDetail((prev) => (prev ? { ...prev, draft: savedItem } : prev))
-          setSavedFormSnapshot(JSON.stringify(recordToForm(savedItem)))
+        if (savedItem) {
+          const nextForm = recordToForm(savedItem)
+          setDetail((prev) => {
+            if (!prev) return prev
+            const nextVersionEntry = {
+              version: savedItem.version,
+              lifecycle: savedItem.lifecycle,
+              definitionHash: savedItem.definitionHash,
+              publishedAt: savedItem.publishedAt,
+              updatedAt: savedItem.updatedAt,
+            }
+            const remainingVersions = prev.versions.filter(
+              (v) => !(v.version === savedItem.version && v.lifecycle === savedItem.lifecycle),
+            )
+            return {
+              ...prev,
+              draft: savedItem,
+              versions: [nextVersionEntry, ...remainingVersions],
+            }
+          })
+          setForm(nextForm)
+          setSavedFormSnapshot(JSON.stringify(nextForm))
+          setVisualFieldsValid(true)
         } else {
           setReloadKey((k) => k + 1)
         }
@@ -444,7 +463,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     let savedFirst = false
     if (needsSave) {
       setTestState({ phase: 'saving' })
-      const saved = await performSave({ skipNavigate: true })
+      const saved = await performSave()
       if (!saved.ok || !saved.savedAgentId) {
         setTestState({ phase: 'idle' })
         return
