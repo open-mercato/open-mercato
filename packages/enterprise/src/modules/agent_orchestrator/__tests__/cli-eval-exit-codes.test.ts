@@ -201,9 +201,10 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(fs.existsSync(path.join(reportDir, 'junit.xml'))).toBe(true)
   })
 
-  it('narrows a pass to exit 1 when the pass score is below --min-pass-score', async () => {
+  it('narrows a pass to exit 1 when the pass score is below --min-pass-score and forwards minPassScore on pinned runs', async () => {
     mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 0.7 }))
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0.8'])).toBe(1)
+    expect(mockRunEvalGate.mock.calls[0]?.[1]).toMatchObject({ minPassScore: 0.8 })
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0.7'])).toBeUndefined()
     mockRunEvalGate.mockResolvedValue(gateResult({ passScore: null }))
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--min-pass-score', '0'])).toBe(1)
@@ -345,6 +346,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     ['--min-pass-score not a number', [...scopeArgs, '--min-pass-score', 'high']],
     ['--min-pass-score negative', [...scopeArgs, '--min-pass-score', '-0.1']],
     ['bad --fail-on-flaky', [...scopeArgs, '--fail-on-flaky', 'maybe']],
+    ['bad --allow-judge-gate', [...scopeArgs, '--allow-judge-gate', 'maybe']],
     ['bad --include-payloads', [...scopeArgs, '--include-payloads', 'sometimes']],
     ['bad --repeat', [...scopeArgs, '--repeat', '0']],
     ['malformed --snapshot', [...scopeArgs, '--snapshot', 'sha256:not-a-hash']],
@@ -410,5 +412,42 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true'])).toBe(2)
     expect(mockRunEvalGate).not.toHaveBeenCalled()
     expect(console.error).toHaveBeenCalledWith(expect.stringContaining('--user (or OM_EVAL_USER_ID) must be a user id (UUID)'))
+  })
+
+  it('forwards --max-output-tokens and --reasoning-effort to runEvalGate and exits 2 on invalid values', async () => {
+    mockRunEvalGate.mockResolvedValue(gateResult())
+    expect(
+      await runEval([
+        ...scopeArgs,
+        '--eval-set-version',
+        'v1',
+        '--max-output-tokens',
+        '4096',
+        '--reasoning-effort',
+        'medium',
+      ]),
+    ).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[0]?.[1].callSettings).toEqual({
+      maxOutputTokens: 4096,
+      reasoningEffort: 'medium',
+    })
+
+    mockRunEvalGate.mockReset()
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--max-output-tokens', '0'])).toBe(2)
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--reasoning-effort', 'ultra'])).toBe(2)
+    expect(mockRunEvalGate).not.toHaveBeenCalled()
+  })
+
+  it('forwards --allow-judge-gate true and omits it when false or unspecified', async () => {
+    mockRunEvalGate.mockResolvedValue(gateResult())
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--allow-judge-gate', 'true'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[0]?.[1].allowJudgeGate).toBe(true)
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true', '--allow-judge-gate', 'false'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[1]?.[1]).not.toHaveProperty('allowJudgeGate')
+
+    expect(await runEval([...scopeArgs, '--eval-set-version', 'v1', '--gate', 'true'])).toBeUndefined()
+    expect(mockRunEvalGate.mock.calls[2]?.[1]).not.toHaveProperty('allowJudgeGate')
   })
 })

@@ -1,8 +1,7 @@
 /**
  * B-3: a file agent's GOVERNANCE.json reaches its registry entry and its native
  * definition exactly as `defineAgent` keys do, and fails closed when it cannot
- * be honoured — an invalid declaration, or governance the OpenCode runtime cannot
- * enforce on an agent that has to run there.
+ * be honoured (an invalid declaration or unsupported artifact kind).
  */
 const registerRuntimeAiAgents = jest.fn(async (definitions: Array<{ id: string }>) =>
   definitions.map((definition) => definition.id),
@@ -99,6 +98,16 @@ jest.mock('../generated/file-agents.generated', () => ({
       governance: { principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'caller' } },
     }),
     descriptor('gov.ungoverned'),
+    descriptor('gov.frontmatter_settings', {
+      modelSettings: { maxOutputTokens: 2048, reasoningEffort: 'medium', temperature: 0.3 },
+    }),
+    descriptor('gov.frontmatter_plus_governance', {
+      modelSettings: { maxOutputTokens: 2048, reasoningEffort: 'medium', temperature: 0.3 },
+      governance: { modelSettings: { temperature: 0.1, seed: 9 } },
+    }),
+    descriptor('gov.frontmatter_invalid_provider_options', {
+      modelSettings: { providerOptions: { openai: { user: 'x' } } },
+    }),
     descriptor('gov.parent', {
       subAgents: ['gov.child'],
       subAgentDescriptors: [
@@ -157,16 +166,11 @@ test.each(['gov.invalid_integrity', 'gov.invalid_principal', 'gov.invalid_model_
   },
 )
 
-test('an OpenCode-only agent declaring governance OpenCode cannot enforce is not registered', () => {
+test('file agents declaring resultKind artifact are skipped fail-closed regardless of governance', () => {
   expect(getAgentEntry('gov.artifact_model_settings')).toBeUndefined()
   expect(getAgentEntry('gov.artifact_intersect')).toBeUndefined()
   expect(getAgentEntry('gov.artifact_default_principal')).toBeUndefined()
-})
-
-test('an OpenCode-only agent whose governance OpenCode can honour still registers', () => {
-  const entry = getAgentEntry('gov.artifact_caller_principal')
-  expect(entry?.runtime).toBe('opencode')
-  expect(entry?.principal).toEqual({ roleFeatures: ['customers.deals.view'], toolAcl: 'caller' })
+  expect(getAgentEntry('gov.artifact_caller_principal')).toBeUndefined()
 })
 
 test('an agent without GOVERNANCE.json is unchanged', () => {
@@ -187,4 +191,35 @@ test('a sub-agent carries its own GOVERNANCE.json and fails closed on its own', 
   expect(registeredDefinition('gov.child')?.modelSettings).toEqual({ temperature: 0.2 })
   expect(getAgentEntry('gov.parent')?.untrustedInputs).toBeUndefined()
   expect(getAgentEntry('gov.child_invalid')).toBeUndefined()
+})
+
+test('AGENT.md frontmatter modelSettings flows to entry and native definition, merges under GOVERNANCE.json, and rejects raw providerOptions', () => {
+  const fromFrontmatter = getAgentEntry('gov.frontmatter_settings')
+  expect(fromFrontmatter?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.3,
+  })
+  expect(registeredDefinition('gov.frontmatter_settings')?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.3,
+  })
+
+  const merged = getAgentEntry('gov.frontmatter_plus_governance')
+  expect(merged?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.1,
+    seed: 9,
+  })
+  expect(registeredDefinition('gov.frontmatter_plus_governance')?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.1,
+    seed: 9,
+  })
+
+  expect(getAgentEntry('gov.frontmatter_invalid_provider_options')).toBeUndefined()
+  expect(registeredDefinition('gov.frontmatter_invalid_provider_options')).toBeUndefined()
 })

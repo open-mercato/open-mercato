@@ -104,9 +104,9 @@ describe('buildTrustedCommandContext through the command bus', () => {
   })
 
   it.each([
-    ['another organization', { tenantId: 'tenant-1', organizationId: 'org-2' }],
-    ['another tenant', { tenantId: 'tenant-2', organizationId: 'org-1' }],
-  ])('denies a user context targeting %s and writes no audit entry', async (_label, input) => {
+    ['another organization', { tenantId: 'tenant-1', organizationId: 'org-2' }, 403],
+    ['another tenant', { tenantId: 'tenant-2', organizationId: 'org-1' }, 404],
+  ])('denies a user context targeting %s and writes no audit entry', async (_label, input, expectedStatus) => {
     registerScopedCommand()
     const { container, logMock, bus } = createRuntime()
     const { ctx, auditMetadata } = buildTrustedCommandContext({
@@ -119,14 +119,14 @@ describe('buildTrustedCommandContext through the command bus', () => {
 
     await expect(
       bus.execute(COMMAND_ID, { input, ctx: { ...ctx, container }, metadata: auditMetadata }),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: expectedStatus })
     expect(logMock).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['another organization', { tenantId: 'tenant-1', organizationId: 'org-2' }],
-    ['another tenant', { tenantId: 'tenant-2', organizationId: 'org-1' }],
-  ])('denies a system context targeting %s and writes no audit entry', async (_label, input) => {
+    ['another organization', { tenantId: 'tenant-1', organizationId: 'org-2' }, 403],
+    ['another tenant', { tenantId: 'tenant-2', organizationId: 'org-1' }, 404],
+  ])('denies a system context targeting %s and writes no audit entry', async (_label, input, expectedStatus) => {
     const execute = registerScopedCommand()
     const { container, logMock, bus } = createRuntime()
     const { ctx, auditMetadata } = buildTrustedCommandContext({
@@ -138,7 +138,7 @@ describe('buildTrustedCommandContext through the command bus', () => {
 
     await expect(
       bus.execute(COMMAND_ID, { input, ctx: { ...ctx, container }, metadata: auditMetadata }),
-    ).rejects.toMatchObject({ status: 403 })
+    ).rejects.toMatchObject({ status: expectedStatus })
     expect(execute).toHaveBeenCalledTimes(1)
     expect(logMock).not.toHaveBeenCalled()
   })

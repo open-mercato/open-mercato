@@ -88,7 +88,8 @@ export async function loadInvokerAcl(
       !isSuperAdmin &&
       scope.organizationId !== null &&
       Array.isArray(organizations) &&
-      !organizations.includes(scope.organizationId)
+      !organizations.includes(scope.organizationId) &&
+      !organizations.includes('__all__')
     ) {
       return EMPTY_ACL
     }

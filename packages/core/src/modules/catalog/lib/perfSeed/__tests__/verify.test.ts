@@ -1,20 +1,25 @@
 const findWithDecryptionMock = jest.fn()
 const countScopedRowsMock = jest.fn()
-const countByKeysMock = jest.fn()
+const countByColumnValuesMock = jest.fn()
 const selectRowsByIdsMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
-jest.mock('../insert', () => ({
-  countScopedRows: (...args: unknown[]) => countScopedRowsMock(...args),
-  countByKeys: (...args: unknown[]) => countByKeysMock(...args),
-  selectRowsByIds: (...args: unknown[]) => selectRowsByIdsMock(...args),
-}))
+jest.mock('@open-mercato/shared/lib/perfSeed', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+  return {
+    ...actual,
+    countScopedRows: (...args: unknown[]) => countScopedRowsMock(...args),
+    countByColumnValues: (...args: unknown[]) => countByColumnValuesMock(...args),
+    selectRowsByIds: (...args: unknown[]) => selectRowsByIdsMock(...args),
+  }
+})
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import type { PerfSeedDb, TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
 import {
   CatalogOffer,
   CatalogProduct,
@@ -23,7 +28,6 @@ import {
   CatalogService,
 } from '../../../data/entities'
 import { buildProductBundle, buildServiceRow, ENCRYPTION_ENTITY_BY_TABLE } from '../generator'
-import type { PerfSeedDb } from '../insert'
 import { emptyManifestCounts, MANIFEST_COUNT_KEYS, MANIFEST_TABLE_BY_KEY, type ManifestCounts, type SqlRow } from '../types'
 import { compareCounts, sampleIndices, verifySeed } from '../verify'
 import { buildTestContext } from './fixtures'
@@ -115,6 +119,11 @@ describe('catalog perf seed verification', () => {
     const fix = buildVerifyFixture()
     const em = { marker: 'verify-em' } as unknown as EntityManager
     const db = {} as unknown as PerfSeedDb
+    const schema: TableSchemaInfo = {
+      columns: new Map(),
+      jsonbColumns: new Map(),
+      softDeleteTables: new Set(['catalog_products']),
+    }
     const getEncryptedFieldNames = jest.fn(async (entityId: string) => fix.encryptedFieldMap[entityId] ?? [])
     const service = {
       isEnabled: () => true,
@@ -125,7 +134,7 @@ describe('catalog perf seed verification', () => {
       const entry = Object.entries(MANIFEST_TABLE_BY_KEY).find(([, t]) => t === table)
       return entry ? fix.expected[entry[0] as keyof ManifestCounts] : 0
     })
-    countByKeysMock.mockImplementation(async (_db: unknown, table: string) => {
+    countByColumnValuesMock.mockImplementation(async (_db: unknown, table: string) => {
       if (table === 'catalog_product_categories') return fix.ctx.refs.categories.length
       if (table === 'catalog_product_tags') return fix.ctx.refs.tags.length
       if (table === 'catalog_product_option_schemas') return fix.ctx.refs.optionSchemas.length
@@ -149,12 +158,21 @@ describe('catalog perf seed verification', () => {
       service,
       expected: fix.expected,
       baseline: fix.baseline,
+      schema,
     })
 
     expect(result.ok).toBe(true)
     expect(result.failures).toEqual([])
     expect(result.checked.counts).toBe(MANIFEST_COUNT_KEYS.length + 1)
-    expect(selectRowsByIdsMock).toHaveBeenCalledWith(db, 'catalog_products', fix.ctx.scope, expect.any(Array))
+    expect(countByColumnValuesMock).toHaveBeenCalledWith(
+      db,
+      'catalog_price_kinds',
+      'code',
+      fix.ctx.scope,
+      expect.any(Array),
+      { schema, scopeMode: 'tenant' },
+    )
+    expect(selectRowsByIdsMock).toHaveBeenCalledWith(db, 'catalog_products', fix.ctx.scope, expect.any(Array), { schema })
   })
 
   it('detects plaintext stored at rest and count mismatches, and fails closed when encryption service is null', async () => {
@@ -171,7 +189,7 @@ describe('catalog perf seed verification', () => {
       const entry = Object.entries(MANIFEST_TABLE_BY_KEY).find(([, t]) => t === table)
       return entry ? fix.expected[entry[0] as keyof ManifestCounts] : 0
     })
-    countByKeysMock.mockImplementation(async (_db: unknown, table: string) => {
+    countByColumnValuesMock.mockImplementation(async (_db: unknown, table: string) => {
       if (table === 'catalog_product_categories') return fix.ctx.refs.categories.length
       if (table === 'catalog_product_tags') return fix.ctx.refs.tags.length
       if (table === 'catalog_product_option_schemas') return fix.ctx.refs.optionSchemas.length

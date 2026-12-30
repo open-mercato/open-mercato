@@ -10333,16 +10333,11 @@ __metadata:
     "@types/react": "npm:^19.2.18"
     "@types/react-dom": "npm:^19.2.5"
     ai: "npm:^7.0.83"
-    cmdk: "npm:^1.0.0"
-    framer-motion: "npm:^13.1.1"
     isolated-vm: "npm:^7.0.1"
     react: "npm:19.2.8"
     react-dom: "npm:19.2.8"
-    react-json-view-lite: "npm:^2.5.0"
-    react-markdown: "npm:^10.1.0"
     tsx: "npm:^4.23.12"
     zod: "npm:^4.6.6"
-    zod-to-json-schema: "npm:^3.25.2"
   peerDependencies:
     "@open-mercato/shared": "workspace:*"
     "@open-mercato/ui": "workspace:*"
@@ -11323,7 +11318,7 @@ __metadata:
     react: "npm:19.2.8"
     react-dom: "npm:19.2.8"
     resend: "npm:^6.24.0"
-    sanitize-html: "npm:2.18.1"
+    sanitize-html: "npm:2.18.2"
     semver: "npm:^7.8.6"
     sharp: "npm:^0.35.3"
     svix: "npm:^1.99.1"
@@ -13109,7 +13104,7 @@ __metadata:
     rate-limiter-flexible: "npm:^11.2.0"
     re2js: "npm:2.8.7"
     reflect-metadata: "npm:^0.2.2"
-    sanitize-html: "npm:2.18.1"
+    sanitize-html: "npm:2.18.2"
     tailwind-merge: "npm:^3.6.0"
     testcontainers: "npm:^12.0.3"
     ts-jest: "npm:^29.4.12"
@@ -27611,25 +27606,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"framer-motion@npm:^13.1.1":
-  version: 13.1.1
-  resolution: "framer-motion@npm:13.1.1"
-  dependencies:
-    motion-dom: "npm:^13.1.1"
-    motion-utils: "npm:^13.0.0"
-    tslib: "npm:^2.4.0"
-  peerDependencies:
-    react: ^18.0.0 || ^19.0.0
-    react-dom: ^18.0.0 || ^19.0.0
-  peerDependenciesMeta:
-    react:
-      optional: true
-    react-dom:
-      optional: true
-  checksum: 10/78904da047762834e69810660d1aa73c99f07d69097c80e07b3c8b5bbd6f1dbf488e243fe5a482705baf1608903096d494a3be7322ee4af0e979766ce3aae11f
-  languageName: node
-  linkType: hard
-
 "fresh@npm:^2.0.0":
   version: 2.0.0
   resolution: "fresh@npm:2.0.0"
@@ -33864,22 +33840,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"motion-dom@npm:^13.1.1":
-  version: 13.1.1
-  resolution: "motion-dom@npm:13.1.1"
-  dependencies:
-    motion-utils: "npm:^13.0.0"
-  checksum: 10/88f0d90946b292f94e0f964fb97540de64c0d648f3801295955da420608a529546be63214456dcb16420bc3e3fc8cb23e140a86f451933ac34fc0bf4e09397d3
-  languageName: node
-  linkType: hard
-
-"motion-utils@npm:^13.0.0":
-  version: 13.0.0
-  resolution: "motion-utils@npm:13.0.0"
-  checksum: 10/ee6296263ed6fd16a46eced143446e9335facdf72d1922ecdcfb945fb498d3723e9c94f3036fed4cc3cda7fca59de9b2971c11496fdfb8511cefb70eb2ec2da3
-  languageName: node
-  linkType: hard
-
 "mri@npm:^1.1.0":
   version: 1.2.0
   resolution: "mri@npm:1.2.0"
@@ -34238,10 +34198,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"node-forge@npm:1.4.4":
-  version: 1.4.4
-  resolution: "node-forge@npm:1.4.4"
-  checksum: 10/e5f7c47e846286dce1394471713e5c8c5dca06ba29ba2ea3d4de2c7f51871ca93244a6bd3719461c6c067664a43c38867c978d537a0ed4bb1f406ac05172eff2
+"node-forge@npm:1.5.0":
+  version: 1.5.0
+  resolution: "node-forge@npm:1.5.0"
+  checksum: 10/449eeccb05b057bdbda1a2cc11220e0c8df6bde447985b4f14af482b52a89809411b38b0a225fdcf9f94235d8e624212b9f0fb5687dab4d9878f8cf879f06e6d
   languageName: node
   linkType: hard
 
@@ -37486,7 +37446,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"react-json-view-lite@npm:^2.3.0, react-json-view-lite@npm:^2.5.0":
+"react-json-view-lite@npm:^2.3.0":
   version: 2.5.0
   resolution: "react-json-view-lite@npm:2.5.0"
   peerDependencies:
@@ -38835,9 +38795,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"sanitize-html@npm:2.18.1":
-  version: 2.18.1
-  resolution: "sanitize-html@npm:2.18.1"
+"sanitize-html@npm:2.18.2":
+  version: 2.18.2
+  resolution: "sanitize-html@npm:2.18.2"
   dependencies:
     escape-string-regexp: "npm:^4.0.0"
     htmlparser2: "npm:^12.0.0"
@@ -38845,7 +38805,7 @@ __metadata:
     launder: "npm:^1.7.2"
     parse-srcset: "npm:^1.0.2"
     postcss: "npm:^8.5.27"
-  checksum: 10/930635fcd66ac043edbe327dcd9379cf55d2cb0f80eda572ffc2bee6770b91429db45a8fdab15d1958c576cb153e978e1a3b53e93212782e4ca5b152fa55064c
+  checksum: 10/0afc705026188bc23c6dcb0cd89b7f16bc0154ebba9eab8b9ff93c91d5f9c52ff56dc5b568bcd3c4784c41fdbc47c67fcd5ec766f3aa91bf80b848c6bc8e5141
   languageName: node
   linkType: hard
 
@@ -43528,7 +43488,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"zod-to-json-schema@npm:^3.25.1, zod-to-json-schema@npm:^3.25.2":
+"zod-to-json-schema@npm:^3.25.1":
   version: 3.25.2
   resolution: "zod-to-json-schema@npm:3.25.2"
   peerDependencies:

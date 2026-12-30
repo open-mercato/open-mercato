@@ -20,7 +20,7 @@ import type { Json } from '../types'
 import { detectFlaky } from './flaky'
 import { readEvalRunCallSettings, readEvalRunToolMode, readEvalRunToolSummary } from '../evalRunSettings'
 import { MOCK_USAGE_TRUNCATED, readEvalRunMockSummary } from '../toolMocks'
-import { getAgentEntry } from '../../sdk/defineAgent'
+import { createAgentRegistryService, type AgentRegistryService } from '../../sdk/agentRegistry'
 import {
   buildEnvironmentWarnings,
   buildReportModelSettings,
@@ -52,6 +52,7 @@ export type BuildEvalReportOptions = {
   cliVersion?: string | null
   env?: Record<string, string | undefined>
   now?: () => Date
+  agentRegistry?: AgentRegistryService
 }
 
 export class EvalRunNotFinishedError extends Error {
@@ -170,7 +171,9 @@ export async function buildEvalReport(
   )
   const currentBuckets = summarizeBuckets(current.results, assertionsById)
   const baselineBuckets = baseline ? summarizeBuckets(baseline.results, assertionsById) : null
-  const comparison = compareToBaseline(currentBuckets, baselineBuckets, baselineRun?.id ?? null)
+  const comparison = compareToBaseline(currentBuckets, baselineBuckets, baselineRun?.id ?? null, {
+    judgeMayGate: suiteRun.judgeMayGate,
+  })
 
   const caseIds = Array.from(new Set(current.caseRuns.map((entry) => entry.evalCaseId)))
   const cases = caseIds.length
@@ -312,8 +315,10 @@ export async function buildEvalReport(
   const models = Array.from(
     new Set(runs.map((run) => run.model).filter((value): value is string => typeof value === 'string' && value.length > 0)),
   ).sort((left, right) => left.localeCompare(right))
+  const agentRegistry = options.agentRegistry ?? createAgentRegistryService()
+  const agentEntry = await agentRegistry.get(suiteRun.agentDefinitionId, scope)
   const effectiveModelSettings = resolveEffectiveModelSettings(
-    getAgentEntry(suiteRun.agentDefinitionId)?.modelSettings,
+    agentEntry?.modelSettings,
     readEvalRunCallSettings(suiteRun.callSettings),
   )
   const recordedLlmCalls: RecordedLlmCall[] = runIds.length

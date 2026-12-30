@@ -3,21 +3,27 @@
 // verifyPassword MUST run a bcrypt comparison on every path — including the
 // missing-user and no-password-hash cases — so a failed login spends the same
 // CPU time regardless of whether the account exists.
-import { setPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { createPasswordHasher, setPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 
 const mockCompare = jest.fn()
-
-jest.mock('bcryptjs', () => ({
-  compare: (...args: unknown[]) => mockCompare(...args),
-  hash: jest.fn(async () => 'hashed'),
-}))
+const mockHash = jest.fn(async () => 'hashed')
 
 describe('AuthService.verifyPassword timing-safe (issue #2242)', () => {
   const REAL_HASH = '$2b$10$abcdefghijklmnopqrstuuJ8m5c2wY2q4Q3f1y0a0b0c0d0e0f0g0'
 
   beforeEach(() => {
     mockCompare.mockReset()
+    mockHash.mockReset().mockResolvedValue('hashed')
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        compare: (...args) => mockCompare(...args),
+        hash: (...args) => mockHash(...args),
+      },
+    }))
+  })
+
+  afterEach(() => {
     setPasswordHasher(null)
   })
 

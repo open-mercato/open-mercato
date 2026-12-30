@@ -18,7 +18,7 @@ Per-page triggers (the People list `Ask AI` button, the deal-detail header trigg
 ## What ships
 
 - A rounded-rectangle pill button in the topbar that mirrors the global-search trigger styling (`Sparkles` icon + "AI" label + `⌘L` kbd hint).
-- A modal dialog with a search input and arrow-key navigation listing every typed agent the caller is allowed to invoke. Agents the chat transport refuses are not listed: object-mode agents (`executionMode: 'object'`) that declare a structured `output` schema (`hasOutputSchema: true` in the agents API). An object-mode agent without `output` can still be chatted with and stays listed.
+- A modal dialog with a search input and arrow-key navigation listing every typed agent the caller is allowed to invoke. Agents the chat transport refuses are not listed: object-mode agents (`executionMode: 'object'`) that declare a structured `output` schema (`hasOutputSchema: true` in the agents API). An object-mode agent without `output` can still be chatted with and stays listed. Agents with `showInLauncher: false` are also omitted from the picker, `Cmd/Ctrl+L` shortcut, and topbar trigger, while remaining addressable via exact `?openAiConversation=<id>` deep links.
 - Per-row "Can write" badge for agents whose effective `mutationPolicy` is `confirm-required` or `destructive-confirm-required`.
 - An `<AiChat>` right-side sheet opened on agent select.
 - A global keyboard binding for **Cmd/Ctrl+L** (preventing the browser's default focus-address-bar binding when an Open Mercato page has focus).
@@ -69,9 +69,9 @@ GET /api/ai_assistant/ai/agents   → { agents: [...] }   (already filtered by A
 
 | Result | Outcome |
 |--------|---------|
-| Health 2xx + ≥1 agent | Trigger renders, shortcut is bound |
+| Health 2xx + ≥1 launcher-visible agent (`showInLauncher !== false`) | Trigger renders, shortcut is bound |
 | Health non-2xx | Trigger never renders; shortcut is not bound |
-| Health 2xx + 0 agents | Trigger never renders (the user has access to no agents) |
+| Health 2xx + 0 launcher-visible agents | Trigger never renders (the user has access to no launcher-visible agents) |
 | Network error on either | Trigger never renders |
 
 This is intentional: an operator without `ai_assistant.view` (or a tenant whose admin removed every agent feature) should not see a dead AI button.
@@ -83,8 +83,7 @@ This is intentional: an operator without `ai_assistant.view` (or a tenant whose 
 | Combo | Used by | Notes |
 |-------|---------|-------|
 | `Cmd/Ctrl+K` | Global search | Reserved — never reuse |
-| `Cmd/Ctrl+J` | OpenCode command palette | Reserved — used by the legacy Code Mode chat |
-| `Cmd/Ctrl+L` | **AI launcher** | New — `preventDefault()`'d against the browser address-bar binding when an Open Mercato page has focus |
+| `Cmd/Ctrl+L` | **AI launcher** | `preventDefault()`'d against the browser address-bar binding when an Open Mercato page has focus |
 
 The launcher ignores the shortcut when focus is inside an `<input>`, `<textarea>`, `<select>`, or any contenteditable region — typing `L` while composing a message never opens the dialog.
 

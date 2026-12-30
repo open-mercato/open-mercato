@@ -242,3 +242,24 @@ test('domutils <= 4.0.2 in yarn.lock remains strictly confined to documented non
     'css-select must remain confined to apps/docs and packages/sync-akeneo (node-html-parser custom adapter)',
   )
 })
+
+test('yarn.lock resolves only patched sanitize-html versions for GHSA-8g6g-w2rq-xcmc', async () => {
+  const versions = await readLockfileVersions('sanitize-html')
+  assert.ok(versions.length > 0, 'expected sanitize-html entries in yarn.lock')
+  for (const version of versions) {
+    assert.ok(semver.gte(version, '2.18.2'), `expected sanitize-html >= 2.18.2, got ${version}`)
+  }
+})
+
+test('sanitize-html blocks SMIL attributeName extra-colon javascript: URI bypass (GHSA-8g6g-w2rq-xcmc)', async () => {
+  const { default: sanitizeHtml } = await import('sanitize-html')
+  const payload = '<svg><a href="https://example.com"><set attributeName="xlink:href:x" to="javascript:alert(1)"></set></a></svg>'
+  const sanitized = sanitizeHtml(payload, {
+    allowedTags: ['svg', 'a', 'set'],
+    allowedAttributes: {
+      a: ['href'],
+      set: ['attributeName', 'to'],
+    },
+  })
+  assert.ok(!sanitized.toLowerCase().includes('javascript:'), `expected javascript: URI to be stripped, got: ${sanitized}`)
+})

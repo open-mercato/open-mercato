@@ -204,4 +204,22 @@ describe('query_index coverage warmup burst spreading', () => {
     expect(Object.keys(delays)).not.toContain(excludedB)
     expect(Object.keys(delays).sort()).toEqual([...remaining].sort())
   })
+
+  it('skips default-excluded entities when OM_QUERY_INDEX_ENTITY_BLOCKLIST is unset and restores them on -entity opt-out', async () => {
+    const baseEntities = mockFlattenSystemEntityIds()
+    const defaultExcluded = 'customers:customer_interaction'
+    mockFlattenSystemEntityIds.mockReturnValue([...baseEntities, defaultExcluded])
+    delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
+    const first = createContext()
+
+    await handleWarmup({ tenantId: null }, first.ctx)
+
+    expect(Object.keys(delaysByEntity(first.emit))).not.toContain(defaultExcluded)
+
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${defaultExcluded}`
+    const second = createContext()
+    await handleWarmup({ tenantId: 'tenant-opt-out' }, second.ctx)
+
+    expect(Object.keys(delaysByEntity(second.emit))).toContain(defaultExcluded)
+  })
 })
