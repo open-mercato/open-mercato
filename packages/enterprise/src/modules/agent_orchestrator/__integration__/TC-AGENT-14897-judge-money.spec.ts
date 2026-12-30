@@ -18,7 +18,6 @@ import { deleteEvalSuiteRunsByIds, insertEvalSuiteRunFixture } from './helpers/e
 export const integrationMeta = { dependsOnModules: ['agent_orchestrator', 'currencies', 'ai_assistant'] }
 
 test('TC-AGENT-14897: judge money stays exact through preview, persisted evidence and the evaluation UI', async ({ request, page }) => {
-  test.slow()
   let actor: ScopedActor | null = null
   let suiteRunId: string | null = null
   const runIds: string[] = []
