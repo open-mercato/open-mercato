@@ -8,14 +8,26 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isAllOrganizationsSelection,
+  parseSelectedOrganizationCookie,
+  SELECTED_ORGANIZATION_COOKIE,
+} from '@open-mercato/shared/lib/scope/cookies'
+import {
+  isSelectionRejectedByFeatureScope,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { guardWriteBody, withIgnoredFieldsReport } from '@open-mercato/shared/lib/crud/write-payload'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerActivity, CustomerDeal, CustomerInteraction } from '../../data/entities'
+import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CustomerActivity, CustomerDeal, CustomerEntity, CustomerInteraction } from '../../data/entities'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
 import {
   activityCreateSchema,
@@ -36,7 +48,7 @@ import { withOperationMetadata } from '../../lib/operationMetadata'
 import { resolveCustomerInteractionFeatureFlags } from '../../lib/interactionFeatureFlags'
 import { resolveCustomersRequestContext } from '../../lib/interactionRequestContext'
 import { hydrateCanonicalInteractions } from '../../lib/interactionReadModel'
-import { resolveCanonicalActivityTargetId } from '../../lib/legacyActivityBridge'
+import { ensureCanonicalActivityBridge } from '../../lib/legacyActivityBridge'
 import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
@@ -118,6 +130,192 @@ const ADAPTER_HEADERS = {
   Deprecation: 'true',
   Sunset: 'Tue, 30 Jun 2026 00:00:00 GMT',
   Link: '</api/customers/interactions>; rel="successor-version"',
+}
+
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+
+type ActivityOrganizationScope = OrganizationScope | null | undefined
+
+function readRequestedOrganizationFromRequest(request: Request): string | null {
+  const cookieContainer = (request as { cookies?: { get?: (name: string) => { value: string } | undefined } }).cookies
+  if (cookieContainer && typeof cookieContainer.get === 'function') {
+    const val = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : null
+  }
+  const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
+  const parsed = parseSelectedOrganizationCookie(cookieHeader)
+  return typeof parsed === 'string' && parsed.trim().length > 0 ? parsed.trim() : null
+}
+
+async function assertValidActivityOrganizationScope(input: {
+  request: Request
+  auth: { tenantId?: string | null; isSuperAdmin?: boolean }
+  scope: ActivityOrganizationScope
+  selectedOrganizationId: string | null
+  clearCookieOnInvalidSelection: boolean
+}): Promise<string | null> {
+  const { request, auth, scope, selectedOrganizationId, clearCookieOnInvalidSelection } = input
+  const authTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
+    ? auth.tenantId.trim()
+    : null
+  if (!authTenantId) {
+    throw forbidden()
+  }
+  if (scope && Object.prototype.hasOwnProperty.call(scope, 'tenantId')) {
+    const scopeTenantId = typeof scope.tenantId === 'string' && scope.tenantId.trim().length > 0
+      ? scope.tenantId.trim()
+      : null
+    if (!scopeTenantId || (scopeTenantId !== authTenantId && auth.isSuperAdmin !== true)) {
+      throw forbidden()
+    }
+  }
+  if (Array.isArray(scope?.allowedIds) && scope.allowedIds.length === 0) {
+    throw forbidden()
+  }
+  if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+    throw forbidden()
+  }
+  const requestedOrganizationId = readRequestedOrganizationFromRequest(request)
+  const requestedConcreteMismatch = Boolean(
+    scope
+    && requestedOrganizationId
+    && !isAllOrganizationsSelection(requestedOrganizationId)
+    && requestedOrganizationId !== scope.selectedId,
+  )
+  if (scope?.selectionRejected || requestedConcreteMismatch) {
+    const { translate } = await resolveTranslations()
+    const headers = clearCookieOnInvalidSelection
+      ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+      : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'api.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      headers ? { headers } : undefined,
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    throw forbidden()
+  }
+  const normalizedSelected = typeof selectedOrganizationId === 'string' && selectedOrganizationId.trim().length > 0
+    ? selectedOrganizationId.trim()
+    : null
+  if (normalizedSelected && (
+    (Array.isArray(scope?.allowedIds) && !scope.allowedIds.includes(normalizedSelected))
+    || (Array.isArray(scope?.filterIds) && !scope.filterIds.includes(normalizedSelected))
+  )) {
+    throw forbidden()
+  }
+  return normalizedSelected
+}
+
+async function resolveActivityCreateOrganizationId(input: {
+  em: EntityManager
+  container: { resolve: (name: string) => unknown }
+  auth: { sub?: string | null; tenantId: string; isSuperAdmin?: boolean }
+  scope: ActivityOrganizationScope
+  validatedSelectedOrganizationId: string | null
+  organizationIds: readonly string[] | null
+  entityId: string
+}): Promise<string> {
+  if (input.validatedSelectedOrganizationId) return input.validatedSelectedOrganizationId
+
+  const isUnrestricted = isUnrestrictedOrganizationScope({
+    isSuperAdmin: input.auth.isSuperAdmin === true,
+    allowedOrganizationIds: input.scope?.allowedIds,
+  })
+  const filterIds = Array.isArray(input.scope?.filterIds)
+    ? input.scope.filterIds
+    : Array.isArray(input.organizationIds)
+      ? input.organizationIds
+      : null
+
+  if (isUnrestricted || (filterIds && filterIds.length > 0)) {
+    const entity = await input.em.findOne(
+      CustomerEntity,
+      {
+        id: input.entityId,
+        tenantId: input.auth.tenantId,
+        deletedAt: null,
+        ...(filterIds ? { organizationId: { $in: [...filterIds] } } : {}),
+      },
+      { fields: ['id', 'organizationId'] },
+    )
+    const entityOrgId = typeof entity?.organizationId === 'string' && entity.organizationId.trim().length > 0
+      ? entity.organizationId.trim()
+      : null
+    if (entityOrgId) {
+      if (Array.isArray(input.scope?.allowedIds) && !input.scope.allowedIds.includes(entityOrgId)) {
+        throw forbidden()
+      }
+      if (input.auth.isSuperAdmin !== true) {
+        const actorSub = typeof input.auth.sub === 'string' && input.auth.sub.trim().length > 0
+          ? input.auth.sub.trim()
+          : null
+        if (!actorSub) {
+          throw forbidden()
+        }
+        let rbac: RbacService | null = null
+        try {
+          rbac = (input.container.resolve('rbacService') as RbacService | undefined) ?? null
+        } catch {
+          rbac = null
+        }
+        if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+          throw forbidden()
+        }
+        const allowed = await rbac.userHasAllFeatures(actorSub, ['customers.activities.manage'], {
+          tenantId: input.auth.tenantId,
+          organizationId: entityOrgId,
+        })
+        if (!allowed) {
+          throw forbidden()
+        }
+      }
+      return entityOrgId
+    }
+  }
+
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate('customers.errors.organization_required', 'Organization context is required'),
+  })
+}
+
+async function resolveScopedCanonicalActivityTargetId(
+  em: EntityManager,
+  commandBus: CommandBus,
+  commandContext: Parameters<CommandBus['execute']>[1]['ctx'],
+  targetId: string,
+  tenantId: string,
+  organizationIds: readonly string[] | null,
+  isUnrestricted: boolean,
+  selectedOrganizationId: string | null,
+): Promise<string> {
+  if (!isUnrestricted && (!organizationIds || organizationIds.length === 0)) {
+    return targetId
+  }
+  const orgFilter = !isUnrestricted && organizationIds
+    ? { organizationId: { $in: [...organizationIds] } }
+    : {}
+  const existing = await em.findOne(CustomerInteraction, { id: targetId, tenantId, ...orgFilter })
+  if (existing) return existing.id
+
+  const legacy = await findOneWithDecryption(
+    em,
+    CustomerActivity,
+    { id: targetId, tenantId, ...orgFilter },
+    { populate: ['entity', 'deal'] },
+    { tenantId, organizationId: selectedOrganizationId ?? null },
+  )
+  if (!legacy) return targetId
+
+  return ensureCanonicalActivityBridge(em, commandBus, commandContext, legacy)
 }
 
 // Caps the per-source fetch window used by the deprecated merged (legacy +
@@ -510,8 +708,18 @@ export async function GET(request: Request): Promise<Response> {
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
+    const validatedSelectedOrganizationId = await assertValidActivityOrganizationScope({
+      request,
+      auth,
+      scope,
+      selectedOrganizationId,
+      clearCookieOnInvalidSelection: true,
+    })
 
-    const isUnrestricted = auth.isSuperAdmin === true || scope?.allowedIds === null
+    const isUnrestricted = isUnrestrictedOrganizationScope({
+      isSuperAdmin: auth.isSuperAdmin === true,
+      allowedOrganizationIds: scope?.allowedIds,
+    })
     if (!isUnrestricted && (!organizationIds || organizationIds.length === 0)) {
       logger.warn('activities.list collapsed organization scope — returning empty page', {
         tenantId: auth.tenantId,
@@ -539,7 +747,7 @@ export async function GET(request: Request): Promise<Response> {
           em,
           container,
           auth,
-          selectedOrganizationId,
+          validatedSelectedOrganizationId,
           auth.tenantId,
           organizationIds,
           query,
@@ -568,14 +776,14 @@ export async function GET(request: Request): Promise<Response> {
             organizationIds,
             windowedQuery,
             { paginate: true },
-            selectedOrganizationId,
+            validatedSelectedOrganizationId,
             isUnrestricted,
           ),
           listCanonicalActivities(
             em,
             container,
             auth,
-            selectedOrganizationId,
+            validatedSelectedOrganizationId,
             auth.tenantId,
             organizationIds,
             windowedQuery,
@@ -625,7 +833,9 @@ export async function GET(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     if (err instanceof z.ZodError) {
       return withAdapterHeaders(
@@ -641,13 +851,30 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const { commandContext, container, auth, selectedOrganizationId } = await resolveCustomersRequestContext(request)
+    const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
+      await resolveCustomersRequestContext(request)
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
+    const validatedSelectedOrganizationId = await assertValidActivityOrganizationScope({
+      request,
+      auth,
+      scope,
+      selectedOrganizationId,
+      clearCookieOnInvalidSelection: false,
+    })
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
     let parsed = activityCreateBodySchema.parse(body)
+    const targetOrganizationId = await resolveActivityCreateOrganizationId({
+      em,
+      container,
+      auth,
+      scope,
+      validatedSelectedOrganizationId,
+      organizationIds,
+      entityId: parsed.entityId,
+    })
     const { translate } = await resolveTranslations()
     assertActivitySchedule({ id: parsed.entityId, date: parsed.date, time: parsed.time }, translate)
     const guardUserId = resolveGuardUserId(auth)
@@ -656,7 +883,7 @@ export async function POST(request: Request): Promise<Response> {
       req: request,
       auth: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
+        organizationId: targetOrganizationId,
         userId: guardUserId,
       },
       input: {
@@ -675,11 +902,15 @@ export async function POST(request: Request): Promise<Response> {
       assertActivitySchedule({ id: parsed.entityId, date: parsed.date, time: parsed.time }, translate)
     }
     const commandBus = container.resolve('commandBus') as CommandBus
-    const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
+    const adapterContext = {
+      ...commandContext,
+      ...(targetOrganizationId === selectedOrganizationId ? {} : { selectedOrganizationId: targetOrganizationId }),
+      [LEGACY_ACTIVITY_WRITE]: true,
+    }
     const { result, logEntry } = await commandBus.execute('customers.interactions.create', {
       input: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId ?? auth.orgId,
+        organizationId: targetOrganizationId,
         entityId: parsed.entityId,
         interactionType: parsed.activityType,
         title: parsed.subject ?? null,
@@ -717,7 +948,9 @@ export async function POST(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -737,11 +970,23 @@ export async function POST(request: Request): Promise<Response> {
 
 export async function PUT(request: Request): Promise<Response> {
   try {
-    const { commandContext, container, em, auth, selectedOrganizationId } = await resolveCustomersRequestContext(request)
+    const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
+      await resolveCustomersRequestContext(request)
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
+    const validatedSelectedOrganizationId = await assertValidActivityOrganizationScope({
+      request,
+      auth,
+      scope,
+      selectedOrganizationId,
+      clearCookieOnInvalidSelection: false,
+    })
+    const isUnrestricted = isUnrestrictedOrganizationScope({
+      isSuperAdmin: auth.isSuperAdmin === true,
+      allowedOrganizationIds: scope?.allowedIds,
+    })
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
     // Guard before parsing: the schema is `.passthrough()` and the command input
     // below is hand-built from a fixed field list, so a key that is neither
@@ -767,7 +1012,7 @@ export async function PUT(request: Request): Promise<Response> {
       req: request,
       auth: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
+        organizationId: validatedSelectedOrganizationId,
         userId: guardUserId,
       },
       input: {
@@ -787,7 +1032,16 @@ export async function PUT(request: Request): Promise<Response> {
     const commandBus = container.resolve('commandBus') as CommandBus
     const interactionId = flags.unified
       ? parsed.id
-      : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
+      : await resolveScopedCanonicalActivityTargetId(
+          em,
+          commandBus,
+          commandContext,
+          parsed.id,
+          auth.tenantId,
+          organizationIds,
+          isUnrestricted,
+          validatedSelectedOrganizationId,
+        )
 
     const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.update', {
@@ -824,7 +1078,9 @@ export async function PUT(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -844,11 +1100,23 @@ export async function PUT(request: Request): Promise<Response> {
 
 export async function DELETE(request: Request): Promise<Response> {
   try {
-    const { commandContext, container, em, auth, selectedOrganizationId } = await resolveCustomersRequestContext(request)
+    const { commandContext, container, em, auth, selectedOrganizationId, scope, organizationIds } =
+      await resolveCustomersRequestContext(request)
     const flags = await resolveCustomerInteractionFeatureFlags(container, auth.tenantId)
     if (!flags.legacyAdapters) {
       return await legacyAdaptersDisabledResponse()
     }
+    const validatedSelectedOrganizationId = await assertValidActivityOrganizationScope({
+      request,
+      auth,
+      scope,
+      selectedOrganizationId,
+      clearCookieOnInvalidSelection: false,
+    })
+    const isUnrestricted = isUnrestrictedOrganizationScope({
+      isSuperAdmin: auth.isSuperAdmin === true,
+      allowedOrganizationIds: scope?.allowedIds,
+    })
     const body = await readJsonSafe<Record<string, unknown>>(request, {})
     const parsed = activityDeleteBodySchema.parse(body)
     const guardUserId = resolveGuardUserId(auth)
@@ -857,7 +1125,7 @@ export async function DELETE(request: Request): Promise<Response> {
       req: request,
       auth: {
         tenantId: auth.tenantId,
-        organizationId: selectedOrganizationId,
+        organizationId: validatedSelectedOrganizationId,
         userId: guardUserId,
       },
       input: {
@@ -873,7 +1141,16 @@ export async function DELETE(request: Request): Promise<Response> {
     const commandBus = container.resolve('commandBus') as CommandBus
     const interactionId = flags.unified
       ? parsed.id
-      : await resolveCanonicalActivityTargetId(em, commandBus, commandContext, parsed.id, auth.tenantId)
+      : await resolveScopedCanonicalActivityTargetId(
+          em,
+          commandBus,
+          commandContext,
+          parsed.id,
+          auth.tenantId,
+          organizationIds,
+          isUnrestricted,
+          validatedSelectedOrganizationId,
+        )
     const adapterContext = { ...commandContext, [LEGACY_ACTIVITY_WRITE]: true }
     const { logEntry } = await commandBus.execute('customers.interactions.delete', {
       input: { id: interactionId },
@@ -889,7 +1166,9 @@ export async function DELETE(request: Request): Promise<Response> {
     )
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return withAdapterHeaders(NextResponse.json(err.body, { status: err.status }))
+      return withAdapterHeaders(
+        NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) }),
+      )
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
