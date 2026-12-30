@@ -9,6 +9,7 @@ import { getChannelAdapterRegistry } from '../lib/adapter-registry-singleton'
 import { COMMUNICATION_CHANNELS_QUEUES } from '../lib/queue'
 import { pushRenew } from '../commands/push-renew'
 import { emitCommunicationChannelsEvent } from '../events'
+import { findActiveChannelOwnerIds } from '../lib/owner-active'
 
 const logger = createLogger('communication_channels').child({ component: 'push-renew-watch' })
 
@@ -60,12 +61,19 @@ export default async function handle(
     { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
   )
 
+  const activeOwnerIds = await findActiveChannelOwnerIds(
+    em,
+    channels.map((channel) => channel.userId),
+    { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+  )
+
   const registry = getChannelAdapterRegistry()
   const containerProxy = (ctx as unknown as { container?: unknown }).container
   let renewed = 0
   let failed = 0
 
   for (const channel of channels) {
+    if (channel.userId && !activeOwnerIds.has(channel.userId)) continue
     const adapter = registry.get(channel.providerKey)
     if (!adapter || typeof adapter.registerPush !== 'function' || typeof adapter.unregisterPush !== 'function') {
       continue
@@ -102,7 +110,7 @@ export default async function handle(
         const owner = await findOneWithDecryption(
           em,
           User,
-          { tenantId: scope.tenantId, organizationId, id: channel.userId, deletedAt: null },
+          { tenantId: scope.tenantId, organizationId, id: channel.userId, deletedAt: null, isConfirmed: true },
           { fields: ['id'] },
           { tenantId: scope.tenantId, organizationId },
         )

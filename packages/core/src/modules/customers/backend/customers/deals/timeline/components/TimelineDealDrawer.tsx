@@ -64,6 +64,14 @@ type DrawerMutationContext = {
 
 const MUTATION_CONTEXT_ID = 'customers-deals-timeline:drawer'
 
+export function resolveTimelineDrawerErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error) {
+    const message = error.message.trim()
+    if (message && !message.startsWith('[internal]')) return message
+  }
+  return fallback
+}
+
 export type DealStatusKind = 'open' | 'won' | 'lost' | 'closed'
 
 export function resolveDealStatusKind(status: string | null | undefined, vocabulary?: DealStatusVocabulary): DealStatusKind {
@@ -262,18 +270,19 @@ export function TimelineDealDrawer({
     async (dateKey: string) => {
       if (!deal) return
       const payload = { id: deal.id, expectedCloseAt: dateKey }
+      const fallbackError = t('customers.deals.timeline.reschedule.error', 'Could not change the close date.')
       try {
         await runMutationWithContext(
           () => withScopedApiRequestHeaders(
             buildOptimisticLockHeader(deal.updatedAt),
-            () => updateCrud('customers/deals', payload),
+            () => updateCrud('customers/deals', payload, { errorMessage: fallbackError }),
           ),
           { ...payload, operation: 'rescheduleDeal' },
         )
       } catch (err) {
         if (!isTimelineScopeCurrent(scopeVersion)) return
         if (!surfaceRecordConflict(err, t, { onRefresh: refreshAfterConflict })) {
-          flash(t('customers.deals.timeline.reschedule.error', 'Could not change the close date.'), 'error')
+          flash(resolveTimelineDrawerErrorMessage(err, fallbackError), 'error')
         }
         await reload()
         return
@@ -293,12 +302,13 @@ export function TimelineDealDrawer({
         return
       }
       const payload = { id: deal.id, pipelineStageId: stageId }
+      const fallbackError = t('customers.deals.detail.stageUpdateError', 'Failed to update deal stage.')
       setIsStageSaving(true)
       try {
         await runMutationWithContext(
           () => withScopedApiRequestHeaders(
             buildOptimisticLockHeader(deal.updatedAt),
-            () => updateCrud('customers/deals', payload),
+            () => updateCrud('customers/deals', payload, { errorMessage: fallbackError }),
           ),
           { ...payload, operation: 'updateDealStage' },
         )
@@ -309,7 +319,7 @@ export function TimelineDealDrawer({
       } catch (err) {
         if (!isTimelineScopeCurrent(scopeVersion)) return
         if (!surfaceRecordConflict(err, t, { onRefresh: refreshAfterConflict })) {
-          flash(t('customers.deals.detail.stageUpdateError', 'Failed to update deal stage.'), 'error')
+          flash(resolveTimelineDrawerErrorMessage(err, fallbackError), 'error')
         }
         await reload()
       } finally {
@@ -351,6 +361,8 @@ export function TimelineDealDrawer({
     lost: t('customers.deals.timeline.drawer.status.lost', 'Lost'),
     closed: t('customers.deals.timeline.drawer.status.closed', 'Closed'),
   }
+
+  const backToTimelineLabel = t('customers.deals.timeline.drawer.action.backToTimeline', 'Back to timeline')
 
   const titleNode = deal
     ? permissions.canOpenDeal
@@ -629,12 +641,14 @@ export function TimelineDealDrawer({
             onClose={closure.closeWonPopup}
             dealTitle={deal.title || untitled}
             stats={closure.wonStats}
+            backActionLabel={backToTimelineLabel}
           />
           <DealLostSummaryDialog
             open={closure.lostPopupOpen}
             onClose={closure.closeLostPopup}
             dealTitle={deal.title || untitled}
             stats={closure.lostStats}
+            backActionLabel={backToTimelineLabel}
           />
         </>
       ) : null}

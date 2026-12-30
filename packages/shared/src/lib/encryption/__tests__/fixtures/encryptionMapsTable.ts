@@ -31,12 +31,17 @@ export function parseEncryptionMapRead(sql: string, params: readonly unknown[] =
     scope = params.slice(1)
     kind = 'entity'
   }
-  const allOrganizations = scope.length < 2
+  const hasTenantParam = /tenant_id (?:=|is not distinct from) \?/.test(sql)
+  const hasOrgParam = /organization_id = \?/.test(sql)
+  let index = 0
+  const tenantId = hasTenantParam ? ((scope[index++] ?? null) as string | null) : null
+  const organizationId = hasOrgParam ? ((scope[index++] ?? null) as string | null) : null
+  const allOrganizations = !hasOrgParam
   return {
     kind,
     entityIds,
-    tenantId: (scope[0] ?? null) as string | null,
-    organizationId: allOrganizations ? null : ((scope[1] ?? null) as string | null),
+    tenantId,
+    organizationId,
     allOrganizations,
   }
 }

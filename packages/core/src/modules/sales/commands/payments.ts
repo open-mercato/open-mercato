@@ -667,6 +667,7 @@ const createPaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number }; orderPaymentMethodIdBefore?: string | null; orderPaymentMethodCodeBefore?: string | null; duplicate?: boolean }
 > = {
   id: 'sales.payments.create',
+  replayAuthorization: { features: ['sales.payments.manage'] },
   async execute(rawInput, ctx) {
     const input = withExactAmounts(paymentCreateSchema.parse(rawInput ?? {}), rawInput, PAYMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
@@ -1120,6 +1121,7 @@ const updatePaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number } }
 > = {
   id: 'sales.payments.update',
+  replayAuthorization: { features: ['sales.payments.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
@@ -1127,7 +1129,7 @@ const updatePaymentCommand: CommandHandler<
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     const snapshot = await loadPaymentSnapshot(em, parsed.id, scope)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.payments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1142,7 +1144,7 @@ const updatePaymentCommand: CommandHandler<
     )
     const resolvedTenantId = input.tenantId ?? scopeSeed.tenantId
     const resolvedOrganizationId = input.organizationId ?? scopeSeed.organizationId
-    ensureTenantScope(ctx, resolvedTenantId)
+    ensureTenantScope(ctx, resolvedTenantId, 'sales.payments.not_found')
     ensureOrganizationScope(ctx, resolvedOrganizationId)
     const payment = assertFound(
       await findOneWithDecryption(
@@ -1509,6 +1511,7 @@ const deletePaymentCommand: CommandHandler<
   { paymentId: string; orderTotals?: { paidTotalAmount: number; refundedTotalAmount: number; outstandingAmount: number } }
 > = {
   id: 'sales.payments.delete',
+  replayAuthorization: { features: ['sales.payments.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = paymentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
@@ -1516,7 +1519,7 @@ const deletePaymentCommand: CommandHandler<
     const scope = ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId, organizationId: ctx.auth?.orgId ?? null } : undefined
     const snapshot = await loadPaymentSnapshot(em, parsed.id, scope)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.payments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}

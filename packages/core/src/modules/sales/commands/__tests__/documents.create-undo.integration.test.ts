@@ -60,6 +60,33 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
     jest.restoreAllMocks()
   })
 
+  const createScopedRbacService = (
+    expectedUserId: string,
+    expectedScope: { tenantId: string; organizationId: string },
+    grantedFeatures: readonly string[],
+  ) => {
+    const allowed = new Set(grantedFeatures)
+    const allows = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === expectedUserId
+      && checkScope?.tenantId === expectedScope.tenantId
+      && checkScope?.organizationId === expectedScope.organizationId
+      && required.every((feature) => allowed.has(feature))
+    )
+    return {
+      userHasAllFeatures: allows,
+      userHasAllFeaturesWithEntityManager: async (
+        _em: unknown,
+        userId: string,
+        required: readonly string[],
+        checkScope?: { tenantId?: string | null; organizationId?: string | null },
+      ) => allows(userId, required, checkScope),
+    }
+  }
+
   async function seedCreditMemoUpdate() {
     const em = orm.em.fork()
     const scope = { organizationId: randomUUID(), tenantId: randomUUID() }
@@ -81,6 +108,7 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
         container: createContainer().register({
           em: asValue(requestEm),
           actionLogService: asValue(new ActionLogService(requestEm)),
+          rbacService: asValue(createScopedRbacService(actorUserId, scope, ['sales.credit_memos.manage'])),
           dataEngine: asValue({ markOrmEntityChange: jest.fn(), flushOrmEntityChanges: jest.fn() }),
         }),
         auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
@@ -213,6 +241,9 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
       container: createContainer().register({
         em: asValue(contextEm),
         actionLogService: asValue(new ActionLogService(contextEm)),
+        rbacService: asValue(
+          createScopedRbacService(actorUserId, scope, [isInvoice ? 'sales.invoices.manage' : 'sales.credit_memos.manage']),
+        ),
         dataEngine: asValue({ markOrmEntityChange: jest.fn() }),
       }),
       auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
@@ -287,6 +318,7 @@ describeWithPostgres('sales document undo against PostgreSQL', () => {
         container: createContainer().register({
           em: asValue(requestEm),
           actionLogService: asValue(new ActionLogService(requestEm)),
+          rbacService: asValue(createScopedRbacService(actorUserId, scope, ['sales.credit_memos.manage'])),
           dataEngine: asValue({ markOrmEntityChange: markChange, flushOrmEntityChanges: jest.fn() }),
         }),
         auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },

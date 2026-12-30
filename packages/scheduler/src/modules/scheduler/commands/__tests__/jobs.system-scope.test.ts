@@ -126,7 +126,7 @@ describe('scheduler.jobs system-scope authorization (issue #2267)', () => {
     const em = makeEm(null)
     const ctx = makeCtx({ sub: 'staff-1', isSuperAdmin: false, tenantId: null }, em)
 
-    await expect(create.execute({ scopeType: 'tenant', tenantId: 'tenant-a' }, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(create.execute({ scopeType: 'tenant', tenantId: 'tenant-a' }, ctx)).rejects.toMatchObject({ status: 404 })
     expect(em.fork).not.toHaveBeenCalled()
   })
 
@@ -135,7 +135,7 @@ describe('scheduler.jobs system-scope authorization (issue #2267)', () => {
     const em = makeEm({ id: 'job-1', scopeType: 'tenant', tenantId: 'tenant-a', organizationId: null })
     const ctx = makeCtx({ sub: 'staff-1', isSuperAdmin: false, tenantId: null }, em)
 
-    await expect(commands[operation].execute({ id: 'job-1' }, ctx)).rejects.toMatchObject({ status: 403 })
+    await expect(commands[operation].execute({ id: 'job-1' }, ctx)).rejects.toMatchObject({ status: 404 })
     expect(em.flush).not.toHaveBeenCalled()
   })
 })

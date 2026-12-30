@@ -1,5 +1,7 @@
 export * from './types'
 export * from './registry'
+export * from './actor-subject'
+export * from './replay-authorization'
 export { CommandBus } from './command-bus'
 export * from './customFieldSnapshots'
 export * from './undo'

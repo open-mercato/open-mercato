@@ -1,6 +1,9 @@
-import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
+import { LockMode, TransactionContext, type EntityManager } from '@mikro-orm/postgresql'
 import { ZodError } from 'zod'
+import { lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   EnforcementAudience,
   MfaChallenge,
@@ -27,6 +30,7 @@ import { persistSignInMfaReceipt, reportSignInMfaFailure, type SignInMfaIdentity
 import { MFA_ENROLLMENT_REQUIRED_CODE, MFA_NO_METHODS_CONFIGURED_CODE } from '../lib/mfa-error-codes'
 import {
   audienceForPrincipal,
+  enrollmentLockKey,
   isCustomerPrincipal,
   normalizePrincipalType,
   principalFilter,
@@ -58,6 +62,18 @@ export type RecoveryChallengeResult =
   | { status: 'verified' }
   | { status: 'invalid'; attemptsRemaining: number }
   | { status: 'gone' }
+
+export type StaffRecoveryChallengeScope = {
+  challengeId?: string | null
+  tenantId?: string | null
+  sessionId?: string | null
+}
+
+export type StaffRecoveryChallengeResult =
+  | { status: 'verified' }
+  | { status: 'invalid'; attemptsRemaining: number }
+  | { status: 'gone' }
+  | { status: 'locked' }
 
 export type MfaVerificationAuthScope = {
   userId: string
@@ -94,6 +110,28 @@ export class MfaVerificationServiceError extends Error {
 }
 
 class SignInReceiptWriteError extends Error {}
+
+const verificationLogger = createLogger('security').child({ component: 'mfa-verification' })
+
+function reportPostCommitMfaEventFailure(
+  error: unknown,
+  code:
+    | 'security.mfa_verification_locked_event_failed'
+    | 'security.mfa_recovery_used_event_failed'
+    | 'security.mfa_verified_event_failed',
+  message: string,
+): void {
+  try {
+    verificationLogger.warn(message, { err: error, code })
+  } catch {
+    // Never let a logger fault fail a committed MFA state transition.
+  }
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'security', code })
+  } catch {
+    // Degrade gracefully when telemetry reporting fails.
+  }
+}
 
 export class MfaVerificationService {
   constructor(
@@ -187,6 +225,10 @@ export class MfaVerificationService {
     }
   }
 
+  private activeEm(): EntityManager {
+    return (TransactionContext.getEntityManager(this.em.name) as EntityManager | undefined) ?? this.em
+  }
+
   async markChallengeVerified(
     challengeId: string,
     principalInput: string | MfaPrincipal,
@@ -194,17 +236,94 @@ export class MfaVerificationService {
   ): Promise<boolean> {
     const principal = toMfaPrincipal(principalInput)
     const filter = principalFilter(principal)
-    const rows = await this.em.getConnection().execute<Array<{ id: string }>>(
-      'UPDATE mfa_challenges SET verified_at = ?, method_type = coalesce(?, method_type) WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL RETURNING id',
-      [new Date(), methodType ?? null, challengeId, filter.userId, filter.principalType],
+    const now = new Date()
+    const rows = await this.activeEm().execute<Array<{ id: string }>>(
+      'UPDATE mfa_challenges SET verified_at = ?, method_type = coalesce(?, method_type) WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NULL AND expires_at > ? RETURNING id',
+      [now, methodType ?? null, challengeId, filter.userId, filter.principalType, now],
     )
     return rows.length > 0
+  }
+
+  async expirePendingEnrollmentChallenges(
+    principalInput: string | MfaPrincipal,
+    options: {
+      tenantId?: string
+      excludeChallengeId?: string
+      invalidatePendingSetups?: boolean
+      excludeSetupId?: string
+    } = {},
+  ): Promise<number> {
+    const principal = toMfaPrincipal(principalInput)
+    const now = new Date()
+    const em = this.activeEm()
+    const expiredCount = await em.nativeUpdate(
+      MfaChallenge,
+      {
+        ...principalFilter(principal),
+        ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+        ...(options.excludeChallengeId ? { id: { $ne: options.excludeChallengeId } } : {}),
+        step: MfaChallengeStep.ENROLL,
+        verifiedAt: null,
+        expiresAt: { $gt: now },
+      },
+      { expiresAt: now },
+    )
+    if (options.invalidatePendingSetups) {
+      const excludedHashes = options.excludeSetupId ? lookupHashCandidates(options.excludeSetupId) : []
+      await em.nativeUpdate(
+        UserMfaMethod,
+        {
+          ...principalFilter(principal),
+          ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+          isActive: false,
+          deletedAt: null,
+          ...(excludedHashes.length > 0
+            ? {
+                $or: [
+                  { secretHash: { $nin: excludedHashes } },
+                  { secretHash: null, secret: { $ne: options.excludeSetupId } },
+                  { secretHash: null, secret: null },
+                ],
+              }
+            : {}),
+        },
+        { deletedAt: now, updatedAt: now },
+      )
+    }
+    return expiredCount
+  }
+
+  async runWithEnrollmentConfirmationLock<T>(
+    principalInput: string | MfaPrincipal,
+    tenantId: string,
+    work: () => Promise<T>,
+    options: { mode?: 'try' | 'wait' } = {},
+  ): Promise<{ acquired: true; value: T } | { acquired: false }> {
+    const principal = toMfaPrincipal(principalInput)
+    const lockKey = `${enrollmentLockKey(principal)}:${tenantId}:confirm`
+    const mode = options.mode ?? 'try'
+    return this.em.transactional(async (transactionalEm) => {
+      if (mode === 'wait') {
+        await transactionalEm.execute(
+          'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+          [lockKey],
+        )
+      } else {
+        const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
+          'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
+          [lockKey],
+        )
+        if (!lock?.locked) return { acquired: false as const }
+      }
+      const value = await work()
+      return { acquired: true as const, value }
+    })
   }
 
   async releaseChallengeClaim(challengeId: string, principalInput: string | MfaPrincipal): Promise<void> {
     const principal = toMfaPrincipal(principalInput)
     const filter = principalFilter(principal)
-    await this.em.getConnection().execute(
+    await this.activeEm().execute(
       'UPDATE mfa_challenges SET verified_at = NULL, method_type = NULL WHERE id = ? AND user_id = ? AND principal_type = ? AND verified_at IS NOT NULL',
       [challengeId, filter.userId, filter.principalType],
     )
@@ -490,6 +609,186 @@ export class MfaVerificationService {
     }
   }
 
+  async verifyStaffRecoveryChallenge(
+    userId: string,
+    code: string,
+    scope: StaffRecoveryChallengeScope = {},
+  ): Promise<StaffRecoveryChallengeResult> {
+    const principal = toMfaPrincipal(userId)
+    let lockTenantId = scope.tenantId ?? null
+    if (!lockTenantId) {
+      const initialChallenge = await this.findStaffRecoveryChallenge(this.em, principal, scope)
+      if (!initialChallenge) return { status: 'gone' }
+      lockTenantId = initialChallenge.tenantId
+    }
+
+    const maxAttempts = this.securityConfig.mfa.maxAttempts
+    const outcome = await this.em.transactional(async (transactionalEm) => {
+      const [lock] = await transactionalEm.execute<Array<{ locked: boolean }>>(
+        'select pg_try_advisory_xact_lock(hashtextextended(?::text, 0)) as locked',
+        [mfaVerificationLockKey(lockTenantId, principal.id, principal.type)],
+      )
+      if (!lock?.locked) return { status: 'locked' as const }
+
+      const txNow = new Date()
+      const challenge = await this.findStaffRecoveryChallenge(
+        transactionalEm,
+        principal,
+        scope,
+        LockMode.PESSIMISTIC_WRITE,
+      )
+      if (
+        !challenge
+        || challenge.step !== MfaChallengeStep.CHALLENGE
+        || challenge.verifiedAt
+        || challenge.expiresAt.getTime() <= txNow.getTime()
+        || challenge.attempts >= maxAttempts
+      ) {
+        return { status: 'gone' as const }
+      }
+
+      const state = await this.getVerificationState(transactionalEm, challenge, txNow)
+      if (state.lockedUntil && state.lockedUntil > txNow) {
+        return { status: 'locked' as const }
+      }
+      if (state.resetAt <= txNow) {
+        state.attempts = 0
+        state.lockedUntil = null
+        state.resetAt = new Date(txNow.getTime() + this.securityConfig.mfa.challengeTtlMs)
+      }
+
+      const claimed = await this.mfaService.claimRecoveryCode(principal, code, transactionalEm, challenge.tenantId)
+      if (!claimed) {
+        const failure = this.registerFailedAttempt(challenge, state, txNow)
+        if (failure.lockedUntil) {
+          challenge.expiresAt = txNow
+        }
+        const attemptsRemaining = Math.max(
+          0,
+          Math.min(maxAttempts - challenge.attempts, maxAttempts - state.attempts),
+        )
+        return {
+          status: 'invalid' as const,
+          attemptsRemaining,
+          lockedUntil: failure.lockedUntil,
+          tenantId: challenge.tenantId,
+        }
+      }
+
+      challenge.verifiedAt = txNow
+      challenge.methodType = RECOVERY_CODE_METHOD_TYPE
+      state.attempts = 0
+      state.lockedUntil = null
+      state.resetAt = new Date(txNow.getTime() + this.securityConfig.mfa.challengeTtlMs)
+      return { status: 'verified' as const, challenge }
+    })
+
+    if (outcome.status === 'invalid' && outcome.lockedUntil) {
+      try {
+        await emitSecurityEvent('security.mfa.verification_locked', {
+          userId: principal.id,
+          principalType: principal.type,
+          tenantId: outcome.tenantId,
+          lockedUntil: outcome.lockedUntil.toISOString(),
+        })
+      } catch (error) {
+        reportPostCommitMfaEventFailure(
+          error,
+          'security.mfa_verification_locked_event_failed',
+          'Failed to emit security.mfa.verification_locked after committing staff recovery lockout',
+        )
+      }
+    }
+
+    if (outcome.status === 'verified') {
+      try {
+        await this.mfaService.emitRecoveryCodeUsed(principal)
+      } catch (error) {
+        reportPostCommitMfaEventFailure(
+          error,
+          'security.mfa_recovery_used_event_failed',
+          'Failed to emit security.recovery.used after committing staff recovery verification',
+        )
+      }
+      try {
+        await this.recordVerifiedChallenge(outcome.challenge, 'recovery')
+      } catch (error) {
+        reportPostCommitMfaEventFailure(
+          error,
+          'security.mfa_verified_event_failed',
+          'Failed to record verified challenge event after committing staff recovery verification',
+        )
+      }
+      return { status: 'verified' }
+    }
+
+    if (outcome.status === 'invalid') {
+      return { status: 'invalid', attemptsRemaining: outcome.attemptsRemaining }
+    }
+
+    return { status: outcome.status }
+  }
+
+  private async findStaffRecoveryChallenge(
+    em: EntityManager,
+    principal: MfaPrincipal,
+    scope: StaffRecoveryChallengeScope,
+    lockMode?: LockMode.PESSIMISTIC_WRITE,
+  ): Promise<MfaChallenge | null> {
+    const decryptScope = scope.tenantId ? { tenantId: scope.tenantId } : undefined
+    if (scope.challengeId) {
+      const challenge = await findOneWithDecryption(
+        em,
+        MfaChallenge,
+        {
+          id: scope.challengeId,
+          ...principalFilter(principal),
+          ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        },
+        { refresh: true, lockMode },
+        decryptScope,
+      )
+      if (
+        !challenge
+        || (challenge.signInAttemptId && (
+          (scope.tenantId !== undefined && scope.tenantId !== challenge.tenantId)
+          || (scope.sessionId !== undefined && scope.sessionId !== challenge.signInAttemptId)
+        ))
+      ) {
+        return null
+      }
+      return challenge
+    }
+
+    if (scope.sessionId && scope.tenantId) {
+      const exact = await findOneWithDecryption(
+        em,
+        MfaChallenge,
+        {
+          tenantId: scope.tenantId,
+          ...principalFilter(principal),
+          signInAttemptId: scope.sessionId,
+        },
+        { refresh: true, lockMode },
+        decryptScope,
+      )
+      if (exact) return exact
+    }
+
+    return findOneWithDecryption(
+      em,
+      MfaChallenge,
+      {
+        ...principalFilter(principal),
+        ...(scope.tenantId ? { tenantId: scope.tenantId } : {}),
+        signInAttemptId: null,
+        step: MfaChallengeStep.CHALLENGE,
+      },
+      { refresh: true, orderBy: { createdAt: 'desc' }, lockMode },
+      decryptScope,
+    )
+  }
+
   async verifyRecoveryCodeForChallenge(
     challengeId: string,
     principalInput: string | MfaPrincipal,
@@ -541,7 +840,7 @@ export class MfaVerificationService {
   ): Promise<MfaChallenge | null> {
     const principal = toMfaPrincipal(principalInput)
     return findOneWithDecryption(
-      this.em,
+      this.activeEm(),
       MfaChallenge,
       {
         id: challengeId,

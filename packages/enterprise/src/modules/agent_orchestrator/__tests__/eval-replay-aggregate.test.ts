@@ -148,17 +148,39 @@ describe('baseline comparison', () => {
     ).toEqual([])
   })
 
-  it('never turns a judge drop into a regression — only a reported delta', async () => {
-    // Gating on a stochastic verdict is what makes CI flaky; the judge tier
-    // reports movement and never blocks.
+  it('never turns a judge drop into a regression by default — only a reported delta', async () => {
+    // Gating on a stochastic verdict is opt-in; by default (omitted or false)
+    // the judge tier reports movement and never blocks.
+    const { compareToBaseline } = await import('../lib/eval/evalReplayService')
+    const current = { helpfulness: bucket({ judge: true, severity: 'gate', passRate: 0.4 }) }
+    const baseline = { helpfulness: bucket({ judge: true, severity: 'gate', passRate: 0.9 }) }
+
+    const omitted = compareToBaseline(current, baseline, 'base-1')
+    expect(omitted.safetyRegressions).toEqual([])
+    expect(omitted.judgeDeltas.helpfulness).toBeCloseTo(-0.5)
+
+    const explicitFalse = compareToBaseline(current, baseline, 'base-1', { judgeMayGate: false })
+    expect(explicitFalse.safetyRegressions).toEqual([])
+    expect(explicitFalse.judgeDeltas.helpfulness).toBeCloseTo(-0.5)
+  })
+
+  it('flags a regressed gate-severity judge assertion when judgeMayGate is true, while keeping warn judges non-blocking', async () => {
     const { compareToBaseline } = await import('../lib/eval/evalReplayService')
     const result = compareToBaseline(
-      { helpfulness: bucket({ judge: true, severity: 'gate', passRate: 0.4 }) },
-      { helpfulness: bucket({ judge: true, severity: 'gate', passRate: 0.9 }) },
+      {
+        helpfulness: bucket({ judge: true, severity: 'gate', passRate: 0.4 }),
+        tone: bucket({ judge: true, severity: 'warn', passRate: 0.2 }),
+      },
+      {
+        helpfulness: bucket({ judge: true, severity: 'gate', passRate: 0.9 }),
+        tone: bucket({ judge: true, severity: 'warn', passRate: 0.8 }),
+      },
       'base-1',
+      { judgeMayGate: true },
     )
-    expect(result.safetyRegressions).toEqual([])
+    expect(result.safetyRegressions).toEqual(['helpfulness'])
     expect(result.judgeDeltas.helpfulness).toBeCloseTo(-0.5)
+    expect(result.judgeDeltas.tone).toBeCloseTo(-0.6)
   })
 
   it('ignores a warn-severity drop', async () => {

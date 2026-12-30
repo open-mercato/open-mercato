@@ -18,9 +18,20 @@ jest.mock('@open-mercato/shared/lib/entities/system-entities', () => ({
   flattenSystemEntityIds: (...args: unknown[]) => mockFlattenSystemEntityIds(...args),
 }))
 
+let lastResolvedScope: { selectedId?: string | null; allowedIds?: string[] | null } | null = null
 const mockResolveOrganizationScopeForRequest = jest.fn()
+const mockResolveAuthorizedOrganizationIdForRequest = jest.fn(async () =>
+  lastResolvedScope?.selectedId
+    ?? (Array.isArray(lastResolvedScope?.allowedIds) ? lastResolvedScope.allowedIds[0] ?? null : null),
+)
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveOrganizationScopeForRequest: (...args: unknown[]) => mockResolveOrganizationScopeForRequest(...args),
+  resolveOrganizationScopeForRequest: async (...args: unknown[]) => {
+    const scope = await mockResolveOrganizationScopeForRequest(...args)
+    lastResolvedScope = scope ?? null
+    return scope
+  },
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    mockResolveAuthorizedOrganizationIdForRequest(...args),
 }))
 
 const mockReadCoverageSnapshots = jest.fn()
@@ -161,6 +172,7 @@ describe('query_index status route — entity listing and coverage semantics', (
 
   beforeEach(() => {
     jest.clearAllMocks()
+    lastResolvedScope = null
     delete process.env.OM_DISABLE_VECTOR_SEARCH_AUTOINDEXING
     delete process.env.DISABLE_VECTOR_SEARCH_AUTOINDEXING
     delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
@@ -329,5 +341,31 @@ describe('query_index status route — entity listing and coverage semantics', (
     const entityIds = items.map((item) => item.entityId)
     expect(entityIds).toEqual([SEARCH_ENTITY])
     expect(items[0]?.queryIndexOk).toBe(true)
+  })
+
+  it('omits default-excluded entities when env is unset and includes them when opted back in via -entity', async () => {
+    const defaultExcluded = 'customers:customer_interaction'
+    mockFlattenSystemEntityIds.mockReturnValue([...ALL_ENTITIES, defaultExcluded])
+    mockReadCoverageSnapshots.mockImplementation(async (_db: unknown, batch: { entityTypes: string[] }) => {
+      const map = new Map()
+      for (const id of batch.entityTypes) {
+        if (id === SEARCH_ENTITY) map.set(id, snapshot(44, 44))
+        if (id === CF_ENTITY) map.set(id, snapshot(3, 3))
+        if (id === COVERED_ENTITY) map.set(id, snapshot(7, 7))
+        if (id === defaultExcluded) map.set(id, snapshot(12, 12))
+      }
+      return map
+    })
+
+    const defaultRes = await GET(makeRequest())
+    expect(defaultRes.status).toBe(200)
+    const defaultIds = (await readItems(defaultRes)).map((item) => item.entityId)
+    expect(defaultIds).not.toContain(defaultExcluded)
+
+    process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = `-${defaultExcluded}`
+    const optedInRes = await GET(makeRequest())
+    expect(optedInRes.status).toBe(200)
+    const optedInIds = (await readItems(optedInRes)).map((item) => item.entityId)
+    expect(optedInIds).toContain(defaultExcluded)
   })
 })

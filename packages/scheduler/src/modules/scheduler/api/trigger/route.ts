@@ -73,6 +73,19 @@ export async function POST(req: NextRequest, context?: { auth?: AuthContext }) {
       )
     }
 
+    if (resolvedScope.organizationScope?.selectionRejected) {
+      return NextResponse.json(
+        {
+          error: translate(
+            'directory.errors.organizationSelectionInvalid',
+            'Your selected organization is no longer available. Please re-select an organization and try again.',
+          ),
+          code: 'organization_selection_invalid',
+        },
+        { status: 422 },
+      )
+    }
+
     const ctx: CommandRuntimeContext = {
       container,
       auth: resolvedScope.auth,
@@ -129,7 +142,11 @@ export async function POST(req: NextRequest, context?: { auth?: AuthContext }) {
       return NextResponse.json({ error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') }, { status: 400 })
     }
     logger.error('Manual trigger failed', { err: error })
-    getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.trigger_failed' })
+    try {
+      getTelemetryRuntime()?.reportError(error, { module: 'scheduler', code: 'scheduler.trigger_failed' })
+    } catch (telemetryError) {
+      logger.warn('Failed to report manual trigger error to telemetry', { err: telemetryError })
+    }
     return NextResponse.json(
       { error: translate('scheduler.error.trigger_failed', 'Failed to trigger schedule') },
       { status: 500 }

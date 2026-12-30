@@ -17,7 +17,7 @@ import {
 } from '../data/validators'
 import { plannerAvailabilityRuleSetCrudEvents } from '../lib/crud'
 import { warnOnUnresolvableTimeZone } from '../lib/availabilityTimezone'
-import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
+import { makeCreateRedo, resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
 import {
   applyScopeToWhere,
   commandActorScope,
@@ -81,8 +81,36 @@ async function loadAvailabilityRuleSetSnapshot(
   }
 }
 
+const createAvailabilityRuleSetRedo = makeCreateRedo<PlannerAvailabilityRuleSet, AvailabilityRuleSetSnapshot, PlannerAvailabilityRuleSetCreateInput, { ruleSetId: string }>({
+  entityClass: PlannerAvailabilityRuleSet,
+  getSnapshotId: (snapshot) => snapshot.id,
+  findRow: ({ em, id, snapshot }) =>
+    em.findOne(PlannerAvailabilityRuleSet, {
+      id,
+      tenantId: snapshot.tenantId,
+      organizationId: snapshot.organizationId,
+    }),
+  seedFromSnapshot: (snapshot) => ({
+    id: snapshot.id,
+    tenantId: snapshot.tenantId,
+    organizationId: snapshot.organizationId,
+    name: snapshot.name,
+    description: snapshot.description ?? null,
+    timezone: snapshot.timezone,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    deletedAt: null,
+  }),
+  buildResult: (entity) => ({ ruleSetId: entity.id }),
+  events: plannerAvailabilityRuleSetCrudEvents,
+  indexer: availabilityRuleSetCrudIndexer,
+})
+
 const createAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSetCreateInput, { ruleSetId: string }> = {
   id: 'planner.availability-rule-sets.create',
+  replayAuthorization: {
+    features: ['planner.manage_availability'],
+  },
   async execute(input, ctx) {
     const { parsed, custom } = parseWithCustomFields(plannerAvailabilityRuleSetCreateSchema, input)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -163,8 +191,14 @@ const createAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     const payload = extractUndoPayload<AvailabilityRuleSetUndoPayload>(logEntry)
     const after = payload?.after
     if (!after) return
+    ensureTenantScope(ctx, after.tenantId)
+    ensureOrganizationScope(ctx, after.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const ruleSet = await em.findOne(PlannerAvailabilityRuleSet, { id: after.id })
+    const ruleSet = await em.findOne(PlannerAvailabilityRuleSet, {
+      id: after.id,
+      tenantId: after.tenantId,
+      organizationId: after.organizationId,
+    })
     if (ruleSet) {
       ruleSet.deletedAt = new Date()
       ruleSet.updatedAt = new Date()
@@ -185,28 +219,24 @@ const createAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
       })
     }
   },
-  redo: makeCreateRedo<PlannerAvailabilityRuleSet, AvailabilityRuleSetSnapshot, PlannerAvailabilityRuleSetCreateInput, { ruleSetId: string }>({
-    entityClass: PlannerAvailabilityRuleSet,
-    getSnapshotId: (snapshot) => snapshot.id,
-    seedFromSnapshot: (snapshot) => ({
-      id: snapshot.id,
-      tenantId: snapshot.tenantId,
-      organizationId: snapshot.organizationId,
-      name: snapshot.name,
-      description: snapshot.description ?? null,
-      timezone: snapshot.timezone,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      deletedAt: null,
-    }),
-    buildResult: (entity) => ({ ruleSetId: entity.id }),
-    events: plannerAvailabilityRuleSetCrudEvents,
-    indexer: availabilityRuleSetCrudIndexer,
-  }),
+  redo: async (params) => {
+    const after = resolveRedoSnapshot<AvailabilityRuleSetSnapshot>(params.logEntry)
+    if (after) {
+      ensureTenantScope(params.ctx, after.tenantId)
+      ensureOrganizationScope(params.ctx, after.organizationId)
+    } else {
+      if (params.logEntry?.tenantId) ensureTenantScope(params.ctx, params.logEntry.tenantId)
+      if (params.logEntry?.organizationId) ensureOrganizationScope(params.ctx, params.logEntry.organizationId)
+    }
+    return createAvailabilityRuleSetRedo(params)
+  },
 }
 
 const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSetUpdateInput, { ruleSetId: string }> = {
   id: 'planner.availability-rule-sets.update',
+  replayAuthorization: {
+    features: ['planner.manage_availability'],
+  },
   async prepare(input, ctx) {
     const { parsed } = parseWithCustomFields(plannerAvailabilityRuleSetUpdateSchema, input)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -302,8 +332,14 @@ const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
     const payload = extractUndoPayload<AvailabilityRuleSetUndoPayload>(logEntry)
     const before = payload?.before ?? (logEntry?.snapshotBefore as AvailabilityRuleSetSnapshot | null | undefined)
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const ruleSet = await em.findOne(PlannerAvailabilityRuleSet, { id: before.id })
+    const ruleSet = await em.findOne(PlannerAvailabilityRuleSet, {
+      id: before.id,
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+    })
     if (!ruleSet) return
     ruleSet.name = before.name
     ruleSet.description = before.description ?? null
@@ -343,6 +379,9 @@ const updateAvailabilityRuleSetCommand: CommandHandler<PlannerAvailabilityRuleSe
 
 const deleteAvailabilityRuleSetCommand: CommandHandler<{ id?: string }, { ruleSetId: string }> = {
   id: 'planner.availability-rule-sets.delete',
+  replayAuthorization: {
+    features: ['planner.manage_availability'],
+  },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Availability rule set id is required.' })
@@ -408,8 +447,14 @@ const deleteAvailabilityRuleSetCommand: CommandHandler<{ id?: string }, { ruleSe
     const payload = extractUndoPayload<AvailabilityRuleSetUndoPayload>(logEntry)
     const before = payload?.before ?? (logEntry?.snapshotBefore as AvailabilityRuleSetSnapshot | null | undefined)
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    let ruleSet = await em.findOne(PlannerAvailabilityRuleSet, { id: before.id })
+    let ruleSet = await em.findOne(PlannerAvailabilityRuleSet, {
+      id: before.id,
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+    })
     if (!ruleSet) {
       ruleSet = em.create(PlannerAvailabilityRuleSet, {
         id: before.id,
