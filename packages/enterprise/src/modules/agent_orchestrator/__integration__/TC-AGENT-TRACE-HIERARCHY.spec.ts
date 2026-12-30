@@ -205,7 +205,8 @@ test.describe('TC-AGENT-TRACE-HIERARCHY: live run hierarchy boundaries and navig
       await page.goto(`/backend/traces?agent=${encodeURIComponent(childAgentId)}`, { waitUntil: 'domcontentloaded' })
       await expect(topLevel).toBeDisabled()
       await expect(topLevel).toHaveAttribute('aria-checked', 'false')
-      await expect(page.getByText(childAgentId, { exact: true })).toHaveCount(1)
+      await expect(page.getByRole('table').getByText(childAgentId, { exact: true })).toHaveCount(1)
+      await expect(page.getByRole('table').getByText(parentAgentId, { exact: true })).toHaveCount(0)
 
       await page.goto(`/backend/traces/${childId}`, { waitUntil: 'domcontentloaded' })
       const parentLink = page.getByTestId('trace-detail-parent-link')
