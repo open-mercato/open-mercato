@@ -506,7 +506,8 @@ Docs to update in the same change: `apps/docs/docs/framework/ai-assistant/ui-par
 
 **Integration (Playwright, `ai_assistant/__integration__/`, self-contained fixtures, cleanup in `finally`; stubbed model via the existing test provider used by `TC-AI-AGENT-LOOP-001-006`):**
 - `TC-AI-RUN-TRACE-015`: chat turn with one tool call → `GET /ai/conversations/:id/runs` returns one run; `GET /ai/runs/:id` shows the tool call with non-empty `args` and `result`, `modelId`, `promptOverrideVersion` (create a prompt override fixture first), `agentDefinitionHash`.
-- `TC-AI-RUN-TRACE-016`: `run-object` returns `runId`; run row has `channel: 'run-object'`.
+- `TC-AI-RUN-TRACE-016`: `run-object` returns `runId`; run row has `channel: 'run-object'`; `/api/ai_assistant/ai/run-object` accepts portable `reasoningEffort` values (`none`, `low`, `medium`, `high`) before a unique unknown-agent lookup, rejects native-only/unsupported tiers, and rejects raw `providerOptions` alongside a portable effort without live model calls.
+- `TC-AGENT-RUN-CALLSETTINGS-001`: `/api/agent_orchestrator/agents/:id/run` and `/api/agent_orchestrator/runs/:id/rerun` accept every portable effort before unique unknown-agent/run lookups and reject native-only/unsupported tiers and raw `providerOptions` before model work; unknown records keep these validation regressions independent of provider credentials and persistent fixtures.
 - `TC-AI-RUN-TRACE-017`: access: user B without `runs.view_all` gets 404 for user A's private-conversation run; with a shared conversation + `runs.view` gets 200.
 - `TC-AI-RUN-TRACE-018`: `OM_AI_RUN_TRACE_CAPTURE=metadata` (test env toggle) → no `args` / `result` / text stored; `argKeys` present.
 - `TC-AI-RUN-UI-019`: runs list page loads (hydration smoke), filter by agent, open detail, "Open conversation" link.
