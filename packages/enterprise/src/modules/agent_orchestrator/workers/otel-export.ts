@@ -1,5 +1,4 @@
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE, getAgentOrchestratorQueue, type OtelExportJobPayload } from '../lib/queue'
 import { processOtelExportJob } from '../lib/trace/otel/exportJob'
@@ -22,7 +21,7 @@ export default async function handle(job: QueuedJob<OtelExportJobPayload>, _ctx:
   const container = await createRequestContainer()
   await processOtelExportJob(job.payload, {
     container,
-    loadBundle: (runId) => loadRunExportBundle((container.resolve('em') as EntityManager).fork(), runId),
+    loadBundle: (runId) => loadRunExportBundle(container, runId),
     post: postOtlpTraces,
     enqueue: (payload, options) => getAgentOrchestratorQueue(AGENT_ORCHESTRATOR_OTEL_EXPORT_QUEUE).enqueue(payload, options),
   })

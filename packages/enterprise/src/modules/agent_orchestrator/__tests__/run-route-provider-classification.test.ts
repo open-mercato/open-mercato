@@ -101,7 +101,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
       ),
     )
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(503)
     expect(await res.json()).toMatchObject({ code: 'no_provider_configured' })
   })
@@ -112,7 +112,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
       prototypeLessFactoryError('api_key_missing', 'resolveApiKey() returned empty.'),
     )
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(503)
     expect(await res.json()).toMatchObject({ code: 'api_key_missing' })
   })
@@ -120,7 +120,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
   it.each(['partition_missing', 'invalid_config', 'validator_rejected'] as const)('maps typed storage %s to a redacted localized 503', async (reason) => {
     await mockAuthAndScope()
     await setupContainerThrowing(new AttachmentStorageConfigurationError(reason))
-    const response = await POST(makeRequest(), { params })
+    const response = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(response.status).toBe(503)
     expect(await response.json()).toEqual({
       error: 'Localized storage unavailable', code: 'ATTACHMENT_STORAGE_CONFIGURATION_INVALID', reason,
@@ -131,7 +131,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — a deployment that cann
     await mockAuthAndScope()
     await setupContainerThrowing(new TypeError('column "nope" does not exist'))
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(body.code).toBe('agent_run_failed')
@@ -163,7 +163,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — structured output and 
     await mockAuthAndScope()
     await setupContainerThrowing(retryError(apiCallError(429, 'You exceeded your current quota')))
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(503)
     expect(await res.json()).toMatchObject({ code: 'provider_rejected' })
   })
@@ -178,7 +178,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — structured output and 
       ),
     )
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(500)
     const body = await res.json()
     expect(body.code).toBe('outcome_schema_rejected')
@@ -190,7 +190,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — structured output and 
     await mockAuthAndScope()
     await setupContainerThrowing(apiCallError(400, 'messages: text content blocks must be non-empty'))
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(500)
     expect((await res.json()).code).toBe('agent_run_failed')
   })
@@ -213,7 +213,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRu
     await mockAuthAndScope()
     await setupContainerThrowing(prototypeLessRuntimeOverrideDisabledError())
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(400)
     expect(await res.json()).toMatchObject({ code: 'runtime_override_disabled' })
   })
@@ -225,7 +225,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — agent declares allowRu
     ;(error as Error & { code?: string }).code = 'agent_features_denied'
     await setupContainerThrowing(error)
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(500)
     expect((await res.json()).code).toBe('agent_run_failed')
   })
@@ -256,7 +256,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — client abort', () => {
     })
 
     const request = makeRequest()
-    await POST(request, { params })
+    await POST(request, { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(receivedSignal).toBe(request.signal)
   })
 
@@ -267,7 +267,7 @@ describe('POST /api/agent_orchestrator/agents/:id/run — client abort', () => {
     ;(error as Error & { code?: string }).code = 'agent_run_cancelled'
     await setupContainerThrowing(error)
 
-    const res = await POST(makeRequest(), { params })
+    const res = await POST(makeRequest(), { params, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(499)
     expect(await res.json()).toMatchObject({ code: 'agent_run_cancelled' })
   })

@@ -25,6 +25,7 @@ jest.mock('../services/bullmqSchedulerService.js', () => ({
   }),
 }))
 jest.mock('../services/localSchedulerService.js', () => ({
+  resolveLocalSchedulerPollIntervalMs: () => 60000,
   LocalSchedulerService: jest.fn().mockImplementation((em, queueFactory, rbacService) => ({
     em, queueFactory, rbacService, stop: jest.fn(async () => undefined),
   })),

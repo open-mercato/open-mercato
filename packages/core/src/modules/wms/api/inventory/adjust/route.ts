@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { inventoryAdjustSchema } from '../../../data/validators'
+import { inventoryAdjustSchema, inventoryAdjustWriteSchema } from '../../../data/validators'
 import { executeWmsCustomPostRoute } from '../helpers'
 
 export const metadata = {
@@ -11,7 +11,7 @@ export async function POST(request: Request) {
   return executeWmsCustomPostRoute({
     request,
     routePath: 'wms/inventory/adjust',
-    inputSchema: inventoryAdjustSchema,
+    inputSchema: inventoryAdjustWriteSchema,
     stampAuthenticatedActor: true,
     commandId: 'wms.inventory.adjust',
     requiredFeatureSets: [['wms.adjust_inventory']],

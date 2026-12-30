@@ -176,6 +176,7 @@ export function CloseDateFilterPopover({ value, onApply }: CloseDateFilterPopove
       <PopoverContent
         className="w-80 rounded-2xl border-border bg-transparent p-0 shadow-xl"
         align="start"
+        sticky="always"
         onKeyDown={handleKeyDown}
       >
         <FilterPopoverShell

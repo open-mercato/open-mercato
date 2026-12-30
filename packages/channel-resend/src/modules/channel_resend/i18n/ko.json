@@ -3,5 +3,8 @@
   "channel_resend.credentials.apiKey.label": "API 키",
   "channel_resend.credentials.fromAddress.helpText": "Resend에서 확인된 발신 이메일 주소 또는 도메인입니다.",
   "channel_resend.credentials.fromAddress.label": "보낸 사람 주소",
-  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com"
+  "channel_resend.credentials.fromAddress.placeholder": "no-reply@example.com",
+  "channel_resend.credentials.webhookSecret.helpText": "선택 사항입니다. /api/communication_channels/webhook/resend 를 가리키는 Resend 웹훅의 서명 시크릿으로, 전달됨, 반송됨, 스팸 신고된 이메일 상태를 다시 받아옵니다.",
+  "channel_resend.credentials.webhookSecret.label": "웹훅 서명 시크릿",
+  "channel_resend.credentials.webhookSecret.placeholder": "whsec_..."
 }

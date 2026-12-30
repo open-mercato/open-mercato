@@ -11,7 +11,8 @@ import {
   writeVersionedIdSet,
   clearVersionedPreference,
 } from '@open-mercato/shared/lib/browser/versionedPreference'
-import { isOpenDealStatus, isWonDealStatus, type DealStatusVocabulary } from '../../lib/dealStatus'
+import type { DealStatusVocabulary } from '../../lib/dealStatus'
+import { isActiveCompanyDeal, summarizeCompanyDealKpis, type CompanyDealBreakdown } from '../../lib/companyDealKpis'
 import { useDealStatusVocabulary } from '../hooks/useDealStatusVocabulary'
 import type { CompanyOverview, DealSummary, InteractionSummary } from '../formConfig'
 import { formatCurrency } from './utils'
@@ -19,25 +20,21 @@ import { formatCurrency } from './utils'
 const STORAGE_KEY = 'om:company-detail-kpi-hidden'
 const STORAGE_VERSION = 1
 
-function sumActiveDeals(deals: DealSummary[], vocabulary: DealStatusVocabulary): number {
-  return deals
-    .filter((d) => isOpenDealStatus(d.status, vocabulary))
-    .reduce((sum, d) => {
-      const amount = typeof d.valueAmount === 'number' ? d.valueAmount : parseFloat(String(d.valueAmount ?? '0'))
-      return sum + (Number.isFinite(amount) ? amount : 0)
-    }, 0)
-}
-
-function firstDealCurrency(deals: DealSummary[]): string | null {
-  for (const deal of deals) {
-    const code = typeof deal.valueCurrency === 'string' ? deal.valueCurrency.trim() : ''
-    if (code) return code
+function formatDealTotals(
+  breakdown: CompanyDealBreakdown | undefined,
+  value: number | null,
+  currency: string | null | undefined,
+  locale: string,
+) {
+  if (breakdown?.totals.length) {
+    return {
+      value: Number(breakdown.totals[0].amount),
+      formatValue: () => breakdown.totals.map(({ amount, currencyCode }) =>
+        formatCurrency(Number(amount), currencyCode, locale),
+      ).join(' · '),
+    }
   }
-  return null
-}
-
-function getActiveDeals(deals: DealSummary[], vocabulary: DealStatusVocabulary): DealSummary[] {
-  return deals.filter((d) => isOpenDealStatus(d.status, vocabulary))
+  return { value: value ?? null, formatValue: (amount: number) => formatCurrency(amount, currency ?? null, locale) }
 }
 
 function computeActivityTrend(interactions: InteractionSummary[]): KpiTrend | undefined {
@@ -61,7 +58,7 @@ function computeActivityTrend(interactions: InteractionSummary[]): KpiTrend | un
 }
 
 function computeDealTrend(deals: DealSummary[], vocabulary: DealStatusVocabulary): KpiTrend | undefined {
-  const active = deals.filter((d) => isOpenDealStatus(d.status, vocabulary))
+  const active = deals.filter((deal) => isActiveCompanyDeal(deal, vocabulary))
   if (active.length === 0) return undefined
   const now = Date.now()
   const monthMs = 30 * 86_400_000
@@ -85,30 +82,15 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
   const fallbackLoading = canViewDeals && needsVocabulary && vocabularyLoading
   const fallbackError = canViewDeals && needsVocabulary && vocabularyError
 
-  const activeDeals = React.useMemo(() => getActiveDeals(data.deals, vocabulary), [data.deals, vocabulary])
-  const activeDealsValue = React.useMemo(
-    () => data.kpis?.activeDealsValue ?? sumActiveDeals(data.deals, vocabulary),
-    [data.deals, data.kpis?.activeDealsValue, vocabulary],
+  const dealKpis = React.useMemo(
+    () => data.kpis ?? summarizeCompanyDealKpis(data.deals, vocabulary),
+    [data.kpis, data.deals, vocabulary],
   )
-  const dealCurrency = data.kpis?.dealCurrency ?? firstDealCurrency(activeDeals) ?? firstDealCurrency(data.deals)
-  const ltvCurrency = data.kpis?.ltvCurrency !== undefined
-    ? data.kpis.ltvCurrency
-    : firstDealCurrency(data.deals.filter((d) => isWonDealStatus(d.status, vocabulary)))
   const activityTrend = React.useMemo(
     () => data.kpis?.activityTrend ?? computeActivityTrend(data.interactions),
     [data.interactions, data.kpis?.activityTrend],
   )
   const dealTrend = React.useMemo(() => computeDealTrend(data.deals, vocabulary), [data.deals, vocabulary])
-
-  const ltvValue = React.useMemo(() => {
-    if (data.kpis?.ltvValue !== undefined) return data.kpis.ltvValue
-    const wonDeals = data.deals.filter((d) => isWonDealStatus(d.status, vocabulary))
-    if (wonDeals.length === 0) return null
-    return wonDeals.reduce((sum, d) => {
-      const amt = typeof d.valueAmount === 'number' ? d.valueAmount : parseFloat(String(d.valueAmount ?? '0'))
-      return sum + (Number.isFinite(amt) ? amt : 0)
-    }, 0)
-  }, [data.deals, data.kpis?.ltvValue, vocabulary])
 
   const clientTenureYears = React.useMemo(() => {
     if (data.kpis?.clientTenureYears !== undefined) return data.kpis.clientTenureYears
@@ -140,16 +122,16 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
     clearVersionedPreference(STORAGE_KEY)
   }, [])
 
-  const activeDealsCount = data.kpis?.activeDealsCount ?? activeDeals.length
+  const { activeDealsCount, activeDealsBreakdown, activeDealsValue, dealCurrency, ltvValue, ltvBreakdown, ltvCurrency, completedDealsCount } = dealKpis
 
   const kpiTiles = React.useMemo(() => [
     {
       id: 'activeDeals',
       requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.activeDeals', 'ACTIVE DEALS'),
-      value: activeDealsValue,
+      ...formatDealTotals(activeDealsBreakdown, activeDealsCount === 0 ? 0 : activeDealsValue, dealCurrency, locale),
+      missingCurrencyCount: activeDealsBreakdown?.missingCurrencyCount,
       trend: dealTrend,
-      formatValue: (v: number) => formatCurrency(v, dealCurrency, locale),
       comparisonLabel: t(
         `customers.companies.dashboard.kpi.pipelineCount.${new Intl.PluralRules(locale).select(activeDealsCount)}`,
         activeDealsCount === 1 ? '{count} pipeline' : '{count} pipelines',
@@ -168,9 +150,9 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
       id: 'ltv',
       requiresDealsAccess: true,
       title: t('customers.companies.dashboard.kpi.ltv', 'CUSTOMER VALUE (LTV)'),
-      value: ltvValue,
-      formatValue: ltvValue !== null ? (v: number) => formatCurrency(v, ltvCurrency, locale) : undefined,
-      comparisonLabel: ltvValue !== null
+      ...formatDealTotals(ltvBreakdown, ltvValue, ltvCurrency, locale),
+      missingCurrencyCount: ltvBreakdown?.missingCurrencyCount,
+      comparisonLabel: completedDealsCount > 0
         ? t('customers.companies.dashboard.kpi.wonDeals', 'won deals total')
         : t('customers.companies.dashboard.kpi.noWonDeals', 'No won deals'),
     },
@@ -189,10 +171,10 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
         : clientTenureYears === null
           ? t('customers.companies.dashboard.kpi.noInteractions', 'No interactions yet')
           : canViewDeals
-            ? `${data.kpis?.completedDealsCount ?? data.deals.filter((d) => isWonDealStatus(d.status, vocabulary)).length} ${t('customers.companies.dashboard.kpi.completedDeals', 'completed deals')}`
+            ? `${completedDealsCount} ${t('customers.companies.dashboard.kpi.completedDeals', 'completed deals')}`
             : undefined,
     },
-  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, data.deals, data.interactions.length, data.kpis, canViewDeals, vocabulary, fallbackError, fallbackLoading])
+  ], [t, locale, activeDealsValue, dealTrend, dealCurrency, ltvCurrency, activeDealsCount, activityTrend, ltvValue, clientTenureYears, completedDealsCount, activeDealsBreakdown, ltvBreakdown, data.interactions.length, data.kpis, canViewDeals, fallbackError, fallbackLoading])
 
   const availableTiles = canViewDeals ? kpiTiles : kpiTiles.filter((tile) => !tile.requiresDealsAccess)
   const visibleTiles = availableTiles.filter((tile) => !hiddenTiles.has(tile.id))
@@ -209,6 +191,11 @@ export function CompanyKpiBar({ data, canViewDeals = true }: CompanyKpiBarProps)
               trend={tile.trend}
               formatValue={tile.formatValue}
               comparisonLabel={tile.comparisonLabel}
+              footer={'missingCurrencyCount' in tile && tile.missingCurrencyCount ? (
+                <span className="text-sm text-muted-foreground">
+                  {t('customers.companies.dashboard.kpi.missingCurrency', '{count} without a currency', { count: tile.missingCurrencyCount })}
+                </span>
+              ) : null}
               loading={(tile.id === 'activeDeals' || tile.id === 'ltv') && fallbackLoading}
               error={(tile.id === 'activeDeals' || tile.id === 'ltv') && fallbackError
                 ? t('customers.settings.dealStatusVocabulary.errorLoad', 'Failed to load deal status vocabulary.')

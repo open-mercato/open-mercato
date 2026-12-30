@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { canRevealWebhookCredentialHeaders, findScopedDelivery, json, resolveWebhookRequestScope, serializeDeliveryDetail } from '../../helpers'
 
@@ -8,6 +9,7 @@ export const metadata = {
 
 interface RouteContext {
   params: Promise<{ id: string }>
+  auth?: AuthContext | null
 }
 
 const deliveryDetailSchema = z.object({
@@ -36,7 +38,7 @@ const deliveryDetailSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 
 export async function GET(request: Request, context: RouteContext): Promise<Response> {
-  const scope = await resolveWebhookRequestScope(request)
+  const scope = await resolveWebhookRequestScope(request, context.auth)
   if (scope instanceof Response) return scope
 
   const params = await context.params

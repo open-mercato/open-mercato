@@ -1,25 +1,37 @@
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import type { AwilixContainer } from 'awilix'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { SsoAdminScope } from '../services/ssoConfigService'
 import { isBrandedSsoHttpError, type SsoErrorTranslation, type SsoErrorTranslationParams } from '../lib/errors'
 
-export async function resolveSsoAdminContext(req: Request): Promise<{
-  auth: Awaited<ReturnType<typeof getAuthFromRequest>>
+export async function resolveSsoAdminContext(
+  req: Request,
+  existingContainer?: AwilixContainer,
+  existingAuth?: NonNullable<AuthContext>,
+): Promise<{
+  auth: NonNullable<AuthContext>
   scope: SsoAdminScope
+  container: AwilixContainer
 }> {
-  const auth = await getAuthFromRequest(req)
+  const auth = existingAuth ?? await getAuthFromRequest(req)
   if (!auth?.sub) throw new SsoAdminAuthError('Unauthorized', 401, { key: 'sso.errors.unauthorized' })
 
-  const isSuperAdmin = !!(auth as Record<string, unknown>).isSuperAdmin
+  const container = existingContainer ?? await createRequestContainer()
+  const isSuperAdmin = isSuperAdminAuth(auth)
   const url = new URL(req.url)
+  const organizationId = isSuperAdmin
+    ? url.searchParams.get('organizationId') ?? null
+    : await resolveAuthorizedOrganizationIdForRequest({ container, auth, request: req })
 
   return {
     auth,
+    container,
     scope: {
       actorUserId: auth.sub,
       isSuperAdmin,
-      organizationId: isSuperAdmin
-        ? url.searchParams.get('organizationId') ?? null
-        : auth.orgId ?? null,
+      organizationId,
       tenantId: isSuperAdmin
         ? url.searchParams.get('tenantId') ?? null
         : auth.tenantId ?? null,

@@ -8,9 +8,8 @@
  *
  * Safety posture:
  *   - No HTTP exposure — runs only inside the Node process driving the CLI.
- *   - Mutation tools are exercised through `prepareMutation` and we assert a
- *     pending-action envelope is returned. The pending-action row is created
- *     in `ai_pending_actions` but never confirmed, so no real write happens.
+ *   - Mutation fixtures are prepared and confirmed. They can write real
+ *     records. Only run with mutations enabled on disposable test data.
  *   - Tools without an explicit fixture entry are skipped with reason
  *     `'no fixture'` rather than failing.
  */
@@ -191,9 +190,13 @@ async function executeReadTool(
   // Mirror the dispatcher: resolve a fresh container per call so EM identity
   // map state is clean between tools.
   const fresh = await createRequestContainer({ fresh: true })
-  const freshCtx: McpToolContext = { ...ctx, container: fresh, tool }
-  void container // keep arg for future use
-  return tool.handler(args as never, freshCtx)
+  try {
+    const freshCtx: McpToolContext = { ...ctx, container: fresh, tool }
+    void container // keep arg for future use
+    return await tool.handler(args as never, freshCtx)
+  } finally {
+    await fresh.dispose()
+  }
 }
 
 async function executeMutationTool(
@@ -225,7 +228,7 @@ async function executeMutationTool(
       isSuperAdmin: ctx.isSuperAdmin,
       container: fresh,
     },
-  )
+  ).finally(() => fresh.dispose())
   // Exercise the actual handler via the same path the production confirm
   // route uses. Without this, mutation tools whose handler crashes (e.g.
   // missing `ctx.tool` for the API operation runner) would be reported as
@@ -234,38 +237,42 @@ async function executeMutationTool(
   // here for the stricter `PendingActionExecuteContext` shape.
   const confirmTenantId = ctx.tenantId as string
   const confirmContainer = await createRequestContainer({ fresh: true })
-  const confirmation = await executePendingActionConfirm({
-    action: pendingAction,
-    agent,
-    tool,
-    ctx: {
-      tenantId: confirmTenantId,
-      organizationId: ctx.organizationId,
-      userId,
-      container: confirmContainer,
-      userFeatures: ctx.userFeatures,
-      isSuperAdmin: ctx.isSuperAdmin,
-    },
-    emitEvent: async () => {},
-  })
-  if (!confirmation.ok) {
-    const error = (confirmation.executionResult as { error?: { message?: string } } | undefined)?.error
-    const cause = confirmation.cause
-    const causeMessage =
-      cause instanceof Error
-        ? cause.message
-        : typeof cause === 'string'
-          ? cause
-          : null
-    const message = error?.message ?? causeMessage ?? 'handler invocation failed'
-    throw new Error(message)
-  }
-  return {
-    status: 'pending-confirmation',
-    pendingActionId: pendingAction.id,
-    expiresAt: pendingAction.expiresAt.toISOString(),
-    uiPartType: (uiPart as { type?: string } | undefined)?.type ?? null,
-    handlerExecuted: true,
+  try {
+    const confirmation = await executePendingActionConfirm({
+      action: pendingAction,
+      agent,
+      tool,
+      ctx: {
+        tenantId: confirmTenantId,
+        organizationId: ctx.organizationId,
+        userId,
+        container: confirmContainer,
+        userFeatures: ctx.userFeatures,
+        isSuperAdmin: ctx.isSuperAdmin,
+      },
+      emitEvent: async () => {},
+    })
+    if (!confirmation.ok) {
+      const error = (confirmation.executionResult as { error?: { message?: string } } | undefined)?.error
+      const cause = confirmation.cause
+      const causeMessage =
+        cause instanceof Error
+          ? cause.message
+          : typeof cause === 'string'
+            ? cause
+            : null
+      const message = error?.message ?? causeMessage ?? 'handler invocation failed'
+      throw new Error(message)
+    }
+    return {
+      status: 'pending-confirmation',
+      pendingActionId: pendingAction.id,
+      expiresAt: pendingAction.expiresAt.toISOString(),
+      uiPartType: (uiPart as { type?: string } | undefined)?.type ?? null,
+      handlerExecuted: true,
+    }
+  } finally {
+    await confirmContainer.dispose()
   }
 }
 
@@ -351,131 +358,135 @@ export async function runToolTests(
 ): Promise<ToolTestReport> {
   const includeMutations = options.includeMutations ?? true
   const container = await createRequestContainer()
-  let tenantId: string | null = options.tenantId ?? null
-  let organizationId: string | null = options.organizationId ?? null
-  let userId: string | null = options.userId ?? null
-  if (!tenantId) {
-    const picked = await pickDefaultTenant(container)
-    if (picked) {
-      tenantId = picked.tenantId
-      organizationId = picked.organizationId
-      userId = userId ?? picked.userId
+  try {
+    let tenantId: string | null = options.tenantId ?? null
+    let organizationId: string | null = options.organizationId ?? null
+    let userId: string | null = options.userId ?? null
+    if (!tenantId) {
+      const picked = await pickDefaultTenant(container)
+      if (picked) {
+        tenantId = picked.tenantId
+        organizationId = picked.organizationId
+        userId = userId ?? picked.userId
+      }
     }
-  }
-  const ctx = buildSuperAdminContext(container, tenantId, organizationId, userId)
-  const grouped = await loadGeneratedTools()
+    const ctx = buildSuperAdminContext(container, tenantId, organizationId, userId)
+    const grouped = await loadGeneratedTools()
 
-  const flat: { moduleId: string; tool: AiToolDefinition }[] = []
-  for (const group of grouped) {
-    if (options.moduleFilter && group.moduleId !== options.moduleFilter) continue
-    for (const tool of group.tools) flat.push({ moduleId: group.moduleId, tool })
-  }
-  const resolved = new Map<string, AiToolDefinition>()
-  for (const { tool } of flat) resolved.set(tool.name, tool)
+    const flat: { moduleId: string; tool: AiToolDefinition }[] = []
+    for (const group of grouped) {
+      if (options.moduleFilter && group.moduleId !== options.moduleFilter) continue
+      for (const tool of group.tools) flat.push({ moduleId: group.moduleId, tool })
+    }
+    const resolved = new Map<string, AiToolDefinition>()
+    for (const { tool } of flat) resolved.set(tool.name, tool)
 
-  const records: ToolTestRecord[] = []
-  for (const { moduleId, tool } of flat) {
-    const start = Date.now()
-    const isMutation = tool.isMutation === true
-    const fixture = getFixture(tool.name)
-    if (!fixture) {
-      records.push({
-        module: moduleId,
-        tool: tool.name,
-        isMutation,
-        status: 'skip',
-        durationMs: Date.now() - start,
-        reason: 'no fixture',
-      })
-      continue
-    }
-    if (fixture.skip) {
-      records.push({
-        module: moduleId,
-        tool: tool.name,
-        isMutation,
-        status: 'skip',
-        durationMs: Date.now() - start,
-        reason: fixture.note ?? 'skip-by-fixture',
-      })
-      continue
-    }
-    if (isMutation && !includeMutations) {
-      records.push({
-        module: moduleId,
-        tool: tool.name,
-        isMutation,
-        status: 'skip',
-        durationMs: Date.now() - start,
-        reason: 'mutations excluded',
-      })
-      continue
-    }
-    const inputResult = await resolveFixtureInput(fixture, resolved, container, ctx)
-    if (!inputResult.ok) {
-      records.push({
-        module: moduleId,
-        tool: tool.name,
-        isMutation,
-        status: 'skip',
-        durationMs: Date.now() - start,
-        reason: inputResult.reason,
-      })
-      continue
-    }
-    try {
-      const result = isMutation
-        ? await executeMutationTool(tool, inputResult.input, container, ctx)
-        : await executeReadTool(tool, inputResult.input, container, ctx)
-      // Result must be JSON-serializable.
-      JSON.stringify(result)
-      // Mutation tools must return a pending-confirmation envelope.
-      if (
-        isMutation &&
-        (typeof result !== 'object' ||
-          result === null ||
-          (result as Record<string, unknown>).status !== 'pending-confirmation')
-      ) {
+    const records: ToolTestRecord[] = []
+    for (const { moduleId, tool } of flat) {
+      const start = Date.now()
+      const isMutation = tool.isMutation === true
+      const fixture = getFixture(tool.name)
+      if (!fixture) {
+        records.push({
+          module: moduleId,
+          tool: tool.name,
+          isMutation,
+          status: 'skip',
+          durationMs: Date.now() - start,
+          reason: 'no fixture',
+        })
+        continue
+      }
+      if (fixture.skip) {
+        records.push({
+          module: moduleId,
+          tool: tool.name,
+          isMutation,
+          status: 'skip',
+          durationMs: Date.now() - start,
+          reason: fixture.note ?? 'skip-by-fixture',
+        })
+        continue
+      }
+      if (isMutation && !includeMutations) {
+        records.push({
+          module: moduleId,
+          tool: tool.name,
+          isMutation,
+          status: 'skip',
+          durationMs: Date.now() - start,
+          reason: 'mutations excluded',
+        })
+        continue
+      }
+      const inputResult = await resolveFixtureInput(fixture, resolved, container, ctx)
+      if (!inputResult.ok) {
+        records.push({
+          module: moduleId,
+          tool: tool.name,
+          isMutation,
+          status: 'skip',
+          durationMs: Date.now() - start,
+          reason: inputResult.reason,
+        })
+        continue
+      }
+      try {
+        const result = isMutation
+          ? await executeMutationTool(tool, inputResult.input, container, ctx)
+          : await executeReadTool(tool, inputResult.input, container, ctx)
+        // Result must be JSON-serializable.
+        JSON.stringify(result)
+        // Mutation tools must return a pending-confirmation envelope.
+        if (
+          isMutation &&
+          (typeof result !== 'object' ||
+            result === null ||
+            (result as Record<string, unknown>).status !== 'pending-confirmation')
+        ) {
+          records.push({
+            module: moduleId,
+            tool: tool.name,
+            isMutation,
+            status: 'fail',
+            durationMs: Date.now() - start,
+            reason: 'mutation tool did not route through prepareMutation (no pending-confirmation envelope)',
+            resultPreview: clipPreview(result),
+          })
+          continue
+        }
+        records.push({
+          module: moduleId,
+          tool: tool.name,
+          isMutation,
+          status: 'pass',
+          durationMs: Date.now() - start,
+          resultPreview: clipPreview(result),
+        })
+      } catch (error) {
         records.push({
           module: moduleId,
           tool: tool.name,
           isMutation,
           status: 'fail',
           durationMs: Date.now() - start,
-          reason: 'mutation tool did not route through prepareMutation (no pending-confirmation envelope)',
-          resultPreview: clipPreview(result),
+          reason: error instanceof Error ? error.message : String(error),
         })
-        continue
       }
-      records.push({
-        module: moduleId,
-        tool: tool.name,
-        isMutation,
-        status: 'pass',
-        durationMs: Date.now() - start,
-        resultPreview: clipPreview(result),
-      })
-    } catch (error) {
-      records.push({
-        module: moduleId,
-        tool: tool.name,
-        isMutation,
-        status: 'fail',
-        durationMs: Date.now() - start,
-        reason: error instanceof Error ? error.message : String(error),
-      })
     }
-  }
-  const passed = records.filter((r) => r.status === 'pass').length
-  const failed = records.filter((r) => r.status === 'fail').length
-  const skipped = records.filter((r) => r.status === 'skip').length
-  return {
-    tenantId,
-    organizationId,
-    total: records.length,
-    passed,
-    failed,
-    skipped,
-    records,
+    const passed = records.filter((r) => r.status === 'pass').length
+    const failed = records.filter((r) => r.status === 'fail').length
+    const skipped = records.filter((r) => r.status === 'skip').length
+    return {
+      tenantId,
+      organizationId,
+      total: records.length,
+      passed,
+      failed,
+      skipped,
+      records,
+    }
+  } finally {
+    await container.dispose()
   }
 }

@@ -33,10 +33,13 @@ function matchesBranch(row: DeliveryRow, branch: BranchCondition): boolean {
   return row.lastAttemptAt !== null && row.lastAttemptAt.getTime() < branch.lastAttemptAt!.$lt.getTime()
 }
 
-const nativeUpdate = jest.fn(async (_entity: unknown, where: { id: string; $or: BranchCondition[] }) => {
+const nativeUpdate = jest.fn(async (_entity: unknown, where: { id: string; $or?: BranchCondition[]; status?: string }) => {
   const row = state.delivery
   if (!row || row.id !== where.id) return 0
-  return where.$or.some((branch) => matchesBranch(row, branch)) ? 1 : 0
+  if (Array.isArray(where.$or)) {
+    return where.$or.some((branch) => matchesBranch(row, branch)) ? 1 : 0
+  }
+  return where.status ? (row.status === where.status ? 1 : 0) : 1
 })
 
 const em = { fork: () => em, nativeUpdate, flush: jest.fn(async () => undefined) }
@@ -65,8 +68,15 @@ jest.mock('../../../lib/queue', () => ({
   enqueueWebhookDeliveryFromJob: jest.fn(async () => 'job-2'),
 }))
 
+const mockReportError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: mockReportError }),
+}))
+
+const findOneWithDecryptionMock = jest.fn(async () => ({ id: webhookId, timeoutMs: 5000, isActive: true }))
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findOneWithDecryption: jest.fn(async () => ({ id: webhookId, timeoutMs: 5000 })),
+  findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -117,6 +127,8 @@ describe('POST /api/webhooks/deliveries/{id}/retry', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     state.delivery = null
+    findOneWithDecryptionMock.mockReset()
+    findOneWithDecryptionMock.mockResolvedValue({ id: webhookId, timeoutMs: 5000, isActive: true })
   })
 
   it('answers 409 and never enqueues a delivery that is still being sent', async () => {
@@ -149,5 +161,52 @@ describe('POST /api/webhooks/deliveries/{id}/retry', () => {
     const body = await response.json()
     expect(body).toMatchObject({ success: true, delivery: { id: deliveryId, status: 'pending', nextRetryAt: null, errorMessage: null } })
     expect(enqueueMock).toHaveBeenCalledWith({ deliveryId, tenantId, organizationId })
+  })
+
+  it('returns 404 when the parent webhook was soft-deleted or does not exist (WHK-17)', async () => {
+    state.delivery = buildDelivery({ status: 'failed' })
+    findOneWithDecryptionMock.mockResolvedValueOnce(null as never)
+
+    const response = await callRetry()
+
+    expect(response.status).toBe(404)
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      expect.objectContaining({ id: webhookId, tenantId, organizationId, deletedAt: null }),
+      {},
+      { tenantId, organizationId },
+    )
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 409 when the parent webhook is inactive (WHK-17)', async () => {
+    state.delivery = buildDelivery({ status: 'failed' })
+    findOneWithDecryptionMock.mockResolvedValueOnce({ id: webhookId, timeoutMs: 5000, isActive: false })
+
+    const response = await callRetry()
+
+    expect(response.status).toBe(409)
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(state.delivery.status).toBe('failed')
+  })
+
+  it('reverts status to failed, reports telemetry, and returns 503 if enqueue fails (WHK-17)', async () => {
+    state.delivery = buildDelivery({ status: 'failed' })
+    enqueueMock.mockRejectedValueOnce(new Error('Redis connection refused'))
+
+    const response = await callRetry()
+
+    expect(response.status).toBe(503)
+    expect(state.delivery.status).toBe('failed')
+    expect(state.delivery.errorMessage).toContain('Redis connection refused')
+    expect(nativeUpdate).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        module: 'webhooks',
+        code: 'webhooks.manual_retry_enqueue_failed',
+      }),
+    )
   })
 })

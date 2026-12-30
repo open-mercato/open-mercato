@@ -11,16 +11,17 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { WorkflowDefinition, WorkflowInstance, type WorkflowDefinitionData, type WorkflowInstanceStatus } from '../data/entities'
+import { WorkflowDefinition, type WorkflowDefinitionData } from '../data/entities'
 import {
-  createWorkflowDefinitionInputCheckedSchema,
-  updateWorkflowDefinitionInputCheckedSchema,
+  createWorkflowDefinitionWriteSchema,
+  updateWorkflowDefinitionWriteSchema,
   type CreateWorkflowDefinitionApiInput,
   type UpdateWorkflowDefinitionApiInput,
 } from '../data/validators'
 import { authorizeWorkflowDefinitionEdit, authorizeWorkflowGrantChange, normalizeGrantedFeatures, syncWorkflowDefinitionPrincipal } from '../lib/definition-grant'
 import { assertNoRecursiveSubWorkflow, parseDefinitionMutation } from '../lib/definition-mutation-validation'
-import { ACTIVE_WORKFLOW_INSTANCE_STATUSES, buildStructuralEditConflictBody, changesWorkflowExecution, changesWorkflowExecutionMetadata, diffDefinitionStructure } from '../lib/definition-edit-safety'
+import { activeRunCount, assertWorkflowEditSafe } from '../lib/definition-write-safety'
+import { changesWorkflowExecution, changesWorkflowExecutionMetadata } from '../lib/definition-edit-safety'
 import { invalidateTriggerCache } from '../lib/event-trigger-service'
 import { getCodeWorkflow } from '../lib/code-registry'
 
@@ -34,7 +35,6 @@ type DefinitionScope = { tenantId: string; organizationId: string }
 
 const resourceKind = 'workflows.definition'
 const definitionIdSchema = z.string().min(1)
-const legacyWaitingStatus = 'WAITING' as WorkflowInstanceStatus
 
 async function getWriteContext(ctx: CommandRuntimeContext, requiredFeature: string) {
   const tenantId = ctx.auth?.tenantId
@@ -106,7 +106,7 @@ function logDefinition({ result }: { result: WorkflowDefinition }) {
 const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, WorkflowDefinition> = {
   id: CREATE_WORKFLOW_DEFINITION_COMMAND,
   async execute(rawInput, ctx) {
-    const input = await parseDefinitionMutation(createWorkflowDefinitionInputCheckedSchema, rawInput)
+    const input = await parseDefinitionMutation(createWorkflowDefinitionWriteSchema, rawInput)
     await assertNoRecursiveSubWorkflow(input.definition, input.workflowId)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.create')
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
@@ -114,7 +114,7 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
       const existing = await findOneWithDecryption(
         trx,
         WorkflowDefinition,
-        { workflowId: input.workflowId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        { workflowId: input.workflowId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { fields: ['id'], orderBy: { version: 'DESC' } },
         { tenantId: scope.tenantId, organizationId: scope.organizationId },
       )
@@ -137,8 +137,12 @@ const createDefinition: CommandHandler<CreateWorkflowDefinitionApiInput, Workflo
         definition: input.definition.interpolation
           ? input.definition
           : { ...input.definition, interpolation: 'strict' },
-        metadata: input.metadata,
+        metadata: input.metadata ? { ...input.metadata, generatedBy: undefined } : input.metadata,
+        kind: input.kind ?? 'workflow',
+        lifecycle: input.lifecycle ?? 'published',
         enabled: input.enabled ?? true,
+        effectiveFrom: input.effectiveFrom ?? null,
+        effectiveTo: input.effectiveTo ?? null,
         grantedFeatures: grantedFeatures.length ? grantedFeatures : null,
         ...scope,
         createdBy: userId,
@@ -193,6 +197,7 @@ async function writeCodeOverride(
     })
     if (failure) throw new CrudHttpError(failure.status, failure.body)
 
+    await assertWorkflowEditSafe(trx, existing, updatedDefinition)
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind,
       resourceId: existing.id,
@@ -230,7 +235,7 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
   id: UPDATE_WORKFLOW_DEFINITION_COMMAND,
   async execute({ id: rawId, changes }, ctx) {
     const id = definitionIdSchema.parse(rawId)
-    const input = await parseDefinitionMutation(updateWorkflowDefinitionInputCheckedSchema, changes)
+    const input = await parseDefinitionMutation(updateWorkflowDefinitionWriteSchema, changes)
     const { scope, userId, rbac, em } = await getWriteContext(ctx, 'workflows.definitions.edit')
     if (id.startsWith('code:')) {
       try {
@@ -259,24 +264,7 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
       if (input.definition !== undefined || (input.enabled === true && !record.enabled)) {
         await assertNoRecursiveSubWorkflow(input.definition ?? record.definition, record.workflowId)
       }
-      if (input.definition !== undefined) {
-        const structuralChanges = diffDefinitionStructure(record.definition, input.definition)
-        if (structuralChanges.length) {
-          const activeInstanceCount = await trx.count(WorkflowInstance, {
-            definitionId: record.id,
-            status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
-            ...scope,
-            deletedAt: null,
-          })
-          if (activeInstanceCount > 0) {
-            throw new CrudHttpError(409, buildStructuralEditConflictBody({
-              definitionId: record.id,
-              activeInstanceCount,
-              changes: structuralChanges,
-            }))
-          }
-        }
-      }
+      if (input.definition !== undefined) await assertWorkflowEditSafe(trx, record, input.definition)
 
       const previousGrant = normalizeGrantedFeatures(record.grantedFeatures)
       const requestedGrant = input.grantedFeatures === undefined
@@ -285,6 +273,8 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
       const executionChanged = (input.definition !== undefined && changesWorkflowExecution(record.definition, input.definition))
         || (input.metadata !== undefined && changesWorkflowExecutionMetadata(record.metadata, input.metadata))
         || (input.enabled === true && !record.enabled)
+        || (input.lifecycle !== undefined && input.lifecycle !== record.lifecycle)
+        || (input.kind !== undefined && input.kind !== record.kind)
         || (input.version !== undefined && input.version !== record.version)
         || (input.effectiveFrom !== undefined && input.effectiveFrom?.getTime() !== record.effectiveFrom?.getTime())
         || (input.effectiveTo !== undefined && input.effectiveTo?.getTime() !== record.effectiveTo?.getTime())
@@ -300,7 +290,12 @@ const updateDefinition: CommandHandler<UpdateDefinitionCommandInput, WorkflowDef
       if (input.description !== undefined) record.description = input.description
       if (input.version !== undefined) record.version = input.version
       if (input.definition !== undefined) record.definition = input.definition
-      if (input.metadata !== undefined) record.metadata = input.metadata
+      if (input.metadata !== undefined) {
+        const generatedBy = record.metadata?.generatedBy
+        record.metadata = generatedBy || input.metadata ? { ...input.metadata, generatedBy } : input.metadata
+      }
+      if (input.kind !== undefined) record.kind = input.kind
+      if (input.lifecycle !== undefined) record.lifecycle = input.lifecycle
       if (input.enabled !== undefined) record.enabled = input.enabled
       if (input.effectiveFrom !== undefined) record.effectiveFrom = input.effectiveFrom
       if (input.effectiveTo !== undefined) record.effectiveTo = input.effectiveTo
@@ -326,15 +321,14 @@ const deleteDefinition: CommandHandler<DefinitionTarget, WorkflowDefinition> = {
     const definition = await runDefinitionTransaction(ctx, em, async (trx) => {
       await ctx.beforeTransactionalWrite?.(trx, { id })
       const record = await findDefinitionForWrite(trx, id, scope, ctx)
-      const activeInstances = await trx.count(WorkflowInstance, {
-        definitionId: record.id,
-        status: { $in: ['RUNNING', legacyWaitingStatus] },
-        ...scope,
-      })
+      const activeInstances = await activeRunCount(trx, record)
       if (activeInstances > 0) {
         throw new CrudHttpError(409, { error: `Cannot delete workflow definition with ${activeInstances} active instance(s)` })
       }
 
+      const previousFeatures = normalizeGrantedFeatures(record.grantedFeatures)
+      record.grantedFeatures = null
+      await syncWorkflowDefinitionPrincipal(ctx.container, record, { previousFeatures, transactionalEm: trx })
       record.deletedAt = new Date()
       record.updatedAt = new Date()
       await trx.flush()

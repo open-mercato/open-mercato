@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   CustomerUser,
@@ -89,7 +90,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
 
@@ -147,7 +148,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: ORG_ID },
     )
     expect(user.email).toBe(`erased+${USER_ID}@erased.invalid`)
@@ -166,7 +167,7 @@ describe('CustomerUserService.softDelete', () => {
       tx,
       CustomerUser,
       { id: USER_ID, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
-      undefined,
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
     )
     expect(tx.nativeDelete).not.toHaveBeenCalled()
@@ -208,5 +209,29 @@ describe('CustomerUserService.softDelete', () => {
 
     expect(privacyUser.deletionCleanupPendingAt).toBeUndefined()
     expect(tx.flush).toHaveBeenCalledTimes(2)
+  })
+
+  it('reuses a caller-supplied ownerTx without opening a nested fork or transaction', async () => {
+    const user = makeUser()
+    const { em, tx } = makeEm()
+    findOneWithDecryptionMock.mockResolvedValueOnce(user as never)
+    const service = new CustomerUserService(em as unknown as EntityManager)
+
+    await service.softDelete(
+      USER_ID,
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+      { ownerTx: tx as unknown as EntityManager },
+    )
+
+    expect(em.fork).not.toHaveBeenCalled()
+    expect(em.transactional).not.toHaveBeenCalled()
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      tx,
+      CustomerUser,
+      { id: USER_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+      { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      { tenantId: TENANT_ID, organizationId: ORG_ID },
+    )
+    expect(tx.flush).toHaveBeenCalledTimes(1)
   })
 })

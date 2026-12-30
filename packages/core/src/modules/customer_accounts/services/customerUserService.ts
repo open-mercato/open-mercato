@@ -201,18 +201,32 @@ export class CustomerUserService {
   }
 
   async incrementFailedAttempts(user: CustomerUser): Promise<void> {
-    const lockedUntil = new Date(Date.now() + LOCKOUT_DURATION_MS)
+    const now = new Date()
+    const lockedUntil = new Date(now.getTime() + LOCKOUT_DURATION_MS)
     await this.em.getKysely<CustomerUserLockoutDatabase>()
       .updateTable('customer_users')
-      .set((eb) => ({
-        failed_login_attempts: eb('failed_login_attempts', '+', 1),
-        locked_until: eb
-          .case()
-          .when('failed_login_attempts', '>=', MAX_FAILED_ATTEMPTS - 1)
-          .then(eb.fn<Date>('greatest', [eb.ref('locked_until'), eb.val(lockedUntil)]))
-          .else(eb.ref('locked_until'))
-          .end(),
-      }))
+      .set((eb) => {
+        const lockExpired = eb.and([
+          eb('locked_until', 'is not', null),
+          eb('locked_until', '<=', now),
+        ])
+        return {
+          failed_login_attempts: eb
+            .case()
+            .when(lockExpired)
+            .then(1)
+            .else(eb('failed_login_attempts', '+', 1))
+            .end(),
+          locked_until: eb
+            .case()
+            .when(lockExpired)
+            .then(eb.val<Date | null>(null))
+            .when('failed_login_attempts', '>=', MAX_FAILED_ATTEMPTS - 1)
+            .then(eb.fn<Date>('greatest', [eb.ref('locked_until'), eb.val(lockedUntil)]))
+            .else(eb.ref('locked_until'))
+            .end(),
+        }
+      })
       .where('id', '=', user.id)
       .execute()
   }
@@ -390,14 +404,14 @@ export class CustomerUserService {
   async softDelete(
     userId: string,
     scope?: { tenantId: string; organizationId: string | null },
-    options?: { deletedBy?: string | null },
+    options?: { deletedBy?: string | null; ownerTx?: EntityManager },
   ): Promise<void> {
     const deletionCleanup = { deletedBy: options?.deletedBy ?? null }
     if (scope) {
-      await this.anonymize(userId, scope, undefined, { deletionCleanup })
+      await this.anonymize(userId, scope, options?.ownerTx, { deletionCleanup })
       return
     }
-    const existing = await this.em.findOne(
+    const existing = await (options?.ownerTx ?? this.em).findOne(
       CustomerUser,
       { id: userId },
       { fields: ['id', 'tenantId', 'organizationId'] },
@@ -409,7 +423,7 @@ export class CustomerUserService {
         tenantId: existing.tenantId,
         organizationId: existing.organizationId,
       },
-      undefined,
+      options?.ownerTx,
       { deletionCleanup },
     )
   }
@@ -429,7 +443,7 @@ export class CustomerUserService {
         tx,
         CustomerUser,
         baseWhere,
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false
@@ -489,7 +503,7 @@ export class CustomerUserService {
         tx,
         CustomerUser,
         baseWhere,
-        undefined,
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
         { tenantId: scope.tenantId, organizationId: scope.organizationId ?? undefined },
       )
       if (!user) return false

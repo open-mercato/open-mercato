@@ -50,7 +50,15 @@ export async function GET(req: Request) {
     ])
 
     // Single GROUP BY query for category counts — O(1) queries
-    const db = ctx.em.getKysely<any>() as any
+    const db = ctx.em.getKysely<{
+      inbox_proposals: {
+        organization_id: string
+        tenant_id: string
+        category: string | null
+        is_active: boolean
+        deleted_at: Date | null
+      }
+    }>()
     const categoryRows = await db
       .selectFrom('inbox_proposals')
       .select(['category', sql<string>`count(*)`.as('count')])
@@ -59,7 +67,7 @@ export async function GET(req: Request) {
       .where('is_active', '=', true)
       .where('deleted_at', 'is', null)
       .groupBy('category')
-      .execute() as Array<{ category: string | null; count: string | number }>
+      .execute()
 
     const byCategory: Record<string, number> = {}
     for (const cat of ALL_CATEGORIES) {

@@ -48,13 +48,8 @@ describe('applyPromptOverride', () => {
     expect(result.systemPrompt).toContain('You are an assistant.\n\nBe friendly.')
   })
 
-  it('appends to MUTATION POLICY via the pretty header key', () => {
-    const template = makeTemplate()
-    const result = applyPromptOverride(template, {
-      sections: { 'MUTATION POLICY': 'Strict.' },
-    })
-    const section = result.sections.find((s) => s.name === 'mutationPolicy')
-    expect(section?.content).toBe('Read-only.\n\nStrict.')
+  it.each(['MUTATION POLICY', 'mutation policy', 'mutation_policy', 'mutation-policy'])('rejects %s as a reserved header', key => {
+    expect(() => applyPromptOverride(makeTemplate(), { sections: { [key]: 'Strict.' } })).toThrow(/reserved policy keys/i)
   })
 
   it('inserts a brand-new section after RESPONSE STYLE preserving canonical order', () => {

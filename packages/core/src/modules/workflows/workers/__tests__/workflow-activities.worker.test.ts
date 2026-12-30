@@ -31,7 +31,7 @@ import { EntityManager } from '@mikro-orm/core'
 import type { JobContext, QueuedJob } from '@open-mercato/queue'
 import type { AwilixContainer } from 'awilix'
 import { z } from 'zod'
-import { WorkflowInstance } from '../../data/entities'
+import { WorkflowEvent, WorkflowInstance } from '../../data/entities'
 import handleWorkflowActivityJob from '../workflow-activities.worker'
 import { CallApiRefusalError } from '../../lib/activity-executor'
 import { registerActivityType } from '../../lib/activity-registry'
@@ -98,17 +98,37 @@ describe('workflow-activities worker (registry dispatch)', () => {
       workflowId: 'test-workflow',
       version: 1,
       currentStepId: 'step-1',
-      status: 'RUNNING',
-      context: {},
+      status: 'WAITING_FOR_ACTIVITIES',
+      context: { _pendingAsyncActivities: [{ jobId: 'job-1' }] },
       tenantId: 'tenant-1',
       organizationId: 'org-1',
     } as WorkflowInstance
 
     mockEm = {
-      findOne: jest.fn(async () => mockInstance),
+      findOne: jest.fn(async (entity: unknown) => entity === WorkflowEvent ? null : mockInstance),
     } as unknown as jest.Mocked<EntityManager>
 
     resolvables = { em: mockEm }
+  })
+
+  test.each(['CANCELLED', 'FAILED', 'COMPLETED', 'RUNNING'] as const)('does not deliver to %s runs', async status => {
+    mockInstance.status = status
+    await handleWorkflowActivityJob(makeJob(makePayload({ activityType: 'TEST_ASYNC_FAILURE' })), makeCtx())
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  test('does not deliver an obsolete job or repeat a completed activity', async () => {
+    mockInstance.context = { _pendingAsyncActivities: [{ jobId: 'other' }] }
+    const job = makeJob(makePayload({ activityType: 'TEST_ASYNC_FAILURE' }))
+    await handleWorkflowActivityJob(job, makeCtx())
+    expect(resumeWorkflowAfterActivities).not.toHaveBeenCalled()
+    mockInstance.context = { _pendingAsyncActivities: [{ jobId: 'job-1' }] }
+    mockEm.findOne.mockResolvedValueOnce(mockInstance).mockResolvedValueOnce({
+      eventType: 'ACTIVITY_COMPLETED', eventData: { jobId: 'job-1' },
+    })
+    await handleWorkflowActivityJob(job, makeCtx())
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(resumeWorkflowAfterActivities).toHaveBeenCalledTimes(1)
   })
 
   test('dispatches SEND_EMAIL through the registry', async () => {
@@ -192,6 +212,12 @@ describe('workflow-activities worker (registry dispatch)', () => {
       ['instance', undefined],
       ['branch', 'branch-1'],
     ])('routes a typed refusal for the %s on the first attempt', async (_scope, branchInstanceId) => {
+      if (branchInstanceId) {
+        mockInstance.status = 'FORKED'
+        mockEm.findOne.mockResolvedValueOnce(mockInstance).mockResolvedValueOnce(null).mockResolvedValueOnce({
+          status: 'WAITING_FOR_ACTIVITIES', contextNamespace: { _pendingAsyncActivities: [{ jobId: 'job-1' }] },
+        })
+      }
       const refusal = new CallApiRefusalError('Activity refused')
       mockExecute.mockRejectedValueOnce(refusal)
 

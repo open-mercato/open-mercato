@@ -914,4 +914,49 @@ describe('createSandbox', () => {
       expect(result.logs[1].length).toBeLessThanOrEqual(1003)
     })
   })
+
+  describe('Atomics lockdown and timeout wakeup/abort cleanup (AI-19)', () => {
+    it('shadows Atomics and SharedArrayBuffer so user code cannot futex-freeze the isolate', async () => {
+      const sandbox = createSandbox({}, { timeout: 200 })
+      const result = await sandbox.execute(`
+        async () => {
+          return {
+            atomicsType: typeof Atomics,
+            sabType: typeof SharedArrayBuffer,
+          }
+        }
+      `)
+      expect(result.error).toBeUndefined()
+      expect(result.result).toEqual({
+        atomicsType: 'undefined',
+        sabType: 'undefined',
+      })
+
+      const attemptWait = await sandbox.execute(`
+        async () => {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+        }
+      `)
+      expect(attemptWait.error).toBeDefined()
+    })
+
+    it('wakes blocked host bridge calls and aborts the AbortController on sandbox timeout', async () => {
+      const abortController = new AbortController()
+      const api = {
+        request: jest.fn(() => new Promise(() => {
+          // Intentionally never settles unless aborted
+        })),
+      }
+      const sandbox = createSandbox({ api }, { timeout: 120, abortController })
+      const start = Date.now()
+      const result = await sandbox.execute(
+        'async () => api.request({ method: "GET", path: "/api/slow" })'
+      )
+      const elapsed = Date.now() - start
+
+      expect(result.error).toMatch(/timed out/i)
+      expect(abortController.signal.aborted).toBe(true)
+      expect(elapsed).toBeLessThan(3000)
+    }, 10_000)
+  })
 })

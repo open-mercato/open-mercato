@@ -2,11 +2,12 @@ import { organizationEventScope } from '@open-mercato/shared/lib/events/organiza
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { emitWmsEvent } from '../events'
-import { evaluateLowStock, isBalanceLocationReservable, isLotEligible } from '../lib/inventoryPolicy'
+import { evaluateLowStock, isBalanceReservable } from '../lib/inventoryPolicy'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import type { CrudIndexerConfig, CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -97,18 +98,28 @@ export function isUniqueConstraintError(error: unknown): boolean {
   return name === 'UniqueConstraintViolationException'
 }
 
-export async function findExactBalanceForUpdate(
+type BalanceBucket = {
+  warehouseId: string
+  locationId: string
+  catalogVariantId: string
+  lotId?: string
+  serialNumber?: string
+}
+
+export function inventorySerialFilter(serialNumber?: string | null) {
+  const serial = serialNumber?.trim()
+  return serial
+    ? { serialNumber: serial }
+    : { $or: [{ serialNumber: null }, { serialNumber: { $re: '^[[:space:]]*$' } }] }
+}
+
+export async function findBalanceBucket(
   em: EntityManager,
   scope: Scope,
-  input: {
-    warehouseId: string
-    locationId: string
-    catalogVariantId: string
-    lotId?: string
-    serialNumber?: string
-  },
-): Promise<InventoryBalance | null> {
-  return findOneWithDecryption(
+  input: BalanceBucket,
+  forUpdate = false,
+): Promise<InventoryBalance | null | 'duplicate_balance'> {
+  const matches = await findWithDecryption<InventoryBalance>(
     em,
     InventoryBalance,
     {
@@ -118,15 +129,61 @@ export async function findExactBalanceForUpdate(
       location: input.locationId,
       catalogVariantId: input.catalogVariantId,
       lot: input.lotId ?? null,
-      serialNumber: input.serialNumber ?? null,
+      ...inventorySerialFilter(input.serialNumber),
       deletedAt: null,
     },
-    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    { limit: 2, ...(forUpdate && { lockMode: LockMode.PESSIMISTIC_WRITE }) },
     scope,
   )
+  return matches.length > 1 ? 'duplicate_balance' : matches[0] ?? null
+}
+
+export async function findExactBalanceForUpdate(
+  em: EntityManager,
+  scope: Scope,
+  input: BalanceBucket,
+): Promise<InventoryBalance | null> {
+  const balance = await findBalanceBucket(em, scope, input, true)
+  if (balance === 'duplicate_balance') throw new CrudHttpError(409, { error: balance })
+  return balance
 }
 
 /** Takes a PESSIMISTIC_READ (`FOR SHARE`) lock on the warehouse row: stock writers never mutate `wms_warehouses` so concurrent writes share the lock, while archiving (`PESSIMISTIC_WRITE` / `FOR UPDATE` in configuration.ts) and deactivation (`UPDATE` / `FOR NO KEY UPDATE`) still strictly conflict and serialize instead of racing. */
+export async function translateWarehouseNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.warehouseNotFound', 'Warehouse not found.')
+}
+
+export async function translateWarehouseZoneNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.zoneNotFound', 'Warehouse zone not found.')
+}
+
+export async function translateWarehouseLocationNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.locationNotFound', 'Warehouse location not found.')
+}
+
+export async function translateInventoryProfileNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.inventoryProfileNotFound', 'Inventory profile not found.')
+}
+
+export async function translateAsnNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.backend.asns.detail.notFound', 'ASN not found.')
+}
+
+export async function translateReceivingLineNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.receivingLineNotFound', 'Receiving line not found.')
+}
+
+export async function translatePutawayTaskNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('wms.errors.putawayTaskNotFound', 'Putaway task not found.')
+}
+
 export async function requireWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
@@ -141,8 +198,9 @@ export async function requireWarehouse(
     { lockMode: LockMode.PESSIMISTIC_READ },
     resolvedScope,
   )
-  if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  ensureTenantScope(ctx, warehouse.tenantId)
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  ensureTenantScope(ctx, warehouse.tenantId, notFoundMsg)
   ensureOrganizationScope(ctx, warehouse.organizationId)
   return warehouse
 }
@@ -384,7 +442,7 @@ async function listLowStockBalancesForVariant(
       catalogVariantId,
       deletedAt: null,
     },
-    { populate: ['lot', 'location'] },
+    { populate: ['lot', 'location', 'warehouse'] },
     scope,
   )
   const now = new Date()
@@ -392,11 +450,7 @@ async function listLowStockBalancesForVariant(
   for (const balance of balances) {
     ensureTenantScope(ctx, balance.tenantId)
     ensureOrganizationScope(ctx, balance.organizationId)
-    // Mirror the availability sales/reservations rely on — staging/dock
-    // locations and ineligible lots are not counted as available stock.
-    if (!isBalanceLocationReservable(balance)) continue
-    if (!isLotEligible(typeof balance.lot === 'string' ? null : balance.lot ?? null, now)) continue
-    reservable.push(balance)
+    if (isBalanceReservable(balance, now)) reservable.push(balance)
   }
   return reservable
 }

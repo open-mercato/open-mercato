@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { AdjustInventoryDialog } from '../AdjustInventoryDialog'
 import type { WmsInventoryMutationAccess } from '../useWmsInventoryMutationAccess'
 
@@ -32,8 +32,27 @@ jest.mock('@open-mercato/ui/backend/utils/serverErrors', () => ({
   raiseCrudError: jest.fn(),
 }))
 
+const mockInvalidateQueries = jest.fn(async () => undefined)
+
 jest.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: jest.fn() }),
+  useQueryClient: () => ({ invalidateQueries: mockInvalidateQueries }),
+}))
+
+jest.mock('@open-mercato/ui/primitives/select', () => ({
+  Select: ({ value, onValueChange }: { value?: string; onValueChange: (next: string) => void }) => (
+    <select aria-label="reason" value={value ?? ''} onChange={(event) => onValueChange(event.target.value)}>
+      <option value="" />
+      <option value="damaged">damaged</option>
+      <option value="shrinkage">shrinkage</option>
+      <option value="found">found</option>
+      <option value="correction">correction</option>
+      <option value="other">other</option>
+    </select>
+  ),
+  SelectContent: () => null,
+  SelectItem: () => null,
+  SelectTrigger: () => null,
+  SelectValue: () => null,
 }))
 
 jest.mock('@open-mercato/ui/backend/inputs/ComboboxInput', () => ({
@@ -134,5 +153,36 @@ describe('AdjustInventoryDialog reason validation', () => {
     expect(screen.queryByText(/Invalid UUID/)).toBeNull()
     expect(screen.queryByText(/Invalid option/)).toBeNull()
     expect(mockRunMutation).not.toHaveBeenCalled()
+  })
+})
+
+describe('AdjustInventoryDialog query invalidation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+  })
+
+  it('invalidates inventory console, SKU, location, and lot detail queries after a successful adjustment (#7958)', async () => {
+    const onOpenChange = jest.fn()
+    mockRunMutation.mockResolvedValueOnce({ ok: true, movementId: 'mov-1' })
+
+    render(
+      <AdjustInventoryDialog
+        open
+        onOpenChange={onOpenChange}
+        access={buildAccess()}
+        initialCatalogVariantId="11111111-1111-4111-8111-111111111111"
+        initialWarehouseId="22222222-2222-4222-8222-222222222222"
+        initialLocationId="33333333-3333-4333-8333-333333333333"
+      />,
+    )
+
+    fireEvent.change(screen.getByLabelText('reason'), { target: { value: 'found' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save adjustment' }))
+
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-inventory-console'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-sku-detail'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-location-detail'] })
+    expect(mockInvalidateQueries).toHaveBeenCalledWith({ queryKey: ['wms-lot-detail'] })
   })
 })

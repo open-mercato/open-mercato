@@ -3,6 +3,7 @@ import {
   WMS_ORDER_RESERVATION_LABELS,
   WMS_SALES_ORDER_SCOPE_LOOKUP,
 } from '@open-mercato/core/modules/wms/lib/integrationLabels'
+import { isProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { checkScopedSalesOrderExists, register } from '../di'
 
 describe('wms_sales DI registration', () => {
@@ -16,6 +17,7 @@ describe('wms_sales DI registration', () => {
 
     register(container as never)
 
+    expect(isProcessDiRegistrar(register)).toBe(true)
     expect(container.register).toHaveBeenCalledTimes(1)
     expect(registered).toHaveProperty(WMS_ORDER_RESERVATION_LABELS)
     expect(registered).toHaveProperty(WMS_SALES_ORDER_SCOPE_LOOKUP)

@@ -79,6 +79,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       return new NextResponse(webStream, {
         status: 200,
         headers: {
+          'Content-Security-Policy': "default-src 'none'; sandbox",
           'Content-Type': 'application/octet-stream',
           'Content-Disposition': buildAttachmentContentDisposition(fileName, 'attachment'),
           'X-Content-Type-Options': 'nosniff',
@@ -92,13 +93,15 @@ export async function GET(req: Request, ctx: RouteContext) {
       namespace: parsed.data.namespace,
     })
     const safeMimeType = detectAttachmentMimeType(buffer, fileName, contentType ?? null)
-    const disposition: 'attachment' | 'inline' =
-      !forceDownload && canRenderInlineAttachment(safeMimeType) ? 'inline' : 'attachment'
+    const renderInline = !forceDownload && canRenderInlineAttachment(safeMimeType)
+    const disposition: 'attachment' | 'inline' = renderInline ? 'inline' : 'attachment'
+    const responseContentType = renderInline ? safeMimeType : 'application/octet-stream'
 
     return new NextResponse(new Uint8Array(buffer), {
       status: 200,
       headers: {
-        'Content-Type': safeMimeType,
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Content-Type': responseContentType,
         'Content-Length': String(buffer.length),
         'Content-Disposition': buildAttachmentContentDisposition(fileName, disposition),
         'X-Content-Type-Options': 'nosniff',

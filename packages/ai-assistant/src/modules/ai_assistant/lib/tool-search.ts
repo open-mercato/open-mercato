@@ -147,7 +147,9 @@ export class ToolSearchService {
       if (result.score < minScore) continue
 
       const metadata = result.metadata as Record<string, unknown> | undefined
-      const requiredFeatures = (metadata?.requiredFeatures as string[]) ?? []
+      const current = this.toolRegistry.getTool(result.recordId)
+      if (!current) continue
+      const requiredFeatures = current.requiredFeatures ?? []
       const moduleId = metadata?.moduleId as string | undefined
 
       // Filter by user's feature access

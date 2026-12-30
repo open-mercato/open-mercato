@@ -47,7 +47,7 @@ describe('PATCH /api/workflows/instances/[id]/context', () => {
   const tenantId = 'tenant-1'
   const organizationId = 'org-1'
   const userId = 'user-1'
-  const instanceId = 'instance-1'
+  const instanceId = '12222222-2222-4222-8222-222222222220'
   const instanceUpdatedAt = new Date('2026-07-27T10:00:00.000Z')
 
   let mockEm: any

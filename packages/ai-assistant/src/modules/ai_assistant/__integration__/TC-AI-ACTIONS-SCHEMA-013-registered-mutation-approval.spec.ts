@@ -3,6 +3,7 @@ import {
   createRegisteredMutationFixture,
   loadRegisteredMutationRuntime,
 } from './helpers/registeredMutationFixtures'
+import { openPlaygroundApproval } from './helpers/playgroundApproval'
 
 export const integrationMeta = { dependsOnModules: ['catalog'] }
 
@@ -49,9 +50,7 @@ async function openPreview(page: Page, fixture: Fixture, id: string, runtime: Ru
     })
   })
 
-  await page.goto(`/backend/config/ai-assistant/playground?uiPart=mutation-preview-card&pendingActionId=${id}`, {
-    waitUntil: 'domcontentloaded',
-  })
+  await openPlaygroundApproval(page, { id, agentId: fixture.agent.id, toolName: fixture.agent.id })
   const card = page.locator('[data-ai-mutation-preview]')
   await expect(card.getByText(fixture.expected.title, { exact: true })).toBeVisible()
   return card

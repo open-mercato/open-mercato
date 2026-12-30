@@ -1280,8 +1280,10 @@ describe('PrivacyRequestService', () => {
     }
     runsById.set(recoveredRunId, recoveredRun)
     runsByOrigin.set(originKey, recoveredRun)
-    rbacService.loadAcl.mockResolvedValueOnce({ isSuperAdmin: false, features: [], organizations: [] })
+    const prevLoadAcl = rbacService.loadAcl.getMockImplementation()
+    rbacService.loadAcl.mockResolvedValue({ isSuperAdmin: false, features: [], organizations: [] })
     const recovered = await service.recoverPendingDispatches()
+    if (prevLoadAcl) rbacService.loadAcl.mockImplementation(prevLoadAcl)
     expect(recovered.processed).toBe(1)
 
     const afterRecover = await service.getStaffRequestDetail(staffActor, request.id)

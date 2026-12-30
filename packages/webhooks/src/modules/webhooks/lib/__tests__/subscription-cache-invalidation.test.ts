@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createCacheService, type CacheStrategy } from '@open-mercato/cache'
+import { WebhookDeliveryEntity } from '../../data/entities'
 import {
   getCachedActiveWebhooks,
   getWebhookSubscriptionCacheKey,
@@ -163,9 +164,12 @@ describe('processWebhookDeliveryJob auto-disable invalidates the subscription ca
     await seed(cache)
 
     const webhook = buildWebhook(1)
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    const delivery = buildDelivery()
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
-    await processWebhookDeliveryJob(buildEm(buildDelivery()), {
+    await processWebhookDeliveryJob(buildEm(delivery), {
       deliveryId: 'delivery-1',
       tenantId: 'tenant-1',
       organizationId: 'org-1',
@@ -191,7 +195,9 @@ describe('processWebhookDeliveryJob auto-disable invalidates the subscription ca
       flush: jest.fn(async () => { calls.push(`flush:isActive=${webhook.isActive}`) }),
     } as unknown as EntityManager
 
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
     await processWebhookDeliveryJob(em, {
       deliveryId: 'delivery-1',
@@ -210,9 +216,12 @@ describe('processWebhookDeliveryJob auto-disable invalidates the subscription ca
     await seed(cache)
 
     const webhook = buildWebhook(0)
-    findOneWithDecryptionMock.mockResolvedValueOnce(webhook as never)
+    const delivery = buildDelivery()
+    findOneWithDecryptionMock.mockImplementation(async (_em, entity) =>
+      (entity === WebhookDeliveryEntity ? delivery : webhook) as never,
+    )
 
-    await processWebhookDeliveryJob(buildEm(buildDelivery()), {
+    await processWebhookDeliveryJob(buildEm(delivery), {
       deliveryId: 'delivery-1',
       tenantId: 'tenant-1',
       organizationId: 'org-1',

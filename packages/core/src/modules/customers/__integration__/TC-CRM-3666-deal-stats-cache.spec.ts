@@ -66,7 +66,7 @@ test('TC-CRM-3666: closing a peer deal invalidates warmed closure stats', async 
     await withClient(async (client) => {
       const filters = [peerDealId, tenantId, orgId]
       const result = await client.query(
-        "UPDATE customer_deals SET closure_outcome = 'won' WHERE id = $1 AND tenant_id = $2 AND organization_id = $3",
+        "UPDATE customer_deals SET closure_outcome = 'won', closed_at = now() WHERE id = $1 AND tenant_id = $2 AND organization_id = $3",
         filters,
       )
       try {
@@ -79,7 +79,7 @@ test('TC-CRM-3666: closing a peer deal invalidates warmed closure stats', async 
         }
       } finally {
         await client.query(
-          'UPDATE customer_deals SET closure_outcome = NULL WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
+          'UPDATE customer_deals SET closure_outcome = NULL, closed_at = NULL WHERE id = $1 AND tenant_id = $2 AND organization_id = $3',
           filters,
         )
       }
