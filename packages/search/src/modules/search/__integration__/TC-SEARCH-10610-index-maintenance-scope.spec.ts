@@ -54,7 +54,7 @@ test('TC-SEARCH-10610: an organization-scoped maintenance role cannot recreate t
         `insert into entity_index_jobs
            (id, entity_type, tenant_id, organization_id, started_at, heartbeat_at,
             processed_count, total_count, status, partition_index, partition_count)
-         values ($1, 'search:reindex:fulltext', $2, $3, $4, $4, 2, 5, 'reindex', 0, 1)`,
+         values ($1, 'search:reindex:fulltext', $2, $3, $4, $4, 2, 5, 'reindex', null, null)`,
         [jobId, tenantId, jobOrganization, fixtureStartedAt],
       ))
       try {
