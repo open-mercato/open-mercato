@@ -96,7 +96,7 @@ export class CustomerMfaPrincipalResolver implements CustomerMfaPrincipalResolve
       this.getEntityManager(),
       CustomerUser,
       where,
-      undefined,
+      { refresh: true },
       tenantId ? { tenantId } : undefined,
     )
   }
