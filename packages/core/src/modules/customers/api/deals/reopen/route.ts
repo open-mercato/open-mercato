@@ -12,6 +12,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { E } from '#generated/entities.ids.generated'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerDeal } from '../../../data/entities'
@@ -55,7 +56,11 @@ export async function POST(request: Request) {
         error: translate('customers.deals.reopen.notFound', 'Deal not found.'),
       }, { status: 404 })
     }
-    const recordAccess = resolveRouteRecordReadGuard(container, { request, auth })
+    const recordAccess = resolveRouteRecordReadGuard(container, {
+      auth,
+      requiredFeatures: ['customers.deals.view'],
+      effectiveOrganizationId: getRouteFeatureContext(request)?.effectiveOrganizationId ?? context.selectedOrganizationId,
+    })
     if (!await recordAccess.canRead(E.customers.customer_deal, deal.id)) {
       return NextResponse.json({
         error: translate('customers.deals.reopen.notFound', 'Deal not found.'),

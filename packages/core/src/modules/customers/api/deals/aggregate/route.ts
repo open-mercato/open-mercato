@@ -546,12 +546,14 @@ async function validateAggregateDealFields(
   if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return null
   if (!recordAccess.subject) return ACCESS_FIELD_QUERY_DENIED_CODE
   const filterFields: string[] = []
+  const filtersByAttention = query.needsAttention === true
   if (query.pipelineId) filterFields.push('pipeline_id')
-  if (query.status?.length || query.isOverdue === true) filterFields.push('status')
+  if (query.status?.length || query.isOverdue === true || filtersByAttention) filterFields.push('status')
   if (dealTypeTokens.length > 0 || query.dealTypeEmpty !== undefined) filterFields.push('deal_type')
   if (query.ownerUserId?.length) filterFields.push('owner_user_id')
-  if (query.expectedCloseAtFrom || query.expectedCloseAtTo || query.isOverdue === true) filterFields.push('expected_close_at')
+  if (query.expectedCloseAtFrom || query.expectedCloseAtTo || query.isOverdue === true || filtersByAttention) filterFields.push('expected_close_at')
   if (query.closedAtFrom || query.closedAtTo) filterFields.push('closed_at')
+  if (query.isStuck === true || filtersByAttention) filterFields.push('created_at')
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
       filter: filterFields,

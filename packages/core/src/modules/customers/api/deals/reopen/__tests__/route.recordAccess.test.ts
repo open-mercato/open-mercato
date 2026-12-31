@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -97,5 +98,29 @@ describe('POST /api/customers/deals/reopen — record read guard', () => {
     expect(mockUserHasAllFeatures).toHaveBeenCalledTimes(1)
     expect(mockRunMutationGuards).toHaveBeenCalledTimes(1)
     expect(mockCommandExecute).toHaveBeenCalledWith('customers.deals.reopen', expect.anything())
+  })
+
+  it('checks the deal with the view feature, not the features of the reopen route', async () => {
+    mockFixture = createRecordAccessFixture({
+      decisions: {
+        'customers:customer_deal': (subject) => (
+          subject.kind === 'principal' && subject.requiredFeatures.join() === 'customers.deals.view'
+            ? { kind: 'unrestricted' }
+            : { kind: 'deny', reason: 'reopen-scope' }
+        ),
+      },
+    })
+    mockUserHasAllFeatures.mockResolvedValueOnce(false)
+    const request = new Request('http://localhost/api/customers/deals/reopen', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: DEAL_ID, pipelineStageId: null }),
+    })
+    bindRouteFeatureContext(request, { requireFeatures: ['customers.deals.manage', 'sales.reopen'], effectiveOrganizationId: ORG_ID })
+
+    const response = await POST(request)
+
+    expect(response.status).toBe(403)
+    expect(mockFixture.decideCalls[0]?.subject).toMatchObject({ effectiveOrganizationId: ORG_ID })
   })
 })

@@ -143,6 +143,20 @@ describe('customers deals aggregate route — record access', () => {
     )
   })
 
+  it.each([
+    ['needsAttention', ['status', 'expected_close_at', 'created_at']],
+    ['isStuck', ['created_at']],
+  ])('validates the fields behind the %s filter', async (param, fields) => {
+    for (const field of fields) {
+      mockFixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_deal': { [field]: 'hidden' } } })
+      mockContainer = createContainer()
+      const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?${param}=true`))
+      expect(response.status).toBe(403)
+      expect(mockFixture.validateCalls.at(-1)?.use.filter).toEqual(expect.arrayContaining(fields))
+    }
+    expect(executeMock).not.toHaveBeenCalled()
+  })
+
   it('aggregates normally when the field hook allows value_amount', async () => {
     mockFixture = createRecordAccessFixture({
       fieldLevels: { 'customers:customer_deal': { title: 'masked' } },
