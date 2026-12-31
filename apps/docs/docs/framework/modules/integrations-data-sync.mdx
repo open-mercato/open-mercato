@@ -181,6 +181,18 @@ Check inside the per-record loop too, not only per page — a page whose records
 command bus is exactly the case where a batch outlasts the operator's patience. The in-tree adapters
 (`sync_excel`, `sync_akeneo`) do this and are worth copying.
 
+Import adapters that write before yielding can set the optional `ImportBatch.writesCommitted: true`.
+The engine then records the batch's counters and cursor before stopping for cancellation, even if the
+cancel endpoint already marked the run cancelled. This does not restart the run or perform more writes.
+The existing batch-count ownership fence still applies, and a cancelled run cannot overwrite the shared
+cursor used by another run. Batches that omit the flag keep the existing cancellation behavior.
+
+For a partially applied page, include only finished results and keep the last safe page cursor with
+`hasMore: true`. Check the signal between records and nested levels, yield the committed results, then
+return. A resume replays the unfinished page, so every write must remain replay-safe. Never use the flag
+to advance past work that has not been applied. Read-only or fully abandoned pages should return
+without yielding, as in the example above.
+
 **Your final batch must report `hasMore: false`.** A stream that drained and a stream the adapter
 stopped early on the signal both end the same way — the generator returns — so the engine uses the
 last batch's `hasMore` to tell them apart. An adapter that always reports `true` will have a complete

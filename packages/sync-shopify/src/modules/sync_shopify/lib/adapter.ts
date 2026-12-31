@@ -1,6 +1,8 @@
-import type { DataMapping, DataSyncAdapter, ImportBatch, ImportItem, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
+import { isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
+import type { DataMapping, DataSyncAdapter, ImportBatch, ImportItem, StreamImportInput, ValidationResult } from '@open-mercato/core/modules/data_sync/lib/adapter'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createShopifyClient, type ShopifyClient } from './client'
+import { formatInventoryCursor, parseInventoryCursor } from './inventory'
 import { createShopifyImporter, type ShopifyImporter } from './importer'
 import {
   SHOPIFY_ENTITY_TYPES,
@@ -48,6 +50,16 @@ function staticMapping(entityType: ShopifyEntityType): DataMapping {
       ],
     }
   }
+  if (entityType === 'inventory') {
+    return {
+      entityType,
+      matchStrategy: 'externalId',
+      fields: [
+        { externalField: 'location.name', localField: 'warehouseName', mappingKind: 'core' },
+        { externalField: 'onHand', localField: 'quantityOnHand', mappingKind: 'core' },
+      ],
+    }
+  }
   return {
     entityType,
     matchStrategy: 'externalId',
@@ -85,6 +97,134 @@ async function importOrders(
   const items: ImportItem[] = []
   for (const node of nodes) items.push(await importer.upsertOrder(node))
   return items
+}
+
+async function* streamInventory(
+  input: StreamImportInput,
+  client: ShopifyClient,
+  importer: ShopifyImporter,
+): AsyncIterable<ImportBatch> {
+  let phase = parseInventoryCursor(input.cursor)
+  let batchIndex = 0
+  while (phase.phase === 'loc') {
+    if (input.signal?.aborted) return
+    const page = await client.listLocations(phase.after, input.batchSize)
+    if (input.signal?.aborted) return
+    const items: ImportItem[] = []
+    for (const node of page.nodes) {
+      if (input.signal?.aborted) break
+      items.push(await importer.upsertLocation(node))
+    }
+    if (input.signal?.aborted) {
+      if (items.length > 0) {
+        yield {
+          items, cursor: formatInventoryCursor('loc', phase.after), hasMore: true,
+          processedCount: items.length, batchIndex, writesCommitted: true,
+        }
+      }
+      return
+    }
+    if (page.hasNextPage) {
+      yield {
+        items,
+        writesCommitted: true,
+        cursor: formatInventoryCursor('loc', page.endCursor),
+        hasMore: true,
+        processedCount: page.nodes.length,
+        batchIndex,
+      }
+      phase = { phase: 'loc', after: page.endCursor }
+      batchIndex += 1
+      continue
+    }
+    yield {
+      items,
+      writesCommitted: true,
+      cursor: formatInventoryCursor('item', null),
+      hasMore: true,
+      processedCount: page.nodes.length,
+      batchIndex,
+    }
+    phase = { phase: 'item', after: null }
+    batchIndex += 1
+  }
+
+  while (true) {
+    if (input.signal?.aborted) return
+    const page = await client.listInventoryItems(phase.after, input.batchSize)
+    if (input.signal?.aborted) return
+    const items: ImportItem[] = []
+    let processedCount = 0
+    for (const node of page.nodes) {
+      if (input.signal?.aborted) break
+      items.push(...await importer.upsertInventoryItem(node, { signal: input.signal }))
+      if (!input.signal?.aborted) processedCount += 1
+    }
+    if (input.signal?.aborted) {
+      if (items.length > 0) {
+        yield {
+          items, cursor: formatInventoryCursor('item', phase.after), hasMore: true,
+          processedCount, batchIndex, writesCommitted: true,
+        }
+      }
+      return
+    }
+    yield {
+      items,
+      writesCommitted: true,
+      cursor: formatInventoryCursor('item', page.endCursor),
+      hasMore: page.hasNextPage || Boolean(importer.listPreviouslyImportedInventory),
+      processedCount: page.nodes.length,
+      batchIndex,
+    }
+    if (!page.hasNextPage) {
+      yield* reconcileInventory(input, client, importer, formatInventoryCursor('item', page.endCursor), batchIndex + 1)
+      return
+    }
+    phase = { phase: 'item', after: page.endCursor }
+    batchIndex += 1
+  }
+}
+
+async function* reconcileInventory(
+  input: StreamImportInput,
+  client: ShopifyClient,
+  importer: ShopifyImporter,
+  checkpoint: string,
+  batchIndex: number,
+): AsyncIterable<ImportBatch> {
+  if (!importer.listPreviouslyImportedInventory || !importer.clearMissingInventoryLevel) return
+  const candidates = await importer.listPreviouslyImportedInventory()
+  if (input.signal?.aborted) return
+  const remaining = new Map<string, typeof candidates>()
+  const keyFor = (itemId: string, locationId: string) => `${itemId}:${locationId}`
+  for (const candidate of candidates) {
+    const key = keyFor(candidate.shopifyInventoryItemId, candidate.shopifyLocationGid)
+    const buckets = remaining.get(key) ?? []
+    buckets.push(candidate)
+    remaining.set(key, buckets)
+  }
+  let after: string | null = null
+  while (remaining.size > 0) {
+    if (input.signal?.aborted) return
+    const page = await client.listInventoryItems(after, input.batchSize)
+    if (input.signal?.aborted) return
+    for (const node of page.nodes) {
+      for (const level of node.levels) remaining.delete(keyFor(node.id, level.locationId))
+    }
+    if (!page.hasNextPage) break
+    after = page.endCursor
+  }
+  for (const buckets of remaining.values()) {
+    for (const candidate of buckets) {
+      if (input.signal?.aborted) return
+      const item = await importer.clearMissingInventoryLevel(candidate)
+      yield { items: [item], writesCommitted: true, cursor: checkpoint, hasMore: true, processedCount: 0, batchIndex }
+      batchIndex += 1
+    }
+  }
+  if (input.signal?.aborted) return
+  yield { items: [], cursor: checkpoint, hasMore: false, processedCount: 0, batchIndex }
 }
 
 export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): DataSyncAdapter {
@@ -127,8 +267,16 @@ export function createShopifyDataSyncAdapter(deps: ShopifyAdapterDeps = {}): Dat
 
     async *streamImport(input): AsyncIterable<ImportBatch> {
       const entityType = assertEntityType(input.entityType)
+      if (entityType === 'inventory' && !isModuleEnabled('wms')) {
+        const { translate } = await resolveTranslations()
+        throw new Error(translate('sync_shopify.inventory.wms_required'))
+      }
       const client = createClient(input.credentials)
-      const importer = await openImporter(input.scope)
+      const importer = await openImporter(input.scope, { runId: input.runId })
+      if (entityType === 'inventory') {
+        yield* streamInventory(input, client, importer)
+        return
+      }
       const currencyCode = entityType === 'products' ? await shopCurrency(client) : ''
       let cursor = input.cursor ?? null
       let batchIndex = 0
