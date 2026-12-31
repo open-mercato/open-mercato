@@ -205,7 +205,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       const renamed = `QA Variant Renamed ${fixture.stamp}`;
       await nameInput.fill(renamed);
       await page.getByRole('button', { name: 'Save changes' }).first().click();
-      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
+      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}(?:#variants)?$`), {
         timeout: 15_000,
       });
 
@@ -243,7 +243,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       await expect(page.getByText('Populate list prices per price kind.')).toHaveCount(0);
       await createNameInput.fill(`QA Variant Created ${fixture.stamp}`);
       await page.getByRole('button', { name: 'Create variant' }).first().click();
-      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
+      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}(?:#variants)?$`), {
         timeout: 15_000,
       });
       expect(priceCalls).toEqual([]);
@@ -295,7 +295,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       const renamed = `QA Variant Viewer Edit ${fixture.stamp}`;
       await nameInput.fill(renamed);
       await page.getByRole('button', { name: 'Save changes' }).first().click();
-      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
+      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}(?:#variants)?$`), {
         timeout: 15_000,
       });
 
@@ -354,7 +354,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
 
       await priceInput.fill('199.50');
       await page.getByRole('button', { name: 'Save changes' }).first().click();
-      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
+      await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}(?:#variants)?$`), {
         timeout: 15_000,
       });
 
