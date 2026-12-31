@@ -8,7 +8,24 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { CommunicationChannel } from '../../../../../data/entities'
+<<<<<<< HEAD
 import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../../lib/access-control'
+=======
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
+import {
+  channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
+  isOutOfScopeOrglessPersonalChannel,
+  noOrganizationScopeResponse,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 import {
   getQueueImportHistorySchema,
   queueImportHistory,
@@ -137,6 +154,24 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
     throw err
   }
+<<<<<<< HEAD
+=======
+  if (
+    (channel as { userId?: string | null }).userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.channel.import_history'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
+  }
+  if (!targetOrganizationId) {
+    return noOrganizationScopeResponse()
+  }
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 
   const guard = await validateRouteMutationGuard({
     container,
@@ -215,6 +250,7 @@ export const openApi = {
         { status: 202, description: 'Import job queued; returns { progressJobId }' },
         { status: 400, description: 'Invalid channel id or unsupported provider' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found / not accessible' },
         { status: 409, description: 'Channel is not connected (requires reauth / error)' },
         {
