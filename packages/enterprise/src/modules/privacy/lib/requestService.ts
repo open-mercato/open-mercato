@@ -1743,6 +1743,12 @@ export function createPrivacyRequestService(deps: {
     },
 
     async approveLinkedRun(input) {
+      if (
+        input.actor.isApiKey ||
+        (typeof input.actor.userId === 'string' && input.actor.userId.trim().toLowerCase().startsWith('api_key:'))
+      ) {
+        throw new PrivacyRequestError('approval_forbidden')
+      }
       if (!actorHasFeature(input.actor, 'privacy.requests.view')) {
         throw new PrivacyRequestError('forbidden')
       }
