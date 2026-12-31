@@ -18,7 +18,7 @@
 | 1 | 1.1 | Spec text: wave-9 pack CH4 docs prerequisites 1–8 | inline | done | 6e66eea78d |
 | 1 | 1.2 | Schema and plumbing: attempt entity + migration, privacy/data-exit, table inventory, submit input schema, session-event allowlist, §3.4 sales gate | inline | done | aad9f773e6 |
 | 1 | 1.3 | Libraries: checkpoints, pending-event delivery, pay-link slot + RL-86 recount, stale-holder release, ops notification | inline | done | d9ae7fb9d2 |
-| 2 | 2.1 | checkout.session.lock: preconditions, step 0, step 1, step 2 with the D-CH4-3 evaluation | inline | todo | — |
+| 2 | 2.1 | checkout.session.lock: preconditions, step 0, step 1, step 2 with the D-CH4-3 evaluation | inline | done | aebb5f8414 |
 | 2 | 2.2 | checkout.session.reserveStock: step 3 | inline | todo | — |
 | 2 | 2.3 | checkout.session.createDocument: step 5a–5e | inline | todo | — |
 | 2 | 2.4 | checkout.session.finalize: step 6a and 6c | inline | todo | — |

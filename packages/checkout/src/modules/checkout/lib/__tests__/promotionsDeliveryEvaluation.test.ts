@@ -1,7 +1,7 @@
 import { asFunction, asValue, createContainer, InjectionMode, type AwilixContainer } from 'awilix'
 import { createMoney, type Currency } from '@open-mercato/shared/lib/money'
 import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { evaluateDeliveryDiscount, type DeliveryDiscountInput } from '../promotionsDeliveryEvaluation'
+import { evaluateCheckoutPromotions, evaluateDeliveryDiscount, type DeliveryDiscountInput } from '../promotionsDeliveryEvaluation'
 
 const mockReportError = jest.fn()
 const stopReportingErrors = registerTelemetryRuntime({
@@ -155,5 +155,43 @@ describe('evaluateDeliveryDiscount (§5.4)', () => {
 
     expect(seenAuth).toEqual([{ tenantId: 'tenant-1', orgId: 'org-1' }])
     expect(container.resolve('auth')).toEqual({ tenantId: 'staff-tenant', orgId: 'staff-org' })
+  })
+})
+
+describe('evaluateCheckoutPromotions (§7.2 step 2, D-CH4-3)', () => {
+  it('returns every applied promotion with its effects and the delivery discount', async () => {
+    const cartEffect = { type: 'CART_DISCOUNT', amountGross: '1.23', amountNet: '1.00', currency: 'EUR' }
+    const evaluate = jest.fn(async (): Promise<EvaluateResult> => ({
+      appliedPromotions: [
+        { promotionId: 'promo-cart', promotionName: 'Cart', effects: [cartEffect] },
+        { promotionId: 'promo-ship', promotionName: 'Ship', effects: [deliveryEffect('flat_rate', '2.00')] },
+      ],
+    }))
+    const { container } = containerWith(evaluate)
+
+    const result = await evaluateCheckoutPromotions(container, input())
+
+    expect(result.status).toBe('evaluated')
+    expect(result.appliedPromotions).toEqual([
+      { promotionId: 'promo-cart', promotionName: 'Cart', effects: [cartEffect] },
+      { promotionId: 'promo-ship', promotionName: 'Ship', effects: [deliveryEffect('flat_rate', '2.00')] },
+    ])
+    expect(result.deliveryDiscount?.promotionIds).toEqual(['promo-ship'])
+  })
+
+  it('is unavailable without promotionsService and failed when the evaluation throws', async () => {
+    await expect(evaluateCheckoutPromotions(containerWith(null).container, input())).resolves.toEqual({
+      deliveryDiscount: null,
+      appliedPromotions: [],
+      status: 'unavailable',
+    })
+    const evaluate = jest.fn(async () => {
+      throw new Error('promotions down')
+    })
+    await expect(evaluateCheckoutPromotions(containerWith(evaluate).container, input())).resolves.toEqual({
+      deliveryDiscount: null,
+      appliedPromotions: [],
+      status: 'failed',
+    })
   })
 })

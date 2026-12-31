@@ -7,9 +7,11 @@ import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryRe
 import { createMoney, snapshotMoney, zeroMoney, type Currency, type Money } from '@open-mercato/shared/lib/money'
 import type { QuotedDeliveryOption } from './deliveryRateQuote'
 import {
-  evaluateDeliveryDiscount,
+  evaluateCheckoutPromotions,
   type DeliveryEvaluationScope,
+  type CheckoutPromotionsStatus,
   type DeliveryPromotionContext,
+  type EvaluatedPromotion,
 } from './promotionsDeliveryEvaluation'
 import type { ReadableShippingMethod, StoredQuotedTotals, StoredShippingMethod } from './sessionView'
 
@@ -40,6 +42,14 @@ export type DeliveryPrice = {
   appliedPromotionIds: string[]
   /** §4.1 `quoted_totals`; `null` without the cart's pricing input. */
   quotedTotals: StoredQuotedTotals | null
+  /** The `shipping` adjustment draft and, when a discount applies, the delivery-discount draft. */
+  shippingAdjustment: SalesAdjustmentDraft
+  deliveryDiscountAdjustment: SalesAdjustmentDraft | null
+  /** `sales`' totals over the cart's lines and adjustments plus both drafts; `null` without the pricing input. */
+  documentTotals: SalesDocumentAmounts | null
+  /** Every promotion the delivery-context evaluation applied (D-CH4-3), and how the evaluation went. */
+  appliedPromotions: EvaluatedPromotion[]
+  promotionsStatus: CheckoutPromotionsStatus | null
 }
 
 const DELIVERY_DISCOUNT_ADJUSTMENT_CODE = 'delivery_discount'
@@ -140,22 +150,34 @@ export async function priceDelivery(
   const costGross = createMoney(readExactAmount(shipping.totals, 'shippingGrossAmount') ?? option.cost.amount.toFixed(), currency)
 
   if (!pricingInput) {
-    return { costGross, deliveryDiscount: zeroMoney(currency), appliedPromotionIds: [], quotedTotals: null }
+    return {
+      costGross,
+      deliveryDiscount: zeroMoney(currency),
+      appliedPromotionIds: [],
+      quotedTotals: null,
+      shippingAdjustment,
+      deliveryDiscountAdjustment: null,
+      documentTotals: null,
+      appliedPromotions: [],
+      promotionsStatus: null,
+    }
   }
 
   const evaluatedAt = now.toISOString()
-  const discount = await evaluateDeliveryDiscount(container, {
+  const evaluation = await evaluateCheckoutPromotions(container, {
     scope,
     promotion: pricingInput.promotion,
     deliveryMethodCode: option.deliveryMethodCode,
     deliveryCostGross: costGross,
     evaluatedAt,
   })
+  const discount = evaluation.deliveryDiscount
   const deliveryDiscount = discount?.amountGross ?? zeroMoney(currency)
   const appliedPromotionIds = discount?.promotionIds ?? []
   const adjustments: SalesAdjustmentDraft[] = [...baseAdjustments, shippingAdjustment]
+  let deliveryDiscountAdjustment: SalesAdjustmentDraft | null = null
   if (discount) {
-    adjustments.push({
+    deliveryDiscountAdjustment = {
       scope: 'order',
       kind: 'discount',
       code: DELIVERY_DISCOUNT_ADJUSTMENT_CODE,
@@ -164,7 +186,8 @@ export async function priceDelivery(
       currencyCode: currency.code,
       metadata,
       position: (shippingAdjustment.position ?? 0) + 1,
-    })
+    }
+    adjustments.push(deliveryDiscountAdjustment)
   }
   const document = await sales.calculateDocumentTotals({
     documentKind: 'order',
@@ -189,6 +212,11 @@ export async function priceDelivery(
       cartUpdatedAt: toIso(pricingInput.updatedAt),
       evaluatedAt,
     },
+    shippingAdjustment,
+    deliveryDiscountAdjustment,
+    documentTotals: document.totals,
+    appliedPromotions: evaluation.appliedPromotions,
+    promotionsStatus: evaluation.status,
   }
 }
 

@@ -1,0 +1,679 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { AwilixContainer } from 'awilix'
+import type { SalesAdjustmentDraft, SalesDocumentAmounts, SalesLineSnapshot } from '@open-mercato/core/modules/sales/lib/types'
+import type { SalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { CrudHttpError, isCrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  createMoney,
+  moneyEquals,
+  resolveCurrency,
+  restoreMoney,
+  type Currency,
+  type Money,
+  type MoneySnapshot,
+} from '@open-mercato/shared/lib/money'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { CheckoutLink, CheckoutSession } from '../data/entities'
+import {
+  checkoutSessionSubmitInputSchema,
+  type CheckoutSessionSubmitInput,
+} from '../data/validators'
+import { emitCheckoutEvent } from '../events'
+import { assertCartCheckoutViewAvailable, readCartCheckoutView, type CartCheckoutView } from '../lib/cartCheckoutView'
+import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
+import { loadPricingInput, priceDelivery, toPricedOption } from '../lib/deliveryPricing'
+import { notifyCheckoutAttentionRequired } from '../lib/opsNotification'
+import { reserveCheckoutLinkSlot } from '../lib/payLinkCartSeed'
+import { listSessionPaymentMethods, paymentMethodCode } from '../lib/paymentMethods'
+import type { EvaluatedPromotion } from '../lib/promotionsDeliveryEvaluation'
+import { writeSessionEvent } from '../lib/sessionEvents'
+import { CHECKOUT_SESSION_STEPS, isStepComplete } from '../lib/sessionSteps'
+import { readStoredQuotedTotals, readStoredShippingMethod, type ReadableQuotedTotals } from '../lib/sessionView'
+import { releaseStaleCartHolder } from '../lib/staleCartHolder'
+import { writeCheckpoint } from '../lib/submitCheckpoints'
+import {
+  documentRefFor,
+  markSubmitFailure,
+  readErrorCode,
+  stockReservationKeyFor,
+  submitError,
+  submitInterruptedError,
+  withSubmitTransaction,
+  type SubmitScope,
+} from '../lib/submitSupport'
+import { assertCartSessionsAllowSubmit, CHECKOUT_SESSION_RESOURCE_KIND } from './session'
+
+const logger = createLogger('checkout').child({ component: 'submit' })
+
+const SUBMIT_TOTALS_FIELDS: Record<keyof SalesDocumentAmounts & `${string}Amount`, true> = {
+  subtotalNetAmount: true,
+  subtotalGrossAmount: true,
+  discountTotalAmount: true,
+  taxTotalAmount: true,
+  shippingNetAmount: true,
+  shippingGrossAmount: true,
+  surchargeTotalAmount: true,
+  grandTotalNetAmount: true,
+  grandTotalGrossAmount: true,
+  paidTotalAmount: true,
+  refundedTotalAmount: true,
+  outstandingAmount: true,
+}
+
+/** The 12 `SALES_DOCUMENT_AMOUNT_FIELDS` names, kept locally because `sales` is an optional peer (R2). */
+export const SUBMIT_AMOUNT_FIELDS = Object.keys(SUBMIT_TOTALS_FIELDS) as Array<keyof typeof SUBMIT_TOTALS_FIELDS>
+
+const PROCEEDING_CART_STATUSES = new Set(['active', 'abandoned'])
+const CART_LOCK_DEFECT_CODES = new Set(['cart_lock_purpose_mismatch', 'invalid_lock_ttl_ms'])
+
+type CheckoutLockCartService = {
+  lock(input: {
+    cartId: string
+    tenantId: string
+    organizationId: string
+    checkoutSessionId: string
+    checkoutAttempt: number
+    purpose: 'order'
+    request?: Request | null
+  }): Promise<{ priceChanges?: Array<{ reason?: string }> | null }>
+  getSalesSnapshot?(input: {
+    cartId: string
+    tenantId: string
+    organizationId: string
+    checkoutSessionId: string
+    checkoutAttempt: number
+  }): Promise<SubmitCartSnapshot>
+}
+
+type StatusEntryLookup = {
+  resolveOrderStatusEntryId(params: SubmitScope & { value: 'draft' | 'confirmed' | 'canceled' }): Promise<string | null>
+}
+
+export type SubmitCartSnapshot = {
+  lines: Array<{ cartLineId: string; snapshot: SalesLineSnapshot }>
+  adjustments: SalesAdjustmentDraft[]
+  appliedCodes: Array<{ codeId: string; codeString: string; promotionId: string }>
+  totals: Record<string, unknown>
+  currencyCode: string
+}
+
+export type SubmitPaymentMethod = { kind: string; providerKey: string | null; label: string | null }
+
+/** Everything steps 3–6 need from steps 0–2, passed by the orchestrator (never persisted, no PII). */
+export type SubmitLockResult = SubmitScope & {
+  sessionId: string
+  attempt: number
+  cartId: string
+  linkId: string | null
+  currencyCode: string
+  documentRef: string
+  stockReservationKey: string
+  statusEntries: { draft: string; canceled: string }
+  channelId: string
+  paymentMethod: SubmitPaymentMethod
+  cart: { storeId: string | null; customerId: string | null; companyId: string | null }
+  snapshot: Pick<SubmitCartSnapshot, 'lines' | 'adjustments' | 'appliedCodes'>
+  pricing: {
+    shippingAdjustment: SalesAdjustmentDraft
+    deliveryDiscountAdjustment: SalesAdjustmentDraft | null
+    documentTotals: SalesDocumentAmounts
+    payableGross: MoneySnapshot
+  }
+  appliedPromotions: EvaluatedPromotion[]
+}
+
+function toIso(value: Date | string | null | undefined): string | null {
+  if (!value) return null
+  const date = value instanceof Date ? value : new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+function precondition(status: number, code: string, message: string, details?: Record<string, unknown>): CrudHttpError {
+  return submitError(status, code, message, { atStep: '0', compensate: false }, details)
+}
+
+function sessionNotOpen(): CrudHttpError {
+  return precondition(409, 'session_not_open', 'checkout session is not open')
+}
+
+/** §7.1 check 2: the `Idempotency-Key` bounds; any other schema failure is the same `400`. */
+function parseSubmitInput(rawInput: unknown): CheckoutSessionSubmitInput {
+  const parsed = checkoutSessionSubmitInputSchema.safeParse(rawInput)
+  if (parsed.success) return parsed.data
+  const keyIssue = parsed.error.issues.some((issue) => issue.path[0] === 'idempotencyKey')
+  if (keyIssue) throw precondition(400, 'idempotency_key_required', 'an Idempotency-Key of 16–128 characters is required')
+  throw new CrudHttpError(400, { error: '[internal] invalid submit input', code: 'invalid_request' })
+}
+
+export function readExactAmount(totals: Record<string, unknown> | Partial<SalesDocumentAmounts> | null | undefined, field: string): string | null {
+  if (!totals) return null
+  const record = totals as Record<string, unknown>
+  const exact = record[`${field}Exact`]
+  if (typeof exact === 'string' && isDecimalInput(exact)) return exact
+  const value = record[field]
+  if (typeof value === 'string' && isDecimalInput(value)) return value
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return null
+}
+
+/** The amount fields a totals record carries, whether as the float or the `<field>Exact` string. */
+function presentAmountFields(totals: Record<string, unknown>): string[] {
+  return SUBMIT_AMOUNT_FIELDS.filter((field) => field in totals || `${field}Exact` in totals)
+}
+
+/**
+ * Exact Money comparison of `expected`'s amount fields (every one it carries, or `fields`) with
+ * `actual`; a field missing on either side is a mismatch. Returns the differing fields.
+ */
+export function findTotalsMismatch(
+  expected: Record<string, unknown>,
+  actual: Record<string, unknown>,
+  currency: Currency,
+  fields: readonly string[] = presentAmountFields(expected),
+): string[] {
+  const mismatched: string[] = []
+  for (const field of fields) {
+    const left = readExactAmount(expected, field)
+    const right = readExactAmount(actual, field)
+    if (left === null || right === null || !moneyEquals(createMoney(left, currency), createMoney(right, currency))) {
+      mismatched.push(field)
+    }
+  }
+  return mismatched
+}
+
+function quotedMoney(value: string | MoneySnapshot, currency: Currency): Money {
+  return typeof value === 'string' ? createMoney(value, currency) : restoreMoney(value)
+}
+
+async function resolveSubmitCurrency(container: AwilixContainer, session: CheckoutSession, scope: SubmitScope): Promise<Currency> {
+  const stored = readStoredShippingMethod(session.shippingMethod)
+  if (stored && typeof stored.cost !== 'string') return restoreMoney(stored.cost).currency
+  return resolveCurrency(container, { code: session.currencyCode, ...scope })
+}
+
+function resolveSalesCalculation(container: AwilixContainer): SalesCalculationService {
+  const service = tryResolve<SalesCalculationService>(container, 'salesCalculationService')
+  if (!service || typeof service.calculateDocumentTotals !== 'function') {
+    throw precondition(503, 'checkout_sessions_unavailable', 'salesCalculationService is not available')
+  }
+  return service
+}
+
+function resolveLockCartService(container: AwilixContainer): CheckoutLockCartService {
+  const service = tryResolve<CheckoutLockCartService>(container, 'cartService')
+  if (!service || typeof service.lock !== 'function' || typeof service.getSalesSnapshot !== 'function') {
+    throw precondition(503, 'checkout_sessions_unavailable', 'cartService does not offer lock and getSalesSnapshot')
+  }
+  return service
+}
+
+async function resolveStatusEntries(
+  container: AwilixContainer,
+  scope: SubmitScope,
+  session: CheckoutSession,
+): Promise<{ draft: string; canceled: string }> {
+  const lookup = tryResolve<StatusEntryLookup>(container, 'salesDocumentLookupService')
+  const [draft, canceled] = lookup
+    ? await Promise.all([
+        lookup.resolveOrderStatusEntryId({ ...scope, value: 'draft' }),
+        lookup.resolveOrderStatusEntryId({ ...scope, value: 'canceled' }),
+      ])
+    : [null, null]
+  if (draft && canceled) return { draft, canceled }
+  await notifyCheckoutAttentionRequired(container, {
+    ...scope,
+    sessionId: session.id,
+    attempt: session.submitAttempt + 1,
+    failureCode: 'order_status_entry_missing',
+  })
+  throw precondition(503, 'checkout_sessions_unavailable', 'the sales order status dictionary has no draft or canceled entry')
+}
+
+/** §7.1 check 3: the cart, its stale holder released, is active, not empty and not blocked by an earlier session. */
+async function assertCartSubmittable(
+  container: AwilixContainer,
+  em: EntityManager,
+  session: CheckoutSession,
+  scope: SubmitScope,
+): Promise<CartCheckoutView> {
+  const read = await readCartCheckoutView(container, { cartId: session.cartId, ...scope })
+  if (!read) throw precondition(409, 'cart_not_active', 'the cart no longer resolves')
+  const view = await releaseStaleCartHolder(container, { cartId: session.cartId, view: read }, scope)
+  if (view.status === 'locked') throw precondition(423, 'cart_locked', 'another checkout holds the cart')
+  if (!PROCEEDING_CART_STATUSES.has(view.status)) throw precondition(409, 'cart_not_active', 'the cart is not active')
+  await assertCartSessionsAllowSubmit(em, { ...scope, cartId: session.cartId })
+  const pricingInput = await loadPricingInput(container, scope, session.cartId)
+  if (pricingInput && pricingInput.lines.length === 0) {
+    throw precondition(422, 'steps_incomplete', 'the cart is empty', { steps: ['cart'] })
+  }
+  return view
+}
+
+async function resolveLinkSalesChannelId(em: EntityManager, session: CheckoutSession, scope: SubmitScope): Promise<string | null> {
+  if (!session.linkId) return null
+  const link = await findOneWithDecryption(em, CheckoutLink, { id: session.linkId, ...scope, deletedAt: null }, undefined, scope)
+  return link?.salesChannelId ?? null
+}
+
+type Preconditions = {
+  session: CheckoutSession
+  view: CartCheckoutView
+  channelId: string
+  paymentMethod: SubmitPaymentMethod
+  statusEntries: { draft: string; canceled: string }
+  quoted: ReadableQuotedTotals
+}
+
+/** §7.1 checks 1–7 and 11, then the draft/canceled entries: no side effect, nothing to undo. */
+async function checkPreconditions(
+  container: AwilixContainer,
+  input: CheckoutSessionSubmitInput,
+  scope: SubmitScope,
+): Promise<Preconditions> {
+  assertCartCheckoutViewAvailable(container)
+  const em = (container.resolve('em') as EntityManager).fork()
+  const session = await findOneWithDecryption(em, CheckoutSession, { id: input.sessionId, ...scope, deletedAt: null }, undefined, scope)
+  if (!session) throw new CrudHttpError(404, { error: '[internal] checkout session not found' })
+
+  if (session.status !== 'open' || !session.expiresAt || session.expiresAt.getTime() <= Date.now()) throw sessionNotOpen()
+  await enforceCommandOptimisticLockWithGuards(container, {
+    resourceKind: CHECKOUT_SESSION_RESOURCE_KIND,
+    resourceId: session.id,
+    current: session.updatedAt ?? null,
+    expected: input.expectedUpdatedAt,
+  })
+
+  const view = await assertCartSubmittable(container, em, session, scope)
+
+  const linkChannelId = view.salesChannelId ? null : await resolveLinkSalesChannelId(em, session, scope)
+  const { salesChannelId } = await assertCartReadyForCheckout({
+    container,
+    cart: { ...view, salesChannelId: view.salesChannelId ?? linkChannelId, ...scope },
+    session: { channel: session.channel, currencyCode: session.currencyCode, ...scope },
+    request: input.request ?? null,
+  })
+
+  const incomplete = CHECKOUT_SESSION_STEPS.filter((step) => step !== 'review' && !isStepComplete(session, step))
+  if (incomplete.length > 0) throw precondition(422, 'steps_incomplete', 'required steps are incomplete', { steps: incomplete })
+
+  const methods = await listSessionPaymentMethods(container, scope, session)
+  const method = methods.find((entry) => paymentMethodCode(entry) === session.paymentMethodCode)
+  if (!method) throw precondition(422, 'payment_method_unavailable', 'the stored payment method is no longer offered')
+
+  const quoted = readStoredQuotedTotals(session.quotedTotals)
+  if (!quoted || toIso(quoted.cartUpdatedAt) !== toIso(view.updatedAt)) {
+    throw precondition(409, 'price_changed', 'the totals were not computed for the current cart', { reasons: ['review_required'] })
+  }
+
+  const statusEntries = await resolveStatusEntries(container, scope, session)
+  return {
+    session,
+    view,
+    channelId: salesChannelId,
+    paymentMethod: method.kind === 'gateway'
+      ? { kind: method.kind, providerKey: method.providerKey, label: method.label }
+      : { kind: method.kind, providerKey: null, label: null },
+    statusEntries,
+    quoted,
+  }
+}
+
+type StepZeroRow = {
+  status: string
+  expires_at: Date | string | null
+  updated_at: Date | string | null
+  link_id: string | null
+}
+
+/**
+ * §7.2 step 0, one transaction: the `open → submitting` CAS with fresh keys, the attempt row
+ * (`in_flight`) and, for a pay-link session, the slot hold. A unique violation on the attempt's
+ * key is `409 submit_in_progress`; a full link is `409 link_usage_limit_reached`. Either rolls
+ * the whole step back and the session stays `open`.
+ */
+async function startAttempt(
+  container: AwilixContainer,
+  input: CheckoutSessionSubmitInput,
+  scope: SubmitScope,
+): Promise<number> {
+  const em = container.resolve('em') as EntityManager
+  try {
+    return await withSubmitTransaction(em, async (trx) => {
+      const rows = await trx.execute<StepZeroRow[]>(
+        `SELECT status, expires_at, updated_at, link_id
+           FROM checkout_sessions
+          WHERE id = ? AND tenant_id = ? AND organization_id = ? AND deleted_at IS NULL
+          FOR UPDATE`,
+        [input.sessionId, scope.tenantId, scope.organizationId],
+      )
+      const row = Array.isArray(rows) ? rows[0] : undefined
+      if (!row) throw new CrudHttpError(404, { error: '[internal] checkout session not found' })
+      const expiresAt = row.expires_at ? new Date(row.expires_at) : null
+      if (row.status !== 'open' || !expiresAt || expiresAt.getTime() <= Date.now()) throw sessionNotOpen()
+      await enforceCommandOptimisticLockWithGuards(container, {
+        resourceKind: CHECKOUT_SESSION_RESOURCE_KIND,
+        resourceId: input.sessionId,
+        current: row.updated_at ? new Date(row.updated_at) : null,
+        expected: input.expectedUpdatedAt,
+      })
+      const started = await trx.execute<Array<{ submit_attempt: number }>>(
+        `UPDATE checkout_sessions
+            SET status = 'submitting',
+                submit_attempt = submit_attempt + 1,
+                submit_idempotency_key = ?,
+                stock_reservation_key = 'checkout:' || id::text || ':' || (submit_attempt + 1)::text || ':stock',
+                credit_reservation_key = 'checkout:' || id::text || ':' || (submit_attempt + 1)::text || ':credit',
+                submit_started_at = clock_timestamp(),
+                submit_progress = NULL,
+                failure_code = NULL,
+                failure_detail = NULL,
+                outcome_kind = 'order',
+                updated_at = clock_timestamp()
+          WHERE id = ? AND tenant_id = ? AND organization_id = ? AND status = 'open'
+          RETURNING submit_attempt`,
+        [input.idempotencyKey, input.sessionId, scope.tenantId, scope.organizationId],
+      )
+      const attempt = Array.isArray(started) ? Number(started[0]?.submit_attempt) : Number.NaN
+      if (!Number.isInteger(attempt) || attempt < 1) throw sessionNotOpen()
+      await trx.execute(
+        `INSERT INTO checkout_session_attempts
+           (organization_id, tenant_id, session_id, attempt, idempotency_key, outcome, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'in_flight', clock_timestamp(), clock_timestamp())`,
+        [scope.organizationId, scope.tenantId, input.sessionId, attempt, input.idempotencyKey],
+      )
+      if (row.link_id) {
+        await reserveCheckoutLinkSlot(trx, {
+          link: { id: row.link_id, ...scope },
+          sessionId: input.sessionId,
+          attempt,
+        })
+      }
+      return attempt
+    })
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      throw precondition(409, 'submit_in_progress', 'this Idempotency-Key already started an attempt')
+    }
+    throw markSubmitFailure(error, { atStep: '0', compensate: false })
+  }
+}
+
+async function emitSubmitted(scope: SubmitScope, session: CheckoutSession, attempt: number): Promise<void> {
+  try {
+    await emitCheckoutEvent('checkout.session.submitted', {
+      ...scope,
+      sessionId: session.id,
+      cartId: session.cartId,
+      attempt,
+      paymentMethodCode: session.paymentMethodCode ?? null,
+    })
+  } catch (error) {
+    reportTelemetryError(error, { module: 'checkout', code: 'checkout.submitted_event_failed', attributes: { sessionId: session.id, attempt } })
+  }
+}
+
+function priceChangeReasons(priceChanges: Array<{ reason?: string }>): string[] {
+  const reasons = new Set<string>()
+  for (const change of priceChanges) reasons.add(typeof change.reason === 'string' && change.reason ? change.reason : 'review_required')
+  return Array.from(reasons)
+}
+
+/**
+ * §7.2 step 1: the attempt-scoped lock with `purpose: 'order'` and, for a storefront cart, the
+ * buyer's request. The cart's refusals pass through; its two defect codes answer `500`. A
+ * `locked` checkpoint that matches no row means recovery reopened the attempt meanwhile: this
+ * caller unlocks with its own pair and answers `409 submit_interrupted` (§6).
+ */
+async function lockCart(
+  container: AwilixContainer,
+  cartService: CheckoutLockCartService,
+  scope: SubmitScope,
+  session: CheckoutSession,
+  attempt: number,
+  request: Request | null,
+): Promise<void> {
+  let priceChanges: Array<{ reason?: string }> = []
+  try {
+    const locked = await cartService.lock({
+      cartId: session.cartId,
+      ...scope,
+      checkoutSessionId: session.id,
+      checkoutAttempt: attempt,
+      purpose: 'order',
+      ...(session.channel === 'storefront' && request ? { request } : {}),
+    })
+    priceChanges = Array.isArray(locked?.priceChanges) ? locked.priceChanges : []
+  } catch (error) {
+    const code = readErrorCode(error)
+    if (code && CART_LOCK_DEFECT_CODES.has(code)) {
+      reportTelemetryError(error, { module: 'checkout', code: 'checkout.cart_lock_defect', attributes: { sessionId: session.id, attempt, cartCode: code } })
+      throw submitError(500, null, 'the cart refused the checkout lock input', { atStep: '1', compensate: true })
+    }
+    throw markSubmitFailure(error, { atStep: '1', compensate: true })
+  }
+  if (priceChanges.length > 0) {
+    throw submitError(409, 'price_changed', 'the cart re-priced on lock', { atStep: '1', compensate: true }, {
+      reasons: priceChangeReasons(priceChanges),
+      priceChanges,
+    })
+  }
+  const em = (container.resolve('em') as EntityManager).fork()
+  const won = await writeCheckpoint(em, scope, {
+    sessionId: session.id,
+    attempt,
+    eligibleStatuses: ['submitting'],
+    expectedPrior: [null],
+    set: { submitProgress: 'locked' },
+  })
+  if (!won) {
+    try {
+      await (tryResolve<{ unlock: (input: Record<string, unknown>) => Promise<unknown> }>(container, 'cartService'))?.unlock({
+        cartId: session.cartId,
+        ...scope,
+        checkoutSessionId: session.id,
+        checkoutAttempt: attempt,
+      })
+    } catch (error) {
+      if (!(isCrudHttpError(error) && error.status === 404)) {
+        reportTelemetryError(error, { module: 'checkout', code: 'checkout.stale_lock_unlock_failed', attributes: { sessionId: session.id, attempt } })
+      }
+    }
+    throw submitInterruptedError('1')
+  }
+  await writeSessionEvent(em, {
+    ...scope,
+    sessionId: session.id,
+    kind: 'cart_locked',
+    actor: 'system',
+    payload: { attempt, cartId: session.cartId, purpose: 'order' },
+  })
+}
+
+function promotionIdsWithEffect(appliedPromotions: EvaluatedPromotion[], type: string): Set<string> {
+  const ids = new Set<string>()
+  for (const applied of appliedPromotions) {
+    if (applied.effects.some((effect) => effect.type === type)) ids.add(applied.promotionId)
+  }
+  return ids
+}
+
+/**
+ * D-CH4-3: the submit-time evaluation must apply the promotions the locked snapshot carries. A
+ * cart-level promotion the evaluation applies but the snapshot lacks is newly eligible; one on
+ * the snapshot (adjustment or applied code) the evaluation no longer applies has dropped out.
+ * Line-level and gift effects are not on the snapshot's adjustments; the lock's re-price owns
+ * them, so only cart-level and code-backed ones are compared.
+ */
+function snapshotPromotionIds(snapshot: SubmitCartSnapshot): Set<string> {
+  const ids = new Set<string>()
+  for (const adjustment of snapshot.adjustments) if (adjustment.promotionId) ids.add(adjustment.promotionId)
+  for (const code of snapshot.appliedCodes) if (code.promotionId) ids.add(code.promotionId)
+  return ids
+}
+
+function promotionsDiffer(snapshot: SubmitCartSnapshot, appliedPromotions: EvaluatedPromotion[]): boolean {
+  const onSnapshot = snapshotPromotionIds(snapshot)
+  const evaluated = new Set(appliedPromotions.map((applied) => applied.promotionId))
+  for (const applied of appliedPromotions) {
+    const cartLevel = applied.effects.some((effect) => effect.type === 'CART_DISCOUNT')
+    if (cartLevel && !onSnapshot.has(applied.promotionId)) return true
+  }
+  for (const promotionId of onSnapshot) if (!evaluated.has(promotionId)) return true
+  return false
+}
+
+type PricedSubmit = {
+  snapshot: SubmitCartSnapshot
+  pricing: SubmitLockResult['pricing']
+  appliedPromotions: EvaluatedPromotion[]
+}
+
+function totalsContext(scope: SubmitScope, sessionId: string, currency: Currency) {
+  return {
+    ...scope,
+    currencyCode: currency.code,
+    amountDecimalPlaces: currency.decimalPlaces,
+    metadata: { source: 'checkout', checkoutSessionId: sessionId },
+  }
+}
+
+/**
+ * §7.2 step 2. (a) The snapshot behind `Cart.totals` must reproduce them through `sales`; a
+ * mismatch is `500 totals_mismatch` before any document exists. (b, c) The stored delivery
+ * method is priced again over the locked cart, with one promotions evaluation (D-CH4-3). (d) The
+ * goods, delivery, discount and payable amounts must equal what the buyer was quoted.
+ */
+async function priceLockedCart(
+  container: AwilixContainer,
+  cartService: CheckoutLockCartService,
+  scope: SubmitScope,
+  session: CheckoutSession,
+  attempt: number,
+  quoted: ReadableQuotedTotals,
+): Promise<PricedSubmit> {
+  const snapshot = await cartService.getSalesSnapshot?.({
+    cartId: session.cartId,
+    ...scope,
+    checkoutSessionId: session.id,
+    checkoutAttempt: attempt,
+  })
+  if (!snapshot) throw submitError(503, 'checkout_sessions_unavailable', 'cartService does not offer getSalesSnapshot', { atStep: '2', compensate: true })
+  if (snapshot.lines.length === 0) {
+    throw submitError(422, 'steps_incomplete', 'the cart is empty', { atStep: '2', compensate: true }, { steps: ['cart'] })
+  }
+  const currency = await resolveSubmitCurrency(container, session, scope)
+  const sales = resolveSalesCalculation(container)
+  const recomputed = await sales.calculateDocumentTotals({
+    documentKind: 'order',
+    lines: snapshot.lines.map((line) => line.snapshot),
+    adjustments: snapshot.adjustments,
+    context: totalsContext(scope, session.id, currency),
+  })
+  const selfCheck = findTotalsMismatch(snapshot.totals, recomputed.totals as Record<string, unknown>, currency)
+  if (selfCheck.length > 0) {
+    logger.error('the cart snapshot does not reproduce the cart totals', { sessionId: session.id, attempt, fields: selfCheck })
+    throw submitError(500, 'totals_mismatch', 'the cart snapshot does not reproduce the cart totals', { atStep: '2', compensate: true, notify: true })
+  }
+
+  const stored = readStoredShippingMethod(session.shippingMethod)
+  const pricingInput = await loadPricingInput(container, scope, session.cartId)
+  if (!stored || !pricingInput) {
+    throw submitError(409, 'price_changed', 'the delivery cannot be priced again', { atStep: '2', compensate: true }, { reasons: ['review_required'] })
+  }
+  const price = await priceDelivery(container, {
+    pricingInput: { ...pricingInput, lines: snapshot.lines, adjustments: snapshot.adjustments },
+    option: toPricedOption(stored, currency),
+    currency,
+    scope: { ...scope, sessionId: session.id },
+  })
+  if (!price.quotedTotals || !price.documentTotals) {
+    throw submitError(409, 'price_changed', 'the delivery cannot be priced again', { atStep: '2', compensate: true }, { reasons: ['review_required'] })
+  }
+
+  const reasons: string[] = []
+  if (!moneyEquals(restoreMoney(price.quotedTotals.deliveryCost), quotedMoney(quoted.deliveryCost, currency))) reasons.push('delivery_changed')
+  const discountChanged = !moneyEquals(restoreMoney(price.quotedTotals.deliveryDiscount), quotedMoney(quoted.deliveryDiscount, currency))
+  const promotionsChanged = price.promotionsStatus === 'evaluated' && promotionsDiffer(snapshot, price.appliedPromotions)
+  if (discountChanged || promotionsChanged) reasons.push('promotion_newly_eligible')
+  if (price.promotionsStatus === 'failed' && snapshotPromotionIds(snapshot).size > 0 && reasons.length === 0) reasons.push('review_required')
+  if (
+    !moneyEquals(restoreMoney(price.quotedTotals.goodsGross), quotedMoney(quoted.goodsGross, currency))
+    || !moneyEquals(restoreMoney(price.quotedTotals.payableGross), quotedMoney(quoted.payableGross, currency))
+  ) {
+    if (reasons.length === 0) reasons.push('review_required')
+  }
+  if (reasons.length > 0) {
+    throw submitError(409, 'price_changed', 'the totals differ from the quoted totals', { atStep: '2', compensate: true }, { reasons })
+  }
+
+  return {
+    snapshot,
+    pricing: {
+      shippingAdjustment: price.shippingAdjustment,
+      deliveryDiscountAdjustment: price.deliveryDiscountAdjustment,
+      documentTotals: price.documentTotals,
+      payableGross: price.quotedTotals.payableGross,
+    },
+    appliedPromotions: price.appliedPromotions,
+  }
+}
+
+/**
+ * `checkout.session.lock` (§11): §7.1 preconditions, then §7.2 steps 0–2. Every failure after
+ * step 0 is marked for the orchestrator's compensation; step 0 itself rolls back.
+ */
+const lockSessionCommand: CommandHandler<unknown, SubmitLockResult> = {
+  id: 'checkout.session.lock',
+  isUndoable: false,
+  async execute(rawInput, ctx: CommandRuntimeContext) {
+    const input = parseSubmitInput(rawInput)
+    const scope: SubmitScope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const container = ctx.container as AwilixContainer
+    const pre = await checkPreconditions(container, input, scope)
+    const cartService = resolveLockCartService(container)
+
+    const attempt = await startAttempt(container, input, scope)
+    await emitSubmitted(scope, pre.session, attempt)
+
+    try {
+      await lockCart(container, cartService, scope, pre.session, attempt, input.request ?? null)
+      const locked = await readCartCheckoutView(container, { cartId: pre.session.cartId, ...scope })
+      const priced = await priceLockedCart(container, cartService, scope, pre.session, attempt, pre.quoted)
+      return {
+        ...scope,
+        sessionId: pre.session.id,
+        attempt,
+        cartId: pre.session.cartId,
+        linkId: pre.session.linkId ?? null,
+        currencyCode: pre.session.currencyCode,
+        documentRef: documentRefFor(pre.session.id, attempt),
+        stockReservationKey: stockReservationKeyFor(pre.session.id, attempt),
+        statusEntries: pre.statusEntries,
+        channelId: pre.channelId,
+        paymentMethod: pre.paymentMethod,
+        cart: {
+          storeId: (locked ?? pre.view).storeId ?? null,
+          customerId: (locked ?? pre.view).customerId ?? null,
+          companyId: (locked ?? pre.view).companyId ?? null,
+        },
+        snapshot: { lines: priced.snapshot.lines, adjustments: priced.snapshot.adjustments, appliedCodes: priced.snapshot.appliedCodes },
+        pricing: priced.pricing,
+        appliedPromotions: priced.appliedPromotions,
+      }
+    } catch (error) {
+      throw markSubmitFailure(error, { atStep: '2', compensate: true })
+    }
+  },
+}
+
+registerCommand(lockSessionCommand)
+
+export { lockSessionCommand }

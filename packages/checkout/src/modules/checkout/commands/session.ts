@@ -127,6 +127,11 @@ function assertNoBlockingSession(sessions: CheckoutSession[]): void {
   if (inFlight) throw submitInProgressError()
 }
 
+/** §7.1 check 3: submit refuses with the same create-time guards (`cart_already_ordered`, `submit_in_progress`). */
+export async function assertCartSessionsAllowSubmit(em: EntityManager, scope: CartSessionScope): Promise<void> {
+  assertNoBlockingSession(await findCartSessionsBlockingOrSupersedable(em, scope))
+}
+
 /**
  * §9.0 "One live session per cart": cancels the cart's earlier `open` or `awaiting_approval`
  * sessions. The conditional write is pinned to the observed status and writes only `status` and
