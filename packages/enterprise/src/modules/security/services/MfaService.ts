@@ -10,10 +10,25 @@ import type { MfaProviderRuntimeContext } from '../lib/mfa-provider-interface'
 import type { SecurityModuleConfig } from '../lib/security-config'
 import { readSecurityModuleConfig } from '../lib/security-config'
 
+<<<<<<< HEAD
 type SetupResult = {
   setupId: string
   clientData: Record<string, unknown>
 }
+=======
+const RECOVERY_CODE_PATTERN = /^[0-9A-F]{10}$/
+const RECOVERY_CODE_MAX_INPUT_LENGTH = 64
+
+export function normalizeRecoveryCode(input: string): string | null {
+  if (typeof input !== 'string' || input.length > RECOVERY_CODE_MAX_INPUT_LENGTH) {
+    return null
+  }
+  const normalized = input.trim().replace(/[\s-]/g, '').toUpperCase()
+  return RECOVERY_CODE_PATTERN.test(normalized) ? normalized : null
+}
+
+type PortalMfaRemovalScope = { tenantId: string; organizationId: string }
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
 
 type ProviderDisplay = {
   type: string
@@ -243,16 +258,50 @@ export class MfaService {
     return plaintextCodes
   }
 
+<<<<<<< HEAD
   async verifyRecoveryCode(userId: string, code: string): Promise<boolean> {
     const candidates = this.buildRecoveryCodeCandidates(code)
     if (candidates.length === 0) {
+=======
+  async countRemainingRecoveryCodes(principal: MfaPrincipal, tenantId: string): Promise<number> {
+    return this.em.count(MfaRecoveryCode, {
+      ...principalFilter(toMfaPrincipal(principal)),
+      tenantId,
+      isUsed: false,
+    })
+  }
+
+  async verifyRecoveryCode(userId: string, code: string): Promise<boolean>
+  async verifyRecoveryCode(principal: MfaPrincipal, code: string): Promise<boolean>
+  async verifyRecoveryCode(principalInput: string | MfaPrincipal, code: string): Promise<boolean> {
+    const principal = toMfaPrincipal(principalInput)
+    if (!(await this.claimRecoveryCode(principal, code))) return false
+    await this.emitRecoveryCodeUsed(principal)
+    return true
+  }
+
+  async claimRecoveryCode(
+    principal: MfaPrincipal,
+    code: string,
+    em: EntityManager = this.em,
+    tenantId?: string | null,
+  ): Promise<boolean> {
+    const userId = principal.id
+    const normalizedCode = normalizeRecoveryCode(code)
+    if (!normalizedCode) {
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
       return false
     }
 
     const recoveryCodes = await this.em.find(
       MfaRecoveryCode,
       {
+<<<<<<< HEAD
         userId,
+=======
+        ...principalFilter(principal),
+        ...(tenantId ? { tenantId } : {}),
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
         isUsed: false,
       },
       {
@@ -261,6 +310,7 @@ export class MfaService {
     )
 
     for (const recoveryCode of recoveryCodes) {
+<<<<<<< HEAD
       let valid = false
       for (const candidate of candidates) {
         if (await compare(candidate, recoveryCode.codeHash)) {
@@ -275,6 +325,14 @@ export class MfaService {
       const remaining = await this.em.count(MfaRecoveryCode, { userId, isUsed: false })
       await emitSecurityEvent('security.recovery.used', { userId, remaining })
       return true
+=======
+      if (!(await compare(normalizedCode, recoveryCode.codeHash))) continue
+      const claimed = await em.execute<Array<{ id: string }>>(
+        'UPDATE mfa_recovery_codes SET is_used = true, used_at = ? WHERE id = ? AND user_id = ? AND principal_type = ? AND tenant_id = ? AND is_used = false RETURNING id',
+        [new Date(), recoveryCode.id, userId, principalFilter(principal).principalType, recoveryCode.tenantId],
+      )
+      return claimed.length > 0
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
     }
 
     return false
@@ -282,15 +340,6 @@ export class MfaService {
 
   private createRecoveryCode(): string {
     return randomBytes(5).toString('hex').toUpperCase()
-  }
-
-  private buildRecoveryCodeCandidates(input: string): string[] {
-    const trimmed = input.trim()
-    const compact = trimmed.replace(/[\s-]/g, '')
-    const normalized = compact.toUpperCase()
-    const candidates = [trimmed, trimmed.toUpperCase(), compact, normalized]
-      .filter((value) => value.length > 0)
-    return [...new Set(candidates)]
   }
 
   private getLabelFromMetadata(metadata: Record<string, unknown>): string | null {

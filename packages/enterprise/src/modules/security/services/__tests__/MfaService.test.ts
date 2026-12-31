@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+jest.mock('../../lib/mfa-sudo', () => ({ requireMfaEnrollmentSudo: jest.fn().mockResolvedValue(undefined) }))
+import { compare } from 'bcryptjs'
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitSecurityEvent } from '../../events'
@@ -7,7 +12,12 @@ import {
   defaultSecurityModuleConfig,
   type SecurityModuleConfig,
 } from '../../lib/security-config'
+<<<<<<< HEAD
 import { MfaService } from '../MfaService'
+=======
+import type { CustomerMfaPrincipalResolverLike } from '../../lib/mfa-principal'
+import { MfaService, normalizeRecoveryCode } from '../MfaService'
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
 
 jest.mock('bcryptjs', () => ({
   compare: jest.fn(async (value: string, hashed: string | null) => hashed === `hashed:${value}`),
@@ -388,10 +398,172 @@ describe('MfaService', () => {
     })
   })
 
+<<<<<<< HEAD
   test('verifyRecoveryCode returns false for blank input', async () => {
     const { service } = createServiceContext()
+=======
+  test('verifyRecoveryCode rejects a code consumed after the bcrypt comparison', async () => {
+    const { service, em, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
+    const [code] = await service.generateRecoveryCodes('user-1')
+    mockedEmitSecurityEvent.mockClear()
+    em.execute.mockResolvedValueOnce([])
+
+    await expect(service.verifyRecoveryCode('user-1', code)).resolves.toBe(false)
+
+    expect(em.execute).toHaveBeenCalledWith(
+      expect.stringContaining('AND user_id = ? AND principal_type = ? AND tenant_id = ? AND is_used = false RETURNING id'),
+      [expect.any(Date), expect.any(String), 'user-1', 'user', 'tenant-1'],
+    )
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
+  test('claimRecoveryCode uses the given entity manager and leaves the event to the caller', async () => {
+    const { service, em, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
+    const [code] = await service.generateRecoveryCodes('user-1')
+    mockedEmitSecurityEvent.mockClear()
+    const transactionalEm = {
+      find: jest.fn(em.find.getMockImplementation()),
+      execute: jest.fn(em.execute.getMockImplementation()),
+    }
+    em.find.mockClear()
+    em.execute.mockClear()
+
+    await expect(service.claimRecoveryCode({ type: 'user', id: 'user-1' }, code, transactionalEm as never, 'tenant-1')).resolves.toBe(true)
+
+    expect(transactionalEm.find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userId: 'user-1', principalType: 'user', tenantId: 'tenant-1', isUsed: false }),
+      expect.anything(),
+    )
+    expect(transactionalEm.execute).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE mfa_recovery_codes SET is_used = true'),
+      expect.any(Array),
+    )
+    expect(em.find).not.toHaveBeenCalled()
+    expect(em.execute).not.toHaveBeenCalled()
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
+  test('confirmMethod emits enrollment only after the transaction commits', async () => {
+    const { service, em, provider } = createServiceContext()
+    await service.setupMethod('user-1', 'totp', {})
+    let committed = false
+    em.transactional.mockImplementationOnce(async (callback) => {
+      const result = await callback(em)
+      expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+      committed = true
+      return result
+    })
+    const request = new Request('https://example.test')
+
+    await service.confirmMethod('user-1', 'setup-1', { code: '123456' }, 'totp', { request })
+
+    expect(committed).toBe(true)
+    expect(provider.confirmSetup).toHaveBeenCalledWith('user-1', 'setup-1', { code: '123456' }, { request })
+    expect(mockedEmitSecurityEvent).toHaveBeenCalledTimes(1)
+  })
+
+  test('confirmMethod does not emit when the transaction fails to commit', async () => {
+    const { service, em } = createServiceContext()
+    await service.setupMethod('user-1', 'totp', {})
+    const error = new Error('[internal] simulated commit failure')
+    em.transactional.mockImplementationOnce(async (callback) => {
+      await callback(em)
+      throw error
+    })
+
+    await expect(service.confirmMethod('user-1', 'setup-1', {})).rejects.toBe(error)
+    expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
+  })
+
+  test('verifyRecoveryCode returns false for blank input without querying or hashing', async () => {
+    const { service, em } = createServiceContext()
+    const mockedCompare = jest.mocked(compare)
+    mockedCompare.mockClear()
+    em.find.mockClear()
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
 
     await expect(service.verifyRecoveryCode('user-1', '   ')).resolves.toBe(false)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(mockedCompare).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    'ab cd',
+    'invalid-code',
+    '123456789',
+    '12345678901',
+    'GHIJKLMNOP',
+    'ABCDE1234!',
+    'a'.repeat(100),
+  ])('verifyRecoveryCode rejects malformed input %j before DB lookup and bcrypt comparison', async (malformedCode) => {
+    const { service, em, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
+    await service.generateRecoveryCodes('user-1')
+    const mockedCompare = jest.mocked(compare)
+    mockedCompare.mockClear()
+    em.find.mockClear()
+
+    expect(normalizeRecoveryCode(malformedCode)).toBeNull()
+    await expect(service.verifyRecoveryCode('user-1', malformedCode)).resolves.toBe(false)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(mockedCompare).not.toHaveBeenCalled()
+  })
+
+  test('verifyRecoveryCode runs at most one bcrypt comparison per unused code for well-formed input', async () => {
+    const { service, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
+    const generated = await service.generateRecoveryCodes('user-1')
+    const wrongHexCode = generated.includes('0123456789') ? '9876543210' : '0123456789'
+    const mockedCompare = jest.mocked(compare)
+    mockedCompare.mockClear()
+
+    await expect(
+      service.verifyRecoveryCode('user-1', ` ${wrongHexCode.slice(0, 5)}-${wrongHexCode.slice(5)} `.toLowerCase()),
+    ).resolves.toBe(false)
+
+    expect(mockedCompare).toHaveBeenCalledTimes(10)
+    for (const [candidate] of mockedCompare.mock.calls) {
+      expect(candidate).toBe(wrongHexCode)
+    }
   })
 
   test('setupOtpEmail falls back to user email when payload email is missing', async () => {
