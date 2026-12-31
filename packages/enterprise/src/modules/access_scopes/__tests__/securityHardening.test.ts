@@ -367,6 +367,70 @@ describe('H4, H5 & M7 — beforeUndo interceptors, parent write on child mutatio
     })
   })
 
+  describe('undo of a change that set a protected custom field for the first time', () => {
+    const FIELD = 'cf:secret_note'
+    const policy = { field: FIELD, defaultAccess: 'hidden' as const, maskRule: null, revealFeatures: [], editFeatures: [], revealRequiresAction: false }
+    const runUndo = async (options: {
+      after: Record<string, unknown>
+      stored: Record<string, unknown>
+      canWrite?: boolean
+      payloadOnly?: boolean
+    }) => {
+      const beforeUndo = createFieldWriteBeforeUndo({
+        commands: () => new Map([
+          ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL_ENTITY, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],
+        ]),
+        bindingsOf: () => ({
+          entityId: DEAL_ENTITY,
+          restrictions: [],
+          relationship: null,
+          parent: null,
+          fields: [{ ...defineFieldBinding({ entityId: DEAL_ENTITY, readFeature: 'customers.deals.view', fields: [FIELD] }), moduleId: 'access_scopes' }],
+        }),
+        resolveFieldAccess: async () => ({
+          governed: new Map([[FIELD, [policy]]]),
+          derived: new Set(),
+          cell: () => ({ level: 'hidden', policy, reason: 'policy' }),
+          canReveal: () => false,
+          canWrite: () => options.canWrite === true,
+        }),
+        loadTargets: async () => new Map([[DEAL_ID, { organizationId: ORG_A, stored: options.stored }]]),
+      })
+      const before = { deal: { id: DEAL_ID, title: 'Old title' }, custom: { open_note: 'x' } }
+      const after = { deal: { id: DEAL_ID, title: 'New title' }, ...options.after }
+      return beforeUndo({
+        input: { id: DEAL_ID },
+        logEntry: options.payloadOnly
+          ? { resourceId: DEAL_ID, commandPayload: { undo: { before, after } } }
+          : { resourceId: DEAL_ID, snapshotBefore: before, snapshotAfter: after },
+        undoToken: 'tok-first-set',
+      }, {
+        commandId: 'customers.deals.update',
+        auth: { sub: USER, tenantId: TENANT, orgId: ORG_A },
+        selectedOrganizationId: ORG_A,
+        container: {} as AwilixContainer,
+      } as CommandInterceptorContext)
+    }
+    const denied = { ok: false, status: 403, body: { code: ACCESS_SCOPE_FIELD_READ_ONLY, fields: [FIELD] } }
+
+    it.each([
+      ['an object of custom values', { custom: { open_note: 'x', secret_note: 'classified' } }, 'classified'],
+      ['a list of custom field entries', { customFields: [{ key: 'secret_note', value: 'classified' }] }, 'classified'],
+      ['a multi-value field', { custom: { secret_note: ['a', 'b'] } }, ['a', 'b']],
+    ])('is refused without the edit right (%s)', async (_label, after, stored) => {
+      expect(await runUndo({ after, stored: { [FIELD]: stored } })).toMatchObject(denied)
+      expect(await runUndo({ after, stored: { [FIELD]: stored }, payloadOnly: true })).toMatchObject(denied)
+    })
+
+    it('is allowed with the edit right, when the field is empty again, or when the change did not set it', async () => {
+      const after = { custom: { open_note: 'x', secret_note: 'classified' } }
+      expect(await runUndo({ after, stored: { [FIELD]: 'classified' }, canWrite: true })).toBeUndefined()
+      expect(await runUndo({ after, stored: {} })).toBeUndefined()
+      expect(await runUndo({ after, stored: { [FIELD]: null } })).toBeUndefined()
+      expect(await runUndo({ after: { custom: { open_note: 'y' } }, stored: { [FIELD]: 'classified' } })).toBeUndefined()
+    })
+  })
+
   it('allows field-writes undo when masked/hidden fields in snapshotBefore are unchanged from stored values', async () => {
     const commands = new Map([
       ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL_ENTITY, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],

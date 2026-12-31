@@ -281,10 +281,57 @@ export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
   }
 }
 
-function readUndoSnapshotBefore(logEntry: unknown): Record<string, unknown> | null {
-  if (isRecord(logEntry) && isRecord(logEntry.snapshotBefore)) return normalizeUndoSnapshot(logEntry.snapshotBefore)
+function readUndoSnapshot(logEntry: unknown, key: 'before' | 'after'): Record<string, unknown> | null {
+  const direct = isRecord(logEntry) ? logEntry[key === 'before' ? 'snapshotBefore' : 'snapshotAfter'] : null
+  if (isRecord(direct)) return normalizeUndoSnapshot(direct)
   const undo = extractUndoPayload<Record<string, unknown>>(logEntry as Parameters<typeof extractUndoPayload>[0])
-  return isRecord(undo?.before) ? normalizeUndoSnapshot(undo.before) : null
+  const candidate = undo?.[key]
+  return isRecord(candidate) ? normalizeUndoSnapshot(candidate) : null
+}
+
+function readGovernedCustomValues(
+  snapshot: Record<string, unknown>,
+  governed: ReadonlyMap<string, unknown>,
+): Map<string, unknown> {
+  const values = new Map<string, unknown>()
+  const add = (key: string, value: unknown) => {
+    const field = key.trim() ? resolveGovernedField(key.trim(), governed) : null
+    if (field && isCustomField(field) && value !== undefined) values.set(field, value)
+  }
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (!CUSTOM_FIELD_CONTAINERS.has(key)) {
+      if (isCustomField(key)) add(key, value)
+    } else if (Array.isArray(value)) {
+      for (const entry of value) {
+        if (isRecord(entry) && typeof entry.key === 'string') add(`cf:${entry.key.trim()}`, entry.value)
+      }
+    } else if (isRecord(value)) {
+      for (const [customKey, customValue] of Object.entries(value)) add(`cf:${customKey.trim()}`, customValue)
+    }
+  }
+  return values
+}
+
+/**
+ * The governed custom fields that an undo empties: `buildCustomFieldResetMap` also resets the keys that only
+ * the `after` snapshot carries, because the undone change set them for the first time.
+ */
+function readUndoClearedFields(
+  before: Record<string, unknown>,
+  after: Record<string, unknown> | null,
+  governed: ReadonlyMap<string, unknown>,
+): Record<string, unknown> {
+  if (!after) return {}
+  const previous = readGovernedCustomValues(before, governed)
+  const cleared: Record<string, unknown> = {}
+  for (const [field, value] of readGovernedCustomValues(after, governed)) {
+    if (!previous.has(field)) cleared[field] = Array.isArray(value) ? [] : null
+  }
+  return cleared
+}
+
+function isEmptyFieldValue(value: unknown): boolean {
+  return value === null || value === undefined || (Array.isArray(value) && value.length === 0)
 }
 
 function readUndoRecordId(
@@ -358,7 +405,7 @@ function isUndoOfOwnDelete(undoContext: CommandInterceptorUndoContext, context: 
 }
 
 /**
- * Blocks `undo` when restoring `snapshotBefore` would overwrite a governed field
+ * Blocks `undo` when restoring `snapshotBefore` would overwrite or empty a governed field
  * the caller cannot edit in the record's organization (H4).
  */
 export function createFieldWriteBeforeUndo(deps: FieldWriteGuardDeps = {
@@ -381,8 +428,12 @@ export function createFieldWriteBeforeUndo(deps: FieldWriteGuardDeps = {
     if (!tenantId) return
     const access = await deps.resolveFieldAccess(context.container, entityId, tenantId, commandFieldSubject(context))
     if (!access) return
-    const snapshotBefore = readUndoSnapshotBefore(undoContext.logEntry)
-    if (!snapshotBefore || !hasGovernedValues(snapshotBefore, access.governed)) return
+    const snapshotBefore = readUndoSnapshot(undoContext.logEntry, 'before')
+    if (!snapshotBefore) return
+    const clearedFields = originalAction === 'delete'
+      ? {}
+      : readUndoClearedFields(snapshotBefore, readUndoSnapshot(undoContext.logEntry, 'after'), access.governed)
+    if (Object.keys(clearedFields).length === 0 && !hasGovernedValues(snapshotBefore, access.governed)) return
 
     const fields = [...access.governed.keys()].filter((field) => !access.derived.has(field)).sort(compareCodeUnits)
     const targetId = readUndoRecordId(declaration, undoContext, snapshotBefore)
@@ -407,8 +458,12 @@ export function createFieldWriteBeforeUndo(deps: FieldWriteGuardDeps = {
       ? stripUnchangedUndoFields(snapshotBefore, access.governed, target.stored)
       : snapshotBefore
     const plan = planFieldWrites(changedSnapshot, access, target)
-    if (plan.denied.length === 0) return
-    const error = await fieldReadOnlyError([...plan.denied])
+    // A field that is already empty stays as it is, so clearing it is not a write.
+    const effectiveClears = Object.fromEntries(Object.entries(clearedFields)
+      .filter(([field]) => !loadedTarget?.stored || !isEmptyFieldValue(loadedTarget.stored[field])))
+    const denied = new Set([...plan.denied, ...planFieldWrites(effectiveClears, access, target).denied])
+    if (denied.size === 0) return
+    const error = await fieldReadOnlyError([...denied])
     const body = isRecord(error.body) ? error.body : { error: error.message }
     return {
       ok: false,
