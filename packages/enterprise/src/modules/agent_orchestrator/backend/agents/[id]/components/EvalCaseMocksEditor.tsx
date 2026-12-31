@@ -197,21 +197,16 @@ export function EvalCaseMocksEditor({ value, onChange, agentId, showErrors, appr
                   <div className="space-y-3">
                     <div className="space-y-1">
                       <Label htmlFor={`${inputId}-tool`}>{t(`${KEY}.tool`)}</Label>
-                      {effectiveTools ? (
-                        // ComboboxInput reports typed text only on blur or Enter, later than a Save click reads it.
-                        <div onInput={(event) => changeTool(row.rowKey, (event.target as HTMLInputElement).value)}>
-                          <ComboboxInput
-                            id={`${inputId}-tool`}
-                            value={row.tool}
-                            onChange={(tool) => changeTool(row.rowKey, tool)}
-                            suggestions={effectiveTools}
-                            allowCustomValues
-                            disabled={disabled}
-                          />
-                        </div>
-                      ) : (
-                        <Input id={`${inputId}-tool`} value={row.tool} onChange={(event) => changeTool(row.rowKey, event.target.value)} disabled={disabled} />
-                      )}
+                      <div onInput={(event) => changeTool(row.rowKey, (event.target as HTMLInputElement).value)}>
+                        <ComboboxInput
+                          id={`${inputId}-tool`}
+                          value={row.tool}
+                          onChange={(tool) => changeTool(row.rowKey, tool)}
+                          suggestions={effectiveTools ?? []}
+                          allowCustomValues
+                          disabled={disabled}
+                        />
+                      </div>
                       {effectiveTools && row.tool && !effectiveTools.includes(row.tool) ? (
                         <p className="text-xs text-muted-foreground">{t(`${KEY}.undeclaredTool`)}</p>
                       ) : null}

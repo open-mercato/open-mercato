@@ -318,6 +318,8 @@ Tests create their own cases through the API (using a throwaway agent id except 
 
 `TC-AGENT-EVAL-MOCK-008` executes the migration in a transaction-local PostgreSQL schema. It verifies existing-case defaults, preservation and idempotent extension of an existing encryption map, preservation of populated mocks on repeated upgrade, and rollback of only the added columns. `TC-AGENT-EVAL-MOCK-007` uses a unique import key per run so its import and cleanup cannot change another run's fixtures.
 
+The mocks editor keeps the same free-form combobox mounted while effective tool suggestions load or fail. `TC-AGENT-EVAL-MOCK-007` gates the suggestions response, types a tool name before releasing it, and verifies that the field keeps both focus and the typed value after suggestions arrive.
+
 Unit tests:
 
 - Normalization, size limit, a repeated save with a 200-character tool name containing `:` and `/`, byte-identical `canonicalJson`, browser-safe imports of `caseMocks.ts`.

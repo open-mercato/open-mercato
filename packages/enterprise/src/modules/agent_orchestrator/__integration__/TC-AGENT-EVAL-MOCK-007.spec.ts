@@ -35,6 +35,9 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
   const caseName = `mock-ui-${randomInt(1_000_000)}`
   const importKey = `ui-import-${Date.now()}-${randomInt(1_000_000)}`
   let limited: ScopedActor | null = null
+  const toolSuggestionsGate = Promise.withResolvers<void>()
+  const toolSuggestionsRequested = Promise.withResolvers<void>()
+  const agentDetailRoute = `**/api/agent_orchestrator/agents/${AGENT}`
 
   const read = async (id: string): Promise<CaseDetail> =>
     (await readJsonSafe<CaseDetail>(await apiRequest(request, 'GET', `${CASES_PATH}/${id}`, { token }))) ?? {}
@@ -42,14 +45,31 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
   try {
     await loginAs(page, ADMIN_EMAIL, ADMIN_PASSWORD)
     await page.goto(casesUrl(AGENT), { waitUntil: 'domcontentloaded' })
-    await page.getByRole('button', { name: /new case/i }).click()
+    const newCase = page.getByRole('button', { name: /new case/i })
+    await expect(newCase).toBeVisible()
+    await page.route(agentDetailRoute, async (route) => {
+      toolSuggestionsRequested.resolve()
+      await toolSuggestionsGate.promise
+      await route.continue()
+    })
+    await newCase.click()
     const drawer = page.getByRole('dialog')
     await drawer.getByLabel('Name').fill(caseName)
     await drawer.getByLabel('Input').fill('{"dealId":"d1"}')
 
-    await addMock(page, 'customers.get_deal')
+    await drawer.getByTestId('eval-case-mocks-editor').getByRole('button', { name: 'Add mock' }).click()
+    await toolSuggestionsRequested.promise
+    const firstTool = drawer.getByLabel('Tool', { exact: true })
+    await firstTool.fill('customers.get_deal')
+    const toolSuggestionsResponse = page.waitForResponse((response) => response.url().endsWith(`/api/agent_orchestrator/agents/${AGENT}`))
+    toolSuggestionsGate.resolve()
+    await toolSuggestionsResponse
     const unmocked = drawer.getByTestId('eval-case-mocks-unmocked')
     await expect(unmocked).toContainText('customers.analyze_deals')
+    await expect(firstTool).toBeFocused()
+    await expect(firstTool).toHaveValue('customers.get_deal')
+    await firstTool.press('Tab')
+    await page.unroute(agentDetailRoute)
     await addMock(page, 'qa.not_declared')
     await expect(drawer.getByText('The agent does not declare this tool.')).toBeVisible()
     await drawer.getByTestId('eval-case-mock-row').last().getByRole('button', { name: 'Remove mock' }).click()
@@ -148,6 +168,8 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
     await page.goto(`/backend/eval-cases/${created.id}`, { waitUntil: 'domcontentloaded' })
     await expect(page.getByTestId('eval-case-mocks-summary')).toBeVisible()
   } finally {
+    toolSuggestionsGate.resolve()
+    await page.unroute(agentDetailRoute)
     for (const id of createdIds) {
       await apiRequest(request, 'POST', `${CASES_PATH}/${id}/archive`, { token }).catch(() => undefined)
     }
