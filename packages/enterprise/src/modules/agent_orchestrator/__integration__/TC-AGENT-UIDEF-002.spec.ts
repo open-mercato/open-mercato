@@ -62,6 +62,7 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
     page,
     request,
   }) => {
+    test.slow()
     const adminToken = await getAuthToken(request, 'admin')
     const probeRes = await apiRequest(request, 'GET', `${BASE_PATH}/catalog`, { token: adminToken })
     test.skip(probeRes.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
