@@ -308,6 +308,7 @@ async function applyPairWrite(
 
 const setJournalEntryLineDimensionCommand: CommandHandler<SetJournalEntryLineDimensionInput, SetDimensionResult> = {
   id: 'ledger_dimensions.dimensions.set',
+  replayAuthorization: { deny: true },
   prepareSnapshotInsideTransaction: true,
 
   async prepare(rawInput, ctx) {

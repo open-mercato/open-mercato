@@ -68,6 +68,7 @@ const findBook = async (em: EntityManager, id: string, scope: Scope) => {
 
 export const updateBook: CommandHandler<UpdateInput, Result> = {
   id: 'library.books.update',
+  replayAuthorization: { features: ['library.books.manage'] },
   async prepare(input, ctx) { /* return { before } */ },
   async execute(input, ctx) { /* mutate atomically; return { id, updatedAt } */ },
   async captureAfter(input, result, ctx) { /* return after snapshot */ },
@@ -76,7 +77,7 @@ export const updateBook: CommandHandler<UpdateInput, Result> = {
 }
 ```
 
-Create and delete use these exact same lifecycle signatures; do not convert any of them to single-argument arrow callbacks. Delete undo must call `buildCustomFieldResetMap` inside the delete command before restoring custom fields; create/update/delete undo each call `extractUndoPayload` and `emitCrudUndoSideEffects` inside their own object.
+Create and delete use these exact same lifecycle signatures (including `replayAuthorization: { features: ['library.books.manage'] }`); do not convert any of them to single-argument arrow callbacks. Every undoable command must declare `replayAuthorization` matching its route ACL because `CommandBus` fails closed (`403`) on undo/redo when `replayAuthorization` is omitted. Delete undo must call `buildCustomFieldResetMap` inside the delete command before restoring custom fields; create/update/delete undo each call `extractUndoPayload` and `emitCrudUndoSideEffects` inside their own object.
 
 Before stopping, run `yarn generate` and then `yarn typecheck`. Any diagnostic mentioning a lifecycle property on the input type (for example, “Property 'input' does not exist on type …”) proves a callback was incorrectly destructured: repair all create/update/delete callbacks to the method signatures above and rerun until the typecheck is silent. Then run the command test; a written-but-unchecked module is not complete.
 

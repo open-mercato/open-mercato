@@ -95,8 +95,8 @@ export type AgentWindowMetricsView = {
 export type RunView = {
   id: string
   agentId: string
-  /** Where this run came from (`runtime` production traffic vs `eval` suite replay). */
-  source?: 'runtime' | 'eval' | null
+  /** Where this run came from (`runtime` production traffic, `eval` suite replay, or `draft` dry-run). */
+  source?: 'runtime' | 'eval' | 'draft' | null
   status: string | null
   resultKind: string | null
   errorMessage: string | null
@@ -137,6 +137,10 @@ export type RunView = {
   flaggedAt: string | null
   /** FK id → workflows process instance (drives "Open process"). */
   workflowInstanceId: string | null
+  /** Parent run that delegated to this run as a sub-agent; null for top-level runs. */
+  parentRunId?: string | null
+  /** Number of direct child runs delegated by this run (list API enrichment). */
+  childRunCount?: number
   /** The run this one re-ran (`agent_runs.rerun_of_run_id`); null for original runs. */
   rerunOfRunId?: string | null
   /** Non-PII human review acknowledgement summary (when reviewed). */
@@ -278,6 +282,24 @@ export type RunOtelLinkView = {
   url: string
 }
 
+export type RunHierarchySummaryView = {
+  id: string
+  agentId: string
+  status: string
+  startedAt: string | null
+  completedAt: string | null
+  durationMs: number | null
+  parentRunId: string | null
+  workflowInstanceId: string | null
+  stepId: string | null
+  externalRunId: string | null
+  source: 'runtime' | 'eval' | 'draft' | null
+  evalPassed: boolean | null
+  costMinor: number | null
+  costMicros: number | null
+  currency: string | null
+}
+
 export type RunDetailView = {
   run: RunView
   spans: SpanView[]
@@ -299,11 +321,17 @@ export type RunDetailView = {
   otel: RunOtelLinkView | null
   /** Persisted human review acknowledgement for this run, or null when unreviewed. */
   review: RunReviewDetailView | null
+  /** Parent run summary when this run was delegated by a parent agent, or null. */
+  parentRun: RunHierarchySummaryView | null
+  /** Direct child runs delegated by this run, ordered by start time ascending. */
+  childRuns: RunHierarchySummaryView[]
+  /** All runs sharing this run's `workflowInstanceId`, ordered by start time ascending. */
+  workflowRuns: RunHierarchySummaryView[]
 }
 
 export type AgentRuntime = 'native' | 'external'
 
-export type AgentDefinitionSource = 'code' | 'file'
+export type AgentDefinitionSource = 'code' | 'file' | 'ui'
 
 export type AgentView = {
   id: string
@@ -327,9 +355,16 @@ export type AgentView = {
   externalRunner?: string | null
   /**
    * Where the agent is authored: `file` for an agents/<id>/ directory, `code` for
-   * `defineAgent`. Independent of `runtime` — file agents run natively by default.
+   * `defineAgent`, `ui` for a DB-backed UI definition. Independent of `runtime`.
    */
   source: AgentDefinitionSource
+  /** Published definition version for `source === 'ui'`. */
+  version?: number
+  /** True when a UI-defined agent references a removed/forbidden tool or skill. */
+  stale?: boolean
+  staleReason?: string
+  /** True when `instructions` was redacted for a non-author viewer on `GET /agents/:id`. */
+  instructionsRedacted?: boolean
   /** Tenant-configured presentation icon (lucide name), or null for the fallback glyph. */
   icon: AgentIconName | null
   /** Tenant-configured operator tags, normalized; empty when untagged. */
@@ -639,8 +674,8 @@ function asBoolean(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null
 }
 
-function asRunSource(value: unknown): 'runtime' | 'eval' | null {
-  return value === 'runtime' || value === 'eval' ? value : null
+function asRunSource(value: unknown): 'runtime' | 'eval' | 'draft' | null {
+  return value === 'runtime' || value === 'eval' || value === 'draft' ? value : null
 }
 
 function mapUsageReasoningTokens(raw: unknown): number | null {
@@ -686,6 +721,11 @@ export function mapRun(item: Record<string, unknown>): RunView | null {
     completedAt: asString(item.completed_at) ?? asString(item.completedAt),
     flaggedAt: asString(item.flagged_at) ?? asString(item.flaggedAt),
     workflowInstanceId: asString(item.workflow_instance_id) ?? asString(item.workflowInstanceId),
+    parentRunId: asString(item.parent_run_id) ?? asString(item.parentRunId),
+    childRunCount: (() => {
+      const count = asNumber(item.childRunCount) ?? asNumber(item.child_run_count)
+      return count !== null && count >= 0 ? Math.floor(count) : 0
+    })(),
     rerunOfRunId: asString(item.rerun_of_run_id) ?? asString(item.rerunOfRunId),
     review: mapRunReviewSummary(item.review),
     invokerKind: asString(item.invoker_kind) ?? asString(item.invokerKind),
@@ -873,6 +913,35 @@ export function mapIntegrityOutcome(value: unknown): IntegrityOutcomeView | null
   return INTEGRITY_OUTCOMES.find((candidate) => candidate === outcome) ?? null
 }
 
+export function mapRunHierarchySummary(raw: unknown): RunHierarchySummaryView | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const item = raw as Record<string, unknown>
+  const id = asString(item.id)
+  const agentId = asString(item.agentId) ?? asString(item.agent_id)
+  if (!id || !agentId) return null
+  return {
+    id,
+    agentId,
+    status: asString(item.status) ?? 'ok',
+    startedAt:
+      asString(item.startedAt) ??
+      asString(item.started_at) ??
+      asString(item.createdAt) ??
+      asString(item.created_at),
+    completedAt: asString(item.completedAt) ?? asString(item.completed_at),
+    durationMs: asNumber(item.durationMs) ?? asNumber(item.latencyMs) ?? asNumber(item.latency_ms),
+    parentRunId: asString(item.parentRunId) ?? asString(item.parent_run_id),
+    workflowInstanceId: asString(item.workflowInstanceId) ?? asString(item.workflow_instance_id),
+    stepId: asString(item.stepId) ?? asString(item.step_id),
+    externalRunId: asString(item.externalRunId) ?? asString(item.external_run_id),
+    source: asRunSource(item.source),
+    evalPassed: asBoolean(item.evalPassed) ?? asBoolean(item.eval_passed),
+    costMinor: asNumber(item.costMinor) ?? asNumber(item.cost_minor),
+    costMicros: amountToMicros(item.costAmount ?? runCostAmount(item)) ?? asNumber(item.costMicros),
+    currency: asString(item.costCurrencyCode) ?? asString(item.currency),
+  }
+}
+
 export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | null {
   const run = mapRun((payload.run as Record<string, unknown>) ?? {})
   if (!run) return null
@@ -913,6 +982,13 @@ export function mapRunDetail(payload: Record<string, unknown>): RunDetailView | 
     goldenCase,
     otel: mapRunOtelLink(payload.otel),
     review: mapRunReviewDetail(payload.review),
+    parentRun: mapRunHierarchySummary(payload.parentRun),
+    childRuns: (Array.isArray(payload.childRuns) ? payload.childRuns : [])
+      .map((row) => mapRunHierarchySummary(row))
+      .filter((row): row is RunHierarchySummaryView => !!row),
+    workflowRuns: (Array.isArray(payload.workflowRuns) ? payload.workflowRuns : [])
+      .map((row) => mapRunHierarchySummary(row))
+      .filter((row): row is RunHierarchySummaryView => !!row),
   }
 }
 
@@ -948,7 +1024,11 @@ export function mapAgent(item: Record<string, unknown>): AgentView | null {
       : null,
     runtime,
     externalRunner: runtime === 'external' ? asString(item.externalRunner) : null,
-    source: item.source === 'file' ? 'file' : 'code',
+    source: item.source === 'file' ? 'file' : item.source === 'ui' ? 'ui' : 'code',
+    ...(typeof item.version === 'number' ? { version: item.version } : {}),
+    ...(item.stale === true ? { stale: true } : {}),
+    ...(typeof item.staleReason === 'string' ? { staleReason: item.staleReason } : {}),
+    ...(item.instructionsRedacted === true ? { instructionsRedacted: true } : {}),
     icon: isAgentIconName(item.icon) ? item.icon : null,
     tags: normalizeAgentTags(item.tags),
     tools: Array.isArray(item.tools) ? item.tools.filter((tool): tool is string => typeof tool === 'string') : [],

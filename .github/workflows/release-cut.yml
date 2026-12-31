@@ -51,6 +51,17 @@ jobs:
         with:
           node-version: '24.19.0'
 
+      - name: Load the release app key
+        id: release_app
+        if: ${{ !inputs.dry_run || inputs.green_tag != '' }}
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RELEASE_APP_PRIVATE_KEY: op://open-mercato-release/release-app/private-key
+
       # The release app (CONTRIBUTING.md § Releasing → One-time setup) creates the line under the
       # `release/v*` ruleset and opens a main PR that CI actually runs on; GITHUB_TOKEN can do neither.
       # A dry run at main's tip touches no API, so it needs no app token; a dry run at a green tag
@@ -61,7 +72,7 @@ jobs:
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Cut the release line
         id: cut

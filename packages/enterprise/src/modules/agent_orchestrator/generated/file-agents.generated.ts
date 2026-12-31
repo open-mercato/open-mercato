@@ -87,9 +87,19 @@ export type FileAgentDescriptor = {
    * `requiredFeatures`. Absent when the agent declares none.
    */
   requiredFeatures?: string[]
+  /**
+   * Opt-in native input attachment media-type classes from AGENT.md
+   * `acceptedMediaTypes` (`image | pdf | file`). Absent when undeclared.
+   */
+  acceptedMediaTypes?: ('image' | 'pdf' | 'file')[]
   maxSteps?: number
   provider?: string
   model?: string
+  /**
+   * Optional HTTP-safe model call settings declared in AGENT.md `modelSettings`
+   * frontmatter (`temperature`, `maxOutputTokens`, `seed`, `reasoningEffort`, …).
+   */
+  modelSettings?: Record<string, unknown>
   /**
    * Optional example `input` for the Playground "Insert sample" button, read
    * from `agents/<id>/SAMPLE.json`. Any JSON value the agent accepts as input.

@@ -278,7 +278,8 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
     })
     expect(compiled.sql).toMatch(/and not \(\(lower\("base"\."id"::text\) \|\| '\|' \|\| coalesce\("base"\."organization_id"::text, ''\)\) in \(\s*select entity_id::text \|\| '\|' \|\| coalesce\(organization_id::text, ''\) from search_tokens/)
     expect(compiled.sql).toContain('group by entity_id, organization_id')
-    expect(compiled.sql).toContain('having count(distinct token_hash) >=')
+    expect(compiled.sql).toContain('having coalesce(bit_count((bit_or(1::bigint << (case when token_hash = ')
+    expect(compiled.sql).toContain('::bit(64)), 0) >=')
     expect(compiled.parameters).toEqual(expect.arrayContaining([2, 'org-1', 'org-2']))
   })
 
@@ -297,8 +298,9 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
       readKeys: [keyV1, keyV2],
     })
     expect(compiled.sql).toContain('group by entity_id')
-    expect(compiled.sql).toContain('count(distinct (case when token_hash = any(')
+    expect(compiled.sql).toContain('having coalesce(bit_count((bit_or(1::bigint << (case when token_hash = any(')
     expect(compiled.sql).toContain('then $')
+    expect(compiled.sql).toContain('::bit(64)), 0) >=')
     const { allHashes, hashesByWord } = hashSearchTokenCandidates(['daniel', 'harris'], [keyV1, keyV2])
     expect(allHashes).toHaveLength(4)
     expect(hashesByWord).toHaveLength(2)
@@ -333,9 +335,9 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
     const bothHashes = hashSearchTokenCandidates(['anna', 'annabelle'], [keyV1]).allHashes
     const prunedHashes = hashSearchTokenCandidates(['annabelle'], [keyV1]).allHashes
     expect(longCompiled.parameters).toContainEqual(bothHashes)
-    expect(longCompiled.sql).toContain('having count(distinct token_hash) >=')
+    expect(longCompiled.sql).toContain('having coalesce(bit_count((bit_or(1::bigint << (case when token_hash = ')
     expect(shortCompiled.parameters).toContainEqual(prunedHashes)
-    expect(shortCompiled.sql).not.toContain('having count(distinct token_hash) >=')
+    expect(shortCompiled.sql).not.toContain('having ')
   })
 
   test('#11995: 2-domain dual-read keys emit CASE word-slot HAVING predicate for multi-word not_ilike', async () => {
@@ -355,7 +357,8 @@ describe('compact_v2 negated text SQL compilation (#11831 / #11952)', () => {
       readKeys: [plainKey, encKey],
     })
     expect(compiled.sql).toContain('group by entity_id')
-    expect(compiled.sql).toContain('count(distinct (case when token_hash = any(')
+    expect(compiled.sql).toContain('having coalesce(bit_count((bit_or(1::bigint << (case when token_hash = any(')
+    expect(compiled.sql).toContain('::bit(64)), 0) >=')
     const { allHashes, hashesByWord } = hashSearchTokenCandidates(['daniel', 'harris'], [plainKey, encKey])
     expect(allHashes).toHaveLength(4)
     expect(hashesByWord).toHaveLength(2)
