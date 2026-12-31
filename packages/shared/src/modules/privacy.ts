@@ -264,6 +264,11 @@ const nonEmptyString = z.string().refine((value) => value.trim().length > 0, 'Mu
 const retentionDays = z.number().int().min(1).max(36500)
 const sqlIdentifier = z.string().regex(TABLE_NAME, 'Expected a snake_case SQL identifier')
 
+export const privacyRetentionInstallationDefaultSchema = z.object({
+  envVar: nonEmptyString,
+  defaultDays: retentionDays,
+})
+
 export const privacyClassRetentionPolicySchema = z.union([
   z.object({ mode: z.literal('configurable') }),
   z.object({
@@ -318,6 +323,7 @@ export const privacyTableTenantPurgeSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+export type PrivacyRetentionInstallationDefault = z.infer<typeof privacyRetentionInstallationDefaultSchema>
 export type PrivacyClassRetentionPolicy = z.infer<typeof privacyClassRetentionPolicySchema>
 export type PrivacyOperationalRetentionScheduleDeclaration = z.infer<typeof privacyOperationalRetentionScheduleSchema>
 export type PrivacyTenantPurgeParentLink = z.infer<typeof privacyTenantPurgeParentLinkSchema>
@@ -341,6 +347,7 @@ export type PrivacyDataClass = {
   labelKey?: string
   retentionMinDays?: number
   retentionRecommendedDays?: number | null
+  retentionInstallationDefault?: PrivacyRetentionInstallationDefault
   retentionPolicy?: PrivacyClassRetentionPolicy
   identifierKinds?: string[]
   /**
@@ -459,6 +466,7 @@ export const privacyDataClassSchema = z
     labelKey: nonEmptyString.optional(),
     retentionMinDays: retentionDays.optional(),
     retentionRecommendedDays: retentionDays.nullable().optional(),
+    retentionInstallationDefault: privacyRetentionInstallationDefaultSchema.optional(),
     retentionPolicy: privacyClassRetentionPolicySchema.optional(),
     identifierKinds: z.array(privacyIdentifierKindValueSchema).optional(),
     alwaysEvaluateOnErasure: z.boolean().optional(),
@@ -478,11 +486,17 @@ export const privacyDataClassSchema = z
         message: 'Only configurable retention policies may have a retention setting, and they require one',
       })
     }
-    if (!value.retentionSetting && (value.retentionMinDays !== undefined || value.retentionRecommendedDays !== undefined)) {
+    if (!value.retentionSetting && (value.retentionMinDays !== undefined || value.retentionRecommendedDays !== undefined || value.retentionInstallationDefault !== undefined)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        path: ['retentionMinDays'],
-        message: 'Retention bounds require a retention setting',
+        path: [
+          value.retentionInstallationDefault !== undefined
+            && value.retentionMinDays === undefined
+            && value.retentionRecommendedDays === undefined
+            ? 'retentionInstallationDefault'
+            : 'retentionMinDays',
+        ],
+        message: 'Retention bounds and installation defaults require a retention setting',
       })
     }
     if (typeof value.retentionRecommendedDays === 'number' && value.retentionRecommendedDays < (value.retentionMinDays ?? 1)) {

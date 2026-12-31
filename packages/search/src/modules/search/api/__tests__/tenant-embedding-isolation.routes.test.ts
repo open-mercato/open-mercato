@@ -18,6 +18,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContain
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({ resolveTranslations: async () => ({ t: (key: string) => key }) }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: async ({ auth }: { auth: { tenantId: string } }) => ({ selectedId: null, filterIds: null, allowedIds: null, tenantId: auth.tenantId }),
+  resolveAuthorizedOrganizationIdForRequest: async () => null,
 }))
 jest.mock('../../lib/global-search-config', () => ({ resolveGlobalSearchStrategies: async () => ['vector'] }))
 jest.mock('../../lib/provider-probe', () => ({

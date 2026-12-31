@@ -70,9 +70,9 @@ function registerFixtureTools(): void {
 
 function makeContainer(): McpServerOptions['container'] {
   return {
-    resolve: () => ({
-      loadAcl: jest.fn(async () => ({ features: CALLER_FEATURES, isSuperAdmin: false })),
-    }),
+    resolve: (key: string) => key === 'em'
+      ? { find: jest.fn(async () => []) }
+      : { loadAcl: jest.fn(async () => ({ features: CALLER_FEATURES, isSuperAdmin: false })) },
   } as unknown as McpServerOptions['container']
 }
 

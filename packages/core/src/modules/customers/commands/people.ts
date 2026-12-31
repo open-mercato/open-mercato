@@ -64,7 +64,6 @@ import {
   ensureTenantScope,
   extractUndoPayload,
   CUSTOMER_ENTITY_UNDO_DATE_OPTIONS,
-  assertFound,
   syncEntityTags,
   loadEntityTagIds,
   shouldBumpOptimisticLockVersion,
@@ -861,6 +860,7 @@ function buildPersonGraph(
 
 const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string; personId: string }> = {
   id: 'customers.people.create',
+  replayAuthorization: { features: ['customers.people.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(personCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1205,6 +1205,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
 
 const updatePersonCommand = {
   id: 'customers.people.update',
+  replayAuthorization: { features: ['customers.people.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(personUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1225,7 +1226,11 @@ const updatePersonCommand = {
       undefined,
       ctx,
     )
-    const record = assertFound(entity, 'Person not found')
+    if (!entity) {
+      const { translate } = await resolveTranslations()
+      throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+    }
+    const record = entity
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
     const profile = await findOneWithDecryption(em, CustomerPersonProfile, { entity: record, tenantId: record.tenantId, organizationId: record.organizationId }, undefined, {
@@ -1604,6 +1609,7 @@ const deletePersonCommand: CommandHandler<
 > =
   {
     id: 'customers.people.delete',
+    replayAuthorization: { features: ['customers.people.manage'] },
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Person id required')
@@ -1654,7 +1660,11 @@ const deletePersonCommand: CommandHandler<
             { lockMode: LockMode.PESSIMISTIC_WRITE },
             ctx,
           )
-          record = assertFound(entity, 'Person not found')
+          if (!entity) {
+            const { translate } = await resolveTranslations()
+            throw notFound(translate('customers.errors.person_not_found', 'Person not found'))
+          }
+          record = entity
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
 

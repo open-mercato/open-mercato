@@ -32,12 +32,13 @@ function fixture() {
     flush: jest.fn().mockResolvedValue(undefined),
     transactional: jest.fn(async (callback: (tx: EntityManager) => Promise<unknown>) => callback(transaction as unknown as EntityManager)),
   }
+  const authorization = { assertFeature: jest.fn().mockResolvedValue('tenant-1') }
   const service = new SsoConfigService(
     em as unknown as EntityManager,
     {} as SsoProviderRegistry,
-    {} as SsoAuthorizationService,
+    authorization as unknown as SsoAuthorizationService,
   )
-  return { config, em, transaction, service }
+  return { config, em, transaction, authorization, service }
 }
 
 describe('SsoConfigService.delete', () => {

@@ -207,6 +207,7 @@ async function flushUndo(em: EntityManager): Promise<void> {
 
 const createPolicyCommand: CommandHandler<AvailabilityPolicyCreateInput, { policyId: string }> = {
   id: 'availability.policies.create',
+  replayAuthorization: { features: ['availability.policies.manage'] },
   async execute(input, ctx) {
     const parsed = availabilityPolicyCreateSchema.parse(input)
     ensureAvailabilityPolicyCommandScope(ctx, parsed)
@@ -292,6 +293,7 @@ const createPolicyCommand: CommandHandler<AvailabilityPolicyCreateInput, { polic
 
 const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { policyId: string }> = {
   id: 'availability.policies.update',
+  replayAuthorization: { features: ['availability.policies.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     requireId(input.id, 'Availability policy ID is required')
@@ -418,6 +420,7 @@ const updatePolicyCommand: CommandHandler<AvailabilityPolicyUpdateInput, { polic
 
 const deletePolicyCommand: CommandHandler<{ id: string; organizationId: string; tenantId: string }, { policyId: string }> = {
   id: 'availability.policies.delete',
+  replayAuthorization: { features: ['availability.policies.manage'] },
   async prepare(input, ctx) {
     requireId(input.id, 'Availability policy ID is required')
     const em = ctx.container.resolve('em') as EntityManager

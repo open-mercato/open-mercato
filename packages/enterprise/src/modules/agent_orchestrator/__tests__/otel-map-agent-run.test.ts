@@ -612,10 +612,10 @@ describe('mapAgentRunToOtlp', () => {
     expect(chatSpan.endTime).toEqual(chatSpan.startTime)
   })
 
-  test('OpenCode run with tool spans only parents every tool to the run span', () => {
+  test('external run with tool spans only parents every tool to the run span', () => {
     const output = mapAgentRunToOtlp(
       buildBundle({
-        run: buildRun({ runtime: 'opencode', model: null, inputTokens: null, outputTokens: null }),
+        run: buildRun({ runtime: 'external', model: null, inputTokens: null, outputTokens: null }),
         spans: [
           buildSpan({ id: TOOL_SPAN_ID, kind: 'tool', name: 'read_file', attributes: { input: FREE_TEXT_SENTINEL } }),
           buildSpan({
@@ -635,7 +635,7 @@ describe('mapAgentRunToOtlp', () => {
       expect(spanByName(output, name).parentSpanId).toBe(runSpanId(RUN_ID))
     }
     expect(attr(spanByName(output, 'execute_tool write_file'), 'om.tool.latency_ms')).toBeUndefined()
-    expect(attr(spanByName(output, 'invoke_agent sales.quote_drafter'), 'om.run.runtime')).toBe('opencode')
+    expect(attr(spanByName(output, 'invoke_agent sales.quote_drafter'), 'om.run.runtime')).toBe('external')
   })
 
   test('dispositions become om.proposal.disposition spans with om.proposal.execute children; pending proposals are skipped', () => {
@@ -1070,5 +1070,66 @@ describe('mapAgentRunToOtlp content', () => {
     const toolSpan = spanByName(output, 'execute_tool catalog.search')
     expect(attr(toolSpan, 'om.truncated')).toBe(true)
     expect(attr(toolSpan, 'gen_ai.tool.call.result')).toBeUndefined()
+  })
+
+  test('exports llm_judge system span GenAI, eval, cost, and latency attributes while stripping free text', () => {
+    const output = mapAgentRunToOtlp(
+      buildBundle({
+        spans: [
+          buildSpan({
+            id: SYSTEM_SPAN_ID,
+            kind: 'system',
+            name: 'eval.llm_judge',
+            sequence: 3,
+            durationMs: 420,
+            attributes: {
+              'gen_ai.operation.name': 'chat',
+              'gen_ai.provider.name': 'openai',
+              'gen_ai.request.model': 'openai/gpt-4o-mini',
+              'gen_ai.response.model': 'gpt-4o-mini',
+              'gen_ai.usage.input_tokens': 6000,
+              'gen_ai.usage.output_tokens': 1500,
+              'gen_ai.usage.reasoning.output_tokens': 600,
+              'gen_ai.usage.cache_read.input_tokens': 1500,
+              'gen_ai.evaluation.name': 'faithfulness',
+              'gen_ai.evaluation.score.value': 0.95,
+              'om.step.kind': 'llm_judge',
+              'om.eval.assertion_key': 'faithfulness',
+              'om.eval.samples': 3,
+              'om.cost.micros': 1688,
+              'om.cost.currency': 'USD',
+              'om.cost.pricing_source': 'builtin',
+              'om.latency.ms': 420,
+              evidence: FREE_TEXT_SENTINEL,
+              prompt: FREE_TEXT_SENTINEL,
+            },
+          }),
+        ],
+      }),
+      OPTIONS,
+    )
+    expectExportSafe(output)
+    const judgeSpan = spanByName(output, 'om.eval.llm_judge')
+    expect(judgeSpan).toMatchObject({ kind: 'internal', parentSpanId: runSpanId(RUN_ID) })
+    expect(judgeSpan.attributes).toEqual({
+      'om.span.name': 'eval.llm_judge',
+      'gen_ai.operation.name': 'chat',
+      'gen_ai.provider.name': 'openai',
+      'gen_ai.request.model': 'openai/gpt-4o-mini',
+      'gen_ai.response.model': 'gpt-4o-mini',
+      'gen_ai.usage.input_tokens': 6000,
+      'gen_ai.usage.output_tokens': 1500,
+      'gen_ai.usage.reasoning.output_tokens': 600,
+      'gen_ai.usage.cache_read.input_tokens': 1500,
+      'gen_ai.evaluation.name': 'faithfulness',
+      'gen_ai.evaluation.score.value': 0.95,
+      'om.step.kind': 'llm_judge',
+      'om.eval.assertion_key': 'faithfulness',
+      'om.eval.samples': 3,
+      'om.cost.micros': 1688,
+      'om.cost.currency': 'USD',
+      'om.cost.pricing_source': 'builtin',
+      'om.latency.ms': 420,
+    })
   })
 })

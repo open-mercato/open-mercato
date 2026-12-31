@@ -22,6 +22,8 @@ import { StorageDriverFactory } from '../../../../lib/drivers'
 import { resolveAttachmentRequestScope } from '@open-mercato/core/modules/attachments/lib/requestScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from '../../../../lib/audit'
 import { isIP } from 'node:net'
 import {
   checkRateLimit,
@@ -60,6 +62,8 @@ function isMissingStorageObjectError(error: unknown): boolean {
   const values = [candidate.code, candidate.Code, candidate.name, candidate.details?.errorCode]
   return values.some((value) => typeof value === 'string' && MISSING_STORAGE_OBJECT_CODES.has(value))
 }
+
+const attachmentIdSchema = z.string().uuid()
 
 const querySchema = z.object({
   width: z.coerce.number().int().min(1).max(4000).optional(),
@@ -109,10 +113,13 @@ async function readAttachmentImage(
   req: NextRequest,
   context: { params: Promise<{ id: string; slug?: string[] | undefined }> }
 ) {
-  const auth = await getAuthFromRequest(req)
   const { id } = await context.params
   if (!id) {
     return NextResponse.json({ error: 'Attachment id is required' }, { status: 400 })
+  }
+  const parsedId = attachmentIdSchema.safeParse(id)
+  if (!parsedId.success) {
+    return NextResponse.json({ error: 'Invalid attachment id' }, { status: 400 })
   }
   const parsedQuery = querySchema.safeParse(
     Object.fromEntries(new URL(req.url).searchParams.entries())
@@ -122,6 +129,7 @@ async function readAttachmentImage(
   }
   const { width, height, cropType } = parsedQuery.data
 
+  const auth = await getAuthFromRequest(req)
   const container = await createRequestContainer()
   const rejection = await checkImageRequestBudget(req, auth, container)
   if (rejection) return rejection
@@ -135,7 +143,7 @@ async function readAttachmentImage(
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth
-  const findFilter: Record<string, unknown> = { id }
+  const findFilter: Record<string, unknown> = { id: parsedId.data }
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
     const scopedBranch: Record<string, unknown> = {}
     if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId
@@ -185,6 +193,28 @@ async function readAttachmentImage(
         : rendition.error
       return NextResponse.json({ error }, { status: rendition.status })
     }
+    // Deliberate thumbnail policy (#14672): skip access logging for resized
+    // thumbnail renditions (width/height specified) and public partitions to
+    // avoid noisy log spam on library/gallery page views (listing endpoints
+    // already record `read:list`). Authenticated full-resolution unresized reads
+    // of private images are logged so they cannot bypass the file download trail.
+    const isResizedThumbnail = width !== undefined || height !== undefined
+    if (!isResizedThumbnail && !partition.isPublic) {
+      await logCrudAccess({
+        container,
+        auth: scopedAuth,
+        request: req,
+        items: [attachment],
+        idField: 'id',
+        resourceKind: ATTACHMENT_AUDIT_RESOURCE_KIND,
+        organizationId: attachment.organizationId ?? scopedAuth?.orgId ?? null,
+        tenantId: attachment.tenantId ?? scopedAuth?.tenantId ?? null,
+        query: { id: attachment.id },
+        accessType: 'read:item',
+        fields: ['id', 'fileName', 'mimeType', 'fileSize', 'partitionCode', 'entityId', 'recordId'],
+      })
+    }
+
     const responseBody = new Uint8Array(rendition.buffer)
 
     return new NextResponse(responseBody, {
@@ -218,7 +248,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Serve image with optional resizing',
-      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
+      description: 'Returns an image attachment with optional on-the-fly resizing and cropping. Resized images are cached for performance. Private partitions require current attachments.view permission in addition to scope and owner policies, before cached images are read. Resized thumbnails (width/height specified) and public images intentionally skip access-log writes to avoid per-page thumbnail noise, while authenticated unresized private image reads are logged. Only works with image MIME types. Path parameter: {id} - Attachment UUID. Query parameters: ?width=N (1-4000 pixels), ?height=N (1-4000 pixels), ?cropType=cover|contain (resize behavior).',
       responses: [
         {
           status: 200,
