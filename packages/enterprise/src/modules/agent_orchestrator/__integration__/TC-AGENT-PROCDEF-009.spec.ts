@@ -94,6 +94,19 @@ async function readProcess(
   return body!.definition as ProcessDetail
 }
 
+async function readListedProcess(
+  request: Parameters<typeof apiRequest>[0],
+  token: string,
+  id: string,
+  headers: Record<string, string>,
+): Promise<{ name: string; workflow_id: string }> {
+  const response = await apiRequest(request, 'GET', `${DEFINITIONS}?id=${encodeURIComponent(id)}`, { token, headers })
+  expect(response.status(), 'process list must be readable').toBe(200)
+  const body = await readJsonSafe<{ items?: Array<{ name: string; workflow_id: string }> }>(response)
+  expect(body?.items, 'process list payload').toHaveLength(1)
+  return body!.items![0]
+}
+
 function selectedScopeHeaders(scope: { tenantId?: string; organizationId: string }): Record<string, string> {
   const cookies = [`om_selected_org=${encodeURIComponent(scope.organizationId)}`]
   if (scope.tenantId) cookies.unshift(`om_selected_tenant=${encodeURIComponent(scope.tenantId)}`)
@@ -587,8 +600,8 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
       expect(otherBind.status(), 'selected-org workflow can be bound by a non-superadmin').toBe(201)
       processId = (await readJsonSafe<{ id?: string }>(otherBind))?.id ?? null
       expect(processId).toBeTruthy()
-      const before = await readProcess(request, actor.token, processId!, actor.selectedOrgHeaders)
-      expect(before.workflowId).toBe(otherWorkflowKey)
+      const before = await readListedProcess(request, actor.token, processId!, actor.selectedOrgHeaders)
+      expect(before.workflow_id).toBe(otherWorkflowKey)
 
       const reboundHome = await apiRequest(request, 'PUT', DEFINITIONS, {
         token: actor.token,
@@ -602,8 +615,8 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
         },
       })
       expect(reboundHome.status(), 'rebinding to the home-org workflow from the selected organization is refused').toBe(400)
-      expect(await readProcess(request, actor.token, processId!, actor.selectedOrgHeaders)).toMatchObject({
-        workflowId: otherWorkflowKey,
+      expect(await readListedProcess(request, actor.token, processId!, actor.selectedOrgHeaders)).toMatchObject({
+        workflow_id: otherWorkflowKey,
       })
     } finally {
       await deleteDefinitionIfExists(request, actor.token, processId, actor.selectedOrgHeaders)
