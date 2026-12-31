@@ -218,7 +218,12 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     expect(lookupKey).toContain('filter:org-1')
     expect(lookupKey).toContain('super:0')
     expect(lookupKey).toContain('viewer:user-1')
+<<<<<<< HEAD
     expect(lookupKey).toMatch(/^customers:companies:detail:v3\|/)
+=======
+    expect(lookupKey).toMatch(/^customers:companies:detail:v5\|/)
+    expect(lookupKey).toContain('version:2026-04-10T08:00:00.000Z')
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     expect(lookupKey).toContain('mode:legacy')
 
     expect(storeOptions.ttl).toBe(60_000)
@@ -363,7 +368,7 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
   })
 
-  it('applies the base-currency fallback to a cached won total with one lookup', async () => {
+  it('only applies the base-currency fallback to the empty active pipeline', async () => {
     cacheEnabled = true
     const cachedPayload = {
       interactionMode: 'legacy',
@@ -379,7 +384,7 @@ describe('GET /api/customers/companies/[id] — detail cache (#3664)', () => {
     const kpis = (await response.json()).kpis
 
     expect(kpis.dealCurrency).toBe('USD')
-    expect(kpis.ltvCurrency).toBe('USD')
+    expect(kpis.ltvCurrency).toBeNull()
     expect(mockBaseCurrencyService.resolveBaseCurrency).toHaveBeenCalledTimes(1)
     expect(cachedPayload.kpis.ltvCurrency).toBeNull()
   })

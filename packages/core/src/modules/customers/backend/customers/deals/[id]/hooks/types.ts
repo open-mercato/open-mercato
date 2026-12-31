@@ -36,6 +36,11 @@ export type DealDetailPayload = {
     valueCurrency: string | null
     probability: number | null
     expectedCloseAt: string | null
+<<<<<<< HEAD
+=======
+    closedAt?: string | null
+    lastContactedAt?: string | null
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     ownerUserId: string | null
     createdByUserId?: string | null
     source: string | null
@@ -73,7 +78,9 @@ export type DealStatsPayload = {
   dealValue: number | null
   dealCurrency: string | null
   closureOutcome: 'won' | 'lost'
+  /** @deprecated Use actualClosedAt when present. earliest-removal=0.14.0 */
   closedAt: string
+  actualClosedAt?: string | null
   pipelineName: string | null
   dealsClosedThisPeriod: number
   salesCycleDays: number | null

@@ -73,6 +73,8 @@ export const dealListQuerySchema = z
     ownerUserId: stringOrStringArray.optional(),
     expectedCloseAtFrom: z.string().optional(),
     expectedCloseAtTo: z.string().optional(),
+    closedAtFrom: z.string().datetime({ offset: true }).optional(),
+    closedAtTo: z.string().datetime({ offset: true }).optional(),
     isStuck: booleanQueryParam,
     isOverdue: booleanQueryParam,
     needsAttention: booleanQueryParam,
@@ -483,6 +485,13 @@ export async function buildDealListFilters(
     filters.expected_close_at = range
   }
 
+  if (query.closedAtFrom || query.closedAtTo) {
+    filters.closed_at = {
+      ...(query.closedAtFrom ? { $gte: new Date(query.closedAtFrom) } : {}),
+      ...(query.closedAtTo ? { $lte: new Date(query.closedAtTo) } : {}),
+    }
+  }
+
   if (query.isOverdue && !query.needsAttention) {
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -614,8 +623,13 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   },
   enrichers: { entityId: 'customers.deal' },
   list: {
+<<<<<<< HEAD
     schema: dealListQuerySchema,
     cacheScope: () => 'deal-type-v1',
+=======
+    schema: ownerListQuerySchema,
+    cacheScope: (_query, ctx) => hidesDealAmount(ctx) ? 'deal-value-mode-v2:amount-hidden' : 'deal-value-mode-v2',
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     entityId: E.customers.customer_deal,
     fields: dealListFields,
     decorateCustomFields: {
@@ -628,6 +642,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       value: 'value_amount',
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
+      closedAt: 'closed_at',
       status: 'status',
       pipelineStage: 'pipeline_stage',
       pipelineId: 'pipeline_id',
@@ -852,10 +867,11 @@ const dealListItemSchema = z
     pipeline_stage: z.string().nullable().optional(),
     pipeline_id: z.string().uuid().nullable().optional(),
     pipeline_stage_id: z.string().uuid().nullable().optional(),
-    value_amount: z.number().nullable().optional(),
+    value_amount: z.union([z.string(), z.number()]).nullable().optional(),
     value_currency: z.string().nullable().optional(),
     probability: z.number().nullable().optional(),
     expected_close_at: z.string().nullable().optional(),
+    closed_at: z.string().datetime({ offset: true }).nullable().optional(),
     owner_user_id: z.string().uuid().nullable().optional(),
     created_by_user_id: z
       .string()

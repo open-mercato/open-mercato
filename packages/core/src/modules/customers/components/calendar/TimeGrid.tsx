@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { addDays } from 'date-fns/addDays'
+import { format } from 'date-fns/format'
 import { isSameDay } from 'date-fns/isSameDay'
 import { startOfDay } from 'date-fns/startOfDay'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -18,7 +19,7 @@ import {
   resolveMaxPackedColumns,
 } from '../../lib/calendar/layout'
 import { pluralCategory } from '../../lib/calendar/labels'
-import { getVisibleRange } from '../../lib/calendar/range'
+import { getVisibleRange, groupCalendarItemsByDay } from '../../lib/calendar/range'
 import {
   applyWeekendVisibility,
   buildDragRange,
@@ -96,23 +97,29 @@ function verticalGeometry(dayStartMs: number, startMs: number, endMs: number): {
 function buildDayColumn(
   dayStart: Date,
   items: CalendarItem[],
+  allDayItems: CalendarItem[],
   maxPackedColumns: number,
   usableWidthPx: number | null,
 ): DayColumnData {
   const dayEnd = addDays(dayStart, 1)
   const dayStartMs = dayStart.getTime()
   const dayEndMs = dayEnd.getTime()
+<<<<<<< HEAD
   const allDayItems: CalendarItem[] = []
+=======
+  const project = (start: Date, end: Date) => {
+    const from = start.getTime() === dayStartMs ? 0 : wallMinutes(start, timeZone)
+    const to = end.getTime() === dayEndMs ? HOURS_PER_DAY * 60 : wallMinutes(end, timeZone)
+    const elapsed = (end.getTime() - start.getTime()) / 60_000
+    return { start: new Date(from * 60_000), end: new Date(Math.min(HOURS_PER_DAY * 60, Math.max(to, from + elapsed)) * 60_000) }
+  }
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   const segments: Array<{ original: CalendarItem; start: Date; end: Date }> = []
 
   for (const item of items) {
     const startMs = item.start.getTime()
     const endMs = item.end.getTime()
     if (startMs >= dayEndMs || endMs <= dayStartMs) continue
-    if (item.allDay) {
-      allDayItems.push(item)
-      continue
-    }
     segments.push({
       original: item,
       start: startMs < dayStartMs ? dayStart : item.start,
@@ -120,9 +127,17 @@ function buildDayColumn(
     })
   }
 
+<<<<<<< HEAD
   allDayItems.sort((first, second) => first.start.getTime() - second.start.getTime())
 
   const clones = segments.map((segment) => ({ ...segment.original, start: segment.start, end: segment.end }))
+=======
+  const clones = segments.map((segment) => ({ ...segment.original, ...project(segment.start, segment.end) }))
+  const geometry = (start: Date, end: Date) => verticalGeometry(
+    start.getTime() / 60_000,
+    (end.getTime() - start.getTime()) / 60_000,
+  )
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   const originalByClone = new Map<CalendarItem, CalendarItem>()
   clones.forEach((clone, index) => originalByClone.set(clone, segments[index].original))
 
@@ -287,10 +302,20 @@ export function TimeGrid({
   const usableWidthPx = columnWidthPx == null ? null : columnWidthPx - BLOCK_INSET_PX * 2
   const maxPackedColumns = React.useMemo(() => resolveMaxPackedColumns(usableWidthPx), [usableWidthPx])
 
+<<<<<<< HEAD
   const dayColumns = React.useMemo(
     () => dayStarts.map((dayStart) => buildDayColumn(dayStart, items, maxPackedColumns, usableWidthPx)),
     [dayStarts, items, maxPackedColumns, usableWidthPx],
   )
+=======
+  const dayColumns = React.useMemo(() => {
+    const timed = items.filter((item) => !item.allDay)
+    const allDay = groupCalendarItemsByDay(items.filter((item) => item.allDay), timeZone, dayStarts)
+    return dayStarts.map((dayStart) => buildDayColumn(
+      dayStart, timed, allDay.get(format(dayStart, 'yyyy-MM-dd')) ?? [], maxPackedColumns, usableWidthPx, timeZone,
+    ))
+  }, [dayStarts, items, maxPackedColumns, usableWidthPx, timeZone])
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 
   const resolveJoinUrl = React.useCallback((location: string | null): string | null => {
     const trimmed = location?.trim() ?? ''

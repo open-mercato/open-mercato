@@ -8,7 +8,13 @@ import { isToday } from 'date-fns/isToday'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { Button } from '@open-mercato/ui/primitives/button'
+<<<<<<< HEAD
 import { getVisibleRange } from '../../lib/calendar/range'
+=======
+import { useDateLocaleSettings, useDisplayTimeZone, useWeekStartsOn } from '@open-mercato/ui/primitives/date-locale-settings'
+import type { FirstDayOfWeek } from '@open-mercato/shared/lib/date-locale/types'
+import { getVisibleRange, groupCalendarItemsByDay } from '../../lib/calendar/range'
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 import { eventDisplayTitle } from '../../lib/calendar/labels'
 import { formatTimeRangeLabel } from '../../lib/calendar/format'
 import { readableTypeColor } from './EventBlock'
@@ -45,6 +51,7 @@ function buildWeeks(anchor: Date): Date[][] {
   return weeks
 }
 
+<<<<<<< HEAD
 function groupItemsByDay(items: CalendarItem[]): Map<string, CalendarItem[]> {
   const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
   const byDay = new Map<string, CalendarItem[]>()
@@ -57,6 +64,8 @@ function groupItemsByDay(items: CalendarItem[]): Map<string, CalendarItem[]> {
   return byDay
 }
 
+=======
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 function MonthPill({ item, onItemClick, conflictDescription }: { item: CalendarItem; onItemClick: (item: CalendarItem) => void; conflictDescription?: string }) {
   const t = useT()
   const locale = useLocale()
@@ -199,8 +208,15 @@ function MonthDayCell({
 export function MonthGrid({ anchor, items, onItemClick, onDayOpen, conflictDescriptions }: MonthGridProps) {
   const t = useT()
   const locale = useLocale()
+<<<<<<< HEAD
   const weeks = React.useMemo(() => buildWeeks(anchor), [anchor])
   const itemsByDay = React.useMemo(() => groupItemsByDay(items), [items])
+=======
+  const timeZone = useDisplayTimeZone()
+  const weekStartsOn = useWeekStartsOn()
+  const weeks = React.useMemo(() => buildWeeks(anchor, weekStartsOn), [anchor, weekStartsOn])
+  const itemsByDay = React.useMemo(() => groupCalendarItemsByDay(items, timeZone, weeks.flat()), [items, timeZone, weeks])
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden border border-border bg-background">
       <div className="flex h-9 w-full shrink-0 border-b border-border">

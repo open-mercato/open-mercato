@@ -4,6 +4,11 @@ const events = [
   { id: 'customer_accounts.user.created', label: 'Customer User Created', entity: 'user', category: 'crud', clientBroadcast: true },
   { id: 'customer_accounts.user.updated', label: 'Customer User Updated', entity: 'user', category: 'crud', portalBroadcast: true },
   { id: 'customer_accounts.user.deleted', label: 'Customer User Deleted', entity: 'user', category: 'crud' },
+<<<<<<< HEAD
+=======
+  { id: 'customer_accounts.user.crm_link_ambiguous', label: 'Multiple CRM People Match Customer User', entity: 'user', category: 'lifecycle' },
+  { id: 'customer_accounts.user.email_changed', label: 'Customer User Email Changed', entity: 'user', category: 'lifecycle' },
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   { id: 'customer_accounts.user.locked', label: 'Customer User Locked', entity: 'user', category: 'lifecycle', portalBroadcast: true },
   { id: 'customer_accounts.user.unlocked', label: 'Customer User Unlocked', entity: 'user', category: 'lifecycle', portalBroadcast: true },
   { id: 'customer_accounts.login.success', label: 'Customer Login Successful', category: 'lifecycle' },

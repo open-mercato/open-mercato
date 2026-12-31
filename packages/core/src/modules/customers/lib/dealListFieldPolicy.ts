@@ -24,6 +24,7 @@ export const dealListFields = [
   'value_currency',
   'probability',
   'expected_close_at',
+  'closed_at',
   'owner_user_id',
   'created_by_user_id',
   'source',

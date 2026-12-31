@@ -40,6 +40,7 @@ export type PersonEmailMessage = {
    * read someone else's outbound mail, direction alone is not the author either.
    */
   authoredByViewer: boolean
+  delivery?: { userChannelId: string; retryScheduled: boolean; deliveryFailureId: string | null }
   /** Display label of the sending colleague; null for the viewer's own mail and for inbound. */
   authorName: string | null
   to: string[]
@@ -133,6 +134,118 @@ function truncate(value: string | null): string | null {
   return `${collapsed.slice(0, PREVIEW_LENGTH - 1)}…`
 }
 
+<<<<<<< HEAD
+=======
+export type EmailThreadLinkContext = { occurredAt: Date | null; authorUserId: string | null }
+
+export type EmailThreadMessageEntry = {
+  message: PersonEmailMessage
+  threadKey: string
+  /** Author of an outbound message, not viewer-relative. Always null for inbound mail. */
+  authorUserId: string | null
+}
+
+export type BuildThreadMessageDtosOptions = {
+  messageById: ReadonlyMap<string, JsonRecord>
+  personId?: string
+  linkContextById: ReadonlyMap<string, EmailThreadLinkContext>
+  viewerUserId: string | null
+  authorNames: ReadonlyMap<string, string>
+}
+
+/**
+ * Turns already-chosen channel links into per-message DTOs, one per message.
+ * Shared by the Emails tab and the thread summary so both read a message the
+ * same way.
+ */
+export function buildThreadMessageDtos(
+  links: ReadonlyArray<JsonRecord>,
+  opts: BuildThreadMessageDtosOptions,
+): EmailThreadMessageEntry[] {
+  const entries: EmailThreadMessageEntry[] = []
+  // A "send separately" message has one link per recipient; one Person shows it once.
+  const renderedMessageIds = new Set<string>()
+  for (const link of links) {
+    const linkId = typeof link.id === 'string' ? (link.id as string) : null
+    if (!linkId) continue
+    const linkMessageId = typeof link.messageId === 'string' ? (link.messageId as string) : null
+    if (linkMessageId) {
+      if (renderedMessageIds.has(linkMessageId)) continue
+      renderedMessageIds.add(linkMessageId)
+    }
+    const direction: EmailThreadDirection = link.direction === 'outbound' ? 'outbound' : 'inbound'
+    // `authorUserId` on the interaction is the MAILBOX OWNER, which on an
+    // inbound message is the recipient, not the sender — so authorship is an
+    // outbound-only notion. Inbound senders are named by the `from` header.
+    const authorUserId = direction === 'outbound' ? opts.linkContextById.get(linkId)?.authorUserId ?? null : null
+    const authoredByViewer = !!opts.viewerUserId && !!authorUserId && authorUserId === opts.viewerUserId
+    const providerKey = typeof link.providerKey === 'string' ? (link.providerKey as string) : null
+    const payload = (link.channelPayload ?? null) as JsonRecord | null
+    const meta = (link.channelMetadata ?? null) as JsonRecord | null
+    const messageId = typeof link.messageId === 'string' ? (link.messageId as string) : null
+    const message = messageId ? opts.messageById.get(messageId) ?? null : null
+    const retryScheduled = link.deliveryStatus === 'pending'
+    const deliveryFailureId = typeof meta?.deliveryFailureId === 'string' ? meta.deliveryFailureId : null
+    const delivery = authoredByViewer && opts.personId && meta?.crmPersonId === opts.personId &&
+      message?.senderUserId === opts.viewerUserId && typeof message?.sourceEntityId === 'string' &&
+      (retryScheduled || deliveryFailureId)
+      ? { userChannelId: message.sourceEntityId, retryScheduled, deliveryFailureId }
+      : null
+
+    // Outbound addresses live in channelMetadata; inbound in channelPayload.
+    // Prefer the direction-appropriate source, fall back to the other.
+    const primary = direction === 'outbound' ? meta : payload
+    const secondary = direction === 'outbound' ? payload : meta
+    const fromList = extractAddresses(primary?.from ?? secondary?.from)
+    const toList = extractAddresses(primary?.to ?? secondary?.to)
+    const ccList = extractAddresses(primary?.cc ?? secondary?.cc)
+
+    const subject = firstString(
+      primary?.subject,
+      secondary?.subject,
+      typeof message?.subject === 'string' ? message.subject : null,
+    )
+    const bodyText = firstString(
+      direction === 'outbound' ? meta?.bodyText : payload?.text,
+      direction === 'outbound' ? payload?.text : meta?.bodyText,
+      typeof message?.body === 'string' ? message.body : null,
+    )
+
+    const messageSentAt = message?.sentAt instanceof Date || typeof message?.sentAt === 'string'
+      ? new Date(message.sentAt)
+      : null
+    const sentAt = messageSentAt && !Number.isNaN(messageSentAt.getTime())
+      ? messageSentAt.toISOString()
+      : null
+
+    const threadKey =
+      (typeof message?.threadId === 'string' && message.threadId ? message.threadId : null) ??
+      (messageId ? `message:${messageId}` : `link:${linkId}`)
+
+    const dto: PersonEmailMessage = {
+      id: linkId,
+      messageId,
+      rfcMessageId: firstString(primary?.messageId, secondary?.messageId),
+      references: toStringArray(primary?.references, secondary?.references),
+      direction,
+      fromName: fromList[0]?.name ?? null,
+      fromEmail: fromList[0]?.email ?? null,
+      authoredByViewer,
+      ...(delivery ? { delivery } : {}),
+      authorName: authoredByViewer ? null : authorUserId ? opts.authorNames.get(authorUserId) ?? null : null,
+      to: toList.map((a) => a.email),
+      cc: ccList.map((a) => a.email),
+      subject,
+      bodyText,
+      sentAt,
+      providerKey,
+    }
+    entries.push({ message: dto, threadKey, authorUserId })
+  }
+  return entries
+}
+
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 /**
  * Builds the per-Person email-thread read model. Pure data assembly — callers
  * are responsible for auth and scoping (tenantId/organizationId required).
@@ -271,6 +384,7 @@ export async function buildPersonEmailThreads(
   // ── (4) Build per-message DTOs grouped by thread ────────────────────────
   const threadsByKey = new Map<string, PersonEmailThread>()
 
+<<<<<<< HEAD
   for (const link of links) {
     const linkId = typeof link.id === 'string' ? (link.id as string) : null
     if (!linkId) continue
@@ -334,6 +448,16 @@ export async function buildPersonEmailThreads(
       providerKey,
     }
 
+=======
+  const entries = buildThreadMessageDtos(links, {
+    messageById,
+    personId,
+    linkContextById: linkIdByInteraction,
+    viewerUserId,
+    authorNames,
+  })
+  for (const { message: dto, threadKey } of entries) {
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     const existing = threadsByKey.get(threadKey)
     if (existing) {
       existing.messages.push(dto)

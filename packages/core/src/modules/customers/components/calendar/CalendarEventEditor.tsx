@@ -27,7 +27,6 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { E } from '#generated/entities.ids.generated'
 import {
-  buildRecurrenceRule,
   buildInteractionPayload,
   computeDurationMinutes,
   createDefaultFormState,
@@ -530,6 +529,13 @@ export function CalendarEventEditor({
       else if (!(form.allDay && config.hasAllDay ? calendarDayStartInstant(form.date, timezone) : calendarWallTimeToInstant(form.date, startTime, timezone))) {
         fieldErrors[form.allDay && config.hasAllDay ? 'date' : 'startTime'] = t('customers.calendar.editor.validation.timezoneGap', 'This local time does not exist in the selected time zone')
       }
+      if (config.hasEnd && form.allDay && config.hasAllDay && isCalendarTimezone(timezone)) {
+        if (!calendarDayEndInstant(form.endDate, timezone)) {
+          fieldErrors.ends = t('customers.calendar.editor.validation.timezoneGap')
+        } else if (form.endDate < form.date) {
+          fieldErrors.ends = t('customers.calendar.editor.validation.endsBeforeStarts')
+        }
+      }
       if (config.hasEnd && !form.allDay && isCalendarTimezone(timezone) && !calendarWallTimeToInstant(form.endDate, form.endTime, timezone)) {
         fieldErrors.ends = t('customers.calendar.editor.validation.timezoneGap', 'This local time does not exist in the selected time zone')
       }
@@ -564,10 +570,12 @@ export function CalendarEventEditor({
           config,
           mode,
           id: item?.id,
+          initialState: isEdit ? formStateOfValues(initialValues) : undefined,
           resourcesEnabled: resourcesEnabled === true,
           staffEnabled: staffEnabled !== false,
         })
         payload.enforceSelectableType = true
+<<<<<<< HEAD
         const applicable = definition.behavior.fields
         const time = form.allDay && applicable.allDay ? '00:00' : form.startTime
         payload.time = time
@@ -598,6 +606,9 @@ export function CalendarEventEditor({
         if (applicable.priority) payload.priority = form.priority === 'low' ? 10 : form.priority === 'high' ? 90 : 50
         else delete payload.priority
         if (!applicable.resources) delete payload.linkedEntities
+=======
+        if (!definition.behavior.fields.resources) delete payload.linkedEntities
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
         const custom = collectCustomFieldValues(projectCalendarCustomValues(values, customFields.definitions), {
           transform: (value) => normalizeCustomFieldSubmitValue(value),
         })
@@ -656,7 +667,11 @@ export function CalendarEventEditor({
         setSaving(false)
       }
     },
+<<<<<<< HEAD
     [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, confirm, initialTypeKey, initialValues.allDay, initialValues.timezone, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
+=======
+    [catalogItems, catalogStatus, customFields.status, customFields.definitions, customFields.allDefinitions, injectionWidgets.loading, injectionWidgets.error, editorWidgetsLoading, confirm, initialTypeKey, initialValues, isEdit, item, mode, onOpenChange, onSaved, resourcesEnabled, staffEnabled, t],
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   )
 
   const groups = React.useMemo<CrudFormGroup[]>(
@@ -700,7 +715,11 @@ export function CalendarEventEditor({
     disabled: saving || customFields.status !== 'ready' || injectionWidgets.loading || !!injectionWidgets.error || catalog.status !== 'ready' || (mode === 'create' && !canCreateType),
   })
 
-  const dialogTitle = isEdit ? t('customers.calendar.editor.title.edit', 'Edit event') : t('customers.calendar.editor.title.create', 'New event')
+  const dialogTitle = !isEdit
+    ? t('customers.calendar.editor.title.create', 'New event')
+    : item?.raw.recurrenceRule
+      ? t('customers.calendar.editor.title.editSeries')
+      : t('customers.calendar.editor.title.edit', 'Edit event')
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (nextOpen) onOpenChange(true); else void requestClose() }}>

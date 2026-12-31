@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { config as loadEnv } from 'dotenv'
 import { expect, test } from '@playwright/test';
@@ -241,6 +242,12 @@ test.describe('TC-CRM-EMAIL-001: outbound compose → subscriber → cross-user 
           typeof interaction.externalMessageId === 'string' && interaction.externalMessageId.length > 0,
           'externalMessageId must be a non-null string (the MessageChannelLink id)',
         ).toBe(true);
+
+        const retry = { userChannelId: channelId, retryMessageId: composeBody?.messageId, deliveryFailureId: randomUUID() }
+        const deliveredRetry = await apiRequest(request, 'POST', emailPath, { token: userAToken, data: retry })
+        expect(deliveredRetry.status(), 'An accepted recipient cannot be retried').toBe(409)
+        const nonOwnerRetry = await apiRequest(request, 'POST', emailPath, { token: userBToken, data: retry })
+        expect(nonOwnerRetry.status(), 'Only the original sender may retry').toBe(403)
 
         // ── Assertion 2: User B sees 0 interactions (visibility filter) ─────
         const userBResp = await apiRequest(

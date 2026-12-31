@@ -10,6 +10,11 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { Avatar } from '@open-mercato/ui/primitives/avatar'
 import { Button } from '@open-mercato/ui/primitives/button'
+<<<<<<< HEAD
+=======
+import { useDateLocaleSettings, useDisplayTimeZone } from '@open-mercato/ui/primitives/date-locale-settings'
+import { groupCalendarItemsByDay } from '../../lib/calendar/range'
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 import { eventDisplayTitle, pluralCategory } from '../../lib/calendar/labels'
 import { formatTimeLabel, formatTimeRangeLabel } from '../../lib/calendar/format'
 import type { AgendaListProps, CalendarCategory, CalendarItem } from './types'
@@ -59,6 +64,7 @@ function participantLabel(participant: CalendarItem['participants'][number]): st
   return participant.name ?? participant.email ?? participant.userId ?? ''
 }
 
+<<<<<<< HEAD
 function buildDayGroups(anchor: Date, horizonDays: number, items: CalendarItem[]): AgendaDayGroup[] {
   const sorted = [...items].sort((first, second) => first.start.getTime() - second.start.getTime())
   const byDay = new Map<string, CalendarItem[]>()
@@ -68,10 +74,14 @@ function buildDayGroups(anchor: Date, horizonDays: number, items: CalendarItem[]
     if (bucket) bucket.push(item)
     else byDay.set(key, [item])
   }
+=======
+function buildDayGroups(anchor: Date, horizonDays: number, items: CalendarItem[], timeZone: string): AgendaDayGroup[] {
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   const firstDay = startOfDay(anchor)
+  const days = Array.from({ length: horizonDays + 1 }, (_, index) => addDays(firstDay, index))
+  const byDay = groupCalendarItemsByDay(items, timeZone, days)
   const groups: AgendaDayGroup[] = []
-  for (let offset = 0; offset <= horizonDays; offset += 1) {
-    const day = addDays(firstDay, offset)
+  for (const day of days) {
     const dayItems = byDay.get(dayKeyOf(day))
     if (dayItems && dayItems.length > 0) groups.push({ date: day, items: dayItems })
   }

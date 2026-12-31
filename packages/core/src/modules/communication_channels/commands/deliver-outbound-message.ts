@@ -383,9 +383,15 @@ const deliverOutboundMessageCommand: CommandHandler<
     if (!adapter) {
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
       const error = 'email_delivery_disabled'
+<<<<<<< HEAD
       link.deliveryStatus = 'failed'
       link.channelMetadata = {
+=======
+      const deliveryFailureId = participants.length ? randomUUID() : undefined
+      const disabledMetadata = {
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
         ...previousMetadata,
+        deliveryFailureId,
         lastError: error,
         lastErrorAt: new Date().toISOString(),
         transient: false,
@@ -407,6 +413,8 @@ const deliverOutboundMessageCommand: CommandHandler<
           channelId: channel.id,
           channelType: channel.channelType,
           status: null,
+          retryScheduled: false,
+          deliveryFailureId,
           ...dscope,
         },
         { persistent: true },
@@ -644,6 +652,163 @@ const deliverOutboundMessageCommand: CommandHandler<
             capabilities: adapter.capabilities,
           })
         : undefined
+<<<<<<< HEAD
+=======
+      // Authoritative delivery-time outbound policy check (fresh DB state,
+      // immediately before converting/sending to the external provider).
+      const storedRequiredPolicyIds = Array.isArray(baseMetadata.outboundRequiredPolicyIds)
+        ? baseMetadata.outboundRequiredPolicyIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0,
+          )
+        : []
+      if (hasOutboundPoliciesToEvaluate(storedRequiredPolicyIds)) {
+        const readEmailList = (value: unknown): string[] =>
+          Array.isArray(value)
+            ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+            : typeof value === 'string' && value.trim().length > 0
+              ? [value]
+              : []
+        const toList = readEmailList(baseMetadata.to)
+        const ccList = readEmailList(baseMetadata.cc)
+        const bccList = readEmailList(baseMetadata.bcc)
+        const effectiveTo =
+          toList.length > 0
+            ? toList
+            : channel.channelType === 'email' && typeof message.externalEmail === 'string' && message.externalEmail.trim().length > 0
+              ? [message.externalEmail]
+              : []
+
+        const storedPolicyContext =
+          baseMetadata.outboundPolicyContext && typeof baseMetadata.outboundPolicyContext === 'object'
+            ? (baseMetadata.outboundPolicyContext as Partial<OutboundPolicyContext>)
+            : null
+        const personIdSet = new Set<string>()
+        const addPersonId = (candidate: unknown) => {
+          if (typeof candidate === 'string' && candidate.trim().length > 0) {
+            personIdSet.add(candidate.trim())
+          }
+        }
+        addPersonId(baseMetadata.crmPersonId)
+        addPersonId(storedPolicyContext?.personId)
+        if (Array.isArray(storedPolicyContext?.personIds)) {
+          for (const pid of storedPolicyContext.personIds) addPersonId(pid)
+        }
+
+        const conversation = await findOneWithDecryption(
+          em,
+          ExternalConversation,
+          {
+            id: mapping.externalConversationId,
+            tenantId: input.scope.tenantId,
+            organizationId: input.scope.organizationId ?? null,
+          },
+          undefined,
+          dscope,
+        )
+        addPersonId(conversation?.contactPersonId)
+
+        const messageObjects = await em.find(MessageObject, { messageId: message.id })
+        const policyDecision = await evaluateOutboundPolicies({
+          tenantId: input.scope.tenantId,
+          organizationId: input.scope.organizationId ?? null,
+          messageId: message.id,
+          channel: channel.channelType,
+          recipients: normalizeOutboundRecipients(participantRouting ?? { to: effectiveTo, cc: ccList, bcc: bccList }),
+          requiredPolicyIds: storedRequiredPolicyIds,
+          policyContext: {
+            version: 1,
+            channel: channel.channelType,
+            personIds: Array.from(personIdSet),
+            objects: messageObjects.map((obj) => ({
+              entityModule: obj.entityModule,
+              entityType: obj.entityType,
+              entityId: obj.entityId,
+            })),
+          },
+          container: ctx.container,
+        })
+        if (!policyDecision.allowed) {
+          const reasonCode =
+            policyDecision.reasonCode === 'ALLOWED' ? 'POLICY_UNAVAILABLE' : policyDecision.reasonCode
+          const denialMessage = policyDecision.errorMessage ?? defaultOutboundDenialMessage(reasonCode)
+          const { lastErrorMetadata: _ignoredErrorMeta, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
+          const deniedMetadata = {
+            ...previousMetadata,
+            deliveryFailureId: participants.length ? randomUUID() : undefined,
+            lastError: denialMessage,
+            lastErrorAt: new Date().toISOString(),
+            transient: false,
+            requiresReauth: false,
+            policyDenied: true,
+            policyReasonCode: reasonCode,
+            policyDecisionRefs: policyDecision.decisionRefs,
+          }
+          const denialRecorded = await recordClaimedDeliveryFailure(em, {
+            linkId: link.id,
+            scope: dscope,
+            claimToken: activeClaimToken,
+            metadata: deniedMetadata,
+          })
+          if (!denialRecorded) {
+            return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+          }
+          link.deliveryStatus = 'failed'
+          link.channelMetadata = deniedMetadata
+          if (participants.length) {
+            await settleExternalParticipants(em, participantScope, {
+              failed: participants.map(({ id }) => ({ id, error: denialMessage })),
+            }, { claimedUntil })
+            await recordExternalDeliverySummary(em, participantScope, { error: denialMessage })
+          }
+
+          try {
+            await integrationLog?.warn?.({
+              integrationId: `channel_${channel.providerKey}`,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+              channelId: channel.id,
+              messageId: message.id,
+              transient: false,
+              reasonCode,
+              message: denialMessage,
+            })
+          } catch {
+            // best-effort logging
+          }
+
+          await emitCommunicationChannelsEvent(
+            'communication_channels.message.delivery_failed',
+            {
+              messageId: message.id,
+              channelLinkId: link.id,
+              conversationId: mapping.externalConversationId,
+              channelId: channel.id,
+              providerKey: channel.providerKey,
+              channelType: channel.channelType,
+              transient: false,
+              retryScheduled: false,
+              deliveryFailureId: deniedMetadata.deliveryFailureId,
+              error: denialMessage,
+              status: 409,
+              tenantId: input.scope.tenantId,
+              organizationId: input.scope.organizationId ?? null,
+            },
+            { persistent: true },
+          )
+
+          return {
+            status: 'failed',
+            messageId: message.id,
+            channelLinkId: link.id,
+            providerKey: channel.providerKey,
+            error: denialMessage,
+            transient: false,
+            requiresReauth: false,
+          }
+        }
+      }
+
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
       converted = await adapter.convertOutbound({
         body: outboundBody,
         bodyFormat: outboundBodyFormat,
@@ -707,12 +872,51 @@ const deliverOutboundMessageCommand: CommandHandler<
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
+<<<<<<< HEAD
+=======
+      const providerRetryAt = (sendErr as { retryAt?: unknown } | null)?.retryAt
+      const retryAt = providerRetryAt instanceof Date && Number.isFinite(providerRetryAt.getTime()) ? providerRetryAt : undefined
+      let settlement: ExternalParticipantSettlement | null = null
+      if (participants.length > 0) {
+        const rejected = addressSet(failedSendResult?.metadata?.rejected)
+        const temporary = failedSendResult?.metadata?.rejectedTransient
+        if (Array.isArray(temporary) && participants.every((participant) => rejected.has(participant.email.trim().toLowerCase()))) {
+          settlement = planRejectedParticipants(participants, {
+            error: classification.message,
+            transientAddresses: addressSet(temporary),
+            messageSentAt: message.sentAt ?? null,
+            retryAt,
+            delayMs: input.transientRetryDelayMs,
+          })
+        } else {
+          settlement = planParticipantFailure(participants.map((participant) => participant.id), {
+            error: classification.message,
+            transient: classification.transient,
+            requiresReauth,
+            forcedRefresh: Boolean(input.forceCredentialRefresh),
+            messageSentAt: message.sentAt ?? null,
+            retryAt,
+            delayMs: input.transientRetryDelayMs,
+          })
+        }
+      }
+      const retries = settlement?.retry ?? []
+      const retryScheduled = settlement
+        ? retries.length > 0
+        : (requiresReauth && !input.forceCredentialRefresh) || (classification.transient && input.transientRetryDelayMs != null)
+      const nextDeliveryStatus: 'pending' | 'failed' = retries.length > 0 ? 'pending' : 'failed'
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
       const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
       const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
       const nextFailureMetadata = {
         ...previousMetadata,
+<<<<<<< HEAD
         ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
+=======
+        ...(settlement && !retryScheduled ? { deliveryFailureId: randomUUID() } : {}),
+        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitTransportDetails(failedSendResult.metadata) } : {}),
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
         ...(externalMessageId ? { externalMessageId } : {}),
         ...(messageId ? { messageId } : {}),
         lastError: classification.message,
@@ -782,6 +986,9 @@ const deliverOutboundMessageCommand: CommandHandler<
           providerKey: channel.providerKey,
           channelType: channel.channelType,
           transient: classification.transient,
+          retryScheduled,
+          deliveryFailureId: retryScheduled ? undefined : nextFailureMetadata.deliveryFailureId,
+          partial: Boolean(link.externalMessageId),
           error: classification.message,
           status: classification.status ?? null,
           tenantId: input.scope.tenantId,
@@ -848,9 +1055,26 @@ function applyAcceptedDelivery(
   if (channel.status === 'requires_reauth' || channel.status === 'error') {
     channel.status = 'connected'
   }
+<<<<<<< HEAD
   const { providerConversationId, providerMessageId } = receipt
   link.deliveryStatus = receipt.status
   link.externalMessageId = externalRowId
+=======
+  const { providerConversationId, providerMessageId, participants } = receipt
+  const previousDelivery = link.externalMessageId ? link.channelMetadata : null
+  link.deliveryStatus = receipt.status
+  link.externalMessageId = externalRowId
+  // The actual per-link to/cc stay on the link as a snapshot for the CRM
+  // enricher (`toAddresses`/`ccAddresses`); bcc is never written back.
+  const deliveredMetadata: Record<string, unknown> = {
+    ...omitDeliveryClaim(link.channelMetadata ?? undefined),
+    ...omitTransportDetails(convertedMetadata),
+    ...(participants ? { to: previousDelivery?.to ?? participants.to, cc: previousDelivery?.cc ?? participants.cc } : {}),
+    ...(participants?.failed.length ? { deliveryFailureId: externalRowId } : {}),
+  }
+  delete deliveredMetadata.lastErrorMetadata
+  if (participants) delete deliveredMetadata.bcc
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
   link.channelMetadata = {
     ...omitDeliveryClaim(link.channelMetadata ?? undefined),
     ...omitRawMessage(convertedMetadata),
@@ -1127,6 +1351,8 @@ async function persistAcceptedDelivery(
         providerKey: channel.providerKey,
         channelType: channel.channelType,
         direction: 'outbound',
+        retryScheduled: receipt.status === 'pending',
+        deliveryFailureId: participants?.failed.length ? deliveredExternalRowId : link.channelMetadata?.deliveryFailureId,
         // #6095: same contract as the inbound path — the send time travels on
         // the event so consumers (the customers timeline) date their rows
         // from it instead of reading the ExternalMessage row across the

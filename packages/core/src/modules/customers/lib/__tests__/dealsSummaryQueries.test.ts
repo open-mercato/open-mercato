@@ -73,9 +73,33 @@ describe('loadDealsSummaryQueryRows', () => {
       seriesStart: new Date('2025-09-01T00:00:00.000Z'),
     })
 
+<<<<<<< HEAD
     expect(executeMock).toHaveBeenCalledTimes(8)
     for (const queryIndex of [0, 1]) {
       expect(normalizedSql(executeMock.mock.calls[queryIndex])).toContain('status IN (?,?) AND closure_outcome IS NULL')
+=======
+    expect(executeMock).toHaveBeenCalledTimes(5)
+    expect(peak).toBe(2)
+    const [pipeline, outcomes, monthly, inflow, attention] = executeMock.mock.calls
+    expect(normalizedSql(pipeline)).toContain('status IN (?,?) AND closure_outcome IS NULL')
+    expect(normalizedSql(pipeline)).toContain('GROUPING(pipeline_stage) = 1 AS is_inflow')
+    expect(pipeline[1].slice(4)).toEqual([tenantId, organizationId, otherOrganizationId, 'open', 'in_progress'])
+    expect(result.openRows).toMatchObject([{ stage: null, owner_user_id: null, count: '2' }])
+    expect(result.inflowRows).toMatchObject([{ current_count: '1' }])
+    expect(normalizedSql(inflow)).toContain("date_trunc('month', created_at")
+    expect(normalizedSql(inflow)).not.toContain('closure_outcome')
+    expect(normalizedSql(inflow)).not.toContain('status')
+    expect(inflow[1]).toEqual([tenantId, organizationId, otherOrganizationId, '2025-09-01T00:00:00.000Z'])
+    expect(normalizedSql(monthly)).toContain("date_trunc('month', closed_at")
+    expect(normalizedSql(outcomes)).toContain('closed_at >= ? AND closed_at < ? AS in_current')
+    expect(outcomes[1].slice(-2)).toEqual([previousQuarter.start.toISOString(), currentQuarter.end.toISOString()])
+    for (const call of [outcomes, monthly]) {
+      expect(normalizedSql(call)).not.toContain('updated_at')
+      expect(normalizedSql(call)).toContain("closure_outcome = 'won' OR (closure_outcome IS NULL AND LOWER(BTRIM(status,")
+      expect(normalizedSql(call)).toContain("closure_outcome = 'lost' OR (closure_outcome IS NULL AND LOWER(BTRIM(status,")
+      expect(normalizedSql(call)).toContain('GROUPING SETS ((organization_id, currency), ())')
+      expect(normalizedSql(call)).toContain('HAVING GROUPING(organization_id) = 1 OR BOOL_OR(is_won)')
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
     }
     // calls[5] / calls[6] are the monthly inflow and won series behind the metric tabs.
     expect(normalizedSql(executeMock.mock.calls[5])).toContain("date_trunc('month', created_at")
@@ -129,4 +153,57 @@ describe('loadDealsSummaryQueryRows', () => {
     ).rejects.toThrow('[internal] Deals summary query requires an organization scope')
     expect(executeMock).not.toHaveBeenCalled()
   })
+<<<<<<< HEAD
+=======
+
+  it('binds configured outcomes in quarterly and monthly metrics without widening open metrics', async () => {
+    const executeMock = jest.fn().mockResolvedValue([])
+    const em = { getConnection: () => ({ execute: executeMock }) } as unknown as CoreEntityManager
+    const configuredWon = "signed' OR 1=1 --"
+
+    await loadDealsSummaryQueryRows({
+      em,
+      tenantId,
+      organizationIds: [organizationId],
+      currentQuarter,
+      previousQuarter,
+      seriesStart: new Date('2025-09-01T00:00:00.000Z'),
+      vocabulary: { won: [configuredWon, 'Accepted'], lost: ['Declined'], closed: ['Archived'] },
+    })
+
+    const wonAliases = [configuredWon.toLowerCase(), 'accepted', 'win', 'won']
+    const lostAliases = ['declined', 'lost', 'loose']
+    const [pipeline, outcomes, monthly, inflow, attention] = executeMock.mock.calls
+    expect(outcomes[1]).toEqual([
+      currentQuarter.start.toISOString(), currentQuarter.end.toISOString(),
+      previousQuarter.start.toISOString(), previousQuarter.end.toISOString(),
+      ...wonAliases, ...lostAliases, tenantId, organizationId,
+      previousQuarter.start.toISOString(), currentQuarter.end.toISOString(),
+    ])
+    expect(monthly[1]).toEqual([
+      ...wonAliases, ...lostAliases, tenantId, organizationId, '2025-09-01T00:00:00.000Z',
+    ])
+    expect(normalizedSql(outcomes)).toContain('closed_at >= ? AND closed_at < ? AS in_current')
+    expect(outcomes[1].slice(-2)).toEqual([previousQuarter.start.toISOString(), currentQuarter.end.toISOString()])
+    for (const call of [outcomes, monthly]) {
+      expect(normalizedSql(call)).not.toContain('updated_at')
+      expect(normalizedSql(call)).toContain('LOWER(BTRIM(status,')
+      expect(normalizedSql(call)).toContain("IN (?,?,?,?))")
+      expect(normalizedSql(call)).toContain("IN (?,?,?))")
+    }
+    for (const queryCall of executeMock.mock.calls) {
+      const sql = normalizedSql(queryCall)
+      const values = queryCall[1] as string[]
+      expect(sql).not.toContain(configuredWon)
+      expect(sql).not.toContain('Declined')
+      expect(sql).toContain('customer_deals.tenant_id = ? AND customer_deals.organization_id IN (?) AND customer_deals.deleted_at IS NULL')
+      expect((sql.match(/\?/g) ?? []).length).toBe(values.length)
+      expect(values).toEqual(expect.arrayContaining([tenantId, organizationId]))
+    }
+    expect(pipeline[1].slice(4)).toEqual([tenantId, organizationId, 'open', 'in_progress'])
+    expect(inflow[1]).toEqual([tenantId, organizationId, '2025-09-01T00:00:00.000Z'])
+    expect(attention[1]).toEqual([tenantId, organizationId, expect.any(String)])
+    expect(normalizedSql(attention)).toContain('MAX(transitioned_at)')
+  })
+>>>>>>> 9ed97d9330 (fix(customers): preserve CRM links, deal history, calendar events and quote recipients (#14379))
 })
