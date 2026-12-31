@@ -63,11 +63,13 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
 
   let orgAId: string | null = null
   let orgBId: string | null = null
+  let companionRoleId: string | null = null
   let orgBSecRoleId: string | null = null
   let unrestrictedSecRoleId: string | null = null
   let targetOrgARoleId: string | null = null
   let targetOrgBRoleId: string | null = null
   let crossOrgAdminUserId: string | null = null
+  let mixedRoleAdminUserId: string | null = null
   let unrestrictedAdminUserId: string | null = null
   let userInOrgAId: string | null = null
   let userInOrgBId: string | null = null
@@ -76,6 +78,14 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
   try {
     orgAId = await createOrganizationFixture(request, superadminToken, { name: `qa-sec-029-orga-${stamp}`, tenantId })
     orgBId = await createOrganizationFixture(request, superadminToken, { name: `qa-sec-029-orgb-${stamp}`, tenantId })
+
+    const companionRoleName = `qa-sec-029-companion-${stamp}`
+    companionRoleId = await createRoleFixture(request, superadminToken, { name: companionRoleName, tenantId })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: companionRoleId,
+      features: ['dashboards.view'],
+      organizations: null,
+    })
 
     const orgBSecRoleName = `qa-sec-029-orgb-sec-${stamp}`
     orgBSecRoleId = await createRoleFixture(request, superadminToken, { name: orgBSecRoleName, tenantId })
@@ -118,6 +128,15 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
       roles: [orgBSecRoleName],
     })
 
+    // Mixed-role user: home organization A, unrestricted non-security companion role + org-B-only security role.
+    const mixedRoleEmail = `qa-sec-029-mixed-${stamp}@example.com`
+    mixedRoleAdminUserId = await createUserFixture(request, superadminToken, {
+      email: mixedRoleEmail,
+      password,
+      organizationId: orgAId,
+      roles: [companionRoleName, orgBSecRoleName],
+    })
+
     // Control: unrestricted tenant security admin with home organization A.
     const unrestrictedEmail = `qa-sec-029-unrestricted-${stamp}@example.com`
     unrestrictedAdminUserId = await createUserFixture(request, superadminToken, {
@@ -141,6 +160,7 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
     })
 
     const crossOrgSession = await loginViaApi(request, crossOrgEmail, password)
+    const mixedRoleSession = await loginViaApi(request, mixedRoleEmail, password)
     const unrestrictedSession = await loginViaApi(request, unrestrictedEmail, password)
 
     // 1. Selecting unauthorized home org A fails closed with 422 on users and enforcement routes.
@@ -230,6 +250,18 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
       { token: crossOrgSession.token, selectedOrgId: orgBId, data: { reason: 'cross-org target denied' } },
     )
     expect(orgAResetDenied.status(), 'org-B admin must not reset org-A user MFA').toBe(403)
+    expect((await readJsonSafe<{ error?: string }>(orgAResetDenied))?.error).not.toBe('sudo_required')
+
+    const noCookieCompliance = await apiRequest(
+      request,
+      'GET',
+      '/api/security/users/mfa/compliance',
+      { token: crossOrgSession.token },
+    )
+    expect(noCookieCompliance.status()).toBe(200)
+    const noCookieIds = ((await readJsonSafe<ComplianceListResponse>(noCookieCompliance))?.items ?? []).map((item) => item.userId)
+    expect(noCookieIds).toContain(userInOrgBId)
+    expect(noCookieIds).not.toContain(userInOrgAId)
 
     // 3. Resetting org-B user MFA while selecting org B records audit log under authorized org B, not home org A.
     const resetSudoToken = await obtainPasswordSudoToken(
@@ -353,7 +385,78 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
       'enforcement delete audit log must not be stamped under unauthorized home org A',
     ).toBeUndefined()
 
-    // 5. Controls: unrestricted tenant admin and superadmin with All Organizations keep tenant-wide visibility.
+    // 5. Mixed-role user (unrestricted companion role + org-B-only security role, home org A):
+    //    explicit org A selection fails closed with 403 on enforcement & users, while no-cookie/orgB stamps audit logs under org B.
+    const mixedExplicitOrgAEnforcement = await apiRequestWithSelectedOrg(
+      request,
+      'GET',
+      '/api/security/enforcement',
+      { token: mixedRoleSession.token, selectedOrgId: orgAId },
+    )
+    expect(mixedExplicitOrgAEnforcement.status(), 'mixed-role user selecting unauthorized org A on enforcement must fail closed with 403').toBe(403)
+
+    const mixedExplicitOrgAEnforcementPost = await apiRequestWithSelectedOrg(
+      request,
+      'POST',
+      '/api/security/enforcement',
+      {
+        token: mixedRoleSession.token,
+        selectedOrgId: orgAId,
+        data: { scope: 'organisation', tenantId, organizationId: orgBId, isEnforced: false },
+      },
+    )
+    expect(mixedExplicitOrgAEnforcementPost.status(), 'mixed-role user selecting unauthorized org A on enforcement create must fail closed with 403').toBe(403)
+
+    const mixedExplicitOrgACompliance = await apiRequestWithSelectedOrg(
+      request,
+      'GET',
+      '/api/security/users/mfa/compliance',
+      { token: mixedRoleSession.token, selectedOrgId: orgAId },
+    )
+    expect(mixedExplicitOrgACompliance.status(), 'mixed-role user selecting unauthorized org A on users compliance must fail closed with 403').toBe(403)
+
+    const mixedNoCookieCreate = await apiRequest(request, 'POST', '/api/security/enforcement', {
+      token: mixedRoleSession.token,
+      data: { scope: 'organisation', tenantId, organizationId: orgBId, isEnforced: false },
+    })
+    expect(mixedNoCookieCreate.status()).toBe(201)
+    const mixedPolicyId = expectId((await readJsonSafe<{ id?: string }>(mixedNoCookieCreate))?.id, 'mixed org-B policy id')
+    createdPolicyIds.push(mixedPolicyId)
+
+    const mixedNoCookieDelete = await apiRequest(request, 'DELETE', `/api/security/enforcement/${mixedPolicyId}`, {
+      token: mixedRoleSession.token,
+    })
+    expect(mixedNoCookieDelete.status()).toBe(200)
+    createdPolicyIds.splice(createdPolicyIds.indexOf(mixedPolicyId), 1)
+
+    const mixedDeleteLogsOrgBRes = await apiRequestWithSelectedOrg(
+      request,
+      'GET',
+      `/api/audit_logs/audit-logs/actions?resourceKind=security.enforcement_policy&resourceId=${encodeURIComponent(mixedPolicyId)}&pageSize=20`,
+      { token: superadminToken, selectedOrgId: orgBId },
+    )
+    expect(mixedDeleteLogsOrgBRes.status()).toBe(200)
+    const mixedDeleteEntry = ((await readJsonSafe<AuditActionLogListResponse>(mixedDeleteLogsOrgBRes))?.items ?? []).find(
+      (entry) => entry.commandId === 'security.enforcement.delete' && entry.actorUserId === mixedRoleAdminUserId,
+    )
+    expect(mixedDeleteEntry, 'mixed-role enforcement delete audit log must exist under authorized org B').toBeDefined()
+    expect(mixedDeleteEntry?.organizationId, 'mixed-role enforcement delete audit log must stamp org B, never home org A').toBe(orgBId)
+
+    const mixedDeleteLogsOrgARes = await apiRequestWithSelectedOrg(
+      request,
+      'GET',
+      `/api/audit_logs/audit-logs/actions?resourceKind=security.enforcement_policy&resourceId=${encodeURIComponent(mixedPolicyId)}&pageSize=20`,
+      { token: superadminToken, selectedOrgId: orgAId },
+    )
+    expect(mixedDeleteLogsOrgARes.status()).toBe(200)
+    expect(
+      ((await readJsonSafe<AuditActionLogListResponse>(mixedDeleteLogsOrgARes))?.items ?? []).find(
+        (entry) => entry.commandId === 'security.enforcement.delete' && entry.actorUserId === mixedRoleAdminUserId,
+      ),
+      'mixed-role enforcement delete audit log must never be stamped under unauthorized home org A',
+    ).toBeUndefined()
+
+    // 6. Controls: unrestricted tenant admin and superadmin with All Organizations keep tenant-wide visibility.
     const unrestrictedAllOrgsCompliance = await apiRequestWithSelectedOrg(
       request,
       'GET',
@@ -382,11 +485,13 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
     await deleteUserIfExists(request, superadminToken, userInOrgAId)
     await deleteUserIfExists(request, superadminToken, userInOrgBId)
     await deleteUserIfExists(request, superadminToken, crossOrgAdminUserId)
+    await deleteUserIfExists(request, superadminToken, mixedRoleAdminUserId)
     await deleteUserIfExists(request, superadminToken, unrestrictedAdminUserId)
     await deleteRoleIfExists(request, superadminToken, orgBSecRoleId)
     await deleteRoleIfExists(request, superadminToken, unrestrictedSecRoleId)
     await deleteRoleIfExists(request, superadminToken, targetOrgARoleId)
     await deleteRoleIfExists(request, superadminToken, targetOrgBRoleId)
+    await deleteRoleIfExists(request, superadminToken, companionRoleId)
     await deleteOrganizationIfExists(request, superadminToken, orgAId)
     await deleteOrganizationIfExists(request, superadminToken, orgBId)
   }

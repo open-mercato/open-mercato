@@ -2,11 +2,12 @@ import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantA
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
-  resolveAuthorizedOrganizationIdForRequest,
+  getSelectedOrganizationFromRequest,
+  isSelectionRejectedByFeatureScope,
+  resolveFeatureCheckContext,
   resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { NextResponse } from 'next/server'
 import {
@@ -22,7 +23,9 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveAuthorizedOrganizationIdForRequest: jest.fn(),
+  getSelectedOrganizationFromRequest: jest.fn(() => null),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
+  resolveFeatureCheckContext: jest.fn(),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 
@@ -38,13 +41,20 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
+  isSuperAdminAuth: (auth: { isSuperAdmin?: boolean } | null | undefined) => auth?.isSuperAdmin === true,
 }))
 
 const mockedResolveIsSuperAdmin = resolveIsSuperAdmin as jest.MockedFunction<typeof resolveIsSuperAdmin>
 const mockedGetAuthFromRequest = getAuthFromRequest as jest.MockedFunction<typeof getAuthFromRequest>
 const mockedCreateRequestContainer = createRequestContainer as jest.MockedFunction<typeof createRequestContainer>
-const mockedResolveAuthorizedOrgId = resolveAuthorizedOrganizationIdForRequest as jest.MockedFunction<
-  typeof resolveAuthorizedOrganizationIdForRequest
+const mockedGetSelectedOrg = getSelectedOrganizationFromRequest as jest.MockedFunction<
+  typeof getSelectedOrganizationFromRequest
+>
+const mockedIsSelectionRejectedByFeatureScope = isSelectionRejectedByFeatureScope as jest.MockedFunction<
+  typeof isSelectionRejectedByFeatureScope
+>
+const mockedResolveFeatureCheckContext = resolveFeatureCheckContext as jest.MockedFunction<
+  typeof resolveFeatureCheckContext
 >
 const mockedResolveOrgScope = resolveOrganizationScopeForRequest as jest.MockedFunction<
   typeof resolveOrganizationScopeForRequest
@@ -183,6 +193,8 @@ describe('resolveSecurityUsersContext organization scope', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mockedGetSelectedOrg.mockReturnValue(null)
+    mockedIsSelectionRejectedByFeatureScope.mockReturnValue(false)
     mockedCreateRequestContainer.mockResolvedValue({
       resolve: jest.fn((name: string) => {
         if (name === 'mfaAdminService') return { getUserMfaStatus: jest.fn() }
@@ -195,24 +207,22 @@ describe('resolveSecurityUsersContext organization scope', () => {
     const auth = { sub: 'admin-1', tenantId, orgId: orgA }
     const scope = { selectedId: orgB, filterIds: [orgB, orgBChild], allowedIds: [orgB, orgBChild], tenantId }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockResolvedValue(orgB)
-    mockedResolveOrgScope.mockResolvedValue(scope)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope,
+      allowedOrganizationIds: scope.allowedIds,
+    })
 
     const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
-    const result = await resolveSecurityUsersContext(req)
+    const result = await resolveSecurityUsersContext(req, { requiredFeatures: ['security.admin.manage'] })
 
     expect(result).not.toBeInstanceOf(NextResponse)
     const ctx = result as SecurityUsersRequestContext
-    expect(mockedResolveAuthorizedOrgId).toHaveBeenCalledWith({
+    expect(mockedResolveFeatureCheckContext).toHaveBeenCalledWith({
       container: ctx.container,
       auth,
       request: req,
-      allowAllOrganizations: true,
-    })
-    expect(mockedResolveOrgScope).toHaveBeenCalledWith({
-      container: ctx.container,
-      auth,
-      request: req,
+      requiredFeatures: ['security.admin.manage'],
     })
     expect(ctx.organizationId).toBe(orgB)
     expect(ctx.organizationScope).toEqual(scope)
@@ -230,8 +240,11 @@ describe('resolveSecurityUsersContext organization scope', () => {
     const auth = { sub: 'admin-1', tenantId, orgId: orgA }
     const scope = { selectedId: null, filterIds: [orgB], allowedIds: [orgB], tenantId }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockResolvedValue(orgB)
-    mockedResolveOrgScope.mockResolvedValue(scope)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope,
+      allowedOrganizationIds: scope.allowedIds,
+    })
 
     const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
     const ctx = await resolveSecurityUsersContext(req) as SecurityUsersRequestContext
@@ -246,8 +259,11 @@ describe('resolveSecurityUsersContext organization scope', () => {
     const auth = { sub: 'admin-1', tenantId, orgId: orgA }
     const scope = { selectedId: null, filterIds: [orgB, orgC], allowedIds: [orgB, orgC], tenantId }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockResolvedValue(orgB)
-    mockedResolveOrgScope.mockResolvedValue(scope)
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope,
+      allowedOrganizationIds: scope.allowedIds,
+    })
 
     const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
     const ctx = await resolveSecurityUsersContext(req) as SecurityUsersRequestContext
@@ -262,7 +278,6 @@ describe('resolveSecurityUsersContext organization scope', () => {
     const auth = { sub: 'superadmin-1', tenantId, orgId: orgA, isSuperAdmin: true }
     const scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockResolvedValue(orgA)
     mockedResolveOrgScope.mockResolvedValue(scope)
 
     const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
@@ -277,11 +292,11 @@ describe('resolveSecurityUsersContext organization scope', () => {
   test('fails closed with 422 and clears cookie on GET when selected organization is unauthorized', async () => {
     const auth = { sub: 'admin-1', tenantId, orgId: orgA }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockRejectedValue(
-      new CrudHttpError(422, { error: 'Selection invalid', code: 'organization_selection_invalid' }, {
-        headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' },
-      }),
-    )
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: orgB,
+      scope: { selectedId: null, filterIds: [orgB], allowedIds: [orgB], tenantId, selectionRejected: true },
+      allowedOrganizationIds: [orgB],
+    })
 
     const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
     const result = await resolveSecurityUsersContext(req)
@@ -296,7 +311,6 @@ describe('resolveSecurityUsersContext organization scope', () => {
   test('fails closed with 422 without clearing cookie on POST when organizationScope marks selectionRejected', async () => {
     const auth = { sub: 'superadmin-1', tenantId, orgId: orgA, isSuperAdmin: true }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockResolvedValue(orgA)
     mockedResolveOrgScope.mockResolvedValue({
       selectedId: null,
       filterIds: [],
@@ -318,7 +332,11 @@ describe('resolveSecurityUsersContext organization scope', () => {
   test('fails closed with 403 when organization scope is explicitly empty', async () => {
     const auth = { sub: 'admin-1', tenantId, orgId: orgA }
     mockedGetAuthFromRequest.mockResolvedValue(auth as never)
-    mockedResolveAuthorizedOrgId.mockRejectedValue(forbidden())
+    mockedResolveFeatureCheckContext.mockResolvedValue({
+      organizationId: null,
+      scope: { selectedId: null, filterIds: [], allowedIds: [], tenantId },
+      allowedOrganizationIds: [],
+    })
 
     const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
     const result = await resolveSecurityUsersContext(req)
