@@ -29,7 +29,6 @@ async function addMock(page: Page, tool: string) {
 }
 
 test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', async ({ page, request }) => {
-  test.setTimeout(180_000)
   const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
   const agentId = `qa_eval_mock_007_${Date.now()}_${randomInt(1_000_000)}`
   const createdIds: string[] = []

@@ -66,7 +66,6 @@ function scriptedToolCalls(recorded: RecordedLlmRequest) {
 }
 
 test('TC-AGENT-EVAL-MOCK-006: database mocks drive the agent run', async ({ request }) => {
-  test.setTimeout(120_000)
   let actor: ScopedActor | null = null
   let suiteRunId: string | null = null
   const llm = await startFakeLlmServer({ object: () => RESULT, text: JSON.stringify(RESULT), toolCalls: scriptedToolCalls })
