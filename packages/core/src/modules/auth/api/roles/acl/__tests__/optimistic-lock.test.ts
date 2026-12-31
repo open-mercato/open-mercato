@@ -77,6 +77,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   resolveIsSuperAdmin: jest.fn((args: unknown) => mockResolveIsSuperAdmin(args)),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } | null }) => auth?.orgId ?? null),
+}))
+
 jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
   assertActorCanGrantAcl: jest.fn(async () => undefined),
   createCurrentGrantChecks: jest.fn(() => ({

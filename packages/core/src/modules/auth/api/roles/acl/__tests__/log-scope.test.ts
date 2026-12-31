@@ -54,6 +54,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   resolveIsSuperAdmin: jest.fn((args: unknown) => mockResolveIsSuperAdmin(args)),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } | null }) => auth?.orgId ?? null),
+}))
+
 // Grant checks have their own dedicated coverage in `tenant-scoping.test.ts`;
 // stubbing them here keeps these tests focused on what scope the audit entry
 // is written with once the request is authorized.

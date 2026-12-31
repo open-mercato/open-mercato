@@ -18,6 +18,7 @@ import {
   assertActorCanModifySuperAdminRoleTarget,
   normalizeGrantFeatureList,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   AUTH_ROLE_ACL_UPDATE_COMMAND_ID,
   type AclUpdateResult,
@@ -59,6 +60,32 @@ const roleAclUpdateResponseSchema = z.object({
 
 const roleAclErrorSchema = z.object({ error: z.string() })
 
+function crudErrorResponse(err: { status: number; body: Record<string, unknown>; headers?: HeadersInit }) {
+  return NextResponse.json(
+    err.body,
+    err.headers ? { status: err.status, headers: err.headers } : { status: err.status },
+  )
+}
+
+async function resolveActorOrganizationId(params: {
+  container: Awaited<ReturnType<typeof createRequestContainer>>
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  request: Request
+}): Promise<{ ok: true; organizationId: string | null } | { ok: false; response: NextResponse }> {
+  try {
+    const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container: params.container,
+      auth: params.auth,
+      request: params.request,
+      allowAllOrganizations: true,
+    })
+    return { ok: true, organizationId }
+  } catch (err) {
+    if (isCrudHttpError(err)) return { ok: false, response: crudErrorResponse(err) }
+    throw err
+  }
+}
+
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -75,6 +102,14 @@ export async function GET(req: Request) {
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
   const em = container.resolve('em') as EntityManager
   const authTenantId = auth.tenantId ?? null
+
+  let authorizedOrganizationId: string | null = null
+  if (!isSuperAdmin) {
+    const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+    if (!resolved.ok) return resolved.response
+    authorizedOrganizationId = resolved.organizationId
+  }
+
   const roleFilter: Record<string, unknown> = { id: parsed.data.roleId }
   if (!isSuperAdmin && authTenantId) {
     roleFilter.$or = [{ tenantId: authTenantId }, { tenantId: null }]
@@ -89,6 +124,21 @@ export async function GET(req: Request) {
     else return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
   if (!tenantScope && !isSuperAdmin) tenantScope = authTenantId ?? null
+  if (!isSuperAdmin && tenantScope !== authTenantId) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
+
+  const isForeignTenant = tenantScope !== authTenantId
+  let actorOrgId: string | null = null
+  if (!isForeignTenant) {
+    if (isSuperAdmin) {
+      const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+      if (!resolved.ok) return resolved.response
+      actorOrgId = resolved.organizationId
+    } else {
+      actorOrgId = authorizedOrganizationId
+    }
+  }
 
   if (!isSuperAdmin && auth.sub) {
     try {
@@ -97,12 +147,12 @@ export async function GET(req: Request) {
         rbacService: container.resolve('rbacService') as RbacService,
         actorUserId: auth.sub,
         tenantId: tenantScope,
-        organizationId: auth.orgId ?? null,
+        organizationId: actorOrgId,
         targetRoleId: parsed.data.roleId,
         actorIsSuperAdmin: false,
       })
     } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      if (isCrudHttpError(err)) return crudErrorResponse(err)
       throw err
     }
   }
@@ -126,7 +176,7 @@ export async function GET(req: Request) {
     items: [{ id: parsed.data.roleId, ...response }],
     idField: 'id',
     resourceKind: 'auth.role_acl',
-    organizationId: auth.orgId ?? null,
+    organizationId: actorOrgId,
     tenantId: tenantScope,
     query: { roleId: parsed.data.roleId, tenantId: tenantScope },
     accessType: 'read:item',
@@ -149,6 +199,14 @@ export async function PUT(req: Request) {
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
   const rbacService = container.resolve('rbacService') as RbacService
   const authTenantId = auth.tenantId ?? null
+
+  let authorizedOrganizationId: string | null = null
+  if (!isSuperAdmin) {
+    const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+    if (!resolved.ok) return resolved.response
+    authorizedOrganizationId = resolved.organizationId
+  }
+
   const putRoleFilter: Record<string, unknown> = { id: parsed.data.roleId }
   if (!isSuperAdmin && authTenantId) {
     putRoleFilter.$or = [{ tenantId: authTenantId }, { tenantId: null }]
@@ -173,6 +231,18 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
+  const isForeignTenant = targetTenantId !== authTenantId
+  let actorOrgId: string | null = null
+  if (!isForeignTenant) {
+    if (isSuperAdmin) {
+      const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+      if (!resolved.ok) return resolved.response
+      actorOrgId = resolved.organizationId
+    } else {
+      actorOrgId = authorizedOrganizationId
+    }
+  }
+
   if (!isSuperAdmin && auth.sub) {
     try {
       await assertActorCanModifySuperAdminRoleTarget({
@@ -180,12 +250,12 @@ export async function PUT(req: Request) {
         rbacService,
         actorUserId: auth.sub,
         tenantId: targetTenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId: actorOrgId,
         targetRoleId: parsed.data.roleId,
         actorIsSuperAdmin: false,
       })
     } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      if (isCrudHttpError(err)) return crudErrorResponse(err)
       throw err
     }
   }
@@ -205,7 +275,7 @@ export async function PUT(req: Request) {
         request: req,
       })
     } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+      if (isCrudHttpError(err)) return crudErrorResponse(err)
       throw err
     }
   }
@@ -227,13 +297,13 @@ export async function PUT(req: Request) {
       rbacService,
       actorUserId: auth.sub,
       tenantId: targetTenantId,
-      organizationId: auth.orgId ?? null,
+      organizationId: actorOrgId,
       isSuperAdmin: requestedIsSuperAdmin,
       features: requestedFeatures,
       organizations: requestedOrganizations,
     })
   } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    if (isCrudHttpError(err)) return crudErrorResponse(err)
     throw err
   }
 
@@ -241,19 +311,17 @@ export async function PUT(req: Request) {
   // the action log. The command owns the transactional write and the RBAC cache
   // invalidation that used to live here.
   const commandBus = container.resolve('commandBus') as CommandBus
-  // A super admin may edit a role in another tenant. The actor's organization
-  // belongs to *their* tenant, and the command bus resolves the log row's
-  // organization as `metadata.organizationId ?? ctx.selectedOrganizationId ??
-  // ctx.auth.orgId` — a `??` chain, so a handler cannot express "explicitly no
-  // organization" on its own. Strip the organization from the context instead,
-  // otherwise the entry is stamped (target tenant, actor's foreign organization)
-  // and `ActionLogService` — which filters organization with strict equality —
-  // can never surface it for anyone.
-  const isForeignTenant = targetTenantId !== (auth.tenantId ?? null)
-  const actorOrgId = isForeignTenant ? null : auth.orgId ?? null
+  // A super admin may edit a role in another tenant, and a non-superadmin may
+  // hold `auth.acl.manage` in a selected organization other than their home
+  // `auth.orgId`. The command bus resolves the log row's organization — and the
+  // command's transactional grant check — via `metadata.organizationId ??
+  // ctx.selectedOrganizationId ?? ctx.auth.orgId`. Setting `auth.orgId` and
+  // `selectedOrganizationId` to the resolved `actorOrgId` (null for a foreign
+  // tenant or tenant-wide selection) guarantees neither falls back to the raw
+  // home organization.
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth: isForeignTenant ? { ...auth, orgId: null } : auth,
+    auth: { ...auth, orgId: actorOrgId },
     organizationScope: null,
     selectedOrganizationId: actorOrgId,
     organizationIds: actorOrgId ? [actorOrgId] : null,
@@ -295,7 +363,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'Role ACL entry', schema: roleAclResponseSchema },
         { status: 400, description: 'Invalid role id', schema: roleAclErrorSchema },
         { status: 401, description: 'Unauthorized', schema: roleAclErrorSchema },
+        { status: 403, description: 'Insufficient privileges to inspect ACL', schema: roleAclErrorSchema },
         { status: 404, description: 'Role not found', schema: roleAclErrorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: roleAclErrorSchema },
       ],
     },
     PUT: {
@@ -311,6 +381,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: roleAclErrorSchema },
         { status: 403, description: 'Insufficient privileges to modify ACL', schema: roleAclErrorSchema },
         { status: 404, description: 'Role not found', schema: roleAclErrorSchema },
+        { status: 422, description: 'Selected organization is unavailable', schema: roleAclErrorSchema },
       ],
     },
   },

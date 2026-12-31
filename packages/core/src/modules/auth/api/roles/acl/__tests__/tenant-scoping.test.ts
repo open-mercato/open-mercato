@@ -51,6 +51,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   ),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } | null }) => auth?.orgId ?? null),
+}))
+
 describe('role ACL tenant scoping — existence oracle prevention', () => {
   beforeEach(() => {
     jest.clearAllMocks()
