@@ -121,6 +121,7 @@ import {
 import { parentBoundDescendantsOf } from '../lib/crudCacheResources'
 import { createDeclaredCommandAfter, createDeclaredCommandBefore, SHARE_CLEANUP_METADATA_KEY } from '../lib/recordInterceptors'
 import handleShareNotification, { metadata as shareNotificationMetadata } from '../subscribers/record-share-notification'
+import handleAssignmentNotification from '../subscribers/record-assignment-notification'
 
 const mockCreateNotification = jest.fn()
 jest.mock('@open-mercato/core/modules/notifications/lib/notificationBuilder', () => ({
@@ -737,7 +738,7 @@ describe('record share notification subscriber', () => {
         sourceEntityType: DEAL,
         sourceEntityId: RECORD,
       }),
-      { tenantId: TENANT, organizationId: ORG },
+      { tenantId: TENANT, organizationId: null },
     )
   })
 
@@ -746,5 +747,26 @@ describe('record share notification subscriber', () => {
     await handleShareNotification({ ...payload, granteeKind: 'role', granteeId: ROLE }, ctx)
     await handleShareNotification({ ...payload, granteeId: ME }, ctx)
     expect(mockCreateNotification).not.toHaveBeenCalled()
+  })
+})
+
+describe('record notification recipients outside the record company', () => {
+  const ctx = { resolve: jest.fn() as <T = unknown>(name: string) => T }
+  const scope = { id: uid(601), tenantId: TENANT, organizationId: ORG, entityId: DEAL, recordId: RECORD }
+  const notifiers = [
+    ['share', () => handleShareNotification({ ...scope, granteeKind: 'user', granteeId: COLLEAGUE, access: 'read', sharedByUserId: ME, source: 'manual' }, ctx)],
+    ['assignment', () => handleAssignmentNotification({ ...scope, userId: COLLEAGUE, teamId: null, relation: 'assignee', assignedByUserId: ME }, ctx)],
+  ] as const
+
+  it.each(notifiers)('%s: looks the recipient up in the whole tenant', async (_name, notify) => {
+    await notify()
+    expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ recipientUserId: COLLEAGUE }), { tenantId: TENANT, organizationId: null })
+  })
+
+  it.each(notifiers)('%s: skips a recipient who is gone and retries other failures', async (_name, notify) => {
+    mockCreateNotification.mockImplementationOnce(async () => { throw new CrudHttpError(404, { error: 'Notification recipient not found' }) })
+    await expect(notify()).resolves.toBeUndefined()
+    mockCreateNotification.mockImplementationOnce(async () => { throw new Error('database unavailable') })
+    await expect(notify()).rejects.toThrow('database unavailable')
   })
 })
