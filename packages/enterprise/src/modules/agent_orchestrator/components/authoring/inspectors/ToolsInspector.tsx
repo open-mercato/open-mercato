@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { X } from 'lucide-react'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -82,14 +83,17 @@ export function ToolsInspector({
             {form.tools.map((toolId) => (
               <Tag key={toolId} variant="neutral" className="gap-1 font-mono text-xs">
                 <span>{toolId}</span>
-                <button
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-5"
                   type="button"
                   disabled={disabled}
                   onClick={() => toggleTool(toolId)}
                   aria-label={t('agent_orchestrator.authoring.tools.remove', 'Remove tool {tool}', { tool: toolId })}
                 >
                   <X className="size-3" />
-                </button>
+                </Button>
               </Tag>
             ))}
             {viaList.map((toolId) => (

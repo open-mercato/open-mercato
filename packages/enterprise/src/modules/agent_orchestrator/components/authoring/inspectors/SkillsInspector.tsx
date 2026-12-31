@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { X } from 'lucide-react'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
@@ -87,7 +88,10 @@ export function SkillsInspector({
             {missingSkills.map((skillId) => (
               <Tag key={skillId} variant="warning" className="gap-1 font-mono text-xs">
                 <span>{skillId}</span>
-                <button
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-5"
                   type="button"
                   disabled={disabled}
                   onClick={() => toggleSkill(skillId)}
@@ -96,7 +100,7 @@ export function SkillsInspector({
                   })}
                 >
                   <X className="size-3" />
-                </button>
+                </Button>
               </Tag>
             ))}
           </div>

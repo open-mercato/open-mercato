@@ -304,6 +304,46 @@ describe('loadAuthoringCatalog', () => {
     )
   })
 
+  it('resolves model prices once in the caller scope and preserves exact monetary snapshots', async () => {
+    const getCurrency = jest.fn(async () => ({ code: 'USD', decimalPlaces: 4, symbol: '$' }))
+    const catalog = await loadAuthoringCatalog({
+      container: {
+        resolve: (key: string) => key === 'currencyPrecisionService' ? { getCurrency } : undefined,
+      } as unknown as AwilixContainer,
+      em: fakeEm,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      callerAcl: { isSuperAdmin: true, features: [] },
+    })
+
+    expect(getCurrency).toHaveBeenCalledTimes(1)
+    expect(getCurrency).toHaveBeenCalledWith({ code: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' })
+    const pricing = catalog.providers[0]?.models[0]?.pricing
+    expect(pricing?.inputPerMillionUsd).toMatchObject({
+      amount: expect.any(String),
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 4,
+    })
+    expect(pricing?.outputPerMillionUsd).toMatchObject({
+      amount: expect.any(String),
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 4,
+    })
+  })
+
+  it('keeps the catalog usable without monetary estimates when USD cannot be resolved', async () => {
+    const catalog = await loadAuthoringCatalog({
+      container: fakeContainer,
+      em: fakeEm,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      callerAcl: { isSuperAdmin: true, features: [] },
+    })
+
+    expect(catalog.providers.length).toBeGreaterThan(0)
+    expect(catalog.providers[0]?.models[0]?.pricing).toBeUndefined()
+  })
+
   it('offers granted runtime-provided ACL features and survives a failing provider', async () => {
     const listFeatures = jest.fn(async () => [
       { id: 'entities.records.secret.view', title: 'View secret records', module: 'entities' },

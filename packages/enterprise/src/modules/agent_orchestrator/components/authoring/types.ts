@@ -1,5 +1,6 @@
 import type { AiAgentAcceptedMediaType } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import type { AiAgentReasoningEffort } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { LlmInputModality } from '@open-mercato/shared/lib/ai/llm-provider'
 import type { AgentType } from '../../data/validators'
 import type { AgentAttachmentLimits } from '../../lib/sdk/defineAgent'
@@ -97,8 +98,8 @@ export interface CatalogAllowedActionItem {
 }
 
 export interface CatalogModelPricingDto {
-  inputPerMillionUsd: number
-  outputPerMillionUsd: number
+  inputPerMillionUsd: MoneySnapshot
+  outputPerMillionUsd: MoneySnapshot
 }
 
 export interface CatalogModelItem {

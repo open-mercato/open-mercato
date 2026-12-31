@@ -10,6 +10,7 @@ import { dismissRecordConflict, surfaceRecordConflict } from '@open-mercato/ui/b
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
   buildManagedProposalSchema,
   defaultResearchSchema,
@@ -534,30 +535,27 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     setTestState({ phase: 'running' })
 
     try {
-      const call = await apiCall<Record<string, unknown>>(
-        `/api/agent_orchestrator/agents/${encodeURIComponent(targetAgentId)}/run`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ input: parsedInput, lifecycle: 'draft' }),
-          signal: controller.signal,
+      const runPayload = { input: parsedInput, lifecycle: 'draft' }
+      const call = await runMutation({
+        operation: async () => {
+          const response = await apiCall<Record<string, unknown>>(
+            `/api/agent_orchestrator/agents/${encodeURIComponent(targetAgentId)}/run`,
+            {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(runPayload),
+              signal: controller.signal,
+            },
+          )
+          if (!response.ok) throw new CrudHttpError(response.status, response.result ?? {})
+          if (!response.result) throw new Error(t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
+          return response
         },
-      )
-      if (controller.signal.aborted) return
-      if (!call.ok || !call.result) {
-        const parsedError = runErrorStateFromBody(call.result ?? null)
-        const msg =
-          parsedError.kind === 'guardrail'
-            ? t('agent_orchestrator.playground.guardrailBlocked', 'Blocked by a {kind} guardrail during the {phase} phase — a policy verdict, not a model error.', {
-                kind: parsedError.guardrailKind,
-                phase: parsedError.phase,
-              })
-            : parsedError.messageKey
-              ? t(parsedError.messageKey, parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
-              : parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed')
-        setTestState({ phase: 'error', message: msg })
-        return
-      }
+        context: { retryLastMutation },
+        mutationPayload: runPayload,
+        isCurrent: () => !controller.signal.aborted && scopeGenerationRef.current === startGeneration,
+      })
+      if (controller.signal.aborted || !call.result) return
       const res = call.result
       const outcome: InlineDraftTestOutcome = {
         runId: typeof res.runId === 'string' ? res.runId : null,
@@ -572,10 +570,17 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       setTestState({ phase: 'done', result: outcome })
     } catch (err) {
       if (controller.signal.aborted) return
-      setTestState({
-        phase: 'error',
-        message: err instanceof Error ? err.message : t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'),
-      })
+      const parsedError = runErrorStateFromBody(isCrudHttpError(err) ? err.body : null)
+      const message =
+        parsedError.kind === 'guardrail'
+          ? t('agent_orchestrator.playground.guardrailBlocked', 'Blocked by a {kind} guardrail during the {phase} phase — a policy verdict, not a model error.', {
+              kind: parsedError.guardrailKind,
+              phase: parsedError.phase,
+            })
+          : parsedError.messageKey
+            ? t(parsedError.messageKey, parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
+            : parsedError.message ?? (err instanceof Error ? err.message : t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
+      setTestState({ phase: 'error', message })
     } finally {
       if (testAbortRef.current === controller) {
         testAbortRef.current = null

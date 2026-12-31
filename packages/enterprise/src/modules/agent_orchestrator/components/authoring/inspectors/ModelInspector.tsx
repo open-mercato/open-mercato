@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
@@ -157,14 +158,15 @@ export function ModelInspector({
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <Label>{t('agent_orchestrator.authoring.fields.defaultModel', 'Model')}</Label>
-            <button
+            <Button
+              variant="ghost"
               type="button"
               disabled={disabled || form.defaultModel === null}
               onClick={() => onChange('defaultModel', null)}
-              className="text-xs text-accent-indigo hover:underline disabled:opacity-40"
+              className="h-auto p-0 text-xs text-accent-indigo hover:underline"
             >
               {t('agent_orchestrator.authoring.model.useDefaultModel', 'Use default model')}
-            </button>
+            </Button>
           </div>
 
           {missingSavedModel ? (
@@ -201,19 +203,20 @@ export function ModelInspector({
                           ? t('agent_orchestrator.authoring.model.filterPdf', 'PDF')
                           : t('agent_orchestrator.authoring.model.filterReasoning', 'Reasoning')
                   return (
-                    <button
+                    <Button
+                      variant="ghost"
                       key={filter}
                       type="button"
                       onClick={() => setModalityFilter(filter)}
                       className={cn(
-                        'rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
+                        'h-auto rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                         modalityFilter === filter
                           ? 'border-accent-indigo bg-accent-indigo/10 text-accent-indigo'
                           : 'border-border bg-muted text-muted-foreground hover:text-foreground',
                       )}
                     >
                       {filterLabel}
-                    </button>
+                    </Button>
                   )
                 })}
               </div>
@@ -232,7 +235,8 @@ export function ModelInspector({
                 tags: model.tags,
               })
               return (
-                <button
+                <Button
+                  variant="ghost"
                   key={model.id}
                   type="button"
                   disabled={disabled}
@@ -240,7 +244,7 @@ export function ModelInspector({
                   onClick={() => onChange('defaultModel', model.id)}
                   data-testid={`model-option-${model.id}`}
                   className={cn(
-                    'flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
+                    'h-auto whitespace-normal flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                     selected
                       ? 'border-accent-indigo bg-accent-indigo/5'
                       : 'border-border bg-card hover:border-accent-indigo/50',
@@ -284,7 +288,7 @@ export function ModelInspector({
                         })}
                     </span>
                   ) : null}
-                </button>
+                </Button>
               )
             })}
             {filteredModels.length === 0 ? (
@@ -298,34 +302,25 @@ export function ModelInspector({
 
       <div className="space-y-1.5">
         <Label>{t('agent_orchestrator.authoring.model.reasoningEffortLabel', 'Reasoning effort')}</Label>
-        <div
-          className="grid grid-cols-5 gap-1 rounded-lg border border-border bg-muted p-1"
-          role="radiogroup"
+        <SegmentedControl
+          value={form.reasoningEffort || DEFAULT_OPTION}
+          onValueChange={(value) => onChange('reasoningEffort', value === DEFAULT_OPTION ? '' : value as AiAgentReasoningEffort)}
+          disabled={disabled}
+          size="sm"
+          className="grid w-full grid-cols-5"
           aria-label={t('agent_orchestrator.authoring.model.reasoningEffortLabel', 'Reasoning effort')}
         >
-          {reasoningOptions.map((opt) => {
-            const selected = form.reasoningEffort === opt.value
-            return (
-              <button
-                key={opt.value || 'default'}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                disabled={disabled}
-                onClick={() => onChange('reasoningEffort', opt.value)}
-                data-testid={`reasoning-effort-${opt.value || 'default'}`}
-                className={cn(
-                  'rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
-                  selected
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {opt.label}
-              </button>
-            )
-          })}
-        </div>
+          {reasoningOptions.map((option) => (
+            <SegmentedControlItem
+              key={option.value || 'default'}
+              value={option.value || DEFAULT_OPTION}
+              data-testid={`reasoning-effort-${option.value || 'default'}`}
+              className="px-1.5"
+            >
+              {option.label}
+            </SegmentedControlItem>
+          ))}
+        </SegmentedControl>
       </div>
 
       <div className="grid grid-cols-3 gap-2">

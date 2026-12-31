@@ -240,7 +240,8 @@ export function AgentStageRing({
     const Icon = SLOT_ICONS[slot.id]
     const isSelected = selectedSlot === slot.id
     return (
-      <button
+      <Button
+        variant="ghost"
         key={slot.id}
         ref={(el) => {
           slotRefs.current[slot.id] = el
@@ -250,7 +251,7 @@ export function AgentStageRing({
         aria-pressed={isSelected}
         data-testid={`agent-slot-${slot.id}`}
         className={cn(
-          'relative flex min-h-[76px] w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
+          'relative flex h-auto min-h-20 justify-start whitespace-normal w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
           isSelected
             ? 'border-accent-indigo bg-accent-indigo/5 ring-1 ring-accent-indigo'
             : 'border-border bg-card hover:border-accent-indigo/50',
@@ -291,7 +292,7 @@ export function AgentStageRing({
             {slot.sub}
           </span>
         </span>
-      </button>
+      </Button>
     )
   }
 

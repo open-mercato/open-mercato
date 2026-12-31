@@ -6,10 +6,10 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { Input } from '@open-mercato/ui/primitives/input'
+import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
-import { cn } from '@open-mercato/shared/lib/utils'
 import { OutcomeSchemaEditor } from '../OutcomeSchemaEditor'
 import type { AgentDefinitionFormState, CatalogAllowedActionItem, VisualFieldRow } from '../types'
 
@@ -92,44 +92,21 @@ export function OutputAndActionsInspector({
             )}
           </div>
 
-          <div
-            className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1"
-            role="radiogroup"
+          <SegmentedControl
+            value={form.actionScopeMode}
+            onValueChange={(value) => onActionScopeModeChange(value === 'all' ? 'all' : 'selected')}
+            disabled={disabled}
+            size="sm"
+            className="grid w-full grid-cols-2"
             aria-label={t('agent_orchestrator.authoring.allowedActions.scopeLabel', 'Action scope')}
           >
-            <button
-              type="button"
-              role="radio"
-              aria-checked={form.actionScopeMode === 'all'}
-              disabled={disabled}
-              onClick={() => onActionScopeModeChange('all')}
-              data-testid="action-scope-all"
-              className={cn(
-                'rounded-md px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
-                form.actionScopeMode === 'all'
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
+            <SegmentedControlItem value="all" data-testid="action-scope-all">
               {t('agent_orchestrator.authoring.allowedActions.modeAll', 'All workflow actions')}
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={form.actionScopeMode === 'selected'}
-              disabled={disabled}
-              onClick={() => onActionScopeModeChange('selected')}
-              data-testid="action-scope-selected"
-              className={cn(
-                'rounded-md px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
-                form.actionScopeMode === 'selected'
-                  ? 'bg-card text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
+            </SegmentedControlItem>
+            <SegmentedControlItem value="selected" data-testid="action-scope-selected">
               {t('agent_orchestrator.authoring.allowedActions.modeSelected', 'Only selected actions')}
-            </button>
-          </div>
+            </SegmentedControlItem>
+          </SegmentedControl>
 
           {form.actionScopeMode === 'all' ? (
             <Alert status="warning" style="lighter" size="sm" data-testid="allowed-actions-all-notice">
@@ -160,7 +137,10 @@ export function OutputAndActionsInspector({
                     {missingActions.map((actionId) => (
                       <Tag key={actionId} variant="warning" className="gap-1 font-mono text-xs">
                         <span>{actionId}</span>
-                        <button
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-5"
                           type="button"
                           disabled={disabled}
                           onClick={() => toggleAllowedAction(actionId)}
@@ -171,7 +151,7 @@ export function OutputAndActionsInspector({
                           )}
                         >
                           <X className="size-3" />
-                        </button>
+                        </Button>
                       </Tag>
                     ))}
                   </div>

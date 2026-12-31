@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { Plus, X } from 'lucide-react'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -105,7 +106,10 @@ export function AccessInspector({
         {extraFeatures.map((featureId) => (
           <Tag key={featureId} variant="neutral" className="gap-1 font-mono text-xs">
             <span>{featureId}</span>
-            <button
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-5"
               type="button"
               disabled={disabled}
               onClick={() => removeFeature(featureId)}
@@ -114,7 +118,7 @@ export function AccessInspector({
               })}
             >
               <X className="size-3" />
-            </button>
+            </Button>
           </Tag>
         ))}
       </div>
@@ -143,12 +147,13 @@ export function AccessInspector({
             </p>
           ) : (
             selectableFeatures.slice(0, 40).map((feat) => (
-              <button
+              <Button
+                variant="ghost"
                 key={feat.id}
                 type="button"
                 disabled={disabled || selectedFeatures.length >= MAX_REQUIRED_FEATURES}
                 onClick={() => addFeature(feat.id)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:shadow-focus"
+                className="h-auto whitespace-normal flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:shadow-focus"
               >
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-xs text-foreground">{feat.id}</span>
@@ -157,7 +162,7 @@ export function AccessInspector({
                   ) : null}
                 </span>
                 <Plus className="size-3.5 shrink-0 text-muted-foreground" />
-              </button>
+              </Button>
             ))
           )}
         </div>

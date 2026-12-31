@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
+import { createMoney, resolveCurrency, snapshotMoney, type Currency } from '@open-mercato/shared/lib/money'
 import { countTokens } from '@open-mercato/shared/lib/ai/token-count'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -141,7 +142,8 @@ function estimateToolDefinitionTokens(tool: AiToolDefinition): number {
   return Math.max(20, countTokens(text) + 28)
 }
 
-function resolveModelPricing(providerId: string, modelId: string): CatalogModelPricingDto | null {
+function resolveModelPricing(providerId: string, modelId: string, currency: Currency | null): CatalogModelPricingDto | null {
+  if (!currency) return null
   try {
     const schedule = resolveStaticPriceSchedule({ provider: providerId, model: modelId })
     if (!schedule) return null
@@ -150,10 +152,10 @@ function resolveModelPricing(providerId: string, modelId: string): CatalogModelP
     const outputRule = schedule.rules.find((r) => r.meter === 'output' && !r.when)
       ?? schedule.rules.find((r) => r.meter === 'output')
     if (!inputRule || !outputRule) return null
-    const inputPerMillionUsd = Number(inputRule.usdPerMillion)
-    const outputPerMillionUsd = Number(outputRule.usdPerMillion)
-    if (!Number.isFinite(inputPerMillionUsd) || !Number.isFinite(outputPerMillionUsd)) return null
-    return { inputPerMillionUsd, outputPerMillionUsd }
+    return {
+      inputPerMillionUsd: snapshotMoney(createMoney(inputRule.usdPerMillion, currency)),
+      outputPerMillionUsd: snapshotMoney(createMoney(outputRule.usdPerMillion, currency)),
+    }
   } catch (err) {
     try {
       getTelemetryRuntime()?.reportError(err, {
@@ -263,6 +265,20 @@ export async function loadAuthoringCatalog(
 
   const allowedActions = await buildAllowedActionsCatalog(translate)
 
+  let pricingCurrency: Currency | null = null
+  try {
+    pricingCurrency = await resolveCurrency(params.container, {
+      code: 'USD',
+      tenantId: params.tenantId,
+      organizationId: params.organizationId,
+    })
+  } catch (error) {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.authoring_pricing_currency_unavailable',
+    })
+  }
+
   const providers: CatalogProviderItem[] = llmProviderRegistry
     .list()
     .filter(
@@ -277,7 +293,7 @@ export async function loadAuthoringCatalog(
         allowlistState.effective.modelsByProvider[normalizeProviderId(provider.id)]
       const baseModelsById = new Map<string, CatalogModelItem>()
       for (const model of configuredModels) {
-        const pricing = resolveModelPricing(provider.id, model.id)
+        const pricing = resolveModelPricing(provider.id, model.id, pricingCurrency)
         baseModelsById.set(model.id, {
           id: model.id,
           label: model.name || model.id,
@@ -289,7 +305,7 @@ export async function loadAuthoringCatalog(
         })
       }
       if (baseModelsById.size === 0 && !allowlistModels && provider.defaultModel) {
-        const pricing = resolveModelPricing(provider.id, provider.defaultModel)
+        const pricing = resolveModelPricing(provider.id, provider.defaultModel, pricingCurrency)
         baseModelsById.set(provider.defaultModel, {
           id: provider.defaultModel,
           label: provider.defaultModel,
@@ -298,7 +314,7 @@ export async function loadAuthoringCatalog(
       }
       for (const allowedId of allowlistModels ?? []) {
         if (!baseModelsById.has(allowedId)) {
-          const pricing = resolveModelPricing(provider.id, allowedId)
+          const pricing = resolveModelPricing(provider.id, allowedId, pricingCurrency)
           baseModelsById.set(allowedId, {
             id: allowedId,
             label: allowedId,

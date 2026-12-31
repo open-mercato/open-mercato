@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
+import { moneySnapshotSchema } from '@open-mercato/shared/lib/money'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -96,8 +97,8 @@ export const openApi: OpenApiRouteDoc = {
                     inputModalities: z.array(z.enum(['text', 'image', 'pdf'])).optional(),
                     pricing: z
                       .object({
-                        inputPerMillionUsd: z.number(),
-                        outputPerMillionUsd: z.number(),
+                        inputPerMillionUsd: moneySnapshotSchema,
+                        outputPerMillionUsd: moneySnapshotSchema,
                       })
                       .nullable()
                       .optional(),

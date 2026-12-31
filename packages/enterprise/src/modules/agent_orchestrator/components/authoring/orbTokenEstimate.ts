@@ -1,3 +1,4 @@
+import { multiplyMoney, restoreMoney, roundMoney, type Money, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { AgentFactView } from '../types'
 import { resolvePath } from '../proposalFactsData'
 import type {
@@ -27,12 +28,22 @@ export function estimateTokensClient(text: string): number {
   return result
 }
 
-export function formatUsdEstimate(amount: number | null, locale?: string): string {
-  if (amount === null || !Number.isFinite(amount)) return '—'
-  if (amount === 0) return '$0.00'
-  if (amount < 0.0001) return '<$0.0001'
-  if (amount < 1) return `$${Number(amount.toPrecision(3)).toString()}`
-  return `$${amount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+export function formatUsdEstimate(value: Money | MoneySnapshot | null, locale?: string): string {
+  if (value === null) return '—'
+  const money = 'currency' in value ? value : restoreMoney(value)
+  const amount = money.amount
+  if (amount.eq(0)) return '$0.00'
+  if (amount.lt('0.0001')) return '<$0.0001'
+  if (amount.lt(1)) {
+    return `$${roundMoney(money, { decimalPlaces: 2 - amount.e, mode: 'halfUp' }).amount.toFixed()}`
+  }
+  const rounded = roundMoney(money, { decimalPlaces: 2, mode: 'halfUp' })
+  const [integer, fraction] = rounded.amount.toFixed(2).split('.')
+  const formatted = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    .formatToParts(BigInt(integer))
+    .map((part) => part.type === 'fraction' ? fraction : part.value)
+    .join('')
+  return `$${formatted}`
 }
 
 export function resolveEffectiveModelItem(
@@ -63,7 +74,7 @@ export interface AuthoringTokenBreakdown {
   expectedSteps: number
   instructionsSharePct: number
   instructionsBilledTokens: number
-  instructionsCostPerRunUsd: number | null
+  instructionsCostPerRunUsd: Money | null
 }
 
 export function computeAuthoringTokenBreakdown(
@@ -107,7 +118,7 @@ export function computeAuthoringTokenBreakdown(
   const inputPricePerMillion = resolvedModel.item?.pricing?.inputPerMillionUsd ?? null
   const instructionsCostPerRunUsd =
     inputPricePerMillion !== null
-      ? (instructionsBilledTokens * inputPricePerMillion) / 1_000_000
+      ? multiplyMoney(restoreMoney(inputPricePerMillion), `${instructionsBilledTokens}e-6`)
       : null
 
   return {

@@ -39,9 +39,11 @@ jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   ),
 }))
 
+const mockRunMutation = jest.fn(({ operation }: { operation: () => Promise<unknown> }) => operation())
+
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    runMutation: mockRunMutation,
     retryLastMutation: jest.fn(),
   }),
 }))
@@ -126,6 +128,7 @@ function setChrome(org: { id: string; name: string } | null, isReady = true) {
 describe('useAgentDefinitionEditor', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockRunMutation.mockImplementation(({ operation }: { operation: () => Promise<unknown> }) => operation())
     dismissRecordConflict()
     useOrganizationScopeVersionMock.mockReturnValue(1)
     apiCallMock.mockImplementation(async (url: string) => {
@@ -735,6 +738,23 @@ describe('useAgentDefinitionEditor', () => {
         phase: 'done',
         result: { runId: 'run-1', kind: 'research', data: { summary: 'ok' }, savedFirst: false },
       })
+    })
+
+    it('submits draft runs through the mutation guard and honors a rejected guard', async () => {
+      const result = await renderEditor(async () => respond({ kind: 'research', data: {}, runId: 'guarded-run' }))
+      mockRunMutation.mockRejectedValueOnce(new Error('Draft execution blocked'))
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(runCalls()).toHaveLength(0)
+      expect(result.current.testState).toEqual({ phase: 'error', message: 'Draft execution blocked' })
+      expect(mockRunMutation).toHaveBeenLastCalledWith(expect.objectContaining({
+        context: { retryLastMutation: expect.any(Function) },
+        mutationPayload: { input: {}, lifecycle: 'draft' },
+        isCurrent: expect.any(Function),
+      }))
+
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(runCalls()).toHaveLength(1)
+      expect(result.current.testState).toMatchObject({ phase: 'done', result: { runId: 'guarded-run' } })
     })
 
     it('saves a dirty draft first and does not run when the save fails', async () => {

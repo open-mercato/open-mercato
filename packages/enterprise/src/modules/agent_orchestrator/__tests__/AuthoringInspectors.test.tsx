@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import en from '../i18n/en.json'
 import { ModelInspector } from '../components/authoring/inspectors/ModelInspector'
@@ -237,6 +237,25 @@ describe('ModelInspector provider/model defaults and reasoning effort', () => {
     expect(onChange).not.toHaveBeenCalled()
     expect(screen.queryByTestId('model-provider-unconfigured-notice')).toBeNull()
     expect(screen.getByText('Saved model "gpt-4-legacy" is not in the current allowlist.')).toBeTruthy()
+  })
+
+  it('moves reasoning effort selection with the keyboard', async () => {
+    const onChange = jest.fn()
+    renderWithProviders(
+      <ModelInspector
+        form={initialCreateForm()}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={onChange}
+      />,
+      { dict },
+    )
+
+    const defaultOption = screen.getByTestId('reasoning-effort-default')
+    defaultOption.focus()
+    fireEvent.keyDown(defaultOption, { key: 'ArrowRight' })
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('reasoningEffort', 'none'))
   })
 
   it('updates reasoningEffort when selecting segmented options', () => {

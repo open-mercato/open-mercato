@@ -1,4 +1,9 @@
 /** @jest-environment node */
+import { restoreMoney, snapshotMoney } from '@open-mercato/shared/lib/money'
+
+function usd(amount: string) {
+  return restoreMoney({ amount, currencyCode: 'USD', currencyDecimalPlaces: 2 })
+}
 import {
   DEFAULT_ORB_PALETTE,
   orbPaletteSwatchStyle,
@@ -54,14 +59,14 @@ const sampleCatalog: AuthoringCatalogDto = {
           label: 'GPT-5 Mini',
           tags: ['fast'],
           inputModalities: ['text', 'image', 'pdf'],
-          pricing: { inputPerMillionUsd: 0.25, outputPerMillionUsd: 2.0 },
+          pricing: { inputPerMillionUsd: snapshotMoney(usd('0.25')), outputPerMillionUsd: snapshotMoney(usd('2')) },
         },
         {
           id: 'o3-pro',
           label: 'o3 Pro',
           tags: ['reasoning'],
           inputModalities: ['text'],
-          pricing: { inputPerMillionUsd: 20.0, outputPerMillionUsd: 80.0 },
+          pricing: { inputPerMillionUsd: snapshotMoney(usd('20')), outputPerMillionUsd: snapshotMoney(usd('80')) },
         },
       ],
     },
@@ -103,9 +108,10 @@ describe('orbTokenEstimate', () => {
     expect(estimateTokensClient('')).toBe(0)
     expect(estimateTokensClient('hello world')).toBeGreaterThan(0)
     expect(formatUsdEstimate(null)).toBe('—')
-    expect(formatUsdEstimate(0.00001)).toBe('<$0.0001')
-    expect(formatUsdEstimate(0.0123)).toBe('$0.0123')
-    expect(formatUsdEstimate(1234.5, 'en')).toBe('$1,234.50')
+    expect(formatUsdEstimate(usd('0.00001'))).toBe('<$0.0001')
+    expect(formatUsdEstimate(usd('0.0123'))).toBe('$0.0123')
+    expect(formatUsdEstimate(usd('1234.5'), 'en')).toBe('$1,234.50')
+    expect(formatUsdEstimate(usd('90071992547409.93'), 'en')).toBe('$90,071,992,547,409.93')
 
     const form = {
       ...initialCreateForm(),
@@ -125,12 +131,37 @@ describe('orbTokenEstimate', () => {
       breakdown.instructionsTokens + breakdown.toolsTokens + breakdown.skillsTokens + breakdown.outcomeTokens + breakdown.sampleTokens,
     )
     expect(breakdown.instructionsCostPerRunUsd).not.toBeNull()
-    expect(breakdown.instructionsCostPerRunUsd!).toBeGreaterThan(0)
+    expect(breakdown.instructionsCostPerRunUsd!.amount.gt(0)).toBe(true)
+    expect(breakdown.instructionsCostPerRunUsd!.currency.code).toBe('USD')
+    expect(breakdown.instructionsCostPerRunUsd!.amount.toFixed()).toBe(
+      usd('0.25').amount.times(`${breakdown.instructionsBilledTokens}e-6`).toFixed(),
+    )
 
     const resolved = resolveEffectiveModelItem(form, sampleCatalog)
     expect(resolved.providerId).toBe('openai')
     expect(resolved.modelId).toBe('gpt-5-mini')
     expect(resolved.item?.id).toBe('gpt-5-mini')
+  })
+
+  it('keeps sub-cent token prices exact during estimate arithmetic', () => {
+    const pricing = {
+      inputPerMillionUsd: snapshotMoney(usd('0.12345678901234567890123456789')),
+      outputPerMillionUsd: snapshotMoney(usd('0.5')),
+    }
+    const catalog: AuthoringCatalogDto = {
+      ...sampleCatalog,
+      providers: [{ ...sampleCatalog.providers[0], models: [{ id: 'precise-model', label: 'Precise', pricing }] }],
+    }
+    const form = {
+      ...initialCreateForm(),
+      instructions: 'One exact estimate.',
+      defaultProvider: 'openai',
+      defaultModel: 'precise-model',
+    }
+    const breakdown = computeAuthoringTokenBreakdown(form, catalog, new Set())
+    expect(breakdown.instructionsCostPerRunUsd?.amount.toFixed()).toBe(
+      usd(pricing.inputPerMillionUsd.amount).amount.times(`${breakdown.instructionsBilledTokens}e-6`).toFixed(),
+    )
   })
 
   it('parses sample input JSON objects and validates Caseload fact paths', () => {

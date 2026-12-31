@@ -3,6 +3,8 @@
 import * as React from 'react'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
+import { RadioGroup } from '@open-mercato/ui/primitives/radio'
+import { RadioField } from '@open-mercato/ui/primitives/radio-field'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
@@ -155,60 +157,62 @@ export function IdentityInspector({
 
       <div className="space-y-2">
         <Label>{t('agent_orchestrator.authoring.fields.agentType', 'Agent type')}</Label>
-        <div className="space-y-2" role="radiogroup" aria-label={t('agent_orchestrator.authoring.fields.agentType', 'Agent type')}>
+        <RadioGroup
+          value={form.agentType}
+          onValueChange={(value) => onChange('agentType', value as AgentType)}
+          disabled={disabled}
+          aria-label={t('agent_orchestrator.authoring.fields.agentType', 'Agent type')}
+        >
           {agentTypes.map((option) => {
             const selected = form.agentType === option.id
             return (
-              <button
+              <RadioField
                 key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
+                value={option.id}
+                label={option.title}
+                description={option.description}
                 disabled={disabled}
-                onClick={() => onChange('agentType', option.id)}
                 data-testid={`agent-type-option-${option.id}`}
-                className={cn(
-                  'flex w-full flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
+                containerClassName={cn(
+                  'w-full rounded-lg border px-3 py-2.5 transition-colors',
                   selected
                     ? 'border-accent-indigo bg-accent-indigo/5'
                     : 'border-border bg-card hover:border-accent-indigo/50',
                 )}
-              >
-                <span className="text-sm font-medium text-foreground">{option.title}</span>
-                <span className="text-xs text-muted-foreground">{option.description}</span>
-              </button>
+              />
             )
           })}
-        </div>
+        </RadioGroup>
       </div>
 
       <div className="space-y-2">
         <Label>{t('agent_orchestrator.authoring.fields.resultKind', 'Result kind')}</Label>
-        <div className="space-y-2" role="radiogroup" aria-label={t('agent_orchestrator.authoring.fields.resultKind', 'Result kind')}>
+        <RadioGroup
+          value={form.resultKind}
+          onValueChange={(value) => onResultKindChange(value as AuthoringResultKind)}
+          disabled={disabled}
+          aria-label={t('agent_orchestrator.authoring.fields.resultKind', 'Result kind')}
+        >
           {resultKinds.map((option) => {
             const selected = form.resultKind === option.id
             return (
-              <button
+              <RadioField
                 key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
+                value={option.id}
+                label={option.title}
+                description={option.description}
                 disabled={disabled}
-                onClick={() => onResultKindChange(option.id)}
                 data-testid={`result-kind-option-${option.id}`}
-                className={cn(
-                  'flex w-full flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
+                containerClassName={cn(
+                  'w-full rounded-lg border px-3 py-2.5 transition-colors',
                   selected
                     ? 'border-accent-indigo bg-accent-indigo/5'
                     : 'border-border bg-card hover:border-accent-indigo/50',
                 )}
-              >
-                <span className="text-sm font-medium text-foreground">{option.title}</span>
-                <span className="text-xs text-muted-foreground">{option.description}</span>
-              </button>
+              />
             )
           })}
-        </div>
+        </RadioGroup>
       </div>
     </div>
   )
