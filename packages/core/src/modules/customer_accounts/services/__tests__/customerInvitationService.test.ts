@@ -2,6 +2,7 @@
 import { LockMode, UniqueConstraintViolationException } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { hash } from 'bcryptjs'
+import { createPasswordHasher, setPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import {
   CustomerInvitationEmailConflictError,
   CustomerInvitationService,
@@ -44,6 +45,18 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 describe('CustomerInvitationService invitation terminal transitions', () => {
+  beforeEach(() => {
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        hash: (value) => hash(value, 10),
+        compare: async () => false,
+      },
+    }))
+  })
+
+  afterEach(() => {
+    setPasswordHasher(null)
+  })
   const scope = {
     tenantId: '11111111-1111-4111-8111-111111111111',
     organizationId: '22222222-2222-4222-8222-222222222222',

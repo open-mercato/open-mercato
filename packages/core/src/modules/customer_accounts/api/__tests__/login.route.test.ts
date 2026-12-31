@@ -105,6 +105,16 @@ describe('POST /api/customer_accounts/login — account-enumeration hardening (#
     mockCheckLockout.mockReturnValue(false)
     mockVerifyPassword.mockResolvedValue(false)
     mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        hash: jest.requireActual<typeof import('bcryptjs')>('bcryptjs').hash,
+        compare: (...args: [string, string]) => mockBcryptCompare(...args),
+      },
+    }))
+  })
+
+  afterEach(() => {
+    setPasswordHasher(null)
   })
 
   test('unknown email runs the bcrypt timing floor and returns generic 401', async () => {
@@ -264,3 +274,308 @@ describe('POST /api/customer_accounts/login — login event failures are reporte
     })
   })
 })
+<<<<<<< HEAD
+=======
+
+
+describe('POST /api/customer_accounts/login — verified tenant continuation', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+    mockFindByEmail.mockImplementation(async (_email: string, selectedTenant: string) => {
+      expect(mockScopes.getStore()).toBeUndefined()
+      expect(selectedTenant).toBe(tenantId)
+      return { id: 'u1', isActive: true, passwordHash: 'hash', emailVerifiedAt: new Date() }
+    })
+    mockCheckLockout.mockReturnValue(false)
+    mockVerifyPassword.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toBeUndefined()
+      return true
+    })
+    mockResetFailedAttemptsUnlessLocked.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+      return true
+    })
+    mockCreateSession.mockImplementation(async () => {
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+      return { rawToken: 'test-session', jwt: 'test-jwt' }
+    })
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('promotes only verified credentials and creates a fresh container in their tenant', async () => {
+    const response = await POST(makeRequest(baseBody()))
+    expect(response.status).toBe(200)
+    expect(mockRunContext).toHaveBeenCalledWith({ kind: 'tenant', tenantId, source: 'public-token', operation: 'customer-login' }, expect.any(Function))
+    const { createRequestContainer } = jest.requireMock('@open-mercato/shared/lib/di/container')
+    expect(createRequestContainer).toHaveBeenCalledTimes(2)
+    expect(mockScopes.getStore()).toBeUndefined()
+  })
+
+  test('does not authorize tenant execution from a login hint with an invalid password', async () => {
+    mockVerifyPassword.mockResolvedValue(false)
+    expect((await POST(makeRequest(baseBody()))).status).toBe(401)
+    expect(mockRunContext).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test('awaits success subscribers while tenant authority remains active', async () => {
+    let finish: (() => void) | undefined
+    let started: (() => void) | undefined
+    const eventStarted = new Promise<void>((resolve) => { started = resolve })
+    const eventFinished = new Promise<void>((resolve) => { finish = resolve })
+    mockEmitCustomerAccountsEvent.mockImplementation(async () => {
+      started?.()
+      await eventFinished
+      expect(mockScopes.getStore()).toMatchObject({ kind: 'tenant', tenantId })
+    })
+    let responded = false
+    const response = POST(makeRequest(baseBody())).then((result) => { responded = true; return result })
+    await eventStarted
+    expect(responded).toBe(false)
+    finish?.()
+    expect((await response).status).toBe(200)
+  })
+})
+
+describe.each(['padding', 'schedule-bcrypt', 'schedule-historical'])('POST /api/customer_accounts/login — password work profile across rejections (%s)', (scheduleMode) => {
+  const bcrypt = jest.requireActual<typeof import('bcryptjs')>('bcryptjs')
+  const realVerify = (user: unknown, password: string) =>
+    new CustomerUserService({} as never).verifyPassword(user as never, password)
+  let storedHash = ''
+
+  beforeAll(async () => {
+    storedHash = await bcrypt.hash('Secret123!', 4)
+    if (scheduleMode === 'schedule-historical') storedHash = await nativeArgon2.hash('Secret123!', { memoryCost: 1024, timeCost: 1, parallelism: 2, version: 0, salt: Buffer.alloc(8, 7), outputLen: 64 })
+  })
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockIsCustomerTenantActive.mockResolvedValue(true)
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+    mockCheckLockout.mockReturnValue(false)
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+    mockBcryptCompare.mockImplementation((password: string, hashed: string) => bcrypt.compare(password, hashed))
+    mockVerifyPassword.mockImplementation(realVerify)
+    mockResetFailedAttemptsUnlessLocked.mockResolvedValue(true)
+    mockTranslate.mockImplementation((_key: string, fallback: string) => fallback)
+    if (scheduleMode !== 'padding') installCountingHasher()
+  })
+
+  afterEach(() => {
+    mockVerifyPassword.mockReset()
+    mockBcryptCompare.mockReset()
+    setPasswordHasher(null)
+  })
+
+  function installCountingHasher() {
+    const argon2 = {
+      hash: jest.fn(async (...args: Parameters<typeof nativeArgon2.hash>) => scheduleMode === 'padding' ? '$argon2id$v=19$m=1024,t=1,p=1$AQEBAQEBAQEBAQEBAQEBAQ$AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI' : nativeArgon2.hash(...args)),
+      verify: jest.fn(async (...args: Parameters<typeof nativeArgon2.verify>) => scheduleMode === 'padding' ? false : nativeArgon2.verify(...args)),
+    }
+    setPasswordHasher(createPasswordHasher(
+      { algorithm: 'argon2id', bcryptCost: 4, argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        ...(scheduleMode !== 'padding' ? { verificationSchedule: {
+          profiles: [
+            { algorithm: 'bcrypt' as const, cost: 4 },
+            { algorithm: 'argon2id' as const, version: 19 as const, memoryCost: 1024, timeCost: 1, parallelism: 1, saltLength: 16, outputLength: 32 },
+            { algorithm: 'argon2id' as const, version: 16 as const, memoryCost: 1024, timeCost: 1, parallelism: 2, saltLength: 8, outputLength: 64 },
+          ],
+          budgets: { maxProfileCount: 3, maxMemoryKiB: 1024, maxWorkKiBPasses: 8192, maxBcryptWork: 48,
+            maxSaltLength: 16, maxOutputLength: 64, maxConcurrency: 1, maxQueue: 1, maxConcurrentMemoryKiB: 1024 },
+        } } : {}),
+      },
+      {
+        loadArgon2: async () => argon2,
+        bcrypt: {
+          hash: bcrypt.hash,
+          compare: (...args: [string, string]) => mockBcryptCompare(...args),
+        },
+      },
+    ))
+    return argon2
+  }
+
+  async function profileOf(setup: () => void, password: string) {
+    const argon2 = installCountingHasher()
+    mockBcryptCompare.mockClear()
+    setup()
+    const res = await POST(makeRequest(baseBody({ password })))
+    return {
+      status: res.status,
+      work: {
+        argon2Hash: argon2.hash.mock.calls.length,
+        argon2Verify: argon2.verify.mock.calls.length,
+        bcrypt: mockBcryptCompare.mock.calls.length,
+      },
+    }
+  }
+
+  const verifiedUser = () => ({ id: 'u1', isActive: true, passwordHash: storedHash, emailVerifiedAt: new Date() })
+
+  test('a correct password on an unverified or concurrently locked account costs the same as a wrong password', async () => {
+    const wrongPassword = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    }, 'wrong-password')
+    const unverified = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce({ ...verifiedUser(), emailVerifiedAt: null })
+    }, 'Secret123!')
+    const concurrentLock = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockResetFailedAttemptsUnlessLocked.mockResolvedValueOnce(false)
+    }, 'Secret123!')
+    const unknownAccount = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce(null)
+    }, 'Secret123!')
+    const inactive = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce({ ...verifiedUser(), isActive: false })
+    }, 'Secret123!')
+    const locked = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCheckLockout.mockReturnValueOnce(true)
+    }, 'Secret123!')
+    const sessionRejected = await profileOf(() => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new CustomerSessionRejectedError())
+    }, 'Secret123!')
+
+    expect(wrongPassword).toEqual({ status: 401, work: { argon2Hash: scheduleMode === 'padding' ? 1 : 2, argon2Verify: scheduleMode === 'padding' ? 1 : 2, bcrypt: 1 } })
+    for (const rejected of [unverified, concurrentLock, unknownAccount, inactive, locked, sessionRejected]) {
+      expect(rejected).toEqual(wrongPassword)
+    }
+    expect(mockCreateSession).toHaveBeenCalledTimes(1)
+  })
+
+  test('localizes the generic service-unavailable overload refusal without revealing account details', async () => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
+    mockTranslate.mockReturnValueOnce('Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.')
+    const response = await POST(makeRequest(baseBody()))
+    expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('1')
+    expect(await response.json()).toEqual({ ok: false, error: 'Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.' })
+    expect(mockTranslate).toHaveBeenCalledWith('api.errors.serviceUnavailable', 'Service temporarily unavailable. Please try again in a moment.')
+    expect(mockTranslate).not.toHaveBeenCalledWith('auth.login.errors.invalidCredentials', expect.anything())
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+  })
+
+  test('answers a full password-hashing queue with a generic 503, Retry-After and the service-unavailable text', async () => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockVerifyPassword.mockRejectedValueOnce(new PasswordHasherBusyError())
+    const res = await POST(makeRequest(baseBody()))
+    expect(res.status).toBe(503)
+    expect(res.headers.get('retry-after')).toBe('1')
+    expect(await res.json()).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again in a moment.' })
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+  })
+
+  test('answers a saturated default bcrypt queue with 503 and Retry-After for both existing and unknown portal users', async () => {
+    const releases: Array<() => void> = []
+    setPasswordHasher(createPasswordHasher(
+      {
+        algorithm: 'bcrypt',
+        bcryptCost: 4,
+        argon2id: { memoryCost: 1024, timeCost: 1, parallelism: 1 },
+        argon2Limits: { maxConcurrency: 1, maxQueue: 0 },
+      },
+      {
+        bcrypt: {
+          hash: async () => storedHash,
+          compare: () => new Promise<boolean>((resolve) => {
+            releases.push(() => resolve(false))
+          }),
+        },
+      },
+    ))
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    const active = POST(makeRequest(baseBody()))
+    for (let attempt = 0; attempt < 20 && releases.length === 0; attempt += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    expect(releases).toHaveLength(1)
+
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    const overflowExisting = await POST(makeRequest(baseBody()))
+    expect(overflowExisting.status).toBe(503)
+    expect(overflowExisting.headers.get('retry-after')).toBe('1')
+
+    mockFindByEmail.mockResolvedValueOnce(null)
+    const overflowUnknown = await POST(makeRequest(baseBody()))
+    expect(overflowUnknown.status).toBe(503)
+    expect(overflowUnknown.headers.get('retry-after')).toBe('1')
+    expect(mockIncrementFailedAttempts).not.toHaveBeenCalled()
+    expect(mockCreateSession).not.toHaveBeenCalled()
+
+    releases.splice(0).forEach((release) => release())
+    expect((await active).status).toBe(401)
+  })
+
+  test.each(['deadline', 'transient_db'] as const)(
+    'returns 503 with Retry-After: 1 when session issuance fails with %s',
+    async (reason) => {
+      mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+      mockCreateSession.mockRejectedValueOnce(new AdvisoryLockUnavailableError(reason, 'synthetic-lock-key'))
+      mockTranslate.mockImplementation((key: string) => `translated:${key}`)
+
+      const res = await POST(makeRequest(baseBody()))
+
+      expect(res.status).toBe(503)
+      expect(res.headers.get('retry-after')).toBe('1')
+      expect(res.headers.get('cache-control')).toBe('no-store')
+      expect(res.headers.get('set-cookie')).toBeNull()
+      await expect(res.json()).resolves.toEqual({ ok: false, error: 'translated:customer_accounts.errors.secondFactorUnavailable' })
+      expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+    },
+  )
+
+  test.each([
+    new AdvisoryLockUnavailableError('commit_unknown', 'synthetic-lock-key'),
+    new Error('Unrelated session failure'),
+  ])('propagates %s from session issuance', async (error) => {
+    mockFindByEmail.mockResolvedValueOnce(verifiedUser())
+    mockCreateSession.mockRejectedValueOnce(error)
+
+    await expect(POST(makeRequest(baseBody()))).rejects.toBe(error)
+    expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /api/customer_accounts/login — rate limit precedes tenant resolution', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockEmitCustomerAccountsEvent.mockResolvedValue(undefined)
+  })
+
+  test('AC-1: a rate-limited caller is refused before any tenant/organization lookup', async () => {
+    const { NextResponse } = await import('next/server')
+    mockCheckAuthRateLimit.mockResolvedValue({
+      error: NextResponse.json({ error: 'Too many requests' }, { status: 429 }),
+      compoundKey: null,
+    })
+    mockResolveTenantContext.mockResolvedValue({ tenantId })
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(429)
+    expect(mockResolveTenantContext).not.toHaveBeenCalled()
+  })
+
+  test('AC-1: an unknown organization is only reported after the rate limit admitted the request', async () => {
+    const { TenantResolutionError } = jest.requireMock('@open-mercato/core/modules/customer_accounts/lib/resolveTenantContext') as {
+      TenantResolutionError: new (message: string, status?: number) => Error
+    }
+    mockCheckAuthRateLimit.mockResolvedValue({ error: null, compoundKey: null })
+    mockResolveTenantContext.mockRejectedValue(new TenantResolutionError('Organization not found', 400))
+
+    const res = await POST(makeRequest(baseBody({ organizationId: '22222222-2222-4222-8222-222222222222' })))
+
+    expect(res.status).toBe(400)
+    expect(mockCheckAuthRateLimit).toHaveBeenCalledTimes(1)
+    expect(mockCheckAuthRateLimit.mock.invocationCallOrder[0]).toBeLessThan(mockResolveTenantContext.mock.invocationCallOrder[0])
+  })
+})
+>>>>>>> acd6fa07a0 (fix(auth): run bcrypt password checks in worker pool behind concurrency limit (#13968) (#14574))
