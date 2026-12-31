@@ -83,6 +83,11 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/warranty_claims/__integration__/TC-WC-9743-portal-record-lock-boundary.spec.ts': 180_000,
   'packages/core/src/modules/wms/__integration__/TC-WMS-004-sales-order-warehouse-assignment.spec.ts': 120_000,
   'packages/enterprise/src/modules/record_locks/__integration__/TC-LOCK-ROW-PROVIDER-revocation.spec.ts': 180_000,
+<<<<<<< HEAD
+=======
+  'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-008-integration-preset-tenant-scope.spec.ts': 300_000,
+  'packages/onboarding/src/modules/onboarding/__integration__/TC-ONB-011-marketing-consent-ownership.spec.ts': 240_000,
+>>>>>>> 667c8f8e8c (fix(onboarding): clear pre-seeded marketing consent when subsequent signup disagrees (#15018))
 };
 
 const specPathsByTimeout = new Map<number, string[]>();
