@@ -701,6 +701,39 @@ describe('SudoChallengeService', () => {
       await expect(service.listConfigs(unselected)).resolves.toEqual([])
     })
 
+    test('restricts configuration reads to allowed organizations while keeping tenant-wide and platform policies', async () => {
+      const { service } = createServiceContext()
+      const globalPolicy = await service.createConfig(policy, 'platform-admin', platformAdmin)
+      const tenantPolicy = await service.createConfig({ ...policy, tenantId: 'tenant-1' }, 'platform-admin', platformAdmin)
+      const org1Policy = await service.createConfig({ ...policy, tenantId: 'tenant-1', organizationId: 'org-1' }, 'platform-admin', platformAdmin)
+      const org2Policy = await service.createConfig({ ...policy, tenantId: 'tenant-1', organizationId: 'org-2' }, 'platform-admin', platformAdmin)
+      const otherTenantPolicy = await service.createConfig({ ...policy, tenantId: 'tenant-2', organizationId: 'org-foreign' }, 'platform-admin', platformAdmin)
+
+      const restrictedOrg1 = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: ['org-1'] }
+      const restrictedEmpty = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: [] as string[] }
+      const unrestrictedTenant = { tenantId: 'tenant-1', organizationId: null, allowedOrganizationIds: null }
+
+      const visibleToOrg1 = (await service.listConfigs(restrictedOrg1))
+        .filter((row) => row.targetIdentifier === policy.targetIdentifier)
+      expect(visibleToOrg1).toEqual([globalPolicy, tenantPolicy, org1Policy])
+      await expect(service.getConfigById(globalPolicy.id, restrictedOrg1)).resolves.toBe(globalPolicy)
+      await expect(service.getConfigById(tenantPolicy.id, restrictedOrg1)).resolves.toBe(tenantPolicy)
+      await expect(service.getConfigById(org1Policy.id, restrictedOrg1)).resolves.toBe(org1Policy)
+      await expect(service.getConfigById(org2Policy.id, restrictedOrg1)).resolves.toBeNull()
+      await expect(service.getConfigById(otherTenantPolicy.id, restrictedOrg1)).resolves.toBeNull()
+
+      const visibleToEmpty = (await service.listConfigs(restrictedEmpty))
+        .filter((row) => row.targetIdentifier === policy.targetIdentifier)
+      expect(visibleToEmpty).toEqual([globalPolicy, tenantPolicy])
+      await expect(service.getConfigById(org1Policy.id, restrictedEmpty)).resolves.toBeNull()
+      await expect(service.getConfigById(org2Policy.id, restrictedEmpty)).resolves.toBeNull()
+
+      const visibleToUnrestricted = (await service.listConfigs(unrestrictedTenant))
+        .filter((row) => row.targetIdentifier === policy.targetIdentifier)
+      expect(visibleToUnrestricted).toEqual([globalPolicy, tenantPolicy, org1Policy, org2Policy])
+      await expect(service.getConfigById(org2Policy.id, unrestrictedTenant)).resolves.toBe(org2Policy)
+    })
+
     test.each([
       { tenantId: 'tenant-2', organizationId: null },
       { tenantId: 'tenant-1', organizationId: 'org-2' },

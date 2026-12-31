@@ -10,6 +10,7 @@ import {
   canAccessFeatureOrganization,
   enforcementFeatureSets,
   hasUnrestrictedFeatureOrganizationAccess,
+  resolveAllowedFeatureOrganizationIds,
 } from '../../lib/feature-organization-scope'
 import type {
   EnforcementActorContext,
@@ -36,11 +37,61 @@ function normalizeNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
-export async function resolveActorContext(ctx: EnforcementRequestContext): Promise<EnforcementActorContext> {
+export async function resolveActorContext(
+  ctx: EnforcementRequestContext,
+  options?: { includeOrganizationScope?: boolean; audience?: EnforcementAudience },
+): Promise<EnforcementActorContext> {
   const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
+  const tenantId = normalizeNullableString(ctx.auth.tenantId)
+  if (!options?.includeOrganizationScope || isSuperAdmin) {
+    return {
+      tenantId,
+      isSuperAdmin,
+    }
+  }
+  if (!tenantId) {
+    return {
+      tenantId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: [],
+    }
+  }
+  if (options.audience) {
+    const allowed = await resolveAllowedFeatureOrganizationIds(
+      ctx.container,
+      ctx.auth.sub,
+      tenantId,
+      enforcementFeatureSets(options.audience),
+    )
+    return {
+      tenantId,
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [options.audience]: allowed,
+      },
+    }
+  }
+  const [backofficeAllowed, portalAllowed] = await Promise.all([
+    resolveAllowedFeatureOrganizationIds(
+      ctx.container,
+      ctx.auth.sub,
+      tenantId,
+      enforcementFeatureSets(EnforcementAudience.BACKOFFICE),
+    ),
+    resolveAllowedFeatureOrganizationIds(
+      ctx.container,
+      ctx.auth.sub,
+      tenantId,
+      enforcementFeatureSets(EnforcementAudience.PORTAL),
+    ),
+  ])
   return {
-    tenantId: normalizeNullableString(ctx.auth.tenantId),
-    isSuperAdmin,
+    tenantId,
+    isSuperAdmin: false,
+    allowedOrganizationIdsByAudience: {
+      [EnforcementAudience.BACKOFFICE]: backofficeAllowed,
+      [EnforcementAudience.PORTAL]: portalAllowed,
+    },
   }
 }
 

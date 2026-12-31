@@ -8,8 +8,10 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { buildSudoAuthScopeFromAuth } from '../../commands/sudoConfig.shared'
 import type { SudoChallengeConfig } from '../../data/entities'
+import { resolveAllowedFeatureOrganizationIds } from '../../lib/feature-organization-scope'
 import type { SudoAuthScope } from '../../lib/sudo-config-scope'
 import { isSudoRequiredError, requireSudo } from '../../lib/sudo-middleware'
 import type { SudoChallengeService, SudoChallengeServiceError } from '../../services/SudoChallengeService'
@@ -30,8 +32,36 @@ export type SudoRequestContext = {
   scope: SudoAuthScope
 }
 
+const SUDO_VIEW_FEATURE_SETS = [['security.sudo.view']] as const
+
 export function buildSudoAuthScope(auth: Auth): SudoAuthScope {
   return buildSudoAuthScopeFromAuth(auth)
+}
+
+export async function resolveSudoReadScope(context: SudoRequestContext): Promise<SudoAuthScope> {
+  const baseScope = context.scope
+  const userId = context.auth.sub
+  if (!userId) {
+    return { tenantId: baseScope.tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
+  if (await resolveIsSuperAdmin({ auth: context.auth, container: context.container })) {
+    return { ...baseScope, isSuperAdmin: true }
+  }
+  if (!baseScope.tenantId) {
+    return { tenantId: null, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
+  const allowedOrganizationIds = await resolveAllowedFeatureOrganizationIds(
+    context.container,
+    userId,
+    baseScope.tenantId,
+    SUDO_VIEW_FEATURE_SETS,
+  )
+  return {
+    tenantId: baseScope.tenantId,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds,
+  }
 }
 
 export const sudoConfigItemSchema = z.object({
