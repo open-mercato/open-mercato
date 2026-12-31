@@ -38,6 +38,7 @@ async function loginAsScopedUser(
   await page.context().addCookies([
     { name: 'om_demo_notice_ack', value: 'ack', url: baseUrl, sameSite: 'Lax' as const },
     { name: 'om_cookie_notice_ack', value: 'ack', url: baseUrl, sameSite: 'Lax' as const },
+    { name: 'om_enterprise_gdpr_notice_ack', value: 'ack', url: baseUrl, sameSite: 'Lax' as const },
     { name: 'om_feedback_suppress', value: '1', url: baseUrl, sameSite: 'Lax' as const },
     { name: 'om_selected_tenant', value: tenantId, url: baseUrl, sameSite: 'Lax' as const },
     { name: 'om_selected_org', value: organizationId, url: baseUrl, sameSite: 'Lax' as const },
@@ -171,14 +172,15 @@ test.describe('TC-WC-15022: warranty claims list action permission gating', () =
     await loginAsScopedUser(page, viewer.email, viewer.password, tenantId, organizationId, baseURL)
     await waitForFeatureCheckAndList(page, `/backend/warranty_claims?search=${encodeURIComponent(claimNumber)}`)
 
-    const row = page.getByRole('row').filter({ hasText: claimNumber })
+    const mainContent = page.locator('#main-content')
+    const row = mainContent.getByRole('row').filter({ hasText: claimNumber })
     await expect(row).toBeVisible()
-    await expect(page.getByRole('link', { name: 'New claim' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: /Export/i })).toBeVisible()
+    await expect(mainContent.getByRole('link', { name: 'New claim' })).toHaveCount(0)
+    await expect(mainContent.getByRole('button', { name: /Export/i })).toBeVisible()
     await expect(row.getByRole('checkbox')).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Assign selected' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Start review for selected' })).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Cancel selected' })).toHaveCount(0)
+    await expect(mainContent.getByRole('button', { name: 'Assign selected' })).toHaveCount(0)
+    await expect(mainContent.getByRole('button', { name: 'Start review for selected' })).toHaveCount(0)
+    await expect(mainContent.getByRole('button', { name: 'Cancel selected' })).toHaveCount(0)
 
     await row.getByRole('button', { name: 'Open actions' }).click()
     const menu = page.getByRole('menu')
@@ -194,17 +196,19 @@ test.describe('TC-WC-15022: warranty claims list action permission gating', () =
     await loginAsScopedUser(page, viewer.email, viewer.password, tenantId, emptyOrgId!, baseURL)
     await waitForFeatureCheckAndList(page, '/backend/warranty_claims')
 
-    await expect(page.getByText('No claims yet')).toBeVisible()
-    await expect(page.getByRole('link', { name: 'New claim' })).toHaveCount(0)
+    const mainContent = page.locator('#main-content')
+    await expect(mainContent.getByText('No claims yet')).toBeVisible()
+    await expect(mainContent.getByRole('link', { name: 'New claim' })).toHaveCount(0)
   })
 
   test('create-only user sees New claim but no manage row or bulk actions', async ({ page, baseURL }) => {
     await loginAsScopedUser(page, creator.email, creator.password, tenantId, organizationId, baseURL)
     await waitForFeatureCheckAndList(page, `/backend/warranty_claims?search=${encodeURIComponent(claimNumber)}`)
 
-    const row = page.getByRole('row').filter({ hasText: claimNumber })
+    const mainContent = page.locator('#main-content')
+    const row = mainContent.getByRole('row').filter({ hasText: claimNumber })
     await expect(row).toBeVisible()
-    await expect(page.getByRole('link', { name: 'New claim' })).toBeVisible()
+    await expect(mainContent.getByRole('link', { name: 'New claim' })).toBeVisible()
     await expect(row.getByRole('checkbox')).toHaveCount(0)
 
     await row.getByRole('button', { name: 'Open actions' }).click()
@@ -221,9 +225,10 @@ test.describe('TC-WC-15022: warranty claims list action permission gating', () =
     await loginAsScopedUser(page, manager.email, manager.password, tenantId, organizationId, baseURL)
     await waitForFeatureCheckAndList(page, `/backend/warranty_claims?search=${encodeURIComponent(claimNumber)}`)
 
-    const row = page.getByRole('row').filter({ hasText: claimNumber })
+    const mainContent = page.locator('#main-content')
+    const row = mainContent.getByRole('row').filter({ hasText: claimNumber })
     await expect(row).toBeVisible()
-    await expect(page.getByRole('link', { name: 'New claim' })).toHaveCount(0)
+    await expect(mainContent.getByRole('link', { name: 'New claim' })).toHaveCount(0)
 
     await row.getByRole('button', { name: 'Open actions' }).click()
     const menu = page.getByRole('menu')
@@ -236,19 +241,20 @@ test.describe('TC-WC-15022: warranty claims list action permission gating', () =
     await page.keyboard.press('Escape')
 
     await row.getByRole('checkbox').click()
-    await expect(page.getByRole('button', { name: 'Assign selected' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Start review for selected' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Cancel selected' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: 'Assign selected' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: 'Start review for selected' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: 'Cancel selected' })).toBeVisible()
   })
 
   test('user with wildcard warranty_claims.* sees New claim, row actions, and bulk actions', async ({ page, baseURL }) => {
     await loginAsScopedUser(page, fullUser.email, fullUser.password, tenantId, organizationId, baseURL)
     await waitForFeatureCheckAndList(page, `/backend/warranty_claims?search=${encodeURIComponent(claimNumber)}`)
 
-    const row = page.getByRole('row').filter({ hasText: claimNumber })
+    const mainContent = page.locator('#main-content')
+    const row = mainContent.getByRole('row').filter({ hasText: claimNumber })
     await expect(row).toBeVisible()
-    await expect(page.getByRole('link', { name: 'New claim' })).toBeVisible()
-    await expect(page.getByRole('button', { name: /Export/i })).toBeVisible()
+    await expect(mainContent.getByRole('link', { name: 'New claim' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: /Export/i })).toBeVisible()
 
     await row.getByRole('button', { name: 'Open actions' }).click()
     const menu = page.getByRole('menu')
@@ -261,8 +267,8 @@ test.describe('TC-WC-15022: warranty claims list action permission gating', () =
     await page.keyboard.press('Escape')
 
     await row.getByRole('checkbox').click()
-    await expect(page.getByRole('button', { name: 'Assign selected' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Start review for selected' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Cancel selected' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: 'Assign selected' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: 'Start review for selected' })).toBeVisible()
+    await expect(mainContent.getByRole('button', { name: 'Cancel selected' })).toBeVisible()
   })
 })
