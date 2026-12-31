@@ -32,6 +32,7 @@ import {
   translateAuthoringValidationMessage,
 } from '../../lib/authoring/validationMessages'
 import { runErrorStateFromBody } from '../playgroundRunError'
+import { createClientRunId } from '../useAgentRunProgress'
 import type { InlineDraftTestOutcome, InlineDraftTestState } from './InlineDraftTestResult'
 
 const EMPTY_CATALOG: AuthoringCatalogDto = {
@@ -53,6 +54,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const loadedScopeKeyRef = React.useRef<string | null>(null)
   const scopeGenerationRef = React.useRef(0)
   const testAbortRef = React.useRef<AbortController | null>(null)
+  const testAttemptRef = React.useRef(0)
 
   const [createdAgentId, setCreatedAgentId] = React.useState<string | null>(null)
   const effectiveMode: 'create' | 'edit' = mode === 'edit' || createdAgentId ? 'edit' : 'create'
@@ -491,6 +493,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }
 
   const handleCancelTest = React.useCallback(() => {
+    testAttemptRef.current += 1
     testAbortRef.current?.abort()
     testAbortRef.current = null
     setTestState({ phase: 'idle' })
@@ -508,13 +511,15 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     const parsedInput: unknown = parsedSampleResult.value ?? {}
 
     const startGeneration = scopeGenerationRef.current
+    testAttemptRef.current += 1
+    const attempt = testAttemptRef.current
     const needsSave = effectiveMode === 'create' || hasUnsavedChanges || !detail?.draft
     let targetAgentId = effectiveAgentId
     let savedFirst = false
     if (needsSave) {
       setTestState({ phase: 'saving' })
       const saved = await performSave()
-      if (scopeGenerationRef.current !== startGeneration) {
+      if (scopeGenerationRef.current !== startGeneration || testAttemptRef.current !== attempt) {
         return
       }
       if (!saved.ok || !saved.savedAgentId) {
@@ -532,10 +537,11 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     testAbortRef.current?.abort()
     const controller = new AbortController()
     testAbortRef.current = controller
-    setTestState({ phase: 'running' })
+    const clientRunId = createClientRunId()
+    setTestState({ phase: 'running', clientRunId })
 
     try {
-      const runPayload = { input: parsedInput, lifecycle: 'draft' }
+      const runPayload = { input: parsedInput, lifecycle: 'draft', clientRunId }
       const call = await runMutation({
         operation: async () => {
           const response = await apiCall<Record<string, unknown>>(
@@ -580,7 +586,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           : parsedError.messageKey
             ? t(parsedError.messageKey, parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
             : parsedError.message ?? (err instanceof Error ? err.message : t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
-      setTestState({ phase: 'error', message })
+      const detail = parsedError.kind === 'generic' ? parsedError.detail : null
+      setTestState({ phase: 'error', message, ...(detail ? { detail } : {}) })
     } finally {
       if (testAbortRef.current === controller) {
         testAbortRef.current = null

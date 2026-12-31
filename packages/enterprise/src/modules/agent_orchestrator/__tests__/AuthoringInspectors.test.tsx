@@ -12,6 +12,7 @@ import { OutputAndActionsInspector } from '../components/authoring/inspectors/Ou
 import { AttachmentsInspector } from '../components/authoring/inspectors/AttachmentsInspector'
 import { ToolsInspector } from '../components/authoring/inspectors/ToolsInspector'
 import { AccessInspector } from '../components/authoring/inspectors/AccessInspector'
+import { countAvailableSelection } from '../components/authoring/slotCounts'
 import { initialCreateForm, type AuthoringCatalogDto } from '../components/authoring/types'
 
 const dict = en as Record<string, string>
@@ -310,6 +311,39 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
     expect(onChange).toHaveBeenCalledWith('skills', [])
     fireEvent.click(screen.getByRole('button', { name: 'Remove unavailable action removed.action' }))
     expect(onAllowedActionsChange).toHaveBeenCalledWith([])
+  })
+
+  it.each([
+    { available: 1, selected: [], label: '0 of 1 selected' },
+    { available: 1, selected: ['skill.0', 'removed.skill'], label: '1 of 1 selected' },
+    { available: 25, selected: ['skill.0'], label: '1 of 25 selected (max 20)' },
+  ])('counts selected skills against the catalog: $label', ({ available, selected, label }) => {
+    const catalogSkills = Array.from({ length: available }, (_, index) => ({
+      id: `skill.${index}`,
+      label: `Skill ${index}`,
+      description: '',
+      tools: [],
+    }))
+    renderWithProviders(
+      <SkillsInspector
+        form={{ ...initialCreateForm(), skills: selected }}
+        catalogSkills={catalogSkills}
+        disabled={false}
+        onChange={jest.fn()}
+      />,
+      { dict },
+    )
+    expect(screen.getByTestId('skills-selected-count').textContent).toBe(label)
+  })
+
+  it.each([
+    { available: 1, selected: [], expected: { count: 0, available: 1 } },
+    { available: 1, selected: ['item.0', 'item.0', 'removed.item'], expected: { count: 1, available: 1 } },
+    { available: 25, selected: ['item.0'], expected: { count: 1, available: 20 } },
+    { available: 0, selected: ['removed.item'], expected: { count: 0, available: 0 } },
+  ])('caps ring tile counts at the catalog size: $expected', ({ available, selected, expected }) => {
+    const catalogItems = Array.from({ length: available }, (_, index) => ({ id: `item.${index}` }))
+    expect(countAvailableSelection(selected, catalogItems, 20)).toEqual(expected)
   })
 
   it('warns when selected attachment media types exceed the resolved model inputModalities', () => {

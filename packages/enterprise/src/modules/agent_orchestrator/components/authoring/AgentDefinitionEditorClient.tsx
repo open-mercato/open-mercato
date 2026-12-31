@@ -33,6 +33,7 @@ import { AccessInspector } from './inspectors/AccessInspector'
 import { SampleInputInspector } from './inspectors/SampleInputInspector'
 import { FactsEditor } from './FactsEditor'
 import { AuthoringConfirmDialog } from './AuthoringConfirmDialog'
+import { countAvailableSelection, MAX_AUTHORING_SKILLS, MAX_AUTHORING_TOOLS } from './slotCounts'
 import { isOutcomeSchemaTextValid, validateOutcomeSchemaClient } from './schemaValidation'
 
 const SLUG_REGEX = /^[a-z][a-z0-9_-]{1,56}$/
@@ -137,6 +138,12 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
 
   const viaCount = Array.from(inheritedTools).filter((id) => !form.tools.includes(id)).length
   const totalTools = form.tools.length + viaCount
+  const toolsSlotCount = countAvailableSelection(
+    [...form.tools, ...inheritedTools],
+    catalog.tools,
+    MAX_AUTHORING_TOOLS,
+  )
+  const skillsSlotCount = countAvailableSelection(form.skills, catalog.skills, MAX_AUTHORING_SKILLS)
   const requiredFeaturesCount = Math.max(
     1,
     new Set(
@@ -210,7 +217,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
     {
       id: 'tools',
       name: t('agent_orchestrator.authoring.slots.tools', 'Tools'),
-      value: t('agent_orchestrator.authoring.slots.toolsCount', '{count} of 50', { count: totalTools }),
+      value: t('agent_orchestrator.authoring.slots.toolsCount', '{count} of {available}', toolsSlotCount),
       sub: t('agent_orchestrator.authoring.tokensCount', '{count} tokens', {
         count: fmtInt(tokens.toolsTokens),
       }),
@@ -219,7 +226,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
     {
       id: 'skills',
       name: t('agent_orchestrator.authoring.slots.skills', 'Skills'),
-      value: t('agent_orchestrator.authoring.slots.skillsCount', '{count} of 20', { count: form.skills.length }),
+      value: t('agent_orchestrator.authoring.slots.skillsCount', '{count} of {available}', skillsSlotCount),
       sub: form.skills.length > 0
         ? t('agent_orchestrator.authoring.tokensCount', '{count} tokens', {
             count: fmtInt(tokens.skillsTokens),
