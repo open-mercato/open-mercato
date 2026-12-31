@@ -30,6 +30,7 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  requireAuthorUserInScope,
   requireTeamMember,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
@@ -138,6 +139,18 @@ const createActivityCommand: CommandHandler<
     const member = await requireTeamMember(em, parsed.entityId, scope)
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
+
+    if (
+      parsed.authorUserId &&
+      normalizedAuthor === parsed.authorUserId &&
+      ctx.auth?.isSuperAdmin === true &&
+      ctx.auth.isApiKey !== true
+    ) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: member.tenantId,
+        organizationId: member.organizationId,
+      })
+    }
 
     const activity = em.create(StaffTeamMemberActivity, {
       organizationId: parsed.organizationId,
@@ -293,6 +306,13 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
     if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
     ensureTenantScope(ctx, activity.tenantId)
     ensureOrganizationScope(ctx, activity.organizationId)
+
+    if (parsed.authorUserId && parsed.authorUserId !== activity.authorUserId) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: activity.tenantId,
+        organizationId: activity.organizationId,
+      })
+    }
 
     if (parsed.entityId !== undefined) {
       const member = await requireTeamMember(em, parsed.entityId, scope)

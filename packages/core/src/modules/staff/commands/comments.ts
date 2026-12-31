@@ -22,6 +22,7 @@ import {
   ensureTenantScope,
   explicitStaffCommandScope,
   extractUndoPayload,
+  requireAuthorUserInScope,
   requireTeamMember,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
@@ -82,6 +83,18 @@ const createCommentCommand: CommandHandler<
     const member = await requireTeamMember(em, parsed.entityId, scope)
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
+
+    if (
+      parsed.authorUserId &&
+      normalizedAuthor === parsed.authorUserId &&
+      ctx.auth?.isSuperAdmin === true &&
+      ctx.auth.isApiKey !== true
+    ) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: member.tenantId,
+        organizationId: member.organizationId,
+      })
+    }
 
     const comment = em.create(StaffTeamMemberComment, {
       organizationId: parsed.organizationId,
@@ -197,6 +210,13 @@ const updateCommentCommand: CommandHandler<StaffTeamMemberCommentUpdateInput, { 
     if (!comment) throw new CrudHttpError(404, { error: 'Comment not found' })
     ensureTenantScope(ctx, comment.tenantId)
     ensureOrganizationScope(ctx, comment.organizationId)
+
+    if (parsed.authorUserId && parsed.authorUserId !== comment.authorUserId) {
+      await requireAuthorUserInScope(em, parsed.authorUserId, {
+        tenantId: comment.tenantId,
+        organizationId: comment.organizationId,
+      })
+    }
 
     if (parsed.entityId !== undefined) {
       const member = await requireTeamMember(em, parsed.entityId, scope)
