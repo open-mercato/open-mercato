@@ -31,35 +31,80 @@ import { CategoryBadge, CATEGORY_CONFIG, ALL_CATEGORIES, useCategoryLabels } fro
 import { hasContactNameIssue } from '../../../../lib/contactValidation'
 import { EditActionDialog } from '../../../../components/proposals/EditActionDialog'
 
+function formatRecipients(recipients?: { name?: string; email: string }[] | null): string {
+  if (!Array.isArray(recipients) || recipients.length === 0) return ''
+  return recipients
+    .map((recipient) => {
+      const name = recipient?.name?.trim() || ''
+      const email = recipient?.email?.trim() || ''
+      if (name && email) return `${name} <${email}>`
+      return name || email
+    })
+    .filter(Boolean)
+    .join(', ')
+}
+
 function EmailThreadViewer({ email }: { email: EmailDetail | null }) {
   const t = useT()
   if (!email) return null
 
   const messages = email.threadMessages || []
+  const fallbackText = email.rawText || email.cleanedText || ''
 
   return (
     <div className="space-y-3">
       <h3 className="font-semibold text-sm">{t('inbox_ops.email_thread', 'Email Thread')}</h3>
       {messages.length > 0 ? (
-        messages.map((msg, index) => (
-          <div key={index} className="border rounded-lg p-3 md:p-4 bg-card">
-            <div className="flex items-center gap-2 mb-2">
-              <div className="flex-1 min-w-0">
-                <div className="text-sm font-medium truncate">
-                  {msg.from?.name || msg.from?.email || t('inbox_ops.sender_unknown', 'Unknown')}
+        messages.map((msg, index) => {
+          const toText = formatRecipients(msg.to)
+          const ccText = formatRecipients(msg.cc)
+          const subjectText = msg.subject?.trim() || ''
+          return (
+            <div key={index} className="border rounded-lg p-3 md:p-4 bg-card">
+              <div className="flex items-start gap-2 mb-2">
+                <div className="flex-1 min-w-0 space-y-1 [overflow-wrap:anywhere]">
+                  <div className="text-sm font-medium break-words">
+                    {msg.from?.name || msg.from?.email || t('inbox_ops.sender_unknown', 'Unknown')}
+                  </div>
+                  {msg.from?.name && msg.from?.email && (
+                    <div className="text-xs text-muted-foreground break-words">{msg.from.email}</div>
+                  )}
+                  {toText && (
+                    <div className="text-xs text-muted-foreground break-words">
+                      <span>{t('inbox_ops.thread.to', 'To')}: </span>
+                      <span className="text-foreground/80">{toText}</span>
+                    </div>
+                  )}
+                  {ccText && (
+                    <div className="text-xs text-muted-foreground break-words">
+                      <span>{t('inbox_ops.thread.cc', 'CC')}: </span>
+                      <span className="text-foreground/80">{ccText}</span>
+                    </div>
+                  )}
+                  {subjectText && (
+                    <div className="text-xs break-words">
+                      <span className="text-muted-foreground">{t('inbox_ops.thread.subject', 'Subject')}: </span>
+                      <span className="font-medium text-foreground">{subjectText}</span>
+                    </div>
+                  )}
                 </div>
-                <div className="text-xs text-muted-foreground truncate">{msg.from?.email}</div>
+                <span className="text-xs text-muted-foreground whitespace-nowrap">
+                  {msg.date ? new Date(msg.date).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: resolveDisplayTimeZone() }) : ''}
+                </span>
               </div>
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/backend/inbox-ops/proposals/[id]/page.tsx
               <span className="text-xs text-muted-foreground whitespace-nowrap">
                 {msg.date ? new Date(msg.date).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}
               </span>
+=======
+              <div className="text-sm whitespace-pre-wrap break-words text-foreground/80">{msg.body}</div>
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/backend/inbox-ops/proposals/[id]/page.tsx
             </div>
-            <div className="text-sm whitespace-pre-wrap text-foreground/80">{msg.body}</div>
-          </div>
-        ))
-      ) : email.cleanedText ? (
+          )
+        })
+      ) : fallbackText ? (
         <div className="border rounded-lg p-3 md:p-4 bg-card">
-          <div className="text-sm whitespace-pre-wrap text-foreground/80">{email.cleanedText}</div>
+          <div className="text-sm whitespace-pre-wrap break-words text-foreground/80">{fallbackText}</div>
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">{t('inbox_ops.no_email_content', 'No email content available')}</p>
