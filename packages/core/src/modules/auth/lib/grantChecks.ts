@@ -51,6 +51,15 @@ type FeatureGrantCheckInput = GrantCheckContext & {
   features: unknown
   isSuperAdmin?: boolean
   organizations?: string[] | null
+<<<<<<< HEAD
+=======
+  /**
+   * Who receives the ACL. Preserved for backward compatibility; both role ACLs
+   * and per-user overrides treat an empty organization list as deny-all
+   * (effective in zero organizations). Defaults to `role`.
+   */
+  grantee?: AclGrantee
+>>>>>>> a2c1e155f0 (fix(auth): treat empty role ACL organization lists as deny-all (#14872))
 }
 
 type SuperAdminUserTargetInput = GrantCheckContext & {
@@ -619,6 +628,70 @@ async function resolveRoleForGrant(
   )
 }
 
+<<<<<<< HEAD
+=======
+type RequestedAclGrant = {
+  isSuperAdmin: boolean
+  features: string[]
+  organizations?: string[] | null
+}
+
+/**
+ * The actor's features differ per organization, so holding a feature in the
+ * organization the request runs in says nothing about the organizations the
+ * grant takes effect in. Every requested feature must be held in each of those.
+ */
+async function assertActorHoldsFeaturesWhereGranted(
+  context: GrantCheckContext,
+  loadAcl: AclLoader,
+  actorAcl: ActorAcl,
+  requested: RequestedAclGrant,
+  _grantee: AclGrantee,
+): Promise<void> {
+  const { features, organizations } = requested
+  if (!features.length || organizations === undefined) return
+  if (organizations?.length === 0) return
+
+  if (isUnrestrictedOrganizationList(actorAcl.organizations)) {
+    const tenantWideAcl = await loadAcl.load({ ...context, organizationId: null, tenantWide: true })
+    if (findFeatureNotHeld(tenantWideAcl, null, features) === null) return
+  }
+
+  const targets = organizations?.length && !isUnrestrictedOrganizationList(organizations) ? organizations : [null]
+  const targetAcls = await loadAcl.loadTargets(context, targets)
+  for (const organizationId of targets) {
+    const targetAcl = targetAcls.get(organizationId) ?? { isSuperAdmin: false, features: [], organizations: [] }
+    const feature = findFeatureNotHeld(targetAcl, organizationId, features)
+    if (feature === null) continue
+    if (isWildcardFeature(feature)) {
+      throw forbidden(await translateAuthError(
+        'auth.acl.errors.featureWildcardGrantDenied',
+        'Cannot grant feature wildcard {feature}.',
+        { feature },
+      ))
+    }
+    throw forbidden(await translateAuthError(
+      'auth.acl.errors.featureGrantDenied',
+      'Cannot grant feature {feature}.',
+      { feature },
+    ))
+  }
+}
+
+function findFeatureNotHeld(acl: ActorAcl, organizationId: string | null, features: string[]): string | null {
+  if (acl.isSuperAdmin) return null
+  const reachesTarget = isUnrestrictedOrganizationList(acl.organizations)
+    || (organizationId !== null && !!acl.organizations?.includes(organizationId))
+  if (!reachesTarget) return features[0] ?? null
+  const grantableFeatures = acl.features.filter((grant) => grant !== '*')
+  return features.find((feature) => !hasFeature(grantableFeatures, feature)) ?? null
+}
+
+function isUnrestrictedOrganizationList(organizations: string[] | null): boolean {
+  return organizations === null || organizations.includes('__all__')
+}
+
+>>>>>>> a2c1e155f0 (fix(auth): treat empty role ACL organization lists as deny-all (#14872))
 async function assertActorCanGrantAclSnapshot(
   actorAcl: ActorAcl,
   requested: {

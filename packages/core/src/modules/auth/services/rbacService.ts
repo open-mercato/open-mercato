@@ -81,6 +81,101 @@ async function resolveRoleOrganizationScopeWithEntityManager(
   return new Set([organizationId, ...ancestors])
 }
 
+<<<<<<< HEAD
+=======
+async function resolveRoleOrganizationScopesWithEntityManager(
+  em: EntityManager,
+  tenantId: string | null,
+  organizationIds: readonly string[],
+  includeDeleted = false,
+): Promise<Map<string, ReadonlySet<string>>> {
+  const uniqueIds = Array.from(new Set(organizationIds.filter((id) => typeof id === 'string' && id.length > 0)))
+  const result = new Map<string, ReadonlySet<string>>()
+  if (!uniqueIds.length) return result
+  if (!tenantId) {
+    for (const id of uniqueIds) result.set(id, new Set())
+    return result
+  }
+  const organizations = await findWithDecryption(
+    em,
+    Organization,
+    {
+      id: { $in: uniqueIds },
+      tenant: tenantId,
+      ...(includeDeleted ? {} : { deletedAt: null }),
+    } as FilterQuery<Organization>,
+    { fields: ['id', 'ancestorIds'] },
+    { tenantId, organizationId: null },
+  )
+  for (const organization of Array.isArray(organizations) ? organizations : []) {
+    const orgId = typeof organization.id === 'string' ? organization.id : String(organization.id)
+    const ancestors = Array.isArray(organization.ancestorIds)
+      ? organization.ancestorIds.filter((value): value is string => typeof value === 'string' && value.length > 0)
+      : []
+    result.set(orgId, new Set([orgId, ...ancestors]))
+  }
+  for (const id of uniqueIds) {
+    if (!result.has(id)) result.set(id, new Set())
+  }
+  return result
+}
+
+function projectApiKeyRoleAcls(
+  roleAcls: readonly RoleAcl[],
+  roleScope: ReadonlySet<string> | null,
+  evaluatedOrganizationId: string | null,
+  keyOrganizationId: string | null,
+  keyScope: ReadonlySet<string> | null,
+  tenantWide: boolean,
+): AclData {
+  let isSuperAdmin = false
+  const features: string[] = []
+  let organizations: string[] | null = []
+  let hasApplicableRestrictedRole = false
+  for (const acl of roleAcls) {
+    if (roleAclAllowsOrganization(acl, roleScope)) {
+      isSuperAdmin = isSuperAdmin || acl.isSuperAdmin === true
+      for (const feature of Array.isArray(acl.featuresJson) ? acl.featuresJson : []) {
+        if (!features.includes(feature)) features.push(feature)
+      }
+      if (isRestrictedRoleAcl(acl)) hasApplicableRestrictedRole = true
+    }
+    if (organizations !== null) {
+      if (
+        acl.organizationsJson == null
+        || acl.organizationsJson.includes('__all__')
+      ) {
+        organizations = null
+      } else {
+        organizations = Array.from(new Set([...organizations, ...acl.organizationsJson]))
+      }
+    }
+  }
+  if (
+    organizations !== null
+    && evaluatedOrganizationId
+    && roleScope !== null
+    && roleScope.size > 0
+    && hasApplicableRestrictedRole
+    && !organizations.includes(evaluatedOrganizationId)
+  ) {
+    organizations.push(evaluatedOrganizationId)
+  }
+  if (keyOrganizationId) {
+    organizations = organizations === null
+      || organizations.some((organizationId) => keyScope?.has(organizationId))
+      ? [keyOrganizationId]
+      : []
+    if (tenantWide) {
+      isSuperAdmin = false
+      features.length = 0
+    }
+  }
+  if (isSuperAdmin && organizations !== null && !features.includes('*')) features.push('*')
+  return { isSuperAdmin: isSuperAdmin && organizations === null, features, organizations }
+}
+
+>>>>>>> a2c1e155f0 (fix(auth): treat empty role ACL organization lists as deny-all (#14872))
 function isAclData(value: unknown): value is AclData {
   if (typeof value !== 'object' || value === null) return false
   const record = value as Partial<AclData>
@@ -284,21 +379,18 @@ function roleAclProvidesGlobalFeatureScope(acl: Pick<RoleAcl, 'organizationsJson
 
 function roleAclProvidesGlobalVisibility(
   acl: Pick<RoleAcl, 'organizationsJson'>,
-  emptyOrganizationsAreUnrestricted: boolean,
 ): boolean {
   const organizations = Array.isArray(acl.organizationsJson) ? acl.organizationsJson : null
-  if (!organizations || organizations.includes('__all__')) return true
-  return emptyOrganizationsAreUnrestricted && organizations.length === 0
+  return !organizations || organizations.includes('__all__')
 }
 
 function roleAclProvidesOrganizationVisibility(
   acl: Pick<RoleAcl, 'organizationsJson'>,
   organizationScope: ReadonlySet<string>,
-  emptyOrganizationsAreUnrestricted: boolean,
 ): boolean {
   const organizations = Array.isArray(acl.organizationsJson) ? acl.organizationsJson : null
   if (!organizations || organizations.includes('__all__')) return true
-  if (organizations.length === 0) return emptyOrganizationsAreUnrestricted
+  if (organizations.length === 0) return false
   return organizations.some((organizationId) => organizationScope.has(organizationId))
 }
 
@@ -306,7 +398,6 @@ function roleAclsAuthorizeFeatures(
   roleAcls: readonly FeatureOrganizationRoleGrant[],
   required: readonly string[],
   organization: FeatureOrganizationCandidate,
-  emptyOrganizationsAreUnrestricted: boolean,
 ): boolean {
   const organizationScope = buildFeatureOrganizationScope(organization)
   const grantedFeatures = new Set<string>()
@@ -314,7 +405,7 @@ function roleAclsAuthorizeFeatures(
   let scopeAllowed = false
 
   for (const acl of roleAcls) {
-    if (roleAclProvidesOrganizationVisibility(acl, organizationScope, emptyOrganizationsAreUnrestricted)) {
+    if (roleAclProvidesOrganizationVisibility(acl, organizationScope)) {
       scopeAllowed = true
     }
     if (!roleAclAllowsOrganization(acl, organizationScope)) continue
@@ -334,14 +425,13 @@ function roleAclsAuthorizeFeatures(
 function roleAclsAuthorizeFeaturesGlobally(
   roleAcls: readonly FeatureOrganizationRoleGrant[],
   required: readonly string[],
-  emptyOrganizationsAreUnrestricted: boolean,
 ): boolean {
   const grantedFeatures = new Set<string>()
   let unrestricted = false
   let scopeAllowed = false
 
   for (const acl of roleAcls) {
-    if (roleAclProvidesGlobalVisibility(acl, emptyOrganizationsAreUnrestricted)) {
+    if (roleAclProvidesGlobalVisibility(acl)) {
       scopeAllowed = true
     }
     if (!roleAclProvidesGlobalFeatureScope(acl)) continue
@@ -393,7 +483,7 @@ export class RbacService {
   }
 
   private getCacheKey(userId: string, scope: { tenantId: string | null; organizationId: string | null }): string {
-    const namespace = userId.startsWith('api_key:') ? 'rbac:delegated-v2' : 'rbac:scoped-admin-v1'
+    const namespace = userId.startsWith('api_key:') ? 'rbac:delegated-v3' : 'rbac:scoped-admin-v2'
     return `${namespace}:${userId}:${scope.tenantId || 'null'}:${scope.organizationId || 'null'}`
   }
 
@@ -685,9 +775,7 @@ export class RbacService {
             if (isRestrictedRoleAcl(acl)) hasApplicableRestrictedRole = true
           }
           if (roleOrganizations !== null) {
-            if (acl.organizationsJson == null || (Array.isArray(acl.organizationsJson) && acl.organizationsJson.length === 0)) {
-              roleOrganizations = null
-            } else if (Array.isArray(acl.organizationsJson) && acl.organizationsJson.includes('__all__')) {
+            if (acl.organizationsJson == null || (Array.isArray(acl.organizationsJson) && acl.organizationsJson.includes('__all__'))) {
               roleOrganizations = null
             } else {
               roleOrganizations = Array.from(new Set([
@@ -838,11 +926,10 @@ export class RbacService {
           if (isRestrictedRoleAcl(r)) hasApplicableRestrictedRole = true
         }
         if (organizations !== null) {
-          // For a user principal an empty allowlist is a deny-all scope (#4033), not
-          // "unrestricted": it must merge to an empty set so scoped reads and deletes
-          // fail closed. Only an absent allowlist or an explicit '__all__' widens to
-          // every organization. (The API-key branch above deliberately differs — an
-          // empty role list there means the key inherits the key's own scope.)
+          // An empty allowlist is a deny-all scope (#4033) for both user and API-key
+          // principals: it contributes zero organizations and zero features so scoped
+          // reads, writes, and cross-role projections fail closed. Only an absent
+          // allowlist or an explicit '__all__' widens to every organization.
           if (r.organizationsJson == null) organizations = null
           else if (Array.isArray(r.organizationsJson) && r.organizationsJson.includes('__all__')) organizations = null
           else organizations = Array.from(new Set([...(organizations || []), ...r.organizationsJson]))
@@ -1391,14 +1478,14 @@ export class RbacService {
     const ownerAcls = isKey && grants.ownerId
       ? await this.projectOrganizationAcls(grants.ownerId, tenantId, scopes)
       : null
-    const hasGlobalVisibility = grants.roleGrants.some((acl) => roleAclProvidesGlobalVisibility(acl, isKey))
+    const hasGlobalVisibility = grants.roleGrants.some((acl) => roleAclProvidesGlobalVisibility(acl))
     const results = new Map<string | null, AclData>()
     for (const candidate of scopes) {
       const id = candidate?.id ?? null
       if (keyOrganizationId && id !== keyOrganizationId) continue
       const scope = candidate ? buildFeatureOrganizationScope(candidate) : null
       if (!hasGlobalVisibility && (!scope || !grants.roleGrants.some(
-        (acl) => roleAclProvidesOrganizationVisibility(acl, scope, isKey),
+        (acl) => roleAclProvidesOrganizationVisibility(acl, scope),
       ))) continue
 
       const applicableGrants = scope
@@ -1464,7 +1551,7 @@ export class RbacService {
         : { unrestricted: true, filterOrganizationIds: allowAll }
       const unrestricted = keyOrganizationId === null
         && ownerAccess.unrestricted
-        && roleAclsAuthorizeFeaturesGlobally(grants.roleGrants, required, true)
+        && roleAclsAuthorizeFeaturesGlobally(grants.roleGrants, required)
       if (unrestricted) return { unrestricted: true, filterOrganizationIds: allowAll }
 
       return {
@@ -1473,7 +1560,7 @@ export class RbacService {
           .filter((organization) => ownerAccess.filterOrganizationIds([organization]).length > 0)
           .filter((organization) => (
             (!keyOrganizationId || organization.id === keyOrganizationId)
-            && roleAclsAuthorizeFeatures(grants.roleGrants, required, organization, true)
+            && roleAclsAuthorizeFeatures(grants.roleGrants, required, organization)
           ))
           .map((organization) => organization.id),
       }
@@ -1511,14 +1598,14 @@ export class RbacService {
       }
     }
 
-    if (roleAclsAuthorizeFeaturesGlobally(grants.roleGrants, required, false)) {
+    if (roleAclsAuthorizeFeaturesGlobally(grants.roleGrants, required)) {
       return { unrestricted: true, filterOrganizationIds: allowAll }
     }
 
     return {
       unrestricted: false,
       filterOrganizationIds: (candidates) => normalizeFeatureOrganizationCandidates(candidates)
-        .filter((organization) => roleAclsAuthorizeFeatures(grants.roleGrants, required, organization, false))
+        .filter((organization) => roleAclsAuthorizeFeatures(grants.roleGrants, required, organization))
         .map((organization) => organization.id),
     }
   }
@@ -1527,7 +1614,11 @@ export class RbacService {
     userId: string,
     tenantId: string,
   ): Promise<FeatureOrganizationGrants> {
+<<<<<<< HEAD
     const cacheKey = `rbac:feature-organizations:scoped-admin-v1:${userId}:${tenantId}`
+=======
+    const cacheKey = `rbac:feature-organizations:scoped-admin-v3:${userId}:${tenantId}`
+>>>>>>> a2c1e155f0 (fix(auth): treat empty role ACL organization lists as deny-all (#14872))
     const key = userId.startsWith('api_key:')
       ? await this.em.fork().findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
       : undefined

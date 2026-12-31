@@ -706,6 +706,78 @@ describe('auth ACL audit commands', () => {
       expect(harness.deletedTags).toEqual([`rbac:user:${userId}`])
       expect(harness.order).toEqual(['commit', 'invalidateUser', 'deleteByTags'])
     })
+<<<<<<< HEAD
+=======
+
+    it('prunes channel inbox states after role and user ACL updates and survives prune failures', async () => {
+      const roleHarness = makeHarness(null, { withChannelStatePrune: true })
+      await roleHandler().execute(roleInput, roleHarness.ctx)
+      expect((roleHarness as unknown as { prunedChannelStates: Array<{ tenantId: string; userId?: string }> }).prunedChannelStates).toEqual([
+        { tenantId, userId: undefined },
+      ])
+
+      const userHarness = makeHarness(null, { withChannelStatePrune: true })
+      await userHandler().execute(userInput, userHarness.ctx)
+      expect((userHarness as unknown as { prunedChannelStates: Array<{ tenantId: string; userId?: string }> }).prunedChannelStates).toEqual([
+        { tenantId, userId },
+      ])
+
+      const failingHarness = makeHarness(null, { withChannelStatePrune: true, failChannelStatePrune: true })
+      await expect(userHandler().execute(userInput, failingHarness.ctx)).resolves.toMatchObject({
+        resourceId: userId,
+        tenantId,
+      })
+    })
+
+    it('allows a restricted admin to edit a deny-all user override or role ACL (organizations: []) while refusing an unrestricted role ACL', async () => {
+      const existingDenyAll: AclRow = {
+        id: 'acl-deny-all',
+        isSuperAdmin: false,
+        featuresJson: ['audit_logs.view_self'],
+        organizationsJson: [],
+        tenantId,
+      }
+      const existingUnrestricted: AclRow = {
+        id: 'acl-unrestricted',
+        isSuperAdmin: false,
+        featuresJson: ['audit_logs.view_self'],
+        organizationsJson: null,
+        tenantId,
+      }
+      const restrictedActor = {
+        actorFeatures: ['audit_logs.view_self'],
+        actorOrganizations: ['org-1'],
+        actorTenantWideFeatures: [],
+      }
+
+      const userHarness = makeHarness(existingDenyAll, restrictedActor)
+      await expect(userHandler().execute({
+        ...userInput,
+        features: ['audit_logs.view_self'],
+        organizations: [],
+      }, userHarness.ctx)).resolves.toMatchObject({
+        resourceId: userId,
+        tenantId,
+      })
+
+      const denyAllRoleHarness = makeHarness(existingDenyAll, restrictedActor)
+      await expect(roleHandler().execute({
+        ...roleInput,
+        features: ['audit_logs.view_self'],
+        organizations: [],
+      }, denyAllRoleHarness.ctx)).resolves.toMatchObject({
+        resourceId: roleId,
+        tenantId,
+      })
+
+      const unrestrictedRoleHarness = makeHarness(existingUnrestricted, restrictedActor)
+      await expect(roleHandler().execute({
+        ...roleInput,
+        features: ['audit_logs.view_self'],
+        organizations: ['org-1'],
+      }, unrestrictedRoleHarness.ctx)).rejects.toMatchObject({ status: 403 })
+    })
+>>>>>>> a2c1e155f0 (fix(auth): treat empty role ACL organization lists as deny-all (#14872))
   })
 
   describe('undo policy', () => {
