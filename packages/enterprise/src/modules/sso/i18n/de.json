@@ -137,6 +137,7 @@
   "sso.admin.wizard.review.save": "Konfiguration erstellen",
   "sso.admin.wizard.review.testing": "Wird getestet...",
   "sso.admin.wizard.review.title": "Überprüfen und speichern",
+  "sso.errors.profileEmailDomainManaged": "E-Mail-Adressen in dieser Domain werden über das Single Sign-On Ihrer Organisation verwaltet. Bitten Sie einen Administrator, Ihre E-Mail-Adresse zu ändern.",
   "sso.login.continueWithSso": "Mit SSO fortfahren",
   "sso.login.errors.emailNotVerified": "Ihre E-Mail-Adresse ist vom Identitätsanbieter nicht verifiziert. Bitte verifizieren Sie Ihre E-Mail und versuchen Sie es erneut.",
   "sso.login.errors.failed": "SSO-Anmeldung fehlgeschlagen. Bitte versuchen Sie es erneut.",
