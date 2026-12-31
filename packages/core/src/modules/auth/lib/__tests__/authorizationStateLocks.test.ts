@@ -17,7 +17,15 @@ import { LockMode } from '@mikro-orm/core'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
+<<<<<<< HEAD
 import { lockRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+=======
+import {
+  findApiKeyIdsReferencingRoles,
+  lockLateAuthorizationApiKeyRows,
+  lockRoleWriterAuthorizationState,
+} from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
 import { lockReplayAuthorizationState } from '@open-mercato/core/modules/auth/lib/commandReplay'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 
@@ -434,4 +442,108 @@ describe('authorization state lock ordering', () => {
     expect(em.rollback).toHaveBeenCalledTimes(1)
     expect(em.commit).toHaveBeenCalledTimes(2)
   })
+<<<<<<< HEAD
+=======
+
+  it('skips the API-key reference lookup when the api_keys module is disabled', async () => {
+    registerEntityIds({})
+    const em = withTransactionMethods({
+      find: jest.fn(async (entity: unknown, where: LockWhere, options?: LockQueryOptions) => {
+        if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+          const ids = typeof where.id === 'object' ? where.id.$in ?? [] : []
+          return ids.map((id) => ({ id }))
+        }
+        return []
+      }),
+      findOne: jest.fn(async () => null),
+    })
+
+    await expect(findApiKeyIdsReferencingRoles(em as never, ['role-a'])).resolves.toEqual([])
+    await expect(lockRoleWriterAuthorizationState(em as never, ['role-a'])).resolves.toBeUndefined()
+
+    expect(em.find).not.toHaveBeenCalledWith(ApiKey, expect.anything(), expect.anything())
+  })
+
+  it('locks session-bound API keys owned by target users (including soft-deleted rows) in id order before locking users', async () => {
+    const lockOrder: string[] = []
+    const em = withTransactionMethods({
+      find: jest.fn(async (entity: unknown, where: LockWhere & { sessionUserId?: { $in?: string[] } }, options?: LockQueryOptions) => {
+        if (options?.lockMode === LockMode.PESSIMISTIC_WRITE) {
+          lockOrder.push(`${entityLabel(entity)}:${lockedIds(where)}`)
+          const ids = typeof where.id === 'object' ? where.id.$in ?? [] : []
+          return ids.map((id) => ({ id }))
+        }
+        if (entity === ApiKey && where?.sessionUserId?.$in?.includes('user-a')) {
+          return [{ id: 'key-z' }, { id: 'key-a' }]
+        }
+        return []
+      }),
+      findOne: jest.fn(async (_entity: unknown, where: { id?: string }) => ({ id: where.id })),
+    })
+
+    await inTransaction(em, () => lockReplayAuthorizationState(
+      em as never,
+      { auth: { sub: 'user-a', tenantId: null, orgId: null } },
+      {},
+    ))
+
+    expect(lockOrder.slice(0, 2)).toEqual([
+      'key:key-a,key-z',
+      'user:user-a',
+    ])
+    expect(em.find).toHaveBeenCalledWith(
+      ApiKey,
+      { sessionUserId: { $in: ['user-a'] } },
+      { orderBy: { id: 'ASC' } },
+    )
+  })
+
+  it('does not flag an already-locked owned API key as a late referencing key when sealing replay footprints', async () => {
+    const em = withTransactionMethods({
+      find: jest.fn(async (entity: unknown, where: LockWhere & { sessionUserId?: { $in?: string[] } }, options?: LockQueryOptions) => {
+        if (options?.lockMode) {
+          const ids = typeof where.id === 'object' ? where.id.$in ?? [] : []
+          return ids.map((id) => ({ id }))
+        }
+        if (entity === ApiKey && Array.isArray(where?.$or)) {
+          return [{ id: 'owned-key-1' }]
+        }
+        if (isReferenceScan(entity, where, options)) {
+          return [{ id: 'owned-key-1', rolesJson: ['role-a'] }]
+        }
+        return []
+      }),
+      findOne: jest.fn(async (_entity: unknown, where: { id?: string }) => ({ id: where.id })),
+    })
+
+    await expect(inTransaction(em, () => lockReplayAuthorizationState(
+      em as never,
+      { auth: { sub: 'user-a', tenantId: null, orgId: null } },
+      { targetRoleId: 'role-a' },
+    ))).resolves.toBeUndefined()
+  })
+
+  it('locks late API keys with PESSIMISTIC_PARTIAL_WRITE in id order and throws 409 when any row is skipped', async () => {
+    const em = withTransactionMethods({
+      find: jest.fn(async (_entity: unknown, where: LockWhere) => {
+        const ids = typeof where.id === 'object' ? where.id.$in ?? [] : []
+        return ids.map((id) => ({ id }))
+      }),
+    })
+
+    await expect(lockLateAuthorizationApiKeyRows(em as never, ['key-b', 'key-a', 'key-b'])).resolves.toBeUndefined()
+    expect(em.find).toHaveBeenCalledWith(
+      ApiKey,
+      { id: { $in: ['key-a', 'key-b'] } },
+      { lockMode: LockMode.PESSIMISTIC_PARTIAL_WRITE, orderBy: { id: 'ASC' }, refresh: true },
+    )
+
+    const contendedEm = withTransactionMethods({
+      find: jest.fn(async () => [{ id: 'key-a' }]),
+    })
+    await expect(lockLateAuthorizationApiKeyRows(contendedEm as never, ['key-a', 'key-b'])).rejects.toMatchObject({
+      status: 409,
+    })
+  })
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
 })

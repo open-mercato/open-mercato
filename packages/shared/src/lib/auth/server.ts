@@ -3,6 +3,13 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { isMfaPendingJwtPayload, verifyJwt } from './jwt'
 import { isMfaPendingAccessAllowed } from './mfaPendingAccess'
 import { getSharedApiKeyAuthCache } from './apiKeyAuthCache'
+<<<<<<< HEAD
+=======
+import { isSessionOwnerEligibleByCheckers } from './sessionOwnerEligibility'
+import { ApiKeyVerificationRateLimitError } from './apiKeyVerificationRateLimit'
+import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
+import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 
@@ -243,8 +250,25 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
       }
     }
 
+<<<<<<< HEAD
     const isSessionBoundKey = isSessionBoundApiKey(record)
     const roleIds = await resolveApiKeyRoleIds(em, record)
+=======
+    const isSessionBoundKey = isSessionBoundApiKey(record) || Boolean(record.sessionToken)
+    const hasActingUser = record.actingUserId !== null && record.actingUserId !== undefined
+    const actingUserId = typeof record.actingUserId === 'string' ? record.actingUserId.trim() : ''
+    if (hasActingUser && (!actingUserId || !record.tenantId)) {
+      cache.setMiss(secret)
+      return null
+    }
+    if (isSessionBoundKey && hasActingUser && (record.sessionUserId?.trim() || '') !== actingUserId) {
+      cache.setMiss(secret)
+      return null
+    }
+    // Owner eligibility (including SSO deactivation checkers) is enforced once unconditionally
+    // below for every session-bound key regardless of whether rolesJson is empty.
+    const roleIds = await resolveApiKeyRoleIds(em, record, record.tenantId ?? null, { skipOwnerEligibilityCheck: true })
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
     const roles = roleIds.length
       ? await em.find(Role, { id: { $in: roleIds }, deletedAt: null })
       : []
@@ -280,6 +304,7 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
       })
     }
 
+<<<<<<< HEAD
     if (cache.shouldWriteLastUsed(record.id)) {
       try {
         record.lastUsedAt = new Date()
@@ -289,6 +314,8 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
       }
     }
 
+=======
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
     // Ephemeral session keys are always user-bound. Regular keys retain their
     // legacy creator identity, while tenant-scoped regular keys ignore only the
     // creator's concrete organization when validating the wider key scope.
@@ -318,6 +345,17 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
         cache.setMiss(secret)
         return null
       }
+      if (
+        isSessionBoundKey
+        && !(await isSessionOwnerEligibleByCheckers(em, {
+          userId: actualUserId,
+          tenantId: user.tenantId ?? null,
+          organizationId: user.organizationId ?? null,
+        }))
+      ) {
+        cache.setMiss(secret)
+        return null
+      }
     } else {
       if (record.organizationId) {
         const organization = await em.findOne(Organization, { id: record.organizationId, deletedAt: null, isActive: true })
@@ -335,6 +373,19 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     if (isSessionBoundKey && actualUserId && !await isUserBoundApiKeyEligible(container, {
       userId: actualUserId, tenantId: record.tenantId ?? null, organizationId: record.organizationId ?? null, apiKeyId: record.id,
     })) return null
+
+    if (cache.shouldWriteLastUsed(record.id)) {
+      try {
+        await em.nativeUpdate(ApiKey, {
+          id: record.id,
+          tenantId: record.tenantId ?? null,
+          organizationId: record.organizationId ?? null,
+          deletedAt: null,
+        }, { lastUsedAt: new Date() })
+      } catch {
+        // best-effort update; ignore write failures
+      }
+    }
 
     const auth: Exclude<AuthContext, null> = {
       sub: `api_key:${record.id}`,

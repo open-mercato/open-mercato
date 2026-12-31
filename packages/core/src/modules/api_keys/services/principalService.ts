@@ -25,7 +25,11 @@ export class DefaultApiKeyPrincipalService implements ApiKeyPrincipalService {
         deletedAt: null,
         $or: [{ organizationId: null }, { organizationId: scope.organizationId }],
       } as FilterQuery<ApiKey>,
+<<<<<<< HEAD
       { fields: ['rolesJson', 'expiresAt', 'tenantId', 'sessionToken', 'sessionUserId', 'sessionSecretEncrypted', 'opencodeSessionId'] as const },
+=======
+      { fields: ['rolesJson', 'expiresAt', 'tenantId', 'organizationId', 'sessionTokenHash', 'sessionToken', 'sessionUserId', 'sessionSecretEncrypted', 'opencodeSessionId'] as const },
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
       scope,
     )
     if (!apiKey || (apiKey.expiresAt && apiKey.expiresAt.getTime() <= Date.now())) return []
