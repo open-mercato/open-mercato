@@ -196,12 +196,16 @@ export async function lockAuthorizationState(
     : []
   const explicitApiKeySnapshots = new Map(explicitApiKeys.map((apiKey) => [String(apiKey.id), {
     sessionUserId: apiKey.sessionUserId ?? null,
+    actingUserId: apiKey.actingUserId ?? null,
     roles: Array.isArray(apiKey.rolesJson) ? [...apiKey.rolesJson] : [],
   }]))
   const apiKeySnapshots = [...explicitApiKeySnapshots.values()]
   const userIds = uniqueSortedIds([
     ...(targets.userIds ?? []),
-    ...apiKeySnapshots.flatMap((apiKey) => apiKey.sessionUserId ? [apiKey.sessionUserId] : []),
+    ...apiKeySnapshots.flatMap((apiKey) => [
+      ...(apiKey.sessionUserId ? [apiKey.sessionUserId] : []),
+      ...(apiKey.actingUserId ? [apiKey.actingUserId] : []),
+    ]),
   ])
   const explicitApiKeyRoleIds = uniqueSortedIds(apiKeySnapshots.flatMap((apiKey) => apiKey.roles))
   const discoveredBeforeLocks = userIds.length
@@ -233,7 +237,11 @@ export async function lockAuthorizationState(
     const before = explicitApiKeySnapshots.get(id)
     const beforeRoles = before?.roles ?? []
     const lockedRoles = Array.isArray(apiKey.rolesJson) ? apiKey.rolesJson : []
-    if (!sameIds(beforeRoles, lockedRoles) || (before?.sessionUserId ?? null) !== (apiKey.sessionUserId ?? null)) {
+    if (
+      !sameIds(beforeRoles, lockedRoles)
+      || (before?.sessionUserId ?? null) !== (apiKey.sessionUserId ?? null)
+      || (before?.actingUserId ?? null) !== (apiKey.actingUserId ?? null)
+    ) {
       throw authorizationStateDrift()
     }
   }

@@ -46,6 +46,14 @@ export class ApiKey {
   @Property({ name: 'session_user_id', type: 'uuid', nullable: true })
   sessionUserId?: string | null
 
+  /**
+   * Acting user whose effective ACL (including any personal UserAcl override)
+   * caps this key at request time, kept distinct from `sessionUserId` so
+   * `isSessionBoundApiKey` does not misclassify one-time delegated keys as session keys.
+   */
+  @Property({ name: 'acting_user_id', type: 'uuid', nullable: true })
+  actingUserId?: string | null
+
   /** Encrypted API key secret for session keys (recoverable for API calls) */
   @Property({ name: 'session_secret_encrypted', type: 'text', nullable: true })
   sessionSecretEncrypted?: string | null

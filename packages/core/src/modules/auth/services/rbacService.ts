@@ -25,6 +25,57 @@ interface AclData {
   organizations: string[] | null
 }
 
+<<<<<<< HEAD
+=======
+/**
+ * `tenantWide` asks for the grants that hold in every organization of the tenant:
+ * grants limited to specific organizations contribute nothing. It differs from
+ * `organizationId: null`, which merges the features of all roles.
+ *
+ * `includeDeletedOrganization` resolves a soft-deleted organization like a live
+ * one. ACL lists keep the ids of deleted organizations and a deletion can be
+ * undone, so grant checks must still compare grants made for them. Honoured only
+ * by the loaders bound to an EntityManager.
+ */
+interface AclScope {
+  tenantId: string | null
+  organizationId: string | null
+  tenantWide?: boolean
+  includeDeletedOrganization?: boolean
+}
+
+const API_KEY_SUBJECT_PREFIX = 'api_key:'
+
+function canResolveSubjectAcl(subject: string): boolean {
+  if (subject.startsWith(API_KEY_SUBJECT_PREFIX)) return !subject.includes(':', API_KEY_SUBJECT_PREFIX.length)
+  return !subject.includes(':')
+}
+
+function noAccessAcl(): AclData {
+  return { isSuperAdmin: false, features: [], organizations: [] }
+}
+
+type DelegatedKeyOwnerResolution =
+  | { bound: false; ownerId: null }
+  | { bound: true; ownerId: string | null }
+
+function resolveDelegatedKeyOwner(
+  key: Pick<ApiKey, 'sessionUserId' | 'actingUserId'>,
+): DelegatedKeyOwnerResolution {
+  const hasSessionOwner = key.sessionUserId !== null && key.sessionUserId !== undefined
+  const hasActingOwner = key.actingUserId !== null && key.actingUserId !== undefined
+  if (!hasSessionOwner && !hasActingOwner) {
+    return { bound: false, ownerId: null }
+  }
+  const sessionOwner = typeof key.sessionUserId === 'string' ? key.sessionUserId.trim() : ''
+  const actingOwner = typeof key.actingUserId === 'string' ? key.actingUserId.trim() : ''
+  if (hasSessionOwner && !sessionOwner) return { bound: true, ownerId: null }
+  if (hasActingOwner && !actingOwner) return { bound: true, ownerId: null }
+  if (sessionOwner && actingOwner && sessionOwner !== actingOwner) return { bound: true, ownerId: null }
+  return { bound: true, ownerId: sessionOwner || actingOwner || null }
+}
+
+>>>>>>> c375c4190d (fix(workflows): enforce personal ACL restrictions on CALL_API one-time keys (#13909) (#14250))
 function intersectDelegatedAcl(keyAcl: AclData, ownerAcl: AclData): AclData {
   const keyFeatures = keyAcl.isSuperAdmin ? ['*'] : keyAcl.features
   const ownerFeatures = ownerAcl.isSuperAdmin ? ['*'] : ownerAcl.features
@@ -579,7 +630,8 @@ export class RbacService {
         await this.setCache(cacheKey, result, userId, scope)
         return result
       }
-      const cacheable = !isSessionBoundApiKey(key)
+      const delegatedOwner = resolveDelegatedKeyOwner(key)
+      const cacheable = !isSessionBoundApiKey(key) && !delegatedOwner.bound
       if (cacheable) {
         const cachedKeyAcl = await this.getFromCache(cacheKey)
         if (cachedKeyAcl) return cachedKeyAcl
@@ -656,7 +708,7 @@ export class RbacService {
       if (isSuper && organizations !== null && !features.includes('*')) features.push('*')
       const keyAcl = { isSuperAdmin: isSuper && organizations === null, features, organizations }
       const result = await this.limitDelegatedKeyAcl(em, key, { tenantId, organizationId: evaluatedOrganizationId }, keyAcl)
-      if (cacheable) await this.setCache(cacheKey, result, userId, { tenantId, organizationId: evaluatedOrganizationId }, key.sessionUserId)
+      if (cacheable) await this.setCache(cacheKey, result, userId, { tenantId, organizationId: evaluatedOrganizationId }, delegatedOwner.ownerId)
       return result
     }
 
@@ -1052,17 +1104,25 @@ export class RbacService {
     scope: { tenantId: string | null; organizationId: string | null },
     keyAcl: AclData,
   ): Promise<AclData> {
-    if (!key.sessionUserId) return keyAcl
-    if (!key.tenantId || key.tenantId !== scope.tenantId) {
-      return { isSuperAdmin: false, features: [], organizations: [] }
+    const delegatedOwner = resolveDelegatedKeyOwner(key)
+    if (!delegatedOwner.bound) return keyAcl
+    if (!delegatedOwner.ownerId || !key.tenantId || key.tenantId !== scope.tenantId) {
+      return noAccessAcl()
     }
     const owner = await findOneWithDecryption(em, User, {
-      id: key.sessionUserId,
+      id: delegatedOwner.ownerId,
       tenantId: key.tenantId,
       deletedAt: null,
     }, undefined, scope)
+<<<<<<< HEAD
     if (!owner) return { isSuperAdmin: false, features: [], organizations: [] }
     const ownerAcl = await this.loadAclWithEntityManager(em, key.sessionUserId, scope, true)
+=======
+    if (!owner) return noAccessAcl()
+    const ownerAcl = uncached
+      ? await this.loadAclWithEntityManager(em, delegatedOwner.ownerId, scope)
+      : await this.loadAcl(delegatedOwner.ownerId, scope)
+>>>>>>> c375c4190d (fix(workflows): enforce personal ACL restrictions on CALL_API one-time keys (#13909) (#14250))
     const result = intersectDelegatedAcl(keyAcl, ownerAcl)
     if (scope.organizationId && result.organizations && !result.organizations.includes(scope.organizationId)) {
       return { ...result, isSuperAdmin: false, features: [] }
@@ -1261,7 +1321,8 @@ export class RbacService {
     const key = userId.startsWith('api_key:')
       ? await this.em.fork().findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
       : undefined
-    const cacheable = key === undefined || (key !== null && !isSessionBoundApiKey(key))
+    const cacheable = key === undefined
+      || (key !== null && !isSessionBoundApiKey(key) && !resolveDelegatedKeyOwner(key).bound)
     if (this.cache && cacheable) {
       const cached = await this.cache.get(cacheKey)
       if (isFeatureOrganizationGrants(cached)) return cached
@@ -1298,10 +1359,18 @@ export class RbacService {
         return { kind: 'none' }
       }
 
+<<<<<<< HEAD
       if (key.sessionUserId) {
         if (key.tenantId !== tenantId) return { kind: 'none' }
+=======
+      const delegatedOwner = resolveDelegatedKeyOwner(key)
+      if (delegatedOwner.bound) {
+        if (!delegatedOwner.ownerId || key.tenantId !== tenantId) {
+          return { grants: { kind: 'none' }, homeTenantId: null }
+        }
+>>>>>>> c375c4190d (fix(workflows): enforce personal ACL restrictions on CALL_API one-time keys (#13909) (#14250))
         const owner = await findOneWithDecryption(em, User, {
-          id: key.sessionUserId,
+          id: delegatedOwner.ownerId,
           tenantId,
           deletedAt: null,
         }, undefined, { tenantId, organizationId: null })
@@ -1319,10 +1388,20 @@ export class RbacService {
         ? key.organizationId.trim()
         : null
       return {
+<<<<<<< HEAD
         kind: 'api_key',
         organizationId: keyOrganizationId,
         ownerId: key.sessionUserId ?? null,
         roleGrants: roleAcls.map(toFeatureOrganizationRoleGrant),
+=======
+        grants: {
+          kind: 'api_key',
+          organizationId: keyOrganizationId,
+          ownerId: delegatedOwner.ownerId,
+          roleGrants: roleAcls.map(toFeatureOrganizationRoleGrant),
+        },
+        homeTenantId: null,
+>>>>>>> c375c4190d (fix(workflows): enforce personal ACL restrictions on CALL_API one-time keys (#13909) (#14250))
       }
     }
 

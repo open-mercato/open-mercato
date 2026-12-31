@@ -512,7 +512,7 @@ export async function resolveOrganizationScopeForRequest({
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
-      if (!key || isSessionBoundApiKey(key)) crossRequestCache = null
+      if (!key || isSessionBoundApiKey(key) || key.actingUserId != null) crossRequestCache = null
     }
     if (crossRequestCache && cacheKey && typeof crossRequestCache.get === 'function') {
       try {
