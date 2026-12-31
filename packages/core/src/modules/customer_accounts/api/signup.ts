@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
@@ -17,11 +22,20 @@ import CustomerSignupVerificationEmail from '@open-mercato/core/modules/customer
 import CustomerExistingAccountEmail from '@open-mercato/core/modules/customer_accounts/emails/CustomerExistingAccountEmail'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/messages'
+import {
   checkAuthRateLimit,
   customerSignupRateLimitConfig,
   customerSignupIpRateLimitConfig,
 } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
-import { readNormalizedEmailFromJsonRequest } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
+import {
+  consumeCustomerAuthLinkEmailBudget,
+  isCustomerAuthLinkEmailBudgetUnavailableError,
+} from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmailBudget'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { normalizeEmailFromBody } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { findOrganizationInTenant } from '@open-mercato/core/modules/customer_accounts/lib/organizationLookup'
 import { getSecurityEmailBaseUrl, mapSecurityEmailUrlError } from '@open-mercato/shared/lib/url'
 import {
@@ -56,7 +70,15 @@ function resolvePortalVerifyUrl(baseUrl: string, token: string, organizationSlug
 }
 
 export async function POST(req: Request) {
-  const rateLimitEmail = await readNormalizedEmailFromJsonRequest(req)
+  let body: unknown
+  try {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
+    body = undefined
+  }
+
+  const rateLimitEmail = normalizeEmailFromBody(body)
   const { error: rateLimitError } = await checkAuthRateLimit({
     req,
     ipConfig: customerSignupIpRateLimitConfig,
@@ -66,10 +88,7 @@ export async function POST(req: Request) {
   })
   if (rateLimitError) return rateLimitError
 
-  let body: unknown
-  try {
-    body = await req.json()
-  } catch {
+  if (body === undefined) {
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -125,6 +144,38 @@ export async function POST(req: Request) {
         const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
         const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
         const { translate } = await resolveTranslations()
+
+        let budgetAllowed: boolean
+        try {
+          budgetAllowed = await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+            email,
+            tenantId,
+            req,
+          })
+        } catch (error) {
+          if (!isCustomerAuthLinkEmailBudgetUnavailableError(error)) throw error
+          logger.error('Customer signup email budget unavailable', {
+            code: 'customer_accounts.signup_email_budget_unavailable',
+            tenantId,
+            err: error,
+          })
+          reportTelemetryError(error, {
+            module: 'customer_accounts',
+            code: 'customer_accounts.signup_email_budget_unavailable',
+            attributes: { scope: 'customer_accounts.signup', tenantId },
+          })
+          return NextResponse.json(
+            { ok: false, error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+            { status: 503 },
+          )
+        }
+        if (!budgetAllowed) {
+          logger.warn?.('Customer signup email budget exhausted', {
+            code: 'customer_accounts.signup_email_budget_exhausted',
+            tenantId,
+          })
+          return NextResponse.json({ ok: true }, { status: 202 })
+        }
 
         let existing = await customerUserService.findByEmail(email, tenantId)
         await getPasswordHasher().equalizeTiming(password ?? '')
@@ -285,8 +336,10 @@ const methodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 403, description: 'Customer portal is disabled', schema: errorSchema },
     { status: 400, description: 'Validation failed or invalid request origin', schema: errorSchema },
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many signup attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'Signup email origin is not configured, or the tenant encryption key is unavailable', schema: errorSchema },
+    { status: 503, description: 'Signup email budget limiter is temporarily unavailable', schema: errorSchema },
   ],
 }
 

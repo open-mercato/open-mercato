@@ -244,7 +244,14 @@ describeWithPostgres('availability expiry and drift jobs on real PostgreSQL', ()
   function runOrderConfirmedAutomation(fixture: HoldFixture): Promise<void> {
     return reserveInventoryForConfirmedOrder(
       { orderId: fixture.orderId, ...fixture.scope },
-      { ...fixture.scope, resolve: resolver.resolve } as never,
+      {
+        ...fixture.scope,
+        container: {
+          resolve: resolver.resolve,
+          hasRegistration: (name: string) => name !== 'commandOperationLedger',
+        },
+        resolve: resolver.resolve,
+      } as never,
     )
   }
 

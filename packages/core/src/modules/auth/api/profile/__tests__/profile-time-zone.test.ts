@@ -19,6 +19,7 @@ const mockContainer = {
     if (token === 'em') return { find: jest.fn(), findOne: jest.fn(async () => mockStoredUser) }
     if (token === 'commandBus') return { execute: (...args: unknown[]) => mockCommandBusExecute(...args) }
     if (token === 'authService') return { verifyPassword: mockVerifyPassword }
+    if (token === 'rateLimiterService') return { consume: async () => ({ allowed: true }), delete: async () => undefined }
     return null
   }),
 }

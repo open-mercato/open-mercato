@@ -1,4 +1,5 @@
 import { sql, type RawBuilder } from 'kysely'
+import { buildCompactWordSlotCountExpr } from './bitmask'
 import {
   acquireShadowLocks,
   isSearchTokenUuid,
@@ -40,11 +41,15 @@ function buildWordSlotExpr(
   return sql<number>`(case ${sql.join(whenClauses, sql` `)} end)`
 }
 
+function buildCompactMatchCountExpr(wordSlotCount: number): RawBuilder<string> {
+  return buildCompactWordSlotCountExpr(sql`combined.word_slot`, wordSlotCount)
+}
+
 type TokenMatchRow = {
   entity_type: string
   entity_id: string
   organization_id: string | null
-  match_count: string | number
+  match_count: string | number | bigint
 }
 
 /**
@@ -99,6 +104,7 @@ export function createPostgresRankedService(
       options?: { bypassNegativeCache?: boolean; inCallerTx?: boolean },
     ) => Promise<number | null>
     lookupEntityTypeIds: (db: SearchTokenDbExecutor, entityTypes: Iterable<string>) => Promise<Map<string, number>>
+    lookupFieldIds: (db: SearchTokenDbExecutor, fields: Iterable<string>) => Promise<Map<string, number>>
   },
 ) {
   const searchRankedCandidates = async (
@@ -121,11 +127,21 @@ export function createPostgresRankedService(
       buildEligibilityPredicate,
       buildIndexDocPredicate,
       buildAccessPredicate,
+      fields,
     } = input
 
     if (organizationIds && organizationIds.length === 0) return []
     if (requestedEntityTypes !== undefined && requestedEntityTypes.length === 0) return []
     if (!tokens.length) return []
+
+    const normalizedFields = fields !== undefined
+      ? Array.from(new Set(
+          fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (normalizedFields !== undefined && normalizedFields.length === 0) return []
 
     const validatedParentArms = parentSourceArms.map((arm) => ({
       profileEntityId: arm.profileEntityId,
@@ -173,6 +189,9 @@ export function createPostgresRankedService(
           if (blockedEntityTypes.length) {
             directPredicates.push(sql<boolean>`not (st.entity_type = any(${sql.val(Array.from(blockedEntityTypes))}::text[]))`)
           }
+          if (normalizedFields !== undefined) {
+            directPredicates.push(sql<boolean>`st.field = any(${sql.val(normalizedFields)}::text[])`)
+          }
           legacyArms.push(sql`
             select
               st.entity_type as entity_type,
@@ -195,6 +214,9 @@ export function createPostgresRankedService(
             if (organizationIds) {
               parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
               parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
+            }
+            if (normalizedFields !== undefined) {
+              parentPredicates.push(sql<boolean>`st.field = any(${sql.val(normalizedFields)}::text[])`)
             }
             legacyArms.push(sql`
               select
@@ -307,6 +329,10 @@ export function createPostgresRankedService(
           scopedPostings = scopedPostings.where('entity_type', 'not in', Array.from(excludedEntityTypes))
         }
 
+        if (normalizedFields !== undefined) {
+          scopedPostings = scopedPostings.where('field', 'in', normalizedFields)
+        }
+
         if (buildIndexDocPredicate) {
           scopedPostings = scopedPostings.where(buildIndexDocPredicate(directProjection))
         }
@@ -336,6 +362,18 @@ export function createPostgresRankedService(
         return await queryBuilder.execute() as TokenMatchRow[]
       }
 
+      let allowedFieldIds: number[] | null = null
+      if (normalizedFields !== undefined) {
+        const fieldMap = await deps.lookupFieldIds(db, normalizedFields)
+        allowedFieldIds = Array.from(new Set(fieldMap.values()))
+        if (allowedFieldIds.length === 0) return []
+      }
+      const compactFieldPredicate = allowedFieldIds !== null
+        ? (allowedFieldIds.length === 1
+            ? sql<boolean>`st.field = ${allowedFieldIds[0]}::integer`
+            : sql<boolean>`st.field = any(${sql.val(allowedFieldIds)}::integer[])`)
+        : null
+
       const namesToLookup = new Set<string>([
         ...excludedEntityTypes,
         ...blockedEntityTypes,
@@ -348,6 +386,7 @@ export function createPostgresRankedService(
         : new Map<string, number>()
 
       const arms: RawBuilder<unknown>[] = []
+      let maxWordSlots = tokens.length
 
       const requestedTenantTypes = requestedEntityTypes?.filter(
         (entityType) => !blockedSet.has(entityType) && !globalTypes.has(entityType),
@@ -374,6 +413,7 @@ export function createPostgresRankedService(
           tenantReadKeys,
         )
         if (tenantAllHashes.length > 0) {
+          maxWordSlots = Math.max(maxWordSlots, tenantHashesByWord.length)
           const tenantWordSlot = buildWordSlotExpr(sql.ref('st.token_hash'), tenantHashesByWord)
 
           // Arm 1: Tenant direct tokens
@@ -384,6 +424,9 @@ export function createPostgresRankedService(
             ]
             if (organizationIds) {
               directPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
+            }
+            if (compactFieldPredicate) {
+              directPredicates.push(compactFieldPredicate)
             }
             if (requestedTenantTypeIds !== null) {
               directPredicates.push(sql<boolean>`st.entity_type = any(${sql.val(requestedTenantTypeIds)}::smallint[])`)
@@ -424,6 +467,9 @@ export function createPostgresRankedService(
               parentPredicates.push(sql<boolean>`st.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
               parentPredicates.push(sql<boolean>`p.organization_id = any(${sql.val(Array.from(organizationIds))}::uuid[])`)
             }
+            if (compactFieldPredicate) {
+              parentPredicates.push(compactFieldPredicate)
+            }
             arms.push(sql`
               select
                 ${arm.profileEntityId}::text as entity_type,
@@ -452,6 +498,7 @@ export function createPostgresRankedService(
           instanceReadKeys,
         )
         if (instanceAllHashes.length > 0) {
+          maxWordSlots = Math.max(maxWordSlots, instanceHashesByWord.length)
           const instanceWordSlot = buildWordSlotExpr(sql.ref('st.token_hash'), instanceHashesByWord)
           const globalPredicates: RawBuilder<boolean>[] = [
             sql<boolean>`st.tenant_id is null`,
@@ -460,6 +507,9 @@ export function createPostgresRankedService(
           ]
           if (organizationIds) {
             globalPredicates.push(sql<boolean>`st.organization_id is null`)
+          }
+          if (compactFieldPredicate) {
+            globalPredicates.push(compactFieldPredicate)
           }
           arms.push(sql`
             select
@@ -514,22 +564,18 @@ export function createPostgresRankedService(
         })
       }
 
+      const matchCountExpr = buildCompactMatchCountExpr(maxWordSlots)
       const offsetClause = offset !== undefined ? sql` offset ${offset}` : sql``
-      const result = await sql<{
-        entity_type: string
-        entity_id: string
-        organization_id: string | null
-        match_count: string | number
-      }>`
+      const result = await sql<TokenMatchRow>`
         select
           combined.entity_type as entity_type,
           combined.entity_id::text as entity_id,
           combined.organization_id as organization_id,
-          count(distinct combined.word_slot) as match_count
+          ${matchCountExpr} as match_count
         from (${unionSql}) as combined
         where ${sql.join(outerPredicates, sql` and `)}
         group by combined.entity_type, combined.entity_id, combined.organization_id, combined.tenant_id
-        order by count(distinct combined.word_slot) desc, combined.entity_type, combined.entity_id, combined.organization_id
+        order by ${matchCountExpr} desc, combined.entity_type, combined.entity_id, combined.organization_id
         limit ${limit}${offsetClause}
       `.execute(db)
 
@@ -540,7 +586,12 @@ export function createPostgresRankedService(
       entityType: row.entity_type,
       recordId: row.entity_id,
       organizationId: row.organization_id ?? null,
-      matchCount: typeof row.match_count === 'string' ? parseInt(row.match_count, 10) : row.match_count,
+      matchCount:
+        typeof row.match_count === 'string'
+          ? parseInt(row.match_count, 10)
+          : typeof row.match_count === 'bigint'
+            ? Number(row.match_count)
+            : row.match_count,
     }))
   }
 

@@ -338,6 +338,8 @@
   "ecommerce.validation.localeInvalid": "El idioma debe ser un código de idioma como en o en-US.",
   "ecommerce.validation.localesDuplicate": "Cada idioma admitido solo puede aparecer una vez.",
   "ecommerce.validation.pathPrefixInvalid": "El prefijo de ruta solo puede contener letras minúsculas, dígitos, guiones y barras, por ejemplo /shop.",
+  "ecommerce.validation.shippingFlatRateInvalid": "La tarifa plana de envío debe usar una moneda de esta organización y no tener más decimales de los que permite esa moneda.",
+  "ecommerce.validation.shippingTaxRateInvalid": "El tipo impositivo del envío debe ser un número decimal entre 0 y 100.",
   "ecommerce.validation.slugInvalid": "El slug solo puede contener letras minúsculas, dígitos y guiones simples entre ellos.",
   "ecommerce.validation.urlInvalid": "Introduce una URL http(s) válida o una ruta que empiece por /.",
   "notifications.categories.ecommerce": "Comercio electrónico",

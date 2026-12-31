@@ -1,6 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -14,6 +21,7 @@ import { emitMessagesEvent } from '../events'
 import { MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND } from '../lib/constants'
 import {
   findResolvedMessageActionById,
+  hasDisallowedMessageActionCommand,
   isMessageSafeCommandId,
   isTerminalMessageAction,
   resolveActionCommandInput,
@@ -21,7 +29,25 @@ import {
   resolveMessageActionData,
 } from '../lib/actions'
 import { getMessageType } from '../lib/message-types-registry'
-import { assertOrganizationAccess, type MessageScopeInput } from './shared'
+import {
+  resolveMessageObjectPresentationWithVisibility,
+  resolveMessageViewerFeatures,
+} from '../lib/objectPresentation'
+import {
+  asMessageRecord,
+  assertOrganizationAccess,
+  ensureMessageReplayScope,
+  messageReplayForbidden,
+  normalizeMessageOwnerId,
+  readNullableOrgField,
+  readOptionalString,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
+  type MessageScopeInput,
+} from './shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('messages').child({ component: 'actions' })
@@ -89,6 +115,7 @@ async function requireActionTarget(em: EntityManager, input: RecordTerminalActio
   )
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
 
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,
@@ -113,6 +140,7 @@ async function requireActionMessage(em: EntityManager, input: ExecuteActionInput
   )
   if (!message) throw new Error('Message not found')
   assertOrganizationAccess(input as MessageScopeInput, message)
+  if (message.isDraft) throw new Error('Access denied')
   const recipient = await em.findOne(MessageRecipient, {
     messageId: input.messageId,
     recipientUserId: input.userId,
@@ -162,6 +190,7 @@ async function isTerminalActionUndoable(
   const objects = await em.find(MessageObject, { messageId: message.id })
   const action = findResolvedMessageActionById(message, objects, actionId)
   if (!action) return false
+  if (hasDisallowedMessageActionCommand(action)) return false
   if (typeof action.commandId === 'string' && action.commandId.trim().length > 0) {
     return isTargetCommandUndoable(action.commandId)
   }
@@ -195,8 +224,100 @@ async function terminalActionNotUndoableError() {
   return conflict(translate('messages.errors.terminalActionNotUndoable', 'This action cannot be undone.'))
 }
 
+async function evaluateRecordTerminalActionReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+
+  const undoPayload = extractUndoPayload<UndoPayload<ActionStateSnapshot>>(logEntry)
+  const after = asMessageRecord(undoPayload?.after ?? logEntry.snapshotAfter)
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+  const messageId = messageIdRes.value
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const message = await em.findOne(Message, {
+    id: messageId,
+    tenantId: initialTenantRes.value,
+    deletedAt: null,
+  })
+  if (!message || message.isDraft) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    logEntry.organizationId,
+    message.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  if (!ensureMessageReplayScope(ctx, tenantRes.value, orgRes.value)) return false
+
+  const recipient = await em.findOne(MessageRecipient, {
+    messageId,
+    recipientUserId: actorUserId,
+    deletedAt: null,
+  })
+  if (!recipient) return false
+
+  const afterActor = normalizeMessageOwnerId(readOptionalString(after?.actionTakenByUserId))
+  if (afterActor && afterActor !== normalizedActorUserId) return false
+  const liveActionActor = normalizeMessageOwnerId(message.actionTakenByUserId)
+  if (operation === 'undo' && liveActionActor && liveActionActor !== normalizedActorUserId) {
+    return false
+  }
+  if (operation === 'undo' && !logActorId && !afterActor && !liveActionActor) {
+    return false
+  }
+
+  return true
+}
+
+const authorizeRecordTerminalActionReplay = async (
+  args: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
+  const allowed = await evaluateRecordTerminalActionReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
 const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.actions.record_terminal',
+  replayAuthorization: {
+    features: ['messages.actions'],
+  },
+  authorizeReplay: authorizeRecordTerminalActionReplay,
   async prepare(rawInput, ctx) {
     const input = recordTerminalActionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -344,11 +465,48 @@ const executeActionCommand: CommandHandler<
       throw new Error('Action not found')
     }
 
-    // Confused-deputy guard: a composer-controlled action must not dispatch an
-    // arbitrary registered command with the recipient's auth. Only command ids
-    // declared by code-side message types / object types are dispatchable.
-    if (action.commandId && !isMessageSafeCommandId(action.commandId)) {
+    // Confused-deputy guard: commands may come only from the message type's
+    // default actions or from an attached, visible object — never from
+    // composer-controlled `actionData`. Enforced at click time so stored
+    // messages are covered too (#13916).
+    if (hasDisallowedMessageActionCommand(action)) {
       throw new Error('Action command is not allowed')
+    }
+
+    const actionCommandId = typeof action.commandId === 'string' ? action.commandId.trim() : ''
+    if (actionCommandId.length > 0) {
+      if (
+        (action.source !== 'type_default' && action.source !== 'object')
+        || !isMessageSafeCommandId(actionCommandId)
+      ) {
+        throw new Error('Action command is not allowed')
+      }
+
+      if (action.source === 'object') {
+        const attachedObject = action.objectRef
+          ? objects.find((item) => item.id === action.objectRef?.objectId)
+          : null
+        const objectEntityId = action.objectRef?.entityId?.trim() ?? ''
+        if (!attachedObject || !objectEntityId) {
+          throw new Error('Action command is not allowed')
+        }
+        const viewerScope = {
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+          userId: input.userId,
+        }
+        const grantedFeatures = await resolveMessageViewerFeatures(ctx.container, viewerScope)
+        const presentation = await resolveMessageObjectPresentationWithVisibility(
+          attachedObject,
+          viewerScope,
+          ctx.container,
+          grantedFeatures,
+          { loadPreview: false, allowRecordAuthorization: !!ctx.auth && !ctx.auth.isApiKey },
+        )
+        if (!presentation.visible) {
+          throw new Error('Action command is not allowed')
+        }
+      }
     }
 
     if (message.actionTaken) {
@@ -428,7 +586,7 @@ const executeActionCommand: CommandHandler<
     let result: Record<string, unknown> = {}
     let operationLogEntry: unknown | null = null
 
-    if (action.commandId) {
+    if (actionCommandId.length > 0) {
       try {
         const actionInput = resolveActionCommandInput(
           action,
@@ -441,14 +599,11 @@ const executeActionCommand: CommandHandler<
           input.payload ?? {},
         )
 
-        if (actionInput.id == null) {
-          const fallbackId = action.objectRef?.entityId ?? message.sourceEntityId ?? null
-          if (typeof fallbackId === 'string' && fallbackId.trim().length > 0) {
-            actionInput.id = fallbackId
-          }
+        if (action.source === 'object') {
+          actionInput.id = action.objectRef!.entityId.trim()
         }
 
-        const commandResult = await commandBus.execute(action.commandId, {
+        const commandResult = await commandBus.execute(actionCommandId, {
           input: actionInput,
           ctx: {
             container: ctx.container,

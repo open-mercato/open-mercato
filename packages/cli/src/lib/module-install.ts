@@ -146,6 +146,7 @@ export async function runModuleGenerators(
     generateEntityIds,
     generateModuleDi,
     generateModuleEntities,
+    generateModuleInstrumentation,
     generateModulePackageSources,
     generateModuleRegistries,
     generateOpenApi,
@@ -155,6 +156,7 @@ export async function runModuleGenerators(
   await generateModuleRegistries({ resolver, quiet })
   await generateModuleEntities({ resolver, quiet })
   await generateModuleDi({ resolver, quiet })
+  await generateModuleInstrumentation({ resolver, quiet })
   await generateModulePackageSources({ resolver, quiet })
   await generateOpenApi({ resolver, quiet })
 }

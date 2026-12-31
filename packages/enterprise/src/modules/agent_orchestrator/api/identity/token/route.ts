@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { API_KEY_VERIFICATION_THROTTLE_HEADER, ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
 import { z } from 'zod'
@@ -45,7 +50,13 @@ export async function POST(req: Request) {
   const rateLimited = await enforcePublicEndpointRateLimit(container, req, identityTokenRateLimitConfig)
   if (rateLimited) return rateLimited
 
-  const body = await readJsonSafe(req, {})
+  let body: unknown
+  try {
+    body = await readJsonSafe(await readPublicRequestText(req), {})
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
+    throw error
+  }
   const parsed = oauthTokenRequestSchema.safeParse(body)
   if (!parsed.success) {
     // RFC 6749 §5.2: malformed request → invalid_request (still no info leak).
@@ -103,6 +114,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Malformed request or unsupported grant_type', schema: oauthErrorSchema },
         { status: 401, description: 'Invalid client credentials or inactive grant', schema: oauthErrorSchema },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Client IP quota or bcrypt verification capacity exhausted', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiter unavailable — the request is refused rather than left uncounted', schema: rateLimitErrorSchema },
       ],

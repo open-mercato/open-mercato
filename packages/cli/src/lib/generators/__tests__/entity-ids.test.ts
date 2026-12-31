@@ -294,4 +294,40 @@ export { Organization, Tenant }
     expect(fs.readFileSync(organizationPath, 'utf8')).toContain('export const tenant = "tenant"')
     expect(fs.readFileSync(packageOrganizationPath, 'utf8')).toContain("export const tenant = 'tenant'")
   })
+
+  it('AC-1: ignores package-supplied entity names that are not snake_case identifiers', async () => {
+    const moduleEntry: ModuleEntry = { id: 'directory', from: '@open-mercato/core' }
+    const packageRoot = path.join(tmpDir, 'node_modules', '@open-mercato', 'core')
+    const generatedRoot = path.join(packageRoot, 'dist', 'generated')
+    const idsFile = path.join(generatedRoot, 'entities.ids.generated.js')
+    const safeFieldsFile = path.join(generatedRoot, 'entities', 'organization', 'index.js')
+    const traversalFieldsFile = path.join(generatedRoot, 'escaped', 'index.js')
+
+    fs.mkdirSync(path.dirname(safeFieldsFile), { recursive: true })
+    fs.mkdirSync(path.dirname(traversalFieldsFile), { recursive: true })
+    fs.writeFileSync(
+      idsFile,
+      `export const M = { "directory": "directory" }
+export const E = {
+  "directory": {
+    "organization": "directory:organization",
+    "../escaped": "directory:../escaped"
+  }
+}
+`
+    )
+    fs.writeFileSync(safeFieldsFile, `export const id = 'id'\n`)
+    fs.writeFileSync(traversalFieldsFile, `export const id = 'id'\n`)
+
+    const resolver = createStandaloneMockResolver(tmpDir, [moduleEntry])
+    const result = await generateEntityIds({ resolver, quiet: true })
+
+    expect(result.errors).toEqual([])
+    const outputDir = resolver.getOutputDir()
+    expect(fs.existsSync(path.join(outputDir, 'escaped'))).toBe(false)
+    expect(fs.existsSync(path.join(outputDir, 'entities', 'organization', 'index.ts'))).toBe(true)
+    const rootIds = fs.readFileSync(path.join(outputDir, 'entities.ids.generated.ts'), 'utf8')
+    expect(rootIds).toContain('"organization": "directory:organization"')
+    expect(rootIds).not.toContain('escaped')
+  })
 })

@@ -41,6 +41,13 @@ jest.mock('next/navigation', () => ({
   usePathname: () => '/backend/customers/people/test',
 }))
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({
+    isReady: true,
+    payload: { grantedFeatures: ['customers.activities.view', 'customers.activities.manage'] },
+  }),
+}))
+
 jest.mock('@open-mercato/ui/backend/Page', () => ({
   Page: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   PageBody: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

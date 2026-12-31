@@ -27,6 +27,7 @@ import {
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelOwnerActive } from '../lib/owner-active'
 
 const logger = createLogger('communication_channels').child({ component: 'poll-channel' })
 
@@ -66,6 +67,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string) => T
+  container?: unknown
 }
 
 type CredentialsServiceLike = {
@@ -129,6 +131,19 @@ export default async function handle(
   // flip them back to `connected`). `requires_reauth` and `disconnected`
   // are owned by the credential-refresh and disconnect flows.
   if (channel.status !== 'connected' && channel.status !== 'error') return
+  if (
+    channel.userId &&
+    !(await isChannelOwnerActive(em, channel.userId, {
+      tenantId: channel.tenantId,
+      organizationId: channel.organizationId ?? scope.organizationId ?? null,
+    }))
+  ) {
+    logger.info('skipping poll — channel owner is deactivated or deleted', {
+      channelId: channel.id,
+      userId: channel.userId,
+    })
+    return
+  }
 
   const adapter = adapterRegistry?.get(channel.providerKey)
   if (!adapter) {
@@ -261,7 +276,7 @@ export default async function handle(
 
   // Dispatch ingest commands for each message.
   const commandBus = ctx.resolve<CommandBus>('commandBus')
-  const containerProxy = { resolve: ctx.resolve.bind(ctx) }
+  const containerProxy = ctx.container ?? { resolve: ctx.resolve.bind(ctx) }
   const commandCtx = {
     container: containerProxy as never,
     auth: null,

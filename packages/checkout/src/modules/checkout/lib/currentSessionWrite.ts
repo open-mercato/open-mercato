@@ -26,7 +26,7 @@ import { toCheckoutSessionView } from './sessionView'
 const MUTATE_SESSION_NAMESPACE = 'checkout-session-mutate'
 const MUTATE_IP_NAMESPACE = 'checkout-session-mutate-ip'
 
-type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+export type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
 
 /** Buyer routes carry no staff auth; the command context is scoped to the session's organization. */
 export function buildBuyerCommandContext(
@@ -80,14 +80,15 @@ export async function enforceCurrentSessionWriteLimits(
 
 /**
  * The order of every `/current` write (§9, §13): the limits, the session and its live-cart
- * binding, the strict body, the mutation guards, the command, the guards' after-success hooks.
+ * binding, the strict body, the mutation guards, the input (where a route prices outside the
+ * command's row lock), the command, the guards' after-success hooks.
  */
 export async function runCurrentSessionWrite<TBody, TInput>(
   request: Request,
   options: {
     schema: ZodType<TBody>
     commandId: string
-    buildInput: (body: TBody, resolved: ResolvedCurrentSession) => TInput
+    buildInput: (body: TBody, resolved: ResolvedCurrentSession, container: RequestContainer) => TInput | Promise<TInput>
   },
 ): Promise<Response> {
   try {
@@ -119,9 +120,10 @@ export async function runCurrentSessionWrite<TBody, TInput>(
     })
     if (!guarded.ok) return guarded.response
 
+    const input = await options.buildInput(body, resolved, container)
     const commandBus = container.resolve('commandBus') as CommandBus
     const { result } = await commandBus.execute<TInput, { session: CheckoutSession }>(options.commandId, {
-      input: options.buildInput(body, resolved),
+      input,
       ctx: buildBuyerCommandContext(container, request, resolved.scope),
     })
     await guarded.runAfterSuccess()

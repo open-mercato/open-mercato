@@ -34,6 +34,7 @@ export const CART_LINES_BULK_PATH = '/api/cart/current/lines/bulk';
 export const CART_MERGE_PATH = '/api/cart/current/merge';
 export const CART_UNDO_MERGE_PATH = '/api/cart/current/undo-merge';
 export const CART_PROMOTIONS_PATH = '/api/cart/current/promotions';
+export const CART_REQUEST_APPROVAL_PATH = '/api/cart/current/request-approval';
 export const cartLinePath = (lineId: string): string => `/api/cart/current/lines/${encodeURIComponent(lineId)}`;
 
 const DOMAIN_MAPPINGS_PATH = '/api/customer_accounts/admin/domain-mappings';
@@ -237,7 +238,7 @@ export async function createSecondTenantCartActor(
   await setRoleAclFeatures(request, superadminToken, {
     roleId,
     features: ['*'],
-    organizations: [organizationId],
+    organizations: null,
   });
   const email = `qa-cart-${stamp}@test.invalid`;
   const password = 'QaValid1!Pass';

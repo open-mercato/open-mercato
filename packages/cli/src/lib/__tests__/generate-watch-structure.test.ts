@@ -579,7 +579,7 @@ describe('structured generator inputs', () => {
     expect([...result.next.records.values()].filter((record) => record.category === 'api-route')).toEqual([])
   })
 
-  it.each(['cli', 'di', 'search', 'events'] as const)(
+  it.each(['cli', 'di', 'instrumentation', 'search', 'events'] as const)(
     'retains cached standalone %s runtime inputs after source-mirror convention deletion',
     (category) => {
       const source = path.join(root, 'node_modules/pkg/src/modules/customers')

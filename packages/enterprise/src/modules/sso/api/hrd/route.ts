@@ -1,4 +1,18 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  enforceIpRateLimit,
+  RATE_LIMIT_FALLBACK_KEY,
+  rateLimitErrorSchema,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { NextResponse } from 'next/server'
+import { z } from 'zod'
 import { ssoErrorResponse } from '../error-handler'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -10,13 +24,28 @@ import { HRD_HANDOFF_COOKIE, HRD_HANDOFF_TTL_MS, issueHrdHandoff } from '../../l
 
 const logger = createLogger('sso').child({ component: 'hrd' })
 
+const ssoHrdIpRateLimitConfig = readEndpointRateLimitConfig('SSO_HRD', {
+  points: 60,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'sso-hrd',
+})
+
 export const metadata = {
   POST: { requireAuth: false },
 }
 
 export async function POST(req: Request) {
+  const rateLimitResponse = await enforceIpRateLimit(req, ssoHrdIpRateLimitConfig, {
+    fallbackKey: RATE_LIMIT_FALLBACK_KEY,
+    telemetryModule: 'sso',
+    telemetryCode: 'sso.hrd_rate_limit_failed',
+  })
+  if (rateLimitResponse) return rateLimitResponse
+
   try {
-    const body = await req.json()
+    const rawBody = await readPublicRequestText(req)
+    const body = await readJsonSafe<unknown>(rawBody, null)
     const parsed = hrdRequestSchema.safeParse(body)
 
     if (!parsed.success) {
@@ -62,7 +91,13 @@ export async function POST(req: Request) {
     }
     return res
   } catch (err) {
+    if (err instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     logger.error('SSO HRD error', { err })
+    try {
+      getTelemetryRuntime()?.reportError(err, { module: 'sso', code: 'sso.hrd_failed' })
+    } catch (telemetryError) {
+      logger.warn('SSO HRD telemetry reporting failed', { err: telemetryError })
+    }
     return ssoErrorResponse('sso.errors.internal', 'Internal server error', 500)
   }
 }
@@ -83,7 +118,9 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'HRD result' },
       ],
       errors: [
-        { status: 400, description: 'Invalid request' },
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
+        { status: 400, description: 'Invalid request', schema: z.object({ error: z.string() }) },
+        { status: 429, description: 'Too many requests', schema: rateLimitErrorSchema },
       ],
     },
   },

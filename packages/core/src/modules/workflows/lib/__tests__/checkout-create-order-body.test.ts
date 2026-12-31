@@ -72,6 +72,7 @@ describe('checkout-demo create_order request body', () => {
       workflowInstance: {
         id: 'wf1', definitionId: 'def-1', workflowId: 'workflows.checkout-demo',
         tenantId: 't1', organizationId: 'o1', currentStepId: 'order_confirmation', version: 1,
+        metadata: { initiatedBy: 'u1' },
       },
       workflowContext: {
         customer: { id: 'cust-1', name: 'Alco', email: 'a@b.co' },

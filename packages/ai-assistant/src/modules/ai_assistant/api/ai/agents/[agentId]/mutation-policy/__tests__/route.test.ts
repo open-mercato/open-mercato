@@ -1,3 +1,13 @@
+const resolveAuthorizedOrganizationIdMock = jest.fn(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) =>
+    resolveAuthorizedOrganizationIdMock(...(args as [{ auth: { orgId?: string } }])),
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { reportAiAssistantError } from '../../../../../../lib/report-ai-assistant-error'
 import type { AiAgentDefinition } from '../../../../../../lib/ai-agent-definition'
 import {
   resetAgentRegistryForTests,
@@ -6,10 +16,13 @@ import {
 
 const authMock = jest.fn()
 const loadAclMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const repoGetMock = jest.fn()
 const repoSetMock = jest.fn()
 const repoClearMock = jest.fn()
+
+jest.mock('../../../../../../lib/report-ai-assistant-error')
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => authMock(...args),
@@ -68,9 +81,16 @@ describe('mutation-policy route (Step 5.4)', () => {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(
+      async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+    )
     loadAclMock.mockResolvedValue({
       features: ['ai_assistant.view', 'ai_assistant.settings.manage'],
       isSuperAdmin: false,
+    })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
     })
     createRequestContainerMock.mockResolvedValue({
       resolve: (name: string) => {
@@ -79,6 +99,7 @@ describe('mutation-policy route (Step 5.4)', () => {
             loadAcl: loadAclMock,
             hasAllFeatures: (required: string[], granted: string[]) =>
               required.every((feature) => granted.includes(feature)),
+            resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
           }
         }
         if (name === 'em') {
@@ -106,6 +127,32 @@ describe('mutation-policy route (Step 5.4)', () => {
 
   afterAll(() => {
     resetAgentRegistryForTests()
+  })
+
+  it.each([
+    ['GET', GET, repoGetMock, 'load'],
+    ['POST', POST, repoSetMock, 'save'],
+    ['DELETE', DELETE, repoClearMock, 'clear'],
+  ] as const)('returns a generic 500 for an unexpected %s failure', async (method, handler, repository, operation) => {
+    seedAgentRegistryForTests([makeAgent({
+      id: 'catalog.assistant',
+      moduleId: 'catalog',
+      mutationPolicy: 'confirm-required',
+    })])
+    const failure = new Error('Mock repository failure')
+    repository.mockRejectedValueOnce(failure)
+
+    const response = await handler(
+      buildRequest({ mutationPolicy: 'read-only' }, method) as Parameters<typeof handler>[0],
+      buildParams('catalog.assistant'),
+    )
+
+    expect(response.status).toBe(500)
+    expect(await response.json()).toEqual({
+      error: `Failed to ${operation} mutationPolicy override.`,
+      code: 'internal_error',
+    })
+    expect(reportAiAssistantError).toHaveBeenCalledWith(failure, `ai_assistant.mutation_policy_${operation}_failed`)
   })
 
   describe('GET', () => {
@@ -177,7 +224,39 @@ describe('mutation-policy route (Step 5.4)', () => {
       expect(response.status).toBe(200)
       const json = await response.json()
       expect(json.codeDeclared).toBe('confirm-required')
+      expect(json.effectivePolicy).toBe('read-only')
+      expect(json.overrideIgnored).toBe(false)
       expect(json.override.mutationPolicy).toBe('read-only')
+    })
+
+    it('reports effectivePolicy and overrideIgnored when a stored override would escalate', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+      repoGetMock.mockResolvedValueOnce({
+        id: 'row-stale',
+        agentId: 'catalog.assistant',
+        mutationPolicy: 'destructive-confirm-required',
+        notes: 'legacy stored override',
+        createdByUserId: 'user-1',
+        createdAt: new Date('2026-04-17T00:00:00Z'),
+        updatedAt: new Date('2026-04-18T00:00:00Z'),
+      })
+
+      const response = await GET(
+        buildRequest(null, 'GET') as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(200)
+      const json = await response.json()
+      expect(json.codeDeclared).toBe('confirm-required')
+      expect(json.effectivePolicy).toBe('confirm-required')
+      expect(json.overrideIgnored).toBe(true)
+      expect(json.override.mutationPolicy).toBe('destructive-confirm-required')
     })
   })
 
@@ -211,6 +290,41 @@ describe('mutation-policy route (Step 5.4)', () => {
       expect(response.status).toBe(403)
       const json = await response.json()
       expect(json.code).toBe('forbidden')
+    })
+
+    it('returns 403 when the caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+      resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-1'],
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+
+      const response = await POST(
+        buildRequest({ mutationPolicy: 'read-only' }) as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(403)
+      expect(repoSetMock).not.toHaveBeenCalled()
+    })
+
+    it('propagates CrudHttpError from organization scope resolution', async () => {
+      resolveAuthorizedOrganizationIdMock.mockRejectedValueOnce(
+        new CrudHttpError(422, { error: 'Invalid organization', code: 'organization_selection_invalid' }),
+      )
+
+      const response = await POST(
+        buildRequest({ mutationPolicy: 'read-only' }) as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+      expect(repoSetMock).not.toHaveBeenCalled()
     })
 
     it('returns 404 for an unknown agent id', async () => {
@@ -257,7 +371,27 @@ describe('mutation-policy route (Step 5.4)', () => {
       expect(repoSetMock).not.toHaveBeenCalled()
     })
 
-    it('rejects escalation (destructive-confirm-required agent → confirm-required override)', async () => {
+    it('rejects escalation (confirm-required agent → destructive-confirm-required override)', async () => {
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+      const response = await POST(
+        buildRequest({ mutationPolicy: 'destructive-confirm-required' }) as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(400)
+      const json = await response.json()
+      expect(json.code).toBe('escalation_not_allowed')
+      expect(json.codeDeclared).toBe('confirm-required')
+      expect(json.requested).toBe('destructive-confirm-required')
+      expect(repoSetMock).not.toHaveBeenCalled()
+    })
+
+    it('accepts tightening (destructive-confirm-required agent → confirm-required override) with 200', async () => {
       seedAgentRegistryForTests([
         makeAgent({
           id: 'catalog.assistant',
@@ -269,9 +403,12 @@ describe('mutation-policy route (Step 5.4)', () => {
         buildRequest({ mutationPolicy: 'confirm-required' }) as any,
         buildParams('catalog.assistant'),
       )
-      expect(response.status).toBe(400)
+      expect(response.status).toBe(200)
       const json = await response.json()
-      expect(json.code).toBe('escalation_not_allowed')
+      expect(json.ok).toBe(true)
+      expect(json.override.mutationPolicy).toBe('confirm-required')
+      expect(json.codeDeclared).toBe('destructive-confirm-required')
+      expect(repoSetMock).toHaveBeenCalledTimes(1)
     })
 
     it('accepts a downgrade (confirm-required → read-only) with 200', async () => {
@@ -333,6 +470,27 @@ describe('mutation-policy route (Step 5.4)', () => {
         buildParams('catalog.assistant'),
       )
       expect(response.status).toBe(403)
+    })
+
+    it('returns 403 when the caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+      resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+        unrestricted: false,
+        filterOrganizationIds: () => ['org-1'],
+      })
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'catalog.assistant',
+          moduleId: 'catalog',
+          mutationPolicy: 'confirm-required',
+        }),
+      ])
+
+      const response = await DELETE(
+        buildRequest(null, 'DELETE') as any,
+        buildParams('catalog.assistant'),
+      )
+      expect(response.status).toBe(403)
+      expect(repoClearMock).not.toHaveBeenCalled()
     })
 
     it('clears the override and subsequent GET returns override: null', async () => {

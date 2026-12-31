@@ -49,7 +49,7 @@ jest.mock('esbuild', () => ({
   stop: mockStop,
 }))
 
-import { loadBootstrapData } from '../dynamicLoader'
+import { CLI_BUNDLE_LOADERS, loadBootstrapData } from '../dynamicLoader'
 
 const generatedNames = [
   'entities.ids.generated.ts',
@@ -105,6 +105,7 @@ describe('loadBootstrapData esbuild lifecycle', () => {
 
     expect(mockBuild).toHaveBeenCalledTimes(1)
     expect(mockBuild.mock.calls[0]![0].entryPoints).toHaveLength(generatedNames.length)
+    expect((mockBuild.mock.calls[0]![0] as { loader?: unknown }).loader).toBe(CLI_BUNDLE_LOADERS)
   })
 
   it('compiles each generated registry separately when shared chunks are switched off', async () => {
@@ -117,6 +118,7 @@ describe('loadBootstrapData esbuild lifecycle', () => {
 
     expect(mockBuild).toHaveBeenCalledTimes(generatedNames.length)
     expect(mockBuild.mock.calls.every(([options]) => typeof options.outfile === 'string')).toBe(true)
+    expect(mockBuild.mock.calls.every(([options]) => (options as { loader?: unknown }).loader === CLI_BUNDLE_LOADERS)).toBe(true)
   })
 
   it('falls back to separate builds when the shared build fails, then rejoins the shared build', async () => {

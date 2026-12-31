@@ -13,6 +13,7 @@ import {
   readCatalogProductTitleInDb,
   readProductApprovalSnapshot,
 } from './helpers/aiAssistantFixtures';
+import { openPlaygroundApproval } from './helpers/playgroundApproval';
 
 export const integrationMeta = { dependsOnModules: ['catalog'] };
 
@@ -21,14 +22,13 @@ export const integrationMeta = { dependsOnModules: ['catalog'] };
  * approval card must never send a stray cancel request or cancel the proposal
  * (#8860).
  *
- * Seeds a real pending `catalog.update_product` row via SQL, mounts it in the
- * AI playground (`?uiPart=mutation-preview-card&pendingActionId=<id>`), and
- * holds the real `POST .../confirm` request in flight with a deterministic gate
+ * Seeds a real pending `catalog.update_product` row via SQL, streams the
+ * approval into the AI playground, and holds the real `POST .../confirm`
+ * request in flight with a deterministic gate
  * inside `page.route` before forwarding it with `route.continue()`.
  */
 
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
-const PLAYGROUND = '/backend/config/ai-assistant/playground';
 const AGENT_ID = 'catalog.merchandising_assistant';
 const TOOL_NAME = 'catalog.update_product';
 
@@ -72,13 +72,6 @@ async function loginWithToken(page: Page, token: string, locale: 'en' | 'pl'): P
   });
 }
 
-async function openCard(page: Page, uiPart: string, pendingActionId: string): Promise<void> {
-  await page.goto(`${PLAYGROUND}?uiPart=${uiPart}&pendingActionId=${pendingActionId}`, {
-    waitUntil: 'domcontentloaded',
-  });
-  await expect(page.locator('[data-ai-playground]')).toBeVisible({ timeout: 60_000 });
-}
-
 test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not cancel proposal (#8860)', () => {
   for (const scenario of [
     {
@@ -111,7 +104,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
         sku: `IT-DBL-${scenario.locale.toUpperCase()}-${stamp}`,
       });
       let pendingActionId: string | null = null;
-      let releaseConfirm: (() => void) | null = null;
+      const confirmGate = Promise.withResolvers<void>();
 
       try {
         const snapshot = await readProductApprovalSnapshot(productId, tenantId, organizationId);
@@ -130,13 +123,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
 
         const confirmRequests: string[] = [];
         const cancelRequests: string[] = [];
-        let markConfirmStarted!: () => void;
-        const confirmStarted = new Promise<void>((resolve) => {
-          markConfirmStarted = resolve;
-        });
-        const confirmGate = new Promise<void>((resolve) => {
-          releaseConfirm = resolve;
-        });
+        const confirmStarted = Promise.withResolvers<void>();
 
         await loginWithToken(page, token, scenario.locale);
         await page.route(`**${actionPath(row.id, 'confirm')}`, async (route) => {
@@ -146,8 +133,8 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
           }
           confirmRequests.push(route.request().url());
           if (confirmRequests.length === 1) {
-            markConfirmStarted();
-            await confirmGate;
+            confirmStarted.resolve();
+            await confirmGate.promise;
           }
           await route.continue();
         });
@@ -160,7 +147,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
           }
         });
 
-        await openCard(page, 'mutation-preview-card', row.id);
+        await openPlaygroundApproval(page, { id: row.id, agentId: AGENT_ID, toolName: TOOL_NAME });
         const confirmButton = page.locator('[data-ai-mutation-preview-confirm]');
         await expect(confirmButton).toBeVisible({ timeout: 15_000 });
         await expect(confirmButton).toHaveText(scenario.confirmLabel);
@@ -172,7 +159,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
         );
 
         await confirmButton.dblclick();
-        await confirmStarted;
+        await confirmStarted.promise;
 
         const confirmationCard = page.locator('[data-ai-confirmation-card]');
         await expect(confirmationCard).toBeVisible({ timeout: 15_000 });
@@ -196,8 +183,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
         expect(confirmRequests).toHaveLength(1);
         expect(cancelRequests).toEqual([]);
 
-        releaseConfirm?.();
-        releaseConfirm = null;
+        confirmGate.resolve();
 
         const confirmResponse = await confirmResponsePromise;
         expect(confirmResponse.status()).toBe(200);
@@ -215,7 +201,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
         expect((await readPendingActionStateInDb(row.id))?.status).toBe('confirmed');
         expect(await readCatalogProductTitleInDb(productId)).toBe(proposedTitle);
       } finally {
-        releaseConfirm?.();
+        confirmGate.resolve();
         if (pendingActionId) await deletePendingActionInDb(pendingActionId);
         await deleteCatalogProductIfExists(request, token, productId);
       }
@@ -251,7 +237,7 @@ test.describe('TC-AI-ACTIONS-DOUBLE-CLICK-014: Confirm double-click does not can
       pendingActionId = row.id;
 
       await loginWithToken(page, token, 'en');
-      await openCard(page, 'confirmation-card', row.id);
+      await openPlaygroundApproval(page, { id: row.id, agentId: AGENT_ID, toolName: TOOL_NAME }, 'confirmation-card');
 
       const cancelButton = page.locator('[data-ai-confirmation-cancel]');
       await expect(cancelButton).toBeVisible({ timeout: 15_000 });

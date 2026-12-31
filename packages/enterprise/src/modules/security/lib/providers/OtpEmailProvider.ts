@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { limitOtpEmailSetup } from '../otp-email-setup-limit'
 import { z } from 'zod'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import type {
   MfaMethodRecord,
@@ -16,6 +16,9 @@ import { generateOtpCode, hashOtpCode, verifyOtpCode } from '../otp'
 import OtpCodeEmail from '../../emails/otp-code'
 import type { SecurityModuleConfig } from '../security-config'
 import { readSecurityModuleConfig } from '../security-config'
+
+const MAX_SETUP_CONFIRM_ATTEMPTS = 5
+export const EMAIL_OTP_SETUP_ATTEMPTS_EXHAUSTED_CODE = 'email_otp_setup_attempts_exhausted'
 
 const setupPayloadSchema = z.object({
   email: z.string().email().optional(),
@@ -149,7 +152,9 @@ export class OtpEmailProvider implements MfaProviderInterface {
       this.pendingSetups.delete(setupId)
       throw new CrudHttpError(400, 'Email OTP setup session expired')
     }
-    if (pending.verifying) throw new CrudHttpError(409, 'Invalid payload')
+    if (pending.verifying) {
+      throw new CrudHttpError(409, 'Email OTP setup verification is already in progress.')
+    }
     pending.verifying = true
     pending.attempts += 1
     let valid: boolean
@@ -159,8 +164,14 @@ export class OtpEmailProvider implements MfaProviderInterface {
       pending.verifying = false
     }
     if (!valid) {
-      if (pending.attempts >= 5) this.pendingSetups.delete(setupId)
-      throw new z.ZodError([{ code: 'custom', path: ['code'], message: 'Invalid payload' }])
+      if (pending.attempts >= MAX_SETUP_CONFIRM_ATTEMPTS) {
+        this.pendingSetups.delete(setupId)
+        throw new CrudHttpError(429, {
+          error: 'Too many failed email OTP verification attempts. Request a new code.',
+          code: EMAIL_OTP_SETUP_ATTEMPTS_EXHAUSTED_CODE,
+        })
+      }
+      throw badRequest('Invalid MFA verification code.')
     }
     if (this.pendingSetups.get(setupId) !== pending) {
       throw new CrudHttpError(404, 'Email OTP setup session not found')

@@ -1,5 +1,4 @@
 import { randomBytes, createHash } from 'node:crypto'
-import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { EntityManager, LockMode } from '@mikro-orm/postgresql'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -12,6 +11,12 @@ export type OnboardingTermsSnapshot = {
   termsDocumentId: string | null
   termsDocumentVersion: number | null
   termsDocumentContentHash: string | null
+}
+
+export type ConfirmedOnboardingDetails = {
+  firstName: string
+  lastName: string
+  organizationName: string
 }
 
 type CreateRequestOptions = {
@@ -30,90 +35,148 @@ export class OnboardingService {
     const expiresInHours = options.expiresInHours ?? 24
     const token = randomBytes(32).toString('hex')
     const tokenHash = hashToken(token)
-    const passwordHash = await getPasswordHasher().hash(input.password)
     const emailHash = hashForLookup(input.email)
+    const incomingMarketingConsent = input.marketingConsent === true
+    const incomingMarketingLabelHash = incomingMarketingConsent && options.renderedMarketingLabel
+      ? createHash('sha256').update(options.renderedMarketingLabel).digest('hex')
+      : null
 
-    return this.em.transactional(async (em) => {
-      const existing = await findOneWithDecryption(em, OnboardingRequest, {
-        $or: [
-          { emailHash: { $in: lookupHashCandidates(input.email) } },
-          { email: input.email, emailHash: null },
-        ],
-      }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
-      const now = new Date()
-      const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000)
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let outcome:
+        | { request: OnboardingRequest; token: string }
+        | {
+            throttledMinutes: number
+            clearedConsent: { request: OnboardingRequest; updatedAt?: Date } | null
+          }
+      try {
+        outcome = await this.em.transactional(async (em) => {
+          const existing = await findOneWithDecryption(em, OnboardingRequest, {
+            $or: [
+              { emailHash: { $in: lookupHashCandidates(input.email) } },
+              { email: input.email, emailHash: null },
+            ],
+          }, { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true })
+          const now = new Date()
+          const expiresAt = new Date(now.getTime() + expiresInHours * 60 * 60 * 1000)
 
-      if (existing?.status === 'processing' && (
-        existing.expiresAt > now ||
-        existing.tenantId ||
-        existing.organizationId ||
-        existing.userId ||
-        (existing.processingStartedAt && now.getTime() - existing.processingStartedAt.getTime() < ONBOARDING_PROCESSING_LOCK_MS)
-      )) throw new Error('PENDING_REQUEST:1')
+          if (existing?.status === 'processing' && (
+            existing.expiresAt > now ||
+            existing.tenantId ||
+            existing.organizationId ||
+            existing.userId ||
+            (existing.processingStartedAt && now.getTime() - existing.processingStartedAt.getTime() < ONBOARDING_PROCESSING_LOCK_MS)
+          )) throw new Error('PENDING_REQUEST:1')
 
-      if (existing?.status === 'pending') {
-        const lastSentAt = existing.lastEmailSentAt ?? existing.updatedAt ?? existing.createdAt
-        const remainingMs = RESEND_WINDOW_MS - (now.getTime() - lastSentAt.getTime())
-        if (remainingMs > 0) throw new Error(`PENDING_REQUEST:${Math.ceil(remainingMs / (60 * 1000))}`)
-        if (existing.expiresAt > now) {
-          existing.tokenHash = tokenHash
-          existing.expiresAt = expiresAt
-          existing.lastEmailSentAt = now
-          return { request: existing, token }
-        }
-      }
+          if (existing?.status === 'pending') {
+            const lastSentAt = existing.lastEmailSentAt ?? existing.updatedAt ?? existing.createdAt
+            const remainingMs = RESEND_WINDOW_MS - (now.getTime() - lastSentAt.getTime())
+            const hasMatchingMarketingConsent =
+              existing.marketingConsent === true
+              && incomingMarketingConsent
+              && Boolean(existing.marketingLabelHash)
+              && existing.marketingLabelHash === incomingMarketingLabelHash
 
-      if (input.marketingConsent && !options.renderedMarketingLabel) {
-        throw new Error('[internal] Missing server-rendered onboarding marketing label')
-      }
+            if (remainingMs > 0) {
+              const throttledMinutes = Math.ceil(remainingMs / (60 * 1000))
+              if (existing.expiresAt > now && existing.marketingConsent === true && !hasMatchingMarketingConsent) {
+                const updatedAt = existing.lastEmailSentAt ? now : undefined
+                const clearedRows = await em.nativeUpdate(
+                  OnboardingRequest,
+                  { id: existing.id, status: 'pending', expiresAt: { $gt: now } },
+                  {
+                    marketingConsent: false,
+                    marketingLabelHash: null,
+                    ...(updatedAt ? { updatedAt } : {}),
+                  },
+                )
+                return {
+                  throttledMinutes,
+                  clearedConsent: clearedRows > 0 ? { request: existing, updatedAt } : null,
+                }
+              }
+              throw new Error(`PENDING_REQUEST:${throttledMinutes}`)
+            }
+            if (existing.expiresAt > now) {
+              existing.tokenHash = tokenHash
+              existing.expiresAt = expiresAt
+              existing.lastEmailSentAt = now
+              existing.passwordHash = null
+              if (!hasMatchingMarketingConsent) {
+                existing.marketingConsent = false
+                existing.marketingLabelHash = null
+              }
+              return { request: existing, token }
+            }
+          }
 
-      const requestValues = {
-        emailHash,
-        tokenHash,
-        status: 'pending' as const,
-        firstName: input.firstName,
-        lastName: input.lastName,
-        organizationName: input.organizationName,
-        locale: input.locale ?? existing?.locale ?? 'en',
-        termsAccepted: true,
-        marketingConsent: input.marketingConsent ?? false,
-        marketingLabelHash: input.marketingConsent && options.renderedMarketingLabel
-          ? createHash('sha256').update(options.renderedMarketingLabel).digest('hex')
-          : null,
-        termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
-        termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
-        termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
-        passwordHash,
-        expiresAt,
-        processingStartedAt: null,
-        lastEmailSentAt: now,
-      }
+          if (incomingMarketingConsent && !options.renderedMarketingLabel) {
+            throw new Error('[internal] Missing server-rendered onboarding marketing label')
+          }
 
-      if (existing) {
-        Object.assign(existing, requestValues, {
-          completedAt: null,
-          tenantId: null,
-          organizationId: null,
-          userId: null,
-          preparationStartedAt: null,
-          preparationCompletedAt: null,
-          readyEmailSentAt: null,
+          const requestValues = {
+            emailHash,
+            tokenHash,
+            status: 'pending' as const,
+            firstName: input.firstName,
+            lastName: input.lastName,
+            organizationName: input.organizationName,
+            locale: input.locale ?? existing?.locale ?? 'en',
+            termsAccepted: true,
+            marketingConsent: incomingMarketingConsent,
+            marketingLabelHash: incomingMarketingLabelHash,
+            termsDocumentId: options.termsSnapshot?.termsDocumentId ?? null,
+            termsDocumentVersion: options.termsSnapshot?.termsDocumentVersion ?? null,
+            termsDocumentContentHash: options.termsSnapshot?.termsDocumentContentHash ?? null,
+            passwordHash: null,
+            expiresAt,
+            processingStartedAt: null,
+            lastEmailSentAt: now,
+          }
+
+          if (existing) {
+            Object.assign(existing, requestValues, {
+              completedAt: null,
+              tenantId: null,
+              organizationId: null,
+              userId: null,
+              preparationStartedAt: null,
+              preparationCompletedAt: null,
+              readyEmailSentAt: null,
+            })
+            return { request: existing, token }
+          }
+
+          const request = em.create(OnboardingRequest, {
+            ...requestValues,
+            email: input.email,
+            createdAt: now,
+            updatedAt: now,
+          })
+          em.persist(request)
+          return { request, token }
         })
-        return { request: existing, token }
+      } catch (error: unknown) {
+        if (isUniqueViolation(error, EMAIL_HASH_UNIQUE_CONSTRAINT)) {
+          if (attempt === 0) continue
+          throw new Error('PENDING_REQUEST:1')
+        }
+        throw error
       }
 
-      const request = em.create(OnboardingRequest, {
-        ...requestValues,
-        email: input.email,
-        createdAt: now,
-        updatedAt: now,
-      })
-      em.persist(request)
-      return { request, token }
-    }).catch((error: unknown) => {
-      if (isUniqueViolation(error, EMAIL_HASH_UNIQUE_CONSTRAINT)) throw new Error('PENDING_REQUEST:1')
-      throw error
-    })
+      if ('throttledMinutes' in outcome) {
+        if (outcome.clearedConsent) {
+          outcome.clearedConsent.request.marketingConsent = false
+          outcome.clearedConsent.request.marketingLabelHash = null
+          if (outcome.clearedConsent.updatedAt) {
+            outcome.clearedConsent.request.updatedAt = outcome.clearedConsent.updatedAt
+          }
+        }
+        throw new Error(`PENDING_REQUEST:${outcome.throttledMinutes}`)
+      }
+      return outcome
+    }
+
+    throw new Error('PENDING_REQUEST:1')
   }
 
   async findPendingByToken(token: string) {
@@ -145,15 +208,37 @@ export class OnboardingService {
     )
   }
 
-  async startProcessing(request: OnboardingRequest, startedAt: Date): Promise<boolean> {
+  async startProcessing(
+    request: OnboardingRequest,
+    startedAt: Date,
+    confirmedDetails?: ConfirmedOnboardingDetails,
+    persistedDetails?: ConfirmedOnboardingDetails,
+  ): Promise<boolean> {
+    const detailsToPersist = persistedDetails ?? confirmedDetails
     const claimedRows = await this.em.nativeUpdate(
       OnboardingRequest,
       { id: request.id, status: 'pending', tokenHash: request.tokenHash, expiresAt: { $gt: startedAt } },
-      { status: 'processing', processingStartedAt: startedAt, updatedAt: new Date() },
+      {
+        status: 'processing',
+        processingStartedAt: startedAt,
+        ...(detailsToPersist ? {
+          firstName: detailsToPersist.firstName,
+          lastName: detailsToPersist.lastName,
+          organizationName: detailsToPersist.organizationName,
+          passwordHash: null,
+        } : {}),
+        updatedAt: new Date(),
+      },
     )
     if (claimedRows === 0) return false
     request.status = 'processing'
     request.processingStartedAt = startedAt
+    if (confirmedDetails) {
+      request.firstName = confirmedDetails.firstName
+      request.lastName = confirmedDetails.lastName
+      request.organizationName = confirmedDetails.organizationName
+      request.passwordHash = null
+    }
     return true
   }
 

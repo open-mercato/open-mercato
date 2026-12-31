@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -41,7 +42,7 @@ export async function POST(request: Request) {
       auth,
       request,
     })
-    const organizationId = organizationScope?.selectedId ?? auth.orgId ?? null
+    const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
     if (!organizationId) {
       throw new CrudHttpError(400, { error: 'organization_scope_required' })
     }
@@ -68,7 +69,9 @@ export async function POST(request: Request) {
       request: scopedRequest,
       routePath: 'wms/scan/receive',
       inputSchema: asnReceiveLineSchema,
+      stampAuthenticatedActor: true,
       commandId: 'wms.asns.receive-line',
+      requiredFeatureSets: [['wms.receive_inventory']],
       describeResource: (input) => ({
         resourceKind: 'wms.asn',
         resourceId: input.asnId,
@@ -109,12 +112,13 @@ export const openApi: OpenApiRouteDoc = {
     POST: {
       summary: 'Receive ASN line from scanned location/lot codes',
       description:
-        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed.',
+        'Resolves scanned location and optional lot codes, then executes the same command as POST /api/wms/asns/:id/receive. The authenticated session provides the organization. Both QC outcomes require absolute targetReceivedQty. An optional idempotencyKey identifies the client attempt; attemptReplayed confirms that the same attempt already committed. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
       requestBody: { contentType: 'application/json', schema: scanReceiveSchema },
       responses: [{ status: 200, description: 'ASN line received', schema: successSchema }],
       errors: [
         { status: 400, description: 'Validation failed', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 404, description: 'ASN or location not found', schema: errorSchema },
         { status: 409, description: 'Invalid receipt state', schema: errorSchema },
         { status: 422, description: 'Tracking or QC transition invalid', schema: errorSchema },

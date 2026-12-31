@@ -66,6 +66,7 @@ const mockResolveTranslations = jest.fn(async () => ({
   translate: (_key: string, fallback?: string) => fallback ?? _key,
 }))
 const mockLoadAcl = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
 const mockCommandExecute = jest.fn()
 const mockValidateGuard = jest.fn()
 const mockAfterSuccess = jest.fn()
@@ -73,6 +74,7 @@ const mockPollEnqueue = jest.fn()
 const mockQueueImportHistory = jest.fn()
 const mockPushRegister = jest.fn()
 const mockGetInboundSources = jest.fn()
+const mockLoadInboundSourcesUserFeatures = jest.fn()
 const mockSendAsUser = jest.fn()
 const mockGetChannelAdapter = jest.fn()
 const mockRefreshCredentials = jest.fn()
@@ -133,10 +135,16 @@ const mockAdapters: Record<string, Record<string, unknown>> = {
 const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'em') return mockEm
-    if (token === 'rbacService') return { loadAcl: mockLoadAcl }
+    if (token === 'rbacService') {
+      return {
+        loadAcl: mockLoadAcl,
+        resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+      }
+    }
     if (token === 'commandBus') return { execute: mockCommandExecute }
     if (token === 'channelAdapterRegistry') return { get: (key: string) => mockAdapters[key] }
     if (token === 'cache') return { has: async () => false, set: async () => {} }
+    if (token === 'externalEmailBudget') return { reserve: async () => null }
     throw new Error(`[internal] unexpected DI token ${token}`)
   }),
 }
@@ -221,10 +229,11 @@ jest.mock('../commands/set-inbound-sources', () => ({
 
 jest.mock('../lib/inbound-sources-route', () => ({
   checkInboundSourcesRateLimit: async () => null,
-  loadInboundSourcesUserFeatures: async () => ['communication_channels.connect_user_channel'],
+  loadInboundSourcesUserFeatures: (...args: unknown[]) => mockLoadInboundSourcesUserFeatures(...args),
 }))
 
 jest.mock('../lib/send-as-user', () => ({
+  ...jest.requireActual('../lib/send-as-user'),
   sendAsUser: (...args: unknown[]) => mockSendAsUser(...args),
 }))
 
@@ -331,6 +340,8 @@ describe('communication_channels mutating/action routes follow selected organiza
       features: ALL_FEATURES,
       organizations: [HOME_ORG_ID, OTHER_ORG_ID],
     })
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true })
+    mockLoadInboundSourcesUserFeatures.mockResolvedValue(['communication_channels.connect_user_channel'])
     mockValidateGuard.mockResolvedValue({ afterSuccess: mockAfterSuccess })
     mockCommandExecute.mockResolvedValue({
       result: { status: 'deleted', channelId: OTHER_CHANNEL_ID },
@@ -667,7 +678,12 @@ describe('communication_channels mutating/action routes follow selected organiza
   })
 
   describe('additional mutating and paired channel/thread routes', () => {
-    it('admin DELETE allows tenant-wide channel from selected org and masks out-of-scope org channel', async () => {
+    it('admin DELETE allows tenant-wide channel from selected org for unrestricted admin and masks out-of-scope org channel', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
       const okRes = await adminDeleteChannel(
         makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
           selectedOrgId: OTHER_ORG_ID,
@@ -680,6 +696,11 @@ describe('communication_channels mutating/action routes follow selected organiza
         organizationId: OTHER_ORG_ID,
       })
 
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [HOME_ORG_ID, OTHER_ORG_ID],
+      })
       channelStore.push(
         makeChannel({
           id: '423e4567-e89b-12d3-a456-426614174010',
@@ -796,7 +817,12 @@ describe('communication_channels mutating/action routes follow selected organiza
       expect(deniedRes.status).toBe(404)
     })
 
-    it('connect/tenant-credentials uses selected org and denies empty scope with 403', async () => {
+    it('connect/tenant-credentials uses selected org for unrestricted admin and denies empty scope with 403', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
       mockCommandExecute.mockResolvedValue({
         result: { status: 'connected', channelId: TENANT_WIDE_CHANNEL_ID, externalIdentifier: null },
       })
@@ -1228,6 +1254,435 @@ describe('communication_channels mutating/action routes follow selected organiza
       )
       expect(pushRes.status).toBe(400)
       await expect(pushRes.json()).resolves.toEqual(expected)
+    })
+  })
+
+  describe('tenant-wide channel write access requires all organizations (#14666)', () => {
+    const ORG_SCOPED_SHARED_CHANNEL_ID = '423e4567-e89b-12d3-a456-426614174077'
+
+    beforeEach(() => {
+      channelStore.push(
+        makeChannel({
+          id: ORG_SCOPED_SHARED_CHANNEL_ID,
+          organizationId: OTHER_ORG_ID,
+          userId: null,
+          providerKey: 'imap',
+          channelType: 'email',
+        }),
+      )
+    })
+
+    it('denies org-limited admin with 403 on connect/tenant-credentials without dispatching command', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+
+      for (const selectedOrgId of [OTHER_ORG_ID, '__all__']) {
+        mockCommandExecute.mockClear()
+        mockValidateGuard.mockClear()
+        const res = await connectTenantCredentials(
+          makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+            selectedOrgId,
+            body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+          }),
+        )
+        expect(res.status).toBe(403)
+        expect(mockValidateGuard).not.toHaveBeenCalled()
+        expect(mockCommandExecute).not.toHaveBeenCalled()
+      }
+    })
+
+    it('denies org-limited admin with 403 on admin DELETE of an org-less channel without dispatching command', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+
+      for (const selectedOrgId of [OTHER_ORG_ID, '__all__']) {
+        mockCommandExecute.mockClear()
+        mockValidateGuard.mockClear()
+        const res = await adminDeleteChannel(
+          makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
+            selectedOrgId,
+          }),
+          { params: { id: TENANT_WIDE_CHANNEL_ID } },
+        )
+        expect(res.status).toBe(403)
+        expect(mockValidateGuard).not.toHaveBeenCalled()
+        expect(mockCommandExecute).not.toHaveBeenCalled()
+      }
+    })
+
+    it('denies multi-org limited admin with 403 on tenant-wide connect and admin DELETE', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [HOME_ORG_ID, OTHER_ORG_ID],
+      })
+
+      const connectRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(connectRes.status).toBe(403)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+
+      const deleteRes = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(deleteRes.status).toBe(403)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('allows unrestricted admin (organizations: null) with one selected org to connect and delete tenant-wide channel', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      mockCommandExecute.mockResolvedValueOnce({
+        result: { status: 'connected', channelId: TENANT_WIDE_CHANNEL_ID, externalIdentifier: null },
+      })
+
+      const connectRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM rotated', credentials: {} },
+        }),
+      )
+      expect(connectRes.status).toBe(201)
+
+      mockCommandExecute.mockResolvedValueOnce({
+        result: { status: 'deleted', channelId: TENANT_WIDE_CHANNEL_ID },
+      })
+      const deleteRes = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(deleteRes.status).toBe(204)
+    })
+
+    it('still allows org-limited admin to delete a shared channel belonging to an allowed organization', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+      mockCommandExecute.mockResolvedValueOnce({
+        result: { status: 'deleted', channelId: ORG_SCOPED_SHARED_CHANNEL_ID },
+      })
+
+      const res = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${ORG_SCOPED_SHARED_CHANNEL_ID}`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: ORG_SCOPED_SHARED_CHANNEL_ID } },
+      )
+      expect(res.status).toBe(204)
+      expect(mockCommandExecute).toHaveBeenCalledTimes(1)
+    })
+
+    it('denies split-role admin when resolveFeatureOrganizationAccess reports non-unrestricted feature scope', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+
+      const connectRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(connectRes.status).toBe(403)
+      expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+        USER_ID,
+        ['communication_channels.connect_tenant_channel'],
+        { tenantId: TENANT_ID },
+      )
+
+      const deleteRes = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(deleteRes.status).toBe(403)
+      expect(mockResolveFeatureOrganizationAccess).toHaveBeenLastCalledWith(
+        USER_ID,
+        ['communication_channels.admin', 'communication_channels.manage'],
+        { tenantId: TENANT_ID },
+      )
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 when resolveFeatureOrganizationAccess throws', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      mockResolveFeatureOrganizationAccess.mockRejectedValueOnce(new Error('rbac outage'))
+
+      const res = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(res.status).toBe(403)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 when rbacService is missing resolveFeatureOrganizationAccess', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      const originalResolve = mockContainer.resolve.getMockImplementation()
+      mockContainer.resolve.mockImplementation((token: string) => {
+        if (token === 'rbacService') return { loadAcl: mockLoadAcl }
+        return originalResolve ? originalResolve(token) : undefined
+      })
+      try {
+        const res = await connectTenantCredentials(
+          makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+            selectedOrgId: OTHER_ORG_ID,
+            body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+          }),
+        )
+        expect(res.status).toBe(403)
+        expect(mockCommandExecute).not.toHaveBeenCalled()
+      } finally {
+        if (originalResolve) mockContainer.resolve.mockImplementation(originalResolve)
+      }
+    })
+
+    it('denies a stale JWT isSuperAdmin claim when fresh ACL is org-limited, and allows a live superadmin', async () => {
+      mockGetAuthFromRequest.mockResolvedValue({
+        ...DEFAULT_AUTH,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      })
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+
+      const staleRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(staleRes.status).toBe(403)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: true,
+        features: ['*'],
+        organizations: null,
+      })
+      mockCommandExecute.mockResolvedValueOnce({
+        result: { status: 'connected', channelId: TENANT_WIDE_CHANNEL_ID, externalIdentifier: null },
+      })
+      const liveSuperAdminRes = await connectTenantCredentials(
+        makeRequest('POST', '/api/communication_channels/channels/connect/tenant-credentials', {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { providerKey: 'fcm', displayName: 'FCM', credentials: {} },
+        }),
+      )
+      expect(liveSuperAdminRes.status).toBe(201)
+    })
+
+    it('forwards api_key subject to resolveFeatureOrganizationAccess and denies org-scoped API keys with 403', async () => {
+      const apiKeySubject = 'api_key:923e4567-e89b-12d3-a456-426614174099'
+      mockGetAuthFromRequest.mockResolvedValue({
+        ...DEFAULT_AUTH,
+        sub: apiKeySubject,
+        isApiKey: true,
+        keyId: '923e4567-e89b-12d3-a456-426614174099',
+      })
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+      const res = await adminDeleteChannel(
+        makeRequest('DELETE', `/api/communication_channels/admin/channels/${TENANT_WIDE_CHANNEL_ID}`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(res.status).toBe(403)
+      expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+        apiKeySubject,
+        ['communication_channels.admin', 'communication_channels.manage'],
+        { tenantId: TENANT_ID },
+      )
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('denies org-limited admin with 403 on poll-now, test-send, import-history, push/register, and PUT inbound-sources for org-less tenant-wide channel', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+      mockLoadInboundSourcesUserFeatures.mockResolvedValue(ALL_FEATURES)
+
+      const pollRes = await pollNow(
+        makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/poll-now`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(pollRes.status).toBe(403)
+      expect(mockPollEnqueue).not.toHaveBeenCalled()
+
+      const testSendRes = await testSend(
+        makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/test-send`, {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { to: 'qa@example.com' },
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(testSendRes.status).toBe(403)
+
+      const importRes = await importHistory(
+        makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/import-history`, {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { sinceDays: 7, maxMessages: 10 },
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(importRes.status).toBe(403)
+      expect(mockQueueImportHistory).not.toHaveBeenCalled()
+
+      const pushRes = await pushRegisterRoute(
+        makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/push/register`, {
+          selectedOrgId: OTHER_ORG_ID,
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID } },
+      )
+      expect(pushRes.status).toBe(403)
+      expect(mockPushRegister).not.toHaveBeenCalled()
+
+      const putInboundRes = await putInboundSourcesRoute(
+        makeRequest('PUT', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/inbound-sources`, {
+          selectedOrgId: OTHER_ORG_ID,
+          body: { inboundSources: ['INBOX'] },
+        }),
+        { params: { id: TENANT_WIDE_CHANNEL_ID }, auth: DEFAULT_AUTH },
+      )
+      expect(putInboundRes.status).toBe(403)
+      expect(mockCommandExecute).not.toHaveBeenCalled()
+    })
+
+    it('allows unrestricted admin with selected org and allows org-limited admin on org-scoped shared channel across sibling mutating routes', async () => {
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: null,
+      })
+      mockLoadInboundSourcesUserFeatures.mockResolvedValue(ALL_FEATURES)
+      mockCommandExecute.mockResolvedValue({
+        result: {
+          channelId: TENANT_WIDE_CHANNEL_ID,
+          channelOrganizationId: null,
+          previousSources: null,
+          inboundSources: ['INBOX'],
+          version: 'v1',
+          unchanged: false,
+        },
+      })
+
+      expect(
+        (
+          await pollNow(
+            makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/poll-now`, {
+              selectedOrgId: OTHER_ORG_ID,
+            }),
+            { params: { id: TENANT_WIDE_CHANNEL_ID } },
+          )
+        ).status,
+      ).toBe(202)
+      expect(
+        (
+          await testSend(
+            makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/test-send`, {
+              selectedOrgId: OTHER_ORG_ID,
+              body: { to: 'qa@example.com' },
+            }),
+            { params: { id: TENANT_WIDE_CHANNEL_ID } },
+          )
+        ).status,
+      ).toBe(200)
+      expect(
+        (
+          await importHistory(
+            makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/import-history`, {
+              selectedOrgId: OTHER_ORG_ID,
+              body: { sinceDays: 7, maxMessages: 10 },
+            }),
+            { params: { id: TENANT_WIDE_CHANNEL_ID } },
+          )
+        ).status,
+      ).toBe(202)
+      expect(
+        (
+          await pushRegisterRoute(
+            makeRequest('POST', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/push/register`, {
+              selectedOrgId: OTHER_ORG_ID,
+            }),
+            { params: { id: TENANT_WIDE_CHANNEL_ID } },
+          )
+        ).status,
+      ).toBe(202)
+      expect(
+        (
+          await putInboundSourcesRoute(
+            makeRequest('PUT', `/api/communication_channels/channels/${TENANT_WIDE_CHANNEL_ID}/inbound-sources`, {
+              selectedOrgId: OTHER_ORG_ID,
+              body: { inboundSources: ['INBOX'] },
+            }),
+            { params: { id: TENANT_WIDE_CHANNEL_ID }, auth: DEFAULT_AUTH },
+          )
+        ).status,
+      ).toBe(200)
+
+      // Org-limited admin still manages an org-scoped shared channel belonging to their allowed org.
+      mockLoadAcl.mockResolvedValue({
+        isSuperAdmin: false,
+        features: ALL_FEATURES,
+        organizations: [OTHER_ORG_ID],
+      })
+      expect(
+        (
+          await pollNow(
+            makeRequest('POST', `/api/communication_channels/channels/${ORG_SCOPED_SHARED_CHANNEL_ID}/poll-now`, {
+              selectedOrgId: OTHER_ORG_ID,
+            }),
+            { params: { id: ORG_SCOPED_SHARED_CHANNEL_ID } },
+          )
+        ).status,
+      ).toBe(202)
     })
   })
 })

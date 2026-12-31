@@ -6,12 +6,33 @@ import { AdjustmentDialog } from '../AdjustmentDialog'
 const mockApiCall = jest.fn()
 let mockLocale = 'en'
 let mockFormSubmit: ((values: Record<string, unknown>) => Promise<void>) | null = null
+let mockFormProps: {
+  formId?: string
+  resourceKind?: string
+  resourceId?: string
+  onSubmitSuccess?: () => Promise<void> | void
+} | null = null
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({ apiCall: (...args: unknown[]) => mockApiCall(...args) }))
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({ useT: () => (key: string, fallback?: string) => fallback ?? key, useLocale: () => mockLocale }))
 jest.mock('@open-mercato/ui/backend/detail', () => ({ LoadingMessage: ({ label }: { label: string }) => <div role="status">{label}</div> }))
 jest.mock('@open-mercato/ui/backend/CrudForm', () => ({
-  CrudForm: ({ initialValues, onSubmit }: { initialValues: Record<string, unknown>; onSubmit: (values: Record<string, unknown>) => Promise<void> }) => {
+  CrudForm: ({
+    formId,
+    resourceKind,
+    resourceId,
+    initialValues,
+    onSubmit,
+    onSubmitSuccess,
+  }: {
+    formId?: string
+    resourceKind?: string
+    resourceId?: string
+    initialValues: Record<string, unknown>
+    onSubmit: (values: Record<string, unknown>) => Promise<void>
+    onSubmitSuccess?: () => Promise<void> | void
+  }) => {
     mockFormSubmit = onSubmit
+    mockFormProps = { formId, resourceKind, resourceId, onSubmitSuccess }
     const [label, setLabel] = React.useState(String(initialValues.label ?? ''))
     React.useEffect(() => setLabel(String(initialValues.label ?? '')), [initialValues])
     return <input aria-label="Adjustment label" value={label} onChange={(event) => setLabel(event.target.value)} />
@@ -22,7 +43,7 @@ const options = [{ value: 'custom', label: 'Custom', color: null, icon: null }]
 const labels = { addTitle: 'Add adjustment', editTitle: 'Edit adjustment', submitCreate: 'Add adjustment', submitUpdate: 'Save changes' }
 const props = { open: true, onOpenChange: jest.fn(), kind: 'quote' as const, currencyCode: 'USD', kindOptions: options, loadKindOptions: jest.fn(async () => options), labels, onSubmit: jest.fn() }
 
-beforeEach(() => { mockApiCall.mockReset(); mockLocale = 'en'; mockFormSubmit = null; props.onSubmit.mockClear() })
+beforeEach(() => { mockApiCall.mockReset(); mockLocale = 'en'; mockFormSubmit = null; mockFormProps = null; props.onSubmit.mockClear(); props.onOpenChange.mockClear() })
 
 describe('AdjustmentDialog preparation and draft lifetime', () => {
   it.each([
@@ -79,5 +100,29 @@ describe('AdjustmentDialog preparation and draft lifetime', () => {
     rerender(<AdjustmentDialog {...props} open={false} />)
     rerender(<AdjustmentDialog {...props} />)
     await waitFor(() => expect(screen.getByRole('textbox', { name: 'Adjustment label' })).toHaveValue(''))
+  })
+
+  it('binds CrudForm to canonical record-lock context and runs onSubmitSuccess before closing', async () => {
+    mockApiCall.mockResolvedValue({ ok: true, result: { items: [] } })
+    const onSubmitSuccess = jest.fn().mockResolvedValue(undefined)
+    const onOpenChange = jest.fn()
+    render(<AdjustmentDialog {...props} kind="order" documentId="order-14013" onOpenChange={onOpenChange} onSubmitSuccess={onSubmitSuccess} />)
+    await screen.findByRole('textbox', { name: 'Adjustment label' })
+
+    expect(mockFormProps?.formId).toBe('record-lock:sales.order:order-14013')
+    expect(mockFormProps?.resourceKind).toBe('sales.order')
+    expect(mockFormProps?.resourceId).toBe('order-14013')
+
+    await act(async () => {
+      await mockFormSubmit?.({ label: 'Fee', kind: 'custom', mode: 'amount', amountNet: '10', amountGross: '12.3' })
+    })
+    expect(onSubmitSuccess).not.toHaveBeenCalled()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    await act(async () => {
+      await mockFormProps?.onSubmitSuccess?.()
+    })
+    expect(onSubmitSuccess).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

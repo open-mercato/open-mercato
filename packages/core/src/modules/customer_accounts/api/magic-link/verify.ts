@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
@@ -22,8 +27,9 @@ export async function POST(req: Request) {
   }
   let body: unknown
   try {
-    body = await req.json()
-  } catch {
+    body = await readPublicRequestJson(req)
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     return NextResponse.json({ ok: false, error: 'Invalid request body' }, { status: 400 })
   }
 
@@ -104,6 +110,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Login successful, or second factor required (enterprise security module enabled and user enrolled/enforced)', schema: z.union([loginSuccessSchema, mfaRequiredResponseSchema]) },
   ],
   errors: [
+    { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 400, description: 'Invalid or expired token', schema: errorSchema },
     { status: 401, description: 'Account not found', schema: errorSchema },
     { status: 403, description: 'Customer portal is disabled or request was submitted cross-site', schema: errorSchema },

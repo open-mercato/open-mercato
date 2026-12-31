@@ -219,6 +219,13 @@ type UnitOption = {
   isBase: boolean;
 };
 
+type OrgUnitOption = {
+  code: string;
+  label: string;
+};
+
+const UNIT_DICTIONARY_KEYS = new Set(["unit", "units", "measurement_units"]);
+
 type LineFormState = {
   lineMode: "product" | "service" | "custom";
   productId: string | null;
@@ -654,6 +661,9 @@ export function LineItemDialog({
   const [taxRates, setTaxRates] = React.useState<TaxRateOption[]>([]);
   const [lineStatuses, setLineStatuses] = React.useState<StatusOption[]>([]);
   const [unitOptions, setUnitOptions] = React.useState<UnitOption[]>([]);
+  const [orgUnitOptions, setOrgUnitOptions] = React.useState<OrgUnitOption[]>([]);
+  const orgUnitOptionsRef = React.useRef<OrgUnitOption[]>([]);
+  const customUnitDatalistId = React.useId();
   const [deletedCatalogReference, setDeletedCatalogReference] =
     React.useState(false);
   const [, setLineStatusLoading] = React.useState(false);
@@ -1830,6 +1840,105 @@ export function LineItemDialog({
     [lineStatuses, loadLineStatuses],
   );
 
+  const shouldLoadOrgUnits =
+    open && lineMode !== "product" && Boolean(resolvedOrganizationId);
+
+  React.useEffect(() => {
+    if (!shouldLoadOrgUnits) {
+      orgUnitOptionsRef.current = [];
+      setOrgUnitOptions([]);
+      return;
+    }
+    let cancelled = false;
+    orgUnitOptionsRef.current = [];
+    setOrgUnitOptions([]);
+    const loadOrgUnits = async () => {
+      try {
+        const listResponse = await apiCall<{
+          items?: Array<{
+            id?: string;
+            key?: string;
+            organizationId?: string;
+            isActive?: boolean;
+            createdAt?: string;
+          }>;
+        }>(
+          "/api/dictionaries",
+          { headers: OPTIONAL_CATALOG_SERVICE_HEADERS },
+          { fallback: { items: [] } },
+        );
+        if (cancelled) return;
+        if (listResponse?.ok === false) {
+          orgUnitOptionsRef.current = [];
+          setOrgUnitOptions([]);
+          return;
+        }
+        const dictionaries = Array.isArray(listResponse?.result?.items)
+          ? listResponse.result.items
+          : [];
+        const matching = dictionaries
+          .filter((entry) => {
+            if (!entry || typeof entry.id !== "string" || typeof entry.key !== "string") return false;
+            if (entry.isActive === false) return false;
+            if (!UNIT_DICTIONARY_KEYS.has(entry.key.trim().toLowerCase())) return false;
+            return entry.organizationId === resolvedOrganizationId;
+          })
+          .sort((left, right) => {
+            const leftParsed = left.createdAt ? Date.parse(left.createdAt) : 0;
+            const rightParsed = right.createdAt ? Date.parse(right.createdAt) : 0;
+            const leftTime = Number.isFinite(leftParsed) ? leftParsed : 0;
+            const rightTime = Number.isFinite(rightParsed) ? rightParsed : 0;
+            return leftTime - rightTime;
+          });
+        const unitDictionary = matching[0];
+        if (!unitDictionary?.id) {
+          orgUnitOptionsRef.current = [];
+          setOrgUnitOptions([]);
+          return;
+        }
+        const entriesResponse = await apiCall<{
+          items?: Array<{ value?: string; label?: string }>;
+        }>(
+          `/api/dictionaries/${encodeURIComponent(unitDictionary.id)}/entries`,
+          { headers: OPTIONAL_CATALOG_SERVICE_HEADERS },
+          { fallback: { items: [] } },
+        );
+        if (cancelled) return;
+        if (entriesResponse?.ok === false) {
+          orgUnitOptionsRef.current = [];
+          setOrgUnitOptions([]);
+          return;
+        }
+        const entries = Array.isArray(entriesResponse?.result?.items)
+          ? entriesResponse.result.items
+          : [];
+        const deduped = new Map<string, OrgUnitOption>();
+        for (const entry of entries) {
+          const code = normalizeUnitCode(entry?.value);
+          if (!code || deduped.has(code)) continue;
+          const label =
+            typeof entry?.label === "string" && entry.label.trim().length
+              ? entry.label.trim()
+              : code;
+          deduped.set(code, { code, label });
+        }
+        const nextOptions = Array.from(deduped.values());
+        orgUnitOptionsRef.current = nextOptions;
+        setOrgUnitOptions(nextOptions);
+      } catch {
+        if (cancelled) return;
+        orgUnitOptionsRef.current = [];
+        setOrgUnitOptions([]);
+      }
+    };
+    void loadOrgUnits();
+    return () => {
+      cancelled = true;
+      orgUnitOptionsRef.current = [];
+      setOrgUnitOptions([]);
+    };
+  }, [resolvedOrganizationId, resolvedTenantId, shouldLoadOrgUnits]);
+
   React.useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -2234,9 +2343,8 @@ export function LineItemDialog({
           buildOptimisticLockHeader(expectedUpdatedAt),
           () => action(resourcePath, requestBody, { errorMessage }),
         );
-        if (result.ok) {
-          if (onSaved) await onSaved();
-          closeDialog();
+        if (!result.ok) {
+          throw createCrudFormError(errorMessage);
         }
       } catch (err) {
         const handledConflict = handleSectionMutationError(err, t, () => {
@@ -2248,8 +2356,13 @@ export function LineItemDialog({
             typeof serverError.message === "string" &&
             serverError.message.startsWith("uom.")
           ) {
+            const availableUnits = isProductLine
+              ? unitOptions.map((option) => option.code)
+              : orgUnitOptionsRef.current.map((option) => option.code);
             throw new Error(
-              translateLineItemServerError(serverError.message, t),
+              translateLineItemServerError(serverError.message, t, {
+                availableUnits,
+              }),
               { cause: err },
             );
           }
@@ -2278,6 +2391,7 @@ export function LineItemDialog({
       shipmentStateUnknown,
       shippedQuantity,
       t,
+      unitOptions,
       variantOption,
       onSaved,
       closeDialog,
@@ -3148,16 +3262,42 @@ export function LineItemDialog({
           const variantId =
             typeof values?.variantId === "string" ? values.variantId : null;
           if (!isProductLine) {
+            const suggestedPlaceholderUnit =
+              orgUnitOptions.find((option) => option.code === "pc")?.code ??
+              orgUnitOptions[0]?.code ??
+              null;
+            const unitPlaceholder =
+              suggestedPlaceholderUnit && suggestedPlaceholderUnit !== "pc"
+                ? t(
+                    "sales.documents.items.quantityUnitPlaceholderExample",
+                    "e.g. {{unit}}",
+                    { unit: suggestedPlaceholderUnit },
+                  )
+                : t(
+                    "sales.documents.items.quantityUnitPlaceholder",
+                    "e.g. pc",
+                  );
             return (
-              <Input
-                value={typeof value === "string" ? value : ""}
-                onChange={(event) => setValue(event.target.value || null)}
-                disabled={isShippedOrderLine}
-                placeholder={t(
-                  "sales.documents.items.quantityUnitPlaceholder",
-                  "e.g. pc",
-                )}
-              />
+              <>
+                <Input
+                  value={typeof value === "string" ? value : ""}
+                  onChange={(event) => setValue(event.target.value || null)}
+                  disabled={isShippedOrderLine}
+                  list={orgUnitOptions.length > 0 ? customUnitDatalistId : undefined}
+                  placeholder={unitPlaceholder}
+                />
+                {orgUnitOptions.length > 0 ? (
+                  <datalist id={customUnitDatalistId}>
+                    {orgUnitOptions.map((option) => (
+                      <option
+                        key={option.code}
+                        value={option.code}
+                        label={option.label !== option.code ? option.label : undefined}
+                      />
+                    ))}
+                  </datalist>
+                ) : null}
+              </>
             );
           }
           const selectedUnitCode =
@@ -3438,6 +3578,8 @@ export function LineItemDialog({
     productOption,
     serviceOption,
     unitOptions,
+    orgUnitOptions,
+    customUnitDatalistId,
     lineMode,
     variantOption,
     t,
@@ -3891,6 +4033,11 @@ export function LineItemDialog({
               : t("sales.documents.items.addLine", "Add item")
           }
           onSubmit={handleFormSubmit}
+          onSubmitSuccess={async () => {
+            if (onDraftSaved) return;
+            if (onSaved) await onSaved();
+            closeDialog();
+          }}
           loadingMessage={t("sales.documents.items.loading", "Loading items…")}
         />
       </DialogContent>

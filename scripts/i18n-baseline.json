@@ -89,7 +89,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -122,7 +122,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -352,20 +351,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 7,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected"
         ],
         "short": [],
         "empty": []
@@ -984,22 +969,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 8,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 6,
         "identical": [
@@ -1403,7 +1372,7 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 51,
+        "count": 46,
         "identical": [
           "agent_orchestrator.agentDetail.fields.model",
           "agent_orchestrator.agentDetail.title",
@@ -1411,7 +1380,6 @@
           "agent_orchestrator.agents.list.col.status",
           "agent_orchestrator.agents.list.columns.id",
           "agent_orchestrator.agents.list.marker",
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.audit.col.agent",
           "agent_orchestrator.audit.col.operator",
           "agent_orchestrator.caseload.col.agent",
@@ -1426,15 +1394,11 @@
           "agent_orchestrator.evalRuns.col.agent",
           "agent_orchestrator.evalRuns.col.status",
           "agent_orchestrator.evalRuns.detail.caseCountValue",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
           "agent_orchestrator.overview.stuck.col.agent",
           "agent_orchestrator.overview.trust.col.agent",
           "agent_orchestrator.overview.trust.col.status",
           "agent_orchestrator.overview.webSearch.adapter.problem",
           "agent_orchestrator.playground.agentLabel",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
           "agent_orchestrator.process.list.col.status",
           "agent_orchestrator.processDefinitions.form.agent",
           "agent_orchestrator.processDefinitions.form.workflow",
@@ -1584,6 +1548,22 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 8,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -1768,25 +1748,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -2290,7 +2251,7 @@
         "empty": []
       },
       "customers": {
-        "count": 705,
+        "count": 703,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -2670,8 +2631,6 @@
           "customers.people.form.twitterUrl",
           "customers.people.list.bulkDelete.action",
           "customers.people.list.bulkDelete.description",
-          "customers.people.list.bulkDelete.success",
-          "customers.people.list.bulkDelete.title",
           "customers.personTags.activeCount",
           "customers.personTags.cancel",
           "customers.personTags.category.activity-types",
@@ -3396,17 +3355,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 3,
-        "identical": [
-          "inbox_ops.activity_type.email",
-          "inbox_ops.edit_dialog.email"
-        ],
-        "short": [
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "integrations": {
         "count": 15,
         "identical": [
@@ -3992,17 +3940,12 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 37,
+        "count": 32,
         "identical": [
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
           "agent_orchestrator.evalRuns.detail.caseCountValue",
           "agent_orchestrator.evalRuns.trigger.manual",
           "agent_orchestrator.files.tokens",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
           "agent_orchestrator.processDefinitions.runs.triggeredBy.manual",
           "agent_orchestrator.processDefinitions.triggers.manual.badge",
           "agent_orchestrator.processDefinitions.triggers.manual.requireFeaturesHint",
@@ -4140,11 +4083,10 @@
         "empty": []
       },
       "enterprise/system_status_overlays": {
-        "count": 3,
+        "count": 2,
         "identical": [
           "system_status_overlays.enterpriseInfo.editionBadge",
-          "system_status_overlays.enterpriseInfo.editionValue",
-          "system_status_overlays.enterpriseInfo.versionLabel"
+          "system_status_overlays.enterpriseInfo.editionValue"
         ],
         "short": [],
         "empty": []
@@ -4222,6 +4164,17 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 3,
+        "identical": [
+          "inbox_ops.activity_type.email",
+          "inbox_ops.edit_dialog.email"
+        ],
+        "short": [
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -4518,7 +4471,7 @@
     },
     "de": {
       "app": {
-        "count": 269,
+        "count": 267,
         "identical": [
           "api.docs.title",
           "app.metadata.title",
@@ -4731,8 +4684,6 @@
           "ui.dataTable.pagination.cache.title",
           "ui.dataTable.pagination.perPage",
           "ui.dataTable.pagination.rowsPerPage",
-          "ui.dataTable.perspectives.allViews",
-          "ui.dataTable.perspectives.noView",
           "ui.filters.select.placeholder",
           "ui.forms.optionsUnavailable",
           "ui.inputs.eventPatternInput.placeholder",
@@ -4795,7 +4746,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -4828,7 +4779,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -5151,25 +5101,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -6471,7 +6402,7 @@
         "empty": []
       },
       "customers": {
-        "count": 767,
+        "count": 763,
         "identical": [
           "customers.activities.calendar.eventsSummary",
           "customers.activities.calendar.hoursMinutesShort",
@@ -6900,8 +6831,6 @@
           "customers.people.form.twitterUrl",
           "customers.people.list.bulkDelete.action",
           "customers.people.list.bulkDelete.description",
-          "customers.people.list.bulkDelete.success",
-          "customers.people.list.bulkDelete.title",
           "customers.people.list.columns.status",
           "customers.people.list.filters.status",
           "customers.people.mobile.zoneSwitcher.details",
@@ -7084,7 +7013,6 @@
           "customers.schedule.visibility",
           "customers.schedule.visibility.public",
           "customers.schedule.visibility.team",
-          "customers.search.badge.person",
           "customers.search.fallback.person",
           "customers.tags.manage.addValue",
           "customers.tags.manage.badge.required",
@@ -7230,7 +7158,6 @@
           "customers.schedule.to",
           "customers.schedule.types.call",
           "customers.schedule.types.task",
-          "customers.search.badge.deal",
           "customers.search.fallback.deal",
           "customers.tags.manage.badge.system",
           "customers.tags.manage.columns.icon",
@@ -7829,23 +7756,6 @@
           "forms.studio.style.padding.xl",
           "forms.studio.style.padding.xs",
           "forms.studio.style.section.foreground"
-        ],
-        "empty": []
-      },
-      "inbox_ops": {
-        "count": 9,
-        "identical": [
-          "inbox_ops.activity_type.meeting",
-          "inbox_ops.contact_type.person",
-          "inbox_ops.edit_dialog.status",
-          "inbox_ops.list.filters.status",
-          "inbox_ops.list.status",
-          "inbox_ops.log.status",
-          "inbox_ops.settings.status"
-        ],
-        "short": [
-          "inbox_ops.edit_dialog.name",
-          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -8731,14 +8641,13 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 68,
+        "count": 62,
         "identical": [
           "agent_orchestrator.agentDetail.config.governance",
           "agent_orchestrator.agentDetail.title",
           "agent_orchestrator.agents.list.col.agent",
           "agent_orchestrator.agents.list.col.status",
           "agent_orchestrator.agents.list.columns.id",
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.audit.col.agent",
           "agent_orchestrator.caseload.col.agent",
           "agent_orchestrator.caseload.col.status",
@@ -8755,15 +8664,10 @@
           "agent_orchestrator.nav.audit",
           "agent_orchestrator.nav.traces",
           "agent_orchestrator.overview.health.details",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
           "agent_orchestrator.overview.stuck.col.agent",
           "agent_orchestrator.overview.trust.col.agent",
           "agent_orchestrator.overview.trust.col.status",
           "agent_orchestrator.playground.agentLabel",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
-          "agent_orchestrator.playground.connections.version",
           "agent_orchestrator.process.list.col.status",
           "agent_orchestrator.processDefinitions.form.agent",
           "agent_orchestrator.processDefinitions.form.workflow",
@@ -9004,6 +8908,23 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 9,
+        "identical": [
+          "inbox_ops.activity_type.meeting",
+          "inbox_ops.contact_type.person",
+          "inbox_ops.edit_dialog.status",
+          "inbox_ops.list.filters.status",
+          "inbox_ops.list.status",
+          "inbox_ops.log.status",
+          "inbox_ops.settings.status"
+        ],
+        "short": [
+          "inbox_ops.edit_dialog.name",
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },
@@ -9375,7 +9296,7 @@
         "empty": []
       },
       "app/agent_examples": {
-        "count": 42,
+        "count": 41,
         "identical": [
           "agent_examples.companyResearch.error.busy",
           "agent_examples.companyResearch.error.busyRetry",
@@ -9408,7 +9329,6 @@
           "agent_examples.companyResearch.size.midMarket",
           "agent_examples.companyResearch.size.small",
           "agent_examples.companyResearch.size.unknown",
-          "agent_examples.companyResearch.tool.finalize",
           "agent_examples.companyResearch.tool.score",
           "agent_examples.companyResearch.tool.skill",
           "agent_examples.companyResearch.tool.subagent",
@@ -9459,25 +9379,6 @@
         "count": 1,
         "identical": [
           "carrier_inpost.title"
-        ],
-        "short": [],
-        "empty": []
-      },
-      "cart/cart": {
-        "count": 12,
-        "identical": [
-          "cart.audit.cart.create",
-          "cart.audit.lines.add",
-          "cart.audit.lines.bulkAdd",
-          "cart.audit.lines.remove",
-          "cart.audit.merge",
-          "cart.errors.store_context_unavailable",
-          "cart.errors.unexpected",
-          "cart.warnings.code_no_longer_valid",
-          "cart.warnings.line_unavailable",
-          "cart.warnings.out_of_stock",
-          "cart.warnings.product_unavailable",
-          "cart.warnings.quantity_capped"
         ],
         "short": [],
         "empty": []
@@ -11209,15 +11110,6 @@
         ],
         "empty": []
       },
-      "inbox_ops": {
-        "count": 2,
-        "identical": [],
-        "short": [
-          "inbox_ops.category.rfq",
-          "inbox_ops.preview.sku"
-        ],
-        "empty": []
-      },
       "messages": {
         "count": 3,
         "identical": [
@@ -11349,7 +11241,7 @@
         "empty": []
       },
       "workflows": {
-        "count": 1079,
+        "count": 1070,
         "identical": [
           "run.agentActivity.subtitle",
           "run.agentActivity.title",
@@ -11856,7 +11748,6 @@
           "workflows.portal.tasks.form.commentsPlaceholder",
           "workflows.portal.tasks.form.noFields",
           "workflows.portal.tasks.form.rendererMissing",
-          "workflows.portal.tasks.form.required",
           "workflows.portal.tasks.form.select",
           "workflows.portal.tasks.form.submit",
           "workflows.portal.tasks.form.submitting",
@@ -12220,14 +12111,6 @@
           "workflows.visualEditor.codeView.validationTitle",
           "workflows.visualEditor.collapsePalette",
           "workflows.visualEditor.deleteStep",
-          "workflows.visualEditor.draft.bannerConflict",
-          "workflows.visualEditor.draft.bannerTitle",
-          "workflows.visualEditor.draft.discard",
-          "workflows.visualEditor.draft.restore",
-          "workflows.visualEditor.draft.restoreFailed",
-          "workflows.visualEditor.draft.restored",
-          "workflows.visualEditor.draft.saveFailed",
-          "workflows.visualEditor.draft.saved",
           "workflows.visualEditor.editSafety.bannerDescription",
           "workflows.visualEditor.editSafety.bannerTitle",
           "workflows.visualEditor.editSafety.createVersion",
@@ -12469,15 +12352,10 @@
         "empty": []
       },
       "enterprise/agent_orchestrator": {
-        "count": 74,
+        "count": 69,
         "identical": [
-          "agent_orchestrator.agents.list.runtime.opencode",
           "agent_orchestrator.evalAssertions.scorer.field.toolPattern.placeholder",
           "agent_orchestrator.evalRuns.detail.caseCountValue",
-          "agent_orchestrator.overview.health.opencode",
-          "agent_orchestrator.overview.health.opencodeMcp",
-          "agent_orchestrator.playground.connections.mcpBridge",
-          "agent_orchestrator.playground.connections.opencode",
           "agent_orchestrator.processDefinitions.milestones.keyPlaceholder",
           "agent_orchestrator.processDefinitions.triggers.manual.requireFeaturesHint",
           "agent_orchestrator.proposal.options.rank"
@@ -12641,6 +12519,15 @@
           "gus_regon.fields.nip",
           "gus_regon.fields.regon",
           "gus_regon.lookup.nip.label"
+        ],
+        "empty": []
+      },
+      "inbox-ops/inbox_ops": {
+        "count": 2,
+        "identical": [],
+        "short": [
+          "inbox_ops.category.rfq",
+          "inbox_ops.preview.sku"
         ],
         "empty": []
       },

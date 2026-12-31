@@ -1,3 +1,8 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestText,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -9,7 +14,7 @@ import type { PaymentGatewayClientSession } from '@open-mercato/shared/modules/p
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { GatewayTransaction } from '@open-mercato/core/modules/payment_gateways/data/entities'
 import { CheckoutLink, CheckoutTransaction } from '../../../../data/entities'
-import { publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
+import { checkoutPublicSlugSchema, publicSubmitEnvelopeSchema, publicSubmitSchema } from '../../../../data/validators'
 import { handleCheckoutRouteError, requireCheckoutPasswordSession } from '../../../helpers'
 import { emitCheckoutEvent } from '../../../../events'
 import {
@@ -294,12 +299,15 @@ export const metadata = {
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const container = await createRequestContainer()
     let linkLookup: Promise<CheckoutLink | null> | undefined
-    const loadLink = () => linkLookup ??= findOneWithDecryption(container.resolve('em'), CheckoutLink, {
-      slug: resolvedParams.slug,
-      deletedAt: null,
-    })
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+      })
+      : Promise.resolve(null)
     // Fail-closed: this endpoint creates payment sessions that can charge cards.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
@@ -348,7 +356,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       return NextResponse.json({ error: 'Idempotency-Key must be between 16 and 128 characters' }, { status: 400 })
     }
 
-    const rawBody = await readJsonSafe<unknown>(req, {})
+    const rawBody = await readJsonSafe<unknown>(await readPublicRequestText(req), {})
     const body = withExactAmounts(publicSubmitEnvelopeSchema.parse(rawBody), rawBody, ['amount'] as const)
     const em = container.resolve('em')
     const commandBus = container.resolve('commandBus') as CommandBus
@@ -640,6 +648,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
 
     return NextResponse.json(await buildSubmitResponse(req, em, link, transaction, link.gatewayProviderKey), { status: 201 })
   } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     return handleCheckoutRouteError(error)
   }
 }
@@ -649,6 +658,7 @@ export const openApi = {
   methods: {
     POST: {
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Too many payment attempts', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiting could not be enforced, so the payment was rejected', schema: rateLimitErrorSchema },
       ],

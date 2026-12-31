@@ -21,7 +21,6 @@ export const integrationMeta = { dependsOnModules: ['configs', 'customers', 'upg
 
 const ACTION_ID = 'customers.seed-interaction-statuses'
 const ACTIONS_PATH = '/api/upgrade_actions/actions'
-const LEGACY_ACTIONS_PATH = '/api/configs/upgrade-actions'
 
 type ListedAction = { id: string; version: string; message: string; ctaLabel: string; successMessage: string; loadingLabel: string }
 type UpgradeActionsList = { version?: string; actions?: ListedAction[] }
@@ -68,23 +67,21 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
     await requireUpgradeActionsModule(request, await getAuthToken(request, 'superadmin'))
   })
 
-  test('honors the server flag on both endpoints when the module is registered', async ({ request }) => {
+  test('honors the server flag when the module is registered', async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')
     test.skip(await upgradeActionsEnabled(request, token), 'Upgrade actions are enabled on this instance')
 
-    for (const route of [ACTIONS_PATH, LEGACY_ACTIONS_PATH]) {
-      const list = await apiRequest(request, 'GET', route, { token })
-      expect(list.status()).toBe(200)
-      const body = await readJsonSafe<UpgradeActionsList>(list)
-      expect(typeof body?.version).toBe('string')
-      expect(body?.actions).toEqual([])
+    const list = await apiRequest(request, 'GET', ACTIONS_PATH, { token })
+    expect(list.status()).toBe(200)
+    const body = await readJsonSafe<UpgradeActionsList>(list)
+    expect(typeof body?.version).toBe('string')
+    expect(body?.actions).toEqual([])
 
-      const apply = await apiRequest(request, 'POST', route, { token, data: { actionId: ACTION_ID } })
-      expect(apply.status()).toBe(403)
-    }
+    const apply = await apiRequest(request, 'POST', ACTIONS_PATH, { token, data: { actionId: ACTION_ID } })
+    expect(apply.status()).toBe(403)
   })
 
-  test('applies a module-owned action once across both routes in the selected organization', async ({ request }) => {
+  test('applies a module-owned action once in the selected organization', async ({ request }) => {
     const token = await getAuthToken(request, 'superadmin')
     test.skip(!(await upgradeActionsEnabled(request, token)), 'Upgrade actions are disabled (UPGRADE_ACTIONS_ENABLED is off)')
     const { tenantId, organizationId: homeOrganizationId } = getTokenContext(token)
@@ -97,7 +94,6 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
       )
 
       const pending = await listFor(request, token, fixtureOrganizationId)
-      expect(await listFor(request, token, fixtureOrganizationId, LEGACY_ACTIONS_PATH)).toEqual(pending)
       const first = pending.actions?.[0]
       expect(first, 'a fresh organization has at least one pending action').toBeDefined()
       expect(first?.message.length).toBeGreaterThan(0)
@@ -114,7 +110,7 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
       expect(applied?.status).toBe('completed')
       expect(applied?.message?.length).toBeGreaterThan(0)
 
-      const again = await apiRequestWithSelectedOrg(request, 'POST', LEGACY_ACTIONS_PATH, {
+      const again = await apiRequestWithSelectedOrg(request, 'POST', ACTIONS_PATH, {
         token,
         selectedOrgId: fixtureOrganizationId,
         data: { actionId: ACTION_ID },
@@ -127,7 +123,6 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
       expect(rows.filter((row) => row.organization_id !== fixtureOrganizationId)).toEqual(otherOrganizationRowsBefore)
 
       const refreshed = await listFor(request, token, fixtureOrganizationId)
-      expect(await listFor(request, token, fixtureOrganizationId, LEGACY_ACTIONS_PATH)).toEqual(refreshed)
       expect((refreshed.actions ?? []).map((action) => action.id)).not.toContain(ACTION_ID)
 
       const next = refreshed.actions?.[0]
@@ -140,7 +135,6 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
           )
         })
         const suppressed = await listFor(request, token, fixtureOrganizationId)
-        expect(await listFor(request, token, fixtureOrganizationId, LEGACY_ACTIONS_PATH)).toEqual(suppressed)
         expect((suppressed.actions ?? []).map((action) => action.id)).not.toContain(next.id)
       }
 
@@ -191,15 +185,13 @@ test.describe('TC-CONF-010: module-owned upgrade actions via the banner API', ()
 
   test('still rejects an unknown action and denies callers without configs.manage', async ({ request }) => {
     const employeeToken = await getAuthToken(request, 'employee')
-    for (const route of [ACTIONS_PATH, LEGACY_ACTIONS_PATH]) {
-      const deniedList = await apiRequest(request, 'GET', route, { token: employeeToken })
-      expect([401, 403]).toContain(deniedList.status())
-      const deniedApply = await apiRequest(request, 'POST', route, {
-        token: employeeToken,
-        data: { actionId: 'qa.unknown-action' },
-      })
-      expect([401, 403]).toContain(deniedApply.status())
-    }
+    const deniedList = await apiRequest(request, 'GET', ACTIONS_PATH, { token: employeeToken })
+    expect([401, 403]).toContain(deniedList.status())
+    const deniedApply = await apiRequest(request, 'POST', ACTIONS_PATH, {
+      token: employeeToken,
+      data: { actionId: 'qa.unknown-action' },
+    })
+    expect([401, 403]).toContain(deniedApply.status())
 
     const token = await getAuthToken(request, 'superadmin')
     test.skip(!(await upgradeActionsEnabled(request, token)), 'Upgrade actions are disabled (UPGRADE_ACTIONS_ENABLED is off)')

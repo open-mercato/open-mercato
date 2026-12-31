@@ -1,5 +1,12 @@
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScope,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
@@ -43,6 +50,7 @@ import {
   requireTransactionalReplayEntityManager,
 } from '@open-mercato/core/modules/auth/lib/commandReplay'
 import { lockRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import { isReservedRoleName, normalizeSeededRoleKey } from '@open-mercato/core/modules/auth/lib/reservedRoles'
 
 type SerializedRole = {
   name: string
@@ -62,6 +70,7 @@ type RoleUndoSnapshot = {
   id: string
   name: string
   tenantId: string
+  seededKey?: string | null
   acls: RoleAclSnapshot[]
   custom?: Record<string, unknown>
 }
@@ -103,18 +112,37 @@ function assertRoleTenantInScope(actorTenantScope: string | null, targetTenantId
   }
 }
 
-const RESERVED_ROLE_NAMES = new Set(['superadmin', 'admin'])
-
-function isReservedRoleName(name: string | undefined | null): boolean {
-  if (typeof name !== 'string') return false
-  const normalized = name.trim().toLowerCase()
-  return normalized.length > 0 && RESERVED_ROLE_NAMES.has(normalized)
+async function assertRoleNameAllowed(name: string | undefined | null): Promise<void> {
+  if (!isReservedRoleName(name)) return
+  const { translate } = await resolveTranslations()
+  const message = translate('auth.roles.errors.nameReserved', 'Role name is reserved')
+  throw new CrudHttpError(400, {
+    error: message,
+    fieldErrors: { name: message },
+    details: [{ path: ['name'], message, code: 'reserved', origin: 'validation' }],
+  })
 }
 
-function assertRoleNameAllowed(name: string | undefined | null) {
-  if (isReservedRoleName(name)) {
-    throw new CrudHttpError(400, { error: 'Role name is reserved' })
+async function rethrowRoleReplayConflict(error: unknown): Promise<never> {
+  if (isUniqueViolation(error, 'roles_tenant_seeded_key_unique')) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(409, {
+      error: translate(
+        'auth.roles.errors.seededRoleSlotOccupied',
+        'Seeded role slot is already occupied in this tenant',
+      ),
+    })
   }
+  if (isUniqueViolation(error, 'roles_tenant_id_name_unique')) {
+    const { translate } = await resolveTranslations()
+    const message = translate('auth.roles.errors.nameExists', 'A role with this name already exists')
+    throw new CrudHttpError(409, {
+      error: message,
+      fieldErrors: { name: message },
+      details: [{ path: ['name'], message, code: 'duplicate', origin: 'validation' }],
+    })
+  }
+  throw error
 }
 
 type ResolvedActorScope = { isSuperAdmin: boolean; actorTenantId: string | null }
@@ -171,6 +199,11 @@ export const roleCrudIndexer: CrudIndexerConfig = {
 const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
   id: 'auth.roles.create',
   atomicReplay: true,
+  replayAuthorization: {
+    features: ['auth.roles.manage'],
+    tenantWide: true,
+    resolveScope: resolveRoleReplayScope,
+  },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('create', params),
   async execute(rawInput, ctx) {
@@ -179,7 +212,7 @@ const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
       throw new CrudHttpError(400, { error: 'tenantId cannot be null — global roles are not supported' })
     }
     const { parsed, custom } = parseWithCustomFields(createSchema, rawInput)
-    assertRoleNameAllowed(parsed.name)
+    await assertRoleNameAllowed(parsed.name)
     const scope = await resolveActorScope(ctx)
     const requestedTenantId = parsed.tenantId ?? null
     if (!scope.isSuperAdmin && requestedTenantId && requestedTenantId !== scope.actorTenantId) {
@@ -308,45 +341,51 @@ const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
     const em = resolveCommandEm(ctx)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     let role: Role | null = null
-    await withAtomicFlush(em, [async () => {
-      await authorizeRoleReplayAtMutation('create', {
-        operation: 'redo',
-        input,
-        ctx,
-        logEntry,
-      })
-      role = await findOneWithDecryption(em, Role, { id: after.id }, {}, { tenantId: null, organizationId: null })
-      if (role) {
-        role.deletedAt = null
-        role.name = after.name
-        role.tenantId = after.tenantId
-        await em.flush()
-      } else {
-        role = await de.createOrmEntity({
-          entity: Role,
-          data: {
-            id: after.id,
-            name: after.name,
-            tenantId: after.tenantId,
-          },
+    try {
+      await withAtomicFlush(em, [async () => {
+        await authorizeRoleReplayAtMutation('create', {
+          operation: 'redo',
+          input,
+          ctx,
+          logEntry,
         })
-      }
-      await restoreRoleAcls(em, after.id, after.acls)
-      if (after.custom && Object.keys(after.custom).length) {
-        const reset = buildCustomFieldResetMap(after.custom, undefined)
-        if (Object.keys(reset).length) {
-          await setCustomFieldsIfAny({
-            dataEngine: de,
-            entityId: E.auth.role,
-            recordId: after.id,
-            organizationId: null,
-            tenantId: after.tenantId ?? null,
-            values: reset,
-            notify: false,
+        await assertRoleNameAllowed(after.name)
+        role = await findOneWithDecryption(em, Role, { id: after.id }, {}, { tenantId: null, organizationId: null })
+        if (role) {
+          role.deletedAt = null
+          role.name = after.name
+          role.tenantId = after.tenantId
+          role.seededKey = null
+          await em.flush()
+        } else {
+          role = await de.createOrmEntity({
+            entity: Role,
+            data: {
+              id: after.id,
+              name: after.name,
+              tenantId: after.tenantId,
+            },
           })
         }
-      }
-    }], { transaction: true, label: 'auth.roles.create.redo' })
+        await restoreRoleAcls(em, after.id, after.acls)
+        if (after.custom && Object.keys(after.custom).length) {
+          const reset = buildCustomFieldResetMap(after.custom, undefined)
+          if (Object.keys(reset).length) {
+            await setCustomFieldsIfAny({
+              dataEngine: de,
+              entityId: E.auth.role,
+              recordId: after.id,
+              organizationId: null,
+              tenantId: after.tenantId ?? null,
+              values: reset,
+              notify: false,
+            })
+          }
+        }
+      }], { transaction: true, label: 'auth.roles.create.redo' })
+    } catch (error) {
+      await rethrowRoleReplayConflict(error)
+    }
     if (!role) throw new CrudHttpError(400, { error: '[internal] redo failed to restore role row' })
     await emitCrudSideEffects({
       dataEngine: de,
@@ -367,6 +406,11 @@ const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
 const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
   id: 'auth.roles.update',
   atomicReplay: true,
+  replayAuthorization: {
+    features: ['auth.roles.manage'],
+    tenantWide: true,
+    resolveScope: resolveRoleReplayScope,
+  },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('update', params),
   async prepare(rawInput, ctx) {
@@ -408,7 +452,12 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
         await lockRoleWriterAuthorizationState(em, [parsed.id])
         if (parsed.name !== undefined) {
           const nextName = parsed.name
-          if (nextName !== current.name) assertRoleNameAllowed(nextName)
+          if (
+            nextName !== current.name
+            && normalizeSeededRoleKey(nextName) !== normalizeSeededRoleKey(current.seededKey)
+          ) {
+            await assertRoleNameAllowed(nextName)
+          }
           if (nextName !== current.name) {
             const assignments = await em.count(UserRole, { role: current, deletedAt: null })
             if (assignments > 0) {
@@ -423,6 +472,12 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
         if (wantsTenantChange) {
           if (!scope.isSuperAdmin) {
             throw new CrudHttpError(403, { error: 'Not authorized to target this tenant.' })
+          }
+          if (normalizeSeededRoleKey(current.seededKey)) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(400, {
+              error: translate('auth.roles.errors.seededRoleTenantMoveBlocked', 'Seeded system roles cannot be moved to another tenant'),
+            })
           }
           const assignments = await em.count(UserRole, { role: current, deletedAt: null })
           if (assignments > 0) {
@@ -541,60 +596,73 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
     const em = resolveCommandEm(ctx)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     let updated: Role | null = null
-    await withAtomicFlush(em, [async () => {
-      await authorizeRoleReplayAtMutation('update', {
-        operation: 'undo',
-        input,
-        ctx,
-        logEntry,
-      })
-      const liveRole = await findOneWithDecryption(
-        em,
-        Role,
-        { id: before.id, deletedAt: null } as FilterQuery<Role>,
-        {},
-        { tenantId: null, organizationId: null },
-      )
-      if (liveRole) {
-        const revertsName = 'name' in replayInput && liveRole.name !== before.name
-        const revertsTenant = 'tenantId' in replayInput && String(liveRole.tenantId) !== before.tenantId
-        if (revertsName || revertsTenant) {
-          const assignments = await em.count(UserRole, { role: liveRole, deletedAt: null })
-          if (assignments > 0) {
+    try {
+      await withAtomicFlush(em, [async () => {
+        await authorizeRoleReplayAtMutation('update', {
+          operation: 'undo',
+          input,
+          ctx,
+          logEntry,
+        })
+        const liveRole = await findOneWithDecryption(
+          em,
+          Role,
+          { id: before.id, deletedAt: null } as FilterQuery<Role>,
+          {},
+          { tenantId: null, organizationId: null },
+        )
+        if (liveRole) {
+          const revertsName = 'name' in replayInput && liveRole.name !== before.name
+          const revertsTenant = 'tenantId' in replayInput && String(liveRole.tenantId) !== before.tenantId
+          if (revertsName && normalizeSeededRoleKey(before.name) !== normalizeSeededRoleKey(liveRole.seededKey)) {
+            await assertRoleNameAllowed(before.name)
+          }
+          if (revertsTenant && normalizeSeededRoleKey(liveRole.seededKey)) {
             const { translate } = await resolveTranslations()
-            throw new CrudHttpError(409, {
-              error: revertsTenant
-                ? translate('auth.roles.errors.tenantMoveBlockedByAssignments', 'Role cannot be moved to another tenant while users are assigned')
-                : translate('auth.roles.errors.nameChangeBlockedByAssignments', 'Role name cannot be changed while users are assigned'),
+            throw new CrudHttpError(400, {
+              error: translate('auth.roles.errors.seededRoleTenantMoveBlocked', 'Seeded system roles cannot be moved to another tenant'),
             })
           }
+          if (revertsName || revertsTenant) {
+            const assignments = await em.count(UserRole, { role: liveRole, deletedAt: null })
+            if (assignments > 0) {
+              const { translate } = await resolveTranslations()
+              throw new CrudHttpError(409, {
+                error: revertsTenant
+                  ? translate('auth.roles.errors.tenantMoveBlockedByAssignments', 'Role cannot be moved to another tenant while users are assigned')
+                  : translate('auth.roles.errors.nameChangeBlockedByAssignments', 'Role name cannot be changed while users are assigned'),
+              })
+            }
+          }
         }
-      }
-      updated = await de.updateOrmEntity({
-        entity: Role,
-        where: { id: before.id, deletedAt: null } as FilterQuery<Role>,
-        apply: (entity) => {
-          if ('name' in replayInput) entity.name = before.name
-          if ('tenantId' in replayInput) entity.tenantId = before.tenantId
-        },
-      })
-      const restoresAcls = 'tenantId' in replayInput && after?.tenantId !== before.tenantId
-      if (updated && restoresAcls) {
-        await restoreRoleAcls(em, before.id, before.acls)
-      }
-      const reset = buildCustomFieldResetMap(before.custom, after?.custom)
-      if (Object.keys(reset).length) {
-        await setCustomFieldsIfAny({
-          dataEngine: de,
-          entityId: E.auth.role,
-          recordId: before.id,
-          organizationId: null,
-          tenantId: before.tenantId,
-          values: reset,
-          notify: false,
+        updated = await de.updateOrmEntity({
+          entity: Role,
+          where: { id: before.id, deletedAt: null } as FilterQuery<Role>,
+          apply: (entity) => {
+            if ('name' in replayInput) entity.name = before.name
+            if ('tenantId' in replayInput) entity.tenantId = before.tenantId
+          },
         })
-      }
-    }], { transaction: true, label: 'auth.roles.update.undo' })
+        const restoresAcls = 'tenantId' in replayInput && after?.tenantId !== before.tenantId
+        if (updated && restoresAcls) {
+          await restoreRoleAcls(em, before.id, before.acls)
+        }
+        const reset = buildCustomFieldResetMap(before.custom, after?.custom)
+        if (Object.keys(reset).length) {
+          await setCustomFieldsIfAny({
+            dataEngine: de,
+            entityId: E.auth.role,
+            recordId: before.id,
+            organizationId: null,
+            tenantId: before.tenantId,
+            values: reset,
+            notify: false,
+          })
+        }
+      }], { transaction: true, label: 'auth.roles.update.undo' })
+    } catch (error) {
+      await rethrowRoleReplayConflict(error)
+    }
     await emitCrudUndoSideEffects({
       dataEngine: de,
       action: 'updated',
@@ -614,6 +682,11 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
 const deleteRoleCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, Role> = {
   id: 'auth.roles.delete',
   atomicReplay: true,
+  replayAuthorization: {
+    features: ['auth.roles.manage'],
+    tenantWide: true,
+    resolveScope: resolveRoleReplayScope,
+  },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('delete', params),
   async prepare(input, ctx) {
@@ -712,43 +785,71 @@ const deleteRoleCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     const em = resolveCommandEm(ctx)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     let role: Role | null = null
-    await withAtomicFlush(em, [async () => {
-      await authorizeRoleReplayAtMutation('delete', {
-        operation: 'undo',
-        input,
-        ctx,
-        logEntry,
-      })
-      role = await findOneWithDecryption(em, Role, { id: before.id }, {}, { tenantId: null, organizationId: null })
-      if (role) {
-        role.deletedAt = null
-        role.name = before.name
-        role.tenantId = before.tenantId
-        await em.flush()
-      } else {
-        role = await de.createOrmEntity({
-          entity: Role,
-          data: {
-            id: before.id,
-            name: before.name,
-            tenantId: before.tenantId,
-          },
+    try {
+      await withAtomicFlush(em, [async () => {
+        await authorizeRoleReplayAtMutation('delete', {
+          operation: 'undo',
+          input,
+          ctx,
+          logEntry,
         })
-      }
-      await restoreRoleAcls(em, before.id, before.acls)
-      const reset = buildCustomFieldResetMap(before.custom, undefined)
-      if (Object.keys(reset).length) {
-        await setCustomFieldsIfAny({
-          dataEngine: de,
-          entityId: E.auth.role,
-          recordId: before.id,
-          organizationId: null,
-          tenantId: before.tenantId ?? null,
-          values: reset,
-          notify: false,
-        })
-      }
-    }], { transaction: true, label: 'auth.roles.delete.undo' })
+        const restoredSeededKey = normalizeSeededRoleKey(before.seededKey)
+        if (!restoredSeededKey || normalizeSeededRoleKey(before.name) !== restoredSeededKey) {
+          await assertRoleNameAllowed(before.name)
+        }
+        if (restoredSeededKey) {
+          const conflictingSeeded = await findOneWithDecryption(
+            em,
+            Role,
+            { tenantId: before.tenantId, seededKey: restoredSeededKey, deletedAt: null },
+            {},
+            { tenantId: before.tenantId, organizationId: null },
+          )
+          if (conflictingSeeded && String(conflictingSeeded.id) !== before.id) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(409, {
+              error: translate(
+                'auth.roles.errors.seededRoleSlotOccupied',
+                'Seeded role slot is already occupied in this tenant',
+              ),
+            })
+          }
+        }
+        role = await findOneWithDecryption(em, Role, { id: before.id }, {}, { tenantId: null, organizationId: null })
+        if (role) {
+          role.deletedAt = null
+          role.name = before.name
+          role.tenantId = before.tenantId
+          role.seededKey = restoredSeededKey
+          await em.flush()
+        } else {
+          role = await de.createOrmEntity({
+            entity: Role,
+            data: {
+              id: before.id,
+              name: before.name,
+              tenantId: before.tenantId,
+              ...(restoredSeededKey ? { seededKey: restoredSeededKey } : {}),
+            },
+          })
+        }
+        await restoreRoleAcls(em, before.id, before.acls)
+        const reset = buildCustomFieldResetMap(before.custom, undefined)
+        if (Object.keys(reset).length) {
+          await setCustomFieldsIfAny({
+            dataEngine: de,
+            entityId: E.auth.role,
+            recordId: before.id,
+            organizationId: null,
+            tenantId: before.tenantId ?? null,
+            values: reset,
+            notify: false,
+          })
+        }
+      }], { transaction: true, label: 'auth.roles.delete.undo' })
+    } catch (error) {
+      await rethrowRoleReplayConflict(error)
+    }
     if (!role) throw new CrudHttpError(400, { error: '[internal] undo failed to restore role row' })
     await emitCrudUndoSideEffects({
       dataEngine: de,
@@ -809,6 +910,59 @@ function deriveRoleUpdateReplayInput(
   return input
 }
 
+function resolveOptionalRoleEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof (explicitEm as Partial<EntityManager>).findOne === 'function') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  return tryResolve<EntityManager>(ctx.container, 'em') ?? null
+}
+
+async function resolveRoleReplayScope(params: {
+  operation: CommandReplayOperation
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: unknown
+}): Promise<CommandReplayScope> {
+  const { operation, ctx, logEntry, em } = params
+  const undoPayload = extractUndoPayload<RoleUndoPayload>(logEntry)
+  const before = undoPayload?.before ?? null
+  const after = undoPayload?.after ?? null
+  const roleId = logEntry.resourceId ?? before?.id ?? after?.id ?? null
+  const resolvedEm = resolveOptionalRoleEm(ctx, em)
+  const liveRole = resolvedEm && roleId
+    ? await findOneWithDecryption(
+        resolvedEm,
+        Role,
+        { id: roleId },
+        {},
+        { tenantId: null, organizationId: null },
+      )
+    : null
+  const liveTenantId = normalizeTenantId(liveRole?.tenantId)
+  const beforeTenantId = normalizeTenantId(before?.tenantId)
+  const afterTenantId = normalizeTenantId(after?.tenantId)
+  const logTenantId = normalizeTenantId(logEntry.tenantId)
+  const isCrossTenantRedoMove = operation === 'redo'
+    && beforeTenantId !== null
+    && afterTenantId !== null
+    && beforeTenantId !== afterTenantId
+    && liveTenantId === beforeTenantId
+    && logTenantId === afterTenantId
+  const targetTenantId = (isCrossTenantRedoMove ? afterTenantId : liveTenantId)
+    ?? afterTenantId
+    ?? beforeTenantId
+    ?? logTenantId
+    ?? normalizeTenantId(ctx.auth?.tenantId)
+    ?? null
+  return {
+    tenantId: targetTenantId,
+    organizationId: null,
+    tenantWide: true,
+  }
+}
+
+
 async function authorizeRoleReplay(
   commandKind: RoleReplayCommandKind,
   params: CommandReplayAuthorizationArgs<unknown>,
@@ -833,7 +987,7 @@ async function authorizeRoleReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
   if (rbacService && currentRole) {
@@ -911,7 +1065,13 @@ async function authorizeRoleReplay(
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
     })
-    if (!actorAcl.isSuperAdmin) assertRoleTenantInScope(ctx.auth?.tenantId ?? null, desiredState.tenantId)
+    if (!actorAcl.isSuperAdmin) {
+      const actorTenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
+      const desiredTenantId = normalizeTenantId(desiredState.tenantId) ?? null
+      if (!actorTenantId || !desiredTenantId || actorTenantId !== desiredTenantId) {
+        throw new CrudHttpError(404, { error: 'Role not found' })
+      }
+    }
   }
   const restoresAcls = Boolean(
     desiredState
@@ -986,12 +1146,14 @@ function captureRoleSnapshots(
   acls: RoleAclSnapshot[] = [],
   custom?: Record<string, unknown> | null
 ): RoleSnapshots {
+  const seededKey = normalizeSeededRoleKey(role.seededKey)
   return {
     view: serializeRole(role, custom),
     undo: {
       id: String(role.id),
       name: String(role.name ?? ''),
       tenantId: String(role.tenantId),
+      ...(seededKey ? { seededKey } : {}),
       acls,
       ...(custom && Object.keys(custom).length ? { custom } : {}),
     },

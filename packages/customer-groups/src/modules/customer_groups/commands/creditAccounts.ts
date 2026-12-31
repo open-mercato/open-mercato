@@ -176,6 +176,7 @@ async function finishCreditAccountWrite(
 
 const updateCreditAccountCommand: CommandHandler<CreditAccountUpdateCommandInput, { creditAccountId: string }> = {
   id: CREDIT_ACCOUNT_UPDATE_COMMAND_ID,
+  replayAuthorization: { features: ['customer_groups.credit.manage'] },
   atomicWrite: true,
   atomicReplay: true,
   async prepare(rawInput, ctx) {

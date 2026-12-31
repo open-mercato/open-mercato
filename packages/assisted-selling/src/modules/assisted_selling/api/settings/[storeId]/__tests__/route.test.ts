@@ -1,7 +1,10 @@
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveOrganizationScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { loadAssistedSellingStoreSettings } from '../../../../lib/settings'
 import { AssistedSellingStoreSettings } from '../../../../data/entities'
 import { GET, PUT, metadata } from '../route'
@@ -9,6 +12,7 @@ import { GET, PUT, metadata } from '../route'
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScope: jest.fn(),
   resolveOrganizationScopeForRequest: jest.fn(),
 }))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -29,6 +33,7 @@ const STORE_ID = '33333333-3333-4333-8333-333333333333'
 
 const getAuthMock = getAuthFromRequest as jest.Mock
 const createContainerMock = createRequestContainer as jest.Mock
+const baseScopeMock = resolveOrganizationScope as jest.Mock
 const scopeMock = resolveOrganizationScopeForRequest as jest.Mock
 const loadMock = loadAssistedSellingStoreSettings as jest.Mock
 
@@ -120,6 +125,54 @@ it.each(['GET', 'PUT'] as const)('checks the store organization grant before %s'
   expect(loadMock).not.toHaveBeenCalled()
   expect(execute).not.toHaveBeenCalled()
 })
+
+it.each(['GET', 'PUT'] as const)(
+  'answers 403 for %s when feature narrowing excludes a store organization the caller can otherwise access (#13872)',
+  async (method) => {
+    const findStoreForOrganizations = jest.fn(async ({ organizationIds }: { organizationIds: string[] | null }) => (
+      organizationIds === null || organizationIds.includes(STORE_ORG_ID)
+        ? { id: STORE_ID, tenantId: TENANT_ID, organizationId: STORE_ORG_ID }
+        : null
+    ))
+    const { execute } = setup({
+      storeContextService: { findStoreForOrganizations },
+      rbacService: {
+        loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: [], organizations: [SELECTED_ORG_ID, STORE_ORG_ID] })),
+        userHasAllFeatures: jest.fn(async () => false),
+      },
+    })
+    scopeMock.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: SELECTED_ORG_ID,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID],
+    })
+    baseScopeMock.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: SELECTED_ORG_ID,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: [SELECTED_ORG_ID, STORE_ORG_ID],
+    })
+
+    const res = method === 'GET'
+      ? await GET(getRequest(), routeCtx())
+      : await PUT(putRequest({ mode: 'rep' }), routeCtx())
+
+    expect(res.status).toBe(403)
+    expect(findStoreForOrganizations).toHaveBeenNthCalledWith(1, {
+      tenantId: TENANT_ID,
+      organizationIds: [SELECTED_ORG_ID],
+      storeId: STORE_ID,
+    })
+    expect(findStoreForOrganizations).toHaveBeenNthCalledWith(2, {
+      tenantId: TENANT_ID,
+      organizationIds: [STORE_ORG_ID],
+      storeId: STORE_ID,
+    })
+    expect(loadMock).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  },
+)
 
 describe('GET /api/assisted_selling/settings/:storeId', () => {
   it('answers 401 without a tenant-bound principal', async () => {

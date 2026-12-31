@@ -5,11 +5,12 @@
 import * as React from 'react'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { LastOperationBanner } from '../LastOperationBanner'
 import { apiCall } from '../../utils/apiCall'
 import { flash } from '../../FlashMessages'
 import { useBackendChrome } from '../../BackendChromeProvider'
-import { markUndoSuccess, dismissOperation, useLastOperation } from '../store'
+import { getOperationStorageKey, markUndoSuccess, markUndoRefused, dismissOperation, useLastOperation } from '../store'
 
 jest.setTimeout(20000)
 
@@ -27,7 +28,9 @@ jest.mock('../../FlashMessages', () => ({
 
 jest.mock('../store', () => ({
   useLastOperation: jest.fn(),
+  getOperationStorageKey: jest.fn(),
   markUndoSuccess: jest.fn(),
+  markUndoRefused: jest.fn(),
   dismissOperation: jest.fn(),
   operationStackConstants: {
     LAST_OPERATION_TTL_MS: 60_000,
@@ -61,6 +64,7 @@ const dict = {
 describe('LastOperationBanner', () => {
   beforeEach(() => {
     jest.resetAllMocks()
+    jest.mocked(getOperationStorageKey).mockReturnValue('operator-workspace')
     jest.mocked(useBackendChrome).mockReturnValue({
       payload: { groups: [], settingsSections: [], settingsPathPrefixes: [], profileSections: [], profilePathPrefixes: [], grantedFeatures: ['audit_logs.undo_self'], roles: [] },
       isReady: true,
@@ -155,6 +159,74 @@ describe('LastOperationBanner', () => {
     })
     expect(markUndoSuccess).toHaveBeenCalledWith(['token-123'])
     expect(flash).toHaveBeenCalledWith('Undo completed', 'success')
+  })
+
+  it('re-localizes a stored literal operation label when the viewer changes language', () => {
+    jest.mocked(useLastOperation).mockReturnValue({
+      ...mockOperation,
+      commandId: 'customers.companies.update',
+      actionLabel: 'Update company',
+    } as ReturnType<typeof useLastOperation>)
+    const englishDict = { ...dict, 'customers.audit.companies.update': 'Update company' }
+    const polishDict = {
+      ...dict,
+      'audit_logs.banner.last_operation': 'Ostatnia operacja',
+      'customers.audit.companies.update': 'Zaktualizuj firmę',
+    }
+    const { rerender } = renderWithProviders(
+      <I18nProvider locale="en" dict={englishDict}><LastOperationBanner /></I18nProvider>,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Update company')
+
+    rerender(<I18nProvider locale="pl" dict={polishDict}><LastOperationBanner /></I18nProvider>)
+
+    expect(screen.getByRole('status')).toHaveTextContent('Ostatnia operacja')
+    expect(screen.getByRole('status')).toHaveTextContent('Zaktualizuj firmę')
+    expect(screen.getByRole('status')).not.toHaveTextContent('Update company')
+    expect(dismissOperation).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { commandId: 'catalog.option-schemas.create', actionLabel: 'Create option schema', key: 'catalog.audit.optionSchemas.create', translated: 'Utwórz schemat opcji' },
+    { commandId: 'catalog.option_schemas.create', actionLabel: 'Create option schema', key: 'catalog.audit.optionSchemas.create', translated: 'Utwórz schemat opcji' },
+    { commandId: 'currencies.currencies.update', actionLabel: 'Update currency', key: 'currencies.audit.update', translated: 'Zaktualizuj walutę' },
+  ])('resolves an audit label for $commandId', ({ commandId, actionLabel, key, translated }) => {
+    jest.mocked(useLastOperation).mockReturnValue({ ...mockOperation, commandId, actionLabel } as ReturnType<typeof useLastOperation>)
+
+    renderWithProviders(<LastOperationBanner />, { dict: { ...dict, [key]: translated }, locale: 'pl' })
+
+    expect(screen.getByRole('status')).toHaveTextContent(translated)
+  })
+
+  it.each([
+    { commandId: 'custom.unknown.action', actionLabel: 'Operator note 42', translations: {} },
+    { commandId: 'customer_groups.credit.adjust', actionLabel: 'Reversal of adjustment 42', translations: { 'customer_groups.audit.credit.adjust': 'Cofnięcie korekty {entryId}' } },
+  ])('preserves unknown or interpolated labels for $commandId', ({ commandId, actionLabel, translations }) => {
+    jest.mocked(useLastOperation).mockReturnValue({ ...mockOperation, commandId, actionLabel } as ReturnType<typeof useLastOperation>)
+
+    renderWithProviders(<LastOperationBanner />, { dict: { ...dict, ...translations }, locale: 'pl' })
+
+    expect(screen.getByRole('status')).toHaveTextContent(actionLabel)
+    expect(screen.getByRole('status')).not.toHaveTextContent('{entryId}')
+  })
+
+  it('preserves coalesced bulk operation labels instead of overwriting them with singular command audit labels', () => {
+    jest.mocked(useLastOperation).mockReturnValue({
+      ...mockOperation,
+      undoToken: 'bulk:companies',
+      commandId: 'customers.companies.delete',
+      actionLabel: 'Delete 5 companies',
+      bulkUndoTokens: ['tk-1', 'tk-2', 'tk-3', 'tk-4', 'tk-5'],
+      bulkCount: 5,
+    } as ReturnType<typeof useLastOperation>)
+
+    renderWithProviders(<LastOperationBanner />, {
+      dict: { ...dict, 'customers.audit.companies.delete': 'Delete company' },
+      locale: 'en',
+    })
+
+    expect(screen.getByRole('status')).toHaveTextContent('Delete 5 companies')
+    expect(screen.getByRole('status')).not.toHaveTextContent('Delete company')
   })
 
   it('iterates bulkUndoTokens in reverse and reports completed tokens to the store on full success', async () => {
@@ -279,7 +351,7 @@ describe('LastOperationBanner', () => {
   it('does not auto-dismiss while an undo request is in flight', async () => {
     jest.useFakeTimers()
     try {
-      let resolveCall: ((value: unknown) => void) | null = null
+      let resolveCall!: (value: unknown) => void
       ;(apiCall as jest.Mock).mockImplementation(() => new Promise((resolve) => { resolveCall = resolve }))
 
       renderWithProviders(<LastOperationBanner />, { dict })
@@ -288,7 +360,7 @@ describe('LastOperationBanner', () => {
       jest.advanceTimersByTime(10_000)
       expect(dismissOperation).not.toHaveBeenCalled()
 
-      resolveCall?.({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
+      resolveCall({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
       await Promise.resolve()
     } finally {
       jest.useRealTimers()
@@ -298,13 +370,13 @@ describe('LastOperationBanner', () => {
   it('does not fire a spurious dismiss after a successful undo removes the operation', async () => {
     jest.useFakeTimers()
     try {
-      let resolveCall: ((value: unknown) => void) | null = null
+      let resolveCall!: (value: unknown) => void
       ;(apiCall as jest.Mock).mockImplementation(() => new Promise((resolve) => { resolveCall = resolve }))
 
       const { rerender } = renderWithProviders(<LastOperationBanner />, { dict })
       fireEvent.click(screen.getByRole('button', { name: /undo/i }))
 
-      resolveCall?.({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
+      resolveCall({ ok: true, status: 200, result: {}, response: createMockResponse(200) })
       await Promise.resolve()
       await Promise.resolve()
       await Promise.resolve()
@@ -338,6 +410,28 @@ describe('LastOperationBanner', () => {
     }
   })
 
+  it('shows a clear translated permission message when undo is rejected with 403 Forbidden', async () => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ok: false,
+      status: 403,
+      result: { error: 'Forbidden' },
+      response: createMockResponse(403),
+    })
+
+    renderWithProviders(<LastOperationBanner />, {
+      dict: {
+        ...dict,
+        'audit_logs.error.undo_forbidden': "You don't have permission to undo this change.",
+      },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /undo/i }))
+
+    await waitFor(() => {
+      expect(flash).toHaveBeenCalledWith("You don't have permission to undo this change.", 'error')
+    })
+    expect(markUndoSuccess).not.toHaveBeenCalled()
+  })
+
   it('surfaces undo errors from the API', async () => {
     ;(apiCall as jest.Mock).mockResolvedValue({
       ok: false,
@@ -354,4 +448,32 @@ describe('LastOperationBanner', () => {
     })
     expect(markUndoSuccess).not.toHaveBeenCalled()
   })
+  it('dismisses an EUDR conflict without recording a successful undo', async () => {
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: false, status: 409, cacheStatus: null,
+      result: { code: 'eudr.errors.undoConflict', error: 'The later version was kept. Reopen the record and re-apply your change manually.' },
+      response: createMockResponse(409),
+    })
+    renderWithProviders(<LastOperationBanner />, { dict })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(markUndoRefused).toHaveBeenCalledWith('token-123', 'operator-workspace'))
+    expect(markUndoSuccess).not.toHaveBeenCalled()
+    expect(flash).toHaveBeenCalledWith(expect.stringContaining('Reopen the record'), 'error')
+  })
+
+  it.each([
+    { status: 409, code: 'other.conflict' },
+    { status: 500, code: 'eudr.errors.undoConflict' },
+  ])('keeps retry available for $status $code', async ({ status, code }) => {
+    jest.mocked(apiCall).mockResolvedValue({
+      ok: false, status, cacheStatus: null,
+      result: { code, error: 'Try again' }, response: createMockResponse(status),
+    })
+    renderWithProviders(<LastOperationBanner />, { dict })
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await waitFor(() => expect(flash).toHaveBeenCalledWith('Try again', 'error'))
+    expect(markUndoRefused).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Undo' })).toBeEnabled()
+  })
+
 })

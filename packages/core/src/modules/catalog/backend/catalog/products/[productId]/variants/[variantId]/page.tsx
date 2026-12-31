@@ -27,7 +27,11 @@ import {
   selectPublicVariantPriceDrafts,
   findInvalidVariantPriceKinds,
   resolveVariantPriceAmount,
+  resolveVariantSkuErrorMessage,
+  validateVariantSkuInput,
+  buildVariantSkuUpdateField,
 } from '@open-mercato/core/modules/catalog/components/products/variantForm'
+import { isUnchangedCatalogSku } from '@open-mercato/core/modules/catalog/data/types'
 import {
   type PriceKindSummary,
   type PriceKindApiPayload,
@@ -632,6 +636,14 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               const message = t('catalog.variants.form.errors.nameRequired', 'Provide the variant name.')
               throw createCrudFormError(message, { name: message })
             }
+            const skuUnchanged = isUnchangedCatalogSku(values.sku, initialValues?.sku)
+            if (!skuUnchanged) {
+              const skuError = validateVariantSkuInput(values.sku)
+              if (skuError) {
+                const message = resolveVariantSkuErrorMessage(skuError, t)
+                throw createCrudFormError(message, { sku: message })
+              }
+            }
             const invalidPriceKinds = findInvalidVariantPriceKinds(priceKinds, values.prices)
             if (invalidPriceKinds.length) {
               const message = t('catalog.variants.form.errors.invalidPrice', 'Provide a valid non-negative price.')
@@ -662,7 +674,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
               id: variantId,
               productId: currentProductId,
               name,
-              sku: values.sku?.trim() || undefined,
+              ...buildVariantSkuUpdateField(values.sku, initialValues?.sku),
               barcode: values.barcode?.trim() || undefined,
               gtinType: values.gtinType ?? null,
               omnibusExempt: values.omnibusExempt ?? null,

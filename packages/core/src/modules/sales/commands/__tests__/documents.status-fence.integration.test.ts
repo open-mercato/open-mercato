@@ -107,9 +107,11 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   }, 30_000)
 
   const flushedEntityChanges: Array<{ action?: string; id?: string }> = []
+  const staffNotificationEvents: Array<{ orderId?: string }> = []
 
   beforeEach(() => {
     flushedEntityChanges.length = 0
+    staffNotificationEvents.length = 0
     createForFeatureMock.mockClear()
     emitSalesEventMock.mockReset()
     emitSalesEventMock.mockResolvedValue(undefined)
@@ -156,12 +158,40 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   function buildCtx(scope: Scope, beforeTransactionalWrite?: CommandRuntimeContext['beforeTransactionalWrite']): CommandRuntimeContext {
     const em = orm.em.fork()
     const calculation = new DefaultSalesCalculationService(null)
+    const actorUserId = randomUUID()
+    const grantedFeatures = new Set(['sales.orders.manage', 'sales.payments.manage'])
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === scope.tenantId
+      && checkScope?.organizationId === scope.organizationId
+      && required.every((feature) => grantedFeatures.has(feature))
+    )
     const container = createContainer()
     container.register({
       em: asValue(em),
       dataEngine: asValue(recordingDataEngine()),
-      eventBus: asValue({ emit: async () => undefined, emitEvent: async () => undefined }),
+      eventBus: asValue({
+        emit: async (eventId: string, payload?: { orderId?: string }) => {
+          if (eventId === 'sales.order.staff_notification.requested') {
+            staffNotificationEvents.push({ orderId: payload?.orderId })
+          }
+        },
+        emitEvent: async () => undefined,
+      }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: allowsReplay,
+        userHasAllFeaturesWithEntityManager: async (
+          _em: unknown,
+          userId: string,
+          required: readonly string[],
+          checkScope?: { tenantId?: string | null; organizationId?: string | null },
+        ) => allowsReplay(userId, required, checkScope),
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(calculation),
       salesDocumentNumberGenerator: asValue({
@@ -170,7 +200,7 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
     })
     return {
       container,
-      auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
+      auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],
@@ -221,10 +251,12 @@ describeWithPostgres('sales order transition fence against PostgreSQL', () => {
   }
 
   function createdNotifications(orderId: string): number {
-    return createForFeatureMock.mock.calls.filter((call) => {
-      const input = call[0] as { type?: string; sourceEntityId?: string }
-      return input.type === 'sales.order.created' && input.sourceEntityId === orderId
-    }).length
+    const inlineOrderCreatedCalls = createForFeatureMock.mock.calls.filter((call) => {
+      const input = call[0] as { type?: string }
+      return input.type === 'sales.order.created'
+    })
+    expect(inlineOrderCreatedCalls).toHaveLength(0)
+    return staffNotificationEvents.filter((event) => event.orderId === orderId).length
   }
 
   async function updateLogs(orderId: string): Promise<number> {

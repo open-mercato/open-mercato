@@ -187,6 +187,61 @@ describe('/api/auth/session/refresh', () => {
     })
   })
 
+  it('clamps GET and POST JWT expiry, cookie Max-Age, and expiresIn to a shorter bounded session.expiresAt', async () => {
+    const boundedExpiresAt = new Date(Date.now() + 120_000)
+    refreshFromSessionToken.mockResolvedValue({
+      user: { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', email: 'admin@acme.com' },
+      roles: ['admin'],
+      session: { id: 'session-1', expiresAt: boundedExpiresAt },
+    })
+
+    const getRes = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+      headers: { cookie: 'session_token=refresh-token' },
+    }))
+    expect(getRes.status).toBe(307)
+    const getTtl = signJwt.mock.calls[0][2] as number
+    expect(getTtl).toBeGreaterThan(0)
+    expect(getTtl).toBeLessThanOrEqual(120)
+    expect(getRes.headers.get('set-cookie') ?? '').toContain(`Max-Age=${getTtl}`)
+
+    signJwt.mockClear()
+    const postRes = await POST(new Request('http://localhost/api/auth/session/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: 'refresh-token' }),
+    }))
+    expect(postRes.status).toBe(200)
+    const postBody = await postRes.json()
+    const postTtl = signJwt.mock.calls[0][2] as number
+    expect(postTtl).toBeGreaterThan(0)
+    expect(postTtl).toBeLessThanOrEqual(120)
+    expect(postBody.expiresIn).toBe(postTtl)
+    expect(postRes.headers.get('set-cookie') ?? '').toContain(`Max-Age=${postTtl}`)
+  })
+
+  it('rejects GET and POST when session.expiresAt has already elapsed', async () => {
+    refreshFromSessionToken.mockResolvedValue({
+      user: { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', email: 'admin@acme.com' },
+      roles: ['admin'],
+      session: { id: 'session-1', expiresAt: new Date(Date.now() - 1000) },
+    })
+
+    const getRes = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+      headers: { cookie: 'session_token=refresh-token' },
+    }))
+    expect(getRes.status).toBe(307)
+    expect(getRes.headers.get('location')).toBe('https://demo.openmercato.com/login?redirect=%2Fbackend')
+    expect(signJwt).not.toHaveBeenCalled()
+
+    const postRes = await POST(new Request('http://localhost/api/auth/session/refresh', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ refreshToken: 'refresh-token' }),
+    }))
+    expect(postRes.status).toBe(401)
+    expect(signJwt).not.toHaveBeenCalled()
+  })
+
   it('POST clears cookies when refresh token is invalid', async () => {
     refreshFromSessionToken.mockResolvedValue(null)
 
@@ -279,6 +334,42 @@ describe('/api/auth/session/refresh', () => {
 
       expect(response.headers.get('location')).toBe('https://demo.openmercato.com/backend')
       expect(signJwt).toHaveBeenCalledTimes(1)
+    })
+
+    it('rejects refresh when duplicate session_token or auth_token cookies are sent', async () => {
+      const dupSession = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+        headers: { cookie: 'session_token=attacker; session_token=victim' },
+      }))
+      expect(dupSession.headers.get('location')).toBe('https://demo.openmercato.com/login?redirect=%2Fbackend')
+      expect(refreshFromSessionToken).not.toHaveBeenCalled()
+
+      const dupAuth = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+        headers: { cookie: 'session_token=refresh-token; auth_token=a; auth_token=b' },
+      }))
+      expect(dupAuth.headers.get('location')).toBe('https://demo.openmercato.com/login?redirect=%2Fbackend')
+      expect(refreshFromSessionToken).not.toHaveBeenCalled()
+    })
+
+    it('reads __Host-session_token and sets __Host-auth_token with Secure when OM_SESSION_COOKIE_PREFIX=__Host-', async () => {
+      const prev = process.env.OM_SESSION_COOKIE_PREFIX
+      process.env.OM_SESSION_COOKIE_PREFIX = '__Host-'
+      refreshFromSessionToken.mockResolvedValue({
+        user: { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1', email: 'admin@acme.com' },
+        roles: ['admin'],
+      })
+      try {
+        const response = await GET(new Request('https://demo.openmercato.com/api/auth/session/refresh?redirect=%2Fbackend', {
+          headers: { cookie: 'session_token=tossed; __Host-session_token=legit-refresh' },
+        }))
+        expect(response.headers.get('location')).toBe('https://demo.openmercato.com/backend')
+        expect(refreshFromSessionToken).toHaveBeenCalledWith('legit-refresh')
+        const authCookie = response.headers.getSetCookie().find((entry) => entry.startsWith('__Host-auth_token='))
+        expect(authCookie).toContain('Secure')
+        expect(authCookie).toContain('Path=/')
+      } finally {
+        if (prev === undefined) delete process.env.OM_SESSION_COOKIE_PREFIX
+        else process.env.OM_SESSION_COOKIE_PREFIX = prev
+      }
     })
   })
 })

@@ -739,6 +739,15 @@
           "keyName": "entity_indexes_type_tenant_idx",
           "primary": false,
           "unique": false
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "entity_indexes_type_tenant_org_active_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"entity_indexes_type_tenant_org_active_idx\" on \"entity_indexes\" (\"entity_type\", \"tenant_id\", \"organization_id\") where \"deleted_at\" is null"
         }
       ],
       "checks": [],

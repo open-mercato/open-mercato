@@ -1177,6 +1177,28 @@ describe('ingestInboundMessageCommand — per-user channel owner is the default 
     expect(createdWith(created, 'lastMessageAt')?.assignedUserId).toBeNull()
     expect(createdWith(created, 'externalThreadRef')?.assignedUserId).toBeNull()
   })
+
+  it('stores the neutral system sender and adds the assignee only as recipient on an assigned shared channel (#13992)', async () => {
+    primeLookups({
+      channelUserId: null,
+      conversation: { id: conversationId, lastMessageAt: new Date('2026-06-01T00:00:00Z') },
+      mapping: { id: 'map-1', assignedUserId: assigneeId, messageThreadId: '550e8400-e29b-41d4-a716-446655440071' },
+    })
+    const { ctx, commandBus } = makeCtx()
+
+    await ingestInboundMessageCommand.execute(discordInput() as never, ctx)
+
+    const composeInput = composeInputOf(commandBus)
+    expect(composeInput.userId).toBe('00000000-0000-0000-0000-000000000000')
+    expect(composeInput.userId).not.toBe(assigneeId)
+    expect(composeInput.recipients).toEqual([{ userId: assigneeId, type: 'to' }])
+    expect(resolveCommunicationChannelsSystemUserId).toHaveBeenLastCalledWith(
+      expect.anything(),
+      '550e8400-e29b-41d4-a716-446655440020',
+      null,
+      { ensure: true },
+    )
+  })
 })
 describe('ingestInboundMessageCommand — HTML body normalization', () => {
   function makeCtx() {
@@ -1396,6 +1418,107 @@ describe('ingestInboundMessageCommand — HTML body normalization', () => {
       data.externalMessageId === 'ext-html-1' && data.direction === 'inbound'
     ))
     expect(externalMessageCreate?.[1].providerTimestamp).toBeNull()
+  })
+})
+
+describe('ingestInboundMessageCommand — extra inbound To/CC participants', () => {
+  function makeCtx() {
+    const em: any = {
+      create: jest.fn((_entity: unknown, data: Record<string, any>) => ({ ...data })),
+      persist: jest.fn(),
+      flush: jest.fn().mockResolvedValue(undefined),
+      getConnection: () => ({ execute: jest.fn().mockResolvedValue([]) }),
+    }
+    em.fork = () => em
+    const commandBus = {
+      execute: jest.fn(async () => ({ result: { id: 'msg-1', threadId: 'thread-1' } })),
+    }
+    return {
+      ctx: {
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'channelAdapterRegistry') return { get: () => ({ providerKey: 'imap', capabilities: {} }) }
+            if (name === 'commandBus') return commandBus
+            if (name === 'inboundEmailContactLookup') return async () => 'crm-person'
+            return null
+          },
+        },
+      } as any,
+      commandBus,
+    }
+  }
+
+  function primeLookups() {
+    mockIngestFindOne.mockReset()
+    mockIngestFindOne
+      .mockResolvedValueOnce(null as never)
+      .mockResolvedValueOnce({
+        id: 'ch-1',
+        isActive: true,
+        providerKey: 'imap',
+        channelType: 'email',
+        userId: 'u-1',
+        externalIdentifier: 'Mailbox@Company.com',
+      } as never)
+      .mockResolvedValue(null as never)
+  }
+
+  function makeInput(channelPayload: Record<string, unknown>): IngestInboundMessageInput {
+    return {
+      channelId: '550e8400-e29b-41d4-a716-446655440040',
+      providerKey: 'imap',
+      channelType: 'email',
+      scope: {
+        tenantId: '550e8400-e29b-41d4-a716-446655440020',
+        organizationId: '550e8400-e29b-41d4-a716-446655440030',
+      },
+      message: {
+        externalMessageId: 'ext-cc-1',
+        externalConversationId: 'conv-1',
+        senderIdentifier: 'jane@example.com',
+        body: 'Hello',
+        bodyFormat: 'text',
+        timestamp: new Date(),
+        channelPayload,
+        channelContentType: 'email/mime',
+        channelMetadata: {},
+      },
+    } as IngestInboundMessageInput
+  }
+
+  function composedInput(commandBus: { execute: jest.Mock }) {
+    const call = commandBus.execute.mock.calls.find(([commandId]) => commandId === 'messages.messages.compose')
+    expect(call).toBeDefined()
+    return (call as unknown[])[1] as { input: Record<string, unknown> }
+  }
+
+  it('passes extra To/CC as participants, excluding the sender and the channel mailbox', async () => {
+    primeLookups()
+    const { ctx, commandBus } = makeCtx()
+
+    await ingestInboundMessageCommand.execute(makeInput({
+      from: { address: 'jane@example.com', name: 'Jane' },
+      to: [{ address: 'mailbox@company.com', name: 'Support' }, { address: 'peer@example.com', name: 'Peer' }],
+      cc: [{ address: 'cc@example.com', name: '' }, { address: 'JANE@example.com', name: 'Jane' }],
+    }), ctx)
+
+    const { input } = composedInput(commandBus)
+    expect(input.externalParticipants).toEqual([
+      { email: 'peer@example.com', role: 'to', name: 'Peer' },
+      { email: 'cc@example.com', role: 'cc' },
+    ])
+  })
+
+  it('omits externalParticipants when the mail has no extra addressees', async () => {
+    primeLookups()
+    const { ctx, commandBus } = makeCtx()
+
+    await ingestInboundMessageCommand.execute(makeInput({
+      to: [{ address: 'mailbox@company.com', name: '' }],
+    }), ctx)
+
+    expect(composedInput(commandBus).input).not.toHaveProperty('externalParticipants')
   })
 })
 

@@ -277,6 +277,24 @@ export function createCliBundlePlugins(
   return [createClientOnlyStubPlugin(), aliasPlugin, externalNonJsonPlugin]
 }
 
+const CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS = [
+  '.svg', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.css', '.scss', '.sass', '.less',
+] as const
+
+/**
+ * esbuild loaders for every CLI/worker/scheduler bundle of app sources. Next.js
+ * accepts image, font and stylesheet imports in module components, so the same
+ * files must bundle here too (#12430). These processes never render those
+ * components, so each asset becomes an empty module; that also keeps esbuild
+ * from writing a stray `.css` file next to the compiled registry.
+ */
+export const CLI_BUNDLE_LOADERS: Record<string, 'json' | 'empty'> = {
+  '.json': 'json',
+  ...Object.fromEntries(CLI_BUNDLE_EMPTY_ASSET_EXTENSIONS.map((extension) => [extension, 'empty' as const])),
+}
+
 const DYNAMIC_LOADER_CACHE_VERSION = 6
 
 type DynamicLoaderCacheMetadata = {
@@ -622,8 +640,7 @@ async function compileAppSourceFileWithActiveEsbuild(
     plugins: createCliBundlePlugins(appRoot, {
       onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
     }),
-    // Allow JSON imports
-    loader: { '.json': 'json' },
+    loader: CLI_BUNDLE_LOADERS,
   })
   const metadata: DynamicLoaderCacheMetadata = {
     version: DYNAMIC_LOADER_CACHE_VERSION,
@@ -650,6 +667,7 @@ const BOOTSTRAP_GENERATED_ENTRIES = [
   'web-research-adapters.generated',
   'command-interceptors.generated',
   'interceptors.generated',
+  'enrichers.generated',
   'workflows.generated',
   'events.generated',
   'crud-form-section-facts.generated',
@@ -798,7 +816,7 @@ async function buildSharedBootstrapEntries(
       plugins: createCliBundlePlugins(appDir, {
         onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
       }),
-      loader: { '.json': 'json' },
+      loader: CLI_BUNDLE_LOADERS,
     })
 
     const chunkPaths = Object.keys(result.metafile.outputs)
@@ -991,7 +1009,7 @@ async function buildAndImportApiRoutesManifest(
         plugins: createCliBundlePlugins(appDir, {
           onLegacySubpathRewrite: (manifestPath) => rewrittenPackageManifests.add(manifestPath),
         }),
-        loader: { '.json': 'json' },
+        loader: CLI_BUNDLE_LOADERS,
       })
       const entryOutput = path.resolve(outFile)
       const chunkPaths = Object.keys(result.metafile.outputs)
@@ -1773,6 +1791,7 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     webResearchModule,
     commandInterceptorsModule,
     interceptorsModule,
+    enrichersModule,
     workflowsModule,
     eventsModule,
     crudFormSectionModule,
@@ -1793,6 +1812,14 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
       { interceptorEntries: [] },
       (error) => {
         getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.api_interceptors_load_failed' })
+        throw error
+      },
+    ),
+    loadOptionalGeneratedModule(
+      path.join(generatedDir, 'enrichers.generated.ts'),
+      { enricherEntries: [] },
+      (error) => {
+        getTelemetryRuntime()?.reportError(error, { module: 'shared', code: 'shared.response_enrichers_load_failed' })
         throw error
       },
     ),
@@ -1843,6 +1870,9 @@ async function loadBootstrapDataWithActiveEsbuild(appRoot?: string): Promise<Boo
     // execute CRUD routes in-process, so leaving interceptorEntries empty silently
     // bypasses module API interceptors on MCP tool calls.
     interceptorEntries: (interceptorsModule.interceptorEntries ?? []) as BootstrapData['interceptorEntries'],
+    // Response enrichers populate watchedTables for post-commit presence invalidation
+    // in worker/scheduler/CLI processes and provide intentional CRUD-read parity with HTTP.
+    enricherEntries: (enrichersModule.enricherEntries ?? []) as BootstrapData['enricherEntries'],
     // Empty UI-related data - not needed for CLI
     dashboardWidgetEntries: [],
     injectionWidgetEntries: [],

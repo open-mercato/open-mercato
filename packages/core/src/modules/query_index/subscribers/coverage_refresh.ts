@@ -1,8 +1,10 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import { isReadProjectionAlwaysConsistent } from '@open-mercato/shared/lib/data/consistency'
+import { isReservedSystemEntityType } from '@open-mercato/shared/lib/entities/system-entities'
 import { refreshCoverageSnapshot, refreshCoverageSnapshotForRead } from '../lib/coverage'
 import { takeCoverageReadHint } from '../lib/coverage-refresh-hint'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('query_index').child({ component: 'coverage-refresh' })
@@ -45,6 +47,9 @@ function scopeKey(input: Payload): string {
 export default async function handle(payload: Payload, ctx: { resolve: <T = any>(name: string) => T }) {
   const entityType = String(payload?.entityType || '')
   if (!entityType) {
+    return
+  }
+  if (isQueryIndexEntityExcluded(entityType) || isReservedSystemEntityType(entityType)) {
     return
   }
 

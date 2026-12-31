@@ -21,6 +21,8 @@ import {
   normalizeOptionSchema,
   findInvalidVariantPriceKinds,
   resolveVariantPriceAmount,
+  resolveVariantSkuErrorMessage,
+  validateVariantSkuInput,
 } from '@open-mercato/core/modules/catalog/components/products/variantForm'
 import {
   type PriceKindSummary,
@@ -347,6 +349,11 @@ export default function CreateVariantPage({ params }: { params?: { productId?: s
             if (!name) {
               const message = t('catalog.variants.form.errors.nameRequired', 'Provide the variant name.')
               throw createCrudFormError(message, { name: message })
+            }
+            const skuError = validateVariantSkuInput(values.sku)
+            if (skuError) {
+              const message = resolveVariantSkuErrorMessage(skuError, t)
+              throw createCrudFormError(message, { sku: message })
             }
             const invalidPriceKinds = findInvalidVariantPriceKinds(priceKinds, values.prices)
             if (invalidPriceKinds.length) {

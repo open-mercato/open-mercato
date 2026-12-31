@@ -27,6 +27,7 @@ import type {
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelOwnerActive } from '../lib/owner-active'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
@@ -122,6 +123,7 @@ export const metadata: WorkerMeta = {
 
 type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string, options?: ResolveOptions) => T
+  container?: unknown
 }
 
 type CredentialsServiceLike = {
@@ -303,6 +305,20 @@ export default async function handle(
       )
       return
     }
+    if (
+      channel.userId &&
+      !(await isChannelOwnerActive(em, channel.userId, {
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId ?? scope.organizationId ?? null,
+      }))
+    ) {
+      await progressService.failJob(
+        progressJobId,
+        { errorMessage: await fenceStopMessage('channel_removed', importedCount, payload.locale) },
+        progressContext,
+      )
+      return
+    }
 
     const adapter = adapterRegistry?.get(channel.providerKey)
     if (!adapter || typeof adapter.importHistory !== 'function') {
@@ -344,7 +360,7 @@ export default async function handle(
     credentials = refreshed.credentials
 
     const commandBus = ctx.resolve<CommandBus>('commandBus')
-    const containerProxy = { resolve: ctx.resolve.bind(ctx) }
+    const containerProxy = ctx.container ?? { resolve: ctx.resolve.bind(ctx) }
     const commandCtx = {
       container: containerProxy as never,
       auth: null,

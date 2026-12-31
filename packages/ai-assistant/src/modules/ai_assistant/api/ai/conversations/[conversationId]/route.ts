@@ -2,8 +2,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
   aiChatConversationTranscriptQuerySchema,
@@ -15,6 +14,7 @@ import {
   serializeAiChatConversation,
   serializeAiChatMessage,
 } from '../../../../lib/conversation-storage'
+import { reportAiAssistantError } from '../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -138,14 +138,14 @@ async function resolveCallerContext(req: NextRequest, context: RouteContext): Pr
       canManageConversations: boolean
     }
 > {
-  const auth = await getAuthFromRequest(req)
+  const auth = await getAiRequestAuth(req)
   if (!auth) return { kind: 'unauthorized' }
   const rawParams = await context.params
   const parseResult = conversationIdParamSchema.safeParse(rawParams)
   if (!parseResult.success) {
     return { kind: 'invalid-id', issues: parseResult.error.issues }
   }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -198,7 +198,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const transcript = await repo.getTranscript(
       callerCtx.conversationId,
@@ -231,11 +231,8 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     })
   } catch (error) {
     logger.error('AI Conversation GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_load_failed')
+    return jsonError(500, 'Failed to load conversation.', 'internal_error')
   }
 }
 
@@ -268,7 +265,7 @@ export async function PATCH(req: NextRequest, context: RouteContext): Promise<Re
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     const row = await repo.update(
       callerCtx.conversationId,
@@ -286,11 +283,8 @@ export async function PATCH(req: NextRequest, context: RouteContext): Promise<Re
       return jsonError(404, 'Conversation not found.', 'conversation_not_found')
     }
     logger.error('AI Conversation PATCH — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to update conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_update_failed')
+    return jsonError(500, 'Failed to update conversation.', 'internal_error')
   }
 }
 
@@ -310,7 +304,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
   }
 
   try {
-    const container = await createRequestContainer()
+    const container = await getAiRequestContainer(req)
     const repo = createConversationStorage(container)
     await repo.softDelete(callerCtx.conversationId, {
       tenantId: callerCtx.tenantId,
@@ -324,10 +318,7 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
       return jsonError(404, 'Conversation not found.', 'conversation_not_found')
     }
     logger.error('AI Conversation DELETE — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to delete conversation.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.conversation_delete_failed')
+    return jsonError(500, 'Failed to delete conversation.', 'internal_error')
   }
 }

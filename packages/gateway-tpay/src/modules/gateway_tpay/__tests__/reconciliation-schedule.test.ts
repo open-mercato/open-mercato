@@ -5,6 +5,7 @@ const mockIsEnabled = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: mockReportError }),
+  reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
 jest.mock('@open-mercato/shared/lib/logger', () => ({
   createLogger: () => mockLogger,
@@ -29,6 +30,7 @@ import {
 } from '../lib/reconciliation-schedule'
 import handler, { metadata as subscriberMetadata } from '../subscribers/integration-state-updated'
 import { metadata as workerMetadata } from '../workers/status-poller'
+import { applyTpayEnvPreset } from '../lib/preset'
 import setup from '../setup'
 
 const ORG = '11111111-1111-4111-8111-111111111111'
@@ -217,5 +219,86 @@ describe('gateway_tpay setup seedDefaults', () => {
 
   it('keeps the existing default role features', () => {
     expect(setup.defaultRoleFeatures?.admin).toEqual(['gateway_tpay.view', 'gateway_tpay.configure'])
+  })
+
+  it('runs the env preset in applyIntegrationPresets rather than onTenantCreated and syncs the schedule when enabled', async () => {
+    expect(setup.onTenantCreated).toBeUndefined()
+    expect(typeof setup.applyIntegrationPresets).toBe('function')
+
+    jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
+      status: 'configured',
+      appliedApiVersion: '2024-01-01',
+      enabled: true,
+    })
+    const { register, container } = buildContainer()
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
+      container: container as never,
+      tenantId: TENANT,
+      organizationId: ORG,
+      creationSource: 'initialize',
+    })
+
+    expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ isEnabled: true, organizationId: ORG }))
+  })
+
+  it('does not register the reconciliation schedule when the Tpay env preset leaves the integration disabled and no schedule exists', async () => {
+    jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
+      status: 'configured',
+      appliedApiVersion: '2024-01-01',
+      enabled: false,
+    })
+    const { register, exists, container } = buildContainer(undefined, true, jest.fn().mockResolvedValue(false))
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
+      container: container as never,
+      tenantId: TENANT,
+      organizationId: ORG,
+      creationSource: 'initialize',
+    })
+
+    expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(exists).toHaveBeenCalledWith(tpayReconciliationScheduleId({ tenantId: TENANT, organizationId: ORG }))
+    expect(register).not.toHaveBeenCalled()
+  })
+
+  it('re-enables an existing disabled reconciliation schedule when a Tpay env preset configures the integration enabled', async () => {
+    jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
+      status: 'configured',
+      appliedApiVersion: '2024-01-01',
+      enabled: true,
+    })
+    const { register, container } = buildContainer(undefined, true, jest.fn().mockResolvedValue(true))
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
+      container: container as never,
+      tenantId: TENANT,
+      organizationId: ORG,
+      creationSource: 'seed-defaults',
+    })
+
+    expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ isEnabled: true, organizationId: ORG }))
+  })
+
+  it('disables an existing reconciliation schedule when a Tpay env preset configures the integration disabled', async () => {
+    jest.mocked(applyTpayEnvPreset).mockResolvedValueOnce({
+      status: 'configured',
+      appliedApiVersion: '2024-01-01',
+      enabled: false,
+    })
+    const { register, exists, container } = buildContainer(undefined, true, jest.fn().mockResolvedValue(true))
+    await setup.applyIntegrationPresets?.({
+      em: {} as never,
+      container: container as never,
+      tenantId: TENANT,
+      organizationId: ORG,
+      creationSource: 'seed-defaults',
+    })
+
+    expect(applyTpayEnvPreset).toHaveBeenCalledTimes(1)
+    expect(exists).toHaveBeenCalledWith(tpayReconciliationScheduleId({ tenantId: TENANT, organizationId: ORG }))
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ isEnabled: false, organizationId: ORG }))
   })
 })

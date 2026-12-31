@@ -33,16 +33,17 @@ const mockEm: Record<string, unknown> = {
   nativeDelete: mockEmNativeDelete,
 }
 
+const mockServiceFactories = new Map<string, () => unknown>([
+  ['commandBus', () => new CommandBus()],
+  ['rbacService', () => mockRbac],
+  ['em', () => mockEm],
+  ['customerRbacService', () => ({ invalidateUserCache: mockInvalidateUserCache })],
+  ['customerUserService', () => ({ softDelete: mockSoftDelete })],
+  ['customerSessionService', () => ({ revokeAllUserSessions: mockRevokeAllUserSessions })],
+])
 const mockContainer = {
-  resolve: jest.fn((token: string) => {
-    if (token === 'commandBus') return new CommandBus()
-    if (token === 'rbacService') return mockRbac
-    if (token === 'em') return mockEm
-    if (token === 'customerRbacService') return { invalidateUserCache: mockInvalidateUserCache }
-    if (token === 'customerUserService') return { softDelete: mockSoftDelete }
-    if (token === 'customerSessionService') return { revokeAllUserSessions: mockRevokeAllUserSessions }
-    return null
-  }),
+  hasRegistration: (token: string) => mockServiceFactories.has(token),
+  resolve: jest.fn((token: string) => mockServiceFactories.get(token)?.() ?? null),
 }
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
@@ -190,7 +191,7 @@ describe('admin customer-user detail routes — target organization scope', () =
 
     expect(res.status).toBe(200)
     await expect(res.json()).resolves.toEqual({ ok: true })
-    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: orgId }, { deletedBy: adminId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
     expect(mockInvalidateUserCache).toHaveBeenCalledWith(userId)
     expect(mockEmit).toHaveBeenCalledWith('customer_accounts.user.deleted', {
@@ -199,15 +200,19 @@ describe('admin customer-user detail routes — target organization scope', () =
       tenantId,
       organizationId: orgId,
       deletedBy: adminId,
-    }, { tenantId, organizationId: orgId })
+    }, { tenantId, organizationId: orgId, persistent: true })
   })
 
-  it('returns 404 without querying users when the caller has no accessible organization', async () => {
+  it('returns 403 without querying users when the caller has no accessible organization', async () => {
     mockResolveOrganizationScope.mockResolvedValue(organizationScope([]))
 
     const res = await GET(buildMethodRequest('GET'), { params: { id: userId } })
+    const putRes = await PUT(buildMethodRequest('PUT', { displayName: 'Blocked' }), { params: { id: userId } })
+    const delRes = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
 
-    expect(res.status).toBe(404)
+    expect(res.status).toBe(403)
+    expect(putRes.status).toBe(403)
+    expect(delRes.status).toBe(403)
     expect(mockEmFindOne).not.toHaveBeenCalled()
   })
 
@@ -263,7 +268,7 @@ describe('admin customer-user detail routes — target organization scope', () =
     const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
 
     expect(res.status).toBe(200)
-    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: foreignOrgId })
+    expect(mockSoftDelete).toHaveBeenCalledWith(userId, { tenantId, organizationId: foreignOrgId }, { deletedBy: adminId })
     expect(mockRevokeAllUserSessions).toHaveBeenCalledWith(userId)
   })
 
@@ -284,7 +289,10 @@ describe('admin customer-user detail routes — target organization scope', () =
 
   it('returns 403 before writing when the caller lacks customer_accounts.manage in the target user organization (PUT)', async () => {
     mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
-    mockRbac.userHasAllFeatures.mockImplementation(grantFeaturesOnlyIn(orgId))
+    mockRbac.userHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === orgId,
+    )
 
     const res = await PUT(buildMethodRequest('PUT', { displayName: 'Changed', roleIds: [roleId] }), { params: { id: userId } })
 
@@ -324,6 +332,49 @@ describe('admin customer-user detail routes — target organization scope', () =
     expect(mockRbac.userHasAllFeatures).toHaveBeenCalledTimes(1)
   })
 
+  it('allows GET, PUT, and DELETE when permissions exist only in the selected non-home organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+    mockRbac.userHasAllFeatures.mockImplementation(grantFeaturesOnlyIn(foreignOrgId))
+
+    const getRes = await GET(buildMethodRequest('GET'), { params: { id: userId } })
+    expect(getRes.status).toBe(200)
+
+    const putRes = await PUT(buildMethodRequest('PUT', { displayName: 'Allowed cross-org' }), { params: { id: userId } })
+    expect(putRes.status).toBe(200)
+
+    const delRes = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
+    expect(delRes.status).toBe(200)
+    expect(mockRbac.userHasAllFeatures).not.toHaveBeenCalledWith(
+      adminId,
+      expect.anything(),
+      expect.objectContaining({ organizationId: orgId }),
+    )
+  })
+
+  it('denies PUT and DELETE with 403 for a home-org user under All organizations when manage is only granted in another organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId, foreignOrgId],
+      allowedIds: [orgId, foreignOrgId],
+      tenantId,
+    })
+    mockEmFindOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) =>
+      entity === CustomerUser && where?.id === userId ? targetUser : null,
+    )
+    mockRbac.userHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === foreignOrgId,
+    )
+
+    const putRes = await PUT(buildMethodRequest('PUT', { displayName: 'Escalated' }), { params: { id: userId } })
+    expect(putRes.status).toBe(403)
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+
+    const delRes = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
+    expect(delRes.status).toBe(403)
+    expect(mockSoftDelete).not.toHaveBeenCalled()
+  })
+
   describe('when the organization switcher selection was rejected', () => {
     beforeEach(() => {
       // The resolver refused the explicit selection and fell back to a scope that
@@ -331,13 +382,15 @@ describe('admin customer-user detail routes — target organization scope', () =
       mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([foreignOrgId]), selectionRejected: true })
     })
 
-    it('returns 403 before looking up or updating the user (PUT)', async () => {
+    it('returns 422 without expiring cookie before looking up or updating the user (PUT)', async () => {
       const res = await PUT(
         buildMethodRequest('PUT', { displayName: 'Fallback-scope overwrite' }),
         { params: { id: userId } },
       )
 
-      expect(res.status).toBe(403)
+      expect(res.status).toBe(422)
+      expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+      expect(res.headers.get('set-cookie')).toBeNull()
       expect(mockEmFindOne).not.toHaveBeenCalled()
       expect(targetUser.displayName).toBe('Target')
       expect(mockEmNativeUpdate).not.toHaveBeenCalled()
@@ -348,20 +401,26 @@ describe('admin customer-user detail routes — target organization scope', () =
       expect(mockEmit).not.toHaveBeenCalled()
     })
 
-    it('returns 403 before looking up or deleting the user (DELETE)', async () => {
+    it('returns 422 without expiring cookie before looking up or deleting the user (DELETE)', async () => {
       const res = await DELETE(buildMethodRequest('DELETE'), { params: { id: userId } })
 
-      expect(res.status).toBe(403)
+      expect(res.status).toBe(422)
+      expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+      expect(res.headers.get('set-cookie')).toBeNull()
       expect(mockEmFindOne).not.toHaveBeenCalled()
       expect(mockSoftDelete).not.toHaveBeenCalled()
       expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
       expect(mockEmit).not.toHaveBeenCalled()
     })
 
-    it('still reads the user within the fallback scope (GET)', async () => {
+    it('returns 422 and expires om_selected_org before looking up the user (GET)', async () => {
       const res = await GET(buildMethodRequest('GET'), { params: { id: userId } })
 
-      expect(res.status).toBe(200)
+      expect(res.status).toBe(422)
+      expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+      expect(res.headers.get('set-cookie')).toContain('om_selected_org=;')
+      expect(res.headers.get('set-cookie')).toContain('Max-Age=0')
+      expect(mockEmFindOne).not.toHaveBeenCalled()
     })
   })
 })

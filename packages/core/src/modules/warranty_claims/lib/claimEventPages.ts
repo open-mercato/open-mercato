@@ -58,11 +58,12 @@ export async function listClaimEvents(
 
 // The tracker needs the latest transition for each relevant outcome, even if
 // thousands of comments separate a rejection from closure or from this page.
-export async function loadPortalEndingTransitions(
+export async function loadClaimEndingTransitions(
   em: EntityManager,
   scope: WarrantyClaimScope,
   claimId: string,
   status: string,
+  audience: 'staff' | 'customer',
 ) {
   const targets = status === 'closed' ? ['rejected', 'closed'] : [status]
   const transitions = await Promise.all(targets.map(async (to) => {
@@ -73,7 +74,7 @@ export async function loadPortalEndingTransitions(
         tenantId: scope.tenantId,
         organizationId: scope.organizationId,
         claim: claimId,
-        visibility: 'customer',
+        ...(audience === 'customer' ? { visibility: 'customer' as const } : {}),
         kind: 'status_changed',
         payload: { to },
       },
@@ -85,4 +86,13 @@ export async function loadPortalEndingTransitions(
     return { kind: 'status_changed', payload: { from, to }, createdAt: event.createdAt.toISOString() }
   }))
   return transitions.filter((event) => event !== null)
+}
+
+export async function loadPortalEndingTransitions(
+  em: EntityManager,
+  scope: WarrantyClaimScope,
+  claimId: string,
+  status: string,
+) {
+  return loadClaimEndingTransitions(em, scope, claimId, status, 'customer')
 }

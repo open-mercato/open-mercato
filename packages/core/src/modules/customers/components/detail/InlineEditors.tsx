@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from 'react'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import Link from 'next/link'
 import { AtSign, Briefcase, Loader2, Pencil, X } from 'lucide-react'
 import { Button } from '@open-mercato/ui/primitives/button'
@@ -354,10 +355,12 @@ export function InlineNextInteractionEditor({
   valueColor,
   emptyLabel,
   onSave,
-  activateOnClick = false,
+  activateOnClick: requestedActivation = false,
 }: NextInteractionEditorProps) {
   const t = useT()
   const locale = useLocale()
+  const readOnly = useDetailReadOnly()
+  const activateOnClick = requestedActivation && !readOnly
   const [editing, setEditing] = React.useState(false)
   const [draftDate, setDraftDate] = React.useState<string>(() => (valueAt ? valueAt.slice(0, 16) : ''))
   const [draftName, setDraftName] = React.useState(valueName ?? '')
@@ -532,23 +535,25 @@ export function InlineNextInteractionEditor({
 
   return (
     <div className={containerClasses} onClick={handleInteractiveClick}>
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className={cn(
-          'absolute right-3 top-3 transition-opacity duration-150',
-          editing ? 'opacity-100' : INLINE_TRIGGER_HIDDEN_CLASSES,
-        )}
-        onClick={(event) => {
-          event.stopPropagation()
-          setEditing((state) => !state)
-        }}
-        aria-label={triggerLabel}
-        title={triggerLabel}
-      >
-        {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
-      </Button>
+      {!readOnly ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className={cn(
+            'absolute right-3 top-3 transition-opacity duration-150',
+            editing ? 'opacity-100' : INLINE_TRIGGER_HIDDEN_CLASSES,
+          )}
+          onClick={(event) => {
+            event.stopPropagation()
+            setEditing((state) => !state)
+          }}
+          aria-label={triggerLabel}
+          title={triggerLabel}
+        >
+          {editing ? <X className="h-4 w-4" aria-hidden /> : <Pencil className="h-4 w-4" aria-hidden />}
+        </Button>
+      ) : null}
       <div className="flex items-start gap-2" {...interactiveProps}>
         <div className="flex-1">
           <p className="text-xs uppercase tracking-wide text-muted-foreground">{label}</p>

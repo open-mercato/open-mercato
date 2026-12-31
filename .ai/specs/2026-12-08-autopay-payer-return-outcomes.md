@@ -62,7 +62,9 @@ payer; that is the Partner's decision.
 | Unified status | Stored address present | Result | Page copy key |
 |----------------|------------------------|--------|---------------|
 | `captured`, `authorized`, `partially_captured`, `refunded`, `partially_refunded` | `successUrl` | 302 to `successUrl` | — |
-| same | none | 200 settled page | `gateway_autopay.return.doneTitle` / `done` |
+| `refunded` | none | 200 not-completed page | `gateway_autopay.return.notCompletedTitle` / `notCompleted` |
+| `partially_refunded` | none | 200 not-confirmed page | `gateway_autopay.return.unconfirmedTitle` / `unconfirmed` |
+| `captured`, `authorized`, `partially_captured` | none | 200 settled page | `gateway_autopay.return.doneTitle` / `done` |
 | `pending` | `successUrl` | 302 to `successUrl` | — |
 | `pending` | none | 200 in-progress page | `gateway_autopay.return.pendingTitle` / `pending` |
 | `failed`, `cancelled`, `expired` | `cancelUrl` | 302 to `cancelUrl` | — |
@@ -168,6 +170,10 @@ pages get the documented semantics instead).
 - Backward compatibility: no contract surface touched (see Migration section).
 
 ## Changelog
+
+### 2026-12-26
+
+- #14395 distinguishes refunds from settlement on the fallback page. Stored return URLs retain their existing behavior.
 
 ### 2026-12-08
 

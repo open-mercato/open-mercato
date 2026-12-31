@@ -33,12 +33,14 @@ test('universal instrumentation keeps secret-policy startup enforcement Node-onl
   }
 })
 
-test('universal instrumentation loads maintenance DI lazily at runtime without a static Enterprise import', () => {
+test('universal instrumentation loads module instrumentation hooks via the generated manifest without bundler-ignored Enterprise imports', () => {
   assert.doesNotMatch(mainAppInstrumentation, /import\s*\(\s*['"]@open-mercato\/enterprise/)
   assert.doesNotMatch(mainAppInstrumentation, /@open-mercato\/enterprise\/modules\/maintenance\/di/)
-  assert.match(mainAppInstrumentation, /enabledModuleIds\.includes\('maintenance'\)/)
+  assert.doesNotMatch(mainAppInstrumentation, /enabledModuleIds\.includes\('maintenance'\)/)
+  assert.doesNotMatch(mainAppInstrumentation, /webpackIgnore|turbopackIgnore/)
   assert.match(
     mainAppInstrumentation,
-    /await import\(\s*\/\* webpackIgnore: true \*\/\s*\/\* turbopackIgnore: true \*\/\s*maintenanceDiSpecifier\s*\)/,
+    /await import\('@\/\.mercato\/generated\/instrumentation-hooks\.generated'\)/,
   )
+  assert.match(mainAppInstrumentation, /for \(const hook of moduleInstrumentationHooks\)/)
 })

@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "watch": "node watch.mjs",
     "test": "jest --config jest.config.cjs",
-    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
+    "test:pg-integration": "cross-env OM_PG_INTEGRATION=1 jest --config jest.config.cjs --runInBand 'src/lib/(db/__tests__/advisoryLock|db/__tests__/moneyColumns|data/__tests__/engine.custom-entity-storage-upsert|crud/__tests__/deleted-list-scope|crud/__tests__/enricher-presence-subscriber|crud/__tests__/enricher-presence-cross-process|encryption/__tests__/tenantDataEncryptionService.transaction)\\.integration\\.test\\.ts$'",
     "typecheck": "tsc --noEmit"
   },
   "exports": {
@@ -53,6 +53,14 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/commands/actor-subject": {
+      "types": "./src/lib/commands/actor-subject.ts",
+      "default": "./dist/lib/commands/actor-subject.js"
+    },
+    "./lib/commands/replay-authorization": {
+      "types": "./src/lib/commands/replay-authorization.ts",
+      "default": "./dist/lib/commands/replay-authorization.js"
+    },
     "./lib/access": {
       "types": "./src/lib/access/index.ts",
       "default": "./dist/lib/access/index.js"
@@ -77,6 +85,10 @@
       "types": "./src/lib/profiler/index.ts",
       "default": "./dist/lib/profiler/index.js"
     },
+    "./lib/perfSeed": {
+      "types": "./src/lib/perfSeed/index.ts",
+      "default": "./dist/lib/perfSeed/index.js"
+    },
     "./lib/testing": {
       "types": "./src/lib/testing/index.ts",
       "default": "./dist/lib/testing/index.js"
@@ -92,6 +104,10 @@
     "./lib/bootstrap/dynamicLoader": {
       "types": "./src/lib/bootstrap/dynamicLoader.ts",
       "default": "./dist/lib/bootstrap/dynamicLoader.js"
+    },
+    "./lib/auth/cookies": {
+      "types": "./src/lib/auth/cookies.ts",
+      "default": "./dist/lib/auth/cookies.js"
     },
     "./lib/auth/principal-service": {
       "types": "./src/lib/auth/principal-service.ts",
@@ -124,6 +140,14 @@
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
+    },
+    "./lib/embedded/mode": {
+      "types": "./src/lib/embedded/mode.ts",
+      "default": "./dist/lib/embedded/mode.js"
+    },
+    "./lib/url/basePath": {
+      "types": "./src/lib/url/basePath.ts",
+      "default": "./dist/lib/url/basePath.js"
     },
     "./lib/url/meetingEntryPoint": {
       "types": "./src/lib/url/meetingEntryPoint.ts",
@@ -172,6 +196,10 @@
     "./lib/ratelimit/admission": {
       "types": "./src/lib/ratelimit/admission.ts",
       "default": "./dist/lib/ratelimit/admission.js"
+    },
+    "./lib/ratelimit/telemetryContext": {
+      "types": "./src/lib/ratelimit/telemetryContext.ts",
+      "default": "./dist/lib/ratelimit/telemetryContext.js"
     },
     "./lib/ratelimit/provider": {
       "types": "./src/lib/ratelimit/provider.ts",
@@ -273,7 +301,7 @@
     "rate-limiter-flexible": "^11.2.0",
     "re2js": "2.8.7",
     "reflect-metadata": "^0.2.2",
-    "sanitize-html": "2.18.1",
+    "sanitize-html": "2.18.2",
     "tailwind-merge": "^3.6.0",
     "undici": "^8.12.2",
     "zod": "^4.6.6"

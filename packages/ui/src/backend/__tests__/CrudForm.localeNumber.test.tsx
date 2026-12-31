@@ -191,6 +191,47 @@ describe('CrudForm number field redisplays a reloaded value with the locale deci
   })
 })
 
+describe('CrudForm number field serializes reloaded and stepped values the same way (issue #8557)', () => {
+  const decimalFields: CrudField[] = [{ id: 'amount', label: 'Amount', type: 'decimal' }]
+
+  function renderDecimalForm(locale: string, initialValues?: Record<string, unknown>) {
+    return renderWithProviders(
+      <CrudForm title="Form" fields={decimalFields} onSubmit={() => {}} initialValues={initialValues} />,
+      { locale, dict },
+    )
+  }
+
+  it.each([
+    ['pl', '1234.56789012345678', '1234,56789012345678', '1235,56789012345678'],
+    ['en', '1234.56789012345678', '1234.56789012345678', '1235.56789012345678'],
+  ])('keeps exact precision and the %s separator on reload and after stepping', async (locale, saved, shown, stepped) => {
+    const { container } = renderDecimalForm(locale, { amount: saved })
+    const input = amountInput(container)
+    expect(input.value).toBe(shown)
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'ArrowUp' })
+    })
+    expect(input.value).toBe(stepped)
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+    })
+    expect(input.value).toBe(shown)
+  })
+
+  it('renders an empty box for a missing value and steps it from zero', async () => {
+    const { container } = renderNumberForm('pl', () => {}, { amount: null })
+    const input = amountInput(container)
+    expect(input.value).toBe('')
+
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'ArrowDown' })
+    })
+    expect(input.value).toBe('-1')
+  })
+})
+
 describe('CrudForm rejects malformed numeric input (#9847)', () => {
   it.each(['number', 'decimal'] as const)('keeps invalid %s input dirty and blocks submission until corrected', async (type) => {
     const onSubmit = jest.fn()

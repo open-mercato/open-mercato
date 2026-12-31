@@ -33,7 +33,7 @@ import type {
 
 const requestBoundFields = [
   'tenantId', 'organizationId', 'submissionId', 'actorId', 'subjectId', 'subjectType',
-  'formKey', 'initialRole', 'pinnedVersionId', 'startedBy', 'savedBy', 'submittedBy',
+  'formKey', 'initialRole', 'pinnedVersionId', 'distributionId', 'startedBy', 'savedBy', 'submittedBy',
   'submittedByPortalCustomer', 'reopenedBy', 'assignedBy', 'revokedBy',
 ]
 
@@ -98,7 +98,9 @@ const submitHandler: CommandHandler<SubmitArgs, { submissionId: string }> = {
   async execute(input, ctx: SubmissionCommandContext) {
     const service = resolveSubmissionService(ctx, input)
     await ctx.beforeSubmissionWrite?.()
-    const submission = await service.submit(input)
+    const submission = ctx.beforeSubmissionCommit
+      ? await service.submit(input, { beforeCommit: ctx.beforeSubmissionCommit })
+      : await service.submit(input)
     if (ctx.submissionResults) ctx.submissionResults.submit = submission
     return { submissionId: submission.id }
   },

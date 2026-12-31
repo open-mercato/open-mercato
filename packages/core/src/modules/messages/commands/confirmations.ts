@@ -1,9 +1,30 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { Message, MessageConfirmation, MessageRecipient } from '../data/entities'
 import { confirmMessageSchema } from '../data/validators'
+import { isTechnicalSenderMessage } from '../lib/technicalSender'
+import {
+  asMessageRecord,
+  ensureMessageReplayScope,
+  isMessageSenderOwnerForReplay,
+  messageReplayForbidden,
+  normalizeMessageOwnerId,
+  readNullableOrgField,
+  readOptionalString,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
+} from './shared'
 
 type ConfirmMessageResult = {
   messageId: string
@@ -31,8 +52,118 @@ function toDate(value: string | null | undefined): Date | null {
   return new Date(value)
 }
 
+async function evaluateConfirmMessageReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const undoPayload = extractUndoPayload<UndoPayload<ConfirmationSnapshot>>(logEntry)
+  const before = asMessageRecord(undoPayload?.before ?? logEntry.snapshotBefore)
+  const after = asMessageRecord(undoPayload?.after ?? logEntry.snapshotAfter)
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo' && !redoInput) return false
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    readOptionalString(before?.messageId),
+    readOptionalString(after?.messageId),
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+  const messageId = messageIdRes.value
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    readOptionalString(before?.tenantId),
+    readOptionalString(after?.tenantId),
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const message = await em.findOne(Message, {
+    id: messageId,
+    tenantId: initialTenantRes.value,
+    deletedAt: null,
+  })
+  if (!message) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    readNullableOrgField(before),
+    readNullableOrgField(after),
+    logEntry.organizationId,
+    message.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  if (!ensureMessageReplayScope(ctx, tenantRes.value, orgRes.value)) return false
+
+  const isSender = await isMessageSenderOwnerForReplay(
+    ctx,
+    em,
+    { tenantId: tenantRes.value, organizationId: orgRes.value },
+    message,
+    actorUserId,
+  )
+  const recipient = message.isDraft
+    ? null
+    : await em.findOne(MessageRecipient, {
+        messageId,
+        recipientUserId: actorUserId,
+        deletedAt: null,
+      })
+  if (!isSender && !recipient) return false
+
+  const afterConfirmedBy = normalizeMessageOwnerId(readOptionalString(after?.confirmedByUserId))
+  if (afterConfirmedBy && afterConfirmedBy !== normalizedActorUserId) return false
+  let liveConfirmedBy: string | null = null
+  if (operation === 'undo') {
+    const confirmation = await em.findOne(MessageConfirmation, {
+      messageId,
+      tenantId: tenantRes.value,
+      organizationId: orgRes.value,
+    })
+    liveConfirmedBy = normalizeMessageOwnerId(confirmation?.confirmedByUserId)
+    if (liveConfirmedBy && liveConfirmedBy !== normalizedActorUserId) {
+      return false
+    }
+  }
+  if (!logActorId && !afterConfirmedBy && !liveConfirmedBy) return false
+
+  return true
+}
+
+const authorizeConfirmMessageReplay = async (
+  args: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
+  const allowed = await evaluateConfirmMessageReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
 const confirmMessageCommand: CommandHandler<unknown, ConfirmMessageResult> = {
   id: 'messages.confirmations.confirm',
+  replayAuthorization: {
+    features: ['messages.actions'],
+  },
+  authorizeReplay: authorizeConfirmMessageReplay,
   async prepare(rawInput, ctx) {
     const input = confirmMessageSchema.parse(rawInput)
     const tenantId = input.tenantId ?? ctx.auth?.tenantId ?? null
@@ -79,12 +210,15 @@ const confirmMessageCommand: CommandHandler<unknown, ConfirmMessageResult> = {
       throw new Error('Authentication required')
     }
 
-    const recipient = await em.findOne(MessageRecipient, {
-      messageId: message.id,
-      recipientUserId: actorUserId,
-      deletedAt: null,
-    })
     const isSender = message.senderUserId === actorUserId
+      && !(await isTechnicalSenderMessage(ctx.container, em, { tenantId, organizationId }, message))
+    const recipient = message.isDraft
+      ? null
+      : await em.findOne(MessageRecipient, {
+          messageId: message.id,
+          recipientUserId: actorUserId,
+          deletedAt: null,
+        })
     if (!isSender && !recipient) {
       throw new Error('Access denied')
     }
@@ -151,7 +285,11 @@ const confirmMessageCommand: CommandHandler<unknown, ConfirmMessageResult> = {
     const before = undo?.before
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await em.findOne(MessageConfirmation, { messageId: before.messageId })
+    const existing = await em.findOne(MessageConfirmation, {
+      messageId: before.messageId,
+      tenantId: before.tenantId,
+      organizationId: before.organizationId,
+    })
     if (!before.id) {
       if (existing) {
         em.remove(existing)

@@ -53,6 +53,35 @@ graph TB
     Cache -.-> CRUD
 ```
 
+## Authentication modes
+
+The catch-all dispatcher enforces `requireAuth` on each module API method. You can use a flat metadata object when all methods share one policy.
+
+| Mode | Behavior |
+| --- | --- |
+| Omitted or `true` | Requires staff authentication. Use `requireFeatures` for staff authorization. |
+| `false` | Preserves legacy public and handler-managed authentication behavior. |
+| `'customer'` | Requires a valid customer session. The handler receives `context.customerAuth`. |
+| `'scim'` | Requires a valid SCIM credential and an eligible SSO configuration. The handler receives `context.scimContext`. The SSO module must be enabled. |
+| `'custom'` | The route implements its own authentication, such as a signed webhook. |
+
+```typescript
+import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
+import type { ApiMethodAuthMetadata } from '@open-mercato/shared/modules/api-auth'
+
+export const metadata = {
+  GET: { requireAuth: 'customer' },
+} satisfies Record<'GET', ApiMethodAuthMetadata>
+
+export async function GET(_request: Request, context: { customerAuth: CustomerAuthContext }) {
+  return Response.json({ id: context.customerAuth.sub })
+}
+```
+
+Customer and SCIM handlers keep their resource and feature checks. Their authentication context includes the verified scope. Staff authorization metadata such as `requireFeatures` applies only to the legacy boolean and default policies. A `beforeAuth` hook on a customer or SCIM method can return an error response to reject a request before verification.
+
+Run `yarn audit:auth-routes` to list the authentication modes for module API routes discovered in the app's enabled modules. During generation, a TypeScript customer route must import customer auth. A portal route that uses `false` produces an advisory warning.
+
 ## Core Components
 
 ### 1. CRUD Factory
@@ -147,6 +176,9 @@ type CreateTodoInput = {
 
 const createTodoCommand: CommandHandler<CreateTodoInput, { todoId: string }> = {
   id: "example.todos.create",
+  replayAuthorization: {
+    features: ["example.todos.manage"],
+  },
   async execute(rawInput, ctx) {
     // Parse input with custom fields support
     const { parsed, custom } = parseWithCustomFields(
@@ -219,6 +251,34 @@ const createTodoCommand: CommandHandler<CreateTodoInput, { todoId: string }> = {
 };
 
 registerCommand(createTodoCommand);
+```
+
+#### Replay Authorization (Undo / Redo)
+
+`CommandBus` enforces `CommandHandler.replayAuthorization` on every `undo` and `redo` in **fail-closed** mode: any undoable command that omits `replayAuthorization` is rejected with `403 Forbidden` (only trusted server-side calls with `ctx.systemActor === true && !ctx.auth` bypass it).
+
+| Option | Behavior |
+| --- | --- |
+| `features` | Declarative ACL requirement for both `undo` and `redo`: a flat array (`['a', 'b']`) requires **all** listed features (AND); a nested array (`[['a'], ['b', 'c']]`) requires all features in **at least one** inner set (OR of ANDs). |
+| `selfUndoFeatures` | Optional additional feature set unioned (OR) with `undoFeatures ?? features` when the caller undoes their own action-log entry (useful for split `create`/`delete` ACLs so a user with either `create` or `delete` can undo their own create, while undoing another actor's create requires `delete`). |
+| `undoFeatures` / `redoFeatures` | Per-operation overrides (or standalone pair instead of `features`) when `undo` and `redo` require different ACL features. |
+| `requireSuperAdmin: true` | Requires live tenant-wide `isSuperAdmin === true` from RBAC; may be used alone or combined with feature requirements. |
+| `tenantWide: true` | Requires unrestricted tenant-wide access. Set it on every command that writes records belonging to the whole tenant, regardless of the organization stored on the log entry. |
+| `resolveScope` | Optional sync/async resolver `({ operation, ctx, logEntry, em }) => CommandReplayScope` to derive the target `tenantId`, `organizationId`, and scope flags (`tenantWide`, `includeDeletedOrganization`, `targetDeleted`, `recordedParentOrganizationId`, `personalNullOrgSelfReplay`) from snapshots or the live record. |
+| `{ deny: true }` | Unconditionally denies `undo`/`redo` for all authenticated actors (users, API keys, and superadmins). Only `ctx.systemActor === true && !ctx.auth` can replay. |
+| `{ custom: true }` | Delegates full replay authorization to `handler.authorizeReplay()` (fails closed with `403` at runtime if `authorizeReplay` is absent). Reserved for commands with no static base feature. |
+
+Declarative `replayAuthorization` composes with `handler.authorizeReplay`: `CommandBus` evaluates the declarative policy first and then runs `authorizeReplay` when defined.
+
+```ts
+// Standard CRUD command with a single manage feature
+replayAuthorization: { features: ["example.todos.manage"] }
+
+// Tenant-wide setting requiring unrestricted tenant access
+replayAuthorization: { features: ["catalog.settings.manage"], tenantWide: true }
+
+// Internal-only undoable command (blocked for all authenticated users/API keys)
+replayAuthorization: { deny: true }
 ```
 
 ### 3. Query Engine

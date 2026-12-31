@@ -38,6 +38,7 @@ import {
   type StaffSnapshotScope,
 } from './shared'
 import { resolveRedoSnapshot } from '@open-mercato/shared/lib/commands/redo'
+import { reviveSnapshotDates } from '@open-mercato/shared/lib/commands/undo'
 import { E } from '#generated/entities.ids.generated'
 import {
   loadCustomFieldSnapshot,
@@ -128,6 +129,7 @@ const createActivityCommand: CommandHandler<
   { activityId: string; authorUserId: string | null }
 > = {
   id: 'staff.team-member-activities.create',
+  replayAuthorization: { features: ['staff.manage_team'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(staffTeamMemberActivityCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -226,10 +228,11 @@ const createActivityCommand: CommandHandler<
     }
   },
   redo: async ({ logEntry, ctx }) => {
-    const after = resolveRedoSnapshot<ActivitySnapshot>(logEntry)
-    if (!after) {
+    const snapshot = resolveRedoSnapshot<ActivitySnapshot>(logEntry)
+    if (!snapshot) {
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for activity create' })
     }
+    const after = { ...snapshot, activity: reviveSnapshotDates(snapshot.activity, ['occurredAt']) }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshotScope = staffSnapshotScopeFromSnapshot(after.activity)
     const member = await requireTeamMember(
@@ -289,6 +292,7 @@ const createActivityCommand: CommandHandler<
 
 const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, { activityId: string }> = {
   id: 'staff.team-member-activities.update',
+  replayAuthorization: { features: ['staff.manage_team'] },
   async prepare(rawInput, ctx) {
     const parsed = staffTeamMemberActivityUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -470,6 +474,7 @@ const updateActivityCommand: CommandHandler<StaffTeamMemberActivityUpdateInput, 
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> =
   {
     id: 'staff.team-member-activities.delete',
+    replayAuthorization: { features: ['staff.manage_team'] },
     async prepare(input, ctx) {
       const id = requireId(input, 'Activity id required')
       const em = (ctx.container.resolve('em') as EntityManager)

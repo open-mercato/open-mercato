@@ -16,12 +16,16 @@ import {
 } from './data/entities'
 import { WMS_AVAILABILITY_PROVIDER_ID, wmsAvailabilityProvider } from './lib/availabilityProvider'
 import { WmsReservationService } from './lib/wmsReservationService'
+import { createWmsWarehouseLookupService } from './lib/primaryWarehousePolicy'
 import { assertNoStockForCatalogDeletion } from './commands/interceptors'
 
 function registerWithActivation(container: AppContainer, activate: (callback: () => void) => void) {
   container.register({
     wmsActorPrivacyHandler: asScopedService((scope) =>
       createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    wmsWarehouseLookupService: asScopedService((scope) =>
+      createWmsWarehouseLookupService(scope.resolve<EntityManager>('em')),
     ),
     Warehouse: asValue(Warehouse),
     WarehouseZone: asValue(WarehouseZone),

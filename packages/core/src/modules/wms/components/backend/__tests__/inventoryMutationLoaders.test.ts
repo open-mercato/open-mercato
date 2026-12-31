@@ -9,6 +9,7 @@ import {
   fetchBalanceAvailable,
   fetchBalanceOnHand,
   fetchCycleCountOnHand,
+  fetchCycleCountScopeEstimate,
   hasStagingLocations,
   loadAssigneeOptions,
   loadInventoryProfileForVariant,
@@ -17,8 +18,12 @@ import {
   loadLotOptionsForBalanceLocation,
   loadPutawayTargetLocationOptions,
   loadStagingLocationOptions,
+  lookupLotIdByNumber,
   resolveAssigneeLabel,
   resolveCatalogVariantLabel,
+  resolveCatalogVariantLabels,
+  resolveLocationLabels,
+  resolveWarehouseLabels,
 } from '../inventoryMutationLoaders'
 
 const mockApiCall = apiCall as jest.MockedFunction<typeof apiCall>
@@ -81,6 +86,75 @@ describe('cycle count serial numbers (issue #11339)', () => {
     const queue = await buildCycleCountScopeQueue({ warehouseId: 'wh-1', fromLocationId: 'loc-1' })
 
     expect(queue.map((item) => item.serialNumber)).toEqual(['SN-1', null])
+  })
+})
+
+describe('cycle count range pagination', () => {
+  const locations = Array.from({ length: 1001 }, (_, index) => ({ id: 'loc-' + index, code: 'BIN-' + index }))
+  const balances = Array.from({ length: 2001 }, (_, index) => ({
+    location_id: index === 2000 ? 'loc-1000' : 'loc-0',
+    catalog_variant_id: 'sku-' + index,
+    quantity_on_hand: 1,
+  }))
+  const scope = { warehouseId: 'wh', fromLocationId: 'loc-1000', toLocationId: 'loc-1000' }
+
+  function mockPages(failedPage?: string) {
+    mockApiCall.mockReset()
+    mockApiCall.mockImplementation(async (url: string) => {
+      const params = new URLSearchParams(url.split('?')[1])
+      const offset = (Number(params.get('page')) - 1) * 100
+      const isLocation = url.startsWith('/api/wms/locations?')
+      if (offset === 100 && url.includes(failedPage ?? 'never')) {
+        return { ok: false, status: 500 } as ApiCallResult
+      }
+      return listResult((isLocation ? locations : balances).slice(offset, offset + 100))
+    })
+  }
+
+  it('resolves a single bin beyond 1,000 without opening the range', async () => {
+    mockPages()
+    await expect(fetchCycleCountScopeEstimate(scope)).resolves.toEqual({ expectedSkus: 1, binCount: 1 })
+    await expect(buildCycleCountScopeQueue(scope)).resolves.toEqual([
+      expect.objectContaining({ locationId: 'loc-1000', catalogVariantId: 'sku-2000' }),
+    ])
+    for (const [url] of mockApiCall.mock.calls) {
+      const params = new URLSearchParams(String(url).split('?')[1])
+      expect(params.get('pageSize')).toBe('100')
+      expect(params.get('warehouseId')).toBe('wh')
+      expect(params.get('sortDir')).toBe('asc')
+      if (String(url).includes('/locations?')) {
+        expect(params.get('ids')).toBe('loc-1000')
+      } else {
+        expect(params.get('locationId')).toBe('loc-1000')
+        expect(params.get('sortField')).toBe('createdAt')
+      }
+    }
+  })
+
+  it('uses the same complete balances for estimates and queues beyond 2,000', async () => {
+    mockPages()
+    const fullRange = { ...scope, fromLocationId: 'loc-0' }
+    await expect(fetchCycleCountScopeEstimate(fullRange)).resolves.toEqual({ expectedSkus: 2001, binCount: 1001 })
+    await expect(buildCycleCountScopeQueue(fullRange)).resolves.toHaveLength(2001)
+  })
+
+  it.each(['/locations?', '/balances?'])('rejects both views when page 2 fails on %s', async (endpoint) => {
+    mockPages(endpoint)
+    await expect(fetchCycleCountScopeEstimate(scope)).rejects.toMatchObject({ name: 'ScopeEstimateError' })
+    await expect(buildCycleCountScopeQueue(scope)).rejects.toMatchObject({ name: 'ScopeQueueError' })
+  })
+
+  it('rejects missing endpoints before reading balances', async () => {
+    mockPages()
+    const missing = { ...scope, toLocationId: 'removed' }
+    await expect(fetchCycleCountScopeEstimate(missing)).rejects.toMatchObject({ name: 'ScopeEstimateError' })
+    await expect(buildCycleCountScopeQueue(missing)).rejects.toMatchObject({ name: 'ScopeQueueError' })
+    expect(mockApiCall.mock.calls.some(([url]) => String(url).includes('/balances?'))).toBe(false)
+  })
+
+  it('rejects an incomplete page instead of interpreting it as an empty range', async () => {
+    mockApiCall.mockResolvedValueOnce({ ok: true, status: 200, result: {} } as ApiCallResult)
+    await expect(buildCycleCountScopeQueue(scope)).rejects.toMatchObject({ name: 'ScopeQueueError' })
   })
 })
 
@@ -375,6 +449,34 @@ describe('loadInventoryProfileForVariant', () => {
 })
 
 describe('fetchBalanceAvailable', () => {
+  const source = { warehouseId: 'wh-1', locationId: 'bin-1', catalogVariantId: 'variant-1', lotId: 'lot-a' }
+
+  it.each([false, true])('selects the exact serial with unnumbered stock present = %s', async (mixed) => {
+    const unnumbered = { lot_id: 'lot-a', serial_number: null, quantity_available: 3 }
+    mockApiCall.mockResolvedValue(listResult([
+      ...(mixed ? [unnumbered] : []),
+      { lot_id: 'lot-a', serial_number: 'SN-123', quantity_available: 1 },
+    ]))
+    await expect(fetchBalanceAvailable({ ...source, serialNumber: 'SN-123' })).resolves.toBe(1)
+    expect(mockApiCall).toHaveBeenCalledWith(expect.stringContaining('serialNumber=SN-123'))
+    if (mixed) await expect(fetchBalanceAvailable({ ...source, serialNumber: null })).resolves.toBe(3)
+  })
+
+  it('finds unnumbered stock behind a full page of serials without using the first serial', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(listResult(Array.from({ length: 100 }, (_, index) => ({
+        lot_id: 'lot-a', serial_number: 'SN-' + index, quantity_available: 1,
+      }))))
+      .mockResolvedValueOnce(listResult([{ lot_id: 'lot-a', serial_number: null, quantity_available: 3 }]))
+    await expect(fetchBalanceAvailable({ ...source, serialNumber: null })).resolves.toBe(3)
+    expect(mockApiCall).toHaveBeenLastCalledWith(expect.stringContaining('page=2'))
+  })
+
+  it('refuses to fall back to another serial in the same lot', async () => {
+    mockApiCall.mockResolvedValue(listResult([{ lot_id: 'lot-a', serial_number: 'SN-2', quantity_available: 1 }]))
+    await expect(fetchBalanceAvailable({ ...source, serialNumber: 'SN-123' })).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+
   beforeEach(() => {
     mockApiCall.mockReset()
   })
@@ -740,5 +842,255 @@ describe('hasStagingLocations', () => {
     mockApiCall.mockResolvedValue({ ok: false, result: null } as any)
 
     await expect(hasStagingLocations('wh-1')).rejects.toBeInstanceOf(BalanceLookupError)
+  })
+})
+
+describe('lookupLotIdByNumber', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  function pagedResult(
+    items: Array<Record<string, unknown>>,
+    totalPages: number,
+  ): ApiCallResult {
+    return { ok: true, status: 200, result: { items, totalPages } } as unknown as ApiCallResult
+  }
+
+  it('keeps paging until it finds the lot whose number matches exactly', async () => {
+    mockApiCall
+      .mockResolvedValueOnce(pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 2))
+      .mockResolvedValueOnce(pagedResult([{ id: 'lot-1', lot_number: 'l1' }], 2))
+
+    await expect(lookupLotIdByNumber('variant-1', ' L1 ')).resolves.toEqual({
+      status: 'found',
+      lotId: 'lot-1',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(2)
+    const secondUrl = String(mockApiCall.mock.calls[1][0])
+    expect(secondUrl).toContain('page=2')
+    expect(secondUrl).toContain('catalogVariantId=variant-1')
+    expect(secondUrl).toContain('search=L1')
+  })
+
+  it('reports not_found after the last page has no exact match', async () => {
+    mockApiCall.mockResolvedValueOnce(pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 1))
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({ status: 'not_found' })
+    expect(mockApiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops after five pages and reports the lookup as inconclusive instead of not_found', async () => {
+    mockApiCall.mockImplementation(async () =>
+      pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 50),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'inconclusive',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+    expect(String(mockApiCall.mock.calls[4][0])).toContain('page=5')
+  })
+
+  it('reports not_found when the fifth page is the last page and has no exact match', async () => {
+    mockApiCall.mockImplementation(async () =>
+      pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 5),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({ status: 'not_found' })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+  })
+
+  it('still finds an exact match on the last page it reads', async () => {
+    mockApiCall.mockImplementation(async (url) =>
+      String(url).includes('page=5')
+        ? pagedResult([{ id: 'lot-1', lot_number: 'L1' }], 50)
+        : pagedResult([{ id: 'lot-10', lot_number: 'L10' }], 50),
+    )
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'found',
+      lotId: 'lot-1',
+    })
+    expect(mockApiCall).toHaveBeenCalledTimes(5)
+  })
+
+  it('reports a failed request separately from a missing lot', async () => {
+    const response = new Response(null, { status: 500 })
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      result: null,
+      response,
+    } as unknown as ApiCallResult)
+
+    await expect(lookupLotIdByNumber('variant-1', 'L1')).resolves.toEqual({
+      status: 'failed',
+      response,
+    })
+  })
+})
+
+describe('batch label lookup helpers (issue #14317)', () => {
+  beforeEach(() => {
+    mockApiCall.mockReset()
+  })
+
+  it('returns an empty map without calling the API for empty or blank inputs', async () => {
+    await expect(resolveCatalogVariantLabels([])).resolves.toEqual({})
+    await expect(resolveCatalogVariantLabels(['', '   '])).resolves.toEqual({})
+    await expect(resolveLocationLabels([])).resolves.toEqual({})
+    await expect(resolveWarehouseLabels(['  '])).resolves.toEqual({})
+    expect(mockApiCall).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates, trims, and batches variant, location, and warehouse lookups into single ?ids= calls', async () => {
+    mockApiCall.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/wms/catalog-variant-labels')) {
+        return listResult([
+          { id: 'v-1', sku: 'SKU-1', name: 'Name 1' },
+          { id: 'v-2', sku: '  ', name: 'Name 2' },
+          { id: 'v-3', sku: null, name: null },
+        ])
+      }
+      if (url.startsWith('/api/wms/locations')) {
+        return listResult([
+          { id: 'l-1', code: 'DOCK-01' },
+          { id: 'l-2', code: null },
+        ])
+      }
+      if (url.startsWith('/api/wms/warehouses')) {
+        return listResult([
+          { id: 'w-1', name: 'Main Warehouse', code: 'WH-1' },
+          { id: 'w-2', name: null, code: 'WH-2' },
+          { id: 'w-3', name: null, code: null },
+        ])
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    await expect(resolveCatalogVariantLabels([' v-1 ', 'v-2', 'v-1', 'v-3'])).resolves.toEqual({
+      'v-1': 'SKU-1',
+      'v-2': 'Name 2',
+      'v-3': 'v-3',
+    })
+    await expect(resolveLocationLabels(['l-1', ' l-2 ', 'l-1'])).resolves.toEqual({
+      'l-1': 'DOCK-01',
+      'l-2': 'l-2',
+    })
+    await expect(resolveWarehouseLabels(['w-1', 'w-2', 'w-3', 'w-2'])).resolves.toEqual({
+      'w-1': 'Main Warehouse',
+      'w-2': 'WH-2',
+      'w-3': 'w-3',
+    })
+
+    expect(mockApiCall).toHaveBeenCalledTimes(3)
+    const [variantUrl, variantInit] = mockApiCall.mock.calls[0]
+    expect(new URLSearchParams(String(variantUrl).split('?')[1]).get('ids')).toBe('v-1,v-2,v-3')
+    expect(new URLSearchParams(String(variantUrl).split('?')[1]).get('pageSize')).toBe('3')
+    expect(variantInit).toEqual({ headers: { 'x-om-forbidden-redirect': '0' } })
+
+    const [locationUrl] = mockApiCall.mock.calls[1]
+    expect(new URLSearchParams(String(locationUrl).split('?')[1]).get('ids')).toBe('l-1,l-2')
+    expect(new URLSearchParams(String(locationUrl).split('?')[1]).get('pageSize')).toBe('2')
+
+    const [warehouseUrl] = mockApiCall.mock.calls[2]
+    expect(new URLSearchParams(String(warehouseUrl).split('?')[1]).get('ids')).toBe('w-1,w-2,w-3')
+    expect(new URLSearchParams(String(warehouseUrl).split('?')[1]).get('pageSize')).toBe('3')
+  })
+
+  it('chunks inputs larger than 100 unique IDs into requests of at most 100 IDs', async () => {
+    const ids = Array.from({ length: 205 }, (_, index) => `id-${index + 1}`)
+    mockApiCall.mockImplementation(async (url: string) => {
+      const params = new URLSearchParams(String(url).split('?')[1])
+      const chunk = (params.get('ids') ?? '').split(',').filter(Boolean)
+      if (url.startsWith('/api/wms/catalog-variant-labels')) {
+        return listResult(chunk.map((id) => ({ id, sku: `SKU-${id}` })))
+      }
+      if (url.startsWith('/api/wms/locations')) {
+        return listResult(chunk.map((id) => ({ id, code: `LOC-${id}` })))
+      }
+      return listResult(chunk.map((id) => ({ id, name: `WH-${id}` })))
+    })
+
+    const variantLabels = await resolveCatalogVariantLabels(ids)
+    expect(Object.keys(variantLabels)).toHaveLength(205)
+    expect(variantLabels['id-1']).toBe('SKU-id-1')
+    expect(variantLabels['id-205']).toBe('SKU-id-205')
+
+    const variantChunkSizes = mockApiCall.mock.calls.map(([url]) => {
+      const params = new URLSearchParams(String(url).split('?')[1])
+      return {
+        pageSize: Number(params.get('pageSize')),
+        idCount: (params.get('ids') ?? '').split(',').filter(Boolean).length,
+      }
+    })
+    expect(variantChunkSizes).toEqual([
+      { pageSize: 100, idCount: 100 },
+      { pageSize: 100, idCount: 100 },
+      { pageSize: 5, idCount: 5 },
+    ])
+
+    mockApiCall.mockClear()
+    const locationLabels = await resolveLocationLabels(ids)
+    expect(Object.keys(locationLabels)).toHaveLength(205)
+    expect(mockApiCall).toHaveBeenCalledTimes(3)
+    expect(
+      mockApiCall.mock.calls.map(([url]) => Number(new URLSearchParams(String(url).split('?')[1]).get('pageSize'))),
+    ).toEqual([100, 100, 5])
+
+    mockApiCall.mockClear()
+    const warehouseLabels = await resolveWarehouseLabels(ids)
+    expect(Object.keys(warehouseLabels)).toHaveLength(205)
+    expect(mockApiCall).toHaveBeenCalledTimes(3)
+    expect(
+      mockApiCall.mock.calls.map(([url]) => Number(new URLSearchParams(String(url).split('?')[1]).get('pageSize'))),
+    ).toEqual([100, 100, 5])
+  })
+
+  it('throws ForbiddenError on 403 and respects throwOnFailure on non-403/404 errors', async () => {
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      response: new Response(null, { status: 403 }),
+      result: { error: 'Forbidden', requiredFeatures: ['catalog.products.view'] },
+      cacheStatus: null,
+    })
+
+    await expect(resolveCatalogVariantLabels(['v-1', 'v-2'])).rejects.toMatchObject({
+      name: 'ForbiddenError',
+      requiredFeatures: ['catalog.products.view'],
+    })
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      response: new Response(null, { status: 500 }),
+      result: null,
+      cacheStatus: null,
+    })
+    await expect(resolveCatalogVariantLabels(['v-1'])).resolves.toEqual({})
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      response: new Response(null, { status: 500 }),
+      result: null,
+      cacheStatus: null,
+    })
+    await expect(resolveCatalogVariantLabels(['v-1'], { throwOnFailure: true })).rejects.toThrow(
+      'WMS label lookup failed with HTTP 500',
+    )
+
+    mockApiCall.mockResolvedValueOnce({
+      ok: false,
+      status: 500,
+      response: new Response(null, { status: 500 }),
+      result: null,
+      cacheStatus: null,
+    })
+    await expect(resolveLocationLabels(['l-1'], { throwOnFailure: true })).rejects.toThrow(
+      'WMS label lookup failed with HTTP 500',
+    )
   })
 })

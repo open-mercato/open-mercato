@@ -25,6 +25,7 @@ import {
   CART_LINES_PATH,
   CART_MERGE_PATH,
   CART_PROMOTIONS_PATH,
+  CART_REQUEST_APPROVAL_PATH,
   CART_UNDO_MERGE_PATH,
   cartLinePath,
   cartStorefrontRequest,
@@ -95,8 +96,9 @@ async function readCartLineRows(cartId: string): Promise<Array<Record<string, un
  * differs from an anonymous request's: trigger 2 (and the X1 re-identification this suite guards
  * against) fires on a digest change, and a buyer with the anonymous digest never triggers it.
  *
- * Not here: BIND-04 (the proposal routes, CA9b); BIND-01's `request-approval` row (CA7) and its
- * `PATCH /current` row (no such route on main, spec rev 10.11). A foreign-tenant session is
+ * Not here: BIND-04 (the proposal routes, CA9b) and BIND-01's `PATCH /current` row (no such route
+ * on main, spec rev 10.11). The `request-approval` row (CA7) is here: the owner reaches the command,
+ * which answers `409 approval_not_required` on this tenant (no threshold). A foreign-tenant session is
  * refused earlier, at the store edge (TC-CART-ERR-01).
  */
 test.describe('TC-CART-BIND-01/02/03/05/06: an identified cart answers only to its own buyer', () => {
@@ -199,6 +201,7 @@ test.describe('TC-CART-BIND-01/02/03/05/06: an identified cart answers only to i
       { name: 'DELETE /current/promotions/[id]', method: 'DELETE', path: `${CART_PROMOTIONS_PATH}/${randomUUID()}` },
       { name: 'POST /current/merge', method: 'POST', path: CART_MERGE_PATH, body: { sourceToken: guestSource.token } },
       { name: 'POST /current/undo-merge', method: 'POST', path: CART_UNDO_MERGE_PATH, body: {} },
+      { name: 'POST /current/request-approval', method: 'POST', path: CART_REQUEST_APPROVAL_PATH, body: {} },
     ];
     const refusedVariants: Array<[string, Record<string, string>]> = [
       ['the token alone', {}],
@@ -253,6 +256,10 @@ test.describe('TC-CART-BIND-01/02/03/05/06: an identified cart answers only to i
 
     const removed = await send(handlers[3], rotatedToken!, ownCookie);
     expect(removed.status, removed.text).toBe(200);
+
+    const approvalByCookie = await send(handlers[9], rotatedToken!, ownCookie);
+    expect(approvalByCookie.status, `the buyer reaches the request-approval command (${approvalByCookie.text})`).toBe(409);
+    expect(approvalByCookie.body).toMatchObject({ code: 'approval_not_required' });
   });
 
   test('TC-CART-BIND-02: an anonymous GET leaves an identified cart\'s owner, prices and updated_at unchanged (X1)', async () => {

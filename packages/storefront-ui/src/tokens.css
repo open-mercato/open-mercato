@@ -38,7 +38,8 @@
   --sf-surface: #f5f5f5;
   --sf-surface-tint: #ebebeb;
   --sf-primary-soft: oklch(0.269 0 0);
-  --sf-sale: #dc2626;
+  /* Admin palette red 700: 4.5:1 or better on --background, --sf-surface and --sf-surface-tint. */
+  --sf-sale: #b91c1c;
   --sf-sale-foreground: #ffffff;
 
   /* Pastel tiles (Figma v2 "lighter" state colours) */
@@ -111,10 +112,11 @@
   --sf-text-badge: 0.6875rem;
   --sf-text-badge--line-height: 1rem;
 
-  /* Disabled construction (fixed) */
-  --bg-disabled: #f7f7f7;
-  --text-disabled: #d1d1d1;
-  --border-disabled: #ebebeb;
+  /* Disabled construction (fixed). Darker than the admin values on purpose: a shopper has to be able to read
+     a button that cannot be pressed yet (sold out, nothing to apply). Text on fill is 4.6:1. */
+  --bg-disabled: #ebebeb;
+  --text-disabled: #696969;
+  --border-disabled: #e0e0e0;
 
   /* Focus ring (fixed): uses --foreground, because the admin --ring grey is below 3:1 on white */
   --focus-ring-inner: rgba(255, 255, 255, 1);
@@ -216,7 +218,7 @@
   --sf-tile-bright: #2b2612;
 
   --bg-disabled: oklch(0.25 0 0);
-  --text-disabled: oklch(0.45 0 0);
+  --text-disabled: oklch(0.68 0 0);
   --border-disabled: oklch(0.30 0 0);
   --focus-ring-inner: var(--background);
 

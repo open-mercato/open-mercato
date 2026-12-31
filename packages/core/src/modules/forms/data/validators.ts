@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { normalizeEmbedOrigin } from '../lib/embed-frame-policy'
 import { isNavigableUrl } from '../lib/navigable-url'
+import { findDisallowedFormSchemaKeyword } from '../schema/schema-keywords'
 
 /**
  * Forms module shared Zod primitives + Phase 1b/1c command/API schemas.
@@ -66,14 +67,36 @@ export const submissionSubjectSchema = z.object({
 })
 
 /**
+ * Public open-link distribution slug (`generatePublicSlug` mints base64url
+ * tokens). Validated before hitting the database so malformed input
+ * (such as NUL bytes) never triggers a driver error.
+ */
+export const publicDistributionSlugSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9_-]+$/)
+
+/**
  * Body for `POST /api/form-submissions` — runtime start.
  */
-export const submissionStartInputSchema = z.object({
-  form_key: formKeySchema,
-  subject_type: z.string().min(1).max(64),
-  subject_id: z.string().uuid(),
-  locale: localeSchema.optional(),
-})
+export const submissionStartInputSchema = z
+  .object({
+    form_key: formKeySchema,
+    subject_type: z.string().min(1).max(64),
+    subject_id: z.string().uuid(),
+    locale: localeSchema.optional(),
+    distribution_id: z.string().uuid().optional(),
+    distributionId: z.string().uuid().optional(),
+    slug: z.string().trim().pipe(publicDistributionSlugSchema).optional(),
+  })
+  .refine(
+    (value) => !value.distribution_id || !value.distributionId || value.distribution_id === value.distributionId,
+    {
+      message: 'Conflicting "distribution_id" and "distributionId" values.',
+      path: ['distributionId'],
+    },
+  )
 
 export type SubmissionStartInput = z.infer<typeof submissionStartInputSchema>
 
@@ -151,6 +174,17 @@ export const formStatusSchema = z.enum(['draft', 'active', 'archived'])
 export const formVersionStatusSchema = z.enum(['draft', 'published', 'archived'])
 
 const jsonObjectSchema = z.record(z.string(), z.unknown())
+
+const formVersionSchemaObjectSchema = jsonObjectSchema.superRefine((schema, ctx) => {
+  const violation = findDisallowedFormSchemaKeyword(schema)
+  if (violation) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: violation.path,
+      message: violation.message,
+    })
+  }
+})
 
 const supportedLocalesSchema = z.array(localeSchema).min(1).max(20)
 
@@ -234,7 +268,7 @@ export const formVersionUpdateDraftCommandSchema = z.object({
   ...scopedFields,
   formId: z.string().uuid(),
   versionId: z.string().uuid(),
-  schema: jsonObjectSchema.optional(),
+  schema: formVersionSchemaObjectSchema.optional(),
   uiSchema: jsonObjectSchema.optional(),
   roles: z.array(roleIdentifierSchema).max(50).optional(),
   changelog: optionalChangelog,
@@ -283,7 +317,7 @@ export const formVersionForkRequestSchema = z.object({
 
 /** PATCH /api/forms/:id/versions/:versionId request body. */
 export const formVersionPatchRequestSchema = z.object({
-  schema: jsonObjectSchema.optional(),
+  schema: formVersionSchemaObjectSchema.optional(),
   uiSchema: jsonObjectSchema.optional(),
   roles: z.array(roleIdentifierSchema).max(50).optional(),
   changelog: optionalChangelog,
@@ -476,7 +510,7 @@ export type FormInvitationRevokeCommandInput = z.infer<typeof invitationRevokeCo
  */
 export const publicStartInputSchema = z
   .object({
-    slug: z.string().min(1).max(200).optional(),
+    slug: publicDistributionSlugSchema.optional(),
     token: z.string().min(1).max(512).optional(),
     locale: localeSchema.optional(),
     captchaToken: z.string().min(1).max(4000).optional(),

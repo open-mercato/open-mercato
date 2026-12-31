@@ -43,6 +43,7 @@ function buildContext() {
   const ctx = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return requestEm
+      if (name === 'searchStrategies') return [{ id: 'fulltext' }]
       throw new Error(`[internal] not registered: ${name}`)
     }),
   }

@@ -185,10 +185,12 @@ it('retains the action on a failed write and refreshes after a successful retry'
   expect(mockedCall).toHaveBeenCalledTimes(4)
 })
 
-it('does not fetch when an existing AppShell explicitly suppresses the registered widget', () => {
+it('renders the upgrade banner through the registered layout injection widget', async () => {
   mockChrome({ grantedFeatures: ['configs.manage'] })
+  ;(apiCall as jest.Mock).mockResolvedValue({ ok: true, result: UPGRADE_ACTIONS_RESPONSE })
   const BannerWidget = bannerWidget.Widget!
-  renderWithProviders(<BannerWidget context={{ canManageUpgradeActions: false }} />)
-  expect(screen.queryByRole('button', { name: 'Install now' })).not.toBeInTheDocument()
-  expect(apiCall).not.toHaveBeenCalled()
+  renderWithProviders(<BannerWidget context={{}} />)
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: 'Install now' })).toBeInTheDocument()
+  })
 })

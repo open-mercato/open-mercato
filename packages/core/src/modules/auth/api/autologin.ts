@@ -3,6 +3,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { signJwt } from '@open-mercato/shared/lib/auth/jwt'
+import { buildSessionCookieOptions, getStaffAuthCookieName } from '@open-mercato/shared/lib/auth/cookies'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { buildSafeRedirectResponse, resolveTrustedRedirectBase } from '@open-mercato/core/modules/auth/lib/requestRedirect'
 import { sanitizeRedirectPath } from '@open-mercato/core/modules/auth/lib/safeRedirect'
@@ -14,6 +15,7 @@ import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantE
 export const metadata = { requireAuth: false }
 
 const accessTokenMaxAgeSeconds = 60 * 60 * 8
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
 const logger = createLogger('auth').child({ component: 'autologin' })
 
 // Demo-only convenience: when OM_AUTOLOGIN_* credentials are configured, sign the
@@ -50,7 +52,9 @@ export async function GET(req: Request) {
 
   const proof = user ? capturePasswordSessionProof(user) : null
   const ok = await auth.verifyPassword(user, credentials.password)
-  const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
+  const tenantLookupId = user?.tenantId ?? credentials.tenantId ?? TIMING_EQUALIZATION_TENANT_ID
+  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
+  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
   if (!user || !proof || !ok || !tenantActive) {
     // Misconfigured demo credentials — never loop; drop to the manual form.
     logger.warn('OM_AUTOLOGIN credentials did not resolve to a single valid user; falling back to login')
@@ -86,13 +90,11 @@ export async function GET(req: Request) {
   }, loginScope).catch(() => undefined)
 
   const res = buildSafeRedirectResponse(req, redirectTo)
-  res.cookies.set('auth_token', token, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: accessTokenMaxAgeSeconds,
-  })
+  res.cookies.set(
+    getStaffAuthCookieName(),
+    token,
+    buildSessionCookieOptions({ maxAge: accessTokenMaxAgeSeconds }),
+  )
   return res
 }
 

@@ -130,7 +130,12 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Tenant context missing or invalid input', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing agent_orchestrator.proposals.dispose', schema: errorSchema },
+        {
+          status: 403,
+          description:
+            'Missing agent_orchestrator.proposals.dispose, or proposal review is assigned to another reviewer without agent_orchestrator.proposals.dispose_override',
+          schema: errorSchema,
+        },
         { status: 404, description: 'Proposal not found (or cross-tenant)', schema: errorSchema },
         {
           status: 409,

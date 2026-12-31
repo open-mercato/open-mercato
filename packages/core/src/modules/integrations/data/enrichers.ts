@@ -47,6 +47,10 @@ const externalIdMappingEnricher: ResponseEnricher<EntityRecord, ExternalIdEnrich
   timeout: 500,
   critical: false,
   fallback: {},
+  presenceGuard: {
+    tables: ['sync_external_id_mappings'],
+    emptyValue: { _integrations: {} },
+  },
 
   async enrichOne(record, context: EnricherScope) {
     if (!hasMappingScope(context)) return { ...record, _integrations: {} }

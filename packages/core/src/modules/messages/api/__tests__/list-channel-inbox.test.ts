@@ -178,8 +178,8 @@ describe('messages GET — channel-inbox widening (#6106)', () => {
     expect(res.status).toBe(200)
 
     const text = scopeSql()
-    // recipient branch OR widened branch
-    expect(text).toMatch(/"r"\."message_id" is not null and "r"\."deleted_at" is null and "r"\."archived_at" is null\) or \("m"\."visibility" = \$\d+ and/)
+    // recipient branch OR widened branch (non-draft public external conversation)
+    expect(text).toMatch(/"r"\."message_id" is not null and "r"\."deleted_at" is null and "r"\."archived_at" is null\) or \("m"\."is_draft" = \$\d+ and "m"\."visibility" = \$\d+ and/)
     // hub predicate: inbound + unassigned + channel-owner rule
     expect(text).toContain('"mcl"."direction" = $')
     expect(text).toContain('"ctm"."assigned_user_id" is null')

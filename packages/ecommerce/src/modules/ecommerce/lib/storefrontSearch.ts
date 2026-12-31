@@ -14,7 +14,11 @@ import { systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { CATALOG_PRODUCT_ENTITY_ID } from './constants'
 import { CatalogProductVariant } from '@open-mercato/core/modules/catalog/data/entities'
-import { scoreProductSearchRelevance } from '@open-mercato/core/modules/catalog/lib/productFilters'
+import {
+  CATALOG_PRODUCT_FILTER_JOINS,
+  scoreProductSearchRelevance,
+} from '@open-mercato/core/modules/catalog/lib/productFilters'
+import { PRODUCT_SEARCH_COLUMNS } from '@open-mercato/core/modules/catalog/lib/productSearch'
 import { compareCodeUnits } from '@open-mercato/core/modules/catalog/lib/productScopeKeys'
 import {
   ECOMMERCE_STOREFRONT_SUGGEST_MIN_QUERY_LENGTH,
@@ -101,6 +105,14 @@ export const STOREFRONT_SEARCH_BACKEND_ENV = 'OM_ECOMMERCE_STOREFRONT_SEARCH'
 /** `ILIKE` candidates read (title order) before relevance ranking picks the `limit` best. */
 export const STOREFRONT_SUGGEST_ILIKE_WINDOW = 100
 
+/**
+ * Public product fields anonymous storefront search is allowed to match against, kept identical
+ * to the Phase 1 `ILIKE` column list (`PRODUCT_SEARCH_COLUMNS`) so non-public attributes such as
+ * customs/compliance codes (`hs_code`, `cn_code`, ...) or custom fields cannot match or influence
+ * `partialMatch` on storefront suggestions (#13949).
+ */
+export const STOREFRONT_PRODUCT_SEARCH_FIELDS: readonly string[] = PRODUCT_SEARCH_COLUMNS
+
 const AUTO_ORDER: readonly StorefrontSearchBackend[] = ['tokens', 'vector']
 
 const logger = createLogger('ecommerce').child({ component: 'storefront-search' })
@@ -162,9 +174,10 @@ async function isAvailable(registry: StrategyRegistry, strategyId: string): Prom
 
 /**
  * The ranking backend for one search term (§8.2, D19). A search strategy qualifies only when it is
- * registered, available and declares `supportsIndexDocFilter` — the `tokens` strategy, and the
- * `vector` strategy over `pgvector`; `tokens` additionally needs search enabled and a term that
- * tokenizes (shorter than the minimum token length it does not). Anything else is `ILIKE`.
+ * registered, available, declares `supportsIndexDocFilter` and declares `supportsFieldFilter` — so
+ * both the buyer's assortment scope and the public product field allowlist are evaluated inside the
+ * ranking query; `tokens` additionally needs search enabled and a term that tokenizes (shorter than
+ * the minimum token length it does not). Anything else falls back to `ILIKE`.
  */
 export async function selectStorefrontSearchBackend(
   container: AwilixContainer,
@@ -178,7 +191,7 @@ export async function selectStorefrontSearchBackend(
   for (const backend of order) {
     if (backend === 'ilike') continue
     const strategy = registry.getStrategy(backend)
-    if (!strategy || strategy.supportsIndexDocFilter !== true) continue
+    if (!strategy || strategy.supportsIndexDocFilter !== true || strategy.supportsFieldFilter !== true) continue
     if (backend === 'tokens' && !tokensCanRank(term)) continue
     if (!(await isAvailable(registry, backend))) continue
     return { backend, strategy }
@@ -219,6 +232,7 @@ async function rankWithStrategy(
   term: string,
   limit: number,
 ): Promise<RankedProduct[]> {
+  if (strategy.supportsFieldFilter !== true) return []
   const { ctx } = runtime
   const accessRestrictions = await resolveStorefrontAccessRestrictions(runtime, strategy)
   if (!accessRestrictions) return []
@@ -226,6 +240,7 @@ async function rankWithStrategy(
     tenantId: ctx.tenantId,
     organizationId: ctx.organizationId,
     entityTypes: [CATALOG_PRODUCT_ENTITY_ID],
+    fields: STOREFRONT_PRODUCT_SEARCH_FIELDS,
     limit,
     indexDocFilter: buildStorefrontSearchIndexDocFilter(ctx),
     accessSubject: systemAccessSubject(ctx.tenantId, 'storefront'),
@@ -252,6 +267,7 @@ async function rankWithIlike(runtime: Runtime, term: string, limit: number): Pro
     tenantId: scope.tenantId,
     organizationId: scope.organizationId,
     withDeleted: scope.withDeleted,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     filters: composeStorefrontProductFilters(scope, clause),
     fields: ['id', 'title', 'sku'],
     sort: [{ field: 'title', dir: SortDir.Asc }],

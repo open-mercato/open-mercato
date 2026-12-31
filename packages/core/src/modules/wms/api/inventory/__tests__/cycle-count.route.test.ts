@@ -15,11 +15,13 @@ const runRouteMutationGuardsMock = jest.fn()
 const runCustomRouteAfterInterceptorsMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+const userHasAllFeaturesMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'commandBus') return { execute: (...args: unknown[]) => commandBusExecuteMock(...args) }
     if (name === 'em') return { fork: jest.fn() }
+    if (name === 'rbacService') return { userHasAllFeatures: (...args: unknown[]) => userHasAllFeaturesMock(...args) }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -82,6 +84,7 @@ function executedInput(): Record<string, unknown> {
 describe('POST /api/wms/inventory/cycle-count actor binding', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    userHasAllFeaturesMock.mockResolvedValue(true)
     getAuthFromRequestMock.mockResolvedValue({ sub: userId, tenantId, orgId: organizationId })
     resolveOrganizationScopeForRequestMock.mockResolvedValue({
       tenantId,

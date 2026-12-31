@@ -2,6 +2,7 @@ import {
   getRecipientUserIdsForFeature,
   getRecipientUserIdsForRole,
   getScopedNotificationRecipientUserIds,
+  resolveNotificationRecipientScope,
 } from '../lib/notificationRecipients'
 
 function createQuery(rows: unknown[] = []) {
@@ -80,5 +81,40 @@ describe('getScopedNotificationRecipientUserIds', () => {
     expect(roleAclQuery.where).toHaveBeenCalledWith('user_roles.deleted_at', 'is', null)
     expect(roleAclQuery.where).toHaveBeenCalledWith('roles.deleted_at', 'is', null)
     expect(roleAclQuery.where).toHaveBeenCalledWith('roles.tenant_id', '=', 'tenant-1')
+  })
+
+  it('keeps deactivated users in scope but excludes them from active recipients (#13980)', async () => {
+    const query = createQuery([
+      { user_id: 'user-active', is_confirmed: true },
+      { user_id: 'user-inactive', is_confirmed: false },
+    ])
+    const db = { selectFrom: jest.fn(() => query) }
+
+    await expect(resolveNotificationRecipientScope(db as never, 'tenant-1', null, ['user-active', 'user-inactive']))
+      .resolves.toEqual({ scopedUserIds: ['user-active', 'user-inactive'], activeUserIds: ['user-active'] })
+    expect(query.select).toHaveBeenCalledWith(['users.id as user_id', 'users.is_confirmed as is_confirmed'])
+
+    await expect(getScopedNotificationRecipientUserIds(db as never, 'tenant-1', null, ['user-active', 'user-inactive']))
+      .resolves.toEqual(['user-active'])
+  })
+
+  it('does not query when there are no explicit recipients', async () => {
+    const db = { selectFrom: jest.fn() }
+    await expect(resolveNotificationRecipientScope(db as never, 'tenant-1', null, []))
+      .resolves.toEqual({ scopedUserIds: [], activeUserIds: [] })
+    expect(db.selectFrom).not.toHaveBeenCalled()
+  })
+
+  it('requires an active account for role and feature fan-out recipients (#13980)', async () => {
+    const roleQuery = createQuery([])
+    await getRecipientUserIdsForRole({ selectFrom: jest.fn(() => roleQuery) } as never, 'tenant-1', 'role-1')
+    expect(roleQuery.where).toHaveBeenCalledWith('users.is_confirmed', '=', true)
+
+    const userAclQuery = createQuery([])
+    const roleAclQuery = createQuery([])
+    const db = { selectFrom: jest.fn((table: string) => table === 'user_acls' ? userAclQuery : roleAclQuery) }
+    await getRecipientUserIdsForFeature(db as never, 'tenant-1', 'documents.view')
+    expect(userAclQuery.where).toHaveBeenCalledWith('users.is_confirmed', '=', true)
+    expect(roleAclQuery.where).toHaveBeenCalledWith('users.is_confirmed', '=', true)
   })
 })

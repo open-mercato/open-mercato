@@ -15,6 +15,7 @@ export const IN_APP_CHANNEL = 'in_app'
 export const inAppDeliveryStrategy: NotificationDeliveryStrategy = {
   id: IN_APP_CHANNEL,
   defaultEnabled: true,
+  supports: () => false,
   deliver: () => {
     /* no-op: the row IS the in-app delivery; visibility is a read-layer concern */
   },

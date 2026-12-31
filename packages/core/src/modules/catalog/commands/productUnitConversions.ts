@@ -268,6 +268,7 @@ const createProductUnitConversionCommand: CommandHandler<
   { conversionId: string }
 > = {
   id: "catalog.product-unit-conversions.create",
+  replayAuthorization: { features: ["catalog.products.manage"] },
   async execute(rawInput, ctx) {
     const parsed = productUnitConversionCreateSchema.parse(rawInput);
     ensureTenantScope(ctx, parsed.tenantId);
@@ -392,12 +393,18 @@ const updateProductUnitConversionCommand: CommandHandler<
   { conversionId: string }
 > = {
   id: "catalog.product-unit-conversions.update",
+  replayAuthorization: { features: ["catalog.products.manage"] },
   async prepare(input, ctx) {
     const id = requireId(input, "Product unit conversion id is required");
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadConversionSnapshot(em, id);
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId);
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.tenantId,
+        translate("catalog.errors.conversionNotFound", "Catalog product unit conversion not found"),
+      );
       ensureOrganizationScope(ctx, snapshot.organizationId);
     }
     return snapshot ? { before: snapshot } : {};
@@ -425,7 +432,11 @@ const updateProductUnitConversionCommand: CommandHandler<
             translate("catalog.errors.productNotFound", "Catalog product not found"),
           )
         : record.product;
-    ensureTenantScope(ctx, record.tenantId);
+    ensureTenantScope(
+      ctx,
+      record.tenantId,
+      translate("catalog.errors.conversionNotFound", "Catalog product unit conversion not found"),
+    );
     ensureOrganizationScope(ctx, record.organizationId);
     ensureSameScope(product, record.organizationId, record.tenantId);
 
@@ -575,12 +586,18 @@ const deleteProductUnitConversionCommand: CommandHandler<
   { conversionId: string }
 > = {
   id: "catalog.product-unit-conversions.delete",
+  replayAuthorization: { features: ["catalog.products.manage"] },
   async prepare(input, ctx) {
     const id = requireId(input, "Product unit conversion id is required");
     const em = ctx.container.resolve("em") as EntityManager;
     const snapshot = await loadConversionSnapshot(em, id);
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId);
+      const { translate } = await resolveTranslations();
+      ensureTenantScope(
+        ctx,
+        snapshot.tenantId,
+        translate("catalog.errors.conversionNotFound", "Catalog product unit conversion not found"),
+      );
       ensureOrganizationScope(ctx, snapshot.organizationId);
     }
     return snapshot ? { before: snapshot } : {};
@@ -599,7 +616,11 @@ const deleteProductUnitConversionCommand: CommandHandler<
       throw new CrudHttpError(404, {
         error: translate("catalog.errors.conversionNotFound", "Catalog product unit conversion not found"),
       });
-    ensureTenantScope(ctx, record.tenantId);
+    ensureTenantScope(
+      ctx,
+      record.tenantId,
+      translate("catalog.errors.conversionNotFound", "Catalog product unit conversion not found"),
+    );
     ensureOrganizationScope(ctx, record.organizationId);
     await ensureDefaultSalesUnitIsNotRemoved(em, record, record.unitCode, false);
 

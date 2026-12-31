@@ -142,14 +142,14 @@ describe('staff.leave-requests.accept refuses a range that blocks no days', () =
     const request = makeLeaveRequest(utcDay('2026-06-20'), utcDay('2026-06-10'))
     mockFindOneWithDecryption.mockResolvedValue(request)
     const command = await loadAcceptCommand()
-    const { ctx, em, trx } = createCtx()
+    const { ctx, trx } = createCtx()
 
     const error = await captureError(() => command.execute({ id: LEAVE_REQUEST_ID }, ctx))
 
     expect(error.status).toBe(400)
     expect(error.body.error).toBe('staff.leaveRequests.errors.invalidDateRange')
     expect(error.body.fieldErrors).toEqual({ endDate: 'staff.leaveRequests.errors.invalidDateRange' })
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(trx.persist).not.toHaveBeenCalled()
     expect(trx.create).not.toHaveBeenCalled()
     expect(trx.flush).not.toHaveBeenCalled()
     expect(request.status).toBe('pending')
@@ -162,14 +162,15 @@ describe('staff.leave-requests.accept refuses a range that blocks no days', () =
     const request = makeLeaveRequest(new Date('invalid'), utcDay('2026-06-10'))
     mockFindOneWithDecryption.mockResolvedValue(request)
     const command = await loadAcceptCommand()
-    const { ctx, em, trx } = createCtx()
+    const { ctx, trx } = createCtx()
 
     const error = await captureError(() => command.execute({ id: LEAVE_REQUEST_ID }, ctx))
 
     expect(error.status).toBe(400)
     expect(error.body.error).toBe('staff.leaveRequests.errors.invalidDateRange')
-    expect(em.transactional).not.toHaveBeenCalled()
+    expect(trx.persist).not.toHaveBeenCalled()
     expect(trx.create).not.toHaveBeenCalled()
+    expect(trx.flush).not.toHaveBeenCalled()
     expect(request.status).toBe('pending')
   })
 

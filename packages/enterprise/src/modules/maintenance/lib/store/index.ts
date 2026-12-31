@@ -56,14 +56,42 @@ export async function waitForRedisReady(client: ConnectingRedis, timeoutMs: numb
   })
 }
 
-function loadRedisConstructor(): RedisConstructor {
-  const loaded = createRequire(`${process.cwd()}/package.json`)('ioredis') as {
-    default?: RedisConstructor
-    Redis?: RedisConstructor
-  } & RedisConstructor
-  const candidate = loaded.default ?? loaded.Redis ?? loaded
-  if (typeof candidate !== 'function') throw new Error('[internal] ioredis is not installed; it is required for OM_MAINTENANCE_STORE=redis')
-  return candidate
+export function extractRedisConstructor(loaded: unknown): RedisConstructor | null {
+  if (loaded && (typeof loaded === 'object' || typeof loaded === 'function')) {
+    const mod = loaded as { Redis?: unknown; default?: unknown }
+    if (typeof mod.Redis === 'function') return mod.Redis as RedisConstructor
+    if (mod.default && (typeof mod.default === 'object' || typeof mod.default === 'function') && mod.default !== loaded) {
+      const nested = mod.default as { Redis?: unknown; default?: unknown }
+      if (typeof nested.Redis === 'function') return nested.Redis as RedisConstructor
+      if (typeof nested.default === 'function') return nested.default as RedisConstructor
+    }
+    if (typeof mod.default === 'function') return mod.default as RedisConstructor
+  }
+  if (typeof loaded === 'function') return loaded as RedisConstructor
+  return null
+}
+
+async function loadRedisConstructor(): Promise<RedisConstructor> {
+  let lastError: unknown
+  try {
+    const required = createRequire(`${process.cwd()}/package.json`)('ioredis')
+    const candidate = extractRedisConstructor(required)
+    if (candidate) return candidate
+  } catch (error) {
+    lastError = error
+  }
+  try {
+    // Keep the static import literal so Next.js / @vercel/nft traces ioredis into standalone bundles.
+    const imported = await import('ioredis')
+    const candidate = extractRedisConstructor(imported)
+    if (candidate) return candidate
+  } catch (error) {
+    lastError = error
+  }
+  throw new Error(
+    '[internal] ioredis is not installed; it is required for OM_MAINTENANCE_STORE=redis',
+    lastError !== undefined ? { cause: lastError } : undefined,
+  )
 }
 
 export async function createMaintenanceStore(config: MaintenanceConfig, env: NodeJS.ProcessEnv = process.env): Promise<MaintenanceStateStore> {
@@ -71,7 +99,7 @@ export async function createMaintenanceStore(config: MaintenanceConfig, env: Nod
   const useRedis = config.storeKind === 'redis' || (config.storeKind === 'auto' && !!redisUrl)
   if (!useRedis) return createFileMaintenanceStore(config.stateDir)
   if (!redisUrl) throw new Error('[internal] OM_MAINTENANCE_STORE=redis requires REDIS_URL (or MAINTENANCE_REDIS_URL)')
-  const Redis = loadRedisConstructor()
+  const Redis = await loadRedisConstructor()
   const client = new Redis({
     ...parseRedisUrl(redisUrl),
     protocol: REDIS_WIRE_PROTOCOL,

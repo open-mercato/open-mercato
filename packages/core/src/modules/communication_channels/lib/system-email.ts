@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import type { ResolvedEmailPayload } from '@open-mercato/shared/lib/email/send'
+import { EmailSendError, type EmailSendResult, type ResolvedEmailPayload } from '@open-mercato/shared/lib/email/send'
+import { classifyOutboundError } from './error-classification'
 import { normalizeEnvString } from '@open-mercato/shared/lib/email/config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -275,6 +276,11 @@ function resolveOutboundFromAddress(
   return typeof configured === 'string' && configured.trim().length > 0 ? configured : payload.from
 }
 
+function rejectedAddressKeys(value: unknown): Set<string> {
+  if (!Array.isArray(value)) return new Set()
+  return new Set(value.filter((entry): entry is string => typeof entry === 'string').map((address) => address.toLowerCase()))
+}
+
 /**
  * Send one system email now through the resolved provider. `body` is passed when the email was
  * rendered earlier (queued delivery); otherwise it is rendered here, after channel resolution.
@@ -283,7 +289,7 @@ export async function deliverSystemEmail(
   container: AppContainer,
   payload: ResolvedEmailPayload,
   preparedBody?: SystemEmailBody,
-): Promise<{ providerKey: string }> {
+): Promise<{ providerKey: string; externalMessageId?: string; result: EmailSendResult }> {
   const em = (container.resolve('em') as EntityManager).fork()
   const { channel, hasTenantChannel } = await resolveSystemEmailChannel(em, payload)
   const registry = container.resolve('channelAdapterRegistry') as ChannelAdapterRegistry
@@ -303,7 +309,7 @@ export async function deliverSystemEmail(
     body: body.body,
     bodyFormat: body.bodyFormat,
     channelMetadata: {
-      to: payload.to,
+      to: payload.recipients ?? payload.to,
       subject: payload.subject,
       from: resolveOutboundFromAddress(payload, credentials),
       replyTo: payload.replyTo,
@@ -318,30 +324,82 @@ export async function deliverSystemEmail(
     },
   })
 
-  const sendResult = await adapter.sendMessage({
-    content: converted.content,
-    credentials,
-    scope: {
-      tenantId: payload.tenantId ?? 'system',
-      organizationId: payload.organizationId ?? payload.tenantId ?? 'system',
-    },
-    metadata: converted.metadata,
-  })
-
-  if (sendResult.status === 'failed') {
-    throw new Error(sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${channel.providerKey}`)
+  let sendResult: Awaited<ReturnType<typeof adapter.sendMessage>>
+  try {
+    sendResult = await adapter.sendMessage({
+      content: converted.content,
+      credentials,
+      scope: {
+        tenantId: payload.tenantId ?? 'system',
+        organizationId: payload.organizationId ?? payload.tenantId ?? 'system',
+      },
+      metadata: converted.metadata,
+    })
+  } catch (sendError) {
+    const classification = classifyOutboundError(sendError)
+    throw new EmailSendError(classification.message, { transient: classification.transient })
   }
-  return { providerKey: channel.providerKey }
+
+  const providerKey = channel.providerKey
+  const externalMessageId = sendResult.externalMessageId?.trim() || undefined
+  const deliveryMeta = {
+    status: 'sent' as const,
+    providerKey,
+    ...(externalMessageId ? { externalMessageId } : {}),
+  }
+  const recipients = payload.recipients ?? [payload.to]
+  if (sendResult.status !== 'failed') {
+    return {
+      providerKey,
+      ...(externalMessageId ? { externalMessageId } : {}),
+      result: { accepted: recipients, rejected: [], ...deliveryMeta },
+    }
+  }
+
+  const error = sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${providerKey}`
+  const rejectedKeys = rejectedAddressKeys(sendResult.metadata?.rejected)
+  const temporary = rejectedAddressKeys(sendResult.metadata?.rejectedTransient)
+  const accepted = recipients.filter((address) => !rejectedKeys.has(address.toLowerCase()))
+  const rejected = recipients
+    .filter((address) => rejectedKeys.has(address.toLowerCase()))
+    .map((address) => ({
+      address,
+      error,
+      ...(temporary.has(address.toLowerCase()) ? { transient: true, retryAt: sendResult.retryAt } : {}),
+    }))
+  if (rejected.length === 0 || accepted.length === 0) {
+    throw new EmailSendError(error, {
+      transient: sendResult.transient ?? classifyOutboundError(new Error(error)).transient,
+      retryAt: sendResult.retryAt,
+      ...(rejected.length ? { rejected } : {}),
+    })
+  }
+  return {
+    providerKey,
+    ...(externalMessageId ? { externalMessageId } : {}),
+    result: {
+      accepted,
+      rejected,
+      ...(sendResult.retryAt ? { retryAt: sendResult.retryAt } : {}),
+      ...deliveryMeta,
+    },
+  }
 }
 
+/**
+ * Send (or queue) one system email and report what happened, so the caller can link later
+ * delivery-status events (`communication_channels.message.delivery_status`) to it: a synchronous send
+ * returns the provider's message id, a queued one returns the `SystemEmailDelivery` row id.
+ */
 export async function sendSystemEmail(
   container: AppContainer,
   payload: ResolvedEmailPayload,
-): Promise<void> {
+): Promise<EmailSendResult> {
   if (resolveSystemEmailDeliveryMode(payload) === 'queued') {
     const body = await prepareSystemEmailBody(payload)
-    await enqueueSystemEmailDelivery(container, payload, body)
-    return
+    const deliveryId = await enqueueSystemEmailDelivery(container, payload, body)
+    return { accepted: [payload.to], rejected: [], status: 'queued', deliveryId }
   }
-  await deliverSystemEmail(container, payload)
+  const { result } = await deliverSystemEmail(container, payload)
+  return result
 }

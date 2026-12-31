@@ -34,6 +34,7 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { EcommerceStore, EcommerceStoreChannelBinding, EcommerceStoreDomainBinding } from '../../../data/entities'
 import { eventsConfig } from '../../../events'
 import { createFakeEm, uniqueViolation } from '../../__tests__/fakeEm'
+import { ecommerceStoreSettingsSchema } from '../../../data/validators'
 
 type RawInput = Record<string, unknown>
 type StoreCrudOptions = CrudFactoryOptions<RawInput, RawInput, Record<string, unknown>>
@@ -271,6 +272,46 @@ describe('ecommerce store CRUD route', () => {
       expect(data).toMatchObject({ isPrimary: false, tenantId: TENANT_ID, organizationId: ORG_ID, status: 'draft' })
     })
 
+    it('resolves a create-time MoneyInput flat rate in beforeCreate and inserts it as a MoneySnapshot', async () => {
+      const { em } = createFakeEm()
+      const currencyPrecisionService = {
+        getCurrency: async ({ code }: { code: string }) => (code === 'EUR' ? { code, decimalPlaces: 2, symbol: null } : null),
+        getDecimalPlaces: async ({ code }: { code: string }) => (code === 'EUR' ? 2 : null),
+      }
+      const ctx = createCtx(em, { currencyPrecisionService })
+      const input = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '4.50', currencyCode: 'EUR' }, taxRate: '23' } } }
+
+      await opts.hooks!.beforeCreate!(input, ctx)
+      const rebuiltByGuard = { ...input }
+      const data = opts.create!.mapToEntity(rebuiltByGuard, ctx)
+
+      expect(data.settings).toMatchObject({
+        shipping: { flatRate: { amount: '4.5', currencyCode: 'EUR', currencyDecimalPlaces: 2 }, taxRate: '23' },
+      })
+    })
+
+    it('never inserts a flat rate that changed after beforeCreate resolved it', async () => {
+      const { em } = createFakeEm()
+      const currencyPrecisionService = {
+        getCurrency: async ({ code }: { code: string }) => (code === 'EUR' ? { code, decimalPlaces: 2, symbol: null } : null),
+        getDecimalPlaces: async ({ code }: { code: string }) => (code === 'EUR' ? 2 : null),
+      }
+      const ctx = createCtx(em, { currencyPrecisionService })
+      const input = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '4.50', currencyCode: 'EUR' } } } }
+
+      await opts.hooks!.beforeCreate!(input, ctx)
+      const rewritten = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '0.01', currencyCode: 'EUR' } } } }
+
+      expect(() => opts.create!.mapToEntity(rewritten, ctx)).toThrow('[internal]')
+    })
+
+    it('never inserts a flat rate that beforeCreate did not resolve', () => {
+      const { em } = createFakeEm()
+      const input = { ...validCreateInput, settings: { shipping: { flatRate: { amount: '4.50', currencyCode: 'EUR', currencyDecimalPlaces: 2 } } } }
+
+      expect(() => opts.create!.mapToEntity(input, createCtx(em))).toThrow('[internal]')
+    })
+
     it('promotes a requested primary after the insert, clearing the previous primary of the organization', async () => {
       const previous = makeStore({ id: OTHER_STORE_ID, isPrimary: true })
       const { em, calls } = createFakeEm({ findRows: () => [previous] })
@@ -351,6 +392,107 @@ describe('ecommerce store CRUD route', () => {
         seo: { siteName: 'Main shop' },
       })
       expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    const DECIMAL_PLACES: Record<string, number> = { EUR: 2, USD: 2, KWD: 3 }
+    const currencyServices = {
+      currencyPrecisionService: {
+        getCurrency: async ({ code }: { code: string }) =>
+          code in DECIMAL_PLACES ? { code, decimalPlaces: DECIMAL_PLACES[code], symbol: null } : null,
+        getDecimalPlaces: async ({ code }: { code: string }) => DECIMAL_PLACES[code] ?? null,
+      },
+    }
+    const usdSnapshot = { amount: '5', currencyCode: 'USD', currencyDecimalPlaces: 2 }
+
+    it('keeps a stored settings.shipping when the patch carries only contact', async () => {
+      const { em } = createFakeEm()
+      const stored = { flatRate: usdSnapshot, taxRate: '23' }
+      const store = makeStore({ settings: { ...makeStore().settings, shipping: stored } })
+
+      await opts.update!.applyToEntity(
+        store,
+        { id: STORE_ID, settings: { contact: { email: 'orders@example.com' } } },
+        createCtx(em, currencyServices),
+      )
+
+      expect(store.settings.shipping).toEqual(stored)
+      expect(store.settings.contact).toEqual({ email: 'orders@example.com' })
+    })
+
+    it('resolves a MoneyInput flat rate and stores it as a MoneySnapshot, replacing the whole settings.shipping', async () => {
+      const { em } = createFakeEm()
+      const store = makeStore({ settings: { ...makeStore().settings, shipping: { flatRate: usdSnapshot, taxRate: '23' } } })
+
+      await opts.update!.applyToEntity(
+        store,
+        { id: STORE_ID, settings: { shipping: { flatRate: { amount: '9.990', currencyCode: 'eur' } } } },
+        createCtx(em, currencyServices),
+      )
+
+      expect(store.settings.shipping).toEqual({ flatRate: { amount: '9.99', currencyCode: 'EUR', currencyDecimalPlaces: 2 } })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('ignores a client-sent currencyDecimalPlaces and stores the tenant currency precision', async () => {
+      const { em } = createFakeEm()
+      const store = makeStore()
+
+      await opts.update!.applyToEntity(
+        store,
+        { id: STORE_ID, settings: { shipping: { flatRate: { amount: '1.5', currencyCode: 'KWD', currencyDecimalPlaces: 0 } } } },
+        createCtx(em, currencyServices),
+      )
+
+      expect(store.settings.shipping).toEqual({ flatRate: { amount: '1.5', currencyCode: 'KWD', currencyDecimalPlaces: 3 } })
+    })
+
+    it('stores a cleared flat rate without resolving a currency', async () => {
+      const { em } = createFakeEm()
+      const store = makeStore({ settings: { ...makeStore().settings, shipping: { flatRate: usdSnapshot } } })
+
+      await opts.update!.applyToEntity(store, { id: STORE_ID, settings: { shipping: { flatRate: null, taxRate: '8' } } }, createCtx(em))
+
+      expect(store.settings.shipping).toEqual({ flatRate: null, taxRate: '8' })
+    })
+
+    it('adds no shipping key when neither the stored settings nor the patch carry one', async () => {
+      const { em } = createFakeEm()
+      const store = makeStore()
+
+      await opts.update!.applyToEntity(store, { id: STORE_ID, settings: { seo: { siteName: 'Main shop' } } }, createCtx(em))
+
+      expect(store.settings).not.toHaveProperty('shipping')
+    })
+
+    it.each([
+      ['a JSON number amount', { flatRate: { amount: 9.99, currencyCode: 'EUR' } }],
+      ['a negative amount', { flatRate: { amount: '-1.00', currencyCode: 'EUR' } }],
+      ['a four-letter currency', { flatRate: { amount: '9.99', currencyCode: 'EURO' } }],
+      ['a tax rate above 100', { taxRate: '101' }],
+      ['an unknown key', { carriers: ['inpost'] }],
+    ])('refuses settings.shipping with %s', async (_label, shipping) => {
+      const { em } = createFakeEm()
+      const store = makeStore()
+
+      await expect(
+        opts.update!.applyToEntity(store, { id: STORE_ID, settings: { shipping } }, createCtx(em, currencyServices)),
+      ).rejects.toMatchObject({ name: 'ZodError' })
+      expect(store.settings).not.toHaveProperty('shipping')
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['a currency the organization does not have', { amount: '9.99', currencyCode: 'GBP' }],
+      ['more decimal places than the currency allows', { amount: '9.999', currencyCode: 'EUR' }],
+    ])('answers 400 on settings.shipping.flatRate with %s', async (_label, flatRate) => {
+      const { em } = createFakeEm()
+      const store = makeStore()
+
+      await expect(
+        opts.update!.applyToEntity(store, { id: STORE_ID, settings: { shipping: { flatRate } } }, createCtx(em, currencyServices)),
+      ).rejects.toMatchObject({ status: 400, body: { fieldErrors: { 'settings.shipping.flatRate': expect.any(String) } } })
+      expect(store.settings).not.toHaveProperty('shipping')
+      expect(em.flush).not.toHaveBeenCalled()
     })
 
     it('switches the primary store: clears the previous one in the same write and announces it after commit', async () => {
@@ -612,5 +754,40 @@ describe('ecommerce store CRUD route', () => {
       )
       expect(dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('ecommerce store settings shipping key', () => {
+  const storedWithoutShipping = {
+    branding: {},
+    contact: { email: 'shop@example.com' },
+    display: { priceDisplayModeDefault: 'gross', enableSearch: true },
+    seo: {},
+  }
+
+  it('parses a stored row without shipping unchanged and adds no key', () => {
+    const parsed = ecommerceStoreSettingsSchema.parse(storedWithoutShipping)
+
+    expect(parsed).toEqual(storedWithoutShipping)
+    expect(parsed).not.toHaveProperty('shipping')
+  })
+
+  it('parses a stored shipping object with a MoneySnapshot flat rate and a tax rate', () => {
+    const flatRate = { amount: '9.99', currencyCode: 'EUR', currencyDecimalPlaces: 2 }
+    const parsed = ecommerceStoreSettingsSchema.parse({ ...storedWithoutShipping, shipping: { flatRate, taxRate: '23' } })
+
+    expect(parsed.shipping).toEqual({ flatRate, taxRate: '23' })
+  })
+
+  it('refuses a stored flat rate that is not a MoneySnapshot', () => {
+    const shipping = { flatRate: { amount: '9.99', currencyCode: 'EUR' } }
+
+    expect(ecommerceStoreSettingsSchema.safeParse({ ...storedWithoutShipping, shipping }).success).toBe(false)
+  })
+
+  it('accepts a null flat rate and a null tax rate', () => {
+    const parsed = ecommerceStoreSettingsSchema.parse({ ...storedWithoutShipping, shipping: { flatRate: null, taxRate: null } })
+
+    expect(parsed.shipping).toEqual({ flatRate: null, taxRate: null })
   })
 })

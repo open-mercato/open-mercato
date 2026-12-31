@@ -1,8 +1,22 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeOkErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { isMfaPendingJwtPayload, signJwt, verifyJwt } from '@open-mercato/shared/lib/auth/jwt'
+import {
+  STAFF_AUTH_COOKIE_NAME,
+  STAFF_SESSION_COOKIE_NAME,
+  buildClearSessionCookieOptions,
+  buildSessionCookieOptions,
+  getStaffAuthCookieName,
+  getStaffSessionCookieName,
+  readUniqueSessionCookieFromHeader,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { refreshSessionRequestSchema } from '@open-mercato/core/modules/auth/data/validators'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
@@ -26,26 +40,20 @@ const refreshIpRateLimitConfig = readEndpointRateLimitConfig('REFRESH_IP', {
   points: 60, duration: 60, blockDuration: 60, keyPrefix: 'refresh-ip',
 })
 
-function parseCookie(req: Request, name: string): string | null {
-  const cookie = req.headers.get('cookie') || ''
-  const m = cookie.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'))
-  if (!m) return null
-  try {
-    return decodeURIComponent(m[1])
-  } catch {
-    return null
-  }
-}
-
 // Both handlers are `requireAuth: false`, so the dispatcher's MFA-pending gate never inspects
 // this route's caller. Minting a full staff JWT for a browser that is still holding a provisional
 // `mfa_pending` token would hand it the access the outstanding second factor is meant to withhold,
 // so the pending credential is checked here directly. `refreshFromSessionToken` itself has no MFA
-// awareness — it validates only the token hash and expiry.
-function carriesMfaPendingToken(req: Request): boolean {
+// awareness — it validates only the token hash and expiry. Duplicate auth cookies are rejected too
+// so an ambiguous cookie header cannot bypass the check.
+function carriesDisallowedAuthToken(req: Request): boolean {
   const authHeader = (req.headers.get('authorization') || '').trim()
   const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : null
-  const token = bearer || parseCookie(req, 'auth_token')
+  const authRead = bearer
+    ? null
+    : readUniqueSessionCookieFromHeader(req.headers.get('cookie'), STAFF_AUTH_COOKIE_NAME, { decodeFallback: 'null' })
+  if (authRead?.status === 'duplicate') return true
+  const token = bearer || (authRead?.status === 'present' ? authRead.value : null)
   if (!token) return false
   try {
     return isMfaPendingJwtPayload(verifyJwt(token))
@@ -113,21 +121,22 @@ function buildStaffJwtClaims({ user, roles, session }: RefreshedSession) {
   }
 }
 
+const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 60 * 60 * 8
+
+function resolveRefreshAccessTokenTtlSeconds(ctx: RefreshedSession): number {
+  const expiresAt = ctx.session?.expiresAt
+  if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) {
+    return DEFAULT_ACCESS_TOKEN_TTL_SECONDS
+  }
+  const remainingSeconds = Math.floor((expiresAt.getTime() - Date.now()) / 1000)
+  if (remainingSeconds <= 0) return 0
+  return Math.min(DEFAULT_ACCESS_TOKEN_TTL_SECONDS, remainingSeconds)
+}
+
 function clearStaffAuthCookies(response: NextResponse) {
-  response.cookies.set('auth_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
-  response.cookies.set('session_token', '', {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 0,
-  })
+  const clearOptions = buildClearSessionCookieOptions()
+  response.cookies.set(getStaffAuthCookieName(), '', clearOptions)
+  response.cookies.set(getStaffSessionCookieName(), '', clearOptions)
   return response
 }
 
@@ -135,12 +144,13 @@ export async function GET(req: Request) {
   const url = new URL(req.url)
   const baseUrl = resolveTrustedRedirectBase(req) ?? url.origin
   const redirectTo = sanitizeRedirectPath(url.searchParams.get('redirect'), baseUrl, '/')
-  if (carriesMfaPendingToken(req)) {
+  if (carriesDisallowedAuthToken(req)) {
     return clearStaffAuthCookies(
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
     )
   }
-  const token = parseCookie(req, 'session_token')
+  const sessionRead = readUniqueSessionCookieFromHeader(req.headers.get('cookie'), STAFF_SESSION_COOKIE_NAME, { decodeFallback: 'null' })
+  const token = sessionRead.status === 'present' ? sessionRead.value : null
   if (!token) {
     return clearStaffAuthCookies(
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
@@ -158,9 +168,15 @@ export async function GET(req: Request) {
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
     )
   }
-  const jwt = signJwt(buildStaffJwtClaims(ctx))
+  const ttlSeconds = resolveRefreshAccessTokenTtlSeconds(ctx)
+  if (ttlSeconds <= 0) {
+    return clearStaffAuthCookies(
+      buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
+    )
+  }
+  const jwt = signJwt(buildStaffJwtClaims(ctx), undefined, ttlSeconds)
   const res = buildSafeRedirectResponse(req, redirectTo)
-  res.cookies.set('auth_token', jwt, { httpOnly: true, path: '/', sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 60 * 60 * 8 })
+  res.cookies.set(getStaffAuthCookieName(), jwt, buildSessionCookieOptions({ maxAge: ttlSeconds }))
   return res
 }
 
@@ -172,12 +188,13 @@ export async function POST(req: Request) {
   let token: string | null = null
 
   try {
-    const body = await req.json()
+    const body = await readPublicRequestJson(req)
     const parsed = refreshSessionRequestSchema.safeParse(body)
     if (parsed.success) {
       token = parsed.data.refreshToken
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ ok: false, error: 'payload_too_large' }, { status: 413 })
     // Invalid JSON
   }
 
@@ -189,7 +206,7 @@ export async function POST(req: Request) {
   })
   if (rateLimitError) return rateLimitError
 
-  if (carriesMfaPendingToken(req)) {
+  if (carriesDisallowedAuthToken(req)) {
     return clearStaffAuthCookies(
       NextResponse.json({
         ok: false,
@@ -225,21 +242,29 @@ export async function POST(req: Request) {
     )
   }
 
-  const jwt = signJwt(buildStaffJwtClaims(ctx))
+  const ttlSeconds = resolveRefreshAccessTokenTtlSeconds(ctx)
+  if (ttlSeconds <= 0) {
+    return clearStaffAuthCookies(
+      NextResponse.json({
+        ok: false,
+        error: translate('auth.session.refresh.errors.invalidToken', 'Invalid or expired refresh token'),
+      }, { status: 401 })
+    )
+  }
+
+  const jwt = signJwt(buildStaffJwtClaims(ctx), undefined, ttlSeconds)
 
   const res = NextResponse.json({
     ok: true,
     accessToken: jwt,
-    expiresIn: 60 * 60 * 8,
+    expiresIn: ttlSeconds,
   })
 
-  res.cookies.set('auth_token', jwt, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 60 * 60 * 8,
-  })
+  res.cookies.set(
+    getStaffAuthCookieName(),
+    jwt,
+    buildSessionCookieOptions({ maxAge: ttlSeconds }),
+  )
 
   return res
 }
@@ -284,6 +309,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 200, description: 'New access token issued', schema: refreshSuccessSchema },
       ],
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
         { status: 400, description: 'Missing refresh token', schema: refreshErrorSchema },
         { status: 401, description: 'Invalid or expired token', schema: refreshErrorSchema },
         { status: 403, description: 'Request was submitted cross-site', schema: refreshErrorSchema },

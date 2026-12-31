@@ -19,15 +19,26 @@
 export type ScopedResolveContainer = {
   resolve: <T = unknown>(name: string) => T
   register: (registrations: Record<string, unknown>) => void
+  hasRegistration?: (name: string) => boolean
 }
 
 function isAwilixLikeResolver(value: unknown): value is { resolve: (container?: unknown) => unknown } {
   return Boolean(value && typeof value === 'object' && typeof (value as { resolve?: unknown }).resolve === 'function')
 }
 
-export function buildScopedContainerFromResolve(resolve: <T = unknown>(name: string) => T): ScopedResolveContainer {
+export function buildScopedContainerFromResolve(
+  resolve: <T = unknown>(name: string) => T,
+  hasRegistration?: (name: string) => boolean,
+): ScopedResolveContainer & { hasRegistration: (name: string) => boolean } {
   const overrides = new Map<string, unknown>()
-  const scoped: ScopedResolveContainer = {
+  const scoped: ScopedResolveContainer & { hasRegistration: (name: string) => boolean } = {
+    hasRegistration: (name) => {
+      if (overrides.has(name)) return true
+      if (typeof hasRegistration !== 'function') throw new Error('[internal] Scoped resolver registration membership is unavailable')
+      const registered = hasRegistration(name)
+      if (typeof registered !== 'boolean') throw new Error('[internal] Scoped resolver registration membership is invalid')
+      return registered
+    },
     resolve: <T = unknown>(name: string): T => {
       if (overrides.has(name)) {
         const entry = overrides.get(name)

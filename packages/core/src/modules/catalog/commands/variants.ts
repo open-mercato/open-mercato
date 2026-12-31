@@ -639,6 +639,7 @@ async function aggregateVariantMediaToProduct(
 
 const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: string; previousDefaultVariantId?: string | null }> = {
   id: 'catalog.variants.create',
+  replayAuthorization: { features: ['catalog.variants.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(variantCreateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -768,7 +769,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
     const after = payload?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const record = await em.findOne(CatalogProductVariant, { id: after.id })
+    const record = await findOneWithDecryption(em, CatalogProductVariant, { id: after.id, ...commandScopeWhere(ctx) })
     if (!record) return
     ensureTenantScope(ctx, record.tenantId)
     ensureOrganizationScope(ctx, record.organizationId)
@@ -782,11 +783,12 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
           const locked = await findOneWithDecryption(
             em,
             CatalogProductVariant,
-            { id: record.id },
+            { id: record.id, ...variantScope },
             { lockMode: LockMode.PESSIMISTIC_WRITE },
             variantScope,
           )
           if (!locked) return
+          await assertCatalogDeletionStockSafe(ctx, em, 'variant', variantScope, [locked.id])
           variantLocked = true
           priceSnapshots = await loadVariantPriceSnapshots(em.fork({ keepTransactionContext: true }), record.id, variantScope, true)
           await deleteLockedVariantPrices(em, record.id, variantScope, priceSnapshots)
@@ -897,6 +899,7 @@ const createVariantCommand: CommandHandler<VariantCreateInput, { variantId: stri
 
 const updateVariantCommand: CommandHandler<VariantUpdateInput, { variantId: string; previousDefaultVariantId?: string | null }> = {
   id: 'catalog.variants.update',
+  replayAuthorization: { features: ['catalog.variants.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Variant id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1141,6 +1144,7 @@ const deleteVariantCommand: CommandHandler<
   { variantId: string }
 > = {
   id: 'catalog.variants.delete',
+  replayAuthorization: { features: ['catalog.variants.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Variant id is required')

@@ -95,11 +95,11 @@ export async function evaluate({ prAuthor, listFiles, listCommits, getCommitFile
   const violations: Violation[] = []
 
   for (const commit of commits) {
-    const commitFiles = await getCommitFiles(commit.sha)
-    const enterpriseFiles = commitFiles.filter((f) => isEnterprisePath(f))
-    if (enterpriseFiles.length === 0) continue
     if (commit.authorType === 'Bot') continue
     if (isAllowedLogin(commit.authorLogin, allowedLogins)) continue
+    const commitFiles = await getCommitFiles(commit.sha)
+    const enterpriseFiles = commitFiles.filter((filePath) => isEnterprisePath(filePath))
+    if (enterpriseFiles.length === 0) continue
 
     violations.push({
       sha: commit.sha,

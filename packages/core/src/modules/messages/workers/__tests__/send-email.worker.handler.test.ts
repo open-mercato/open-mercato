@@ -7,6 +7,11 @@ const getMessageEmailAttachmentsMock = jest.fn()
 const sendMessageEmailToRecipientMock = jest.fn(async () => {})
 const sendMessageEmailToExternalMock = jest.fn(async () => {})
 const reportTelemetryErrorMock = jest.fn()
+const enqueueMock = jest.fn()
+
+jest.mock('@open-mercato/queue', () => ({
+  createQueue: () => ({ enqueue: enqueueMock }),
+}))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: reportTelemetryErrorMock }),
@@ -72,7 +77,7 @@ describe('messages send-email worker handler', () => {
         return null
       }),
       find: jest.fn(async () => []),
-      nativeUpdate: jest.fn(async () => nativeUpdateResults.shift() ?? 0),
+      nativeUpdate: jest.fn(async (_entity: unknown, _where: unknown, _data: unknown) => nativeUpdateResults.shift() ?? 0),
       fork: jest.fn(),
     }
 
@@ -92,6 +97,74 @@ describe('messages send-email worker handler', () => {
 
     return { emFork, ctx, attachmentService }
   }
+
+  const recipientPayload = {
+    type: 'recipient' as const,
+    messageId: 'message-1',
+    recipientUserId: 'recipient-1',
+    tenantId: 'tenant-1',
+    organizationId: 'org-1',
+  }
+
+  it('releases the claim after a failed recipient lookup and confirms only the successful retry', async () => {
+    const { ctx, emFork } = createWorkerContext({ nativeUpdateResults: [1, 1, 1, 1] })
+    findOneWithDecryptionMock
+      .mockResolvedValueOnce(baseMessage)
+      .mockResolvedValueOnce({ id: 'sender-1', email: 'sender@example.com' })
+      .mockRejectedValueOnce(new Error('lookup unavailable'))
+
+    const job = { payload: recipientPayload } as never
+    await expect(handle(job, ctx as never)).rejects.toThrow('lookup unavailable')
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+    expect(emFork.nativeUpdate).toHaveBeenNthCalledWith(
+      1, MessageRecipient, expect.anything(),
+      expect.objectContaining({ emailClaimedAt: expect.any(Date) }),
+    )
+    expect(emFork.nativeUpdate.mock.calls[0][2]).not.toHaveProperty('emailSentAt')
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      MessageRecipient,
+      expect.objectContaining({ emailClaimedAt: expect.any(Date), emailSentAt: null }),
+      expect.objectContaining({ emailClaimedAt: null, emailSentAt: null }),
+    )
+
+    await handle(job, ctx as never)
+    expect(sendMessageEmailToRecipientMock).toHaveBeenCalledTimes(1)
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      MessageRecipient,
+      expect.objectContaining({ emailClaimedAt: expect.any(Date), emailSentAt: null }),
+      { emailClaimedAt: null, emailSentAt: expect.any(Date) },
+    )
+    expect(emFork.nativeUpdate.mock.invocationCallOrder[3]).toBeGreaterThan(sendMessageEmailToRecipientMock.mock.invocationCallOrder[0])
+  })
+
+  it('delays early redelivery until an abandoned claim expires and lets only one worker reacquire it', async () => {
+    jest.useFakeTimers()
+    try {
+      const emailClaimedAt = new Date()
+      const { ctx, emFork } = createWorkerContext({
+        recipient: { ...recipientPayload, emailSentAt: null, emailClaimedAt },
+        nativeUpdateResults: [0, 1, 0, 1],
+      })
+      const job = { payload: recipientPayload } as never
+      await handle(job, ctx as never)
+      expect(enqueueMock).toHaveBeenCalledWith(recipientPayload, { delayMs: 15 * 60_000 + 1000 })
+      expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+
+      jest.advanceTimersByTime(15 * 60_000)
+      await Promise.all([handle(job, ctx as never), handle(job, ctx as never)])
+      expect(emFork.nativeUpdate).toHaveBeenNthCalledWith(
+        2, MessageRecipient,
+        expect.objectContaining({
+          emailSentAt: null,
+          $or: [{ emailClaimedAt: null }, { emailClaimedAt: { $lte: emailClaimedAt } }],
+        }),
+        expect.objectContaining({ emailClaimedAt: new Date() }),
+      )
+      expect(sendMessageEmailToRecipientMock).toHaveBeenCalledTimes(1)
+    } finally {
+      jest.useRealTimers()
+    }
+  })
 
   it('skips when message does not exist', async () => {
     findOneWithDecryptionMock.mockResolvedValue(null)
@@ -341,6 +414,84 @@ describe('messages send-email worker handler', () => {
 
     expect(sendMessageEmailToExternalMock).toHaveBeenCalledTimes(1)
     expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+  })
+
+  it('queries an active sender (isConfirmed: true) and refuses external delivery for a deactivated sender', async () => {
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: string; isConfirmed?: boolean }) => {
+      if (entity === Message) return baseMessage
+      if (entity === User && where.id === 'sender-1') {
+        return where.isConfirmed === true ? null : { id: 'sender-1', name: 'Sender', email: 'sender@example.com', isConfirmed: false }
+      }
+      return null
+    })
+    const { ctx, emFork } = createWorkerContext({ hasEmail: true, nativeUpdateResults: [1, 1] })
+
+    await handle(
+      {
+        payload: {
+          type: 'external',
+          messageId: 'message-1',
+          email: 'outside@example.com',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      } as never,
+      ctx as never,
+    )
+
+    expect(findOneWithDecryptionMock).toHaveBeenCalledWith(
+      emFork,
+      User,
+      { id: 'sender-1', tenantId: 'tenant-1', deletedAt: null, isConfirmed: true },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      Message,
+      expect.any(Object),
+      expect.objectContaining({ externalEmailSentAt: null, externalEmailError: expect.any(String) }),
+    )
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'messages', code: 'messages.external_email_failed' },
+    )
+  })
+
+  it('refuses recipient delivery when the sender is deactivated (isConfirmed: false)', async () => {
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: { id?: string }) => {
+      if (entity === Message) return baseMessage
+      if (entity === User && where.id === 'sender-1') {
+        return { id: 'sender-1', name: 'Sender', email: 'sender@example.com', isConfirmed: false }
+      }
+      if (entity === User && where.id === 'recipient-1') return { id: 'recipient-1', email: 'recipient@example.com' }
+      return null
+    })
+    const { ctx, emFork } = createWorkerContext({ hasEmail: true, nativeUpdateResults: [1, 1] })
+
+    await handle(
+      {
+        payload: {
+          type: 'recipient',
+          messageId: 'message-1',
+          recipientUserId: 'recipient-1',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+        },
+      } as never,
+      ctx as never,
+    )
+
+    expect(sendMessageEmailToRecipientMock).not.toHaveBeenCalled()
+    expect(emFork.nativeUpdate).toHaveBeenLastCalledWith(
+      MessageRecipient,
+      expect.any(Object),
+      expect.objectContaining({ emailSentAt: null, emailError: expect.any(String) }),
+    )
+    expect(reportTelemetryErrorMock).toHaveBeenCalledWith(
+      expect.any(Error),
+      { module: 'messages', code: 'messages.recipient_email_failed' },
+    )
   })
 
   it('skips external delivery when claim cannot be obtained', async () => {

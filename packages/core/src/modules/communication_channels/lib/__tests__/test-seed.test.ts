@@ -12,6 +12,7 @@ import {
   TEST_SEED_FAIL_TRANSIENT_ONCE_MARKER,
   TEST_SEED_PROVIDER_KEY,
   clearTestSeedCapturedMessages,
+  createTestSeedPlatformMessage,
   deleteTestSeedPlatformMessage,
   ensureTestSeedAdapterRegistered,
   isTestChannelSeedingEnabled,
@@ -203,8 +204,58 @@ describe('communication_channels test-seed gate', () => {
   })
 })
 
+describe('createTestSeedPlatformMessage', () => {
+  it('routes personal-mailbox seeded inbound messages to the mailbox owner via message_recipients (#13873)', async () => {
+    const execute = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: 'message-1' }])
+      .mockResolvedValueOnce(undefined)
+    const em = {
+      getConnection: () => ({ execute }),
+    } as unknown as EntityManager
+
+    const messageId = await createTestSeedPlatformMessage(em, {
+      providerKey: TEST_SEED_PROVIDER_KEY,
+      senderUserId: '00000000-0000-0000-0000-000000000000',
+      recipientUserId: 'owner-1',
+      subject: 'Seeded inbound',
+      bodyText: 'hello',
+      channelId: 'channel-1',
+      tenantId: 'tenant-1',
+      organizationId: 'organization-1',
+    })
+
+    expect(messageId).toBe('message-1')
+    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenNthCalledWith(
+      2,
+      expect.stringContaining('INSERT INTO message_recipients'),
+      ['message-1', 'owner-1'],
+    )
+  })
+
+  it('skips message_recipients when recipientUserId is null (shared channel)', async () => {
+    const execute = jest.fn().mockResolvedValueOnce([{ id: 'message-2' }])
+    const em = {
+      getConnection: () => ({ execute }),
+    } as unknown as EntityManager
+
+    const messageId = await createTestSeedPlatformMessage(em, {
+      providerKey: TEST_SEED_PROVIDER_KEY,
+      senderUserId: '00000000-0000-0000-0000-000000000000',
+      recipientUserId: null,
+      channelId: 'channel-1',
+      tenantId: 'tenant-1',
+      organizationId: 'organization-1',
+    })
+
+    expect(messageId).toBe('message-2')
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('deleteTestSeedPlatformMessage', () => {
-  it('scopes deletion to a test-seed stamp or the verified external conversation', async () => {
+  it('scopes deletion to a test-seed stamp or the verified external conversation and removes message_recipients', async () => {
     const execute = jest.fn().mockResolvedValue(undefined)
     const em = {
       getConnection: () => ({ execute }),
@@ -220,6 +271,10 @@ describe('deleteTestSeedPlatformMessage', () => {
 
     expect(execute).toHaveBeenCalledWith(
       expect.stringContaining("source_entity_type = 'communication_channels.external_conversation'"),
+      ['message-1', 'channel-1', 'conversation-1', 'tenant-1', 'organization-1'],
+    )
+    expect(execute).toHaveBeenCalledWith(
+      expect.stringContaining('DELETE FROM message_recipients'),
       ['message-1', 'channel-1', 'conversation-1', 'tenant-1', 'organization-1'],
     )
   })

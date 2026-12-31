@@ -13,7 +13,7 @@ export const setup: ModuleSetupConfig = {
     admin: ['gateway_stripe.view', 'gateway_stripe.configure'],
   },
 
-  async onTenantCreated({ em, organizationId, tenantId }) {
+  async applyIntegrationPresets({ em, organizationId, tenantId }) {
     try {
       await applyStripeEnvPreset({
         credentialsService: createCredentialsService(em),

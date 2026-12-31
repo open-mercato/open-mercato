@@ -1,0 +1,81 @@
+{
+  "id": "2026-12-19-cli-entity-ids-package-name-traversal",
+  "title": "Package-supplied entity names escape generated/entities directory",
+  "track": "bug",
+  "ui": true,
+  "branch": "fix/cli-entity-ids-package-name-traversal",
+  "stages": {
+    "diagnose": {
+      "status": "done",
+      "at": "2026-12-19T01:00:18.257Z"
+    },
+    "implement": {
+      "status": "pending"
+    },
+    "verify": {
+      "status": "pending"
+    },
+    "ship": {
+      "status": "pending"
+    }
+  },
+  "repro": {
+    "command": "cd packages/cli && npx jest src/lib/generators/__tests__/entity-ids.test.ts -t AC-1",
+    "red": {
+      "state": "e609c2930a7a",
+      "code": 1,
+      "at": "2026-12-19T01:00:03.401Z"
+    },
+    "green": {
+      "state": "507a3bf26e91",
+      "at": "2026-12-19T01:00:24.478Z"
+    }
+  },
+  "gate": {
+    "state": "8ef1b35d7aca",
+    "at": "2026-12-19T01:04:35.295Z",
+    "results": [
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 87
+      },
+      {
+        "command": "yarn generate",
+        "code": 0,
+        "seconds": 10
+      },
+      {
+        "command": "yarn build:packages",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-sync",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-values --baseline",
+        "code": 0,
+        "seconds": 1
+      },
+      {
+        "command": "yarn i18n:check-usage",
+        "code": 0,
+        "seconds": 3
+      },
+      {
+        "command": "yarn typecheck",
+        "code": 0,
+        "seconds": 2
+      },
+      {
+        "command": "yarn test",
+        "code": 1,
+        "seconds": 136
+      }
+    ],
+    "complete": false
+  }
+}

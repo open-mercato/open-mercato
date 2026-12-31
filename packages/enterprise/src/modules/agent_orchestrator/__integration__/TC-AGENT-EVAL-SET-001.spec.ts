@@ -254,14 +254,12 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
           deterministicAssertion('ok_path'),
           { ...deterministicAssertion('no_scorer'), scorerKey: 'qa_no_such_scorer' },
           { ...deterministicAssertion('bad_config'), config: { path: '$.ok', operator: 'qa_not_an_operator' } },
-          { key: 'judge_gate', scorerKey: 'llm_judge', severity: 'gate', title: 'QA judge gate', config: { rubricRef: 'groundedness' } },
         ],
       }
       await expectInvalidFile(request, token, { file: broken }, [
         'duplicate_key',
         'unknown_scorer',
         'invalid_scorer_config',
-        'judge_gate_refused',
       ])
 
       const unknownRubric = {
@@ -336,7 +334,7 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
     }
   })
 
-  test('current export round-trips as JSON and YAML, a judge gate exports as warn, an unknown version is 404', async ({
+  test('current export round-trips as JSON and YAML, a judge gate preserves severity gate, an unknown version is 404', async ({
     request,
   }) => {
     const token = await getAuthToken(request, ADMIN_EMAIL, ADMIN_PASSWORD)
@@ -392,13 +390,13 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
         },
       })
       expect(judgeGate.status(), await judgeGate.text()).toBe(201)
-      const downgradedExport = await apiRequest(request, 'GET', exportPath('current', agentId, 'json'), { token })
-      expect(downgradedExport.status(), await downgradedExport.text()).toBe(200)
-      expect(downgradedExport.headers()[DOWNGRADED_HEADER]).toBe('qa_judge_gate')
-      const downgraded = JSON.parse(await downgradedExport.text()) as ExportedFile
-      const judgeEntry = (downgraded.assertions ?? []).find((assertion) => assertion.key === 'qa_judge_gate')
+      const judgeExport = await apiRequest(request, 'GET', exportPath('current', agentId, 'json'), { token })
+      expect(judgeExport.status(), await judgeExport.text()).toBe(200)
+      expect(judgeExport.headers()[DOWNGRADED_HEADER]).toBeUndefined()
+      const exportedWithJudge = JSON.parse(await judgeExport.text()) as ExportedFile
+      const judgeEntry = (exportedWithJudge.assertions ?? []).find((assertion) => assertion.key === 'qa_judge_gate')
       expect(judgeEntry?.scorerKey).toBe('llm_judge')
-      expect(judgeEntry?.severity, 'the file format refuses a judge gate').toBe('warn')
+      expect(judgeEntry?.severity, 'the file format preserves judge gate severity while runtime stays opt-in').toBe('gate')
 
       const unknownVersion = await apiRequest(request, 'GET', exportPath(`sha256:${'0'.repeat(64)}`, agentId, 'json'), {
         token,
@@ -476,10 +474,18 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
         expect(rejected.status(), `callSettings ${JSON.stringify(callSettings)} must be rejected`).toBe(400)
       }
 
+      for (const invalidMinPassScore of [-0.1, 1.5]) {
+        const rejected = await apiRequest(request, 'POST', '/api/agent_orchestrator/eval-runs', {
+          token,
+          data: { ...baseRun, minPassScore: invalidMinPassScore },
+        })
+        expect(rejected.status(), `minPassScore ${invalidMinPassScore} must be rejected`).toBe(400)
+      }
+
       const callSettings = { temperature: 0.3, seed: 7, maxOutputTokens: 256 }
       const accepted = await apiRequest(request, 'POST', '/api/agent_orchestrator/eval-runs', {
         token,
-        data: { ...baseRun, callSettings },
+        data: { ...baseRun, callSettings, minPassScore: 0.85 },
       })
       expect(accepted.status(), await accepted.text()).toBe(200)
       const suiteRunId = (await readJsonSafe<{ suiteRunId?: string }>(accepted))?.suiteRunId ?? ''
@@ -490,8 +496,20 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
         token,
       })
       expect(detailRes.status(), await detailRes.text()).toBe(200)
-      const detail = await readJsonSafe<{ run?: { call_settings?: unknown } }>(detailRes)
+      const detail = await readJsonSafe<{ run?: { call_settings?: unknown; min_pass_score?: number | null } }>(detailRes)
       expect(detail?.run?.call_settings).toEqual(callSettings)
+      expect(detail?.run?.min_pass_score).toBeCloseTo(0.85, 5)
+
+      const listRes = await apiRequest(
+        request,
+        'GET',
+        `/api/agent_orchestrator/eval-runs?agentDefinitionId=${encodeURIComponent(agentId)}`,
+        { token },
+      )
+      expect(listRes.status(), await listRes.text()).toBe(200)
+      const listed = await readJsonSafe<{ items?: Array<{ id?: string; min_pass_score?: number | null }> }>(listRes)
+      const listedRun = (listed?.items ?? []).find((entry) => entry.id === suiteRunId)
+      expect(listedRun?.min_pass_score).toBeCloseTo(0.85, 5)
 
       const reportRes = await apiRequest(
         request,

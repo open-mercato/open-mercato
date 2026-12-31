@@ -257,6 +257,41 @@ describe('POST /api/customer_groups/customer-groups/credit-accounts/:id/adjust',
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
   })
 
+  it('scopes to allowed org B and never passes home org A as selectedOrganizationId when role is limited to org B with no selection (#13898)', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: null,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+      tenantId: TENANT_ID,
+    })
+    findOneWithDecryptionMock.mockResolvedValueOnce(null)
+
+    const deniedRes = await post(VALID_BODY)
+    expect(deniedRes.status).toBe(404)
+    expect(findOneWithDecryptionMock.mock.calls[0][2]).toEqual({
+      id: ACCOUNT_ID,
+      tenantId: TENANT_ID,
+      deletedAt: null,
+      organizationId: { $in: [allowedOrgId] },
+    })
+
+    const allowedAccount = Object.assign(account(), { organizationId: allowedOrgId })
+    findOneWithDecryptionMock.mockResolvedValueOnce(allowedAccount)
+
+    const allowedRes = await post(VALID_BODY)
+    expect(allowedRes.status).toBe(200)
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'customer_groups.credit.adjust',
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          selectedOrganizationId: null,
+          organizationIds: [allowedOrgId],
+        }),
+      }),
+    )
+  })
+
   it('answers 401 without a session and 400 without a tenant', async () => {
     getAuthFromRequestMock.mockResolvedValueOnce(null)
     expect((await post(VALID_BODY)).status).toBe(401)

@@ -4,7 +4,10 @@ import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { E } from '#generated/entities.ids.generated'
 import { ProductInventoryProfile } from './entities'
-import { loadInventoryBalances, type WarehouseInventoryBalance } from '../lib/inventoryRead'
+import {
+  loadInventoryBalances,
+  type WarehouseInventoryBalance,
+} from '../lib/inventoryRead'
 import { isBalanceLocationReservable } from '../lib/inventoryPolicy'
 import {
   WMS_ENRICHER_CACHE_TTL_MS,
@@ -247,6 +250,11 @@ const catalogProductInventoryEnricher: ResponseEnricher<CatalogProductRecord, Ca
   priority: 40,
   timeout: 2000,
   fallback: EMPTY_CATALOG_ENRICHMENT,
+  presenceGuard: {
+    tables: ['wms_product_inventory_profiles', 'wms_inventory_balances'],
+    emptyValue: EMPTY_CATALOG_ENRICHMENT,
+    ttlMs: WMS_ENRICHER_CACHE_TTL_MS,
+  },
   // Reads inventory profiles and balances; also reads catalog variants, so the
   // catalog variant events invalidate the inventory tag too.
   cache: {
@@ -270,8 +278,8 @@ const catalogProductInventoryEnricher: ResponseEnricher<CatalogProductRecord, Ca
       return records.map((record) => ({ ...record, ...EMPTY_CATALOG_ENRICHMENT }))
     }
 
-    const em = context.em.fork()
     const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
+    const em = context.em.fork()
 
     const variants = await loadCatalogVariants(context, productIds, scope)
     const variantIds = variants
@@ -330,6 +338,11 @@ const catalogVariantInventoryEnricher: ResponseEnricher<CatalogVariantRecord, Ca
   priority: 40,
   timeout: 2000,
   fallback: EMPTY_CATALOG_ENRICHMENT,
+  presenceGuard: {
+    tables: ['wms_product_inventory_profiles', 'wms_inventory_balances'],
+    emptyValue: EMPTY_CATALOG_ENRICHMENT,
+    ttlMs: WMS_ENRICHER_CACHE_TTL_MS,
+  },
   // Reads inventory profiles and balances for the variant only.
   cache: {
     strategy: 'read-through',
@@ -352,8 +365,8 @@ const catalogVariantInventoryEnricher: ResponseEnricher<CatalogVariantRecord, Ca
       return records.map((record) => ({ ...record, ...EMPTY_CATALOG_ENRICHMENT }))
     }
 
-    const em = context.em.fork()
     const scope = { organizationId: context.organizationId, tenantId: context.tenantId }
+    const em = context.em.fork()
 
     const [profiles, balances] = await Promise.all([
       loadVariantInventoryProfiles(em, variantIds, scope),

@@ -218,6 +218,7 @@ describe('customers deals map route', () => {
       valueCurrency: 'PLN',
       probability: 85,
       expectedCloseAt: '2026-05-12',
+      closedAt: null,
       ownerUserId,
       updatedAt: '2026-06-01T10:00:00.000Z',
       companies: [{ id: companyEntityId, label: 'Volt Energia SA' }],

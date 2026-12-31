@@ -3,7 +3,7 @@
 import * as React from 'react'
 import * as AccordionPrimitive from '@radix-ui/react-accordion'
 import { cn } from '../lib/cn'
-import { ChevronDownIcon, PlusIcon } from '../lib/icons'
+import { ChevronDownIcon, MinusIcon, PlusIcon } from '../lib/icons'
 
 type Icon = 'plus' | 'chevron'
 const DEFAULT_GLYPH: Icon = 'plus'
@@ -55,7 +55,12 @@ const AccordionTrigger = React.forwardRef<React.ElementRef<typeof AccordionPrimi
           {...props}
         >
           <span className="flex items-center gap-3">{icon}{children}</span>
-          {glyph === 'chevron' ? <ChevronDownIcon className="group-data-[state=open]:rotate-180" /> : <PlusIcon className="group-data-[state=open]:rotate-45" />}
+          {glyph === 'chevron' ? <ChevronDownIcon className="group-data-[state=open]:rotate-180" /> : (
+            <>
+              <PlusIcon className="group-data-[state=open]:hidden" />
+              <MinusIcon className="hidden group-data-[state=open]:block" />
+            </>
+          )}
         </AccordionPrimitive.Trigger>
       </Heading>
     </AccordionPrimitive.Header>

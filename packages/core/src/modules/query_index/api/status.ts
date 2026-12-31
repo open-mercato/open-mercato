@@ -6,6 +6,7 @@ import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { readCoverageSnapshots, refreshCoverageSnapshot, type CoverageSnapshot } from '../lib/coverage'
+import { isQueryIndexEntityExcluded } from '../lib/entity-exclusions'
 import { mapWithConcurrency } from '@open-mercato/shared/lib/query/bounded-decrypt'
 import type { FullTextSearchStrategy } from '@open-mercato/search/strategies'
 import type { SearchModuleConfig } from '@open-mercato/shared/modules/search'
@@ -17,8 +18,14 @@ import {
   SEARCH_AUTO_INDEX_CONFIG_KEY,
   SEARCH_AUTO_INDEX_CONFIG_MODULE,
 } from '@open-mercato/shared/lib/search/auto-indexing'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 
 export const metadata = {
@@ -60,8 +67,63 @@ export async function GET(req: Request) {
   const em = container.resolve('em') as EntityManager
   const db = (em as any).getKysely()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const { translate } = await resolveTranslations()
 
-  const { organizationIds, rbacOrganizationId: organizationId } = resolveOrganizationScopeFilter(scope, auth)
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
+  }
+
+  if (scope.selectionRejected) {
+    return NextResponse.json(
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      {
+        status: 422,
+        headers: {
+          'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`,
+        },
+      },
+    )
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
+  }
+
+  let organizationId: string | null = null
+  try {
+    organizationId = await resolveAuthorizedOrganizationIdForRequest({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: true,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return NextResponse.json(
+        error.body,
+        { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+      )
+    }
+    throw error
+  }
+
+  const organizationIds = scope.selectedId
+    ? [scope.selectedId]
+    : Array.isArray(scope.filterIds)
+      ? scope.filterIds
+      : null
   const tenantId = typeof scope.tenantId === 'string' && scope.tenantId.trim().length > 0
     ? scope.tenantId.trim()
     : (typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0 ? auth.tenantId.trim() : null)
@@ -72,7 +134,10 @@ export async function GET(req: Request) {
   const organizationFilter = organizationIds ?? null
 
   if (Array.isArray(organizationFilter) && organizationFilter.length === 0) {
-    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
   }
 
   const organizationScopeIds = organizationFilter === null
@@ -86,13 +151,17 @@ export async function GET(req: Request) {
     )
 
   if (Array.isArray(organizationScopeIds) && organizationScopeIds.length === 0) {
-    return NextResponse.json({ error: 'Organization access denied' }, { status: 403 })
+    return NextResponse.json(
+      { error: translate('query_index.errors.organizationAccessDenied', 'Organization access denied') },
+      { status: 403 },
+    )
   }
 
   const url = new URL(req.url)
   const forceRefresh = url.searchParams.has('refresh') && url.searchParams.get('refresh') !== '0'
 
   const generatedIds = flattenSystemEntityIds(getEntityIds() as Record<string, Record<string, string>>)
+    .filter((entityId) => !isQueryIndexEntityExcluded(entityId))
   const generated = generatedIds.map((entityId) => ({ entityId, label: entityId }))
 
   const byId = new Map<string, { entityId: string; label: string }>()

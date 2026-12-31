@@ -48,7 +48,11 @@ jest.mock('@open-mercato/ui/backend/utils/crud', () => ({
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: async ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    runMutation: async ({ operation, onSuccess }: { operation: () => Promise<unknown>; onSuccess?: () => Promise<void> | void }) => {
+      const result = await operation()
+      await onSuccess?.()
+      return result
+    },
     retryLastMutation: jest.fn(),
   }),
 }))

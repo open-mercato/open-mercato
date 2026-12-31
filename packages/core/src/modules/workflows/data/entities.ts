@@ -258,6 +258,8 @@ export interface WorkflowInstanceMetadata {
   subWorkflowAncestors?: readonly string[]
   /** @internal Engine-owned acknowledgement of a replayable initial kickoff. */
   initialExecutionStarted?: boolean
+  /** @internal Map of failed attempt (`retryCount`) -> started error-handler instance id. */
+  errorHandlerRuns?: Record<string, string>
   /**
    * Step-through release token (spec section 8.2). Engine-owned and never
    * user-writable: the start route sets it from a feature-gated flag and the
@@ -730,6 +732,15 @@ export class StepInstance {
   @Property({ name: 'status', type: 'varchar', length: 20 })
   status!: StepInstanceStatus
 
+  /**
+   * Optional progress key an external activity reported for the step while it
+   * ran (e.g. `ringing`, `on_call`). Never part of the step state machine; the
+   * last reported value is kept after the step leaves ACTIVE. Written only by
+   * `reportStepProgress` (`lib/step-progress.ts`).
+   */
+  @Property({ name: 'sub_status', type: 'varchar', length: 64, nullable: true })
+  subStatus?: string | null
+
   @Property({ name: 'input_data', type: 'jsonb', nullable: true })
   inputData?: any | null
 
@@ -746,13 +757,17 @@ export class StepInstance {
   exitedAt?: Date | null
 
   /**
-   * @deprecated Written on the COMPLETED path only and `null` for any step that
-   * lasted 2^31 ms (~24.86 days) or longer, which a Postgres `integer` cannot
-   * hold. Derive the duration from `exitedAt - enteredAt` instead; the column
-   * is scheduled for removal no earlier than 0.11.0 (see UPGRADE_NOTES.md).
-   * earliest-removal=0.11.0
+   * @deprecated All database reads, writes, engine, UI, and data-exit usages
+   * were removed in 0.12.0; `GET /api/workflows/instances/[id]/steps` and
+   * `createStepInstanceSchema` retain a deprecated in-memory/input bridge
+   * until 0.13.0 without touching this column. Mapped as `lazy: true` so
+   * default queries no longer select `execution_time_ms`, keeping
+   * 0.12.0 → 0.13.0 rolling upgrades zero-downtime ahead of the physical
+   * `DROP COLUMN step_instances.execution_time_ms`. Derive step duration from
+   * `exitedAt - enteredAt` or read `STEP_EXITED` `eventData.executionTimeMs`.
+   * earliest-removal=0.13.0
    */
-  @Property({ name: 'execution_time_ms', type: 'integer', nullable: true })
+  @Property({ name: 'execution_time_ms', type: 'integer', nullable: true, lazy: true })
   executionTimeMs?: number | null
 
   @Property({ name: 'retry_count', type: 'integer', default: 0 })
@@ -865,6 +880,18 @@ export class UserTask {
 
   @Property({ name: 'escalated_to', type: 'varchar', length: 255, nullable: true })
   escalatedTo?: string | null
+
+  /**
+   * Map of reminder `fireAt` ISO timestamps -> sent-at ISO timestamps claimed
+   * atomically before announcing `workflows.task.reminder_due`.
+   *
+   * Stored as a nullable JSONB map (never a scalar timestamp) because a task
+   * supports 0..N reminders (`reminders: TaskReminder[]`). Updated via a
+   * conditional SQL UPDATE that leaves `updated_at` untouched so reminder
+   * claims never cause spurious 409 optimistic-lock conflicts on `/reassign`.
+   */
+  @Property({ name: 'reminders_sent', type: 'jsonb', nullable: true })
+  remindersSent?: Record<string, string> | null
 
   @Property({ name: 'completed_by', type: 'varchar', length: 255, nullable: true })
   completedBy?: string | null

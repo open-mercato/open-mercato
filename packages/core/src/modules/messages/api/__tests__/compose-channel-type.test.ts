@@ -577,6 +577,27 @@ describe('POST /api/messages — validator rejections answer 400, not a bare 500
     expect(body.details.length).toBeGreaterThan(0)
     expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
+
+  it('answers 400 when a composed action carries a commandId (#13916)', async () => {
+    const response = await composeMessage(
+      composeRequest({
+        visibility: 'internal',
+        recipients: [{ userId, type: 'to' }],
+        subject: 'Lunch menu',
+        body: 'Today we have pasta',
+        actionData: {
+          actions: [{ id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept', isTerminal: true }],
+        },
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid message payload')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(body.details.some((issue: { path: unknown[] }) => issue.path.includes('commandId'))).toBe(true)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
 })
 
 describe('GET /api/messages — validator rejections answer 400, not a bare 500 (#7503)', () => {

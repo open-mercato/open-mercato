@@ -4,9 +4,18 @@ import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { compareDecimals } from '@open-mercato/shared/lib/decimal'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import {
+  CurrencyNotResolvedError,
+  InvalidMoneyInputError,
+  fitsCurrencyPrecision,
+  resolveMoney,
+  snapshotMoney,
+  type MoneyScope,
+} from '@open-mercato/shared/lib/money'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E } from '#generated/entities.ids.generated'
 import * as F from '#generated/entities/ecommerce_store'
@@ -18,6 +27,8 @@ import {
   type EcommerceStoreCreateInput,
   type EcommerceStoreSettings,
   type EcommerceStoreSettingsPatch,
+  type EcommerceStoreShipping,
+  type EcommerceStoreShippingInput,
   type EcommerceStoreUpdateInput,
 } from '../../data/validators'
 import {
@@ -145,7 +156,7 @@ type FeatureChecker = {
 }
 
 export async function assertCreateBrandingAllowed(
-  settings: Partial<EcommerceStoreSettings> | null | undefined,
+  settings: Pick<Partial<EcommerceStoreSettings>, 'branding'> | null | undefined,
   ctx: CrudCtx,
   scope: { tenantId: string; organizationId: string },
   translate: Translate,
@@ -182,10 +193,53 @@ export function assertBrandingUnchanged(
   })
 }
 
+export type ResolvedStoreSettingsPatch = Omit<EcommerceStoreSettingsPatch, 'shipping'> & { shipping?: EcommerceStoreShipping }
+
+type MoneyContainer = { resolve<T = unknown>(name: string): T }
+
+/** The flat rate arrives as `MoneyInput`; it is resolved against the tenant currency and stored as a `MoneySnapshot`. */
+export async function resolveStoreShipping(
+  container: MoneyContainer,
+  scope: MoneyScope,
+  shipping: EcommerceStoreShippingInput,
+  translate: Translate,
+): Promise<EcommerceStoreShipping> {
+  const { flatRate, ...rest } = shipping
+  if (!flatRate) return shipping as EcommerceStoreShipping
+  const invalid = () =>
+    fieldError(400, {
+      'settings.shipping.flatRate': translate(
+        'ecommerce.validation.shippingFlatRateInvalid',
+        'The shipping flat rate must use a currency of this organization and no more decimal places than that currency allows.',
+      ),
+    })
+  let money
+  try {
+    money = await resolveMoney(container, scope, flatRate)
+  } catch (err) {
+    if (err instanceof CurrencyNotResolvedError || err instanceof InvalidMoneyInputError) throw invalid()
+    throw err
+  }
+  if (!fitsCurrencyPrecision(money)) throw invalid()
+  return { ...rest, flatRate: snapshotMoney(money) }
+}
+
+async function resolveSettingsPatch(
+  container: MoneyContainer,
+  scope: MoneyScope,
+  patch: EcommerceStoreSettingsPatch,
+  translate: Translate,
+): Promise<ResolvedStoreSettingsPatch> {
+  const { shipping, ...rest } = patch
+  if (!shipping) return rest
+  return { ...rest, shipping: await resolveStoreShipping(container, scope, shipping, translate) }
+}
+
 export function mergeStoreSettings(
   current: Partial<EcommerceStoreSettings> | null | undefined,
-  patch: EcommerceStoreSettingsPatch,
+  patch: ResolvedStoreSettingsPatch,
 ): EcommerceStoreSettings {
+  const shipping = patch.shipping ?? current?.shipping
   return {
     branding: current?.branding ?? {},
     contact: patch.contact ?? current?.contact ?? {},
@@ -196,6 +250,7 @@ export function mergeStoreSettings(
       ...patch.display,
     },
     seo: patch.seo ?? current?.seo ?? {},
+    ...(shipping !== undefined ? { shipping } : {}),
   }
 }
 
@@ -224,7 +279,18 @@ function parseUpdateInput(input: RawStoreInput, ctx: CrudCtx): EcommerceStoreUpd
   return ecommerceStoreUpdateSchema.parse({ ...input, ...resolveWriteScope(ctx) })
 }
 
-function toStoreEntityData(input: EcommerceStoreCreateInput): Record<string, unknown> {
+const resolvedCreateShipping = new WeakMap<CrudCtx, EcommerceStoreShipping>()
+
+function isSameFlatRate(input: EcommerceStoreShippingInput['flatRate'], resolved: EcommerceStoreShipping['flatRate']): boolean {
+  if (!input || !resolved) return !input && !resolved
+  return input.currencyCode === resolved.currencyCode && compareDecimals(input.amount, resolved.amount) === 0
+}
+
+function toStoreEntityData(input: EcommerceStoreCreateInput, resolvedShipping: EcommerceStoreShipping | undefined): Record<string, unknown> {
+  const { shipping, ...settings } = input.settings
+  if (shipping?.flatRate && !isSameFlatRate(shipping.flatRate, resolvedShipping?.flatRate)) {
+    throw new Error('[internal] the store flat rate was not resolved before the store was created')
+  }
   return {
     organizationId: input.organizationId,
     tenantId: input.tenantId,
@@ -236,11 +302,15 @@ function toStoreEntityData(input: EcommerceStoreCreateInput): Record<string, unk
     supportedLocales: input.supportedLocales,
     defaultCurrencyCode: input.defaultCurrencyCode,
     isPrimary: false,
-    settings: input.settings,
+    settings: shipping ? { ...settings, shipping: resolvedShipping ?? (shipping as EcommerceStoreShipping) } : settings,
   }
 }
 
-function applyStoreUpdate(store: EcommerceStore, input: EcommerceStoreUpdateInput): void {
+function applyStoreUpdate(
+  store: EcommerceStore,
+  input: EcommerceStoreUpdateInput,
+  settingsPatch: ResolvedStoreSettingsPatch | undefined,
+): void {
   if (input.code !== undefined) store.code = input.code
   if (input.name !== undefined) store.name = input.name
   if (input.slug !== undefined) store.slug = input.slug
@@ -249,7 +319,7 @@ function applyStoreUpdate(store: EcommerceStore, input: EcommerceStoreUpdateInpu
   if (input.supportedLocales !== undefined) store.supportedLocales = input.supportedLocales
   if (input.defaultCurrencyCode !== undefined) store.defaultCurrencyCode = input.defaultCurrencyCode
   if (input.isPrimary !== undefined) store.isPrimary = input.isPrimary
-  if (hasOwn(input, 'settings') && input.settings) store.settings = mergeStoreSettings(store.settings, input.settings)
+  if (settingsPatch) store.settings = mergeStoreSettings(store.settings, settingsPatch)
 }
 
 function primaryScope(store: Pick<EcommerceStore, 'tenantId' | 'organizationId'>): Record<string, string> {
@@ -345,7 +415,7 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
   },
   create: {
     schema: rawBodySchema,
-    mapToEntity: (input, ctx) => toStoreEntityData(parseCreateInput(input, ctx)),
+    mapToEntity: (input, ctx) => toStoreEntityData(parseCreateInput(input, ctx), resolvedCreateShipping.get(ctx)),
     response: (entity) => {
       const store = entity as EcommerceStore
       return { id: store.id, isPrimary: store.isPrimary }
@@ -378,7 +448,11 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
           await assignExclusiveFlag(em, storePrimaryFlag, primaryScope(store), store.id, () => primaryConflict(translate)),
         )
       }
-      applyStoreUpdate(store, parsed)
+      const settingsPatch =
+        hasOwn(parsed, 'settings') && parsed.settings
+          ? await resolveSettingsPatch(ctx.container, { tenantId: store.tenantId, organizationId: store.organizationId }, parsed.settings, translate)
+          : undefined
+      applyStoreUpdate(store, parsed, settingsPatch)
       try {
         await em.flush()
       } catch (err) {
@@ -415,6 +489,15 @@ export const storeCrud = makeCrudRoute<RawStoreInput, RawStoreInput, StoreListQu
       registerCreateConflictRecheck(ctx.request, () =>
         assertStoreIdentifiersAvailable((ctx.container.resolve('em') as EntityManager).fork(), check, translate),
       )
+      const shipping = result.data.settings.shipping
+      if (!shipping?.flatRate) return
+      const resolved = await resolveStoreShipping(
+        ctx.container,
+        { tenantId: result.data.tenantId, organizationId: result.data.organizationId },
+        shipping,
+        translate,
+      )
+      resolvedCreateShipping.set(ctx, resolved)
     },
     afterCreate: async (entity, ctx) => {
       clearCreateConflictRecheck(ctx.request)

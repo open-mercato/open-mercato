@@ -3,7 +3,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { DEV_LOG_DIR, RUN_STATE_DIR, resolveStackPorts, stackUrls } from './constants.mjs'
-import { openCodeProbeOptions } from './env-setup.mjs'
 import { color, icons } from './ui.mjs'
 
 // Detached ("PM2-like") lifecycle for the host processes. `yarn dev` is the
@@ -139,10 +138,9 @@ export async function collectStatus(repoRoot, { runCompose, env = process.env })
   const state = readRunState(repoRoot)
   const detachedAlive = state ? isPidAlive(state.pid) : false
 
-  const [appUp, mcpUp, opencodeUp, splash] = await Promise.all([
+  const [appUp, mcpUp, splash] = await Promise.all([
     probeHttp(urls.app),
     probeHttp(urls.mcpHealth),
-    probeHttp(urls.opencodeHealth, openCodeProbeOptions(repoRoot, env)),
     fetchJson(`${urls.splash}/status`),
   ])
 
@@ -159,7 +157,7 @@ export async function collectStatus(repoRoot, { runCompose, env = process.env })
     containers = []
   }
 
-  return { ports, urls, detached: state && detachedAlive ? state : null, appUp, mcpUp, opencodeUp, splash, containers }
+  return { ports, urls, detached: state && detachedAlive ? state : null, appUp, mcpUp, splash, containers }
 }
 
 export function printStatus(status, { log = console.log } = {}) {
@@ -169,7 +167,6 @@ export function printStatus(status, { log = console.log } = {}) {
   const flag = (up) => (up ? `${icons.ok} up  ` : `${icons.fail} down`)
   log(`  app        ${flag(status.appUp)}   ${color.cyan(status.urls.app)}`)
   log(`  mcp        ${flag(status.mcpUp)}   ${color.cyan(status.urls.mcpHealth)}`)
-  log(`  opencode   ${flag(status.opencodeUp)}   ${color.cyan(status.urls.opencodeHealth)}`)
   if (status.detached) log(`  supervisor ${icons.ok} detached (pid ${status.detached.pid}, since ${status.detached.startedAt})`)
   else log(`  supervisor ${icons.info} not detached (foreground \`yarn dev\` or stopped)`)
   if (status.splash?.phase || status.splash?.activity) {

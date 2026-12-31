@@ -1,9 +1,11 @@
+import { type CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { getAiRequestAuth, getAiRequestContainer } from '../../../../request-scope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAgent, loadAgentRegistry } from '../../../../../lib/agent-registry'
@@ -13,6 +15,7 @@ import {
   AiAgentRuntimeOverrideValidationError,
 } from '../../../../../data/repositories/AiAgentRuntimeOverrideRepository'
 import type { AiAgentRuntimeOverride } from '../../../../../data/entities'
+import { reportAiAssistantError } from '../../../../../lib/report-ai-assistant-error'
 
 const logger = createLogger('ai_assistant')
 
@@ -92,7 +95,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid agent id or validation error.' },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks `ai_assistant.settings.manage`.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization `ai_assistant.settings.manage` access.' },
         { status: 404, description: 'Unknown agent id.' },
       ],
     },
@@ -113,7 +116,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid agent id.' },
         { status: 401, description: 'Unauthenticated caller.' },
-        { status: 403, description: 'Caller lacks `ai_assistant.settings.manage`.' },
+        { status: 403, description: 'Caller lacks tenant-wide all-organization `ai_assistant.settings.manage` access.' },
         { status: 404, description: 'Unknown agent id.' },
       ],
     },
@@ -145,18 +148,32 @@ interface ResolvedAuth {
   userId: string
   isSuperAdmin: boolean
   features: string[]
-  container: Awaited<ReturnType<typeof createRequestContainer>>
+  container: Awaited<ReturnType<typeof getAiRequestContainer>>
+}
+
+function crudErrorResponse(error: CrudHttpError): NextResponse {
+  return NextResponse.json(error.body, {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
 }
 
 async function resolveAuthOrRespond(
   req: NextRequest,
   requiredFeature: string,
+  options?: { requireTenantWideWrite?: boolean },
 ): Promise<ResolvedAuth | NextResponse> {
-  const auth = await getAuthFromRequest(req)
+  let auth: Awaited<ReturnType<typeof getAiRequestAuth>>
+  try {
+    auth = await getAiRequestAuth(req)
+  } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
+    throw error
+  }
   if (!auth) {
     return jsonError(401, 'Unauthorized', 'unauthenticated')
   }
-  const container = await createRequestContainer()
+  const container = await getAiRequestContainer(req)
   const rbacService = container.resolve<RbacService>('rbacService')
   const acl = await rbacService.loadAcl(auth.sub, {
     tenantId: auth.tenantId,
@@ -164,6 +181,19 @@ async function resolveAuthOrRespond(
   })
   if (!hasRequiredFeatures([requiredFeature], acl.features, acl.isSuperAdmin, rbacService)) {
     return jsonError(403, `Caller lacks required feature "${requiredFeature}".`, 'forbidden')
+  }
+  if (options?.requireTenantWideWrite && auth.tenantId) {
+    try {
+      await requireTenantWideWriteAccess({
+        container,
+        userId: auth.sub,
+        tenantId: auth.tenantId,
+        features: [requiredFeature],
+      })
+    } catch (error) {
+      if (isCrudHttpError(error)) return crudErrorResponse(error)
+      throw error
+    }
   }
   return {
     tenantId: auth.tenantId ?? null,
@@ -191,18 +221,18 @@ function serializeLoopOverride(row: AiAgentRuntimeOverride) {
 }
 
 export async function GET(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, VIEW_FEATURE)
-  if (authResult instanceof NextResponse) return authResult
-
-  const rawParams = await context.params
-  const paramResult = agentIdParamSchema.safeParse(rawParams)
-  if (!paramResult.success) {
-    return jsonError(400, 'Invalid agent id.', 'validation_error', {
-      issues: paramResult.error.issues,
-    })
-  }
-
   try {
+    const authResult = await resolveAuthOrRespond(req, VIEW_FEATURE)
+    if (authResult instanceof NextResponse) return authResult
+
+    const rawParams = await context.params
+    const paramResult = agentIdParamSchema.safeParse(rawParams)
+    if (!paramResult.success) {
+      return jsonError(400, 'Invalid agent id.', 'validation_error', {
+        issues: paramResult.error.issues,
+      })
+    }
+
     await loadAgentRegistry()
     const agent = getAgent(paramResult.data.agentId)
     if (!agent) {
@@ -215,7 +245,7 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
 
     const em = authResult.container.resolve<EntityManager>('em')
     const repo = new AiAgentRuntimeOverrideRepository(em)
-    const row = await repo.getDefault({
+    const row = await repo.getExact({
       tenantId: authResult.tenantId,
       organizationId: authResult.organizationId,
       agentId: agent.id,
@@ -237,41 +267,40 @@ export async function GET(req: NextRequest, context: RouteContext): Promise<Resp
     })
   } catch (error) {
     logger.error('AI Loop Override GET — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to load loop override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.loop_override_load_failed')
+    return jsonError(500, 'Failed to load loop override.', 'internal_error')
   }
 }
 
 export async function PUT(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE)
-  if (authResult instanceof NextResponse) return authResult
-
-  const rawParams = await context.params
-  const paramResult = agentIdParamSchema.safeParse(rawParams)
-  if (!paramResult.success) {
-    return jsonError(400, 'Invalid agent id.', 'validation_error', {
-      issues: paramResult.error.issues,
-    })
-  }
-
-  let parsedBody: unknown
   try {
-    parsedBody = await req.json()
-  } catch {
-    return jsonError(400, 'Request body must be valid JSON.', 'validation_error')
-  }
-
-  const bodyResult = loopOverrideRequestSchema.safeParse(parsedBody)
-  if (!bodyResult.success) {
-    return jsonError(400, 'Invalid request body.', 'validation_error', {
-      issues: bodyResult.error.issues,
+    const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
+      requireTenantWideWrite: true,
     })
-  }
+    if (authResult instanceof NextResponse) return authResult
 
-  try {
+    const rawParams = await context.params
+    const paramResult = agentIdParamSchema.safeParse(rawParams)
+    if (!paramResult.success) {
+      return jsonError(400, 'Invalid agent id.', 'validation_error', {
+        issues: paramResult.error.issues,
+      })
+    }
+
+    let parsedBody: unknown
+    try {
+      parsedBody = await req.json()
+    } catch {
+      return jsonError(400, 'Request body must be valid JSON.', 'validation_error')
+    }
+
+    const bodyResult = loopOverrideRequestSchema.safeParse(parsedBody)
+    if (!bodyResult.success) {
+      return jsonError(400, 'Invalid request body.', 'validation_error', {
+        issues: bodyResult.error.issues,
+      })
+    }
+
     await loadAgentRegistry()
     const agent = getAgent(paramResult.data.agentId)
     if (!agent) {
@@ -287,7 +316,7 @@ export async function PUT(req: NextRequest, context: RouteContext): Promise<Resp
     }
 
     const em = authResult.container.resolve<EntityManager>('em')
-    const repo = new AiAgentRuntimeOverrideRepository(em)
+    const repo = new AiAgentRuntimeOverrideRepository(em, authResult.container, req)
     const row = await repo.upsertDefault(
       {
         agentId: agent.id,
@@ -304,6 +333,7 @@ export async function PUT(req: NextRequest, context: RouteContext): Promise<Resp
         tenantId: authResult.tenantId,
         organizationId: authResult.organizationId,
         userId: authResult.userId,
+        ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       },
     )
 
@@ -313,31 +343,31 @@ export async function PUT(req: NextRequest, context: RouteContext): Promise<Resp
       override: serializeLoopOverride(row),
     })
   } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     if (error instanceof AiAgentRuntimeOverrideValidationError) {
       return jsonError(400, error.message, error.code)
     }
     logger.error('AI Loop Override PUT — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to save loop override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.loop_override_save_failed')
+    return jsonError(500, 'Failed to save loop override.', 'internal_error')
   }
 }
 
 export async function DELETE(req: NextRequest, context: RouteContext): Promise<Response> {
-  const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE)
-  if (authResult instanceof NextResponse) return authResult
-
-  const rawParams = await context.params
-  const paramResult = agentIdParamSchema.safeParse(rawParams)
-  if (!paramResult.success) {
-    return jsonError(400, 'Invalid agent id.', 'validation_error', {
-      issues: paramResult.error.issues,
-    })
-  }
-
   try {
+    const authResult = await resolveAuthOrRespond(req, MANAGE_FEATURE, {
+      requireTenantWideWrite: true,
+    })
+    if (authResult instanceof NextResponse) return authResult
+
+    const rawParams = await context.params
+    const paramResult = agentIdParamSchema.safeParse(rawParams)
+    if (!paramResult.success) {
+      return jsonError(400, 'Invalid agent id.', 'validation_error', {
+        issues: paramResult.error.issues,
+      })
+    }
+
     await loadAgentRegistry()
     const agent = getAgent(paramResult.data.agentId)
     if (!agent) {
@@ -349,9 +379,9 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
     }
 
     const em = authResult.container.resolve<EntityManager>('em')
-    const repo = new AiAgentRuntimeOverrideRepository(em)
+    const repo = new AiAgentRuntimeOverrideRepository(em, authResult.container, req)
 
-    const existing = await repo.getDefault({
+    const existing = await repo.getExact({
       tenantId: authResult.tenantId,
       organizationId: authResult.organizationId,
       agentId: agent.id,
@@ -376,16 +406,15 @@ export async function DELETE(req: NextRequest, context: RouteContext): Promise<R
         tenantId: authResult.tenantId,
         organizationId: authResult.organizationId,
         userId: authResult.userId,
+        ...(readOptimisticLockExpected(req) ? { expectedUpdatedAt: readOptimisticLockExpected(req) } : {}),
       },
     )
 
     return NextResponse.json({ ok: true, agentId: agent.id, cleared: true })
   } catch (error) {
+    if (isCrudHttpError(error)) return crudErrorResponse(error)
     logger.error('AI Loop Override DELETE — Failure', { err: error })
-    return jsonError(
-      500,
-      error instanceof Error ? error.message : 'Failed to clear loop override.',
-      'internal_error',
-    )
+    reportAiAssistantError(error, 'ai_assistant.loop_override_clear_failed')
+    return jsonError(500, 'Failed to clear loop override.', 'internal_error')
   }
 }

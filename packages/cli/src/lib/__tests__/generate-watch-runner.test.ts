@@ -12,6 +12,7 @@ jest.mock('../generators', () => ({
   generateModuleRegistries: jest.fn(),
   generateModuleEntities: jest.fn(),
   generateModuleDi: jest.fn(),
+  generateModuleInstrumentation: jest.fn(),
   generateModulePackageSources: jest.fn(),
   generateWebResearchAdapters: jest.fn(),
   generateCacheProviders: jest.fn(),
@@ -30,7 +31,7 @@ jest.mock('../generators', () => ({
   generateOpenApi: jest.fn(),
 }))
 
-const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi']
+const allGroups: GenerateWatchGroup[] = ['entity-ids', 'registry', 'entities', 'di', 'instrumentation', 'package-sources', 'web-research-adapters', 'cache-providers', 'kms-drivers', 'ocr-providers', 'queue-providers', 'backup-storage-providers', 'storage-providers', 'search-token-providers', 'fulltext-providers', 'scheduler-providers', 'rate-limit-admission-providers', 'rate-limit-providers', 'event-transport-providers', 'vector-providers', 'openapi']
 const calls: GenerateWatchGroup[] = []
 const unchanged = { filesWritten: [], filesUnchanged: ['unchanged'], errors: [] }
 
@@ -47,6 +48,7 @@ describe('runGenerateWatchSuite', () => {
     jest.mocked(generators.generateModuleRegistries).mockImplementation(async () => { calls.push('registry'); return [unchanged] })
     jest.mocked(generators.generateModuleEntities).mockImplementation(async () => { calls.push('entities'); return unchanged })
     jest.mocked(generators.generateModuleDi).mockImplementation(async () => { calls.push('di'); return unchanged })
+    jest.mocked(generators.generateModuleInstrumentation).mockImplementation(async () => { calls.push('instrumentation'); return unchanged })
     jest.mocked(generators.generateModulePackageSources).mockImplementation(async () => { calls.push('package-sources'); return unchanged })
     jest.mocked(generators.generateWebResearchAdapters).mockImplementation(async () => { calls.push('web-research-adapters'); return unchanged })
     jest.mocked(generators.generateCacheProviders).mockImplementation(async () => { calls.push('cache-providers'); return unchanged })

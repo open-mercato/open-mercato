@@ -51,6 +51,8 @@ export type BaseCurrencyChangeRefusal = {
 
 export type BaseCurrencyChangeGuard = {
   id: string
+  /** Under the same exclusive lock, before a code/precision change or retirement. */
+  checkReference?(em: EntityManager, currency: BaseCurrencyScope & { id: string; isBase: boolean }): Promise<BaseCurrencyChangeRefusal | null>
   /**
    * Runs inside the currency write's transaction (`em`), after its changes are
    * flushed and while the exclusive base lock is held. Return a refusal to
@@ -83,7 +85,7 @@ export function listBaseCurrencyChangeGuards(): BaseCurrencyChangeGuard[] {
 }
 
 export function baseCurrencyLockKey(scope: BaseCurrencyScope): string {
-  return `currencies:base:${scope.tenantId}:${scope.organizationId}`
+  return `currencies:base:${scope.tenantId.toLowerCase()}:${scope.organizationId.toLowerCase()}`
 }
 
 function requireTransaction(em: EntityManager): void {
@@ -121,6 +123,26 @@ export async function readLiveBaseCurrencyIds(em: EntityManager, scope: BaseCurr
 
 const sameIds = (left: string[], right: string[]) => left.length === right.length && left.every((id, index) => id === right[index])
 
+async function rejectCurrencyChange(refusal: BaseCurrencyChangeRefusal): Promise<never> {
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(refusal.status, {
+    error: translate(refusal.messageKey, refusal.messageFallback),
+    code: refusal.code,
+  })
+}
+
+export async function enforceCurrencyReferenceFence(
+  em: EntityManager,
+  currency: BaseCurrencyScope & { id: string; isBase: boolean },
+): Promise<void> {
+  requireTransaction(em)
+  const { id, isBase, tenantId, organizationId } = currency
+  for (const guard of listBaseCurrencyChangeGuards()) {
+    const refusal = await guard.checkReference?.(em, { id, isBase, tenantId, organizationId })
+    if (refusal) await rejectCurrencyChange(refusal)
+  }
+}
+
 /**
  * Compares the live base after the write with `before` and, if it changed,
  * consults every guard. Throws the first refusal as a CrudHttpError so the
@@ -137,13 +159,6 @@ export async function enforceBaseCurrencyFence(
   const change: BaseCurrencyChange = { ...scope, operation, before, after }
   for (const guard of listBaseCurrencyChangeGuards()) {
     const refusal = await guard.check(em, change)
-    if (!refusal) continue
-    const { translate } = await resolveTranslations()
-    // Same body shape as the module's other refusals (`error` is the
-    // localized message the UI shows), plus the machine-readable `code`.
-    throw new CrudHttpError(refusal.status, {
-      error: translate(refusal.messageKey, refusal.messageFallback),
-      code: refusal.code,
-    })
+    if (refusal) await rejectCurrencyChange(refusal)
   }
 }

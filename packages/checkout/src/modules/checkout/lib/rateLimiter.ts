@@ -219,6 +219,13 @@ export const checkoutSessionOtherGetRateLimitConfig = readEndpointRateLimitConfi
 })
 
 /** A per-session bucket key (§13): keyed by the token hash, never the token. */
+export const checkoutDeliveryOptionsRateLimitConfig = readEndpointRateLimitConfig('CHECKOUT_DELIVERY_OPTIONS', {
+  points: 30,
+  duration: 60,
+  blockDuration: 60,
+  keyPrefix: 'checkout-delivery-options',
+})
+
 export function buildCheckoutSessionScopedRateLimitKey(namespace: string, tokenHash: string): string {
   return `${namespace}:session:${tokenHash}`
 }

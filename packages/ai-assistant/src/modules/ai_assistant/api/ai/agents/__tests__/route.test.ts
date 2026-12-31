@@ -1,3 +1,8 @@
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
+}))
+
 import type { NextRequest } from 'next/server'
 
 const authMock = jest.fn()
@@ -19,6 +24,9 @@ jest.mock('../../../../lib/agent-registry', () => ({
 }))
 
 import { GET } from '../route'
+import { listAgents } from '../../../../lib/agent-registry'
+
+const listAgentsMock = listAgents as unknown as jest.Mock
 
 const ORIGINAL_ENV = process.env
 
@@ -31,7 +39,13 @@ function envWithoutProviderKeys(): NodeJS.ProcessEnv {
   return stripped
 }
 
-async function callGet(): Promise<{ status: number; body: { aiConfigured?: boolean } }> {
+async function callGet(): Promise<{
+  status: number
+  body: {
+    aiConfigured?: boolean
+    agents?: Array<{ id: string; showInLauncher?: boolean }>
+  }
+}> {
   const response = await GET({} as NextRequest)
   return { status: response.status, body: await response.json() }
 }
@@ -65,5 +79,35 @@ describe('GET /api/ai_assistant/ai/agents — aiConfigured', () => {
 
     expect(status).toBe(200)
     expect(body.aiConfigured).toBe(false)
+  })
+
+  it('serializes showInLauncher defaulting to true and preserving explicit false', async () => {
+    listAgentsMock.mockReturnValueOnce([
+      {
+        id: 'catalog.assistant',
+        moduleId: 'catalog',
+        label: 'Catalog',
+        description: 'Catalog helper',
+        systemPrompt: 'prompt',
+        allowedTools: [],
+      },
+      {
+        id: 'agent_orchestrator.author',
+        moduleId: 'agent_orchestrator',
+        label: 'Author',
+        description: 'Editor-only helper',
+        systemPrompt: 'prompt',
+        allowedTools: [],
+        showInLauncher: false,
+      },
+    ])
+
+    const { status, body } = await callGet()
+
+    expect(status).toBe(200)
+    expect(body.agents).toEqual([
+      expect.objectContaining({ id: 'catalog.assistant', showInLauncher: true }),
+      expect.objectContaining({ id: 'agent_orchestrator.author', showInLauncher: false }),
+    ])
   })
 })

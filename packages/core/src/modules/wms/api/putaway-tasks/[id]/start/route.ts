@@ -4,10 +4,14 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { putawayTaskStartSchema } from '../../../../data/validators'
+import { PUTAWAY_EXECUTION_FEATURES } from '../../../../lib/putaway'
 import { executeWmsCustomPostRoute } from '../../../inventory/helpers'
 
 export const metadata = {
-  POST: { requireAuth: true, requireFeatures: ['wms.manage_putaway'] },
+  // Floor ACL is enforced via `requiredFeatureSets` (either `wms.manage_putaway`
+  // or `wms.adjust_inventory`) before validation/lookup; the command enforces
+  // that `wms.adjust_inventory`-only operators may start only their own assigned tasks.
+  POST: { requireAuth: true },
 }
 
 const paramsSchema = z.object({
@@ -35,6 +39,7 @@ export async function POST(request: Request, routeContext: { params: { id: strin
     routePath: `wms/putaway-tasks/${parsedParams.id}/start`,
     inputSchema: putawayTaskStartSchema,
     commandId: 'wms.putaway-tasks.start',
+    requiredFeatureSets: PUTAWAY_EXECUTION_FEATURES,
     describeResource: (input) => ({
       resourceKind: 'wms.putawayTask',
       resourceId: input.id,
@@ -52,7 +57,8 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Start putaway task',
-      description: 'Marks a putaway task as in progress.',
+      description:
+        'Marks a putaway task as in progress. Callers with `wms.manage_putaway` may start any task in organization scope; callers with `wms.adjust_inventory` may start only tasks assigned to themselves.',
       requestBody: { contentType: 'application/json', schema: putawayTaskStartSchema },
       responses: [{ status: 200, description: 'Putaway task started', schema: successSchema }],
       errors: [

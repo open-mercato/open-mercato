@@ -14,6 +14,7 @@ const closedDeal = {
   valueAmount: '12000',
   valueCurrency: 'USD',
   createdAt: new Date('2026-04-01T08:00:00.000Z'),
+  closedAt: new Date('2026-04-14T16:30:00.000Z'),
   updatedAt: new Date('2026-04-14T16:30:00.000Z'),
 }
 const organizationScope = {
@@ -87,6 +88,7 @@ async function readStats(id = dealId) {
 
 describe('GET /api/customers/deals/[id]/stats', () => {
   beforeEach(() => {
+    jest.useFakeTimers({ now: new Date(2026, 3, 15, 12) })
     process.env.ENABLE_CRUD_API_CACHE = 'false'
     jest.resetModules()
     mockGetAuthFromRequest.mockReset()
@@ -202,9 +204,9 @@ describe('GET /api/customers/deals/[id]/stats', () => {
     )
 
     it('changes the cache key at a quarter boundary within the same week', async () => {
-      jest.setSystemTime(new Date(2026, 2, 31, 23, 59))
+      jest.setSystemTime(new Date('2026-03-31T23:59:59Z'))
       expect((await readStats()).status).toBe(200)
-      jest.setSystemTime(new Date(2026, 3, 1, 0, 0))
+      jest.setSystemTime(new Date('2026-04-01T00:00:00Z'))
       expect((await readStats()).status).toBe(200)
 
       expect(mockCache.get.mock.calls[1][0]).not.toBe(mockCache.get.mock.calls[0][0])
@@ -279,6 +281,7 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       tenantId: 'tenant-1',
       closureOutcome: null,
       createdAt: new Date('2026-04-10T08:00:00.000Z'),
+      closedAt: new Date('2026-04-14T16:30:00.000Z'),
       updatedAt: new Date('2026-04-14T16:30:00.000Z'),
       deletedAt: null,
     })
@@ -309,6 +312,7 @@ describe('GET /api/customers/deals/[id]/stats', () => {
         closureOutcome: 'won',
         lossReasonId: null,
         createdAt: new Date('2026-04-01T08:00:00.000Z'),
+        closedAt: new Date('2026-04-14T16:30:00.000Z'),
         updatedAt: new Date('2026-04-14T16:30:00.000Z'),
         deletedAt: null,
       })
@@ -335,11 +339,57 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       dealCurrency: 'USD',
       closureOutcome: 'won',
       closedAt: '2026-04-14T16:30:00.000Z',
+      actualClosedAt: '2026-04-14T16:30:00.000Z',
       pipelineName: 'Enterprise pipeline',
       dealsClosedThisPeriod: 4,
       salesCycleDays: 13,
       dealRankInQuarter: 3,
       lossReason: null,
+    })
+  })
+
+  it('keeps the original sales cycle when a later edit crosses a quarter boundary', async () => {
+    const createdAt = new Date(2026, 2, 1, 12)
+    const closedAt = new Date(2026, 2, 31, 12)
+    mockFindOneWithDecryption.mockResolvedValue({ ...closedDeal, createdAt, closedAt })
+    mockEm.count.mockResolvedValue(0)
+    const response = await readStats()
+    expect(await response.json()).toMatchObject({
+      closedAt: closedAt.toISOString(), actualClosedAt: closedAt.toISOString(),
+      salesCycleDays: Math.floor((closedAt.getTime() - createdAt.getTime()) / 86400000),
+      dealsClosedThisPeriod: 0, dealRankInQuarter: null,
+    })
+    expect(mockEm.count).toHaveBeenCalledTimes(1)
+    expect(mockEm.count.mock.calls[0][1]).toMatchObject({
+      closedAt: { $gte: new Date(2026, 3, 13), $lt: new Date(2026, 3, 20) },
+    })
+  })
+
+  it('keeps the legacy timestamp bridge but never uses it for unknown historical closures', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({ ...closedDeal, closedAt: null })
+    mockEm.count.mockResolvedValue(0)
+    expect(await (await readStats()).json()).toMatchObject({
+      closedAt: closedDeal.updatedAt.toISOString(), actualClosedAt: null,
+      salesCycleDays: null, dealRankInQuarter: null,
+    })
+    expect(mockEm.count).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([null, ' ', '???'])('skips the rank for an unusable currency %s', async (valueCurrency) => {
+    mockFindOneWithDecryption.mockResolvedValue({ ...closedDeal, valueCurrency })
+    mockEm.count.mockResolvedValue(2)
+    expect(await (await readStats()).json()).toMatchObject({ dealRankInQuarter: null })
+    expect(mockEm.count).toHaveBeenCalledTimes(1)
+  })
+
+  it('compares only wins from the same currency, quarter and scope', async () => {
+    mockFindOneWithDecryption.mockResolvedValue({ ...closedDeal, valueCurrency: 'usd' })
+    mockEm.count.mockResolvedValue(2)
+    expect(await (await readStats()).json()).toMatchObject({ dealRankInQuarter: 3 })
+    expect(mockEm.count.mock.calls[1][1]).toEqual({
+      tenantId: closedDeal.tenantId, organizationId: closedDeal.organizationId, deletedAt: null,
+      closureOutcome: 'won', valueCurrency: { $ilike: 'USD' }, valueAmount: { $gt: '12000' },
+      closedAt: { $gte: new Date('2026-04-01T00:00:00Z'), $lt: new Date('2026-07-01T00:00:00Z') },
     })
   })
 
@@ -355,6 +405,7 @@ describe('GET /api/customers/deals/[id]/stats', () => {
         closureOutcome: 'lost',
         lossReasonId: 'loss-reason-1',
         createdAt: new Date('2026-04-05T10:00:00.000Z'),
+        closedAt: new Date('2026-04-12T08:00:00.000Z'),
         updatedAt: new Date('2026-04-12T08:00:00.000Z'),
         deletedAt: null,
       })
@@ -387,6 +438,7 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       dealCurrency: 'EUR',
       closureOutcome: 'lost',
       closedAt: '2026-04-12T08:00:00.000Z',
+      actualClosedAt: '2026-04-12T08:00:00.000Z',
       pipelineName: 'Mid-market pipeline',
       dealsClosedThisPeriod: 2,
       salesCycleDays: 6,
@@ -428,6 +480,7 @@ describe('GET /api/customers/deals/[id]/stats', () => {
         dealCurrency: null,
         closureOutcome: 'won',
         closedAt: '2026-04-14T16:30:00.000Z',
+        actualClosedAt: '2026-04-14T16:30:00.000Z',
         pipelineName: null,
         dealsClosedThisPeriod: 3,
         salesCycleDays: 13,
@@ -462,6 +515,16 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       expect(body).toEqual({ error: 'Forbidden' })
       expect(mockEm.count).not.toHaveBeenCalled()
       expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    })
+
+    it('denies stats before computing metrics when the actual close date is hidden', async () => {
+      mockRecordAccessFixture = createRecordAccessFixture({
+        fieldLevels: { 'customers:customer_deal': { closed_at: 'hidden' } },
+      })
+      mockContainer = createMockContainer()
+      mockFindOneWithDecryption.mockResolvedValueOnce(closedDeal)
+      expect((await readStats()).status).toBe(403)
+      expect(mockEm.count).not.toHaveBeenCalled()
     })
 
     it('counts an exists policy in SQL for both weekly totals and rank', async () => {

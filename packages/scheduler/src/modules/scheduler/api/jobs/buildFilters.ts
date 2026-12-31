@@ -1,4 +1,5 @@
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { resolveAuthorizedAuthHomeOrganizationId } from '../../lib/scheduleAccess.js'
 
 export type SchedulerJobsFilterContext = {
   auth?: {
@@ -7,6 +8,11 @@ export type SchedulerJobsFilterContext = {
     isSuperAdmin?: boolean
   } | null
   organizationIds?: string[] | null
+  organizationScope?: {
+    selectedId?: string | null
+    filterIds?: string[] | null
+    allowedIds?: string[] | null
+  } | null
 }
 
 export type SchedulerJobsFilterQuery = {
@@ -36,14 +42,45 @@ export async function buildSchedulerJobsFilters(
     return filters
   }
 
+  const hasAllOrganizationsScope =
+    ctx.organizationIds === null
+    && ctx.organizationScope != null
+    && (ctx.organizationScope.selectedId ?? null) === null
+    && ctx.organizationScope.allowedIds === null
+    && ctx.organizationScope.filterIds === null
+
   const rawOrgIds = Array.isArray(ctx.organizationIds)
     ? ctx.organizationIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
     : []
-  const orgIdsForVisibility =
-    rawOrgIds.length > 0 ? rawOrgIds : ctx.auth?.orgId ? [ctx.auth.orgId] : []
+  const scopedFilterIds = Array.isArray(ctx.organizationScope?.filterIds)
+    ? ctx.organizationScope.filterIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : null
+  const scopedAllowedIds = Array.isArray(ctx.organizationScope?.allowedIds)
+    ? ctx.organizationScope.allowedIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : null
+  if (
+    (scopedFilterIds !== null && scopedFilterIds.length === 0)
+    || (scopedAllowedIds !== null && scopedAllowedIds.length === 0)
+  ) {
+    filters.id = { $eq: '00000000-0000-0000-0000-000000000000' }
+    return filters
+  }
+  const fallbackOrgId = resolveAuthorizedAuthHomeOrganizationId(ctx.auth, ctx.organizationScope)
+  const orgIdsForVisibility = rawOrgIds.length > 0
+    ? rawOrgIds
+    : scopedFilterIds && scopedFilterIds.length > 0
+      ? scopedFilterIds
+      : fallbackOrgId
+        ? [fallbackOrgId]
+        : []
 
   const visibilityBranches: Record<string, unknown>[] = []
-  if (orgIdsForVisibility.length === 1) {
+  if (hasAllOrganizationsScope) {
+    visibilityBranches.push({
+      organization_id: { $ne: null },
+      tenant_id: { $eq: tenantId },
+    })
+  } else if (orgIdsForVisibility.length === 1) {
     visibilityBranches.push({
       organization_id: { $eq: orgIdsForVisibility[0] },
       tenant_id: { $eq: tenantId },

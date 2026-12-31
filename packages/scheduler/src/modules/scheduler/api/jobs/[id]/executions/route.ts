@@ -2,13 +2,14 @@ import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { isExternalQueueSelected } from '@open-mercato/queue/driver-runtime'
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { checkLiveInstallationSuperAdmin } from '@open-mercato/shared/lib/auth/installationSuperAdmin'
+import { type AuthContext, getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/core'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { ScheduledJob } from '../../../../data/entities.js'
 import { listScheduleExecutionHistory } from '../../../../lib/executionHistory.js'
-import { resolveScheduleAccess } from '../../../../lib/scheduleAccess.js'
+import { resolveScheduleAccess, resolveScheduleRequestScope } from '../../../../lib/scheduleAccess.js'
 import { listScheduleExecutions } from '../../../../lib/triggerProviderOps.js'
 import { resolveSchedulerTriggerSelection } from '../../../../../../trigger-provider/runtime.js'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -25,15 +26,15 @@ export const metadata = {
 
 export async function GET(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  context: { params: { id: string }; auth?: AuthContext }
 ) {
   const { translate } = await resolveTranslations()
-  const auth = await getAuthFromRequest(req)
+  const auth = context.auth === undefined ? await getAuthFromRequest(req) : context.auth
   if (!auth?.sub) {
     return NextResponse.json({ error: translate('scheduler.error.unauthorized', 'Unauthorized') }, { status: 401 })
   }
 
-  const scheduleId = params.id
+  const scheduleId = context.params.id
   if (!scheduleIdSchema.safeParse(scheduleId).success) {
     return NextResponse.json({ error: translate('scheduler.error.invalid_id', 'Invalid schedule id') }, { status: 400 })
   }
@@ -42,6 +43,12 @@ export async function GET(
   const em = container.resolve<EntityManager>('em')
 
   try {
+    const { auth: scopedAuth, organizationScope } = await resolveScheduleRequestScope({
+      container,
+      auth,
+      request: req,
+    })
+
     // Load by id alone, then apply isolation to the loaded row. Folding the actor's
     // tenant/org into the lookup would make every system-scoped schedule unmatchable.
     const schedule = await em.findOne(ScheduledJob, { id: scheduleId, deletedAt: null })
@@ -50,7 +57,7 @@ export async function GET(
       return NextResponse.json({ error: translate('scheduler.error.not_found', 'Schedule not found') }, { status: 404 })
     }
 
-    const access = resolveScheduleAccess(schedule, auth)
+    const access = resolveScheduleAccess(schedule, scopedAuth, organizationScope)
     if (access === 'not_found') {
       return NextResponse.json({ error: translate('scheduler.error.not_found', 'Schedule not found') }, { status: 404 })
     }
@@ -66,7 +73,6 @@ export async function GET(
         const { providerId } = resolveSchedulerTriggerSelection()
         usesPostgresOccurrences = providerId === 'open-mercato/postgres'
           || providerId === '@open-mercato/scheduler-provider-postgres'
-          || providerId === '@open-mercato/scheduler-trigger-postgres'
       } catch {
         usesPostgresOccurrences = false
       }
@@ -83,16 +89,21 @@ export async function GET(
 
     const query = req.nextUrl.searchParams
     const pageSize = pageSizeSchema.catch(20).parse(query.get('pageSize') ?? undefined)
-    if (!usesPostgresOccurrences && query.get('view') !== 'durable') {
+    const logsAvailable = !externalExecution && queueStrategy === 'async' && await checkLiveInstallationSuperAdmin(container, auth)
+    if (!usesPostgresOccurrences && query.get('view') === 'queue') {
       const executions = await listScheduleExecutions({ scheduleId: schedule.id, limit: pageSize })
-      const items = executions.filter((execution) => execution.scheduleId === schedule.id)
-      return NextResponse.json({ items, total: items.length, page: 1, pageSize })
+      const items = executions
+        .filter((execution) => execution.scheduleId === schedule.id)
+        .map((execution) => logsAvailable
+          ? execution
+          : { ...execution, errorMessage: null, errorStack: null, result: null })
+      return NextResponse.json({ items, total: items.length, page: 1, pageSize, logsAvailable })
     }
 
     const page = pageSchema.catch(1).parse(query.get('page') ?? undefined)
     const result = await listScheduleExecutionHistory(em, schedule, page, pageSize)
 
-    return NextResponse.json({ ...result, page, pageSize })
+    return NextResponse.json({ ...result, page, pageSize, logsAvailable })
 
   } catch (error: unknown) {
     logger.error('Error fetching execution history', { err: error })
@@ -115,7 +126,7 @@ const pageSizeSchema = z.coerce.number().int().min(1).max(100).default(20)
 const executionsQuerySchema = z.object({
   page: pageSchema.describe('Page of durable history. Provider inspection always returns page 1.'),
   pageSize: pageSizeSchema,
-  view: z.literal('durable').optional().describe('Read paginated durable history instead of the legacy provider sample.'),
+  view: z.enum(['durable', 'queue']).optional().describe('Paginated durable history by default. Use queue for a legacy provider sample.'),
 })
 
 // Response schemas
@@ -140,6 +151,7 @@ const executionItemSchema = z.object({
 
 const executionsResponseSchema = z.object({
   items: z.array(executionItemSchema),
+  logsAvailable: z.boolean(),
   total: z.number(),
   page: z.number(),
   pageSize: z.number(),

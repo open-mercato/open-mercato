@@ -3,11 +3,17 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { getRawClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  buildSessionCookieOptions,
+  getCustomerAuthCookieName,
+  getCustomerSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import type { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import type { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
+import type { CustomerPasswordSessionProof } from '@open-mercato/core/modules/customer_accounts/lib/sessionEligibility'
 
 export const CUSTOMER_AUTH_COOKIE_NAME = 'customer_auth_token'
 export const CUSTOMER_SESSION_COOKIE_NAME = 'customer_session_token'
@@ -39,6 +45,7 @@ export type IssueCustomerSessionResponseInput = {
   onSessionCreated?: (session: IssuedCustomerSession) => Promise<void>
   onSessionUnavailable?: () => Promise<void>
   sessionUnavailableRetry?: SessionIssuanceUnavailableRetry
+  sessionProof?: CustomerPasswordSessionProof
   extraBody?: Record<string, unknown>
 }
 
@@ -86,11 +93,13 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
   const loginScope = { tenantId, organizationId: user.organizationId }
   const resolvedFeatures = await customerRbacService.getEffectiveFeatures(user.id, loginScope)
 
-  const ip = getClientIp(request, 0)
+  const ip = getRawClientIp(request, 0)
   const userAgent = request.headers.get('user-agent') || null
   let session: Awaited<ReturnType<CustomerSessionService['createSession']>>
   try {
-    session = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
+    session = input.sessionProof
+      ? await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent, input.sessionProof)
+      : await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
   } catch (error: unknown) {
     if (!input.sessionUnavailableRetry) throw error
     const unavailableResponse = await sessionIssuanceUnavailableResponse(
@@ -130,21 +139,16 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
     ...(input.extraBody ?? {}),
   }, { status: input.status ?? 200 })
 
-  const secure = process.env.NODE_ENV === 'production'
-  response.cookies.set(CUSTOMER_AUTH_COOKIE_NAME, session.jwt, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure,
-    maxAge: CUSTOMER_AUTH_COOKIE_MAX_AGE_SECONDS,
-  })
-  response.cookies.set(CUSTOMER_SESSION_COOKIE_NAME, session.rawToken, {
-    httpOnly: true,
-    path: '/',
-    sameSite: 'lax',
-    secure,
-    maxAge: CUSTOMER_SESSION_COOKIE_MAX_AGE_SECONDS,
-  })
+  response.cookies.set(
+    getCustomerAuthCookieName(),
+    session.jwt,
+    buildSessionCookieOptions({ maxAge: CUSTOMER_AUTH_COOKIE_MAX_AGE_SECONDS }),
+  )
+  response.cookies.set(
+    getCustomerSessionCookieName(),
+    session.rawToken,
+    buildSessionCookieOptions({ maxAge: CUSTOMER_SESSION_COOKIE_MAX_AGE_SECONDS }),
+  )
 
   return response
 }

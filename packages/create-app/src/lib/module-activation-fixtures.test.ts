@@ -136,6 +136,7 @@ async function createGenerator(appDir: string): Promise<() => Promise<void>> {
     await generators.generateModuleRegistries({ resolver, quiet: true })
     await generators.generateModuleEntities({ resolver, quiet: true })
     await generators.generateModuleDi({ resolver, quiet: true })
+    await generators.generateModuleInstrumentation({ resolver, quiet: true })
     await generators.generateModulePackageSources({ resolver, quiet: true })
     await generators.generateOpenApi({ resolver, quiet: true })
   }

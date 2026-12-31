@@ -132,6 +132,16 @@ describe('GET /api/ecommerce/storefront/context', () => {
     expect(Object.keys(openApi.methods)).toEqual(['GET'])
   })
 
+  it('projects the store shipping setting when the store has one', () => {
+    const context = makeContext(authenticatedBuyer)
+    const shipping = { flatRate: { amount: '9.99', currencyCode: 'EUR', currencyDecimalPlaces: 2 }, taxRate: '23' }
+    const projection = projectStorefrontContext(
+      { ...context, store: { ...context.store, settings: ecommerceStoreSettingsSchema.parse({ shipping }) } },
+      { displayName: null, companyName: null },
+    )
+    expect(projection.store.settings.shipping).toEqual(shipping)
+  })
+
   it('projects only the public fields and never the internal buyer context', () => {
     const projection = projectStorefrontContext(makeContext(authenticatedBuyer), {
       displayName: 'Jane Buyer',

@@ -2,10 +2,13 @@ import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleC
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { backfillDealLossReasonDictionary, seedSalesAdjustmentKinds, seedSalesStatusDictionaries } from './lib/dictionaries'
+import { seedSalesAdjustmentKinds, seedSalesStatusDictionaries } from './lib/dictionaries'
+import { backfillDealLossReasonDictionary } from '@open-mercato/core/modules/customers/lib/dealLossReasons'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { seedSalesTaxRates } from './lib/seeds'
 import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from './seed/examples-data'
 import { seedSalesExamples } from './seed/examples'
+import { runPerfSeed } from './lib/perfSeed/run'
 import { seedRevenueScenarios } from './seed/revenueScenarios'
 import { runWithCacheTenant, type CacheStrategy } from '@open-mercato/cache'
 import { resolveOptionalBaseCurrencyResolver } from '@open-mercato/core/modules/dashboards/lib/optionalBaseCurrency'
@@ -107,6 +110,9 @@ const backfillDealLossReasonsCommand: ModuleCli = {
     const container = await createRequestContainer()
     try {
       const em = container.resolve<EntityManager>('em')
+      if (hasEnabledModulesRegistry() && !isModuleEnabled('customers')) {
+        throw new Error('[internal] Customers must be enabled to backfill deal loss reasons.')
+      }
       const result = await em.transactional(async (tem) => {
         const backfillResult = await backfillDealLossReasonDictionary(tem, { tenantId, organizationId })
         await tem.flush()
@@ -214,6 +220,18 @@ const seedExamplesCommand: ModuleCli = {
   },
 }
 
+const seedPerfCommand: ModuleCli = {
+  databaseAccess: 'tenant-or-maintenance' as const,
+  command: 'seed-perf',
+  async run(rest) {
+    process.exitCode = await runPerfSeed(rest, {
+      createContainer: () => createRequestContainer(),
+      writeLine: (line) => console.log(line),
+      writeError: (line) => console.error(line),
+    })
+  },
+}
+
 const seedRevenueScenariosCommand: ModuleCli = {
   command: 'seed-revenue-scenarios',
   async run(rest) {
@@ -242,7 +260,7 @@ const seedRevenueScenariosCommand: ModuleCli = {
   },
 }
 
-export default [
+const salesCliCommands: ModuleCli[] = [
   seedTaxRatesCommand,
   seedStatusesCommand,
   seedAdjustmentKindsCommand,
@@ -250,5 +268,8 @@ export default [
   seedShippingMethodsCommand,
   seedPaymentMethodsCommand,
   seedExamplesCommand,
+  seedPerfCommand,
   seedRevenueScenariosCommand,
 ]
+
+export default salesCliCommands

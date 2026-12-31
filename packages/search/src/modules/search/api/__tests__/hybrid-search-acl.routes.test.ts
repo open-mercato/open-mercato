@@ -36,7 +36,7 @@ function buildResults(): SearchResult[] {
     organizationId: 'org-1',
     score: 1,
     source: (['fulltext', 'vector', 'tokens'] as SearchStrategyId[])[index],
-    presenter: { title: recordId, badge: 'Person' },
+    presenter: { title: recordId, subtitle: 'Person' },
     links: [{ href: `/backend/demo/${recordId}`, label: 'Open person', kind: 'primary' }],
   }))
 }

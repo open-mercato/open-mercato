@@ -3,6 +3,7 @@ import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { CART_PURGE_EXPIRED_QUEUE } from '../lib/queues'
 import { purgeExpiredCarts } from '../lib/sweepers'
+import { resolveCartApprovalServiceBestEffort } from '../lib/approvalLifecycle'
 
 const logger = createLogger('cart')
 
@@ -32,7 +33,9 @@ export default async function handle(job: QueuedJob<CartSweepTickPayload>, ctx: 
 
   const em = (ctx.resolve('em') as EntityManager).fork()
   try {
-    const result = await purgeExpiredCarts(em, { tenantId })
+    const result = await purgeExpiredCarts(em, { tenantId }, new Date(), {
+      approvalService: resolveCartApprovalServiceBestEffort(ctx),
+    })
     if (result.transitioned > 0) {
       logger.info('cart:purge-expired purged carts', { tenantId, purged: result.transitioned })
     }

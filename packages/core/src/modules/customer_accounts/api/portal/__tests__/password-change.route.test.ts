@@ -3,6 +3,8 @@
 const mockGetCustomerAuth = jest.fn()
 const mockFindById = jest.fn()
 const mockVerifyPassword = jest.fn()
+const mockConsume = jest.fn()
+const mockReset = jest.fn()
 const mockUpdatePassword = jest.fn()
 const mockRevokeAllUserSessions = jest.fn()
 const mockTransactional = jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb({}))
@@ -26,6 +28,7 @@ const mockContainer = {
   resolve: jest.fn((token: string) => {
     if (token === 'customerUserService') return customerUserService
     if (token === 'customerSessionService') return customerSessionService
+    if (token === 'rateLimiterService') return { consume: mockConsume, delete: mockReset }
     if (token === 'em') return mockEm
     return null
   }),
@@ -33,6 +36,10 @@ const mockContainer = {
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/customerAuth', () => ({
   getCustomerAuthFromRequest: jest.fn((req: Request) => mockGetCustomerAuth(req)),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -63,6 +70,7 @@ describe('portal /api/customer_accounts/portal/password-change — session revoc
     mockGetCustomerAuth.mockResolvedValue({ sub: userId, tenantId, orgId })
     mockFindById.mockResolvedValue({ id: userId, email: 'user@example.com' })
     mockVerifyPassword.mockResolvedValue(true)
+    mockConsume.mockResolvedValue({ allowed: true })
     mockUpdatePassword.mockResolvedValue(undefined)
     mockRevokeAllUserSessions.mockResolvedValue(undefined)
     mockTransactional.mockImplementation(async (cb) => cb({}))
@@ -91,6 +99,26 @@ describe('portal /api/customer_accounts/portal/password-change — session revoc
     expect(mockUpdatePassword).toHaveBeenCalledTimes(1)
     expect(mockRevokeAllUserSessions).toHaveBeenCalledTimes(1)
     expect(mockRevokeAllUserSessions.mock.calls[0][0]).toBe(userId)
+    expect(mockReset).toHaveBeenCalledWith(...mockConsume.mock.calls[0])
+    expect(mockReset.mock.invocationCallOrder[0]).toBeGreaterThan(mockRevokeAllUserSessions.mock.invocationCallOrder[0])
+  })
+
+  it.each([
+    { result: { allowed: false, remainingPoints: 0, msBeforeNext: 42_000 }, status: 429, retryAfter: '42' },
+    { result: { allowed: true, degraded: true }, status: 503, retryAfter: null },
+  ])('returns $status before password verification or mutation', async ({ result, status, retryAfter }) => {
+    mockConsume.mockResolvedValue(result)
+    const response = await POST(makeRequest({ currentPassword: 'fixture-password', newPassword: 'new-strong-Passw0rd!' }))
+
+    expect(response.status).toBe(status)
+    expect(response.headers.get('Retry-After')).toBe(retryAfter)
+    expect(mockConsume).toHaveBeenCalledWith(
+      `${tenantId}:${userId}`, expect.objectContaining({ keyPrefix: 'customer-current-password' }),
+    )
+    expect(mockVerifyPassword).not.toHaveBeenCalled()
+    expect(mockTransactional).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 
   it('revokes sessions AFTER updatePassword, never before (ordering invariant)', async () => {
@@ -113,6 +141,7 @@ describe('portal /api/customer_accounts/portal/password-change — session revoc
     expect(res.status).toBe(400)
     expect(mockUpdatePassword).not.toHaveBeenCalled()
     expect(mockRevokeAllUserSessions).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
   })
 
   it('does NOT revoke sessions when the caller is not authenticated', async () => {
@@ -156,6 +185,7 @@ describe('portal /api/customer_accounts/portal/password-change — transactional
     mockGetCustomerAuth.mockResolvedValue({ sub: userId, tenantId, orgId })
     mockFindById.mockResolvedValue({ id: userId, email: 'user@example.com' })
     mockVerifyPassword.mockResolvedValue(true)
+    mockConsume.mockResolvedValue({ allowed: true })
     mockUpdatePassword.mockResolvedValue(undefined)
     mockRevokeAllUserSessions.mockResolvedValue(undefined)
     mockTransactional.mockImplementation(async (cb) => cb({}))
@@ -210,6 +240,7 @@ describe('portal /api/customer_accounts/portal/password-change — transactional
     expect(mockUpdatePassword).toHaveBeenCalledTimes(1)
     expect(mockRevokeAllUserSessions).toHaveBeenCalledTimes(1)
     expect(mockEmit).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
   })
 
   it('does NOT emit the audit event when the caller is not authenticated', async () => {

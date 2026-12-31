@@ -8,6 +8,15 @@ import { TagsInput } from '../TagsInput'
 const escapeSuggestions = [{ value: 'user-admin', label: 'admin@acme.com' }]
 
 describe('TagsInput', () => {
+  it('lets the selected tag grow around a wrapped label', () => {
+    const label = 'warehouse_manager_with_a_role_name_that_has_no_spaces_and_needs_to_wrap'
+    renderWithProviders(<TagsInput value={[label]} onChange={jest.fn()} />)
+
+    const tagLabel = screen.getByText(label)
+    expect(tagLabel).toHaveClass('wrap-anywhere')
+    expect(tagLabel.closest('[data-slot="tag"]')).toHaveClass('h-auto', 'min-h-6', 'max-w-full')
+  })
+
   afterEach(() => {
     jest.useRealTimers()
   })

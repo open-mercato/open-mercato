@@ -26,8 +26,10 @@ import {
   Form,
   FormDistribution,
   FormInvitation,
+  FormSubmission,
   FormVersion,
 } from '../data/entities'
+import { publicDistributionSlugSchema } from '../data/validators'
 import type { CompiledFormVersion } from './form-version-compiler'
 import { SubmissionServiceError, type StartArgs, type SubmissionService, type SubmissionViewModel } from './submission-service'
 import type { StructuredLogger } from '../lib/log-redaction'
@@ -43,6 +45,7 @@ export type DistributionServiceErrorCode =
   | 'NOT_FOUND'
   | 'GONE'
   | 'INVALID_STATUS'
+  | 'ALREADY_SUBMITTED'
 
 /**
  * `Symbol.for` so the brand survives module duplication across bundle
@@ -117,6 +120,34 @@ export type FormContextResult = {
   compiled: CompiledFormVersion
 }
 
+export type ResolvePortalStartDistributionArgs = {
+  formKey: string
+  organizationId: string
+  tenantId: string
+  subjectType: string
+  subjectId: string
+  distributionId?: string | null
+  slug?: string | null
+}
+
+export type ReservePortalResponseSlotArgs = {
+  submission: FormSubmission
+  organizationId: string
+  tenantId: string
+}
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function readSubmissionDistributionId(
+  submitMetadata: Record<string, unknown> | null | undefined,
+): string | null {
+  if (!submitMetadata || typeof submitMetadata !== 'object' || Array.isArray(submitMetadata)) {
+    return null
+  }
+  const value = submitMetadata.distributionId
+  return typeof value === 'string' && UUID_PATTERN.test(value) ? value : null
+}
+
 export class DistributionService {
   private readonly emFactory: () => EntityManager
   private readonly submissionService: SubmissionService
@@ -161,9 +192,11 @@ export class DistributionService {
   async getEmbedPolicyBySlug(
     slug: string,
   ): Promise<{ frameAncestors: string; embeddable: boolean }> {
+    const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+    if (!parsedSlug.success) return { frameAncestors: "frame-ancestors 'none'", embeddable: false }
     const em = this.emFactory()
     const distribution = await em.findOne(FormDistribution, {
-      publicSlug: slug,
+      publicSlug: parsedSlug.data,
       deletedAt: null,
     })
     if (!distribution) return { frameAncestors: "frame-ancestors 'none'", embeddable: false }
@@ -179,9 +212,13 @@ export class DistributionService {
   // --------------------------------------------------------------------------
 
   async resolveBySlug(slug: string): Promise<{ distribution: FormDistribution }> {
+    const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+    if (!parsedSlug.success) {
+      throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
+    }
     const em = this.emFactory()
     const distribution = await em.findOne(FormDistribution, {
-      publicSlug: slug,
+      publicSlug: parsedSlug.data,
       deletedAt: null,
     })
     if (!distribution) {
@@ -354,13 +391,234 @@ export class DistributionService {
   }
 
   // --------------------------------------------------------------------------
+  // Portal sign-in distribution enforcement (#14657)
+  // --------------------------------------------------------------------------
+
+  /**
+   * Resolves and validates the sign-in distribution (`requireCustomerAuth: true`)
+   * governing a portal customer start.
+   *
+   * - Forms with NO sign-in distributions return `null` (preserving legacy
+   *   portal start behavior unless the caller explicitly named a distribution).
+   * - Explicit `distributionId` and/or `slug` must belong to the form and
+   *   tenant/org scope with `requireCustomerAuth: true` (else 404).
+   * - Enforces `assertDistributionAvailable` (410 GONE on paused/closed/
+   *   not-open/expired/capped) and `allowMultipleSubmissions: false`
+   *   (409 ALREADY_SUBMITTED when this customer already submitted).
+   */
+  async resolvePortalStartDistribution(
+    args: ResolvePortalStartDistributionArgs,
+  ): Promise<FormDistribution | null> {
+    const em = this.emFactory()
+    const form = await em.findOne(Form, {
+      organizationId: args.organizationId,
+      tenantId: args.tenantId,
+      key: args.formKey,
+      deletedAt: null,
+    })
+    if (!form || form.status !== 'active') {
+      return null
+    }
+
+    const explicitId = args.distributionId?.trim() || null
+    const explicitSlug = args.slug?.trim() || null
+    let selected: FormDistribution | null = null
+
+    if (explicitId || explicitSlug) {
+      if (explicitSlug && !publicDistributionSlugSchema.safeParse(explicitSlug).success) {
+        throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
+      }
+      const where: Record<string, unknown> = {
+        organizationId: args.organizationId,
+        tenantId: args.tenantId,
+        formId: form.id,
+        requireCustomerAuth: true,
+        deletedAt: null,
+      }
+      if (explicitId) where.id = explicitId
+      if (explicitSlug) where.publicSlug = explicitSlug
+      selected = await em.findOne(FormDistribution, where as never)
+      if (!selected) {
+        throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
+      }
+      this.assertDistributionAvailable(selected)
+    } else {
+      const signInDistributions = await em.find(
+        FormDistribution,
+        {
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          formId: form.id,
+          requireCustomerAuth: true,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'ASC', id: 'ASC' } },
+      )
+      if (signInDistributions.length === 0) {
+        return null
+      }
+      let firstUnavailableError: DistributionServiceError | null = null
+      for (const candidate of signInDistributions) {
+        try {
+          this.assertDistributionAvailable(candidate)
+          selected = candidate
+          break
+        } catch (error) {
+          if (isDistributionServiceError(error) && !firstUnavailableError) {
+            firstUnavailableError = error
+          } else if (!isDistributionServiceError(error)) {
+            throw error
+          }
+        }
+      }
+      if (!selected) {
+        throw firstUnavailableError ?? new DistributionServiceError('GONE', 'Distribution is not available.', 410)
+      }
+    }
+
+    if (!selected.allowMultipleSubmissions) {
+      await this.assertCustomerHasNotSubmitted(
+        {
+          formId: form.id,
+          distributionId: selected.id,
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          subjectType: args.subjectType,
+          subjectId: args.subjectId,
+        },
+        em,
+      )
+    }
+
+    return selected
+  }
+
+  /**
+   * Reserves a response slot and enforces `allowMultipleSubmissions` inside the
+   * submit transaction for signed-in customer submissions.
+   *
+   * Returns `null` when the form has no sign-in distributions and the
+   * submission carries no recorded distribution ID.
+   */
+  async reservePortalResponseSlot(
+    args: ReservePortalResponseSlotArgs,
+    trx: EntityManager,
+  ): Promise<FormDistribution | null> {
+    const formVersion = await trx.findOne(FormVersion, {
+      id: args.submission.formVersionId,
+      organizationId: args.organizationId,
+      tenantId: args.tenantId,
+    })
+    if (!formVersion) return null
+
+    const recordedDistributionId = readSubmissionDistributionId(args.submission.submitMetadata)
+    let lockedDistribution: FormDistribution | null = null
+
+    if (recordedDistributionId) {
+      const target = await trx.findOne(
+        FormDistribution,
+        {
+          id: recordedDistributionId,
+          formId: formVersion.formId,
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          deletedAt: null,
+        },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      )
+      if (!target) {
+        throw new DistributionServiceError('GONE', 'Distribution is not available.', 410)
+      }
+      this.assertDistributionAvailable(target)
+      lockedDistribution = target
+    } else {
+      const signInDistributions = await trx.find(
+        FormDistribution,
+        {
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          formId: formVersion.formId,
+          requireCustomerAuth: true,
+          deletedAt: null,
+        },
+        { orderBy: { createdAt: 'ASC', id: 'ASC' } },
+      )
+      if (signInDistributions.length === 0) {
+        return null
+      }
+      let firstUnavailableError: DistributionServiceError | null = null
+      for (const candidate of signInDistributions) {
+        const lockedCandidate = await trx.findOne(
+          FormDistribution,
+          {
+            id: candidate.id,
+            organizationId: args.organizationId,
+            tenantId: args.tenantId,
+            requireCustomerAuth: true,
+            deletedAt: null,
+          },
+          { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        )
+        if (!lockedCandidate) continue
+        try {
+          this.assertDistributionAvailable(lockedCandidate)
+          lockedDistribution = lockedCandidate
+          break
+        } catch (error) {
+          if (isDistributionServiceError(error) && error.code === 'GONE') {
+            if (!firstUnavailableError) firstUnavailableError = error
+            continue
+          }
+          throw error
+        }
+      }
+      if (!lockedDistribution) {
+        throw firstUnavailableError ?? new DistributionServiceError('GONE', 'Distribution is not available.', 410)
+      }
+    }
+
+    if (!lockedDistribution.allowMultipleSubmissions) {
+      await this.assertCustomerHasNotSubmitted(
+        {
+          formId: formVersion.formId,
+          distributionId: lockedDistribution.id,
+          organizationId: args.organizationId,
+          tenantId: args.tenantId,
+          subjectType: args.submission.subjectType,
+          subjectId: args.submission.subjectId,
+          excludeSubmissionId: args.submission.id,
+        },
+        trx,
+      )
+    }
+
+    await this.reserveResponseSlot(
+      {
+        distributionId: lockedDistribution.id,
+        organizationId: args.organizationId,
+        tenantId: args.tenantId,
+      },
+      trx,
+    )
+
+    args.submission.submitMetadata = {
+      ...(args.submission.submitMetadata ?? {}),
+      distributionId: lockedDistribution.id,
+    }
+
+    return lockedDistribution
+  }
+
+  // --------------------------------------------------------------------------
   // Reserve a response slot (atomic cap enforcement — R-2d-5)
   // --------------------------------------------------------------------------
 
-  async reserveResponseSlot(args: { distributionId: string; organizationId: string; tenantId: string }): Promise<void> {
-    const em = this.emFactory()
-    await em.transactional(async (trx) => {
-      const distribution = await trx.findOne(
+  async reserveResponseSlot(
+    args: { distributionId: string; organizationId: string; tenantId: string },
+    trx?: EntityManager,
+  ): Promise<void> {
+    const reserve = async (tx: EntityManager) => {
+      const distribution = await tx.findOne(
         FormDistribution,
         {
           id: args.distributionId,
@@ -368,15 +626,21 @@ export class DistributionService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!distribution) {
         throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
       }
       this.assertDistributionAvailable(distribution)
       distribution.responseCount += 1
-      await trx.flush()
-    })
+      await tx.flush()
+    }
+    if (trx) {
+      await reserve(trx)
+      return
+    }
+    const em = this.emFactory()
+    await em.transactional(reserve, { clear: true })
   }
 
   // --------------------------------------------------------------------------
@@ -505,7 +769,7 @@ export class DistributionService {
       : tokenExpiresAt
   }
 
-  private assertDistributionAvailable(distribution: FormDistribution): void {
+  assertDistributionAvailable(distribution: FormDistribution): void {
     if (distribution.status !== 'active') {
       throw new DistributionServiceError('GONE', 'Distribution is not active.', 410, {
         status: distribution.status,
@@ -520,6 +784,49 @@ export class DistributionService {
     }
     if (distribution.maxResponses != null && distribution.responseCount >= distribution.maxResponses) {
       throw new DistributionServiceError('GONE', 'Distribution response cap reached.', 410)
+    }
+  }
+
+  private async assertCustomerHasNotSubmitted(
+    args: {
+      formId: string
+      distributionId: string
+      organizationId: string
+      tenantId: string
+      subjectType: string
+      subjectId: string
+      excludeSubmissionId?: string
+    },
+    em: EntityManager,
+  ): Promise<void> {
+    const versions = await em.find(FormVersion, {
+      formId: args.formId,
+      organizationId: args.organizationId,
+      tenantId: args.tenantId,
+    })
+    if (versions.length === 0) return
+    const versionIds = versions.map((version) => version.id)
+    const normalizedSubjectId = args.subjectId.toLowerCase()
+    const priorSubmissions = await em.find(FormSubmission, {
+      organizationId: args.organizationId,
+      tenantId: args.tenantId,
+      formVersionId: { $in: versionIds } as never,
+      subjectType: args.subjectType,
+      subjectId: normalizedSubjectId,
+      status: 'submitted',
+      deletedAt: null,
+    })
+    const conflict = priorSubmissions.find((entry) => {
+      if (args.excludeSubmissionId && entry.id === args.excludeSubmissionId) return false
+      const priorDistributionId = readSubmissionDistributionId(entry.submitMetadata)
+      return priorDistributionId === null || priorDistributionId === args.distributionId
+    })
+    if (conflict) {
+      throw new DistributionServiceError(
+        'ALREADY_SUBMITTED',
+        'A response has already been submitted for this form.',
+        409,
+      )
     }
   }
 

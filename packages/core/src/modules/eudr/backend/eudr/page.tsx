@@ -21,7 +21,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@open-mercato/ui/primitives/select'
-import { Download } from 'lucide-react'
+import { ArrowUpRight, Download } from 'lucide-react'
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@open-mercato/ui/primitives/table'
+import { sumDecimals } from '@open-mercato/shared/lib/decimal'
 import type { AnnualReport } from '../../lib/annual-report'
 import { translatePlural } from '../../lib/plural'
 import { formatDisplayDate, formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -97,35 +99,76 @@ function QueueRow({ href, label, meta, metaClassName }: {
   return (
     <Link
       href={href}
-      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-md border px-3 py-2 text-sm hover:bg-muted/50"
+      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 text-sm hover:bg-muted/50 focus-visible:shadow-focus"
     >
-      <span className="min-w-0 flex-1 basis-1/2 truncate font-medium">{label}</span>
-      <span className={`min-w-0 max-w-full break-words text-xs ${metaClassName ?? 'text-muted-foreground'}`}>{meta}</span>
+      <span title={label} className="min-w-0 flex-1 basis-1/2 truncate font-medium">{label}</span>
+      <span className={`min-w-0 max-w-full break-words text-xs tabular-nums ${metaClassName ?? 'text-muted-foreground'}`}>{meta}</span>
     </Link>
   )
 }
 
-function QueueCard({ title, href, emptyLabel, children }: {
+function QueueCard({ title, href, emptyLabel, description, children }: {
   title: string
   href: string
   emptyLabel: string
+  description?: string
   children: React.ReactNode[]
 }) {
   return (
-    <Card className="min-w-0 [overflow-wrap:anywhere]">
-      <CardHeader>
+    <Card className="min-w-0 gap-0 py-0 shadow-none">
+      <CardHeader className="px-4 py-3">
         <CardTitle>
-          <Link href={href} className="hover:underline">{title}</Link>
+          <Link href={href} className="flex items-center justify-between gap-2 hover:underline">
+            {title}
+            <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          </Link>
         </CardTitle>
+        {description ? <p className="text-xs text-status-warning-text">{description}</p> : null}
       </CardHeader>
-      <CardContent>
+      <CardContent className="p-0">
         {children.length > 0 ? (
-          <div className="space-y-2">{children}</div>
+          <div className="divide-y divide-border border-t border-border">{children}</div>
         ) : (
           <EmptyState size="sm" variant="subtle" title={emptyLabel} />
         )}
       </CardContent>
     </Card>
+  )
+}
+
+function CommodityTotals({ statements }: { statements: AnnualReport['statements'] }) {
+  const translate = useT()
+  const locale = useLocale()
+  const weight = new Intl.NumberFormat(locale, { maximumFractionDigits: 3 })
+  const total = sumDecimals(statements.byCommodity.map(row => row.quantityKg))
+  return (
+    <div className="overflow-x-auto">
+      <Table size="compact" aria-label={translate('eudr.annualReport.title')}>
+        <TableHeader>
+          <TableRow>
+            <TableHead>{translate('eudr.statements.list.columns.commodity')}</TableHead>
+            <TableHead className="text-right">{translate('eudr.overview.kpis.statements')}</TableHead>
+            <TableHead className="text-right">{translate('eudr.statements.list.columns.quantityKg')}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {statements.byCommodity.map(row => (
+            <TableRow key={row.commodity}>
+              <TableCell className="font-medium">{translate(`eudr.commodity.${row.commodity}`)}</TableCell>
+              <TableCell className="text-right tabular-nums">{row.count.toLocaleString(locale)}</TableCell>
+              <TableCell className="text-right tabular-nums">{weight.format(row.quantityKg as `${number}`)}</TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+        <TableFooter>
+          <TableRow>
+            <TableCell>{translate('eudr.annualReport.total')}</TableCell>
+            <TableCell className="text-right tabular-nums">{statements.total.toLocaleString(locale)}</TableCell>
+            <TableCell className="text-right tabular-nums">{weight.format(total.toFixed() as `${number}`)}</TableCell>
+          </TableRow>
+        </TableFooter>
+      </Table>
+    </div>
   )
 }
 
@@ -193,53 +236,71 @@ function AnnualReportCard({ scopeVersion }: { scopeVersion: number }) {
   }, [translate, year])
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>{translate('eudr.annualReport.title')}</CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-4">
-        <div className="space-y-1 text-sm text-muted-foreground">
-          <p>{translate('eudr.annualReport.summary')}</p>
-          {report?.disclosure?.omittedBlocks.includes('countries') ? <p>{translate('eudr.annualReport.countriesOmitted')}</p> : null}
-          {report?.disclosure?.omittedBlocks.includes('risk') ? <p>{translate('eudr.annualReport.riskOmitted')}</p> : null}
-          {report?.disclosure?.legacyStatements ? <p>{translate('eudr.annualReport.legacy')}</p> : null}
-        </div>
-        <FormField
-          id="eudr-annual-report-year"
-          label={translate('eudr.annualReport.yearLabel')}
-          className="max-w-48"
-        >
-          <Select
-            value={String(year)}
-            onValueChange={(value) => {
-              if (!value) return
-              setYear(Number(value))
-            }}
+    <Card id="annual-report" className="scroll-mt-20 gap-3 py-4 shadow-none">
+      <CardHeader className="flex flex-wrap items-end justify-between gap-3 px-4">
+        <CardTitle className="self-center">{translate('eudr.annualReport.title')}</CardTitle>
+        <div className="flex flex-wrap items-end gap-2">
+          <FormField
+            id="eudr-annual-report-year"
+            label={translate('eudr.annualReport.yearLabel')}
+            className="w-36"
           >
-            <SelectTrigger id="eudr-annual-report-year">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {REPORT_YEARS.map((reportYear) => (
-                <SelectItem key={reportYear} value={String(reportYear)}>
-                  {reportYear}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </FormField>
-
+            <Select
+              value={String(year)}
+              onValueChange={(value) => {
+                if (!value) return
+                setYear(Number(value))
+              }}
+            >
+              <SelectTrigger id="eudr-annual-report-year">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {REPORT_YEARS.map((reportYear) => (
+                  <SelectItem key={reportYear} value={String(reportYear)}>
+                    {reportYear}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void downloadReport('json')}
+              disabled={loading || !!error || downloadingFormat !== null}
+            >
+              <Download className="size-4" aria-hidden="true" />
+              {translate('eudr.annualReport.downloadJson')}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void downloadReport('csv')}
+              disabled={loading || !!error || downloadingFormat !== null}
+            >
+              <Download className="size-4" aria-hidden="true" />
+              {translate('eudr.annualReport.downloadCsv')}
+            </Button>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="space-y-3 px-0">
         {loading ? (
           <LoadingMessage label={translate('eudr.annualReport.loading')} />
         ) : error ? (
           <ErrorMessage label={error} />
         ) : report && report.statements.total > 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {translate('eudr.annualReport.totals', {
-              statements: translatePlural(translate, locale, 'eudr.annualReport.statementsCount', report.statements.total),
-              commodities: translatePlural(translate, locale, 'eudr.annualReport.commoditiesCount', report.statements.byCommodity.length),
-            })}
-          </p>
+          <>
+            <CommodityTotals statements={report.statements} />
+            <p className="sr-only">
+              {translate('eudr.annualReport.totals', {
+                statements: translatePlural(translate, locale, 'eudr.annualReport.statementsCount', report.statements.total),
+                commodities: translatePlural(translate, locale, 'eudr.annualReport.commoditiesCount', report.statements.byCommodity.length),
+              })}
+            </p>
+          </>
         ) : (
           <EmptyState
             size="sm"
@@ -247,26 +308,11 @@ function AnnualReportCard({ scopeVersion }: { scopeVersion: number }) {
             title={translate('eudr.annualReport.empty')}
           />
         )}
-
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void downloadReport('json')}
-            disabled={loading || downloadingFormat !== null}
-          >
-            <Download className="size-4" aria-hidden="true" />
-            {translate('eudr.annualReport.downloadJson')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void downloadReport('csv')}
-            disabled={loading || downloadingFormat !== null}
-          >
-            <Download className="size-4" aria-hidden="true" />
-            {translate('eudr.annualReport.downloadCsv')}
-          </Button>
+        <div className="space-y-1 px-4 text-sm text-muted-foreground">
+          <p>{translate('eudr.annualReport.summary')}</p>
+          {report?.disclosure?.omittedBlocks.includes('countries') ? <p>{translate('eudr.annualReport.countriesOmitted')}</p> : null}
+          {report?.disclosure?.omittedBlocks.includes('risk') ? <p>{translate('eudr.annualReport.riskOmitted')}</p> : null}
+          {report?.disclosure?.legacyStatements ? <p>{translate('eudr.annualReport.legacy')}</p> : null}
         </div>
       </CardContent>
     </Card>
@@ -327,29 +373,38 @@ export default function EudrOverviewPage() {
   }
 
   const queues = overview.queues ?? {}
+  const commonWarning = queues.plotsWithWarnings?.[0]?.warnings[0]
+  const sharedWarning = commonWarning && queues.plotsWithWarnings?.every(plot =>
+    plot.warnings.length === 1 && plot.warnings[0] === commonWarning
+  ) ? translate(`eudr.errors.${commonWarning}`) : undefined
   const recordUnavailableLabel = translate('eudr.common.recordUnavailable')
 
   return (
     <Page>
       <PageBody>
-        <div className="space-y-6">
+        <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h1 className="text-2xl font-bold tracking-tight">{translate('eudr.overview.title')}</h1>
-            <Badge variant="warning">
-              {translate('eudr.overview.deadlineCountdown', {
-                daysLeft: overview.deadline.daysLeft,
-                date: formatDeadlineDate(overview.deadline.date, locale),
-              })}
-            </Badge>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button asChild variant="outline" size="sm">
+                <a href="#annual-report">{translate('eudr.annualReport.title')}</a>
+              </Button>
+              <Badge variant="warning">
+                {translate('eudr.overview.deadlineCountdown', {
+                  daysLeft: overview.deadline.daysLeft,
+                  date: formatDeadlineDate(overview.deadline.date, locale),
+                })}
+              </Badge>
+            </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {overview.mappingsInScope !== undefined ? (
               <Link href="/backend/eudr/product-mappings" className="block">
                 <KpiCard
                   title={translate('eudr.overview.kpis.mappingsInScope')}
                   value={overview.mappingsInScope}
-                  className="h-full transition-colors hover:bg-muted/50"
+                  className="h-full p-3 transition-colors hover:bg-muted/50"
                 />
               </Link>
             ) : null}
@@ -358,7 +413,7 @@ export default function EudrOverviewPage() {
                 <KpiCard
                   title={translate('eudr.overview.kpis.activePlots')}
                   value={overview.plots.active}
-                  className="h-full transition-colors hover:bg-muted/50"
+                  className="h-full p-3 transition-colors hover:bg-muted/50"
                   footer={(
                     <p className="text-xs text-muted-foreground">
                       {translate('eudr.overview.kpis.plotsWithWarnings', { count: overview.plots.withWarnings })}
@@ -375,7 +430,7 @@ export default function EudrOverviewPage() {
                     ? Math.round(overview.submissions.avgCompleteness)
                     : null}
                   suffix="%"
-                  className="h-full transition-colors hover:bg-muted/50"
+                  className="h-full p-3 transition-colors hover:bg-muted/50"
                   footer={(
                     <p className="text-xs text-muted-foreground">
                       {translate('eudr.overview.kpis.submissionsIncomplete', { count: overview.submissions.incomplete })}
@@ -388,10 +443,10 @@ export default function EudrOverviewPage() {
               <KpiCard
                 title={translate('eudr.overview.kpis.statements')}
                 value={overview.statements.total}
-                className="h-full transition-colors hover:bg-muted/50"
+                className="h-full p-3 transition-colors hover:bg-muted/50"
                 footer={(
                   <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                    {STATEMENT_STATUSES.map((status) => (
+                    {STATEMENT_STATUSES.filter(status => overview.statements.byStatus[status] > 0).map((status) => (
                       <span key={status}>
                         {translate(`eudr.statementStatus.${status}`)}: {overview.statements.byStatus[status] ?? 0}
                       </span>
@@ -456,6 +511,7 @@ export default function EudrOverviewPage() {
               <QueueCard
                 title={translate('eudr.overview.queues.plotsWithWarnings.title')}
                 href="/backend/eudr/plots"
+                description={sharedWarning}
                 emptyLabel={translate('eudr.overview.queues.empty')}
               >
                 {queues.plotsWithWarnings.map((item) => (
@@ -463,7 +519,7 @@ export default function EudrOverviewPage() {
                     key={item.id}
                     href={item.url}
                     label={item.label}
-                    meta={item.warnings.map((code) => translate(`eudr.errors.${code}`)).join(', ')}
+                    meta={sharedWarning ? '' : item.warnings.map((code) => translate(`eudr.errors.${code}`)).join(', ')}
                     metaClassName="text-status-warning-text"
                   />
                 ))}

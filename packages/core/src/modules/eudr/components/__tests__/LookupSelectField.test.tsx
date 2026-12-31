@@ -17,9 +17,9 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/inputs', () => ({
-  LookupSelect: ({ onChange }: { onChange: (next: string | null) => void }) => (
+  LookupSelect: ({ onChange, value, selectedHintLabel }: { value: string | null; selectedHintLabel: (id: string) => string; onChange: (next: string | null) => void }) => (
     <button type="button" data-testid="picker" onClick={() => onChange('company-2')}>
-      pick
+      {value ? selectedHintLabel(value) : 'pick'}
     </button>
   ),
 }))

@@ -162,6 +162,14 @@ describe('assisted_selling.thread.open', () => {
     expect(resolveSettingsMock).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT_ID, organizationId: CART_ORG_ID, storeId: STORE_ID })
   })
 
+  it('assigns the opener as the thread owner (RL-67)', async () => {
+    const { em, stores } = makeFakeEm({ users: [repUser] })
+
+    await openThreadCommand.execute(baseInput, makeCtx({ em, cartService: makeCartService(activeCart) }))
+
+    expect(stores.threads).toEqual([expect.objectContaining({ assignedActorId: REP_USER_ID })])
+  })
+
   it.each([undefined, '', '   '])('writes no message row and emits no message.posted for message %p', async (message) => {
     const { em, stores } = makeFakeEm({ users: [repUser] })
 
@@ -243,7 +251,7 @@ describe('assisted_selling.thread.open', () => {
     const { em } = makeFakeEm()
     const cartService = makeCartService(activeCart)
     const error = await rejection(openThreadCommand.execute({ ...baseInput, tenantId: OTHER_ORG_ID }, makeCtx({ em, cartService })))
-    expect(error.status).toBe(403)
+    expect(error.status).toBe(404)
     expect(cartService.getForOrganizations).not.toHaveBeenCalled()
   })
 

@@ -1,4 +1,5 @@
 jest.mock('../../lib/mfa-sudo', () => ({ requireMfaEnrollmentSudo: jest.fn().mockResolvedValue(undefined) }))
+import { compare } from 'bcryptjs'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { EnforcementAudience, MfaEnforcementPolicy, UserMfaMethod } from '../../data/entities'
@@ -12,7 +13,7 @@ import {
   type SecurityModuleConfig,
 } from '../../lib/security-config'
 import type { CustomerMfaPrincipalResolverLike } from '../../lib/mfa-principal'
-import { MfaService } from '../MfaService'
+import { MfaService, normalizeRecoveryCode } from '../MfaService'
 
 jest.mock('bcryptjs', () => ({
   compare: jest.fn(async (value: string, hashed: string | null) => hashed === `hashed:${value}`),
@@ -635,9 +636,13 @@ describe('MfaService', () => {
     em.find.mockClear()
     em.execute.mockClear()
 
-    await expect(service.claimRecoveryCode({ type: 'user', id: 'user-1' }, code, transactionalEm as never)).resolves.toBe(true)
+    await expect(service.claimRecoveryCode({ type: 'user', id: 'user-1' }, code, transactionalEm as never, 'tenant-1')).resolves.toBe(true)
 
-    expect(transactionalEm.find).toHaveBeenCalledTimes(1)
+    expect(transactionalEm.find).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userId: 'user-1', principalType: 'user', tenantId: 'tenant-1', isUsed: false }),
+      expect.anything(),
+    )
     expect(transactionalEm.execute).toHaveBeenCalledWith(
       expect.stringContaining('UPDATE mfa_recovery_codes SET is_used = true'),
       expect.any(Array),
@@ -679,10 +684,73 @@ describe('MfaService', () => {
     expect(mockedEmitSecurityEvent).not.toHaveBeenCalled()
   })
 
-  test('verifyRecoveryCode returns false for blank input', async () => {
-    const { service } = createServiceContext()
+  test('verifyRecoveryCode returns false for blank input without querying or hashing', async () => {
+    const { service, em } = createServiceContext()
+    const mockedCompare = jest.mocked(compare)
+    mockedCompare.mockClear()
+    em.find.mockClear()
 
     await expect(service.verifyRecoveryCode('user-1', '   ')).resolves.toBe(false)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(mockedCompare).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    'ab cd',
+    'invalid-code',
+    '123456789',
+    '12345678901',
+    'GHIJKLMNOP',
+    'ABCDE1234!',
+    'a'.repeat(100),
+  ])('verifyRecoveryCode rejects malformed input %j before DB lookup and bcrypt comparison', async (malformedCode) => {
+    const { service, em, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
+    await service.generateRecoveryCodes('user-1')
+    const mockedCompare = jest.mocked(compare)
+    mockedCompare.mockClear()
+    em.find.mockClear()
+
+    expect(normalizeRecoveryCode(malformedCode)).toBeNull()
+    await expect(service.verifyRecoveryCode('user-1', malformedCode)).resolves.toBe(false)
+    expect(em.find).not.toHaveBeenCalled()
+    expect(mockedCompare).not.toHaveBeenCalled()
+  })
+
+  test('verifyRecoveryCode runs at most one bcrypt comparison per unused code for well-formed input', async () => {
+    const { service, methods } = createServiceContext()
+    methods.push({
+      id: 'method-1',
+      principalType: 'user',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      deletedAt: null,
+    })
+    const generated = await service.generateRecoveryCodes('user-1')
+    const wrongHexCode = generated.includes('0123456789') ? '9876543210' : '0123456789'
+    const mockedCompare = jest.mocked(compare)
+    mockedCompare.mockClear()
+
+    await expect(
+      service.verifyRecoveryCode('user-1', ` ${wrongHexCode.slice(0, 5)}-${wrongHexCode.slice(5)} `.toLowerCase()),
+    ).resolves.toBe(false)
+
+    expect(mockedCompare).toHaveBeenCalledTimes(10)
+    for (const [candidate] of mockedCompare.mock.calls) {
+      expect(candidate).toBe(wrongHexCode)
+    }
   })
 
   test('setupOtpEmail falls back to user email when payload email is missing', async () => {
@@ -941,7 +1009,7 @@ describe('MfaService', () => {
     expect(portal.map((provider) => provider.type)).toEqual(['passkey'])
   })
 
-  test('a disabled portal organization policy overrides tenant provider restrictions', async () => {
+  test('a disabled portal organization policy cannot relax tenant provider restrictions', async () => {
     const { service, registry, enforcementPolicies } = createServiceContext()
     registry.register(createProvider({ type: 'passkey' }))
     enforcementPolicies.push(
@@ -951,7 +1019,7 @@ describe('MfaService', () => {
 
     const providers = await service.getAvailableProviders('tenant-1', 'org-1', EnforcementAudience.PORTAL)
 
-    expect(providers.map((provider) => provider.type)).toEqual(['totp', 'passkey'])
+    expect(providers.map((provider) => provider.type)).toEqual(['totp'])
   })
 
   test('getAvailableProviders hides providers outside the requested audience', async () => {

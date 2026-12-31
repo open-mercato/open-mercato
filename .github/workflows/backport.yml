@@ -30,12 +30,22 @@ jobs:
        (github.event.action == 'labeled' && startsWith(github.event.label.name, 'backport ')))
 
     steps:
+      - name: Load the release app key
+        id: release_app
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+          version: 2.44.0
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          RELEASE_APP_PRIVATE_KEY: op://open-mercato-release/release-app/private-key
+
       - name: Mint the release token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
+          private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,7 +58,7 @@ jobs:
       # Pinned by SHA: this action receives a write token.
       - name: Open backport PRs
         id: backport
-        uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8 # v5.0.0
+        uses: korthout/backport-action@9dce6d167545b056008566103faa694b173d3b3f # v5.1.0
         with:
           # A PR opened with GITHUB_TOKEN runs no CI, so the backport opens it as the release app.
           github_token: ${{ steps.app-token.outputs.token }}

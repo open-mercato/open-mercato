@@ -2,12 +2,16 @@ import { asFunction, asValue, createContainer, InjectionMode } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createMoney, restoreMoney } from '@open-mercato/shared/lib/money'
 import {
+  approvalCovers,
   approvalForCart,
   approvalQualifies,
   computeGoodsGrossExact,
   computeRequiresApproval,
+  isApprovalServiceError,
+  normalizeApprovalExpiryDays,
   resolveCartRequiresApproval,
   resolveCartTermsReader,
+  tryResolveCustomerPurchaseApprovalService,
   tryResolveTransactionBoundApprovalService,
 } from '../approvalGate'
 import type { CartApprovalReader, CartTermsReader } from '../approvalGate'
@@ -232,5 +236,65 @@ describe('tryResolveTransactionBoundApprovalService', () => {
     const container = createContainer({ injectionMode: InjectionMode.PROXY })
     container.register({ customerPurchaseApprovalService: asValue({ getApproval: jest.fn() }) })
     expect(tryResolveTransactionBoundApprovalService(container, lockEm)).toBeNull()
+  })
+})
+
+describe('approvalCovers (§9a.4)', () => {
+  it('covers in the cart currency at or above the goods gross, whatever the status', () => {
+    const approval = { amountGross: createMoney('100.00', USD) }
+    expect(approvalCovers(approval, 'USD', '100.00')).toBe(true)
+    expect(approvalCovers(approval, 'USD', '99.99')).toBe(true)
+    expect(approvalCovers(approval, 'USD', '100.01')).toBe(false)
+  })
+
+  it('never covers in another currency', () => {
+    expect(approvalCovers({ amountGross: createMoney('500.00', EUR) }, 'USD', '1.00')).toBe(false)
+  })
+
+  it('keeps approvalQualifies as approved and covering', () => {
+    const amountGross = createMoney('100.00', USD)
+    expect(approvalQualifies({ approval: { status: 'pending', amountGross }, cartCurrencyCode: 'USD', goodsGrossExact: '1' })).toBe(false)
+    expect(approvalQualifies({ approval: { status: 'approved', amountGross }, cartCurrencyCode: 'USD', goodsGrossExact: '1' })).toBe(true)
+  })
+})
+
+describe('isApprovalServiceError', () => {
+  it('recognises the customer_groups error by its shape, not by instanceof', () => {
+    const shapeOnly = { name: 'CustomerPurchaseApprovalServiceError', code: 'approval_not_pending' }
+    expect(isApprovalServiceError(shapeOnly, 'approval_not_pending')).toBe(true)
+    expect(isApprovalServiceError(shapeOnly, 'invalid_buyer')).toBe(false)
+  })
+
+  it('rejects other errors and non-objects', () => {
+    const other = Object.assign(new Error('boom'), { code: 'approval_not_pending' })
+    expect(isApprovalServiceError(other, 'approval_not_pending')).toBe(false)
+    expect(isApprovalServiceError(null, 'approval_not_pending')).toBe(false)
+    expect(isApprovalServiceError('approval_not_pending', 'approval_not_pending')).toBe(false)
+  })
+})
+
+describe('tryResolveCustomerPurchaseApprovalService', () => {
+  it('reads the request-root service', () => {
+    const service = { getApproval: jest.fn(), requestApproval: jest.fn(), withdrawApproval: jest.fn() }
+    const container = createContainer({ injectionMode: InjectionMode.PROXY })
+    container.register({ customerPurchaseApprovalService: asValue(service) })
+    expect(tryResolveCustomerPurchaseApprovalService(container)).toBe(service)
+  })
+
+  it('is null when customer_groups is not registered', () => {
+    expect(tryResolveCustomerPurchaseApprovalService(createContainer())).toBeNull()
+  })
+})
+
+describe('normalizeApprovalExpiryDays', () => {
+  it('keeps a positive finite number, also from a string', () => {
+    expect(normalizeApprovalExpiryDays(30)).toBe(30)
+    expect(normalizeApprovalExpiryDays('7')).toBe(7)
+  })
+
+  it('falls back to 14 days', () => {
+    for (const value of [undefined, null, 0, -3, Number.NaN, Number.POSITIVE_INFINITY, '', 'x', {}]) {
+      expect(normalizeApprovalExpiryDays(value)).toBe(14)
+    }
   })
 })

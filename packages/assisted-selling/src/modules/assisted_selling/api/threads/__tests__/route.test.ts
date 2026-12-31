@@ -45,7 +45,9 @@ const mockFindAndCount = jest.fn(async (..._args: unknown[]) => [seededThreads, 
 const mockFindWithDecryption = jest.fn(async (_em: unknown, entity: unknown, where: Record<string, unknown>) => {
   const ids = (where.id as { $in: string[] } | undefined)?.$in ?? []
   if (entity === CustomerEntityToken) return seededCustomers.filter((row) => ids.includes(row.id as string))
-  if (entity === UserRef) return seededUsers.filter((row) => ids.includes(row.id as string))
+  if (entity === UserRef) {
+    return seededUsers.filter((row) => ids.includes(row.id as string) && (where.deletedAt !== null || !row.deletedAt))
+  }
   return []
 })
 
@@ -81,7 +83,15 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({ translate: (key: string, fallback?: string) => fallback ?? `t:${key}` })),
+  resolveTranslations: jest.fn(async () => ({
+    translate: (key: string, fallback?: string, params?: Record<string, string | number>) => {
+      const template = fallback ?? `t:${key}`
+      if (!params) return template
+      return template.replace(/\{(\w+)\}/g, (match, token: string) =>
+        params[token] !== undefined ? String(params[token]) : match,
+      )
+    },
+  })),
 }))
 
 import { GET, POST, openApi } from '../route'
@@ -231,8 +241,18 @@ describe('GET /api/assisted_selling/threads', () => {
     const customerCall = mockFindWithDecryption.mock.calls.find((call) => call[1] !== UserRef)
     expect(customerCall?.[2]).toMatchObject({ tenantId: TENANT_ID, organizationId: { $in: [ORG_ID] } })
     const userCall = mockFindWithDecryption.mock.calls.find((call) => call[1] === UserRef)
-    expect(userCall?.[2]).toMatchObject({ tenantId: TENANT_ID })
+    expect(userCall?.[2]).toMatchObject({ tenantId: TENANT_ID, deletedAt: null })
     expect((userCall?.[3] as { fields: string[] }).fields).not.toContain('email')
+  })
+
+  it('hides the name of a departed (deleted) assignee', async () => {
+    seededThreads = [makeThreadRow({ assignedActorId: REP_ID })]
+    seededUsers = [{ id: REP_ID, name: 'Rep One', email: 'rep@example.com', deletedAt: new Date('2026-12-19T00:00:00.000Z') }]
+
+    const body = await (await callGet()).json()
+
+    expect(body.items[0]).toMatchObject({ assignedActorId: REP_ID, assignedActorName: null })
+    expect(JSON.stringify(body)).not.toContain('Rep One')
   })
 
   it('never falls back to the assignee email when the name is blank', async () => {
@@ -293,6 +313,17 @@ describe('POST /api/assisted_selling/threads', () => {
     const response = await callPost()
     expect(response.status).toBe(400)
     expect(mockGetForOrganizations).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 with a localized 2000-character limit error and preserves the zod too_big issue for a message over 2000 characters', async () => {
+    bodyPayload = { cartId: CART_ID, message: 'x'.repeat(2001) }
+    const response = await callPost()
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Message cannot exceed 2000 characters.')
+    expect(body.issues[0]).toMatchObject({ code: 'too_big', origin: 'string', maximum: 2000, path: ['message'] })
+    expect(mockGetForOrganizations).not.toHaveBeenCalled()
+    expect(mockCommandBusExecute).not.toHaveBeenCalled()
   })
 
   it('answers 404 before the guards for a missing cart or a proposal cart', async () => {

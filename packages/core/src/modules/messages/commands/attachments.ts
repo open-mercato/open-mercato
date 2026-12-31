@@ -1,7 +1,15 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
+import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -15,7 +23,22 @@ import {
 } from '../lib/attachments'
 import { resolveAttachmentLinkAccess } from '../lib/attachmentLinkAccess'
 import { MESSAGE_ATTACHMENT_ENTITY_ID } from '../lib/constants'
-import { getAttachmentIdsForMessage, type MessageScopeInput } from './shared'
+import { isTechnicalSenderMessage } from '../lib/technicalSender'
+import {
+  ensureMessageReplayScope,
+  getAttachmentIdsForMessage,
+  isMessageSenderOwnerForReplay,
+  messageReplayForbidden,
+  normalizeMessageOwnerId,
+  readNullableOrgField,
+  readOptionalString,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
+  type MessageScopeInput,
+} from './shared'
 
 const attachmentMutationScopeSchema = z.object({
   messageId: z.string().uuid(),
@@ -38,6 +61,7 @@ type LinkDraftAttachmentsInput = z.infer<typeof linkDraftAttachmentsSchema>
 type UnlinkDraftAttachmentsInput = z.infer<typeof unlinkDraftAttachmentsSchema>
 
 async function requireEditableDraftMessage(
+  container: SoftResolver,
   em: EntityManager,
   { tenantId, organizationId, userId }: MessageScopeInput,
   messageId: string,
@@ -54,7 +78,10 @@ async function requireEditableDraftMessage(
     const { t } = await resolveTranslations()
     throw new CrudHttpError(404, { error: t('api.errors.notFound', 'Not found') })
   }
-  if (message.senderUserId !== userId) {
+  if (
+    message.senderUserId !== userId
+    || await isTechnicalSenderMessage(container, em, { tenantId, organizationId }, message)
+  ) {
     const { t } = await resolveTranslations()
     throw new CrudHttpError(403, { error: t('messages.errors.accessDenied', 'Access denied') })
   }
@@ -65,12 +92,89 @@ async function requireEditableDraftMessage(
   return message
 }
 
+async function evaluateDraftAttachmentReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const message = await em.findOne(Message, {
+    id: messageIdRes.value,
+    tenantId: initialTenantRes.value,
+    deletedAt: null,
+  })
+  if (!message || !message.isDraft) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    logEntry.organizationId,
+    message.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  if (!ensureMessageReplayScope(ctx, tenantRes.value, orgRes.value)) return false
+
+  return isMessageSenderOwnerForReplay(
+    ctx,
+    em,
+    { tenantId: tenantRes.value, organizationId: orgRes.value },
+    message,
+    actorUserId,
+  )
+}
+
+const authorizeDraftAttachmentReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
+  const allowed = await evaluateDraftAttachmentReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
+const draftAttachmentReplayAuthorization = {
+  features: ['messages.attach_files'] as const,
+} as const
+
 const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.attachments.link_to_draft',
+  replayAuthorization: draftAttachmentReplayAuthorization,
+  authorizeReplay: authorizeDraftAttachmentReplay,
   async prepare(rawInput, ctx) {
     const input = linkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await requireEditableDraftMessage(em, input, input.messageId)
+    const message = await requireEditableDraftMessage(ctx.container, em, input, input.messageId)
     return {
       before: {
         attachmentIds: await getAttachmentIdsForMessage(em, message.id, {
@@ -84,7 +188,7 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     const input = linkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
-      await requireEditableDraftMessage(tx, input, input.messageId, true)
+      await requireEditableDraftMessage(ctx.container, tx, input, input.messageId, true)
       await linkAttachmentsToMessage(
         tx,
         input.messageId,
@@ -160,10 +264,12 @@ const linkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
 
 const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.attachments.unlink_from_draft',
+  replayAuthorization: draftAttachmentReplayAuthorization,
+  authorizeReplay: authorizeDraftAttachmentReplay,
   async prepare(rawInput, ctx) {
     const input = unlinkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await requireEditableDraftMessage(em, input, input.messageId)
+    const message = await requireEditableDraftMessage(ctx.container, em, input, input.messageId)
     return {
       before: {
         attachmentIds: await getAttachmentIdsForMessage(em, message.id, {
@@ -177,7 +283,7 @@ const unlinkDraftAttachmentsCommand: CommandHandler<unknown, { ok: true }> = {
     const input = unlinkDraftAttachmentsSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const deleted = await em.transactional(async (tx) => {
-      await requireEditableDraftMessage(tx, input, input.messageId, true)
+      await requireEditableDraftMessage(ctx.container, tx, input, input.messageId, true)
       return deleteMessageAttachmentRows(tx, {
         messageId: input.messageId,
         tenantId: input.tenantId,

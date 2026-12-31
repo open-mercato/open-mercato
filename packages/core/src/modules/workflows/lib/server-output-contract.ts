@@ -23,6 +23,7 @@ import { getActivityType } from './activity-registry'
 import {
   bindAgentOutcomeSchemaResolver,
   bindCallApiResponseSchemaResolver,
+  resolveInvokeAgentOutputContractWith,
   type AgentOutcomeContract,
 } from './activity-types'
 import { findEndpointResponseSchema } from './endpoint-catalog'
@@ -55,8 +56,15 @@ type AgentOutcomeContractSnapshot = {
   schema?: unknown
 }
 
+export type WorkflowAgentContractScope = {
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
 type AgentOutcomeBridgeLike = {
-  listAgentOutcomeContracts?: () => Promise<AgentOutcomeContractSnapshot[]>
+  listAgentOutcomeContracts?: (
+    scope?: WorkflowAgentContractScope | null,
+  ) => Promise<AgentOutcomeContractSnapshot[]>
 }
 
 type ServiceContainer = {
@@ -76,7 +84,17 @@ function toAgentOutcomeContract(snapshot: AgentOutcomeContractSnapshot): AgentOu
   return { resultKind, schema }
 }
 
-async function loadAgentOutcomeContracts(container: ServiceContainer): Promise<void> {
+/**
+ * Loads agent OUTCOME contracts for a single request without mutating any
+ * process-global cache. When `scope` carries both `tenantId` and
+ * `organizationId`, forwards the scope to `agentWorkflowBridge` so org-scoped
+ * published UI agents are included with full cross-organization isolation;
+ * when omitted or missing an organization id, stays static-only.
+ */
+export async function loadWorkflowAgentOutcomeContracts(
+  container: ServiceContainer,
+  scope?: WorkflowAgentContractScope | null,
+): Promise<ReadonlyMap<string, AgentOutcomeContract>> {
   let bridge: AgentOutcomeBridgeLike | undefined
   try {
     bridge = container.resolve<AgentOutcomeBridgeLike>('agentWorkflowBridge')
@@ -84,20 +102,29 @@ async function loadAgentOutcomeContracts(container: ServiceContainer): Promise<v
     bridge = undefined
   }
   if (!bridge || typeof bridge.listAgentOutcomeContracts !== 'function') {
-    agentOutcomeContracts = new Map()
-    return
+    return new Map()
   }
   const resolved = new Map<string, AgentOutcomeContract>()
+  const effectiveScope =
+    scope?.tenantId && scope?.organizationId
+      ? { tenantId: scope.tenantId, organizationId: scope.organizationId }
+      : undefined
   try {
-    for (const snapshot of await bridge.listAgentOutcomeContracts()) {
+    const snapshots = effectiveScope
+      ? await bridge.listAgentOutcomeContracts(effectiveScope)
+      : await bridge.listAgentOutcomeContracts()
+    for (const snapshot of snapshots) {
       const contract = toAgentOutcomeContract(snapshot)
       if (contract && typeof snapshot.agentId === 'string') resolved.set(snapshot.agentId, contract)
     }
   } catch {
-    agentOutcomeContracts = new Map()
-    return
+    return new Map()
   }
-  agentOutcomeContracts = resolved
+  return resolved
+}
+
+async function loadAgentOutcomeContracts(container: ServiceContainer): Promise<void> {
+  agentOutcomeContracts = new Map(await loadWorkflowAgentOutcomeContracts(container))
 }
 
 export async function ensureWorkflowAgentOutcomeContracts(container: ServiceContainer): Promise<void> {
@@ -108,6 +135,28 @@ export async function ensureWorkflowAgentOutcomeContracts(container: ServiceCont
 export function clearWorkflowAgentOutcomeContractsForTests(): void {
   agentOutcomeContracts = null
   agentOutcomeWarmup = null
+}
+
+/**
+ * Creates a per-request output-contract resolver backed by an explicit map of
+ * scoped agent OUTCOME contracts (zero shared mutable state across concurrent
+ * requests). Falls back to `resolveServerOutputContract` for all other
+ * activity types (or when `contracts` is omitted).
+ */
+export function createServerOutputContractResolver(
+  contracts?: ReadonlyMap<string, AgentOutcomeContract>,
+): ResolveOutputContract {
+  if (!contracts) return resolveServerOutputContract
+  const agentResolver = (agentId: string): AgentOutcomeContract | 'unknown' =>
+    contracts.get(agentId) ?? 'unknown'
+  return (activityType, config) => {
+    if (activityType === 'INVOKE_AGENT') {
+      const resolved = resolveInvokeAgentOutputContractWith(config, agentResolver)
+      if (!(resolved instanceof ZodType)) return 'unknown'
+      return flattenSchemaToContract(resolved)
+    }
+    return resolveServerOutputContract(activityType, config)
+  }
 }
 
 export const resolveServerOutputContract: ResolveOutputContract = (activityType, config) => {

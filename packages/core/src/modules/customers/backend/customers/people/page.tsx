@@ -59,7 +59,7 @@ import {
   ensureCurrentUserFilterOption,
   fetchAssignableStaffMembers,
   mapAssignableStaffToFilterOptions,
-} from '../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 import { CollectionPreviewCell, normalizeCollectionLabels } from '../../../components/list/CollectionPreviewCell'
 import {
   appendCustomerListSortParams,
@@ -69,6 +69,7 @@ import {
 } from '../listSorting'
 import { expandCreatedAtDayRules } from '../../../lib/createdAtDayFilter'
 import { getUserTimeZone } from '../../../lib/localDay'
+import { pluralCategory } from '../../../lib/calendar/labels'
 
 type DictionaryOptionWithTone = AdvancedFilterOption & FilterOption
 
@@ -150,6 +151,23 @@ type DictionaryKindKey = CustomerDictionaryKind
 type DictionaryMap = CustomerDictionaryMap
 
 const NO_MATCH_TAG_SENTINEL = '__no_match__'
+
+function translatePlural(
+  t: ReturnType<typeof useT>,
+  locale: string,
+  keyPrefix: string,
+  fallbacks: { one: string; other: string },
+  count: number,
+  params: Record<string, string | number>,
+): string {
+  const category = pluralCategory(locale, count)
+  const key = `${keyPrefix}.${category}`
+  const resolved = t(key, params)
+  if (resolved !== key) return resolved
+  const otherKey = `${keyPrefix}.other`
+  const fallback = count === 1 ? fallbacks.one : fallbacks.other
+  return t(otherKey, fallback, params)
+}
 
 function formatDate(value: string | null | undefined, fallback: string, locale?: string): string {
   if (!value) return fallback
@@ -545,7 +563,14 @@ export default function CustomersPeoplePage() {
 
   const handleBulkDelete = React.useCallback(async (selectedRows: PersonRow[]) => {
     const confirmed = await confirm({
-      title: t('customers.people.list.bulkDelete.title', 'Delete {count} people?', { count: selectedRows.length }),
+      title: translatePlural(
+        t,
+        locale,
+        'customers.people.list.bulkDelete.title',
+        { one: 'Delete {count} person?', other: 'Delete {count} people?' },
+        selectedRows.length,
+        { count: selectedRows.length },
+      ),
       description: t('customers.people.list.bulkDelete.description', 'This action cannot be undone.'),
       variant: 'destructive',
     })
@@ -568,9 +593,15 @@ export default function CustomersPeoplePage() {
             progress: {
               jobType: 'customers.people.bulk_delete',
               name: t('customers.people.list.bulkDelete.progressName', 'Delete selected people'),
-              description: t(
+              description: translatePlural(
+                t,
+                locale,
                 'customers.people.list.bulkDelete.progressDescription',
-                '{count} people selected for deletion',
+                {
+                  one: '{count} person selected for deletion',
+                  other: '{count} people selected for deletion',
+                },
+                selectedRows.length,
                 { count: selectedRows.length },
               ),
               meta: { source: 'customers.people.list' },
@@ -592,13 +623,27 @@ export default function CustomersPeoplePage() {
       if (succeeded.length > 1) {
         coalesceLastOperations(succeeded.length, {
           commandId: 'customers.people.delete',
-          actionLabel: t('customers.people.list.bulkDelete.operationLabel', 'Delete {count} people', { count: succeeded.length }),
+          actionLabel: translatePlural(
+            t,
+            locale,
+            'customers.people.list.bulkDelete.operationLabel',
+            { one: 'Delete {count} person', other: 'Delete {count} people' },
+            succeeded.length,
+            { count: succeeded.length },
+          ),
           resourceKind: 'customers.person',
         })
       }
       if (failures.length === 0) {
         flash(
-          t('customers.people.list.bulkDelete.success', '{count} people deleted', { count: succeeded.length }),
+          translatePlural(
+            t,
+            locale,
+            'customers.people.list.bulkDelete.success',
+            { one: '{count} person deleted', other: '{count} people deleted' },
+            succeeded.length,
+            { count: succeeded.length },
+          ),
           'success',
         )
       } else {
@@ -616,9 +661,15 @@ export default function CustomersPeoplePage() {
     for (const group of groupBulkDeleteFailures(failures)) {
       const message = group.count === 1
         ? group.sampleMessage
-        : t(
+        : translatePlural(
+            t,
+            locale,
             'customers.people.list.bulkDelete.failedGroup',
-            '{count} people could not be deleted: {message}',
+            {
+              one: '{count} person could not be deleted: {message}',
+              other: '{count} people could not be deleted: {message}',
+            },
+            group.count,
             { count: group.count, message: group.sampleMessage },
           )
       flash(message, 'error')
@@ -635,7 +686,7 @@ export default function CustomersPeoplePage() {
       failures: failures.map((failure) => ({ id: failure.id, message: failure.message })),
       suppressFlash: true,
     }
-  }, [bulkMutationContextId, confirm, retryBulkMutation, runBulkMutation, t])
+  }, [bulkMutationContextId, confirm, locale, retryBulkMutation, runBulkMutation, t])
 
   const columns = React.useMemo<ColumnDef<PersonRow>[]>(() => {
     const noValue = <span className="text-muted-foreground text-sm">{t('customers.people.list.noValue')}</span>

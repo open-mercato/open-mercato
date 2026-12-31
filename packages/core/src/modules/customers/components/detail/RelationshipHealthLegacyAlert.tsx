@@ -5,6 +5,7 @@ import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/u
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { useDetailReadOnly } from '@open-mercato/ui/backend/detail/DetailReadOnly'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { renderDictionaryIcon } from '@open-mercato/core/modules/dictionaries/components/dictionaryAppearance'
 import { RELATIONSHIP_HEALTH_MAX_LENGTH, RELATIONSHIP_HEALTH_ROUTE_KIND } from '../../lib/relationshipHealthConstants'
@@ -45,6 +46,7 @@ type LegacyAlertProps = HealthProps & {
 }
 
 export function RelationshipHealthLegacyAlert(props: LegacyAlertProps) {
+  const readOnly = useDetailReadOnly()
   const translate = useT()
   const { value, source } = resolveEffectiveRelationshipHealth(props)
   const scopeVersion = useOrganizationScopeVersion()
@@ -58,16 +60,18 @@ export function RelationshipHealthLegacyAlert(props: LegacyAlertProps) {
       <AlertDescription>
         {translate('customers.relationshipHealth.legacyValue', { value: label })}
         {promotable ? null : <p className="mt-1">{translate('customers.relationshipHealth.legacyNotPromotable')}</p>}
-        <div className="mt-2 flex flex-wrap gap-2">
-          {promotable ? (
-            <Button type="button" size="sm" disabled={props.disabled} onClick={() => props.onChange(value)}>
-              {translate('customers.relationshipHealth.useValue')}
+        {!readOnly ? (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {promotable ? (
+              <Button type="button" size="sm" disabled={props.disabled} onClick={() => props.onChange(value)}>
+                {translate('customers.relationshipHealth.useValue')}
+              </Button>
+            ) : null}
+            <Button type="button" size="sm" variant="outline" disabled={props.disabled} onClick={() => props.onChange(null)}>
+              {translate('customers.relationshipHealth.clearLegacy')}
             </Button>
-          ) : null}
-          <Button type="button" size="sm" variant="outline" disabled={props.disabled} onClick={() => props.onChange(null)}>
-            {translate('customers.relationshipHealth.clearLegacy')}
-          </Button>
-        </div>
+          </div>
+        ) : null}
       </AlertDescription>
     </Alert>
   )

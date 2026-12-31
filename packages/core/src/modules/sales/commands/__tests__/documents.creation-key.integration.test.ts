@@ -114,9 +114,12 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
     }
   }, 30_000)
 
+  const staffNotificationEvents: Array<{ orderId?: string }> = []
+
   beforeEach(() => {
     createForFeatureMock.mockClear()
     totalsEvents.length = 0
+    staffNotificationEvents.length = 0
   })
 
   function newScope(): Scope {
@@ -126,6 +129,18 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
   function buildCtx(scope: Scope, hooks: Hooks = {}): CommandRuntimeContext {
     const em = orm.em.fork()
     const calculation = new DefaultSalesCalculationService(null)
+    const actorUserId = randomUUID()
+    const grantedFeatures = new Set(['sales.orders.manage', 'sales.quotes.manage'])
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === scope.tenantId
+      && checkScope?.organizationId === scope.organizationId
+      && required.every((feature) => grantedFeatures.has(feature))
+    )
     const container = createContainer()
     container.register({
       em: asValue(em),
@@ -134,7 +149,11 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
         flushOrmEntityChanges: async () => undefined,
       }),
       eventBus: asValue({
-        emit: async () => undefined,
+        emit: async (eventId: string, payload?: { orderId?: string }) => {
+          if (eventId === 'sales.order.staff_notification.requested') {
+            staffNotificationEvents.push({ orderId: payload?.orderId })
+          }
+        },
         emitEvent: async (eventId: string, payload: { documentId?: string }) => {
           if (eventId !== TOTALS_EVENT) return
           totalsEvents.push(payload?.documentId ?? '')
@@ -142,6 +161,15 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
         },
       }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: allowsReplay,
+        userHasAllFeaturesWithEntityManager: async (
+          _em: unknown,
+          userId: string,
+          required: readonly string[],
+          checkScope?: { tenantId?: string | null; organizationId?: string | null },
+        ) => allowsReplay(userId, required, checkScope),
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue({
         calculateLine: calculation.calculateLine.bind(calculation),
@@ -156,7 +184,7 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
     })
     return {
       container,
-      auth: { sub: randomUUID(), tenantId: scope.tenantId, orgId: scope.organizationId },
+      auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],
@@ -239,7 +267,8 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
     expect(replays).toHaveLength(CONCURRENCY - 1)
     expect(replays.every(({ logEntry }) => !logEntry)).toBe(true)
     expect(created[0].logEntry?.undoToken).toBeTruthy()
-    expect(createForFeatureMock).toHaveBeenCalledTimes(1)
+    expect(staffNotificationEvents).toEqual([{ orderId: order.id }])
+    expect(createForFeatureMock).not.toHaveBeenCalled()
     expect(totalsEvents).toEqual([order.id])
     expect(await orm.em.fork().count(SalesOrderLine, { order: order.id })).toBe(2)
     expect(await ledger(scope, creationKey)).toEqual([
@@ -282,6 +311,7 @@ describeWithPostgres('sales document creation key against PostgreSQL', () => {
       expect(await documentCount(kind, scope)).toBe(0)
       expect(await orm.em.fork().count(SalesOrderLine, scope)).toBe(0)
       expect(totalsEvents).toEqual([])
+      expect(staffNotificationEvents).toEqual([])
       expect(createForFeatureMock).not.toHaveBeenCalled()
       expect(await ledger(scope, creationKey)).toEqual([
         expect.objectContaining({ state: 'retired', documentId: null, documentKind: kind }),

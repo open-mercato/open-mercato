@@ -1,5 +1,6 @@
 {
   "ledger_dimensions.audit.set": "Ustawiono wymiar pozycji zapisu księgowego",
+  "ledger_dimensions.errors.assignmentChanged": "Przypisanie zmieniło się od czasu tej operacji. Najpierw cofnij nowszą zmianę.",
   "ledger_dimensions.errors.duplicateDimensionIds": "Ten sam wymiar nie może występować więcej niż raz.",
   "ledger_dimensions.errors.fiscalPeriodLocked": "Okres obrotowy obejmujący ten zapis księgowy jest zablokowany. Zaksięguj zapis korygujący z własnymi wymiarami.",
   "ledger_dimensions.errors.lineNotFound": "Nie znaleziono pozycji zapisu księgowego.",

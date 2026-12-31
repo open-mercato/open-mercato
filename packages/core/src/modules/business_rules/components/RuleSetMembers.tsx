@@ -1,6 +1,8 @@
 "use client"
 
 import * as React from 'react'
+import { IconButton } from '@open-mercato/ui/primitives/icon-button'
+import { buildMemberReorderUpdates, computeNextMemberSequence } from './utils/memberOrder'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Input } from '@open-mercato/ui/primitives/input'
 import {
@@ -14,6 +16,9 @@ import { Plus, ChevronUp, ChevronDown, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+
+export { buildMemberReorderUpdates, computeNextMemberSequence } from './utils/memberOrder'
 
 type Member = {
   id: string
@@ -25,6 +30,7 @@ type Member = {
 }
 
 type RuleOption = {
+  deletedAt?: string | null
   id: string
   ruleId: string
   ruleName: string
@@ -33,26 +39,44 @@ type RuleOption = {
 
 type RuleSetMembersProps = {
   members: Member[]
-  onAdd: (ruleId: string, sequence: number) => Promise<void>
+  onAdd: (ruleId: string, sequence: number) => Promise<void | boolean>
+  onReorder?: (updates: Array<{ memberId: string; sequence: number }>) => Promise<void>
   onUpdate: (memberId: string, updates: { sequence?: number; enabled?: boolean }) => Promise<void>
   onRemove: (memberId: string, ruleName: string) => Promise<void>
 }
 
-export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMembersProps) {
+export function RuleSetMembers({ members, onAdd, onUpdate, onRemove, onReorder }: RuleSetMembersProps) {
   const t = useT()
+  const orgScopeVersion = useOrganizationScopeVersion()
   const [showAddForm, setShowAddForm] = React.useState(false)
   const [selectedRuleId, setSelectedRuleId] = React.useState('')
-  const [sequence, setSequence] = React.useState(0)
+  const [sequence, setSequence] = React.useState(() => computeNextMemberSequence(members))
+  const [pending, setPending] = React.useState(false)
+  const pendingRef = React.useRef(false)
+
+  const withPending = async (operation: () => Promise<void>) => {
+    if (pendingRef.current) return
+    pendingRef.current = true
+    setPending(true)
+    try {
+      await operation()
+    } finally {
+      pendingRef.current = false
+      setPending(false)
+    }
+  }
 
   // Fetch available rules
   const { data: availableRules } = useQuery({
-    queryKey: ['business-rules', 'rules-list'],
-    queryFn: async () => {
+    queryKey: ['business-rules', 'rules-list', orgScopeVersion],
+    enabled: showAddForm,
+    queryFn: async ({ signal }) => {
       const result = await apiCall<{ items: RuleOption[] }>(
-        '/api/business_rules/rules?page=1&pageSize=100&sortField=ruleName&sortDir=asc'
+        '/api/business_rules/rules?page=1&pageSize=100&sortField=ruleName&sortDir=asc',
+        { signal },
       )
       if (!result.ok) {
-        throw new Error('Failed to fetch rules')
+        throw new Error(t('business_rules.errors.fetchFailed'))
       }
       return result.result?.items || []
     },
@@ -61,35 +85,29 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
   // Filter out already added rules (memoized to avoid re-computation on every render)
   const rulesNotInSet = React.useMemo(() => {
     const memberRuleIds = new Set(members.map(m => m.ruleId))
-    return availableRules?.filter(r => !memberRuleIds.has(r.id)) || []
+    return availableRules?.filter(r => !r.deletedAt && !memberRuleIds.has(r.id)) || []
   }, [members, availableRules])
+
+  const openAddForm = () => {
+    setSequence(computeNextMemberSequence(members))
+    setShowAddForm(true)
+  }
 
   const handleAdd = async () => {
     if (!selectedRuleId) return
-    await onAdd(selectedRuleId, sequence)
+    if (await onAdd(selectedRuleId, sequence) === false) return
     setSelectedRuleId('')
-    setSequence(0)
+    setSequence(computeNextMemberSequence(members) + 1)
     setShowAddForm(false)
   }
 
-  const handleMoveUp = async (member: Member, index: number) => {
-    if (index === 0) return
-    const prevMember = members[index - 1]
-    // Swap sequences
-    await onUpdate(member.id, { sequence: prevMember.sequence })
-    await onUpdate(prevMember.id, { sequence: member.sequence })
-  }
-
-  const handleMoveDown = async (member: Member, index: number) => {
-    if (index === members.length - 1) return
-    const nextMember = members[index + 1]
-    // Swap sequences
-    await onUpdate(member.id, { sequence: nextMember.sequence })
-    await onUpdate(nextMember.id, { sequence: member.sequence })
-  }
-
-  const handleToggleEnabled = async (member: Member) => {
-    await onUpdate(member.id, { enabled: !member.enabled })
+  const applyReorder = async (fromIndex: number, toIndex: number) => {
+    const updates = buildMemberReorderUpdates(members, fromIndex, toIndex)
+    if (!updates.length) return
+    if (onReorder) return onReorder(updates)
+    for (const update of updates) {
+      await onUpdate(update.memberId, { sequence: update.sequence })
+    }
   }
 
   return (
@@ -108,22 +126,26 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
             >
               {/* Order Controls */}
               <div className="flex flex-col gap-1">
-                <button
-                  onClick={() => handleMoveUp(member, index)}
-                  disabled={index === 0}
-                  className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  title={t('common.moveUp')}
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => withPending(() => applyReorder(index, index - 1))}
+                  disabled={index === 0 || pending}
+                  aria-label={t('common.moveUp')}
                 >
                   <ChevronUp className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() => handleMoveDown(member, index)}
-                  disabled={index === members.length - 1}
-                  className="p-1 text-muted-foreground hover:text-foreground hover:bg-muted rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-                  title={t('common.moveDown')}
+                </IconButton>
+                <IconButton
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => withPending(() => applyReorder(index, index + 1))}
+                  disabled={index === members.length - 1 || pending}
+                  aria-label={t('common.moveDown')}
                 >
                   <ChevronDown className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
 
               {/* Sequence Number */}
@@ -143,8 +165,12 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
               </div>
 
               {/* Enabled Toggle */}
-              <button
-                onClick={() => handleToggleEnabled(member)}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={pending}
+                onClick={() => withPending(() => onUpdate(member.id, { enabled: !member.enabled }))}
                 className={`px-2 py-1 rounded text-xs font-medium cursor-pointer ${
                   member.enabled
                     ? 'bg-status-success-bg text-status-success-text hover:bg-status-success-bg/80'
@@ -153,16 +179,20 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
                 title={t('business_rules.sets.members.actions.toggleEnabled')}
               >
                 {member.enabled ? t('common.enabled') : t('common.disabled')}
-              </button>
+              </Button>
 
               {/* Remove Button */}
-              <button
-                onClick={() => onRemove(member.id, member.ruleName)}
+              <IconButton
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={pending}
+                onClick={() => withPending(() => onRemove(member.id, member.ruleName))}
                 className="p-1.5 text-muted-foreground hover:text-status-error-text hover:bg-status-error-bg rounded transition-colors"
-                title={t('common.remove')}
+                aria-label={t('common.remove')}
               >
                 <X className="w-4 h-4" />
-              </button>
+              </IconButton>
             </div>
           ))}
         </div>
@@ -177,6 +207,7 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
                 {t('business_rules.sets.members.form.selectRule')}
               </label>
               <Select
+                disabled={pending}
                 value={selectedRuleId || undefined}
                 onValueChange={(value) => setSelectedRuleId(value ?? '')}
               >
@@ -199,22 +230,25 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
               </label>
               <Input
                 type="number"
+                disabled={pending}
                 value={sequence}
-                onChange={(e) => setSequence(parseInt(e.target.value) || 0)}
+                onChange={(e) => setSequence(parseInt(e.target.value, 10) || 0)}
                 min={0}
               />
             </div>
           </div>
 
           <div className="flex gap-2">
-            <Button onClick={handleAdd} disabled={!selectedRuleId} size="sm">
+            <Button type="button" onClick={() => withPending(handleAdd)} disabled={pending || !selectedRuleId} size="sm">
               {t('business_rules.sets.members.actions.add')}
             </Button>
             <Button
+              type="button"
+              disabled={pending}
               onClick={() => {
                 setShowAddForm(false)
                 setSelectedRuleId('')
-                setSequence(0)
+                setSequence(computeNextMemberSequence(members))
               }}
               variant="outline"
               size="sm"
@@ -224,7 +258,7 @@ export function RuleSetMembers({ members, onAdd, onUpdate, onRemove }: RuleSetMe
           </div>
         </div>
       ) : (
-        <Button onClick={() => setShowAddForm(true)} variant="outline" size="sm">
+        <Button type="button" onClick={openAddForm} disabled={pending} variant="outline" size="sm">
           <Plus className="w-4 h-4 mr-2" />
           {t('business_rules.sets.members.actions.addRule')}
         </Button>

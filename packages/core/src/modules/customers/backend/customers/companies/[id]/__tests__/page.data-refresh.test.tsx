@@ -27,6 +27,10 @@ type ActivitiesRunner = (
 let latestActivitiesRunner: ActivitiesRunner | undefined
 
 
+jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
+  useBackendChrome: () => ({ isReady: true, payload: { grantedFeatures: ['customers.*'] } }),
+}))
+
 jest.mock('next/link', () => ({
   __esModule: true,
   default: ({ children, href, ...props }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { href: string }) => (

@@ -112,10 +112,17 @@ describe('ledger fiscal-periods/generate route — mutation guard payload', () =
     )
   })
 
-  it('revalidates a rewritten start date and refuses one that is not the first of a month', async () => {
+  it('rejects a nonexistent leap day before it rolls over into March', async () => {
+    const response = await postHandler(buildRequest('2026-02-29'))
+    expect(response.status).toBe(400)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it.each(['2026-04-15', '2026-02-29'])('refuses invalid rewritten start date %s', async (startDate) => {
     mockRunRouteMutationGuards.mockResolvedValue({
       ok: true,
-      modifiedPayload: { startDate: '2026-04-15' },
+      modifiedPayload: { startDate },
       runAfterSuccess: mockRunAfterSuccess,
     })
 
@@ -147,5 +154,54 @@ describe('ledger fiscal-periods/generate route — mutation guard payload', () =
 
     expect(response.status).toBe(423)
     expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('denies home org A with 403 when role is limited to org B and nothing is selected (#13898)', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+    })
+
+    const response = await postHandler(buildRequest('2026-01-01'))
+
+    expect(response.status).toBe(403)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('allows selected org B and preserves home org A for unrestricted users (#13898)', async () => {
+    const allowedOrgId = '99999999-9999-4999-8999-999999999999'
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: allowedOrgId,
+      filterIds: [allowedOrgId],
+      allowedIds: [allowedOrgId],
+    })
+    const selectedRes = await postHandler(buildRequest('2026-01-01'))
+    expect(selectedRes.status).toBe(201)
+    expect(mockExecute).toHaveBeenCalledWith(
+      'ledger.generateFiscalPeriods',
+      expect.objectContaining({
+        input: { organizationId: allowedOrgId, tenantId: TENANT_ID, startDate: '2026-01-01' },
+      }),
+    )
+
+    mockResolveOrganizationScope.mockResolvedValueOnce({
+      tenantId: TENANT_ID,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+    const unrestrictedRes = await postHandler(buildRequest('2026-01-01'))
+    expect(unrestrictedRes.status).toBe(201)
+    expect(mockExecute).toHaveBeenLastCalledWith(
+      'ledger.generateFiscalPeriods',
+      expect.objectContaining({
+        input: { organizationId: ORG_ID, tenantId: TENANT_ID, startDate: '2026-01-01' },
+      }),
+    )
   })
 })

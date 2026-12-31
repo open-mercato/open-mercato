@@ -14,7 +14,7 @@ import { z } from 'zod'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { registerMcpTool } from './tool-registry'
 import type { AiToolDefinition, McpToolContext } from './types'
-import { createSandbox } from './sandbox'
+import { createSandbox, DEFAULT_MAX_OUTPUT_SIZE_BYTES } from './sandbox'
 import { truncateResult } from './truncate'
 import { applyContextScopeToQuery, applyContextScopeToBody } from './scope-injection'
 import { hasRequiredFeatures } from './auth'
@@ -570,6 +570,397 @@ export const CODE_MODE_MAX_API_CALLS = 50
 /** Maximum mutation (non-GET/HEAD/OPTIONS) api.request() calls allowed per execute() run. */
 export const CODE_MODE_MAX_MUTATION_CALLS = 20
 
+/** Maximum concurrent Code Mode sandbox executions across the whole process. */
+export const CODE_MODE_MAX_CONCURRENT_GLOBAL = 8
+/** Maximum concurrent Code Mode sandbox executions per tenant. */
+export const CODE_MODE_MAX_CONCURRENT_PER_TENANT = 4
+/** Maximum concurrent Code Mode sandbox executions per user within a tenant. */
+export const CODE_MODE_MAX_CONCURRENT_PER_USER = 2
+/** Global slots kept available for tenants currently holding zero active slots. */
+export const CODE_MODE_RESERVED_IDLE_TENANT_SLOTS = 2
+/** Default max time (ms) an idle tenant waits in the fair queue when global slots are full. */
+export const CODE_MODE_SLOT_WAIT_TIMEOUT_MS = 3_000
+/** Maximum total queued idle-tenant requests waiting for a global Code Mode slot. */
+export const CODE_MODE_MAX_WAIT_QUEUE = 32
+/** Maximum queued requests per tenant waiting for a global Code Mode slot. */
+export const CODE_MODE_MAX_WAITERS_PER_TENANT = 2
+
+export type CodeModeSlotIdentityContext = Pick<
+  McpToolContext,
+  'tenantId' | 'userId' | 'requesterUserId' | 'apiKeyUserId' | 'apiKeyId' | 'principalApiKeyId'
+>
+
+export interface CodeModeConcurrencyLimits {
+  global?: number
+  perTenant?: number
+  perUser?: number
+  reservedForIdleTenants?: number
+  waitTimeoutMs?: number
+  maxWaitQueue?: number
+  maxWaitersPerTenant?: number
+}
+
+export type CodeModeSlotRejectionReason = 'global' | 'tenant' | 'user' | 'reserved'
+
+export interface CodeModeSlotAcquisition {
+  acquired: boolean
+  reason?: CodeModeSlotRejectionReason
+  release: () => void
+}
+
+export interface CodeModeSlotWaitOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+export interface CodeModeConcurrencySnapshot {
+  global: number
+  tenants: Record<string, number>
+  users: Record<string, number>
+}
+
+interface CodeModeSlotWaiter {
+  tenantKey: string
+  userKey: string
+  signal?: AbortSignal
+  settled: boolean
+  resolve: (acquisition: CodeModeSlotAcquisition) => void
+  cleanup: () => void
+}
+
+const MAX_SLOT_WAIT_TIMEOUT_MS = 2_147_483_647
+
+function normalizeLimit(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  max?: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  const clamped = Math.max(min, Math.floor(value))
+  return max !== undefined ? Math.min(clamped, max) : clamped
+}
+
+function normalizeSlotKey(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+/**
+ * Derive stable tenant and per-user concurrency bucket keys from an MCP tool context.
+ * User-bound API keys share the owner's per-user bucket so creating multiple keys
+ * cannot multiply a user's concurrent sandbox slots.
+ */
+export function resolveCodeModeSlotKeys(
+  ctx: CodeModeSlotIdentityContext
+): { tenantKey: string; userKey: string } {
+  const tenantKey = normalizeSlotKey(ctx.tenantId) ?? 'no-tenant'
+  const resolvedUserId =
+    normalizeSlotKey(ctx.requesterUserId) ??
+    normalizeSlotKey(ctx.apiKeyUserId) ??
+    normalizeSlotKey(ctx.userId)
+  if (resolvedUserId) {
+    return { tenantKey, userKey: `${tenantKey}:user:${resolvedUserId}` }
+  }
+  const resolvedApiKeyId =
+    normalizeSlotKey(ctx.apiKeyId) ??
+    normalizeSlotKey(ctx.principalApiKeyId)
+  if (resolvedApiKeyId) {
+    return { tenantKey, userKey: `${tenantKey}:key:${resolvedApiKeyId}` }
+  }
+  return { tenantKey, userKey: `${tenantKey}:user:anonymous` }
+}
+
+/**
+ * Create a fair concurrency slot limiter shared by Code Mode tools (`search` and `execute`).
+ * Enforces per-user, per-tenant, idle-tenant headroom, and global process caps so a few
+ * busy users or tenants cannot exhaust all sandbox execution slots for other tenants.
+ */
+export function createCodeModeConcurrencyLimiter(limits: CodeModeConcurrencyLimits = {}) {
+  const maxGlobal = normalizeLimit(limits.global, CODE_MODE_MAX_CONCURRENT_GLOBAL, 1)
+  const maxPerTenant = normalizeLimit(limits.perTenant, CODE_MODE_MAX_CONCURRENT_PER_TENANT, 1)
+  const maxPerUser = normalizeLimit(limits.perUser, CODE_MODE_MAX_CONCURRENT_PER_USER, 1)
+  const requestedReserved = normalizeLimit(
+    limits.reservedForIdleTenants,
+    CODE_MODE_RESERVED_IDLE_TENANT_SLOTS,
+    0,
+  )
+  const reservedForIdleTenants = Math.min(requestedReserved, Math.max(0, maxGlobal - 1))
+  const burstCeiling = maxGlobal - reservedForIdleTenants
+  const defaultWaitTimeoutMs = normalizeLimit(
+    limits.waitTimeoutMs,
+    CODE_MODE_SLOT_WAIT_TIMEOUT_MS,
+    0,
+    MAX_SLOT_WAIT_TIMEOUT_MS,
+  )
+  const maxWaitQueue = normalizeLimit(limits.maxWaitQueue, CODE_MODE_MAX_WAIT_QUEUE, 0)
+  const maxWaitersPerTenant = normalizeLimit(
+    limits.maxWaitersPerTenant,
+    CODE_MODE_MAX_WAITERS_PER_TENANT,
+    0,
+  )
+
+  let activeGlobal = 0
+  let generation = 0
+  const activeByTenant = new Map<string, number>()
+  const activeByUser = new Map<string, number>()
+  const waitQueuesByTenant = new Map<string, CodeModeSlotWaiter[]>()
+  const waitOrder: string[] = []
+  let totalQueued = 0
+
+  function getRejectionReason(
+    tenantKey: string,
+    userKey: string,
+  ): CodeModeSlotRejectionReason | null {
+    const userActive = activeByUser.get(userKey) ?? 0
+    if (userActive >= maxPerUser) return 'user'
+    const tenantActive = activeByTenant.get(tenantKey) ?? 0
+    if (tenantActive >= maxPerTenant) return 'tenant'
+    if (activeGlobal >= maxGlobal) return 'global'
+    if (reservedForIdleTenants > 0 && tenantActive > 0 && activeGlobal >= burstCeiling) {
+      return 'reserved'
+    }
+    return null
+  }
+
+  function allocateSlot(tenantKey: string, userKey: string): () => void {
+    const slotGeneration = generation
+    const tenantActive = activeByTenant.get(tenantKey) ?? 0
+    const userActive = activeByUser.get(userKey) ?? 0
+    activeGlobal += 1
+    activeByTenant.set(tenantKey, tenantActive + 1)
+    activeByUser.set(userKey, userActive + 1)
+
+    let released = false
+    return () => {
+      if (released || slotGeneration !== generation) return
+      released = true
+      activeGlobal = Math.max(0, activeGlobal - 1)
+
+      const nextTenant = (activeByTenant.get(tenantKey) ?? 1) - 1
+      if (nextTenant <= 0) activeByTenant.delete(tenantKey)
+      else activeByTenant.set(tenantKey, nextTenant)
+
+      const nextUser = (activeByUser.get(userKey) ?? 1) - 1
+      if (nextUser <= 0) activeByUser.delete(userKey)
+      else activeByUser.set(userKey, nextUser)
+
+      drainWaitQueue()
+    }
+  }
+
+  function drainWaitQueue(): void {
+    if (waitOrder.length === 0 || activeGlobal >= maxGlobal) return
+    let scanned = 0
+    while (waitOrder.length > 0 && activeGlobal < maxGlobal && scanned < waitOrder.length) {
+      const tenantKey = waitOrder.shift()!
+      const bucket = waitQueuesByTenant.get(tenantKey)
+      if (!bucket || bucket.length === 0) {
+        waitQueuesByTenant.delete(tenantKey)
+        continue
+      }
+
+      while (bucket.length > 0 && (bucket[0].settled || bucket[0].signal?.aborted)) {
+        const stale = bucket.shift()!
+        totalQueued = Math.max(0, totalQueued - 1)
+        if (!stale.settled) {
+          stale.settled = true
+          stale.cleanup()
+          stale.resolve({ acquired: false, reason: 'global', release: () => {} })
+        }
+      }
+
+      if (bucket.length === 0) {
+        waitQueuesByTenant.delete(tenantKey)
+        continue
+      }
+
+      const eligibleIndex = bucket.findIndex((entry) => {
+        if (entry.settled || entry.signal?.aborted) return false
+        return getRejectionReason(entry.tenantKey, entry.userKey) === null
+      })
+
+      if (eligibleIndex === -1) {
+        waitOrder.push(tenantKey)
+        scanned += 1
+        continue
+      }
+
+      const [winner] = bucket.splice(eligibleIndex, 1)
+      totalQueued = Math.max(0, totalQueued - 1)
+      if (bucket.length === 0) {
+        waitQueuesByTenant.delete(tenantKey)
+      } else {
+        waitOrder.push(tenantKey)
+      }
+
+      winner.settled = true
+      winner.cleanup()
+      const release = allocateSlot(winner.tenantKey, winner.userKey)
+      winner.resolve({ acquired: true, release })
+      scanned = 0
+    }
+  }
+
+  function acquire(ctx: CodeModeSlotIdentityContext): CodeModeSlotAcquisition {
+    const { tenantKey, userKey } = resolveCodeModeSlotKeys(ctx)
+    const rejectionReason = getRejectionReason(tenantKey, userKey)
+    if (rejectionReason !== null) {
+      return { acquired: false, reason: rejectionReason, release: () => {} }
+    }
+    return {
+      acquired: true,
+      release: allocateSlot(tenantKey, userKey),
+    }
+  }
+
+  function acquireOrWait(
+    ctx: CodeModeSlotIdentityContext,
+    options: CodeModeSlotWaitOptions = {},
+  ): Promise<CodeModeSlotAcquisition> {
+    const immediate = acquire(ctx)
+    if (immediate.acquired) {
+      return Promise.resolve(immediate)
+    }
+
+    const signal = options.signal
+    const timeoutMs = normalizeLimit(
+      options.timeoutMs,
+      defaultWaitTimeoutMs,
+      0,
+      MAX_SLOT_WAIT_TIMEOUT_MS,
+    )
+    if (
+      immediate.reason !== 'global' ||
+      timeoutMs <= 0 ||
+      maxWaitQueue <= 0 ||
+      maxWaitersPerTenant <= 0
+    ) {
+      return Promise.resolve(immediate)
+    }
+    if (signal?.aborted) {
+      return Promise.resolve({ acquired: false, reason: 'global', release: () => {} })
+    }
+
+    const { tenantKey, userKey } = resolveCodeModeSlotKeys(ctx)
+    if ((activeByTenant.get(tenantKey) ?? 0) > 0) {
+      return Promise.resolve(immediate)
+    }
+
+    const existingBucket = waitQueuesByTenant.get(tenantKey)
+    if (totalQueued >= maxWaitQueue || (existingBucket?.length ?? 0) >= maxWaitersPerTenant) {
+      return Promise.resolve(immediate)
+    }
+
+    return new Promise<CodeModeSlotAcquisition>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const onAbort = () => cancelWaiter()
+
+      const entry: CodeModeSlotWaiter = {
+        tenantKey,
+        userKey,
+        signal,
+        settled: false,
+        resolve,
+        cleanup: () => {
+          if (timer !== null) {
+            clearTimeout(timer)
+            timer = null
+          }
+          if (signal) {
+            signal.removeEventListener('abort', onAbort)
+          }
+        },
+      }
+
+      const cancelWaiter = () => {
+        if (entry.settled) return
+        entry.settled = true
+        entry.cleanup()
+        const bucket = waitQueuesByTenant.get(tenantKey)
+        if (bucket) {
+          const index = bucket.indexOf(entry)
+          if (index !== -1) {
+            bucket.splice(index, 1)
+            totalQueued = Math.max(0, totalQueued - 1)
+          }
+          if (bucket.length === 0) {
+            waitQueuesByTenant.delete(tenantKey)
+            const orderIndex = waitOrder.indexOf(tenantKey)
+            if (orderIndex !== -1) {
+              waitOrder.splice(orderIndex, 1)
+            }
+          }
+        }
+        entry.resolve({ acquired: false, reason: 'global', release: () => {} })
+      }
+
+      const bucket = existingBucket ?? []
+      if (!existingBucket) {
+        waitQueuesByTenant.set(tenantKey, bucket)
+        waitOrder.push(tenantKey)
+      }
+      bucket.push(entry)
+      totalQueued += 1
+
+      timer = setTimeout(cancelWaiter, timeoutMs)
+      timer.unref?.()
+      if (signal) {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    })
+  }
+
+  return {
+    acquire,
+    acquireOrWait,
+
+    getSnapshot(): CodeModeConcurrencySnapshot {
+      return {
+        global: activeGlobal,
+        tenants: Object.fromEntries(activeByTenant),
+        users: Object.fromEntries(activeByUser),
+      }
+    },
+
+    reset(): void {
+      generation += 1
+      activeGlobal = 0
+      activeByTenant.clear()
+      activeByUser.clear()
+      const pendingTenants = Array.from(waitQueuesByTenant.values())
+      waitQueuesByTenant.clear()
+      waitOrder.length = 0
+      totalQueued = 0
+      for (const bucket of pendingTenants) {
+        for (const entry of bucket) {
+          if (entry.settled) continue
+          entry.settled = true
+          entry.cleanup()
+          entry.resolve({ acquired: false, reason: 'global', release: () => {} })
+        }
+      }
+    },
+  }
+}
+
+const codeModeConcurrencyLimiter = createCodeModeConcurrencyLimiter()
+
+/**
+ * Inspect active Code Mode concurrency slots (primarily for diagnostics and tests).
+ */
+export function getCodeModeConcurrencySnapshot(): CodeModeConcurrencySnapshot {
+  return codeModeConcurrencyLimiter.getSnapshot()
+}
+
+/**
+ * Reset active Code Mode concurrency slots (for test teardown).
+ */
+export function resetCodeModeConcurrencySlots(): void {
+  codeModeConcurrencyLimiter.reset()
+}
+
 /**
  * Register a Code Mode tool through the typed definition so the optional
  * metadata (`isMutation`, `isDestructive`) survives registration — the MCP
@@ -594,9 +985,6 @@ export async function loadCodeModeTools(): Promise<number> {
 /**
  * search — Query the OpenAPI spec and entity graph programmatically.
  */
-const MAX_CONCURRENT_CODE_MODE_SEARCHES = 8
-let activeCodeModeSearches = 0
-
 function registerSearchTool(): void {
   registerCodeModeTool(
     {
@@ -641,16 +1029,22 @@ Use BEFORE execute to learn endpoint schemas for CREATE/UPDATE. Use the request 
           }
         }
 
-        if (activeCodeModeSearches >= MAX_CONCURRENT_CODE_MODE_SEARCHES) {
+        const slot = await codeModeConcurrencyLimiter.acquireOrWait(ctx, { signal: ctx.abortSignal })
+        if (!slot.acquired) {
+          logger.warn('search tool rejected due to concurrency limit', { reason: slot.reason })
           return { success: false, error: 'Search is busy. Retry shortly.' }
         }
-        activeCodeModeSearches += 1
+        if (ctx.abortSignal?.aborted) {
+          slot.release()
+          logger.warn('search tool aborted before sandbox execution')
+          return { success: false, error: 'Search is busy. Retry shortly.' }
+        }
         const result = await (async () => {
           try {
             const spec = await getCodeModeSpec()
             return await createSandbox({ spec }).execute(input.code)
           } finally {
-            activeCodeModeSearches -= 1
+            slot.release()
           }
         })()
 
@@ -730,6 +1124,17 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
           }
         }
 
+        const slot = await codeModeConcurrencyLimiter.acquireOrWait(ctx, { signal: ctx.abortSignal })
+        if (!slot.acquired) {
+          logger.warn('execute tool rejected due to concurrency limit', { reason: slot.reason })
+          return { success: false, error: 'Execute is busy. Retry shortly.' }
+        }
+        if (ctx.abortSignal?.aborted) {
+          slot.release()
+          logger.warn('execute tool aborted before sandbox execution')
+          return { success: false, error: 'Execute is busy. Retry shortly.' }
+        }
+
         // Cap API calls for safety. The mutation cap is enforced against the
         // actually-observed HTTP method, not a static scan of the source — so a
         // dynamically-built method (e.g. 'PO' + 'ST') can never escape it.
@@ -737,31 +1142,43 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
         let apiCallCount = 0
         let mutationCallCount = 0
 
-        const apiRequestFn = createApiRequestFn(ctx, (normalizedMethod) => {
-          apiCallCount++
-          if (apiCallCount > maxApiCalls) {
-            throw new Error(`API call limit exceeded (max ${maxApiCalls})`)
-          }
-          if (isUnsafeHttpMethod(normalizedMethod)) {
-            mutationCallCount++
-            if (mutationCallCount > CODE_MODE_MAX_MUTATION_CALLS) {
-              throw new Error(`Mutation API call limit exceeded (max ${CODE_MODE_MAX_MUTATION_CALLS})`)
+        const result = await (async () => {
+          const executionAbortController = new AbortController()
+          try {
+            const apiRequestFn = createApiRequestFn(
+              ctx,
+              (normalizedMethod) => {
+                apiCallCount++
+                if (apiCallCount > maxApiCalls) {
+                  throw new Error(`API call limit exceeded (max ${maxApiCalls})`)
+                }
+                if (isUnsafeHttpMethod(normalizedMethod)) {
+                  mutationCallCount++
+                  if (mutationCallCount > CODE_MODE_MAX_MUTATION_CALLS) {
+                    throw new Error(`Mutation API call limit exceeded (max ${CODE_MODE_MAX_MUTATION_CALLS})`)
+                  }
+                }
+              },
+              { signal: executionAbortController.signal }
+            )
+
+            const context = {
+              tenantId: ctx.tenantId,
+              organizationId: ctx.organizationId,
+              userId: ctx.userId,
             }
+
+            const sandbox = createSandbox(
+              { api: { request: apiRequestFn }, context },
+              { maxApiCalls, abortController: executionAbortController }
+            )
+
+            return await sandbox.execute(input.code)
+          } finally {
+            executionAbortController.abort()
+            slot.release()
           }
-        })
-
-        const context = {
-          tenantId: ctx.tenantId,
-          organizationId: ctx.organizationId,
-          userId: ctx.userId,
-        }
-
-        const sandbox = createSandbox(
-          { api: { request: apiRequestFn }, context },
-          { maxApiCalls }
-        )
-
-        const result = await sandbox.execute(input.code)
+        })()
 
         if (result.error) {
           logger.info('execute tool errored', { durationMs: result.durationMs, apiCalls: apiCallCount, err: result.error })
@@ -791,12 +1208,57 @@ RULES: For FIND/LIST → GET only (1 call). For UPDATE → PUT to collection pat
   )
 }
 
+async function readResponseTextWithCap(
+  response: Response,
+  maxBytes: number
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  const contentLengthHeader = response.headers?.get?.('content-length')
+  if (contentLengthHeader) {
+    const declaredLength = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      await response.body?.cancel?.()
+      return { ok: false, error: `API response exceeded maximum size of ${maxBytes} bytes` }
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let totalBytes = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value) {
+          totalBytes += value.byteLength
+          if (totalBytes > maxBytes) {
+            await reader.cancel()
+            return { ok: false, error: `API response exceeded maximum size of ${maxBytes} bytes` }
+          }
+          chunks.push(value)
+        }
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const merged = Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)))
+    return { ok: true, text: merged.toString('utf8') }
+  }
+
+  const text = await response.text()
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+    return { ok: false, error: `API response exceeded maximum size of ${maxBytes} bytes` }
+  }
+  return { ok: true, text }
+}
+
 /**
  * Create the api.request() function for the execute sandbox.
  */
 export function createApiRequestFn(
   ctx: McpToolContext,
-  onCall: (normalizedMethod: string) => void
+  onCall: (normalizedMethod: string) => void,
+  options?: { signal?: AbortSignal; maxResponseBytes?: number }
 ): (params: {
   method: string
   path: string
@@ -808,18 +1270,20 @@ export function createApiRequestFn(
     process.env.NEXT_PUBLIC_APP_URL ||
     process.env.APP_URL ||
     'http://localhost:3000'
+  const expectedBaseOrigin = new URL(baseUrl).origin
+  const maxResponseBytes = options?.maxResponseBytes ?? DEFAULT_MAX_OUTPUT_SIZE_BYTES
 
   return async (params) => {
     const { method, path, query, body } = params
     const callStart = Date.now()
     const normalizedMethod = String(method ?? '').toUpperCase()
     onCall(normalizedMethod)
-    const apiPath = normalizeApiRequestPath(path)
-    const authorization = await authorizeCodeModeApiRequest(ctx, normalizedMethod, apiPath)
+    const rawPath = String(path ?? '')
+    const authorization = await authorizeCodeModeApiRequest(ctx, normalizedMethod, rawPath)
 
     if (!authorization.allowed) {
       const callDuration = Date.now() - callStart
-      logger.warn('api.request blocked by Code Mode RBAC', { method: normalizedMethod, path: apiPath, statusCode: authorization.statusCode, durationMs: callDuration })
+      logger.warn('api.request blocked by Code Mode RBAC', { method: normalizedMethod, path: rawPath, statusCode: authorization.statusCode, durationMs: callDuration })
       return {
         success: false,
         statusCode: authorization.statusCode,
@@ -828,16 +1292,39 @@ export function createApiRequestFn(
       }
     }
 
-    let url = `${baseUrl}${apiPath}`
+    const apiPath = normalizeApiRequestPath(rawPath)
+    let parsedUrl: URL
+    try {
+      parsedUrl = new URL(apiPath, baseUrl)
+    } catch {
+      return {
+        success: false,
+        statusCode: 403,
+        error: `Code Mode rejected unsafe API path: ${normalizedMethod} ${rawPath}`,
+      }
+    }
+
+    if (
+      parsedUrl.origin !== expectedBaseOrigin
+      || parsedUrl.pathname !== apiPath
+      || parsedUrl.hash !== ''
+      || parsedUrl.search !== ''
+    ) {
+      return {
+        success: false,
+        statusCode: 403,
+        error: `Code Mode rejected unsafe API path: ${normalizedMethod} ${rawPath}`,
+      }
+    }
 
     // Build query parameters — scope is enforced from ctx for every method, not only
     // GET, so AI-supplied tenantId/organizationId can never survive (see scope-injection).
     const queryParams = applyContextScopeToQuery(query, ctx)
 
-    if (Object.keys(queryParams).length > 0) {
-      const separator = url.includes('?') ? '&' : '?'
-      url += separator + new URLSearchParams(queryParams).toString()
+    for (const [key, value] of Object.entries(queryParams)) {
+      parsedUrl.searchParams.set(key, value)
     }
+    const url = parsedUrl.toString()
 
     // Build request body with context-enforced scope
     let requestBody: Record<string, unknown> | undefined
@@ -860,6 +1347,7 @@ export function createApiRequestFn(
       body: requestBody ? JSON.stringify(requestBody) : undefined,
       redirect: 'manual',
       timeoutMs: resolveAiApiRequestTimeoutMs(),
+      ...(options?.signal ? { signal: options.signal } : {}),
     })
 
     if (response.status >= 300 && response.status < 400) {
@@ -871,7 +1359,15 @@ export function createApiRequestFn(
       }
     }
 
-    const responseText = await response.text()
+    const bodyRead = await readResponseTextWithCap(response, maxResponseBytes)
+    if (!bodyRead.ok) {
+      return {
+        success: false,
+        statusCode: 502,
+        error: bodyRead.error,
+      }
+    }
+    const responseText = bodyRead.text
     const data = tryParseJson(responseText)
     const callDuration = Date.now() - callStart
 
@@ -1042,32 +1538,43 @@ const DOUBLE_DOT_SEGMENTS = new Set(['..', '.%2e', '%2e.', '%2e%2e'])
  * request can resolve to a different endpoint than the one that was authorized.
  */
 export function isUnsafeApiRequestPath(path: string): boolean {
-  const [rawPath] = String(path ?? '').split('?')
-
-  // The WHATWG URL parser strips ASCII tab/newline/carriage-return from the URL
-  // before parsing, so a smuggled `.<TAB>.` segment collapses to `..` on the
-  // wire even though the literal segment never equals a dot segment here. Raw
-  // control characters never appear in legitimate REST paths, so reject them.
-  if (/[\u0000-\u001f]/.test(rawPath)) {
+  const rawPath = String(path ?? '')
+  if (rawPath.length === 0) {
     return true
   }
 
-  // http(s) URLs treat backslashes as path separators, so they can smuggle
-  // separators past the segment-based authorizer.
-  if (rawPath.includes('\\')) {
+  // Reject ASCII control characters, whitespace, backslashes, query delimiters,
+  // and URL fragments (`#`). Query params must be passed via `query` so scope
+  // injection cannot be bypassed or dropped into a fragment (`AI-08`).
+  if (/[\u0000-\u0020\u007f\\?#]/.test(rawPath)) {
     return true
   }
 
-  // Percent-encoded separators never appear in legitimate REST paths and let
-  // the literal-'/' segment split desync from the parsed request URL.
-  if (/%2f/i.test(rawPath) || /%5c/i.test(rawPath)) {
+  // Reject percent-encoded separators, query delimiters, and fragment delimiters
+  // that could desync segment-based RBAC from the WHATWG URL parser.
+  if (/%(?:2f|5c|3f|23)/i.test(rawPath)) {
     return true
   }
 
-  return rawPath.split('/').some((segment) => {
+  for (const segment of rawPath.split('/')) {
     const lowered = segment.toLowerCase()
-    return SINGLE_DOT_SEGMENTS.has(lowered) || DOUBLE_DOT_SEGMENTS.has(lowered)
-  })
+    if (SINGLE_DOT_SEGMENTS.has(lowered) || DOUBLE_DOT_SEGMENTS.has(lowered)) {
+      return true
+    }
+    try {
+      const decoded = decodeURIComponent(segment)
+      if (decoded === '.' || decoded === '..') {
+        return true
+      }
+      if (/[\u0000-\u0020\u007f/\\?#]/.test(decoded)) {
+        return true
+      }
+    } catch {
+      return true
+    }
+  }
+
+  return false
 }
 
 function isPathParameterSegment(segment: string): boolean {

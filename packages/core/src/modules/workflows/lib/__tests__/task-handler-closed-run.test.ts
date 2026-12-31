@@ -105,7 +105,7 @@ function makeInstance(status: string): Row {
 }
 
 function makeEm(task: Row, instance: Row | null) {
-  const stepInstance: Row = { id: STEP_INSTANCE_ID, stepId: 'review', status: 'ACTIVE' }
+  const stepInstance: Row = { id: STEP_INSTANCE_ID, stepId: 'review', stepType: 'USER_TASK', status: 'ACTIVE' }
   const events: Row[] = []
 
   const findOne = jest.fn(async (entity: { name?: string }, where: unknown) => {
@@ -134,7 +134,7 @@ function makeEm(task: Row, instance: Row | null) {
   const persist = jest.fn(() => ({ flush }))
 
   return {
-    em: { findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
+    em: { transactional<T>(run: (tx: unknown) => Promise<T>) { return run(this) }, findOne, flush, create, persist, nativeUpdate } as unknown as EntityManager,
     flush,
     create,
     persist,
@@ -318,6 +318,15 @@ describe('completeUserTask on a live run is unchanged', () => {
     expect(executeWorkflow).toHaveBeenCalledWith(harness.em, container, INSTANCE_ID, { userId: USER })
   })
 
+  test('refuses a completion that no longer matches an active task step', async () => {
+    const harness = makeEm(makeTask(), makeInstance('PAUSED'))
+    harness.stepInstance.stepType = 'AUTOMATED'
+    await expect(complete(harness.em)).rejects.toMatchObject({ status: 409, body: { code: 'TASK_STEP_MISMATCH' } })
+    expect(harness.nativeUpdate).not.toHaveBeenCalled()
+    expect(stepHandler.exitStep).not.toHaveBeenCalled()
+    expect(executeWorkflow).not.toHaveBeenCalled()
+  })
+
   test('a RUNNING run (after retry or rerun-from-step) still completes its task', async () => {
     const task = makeTask()
     const instance = makeInstance('RUNNING')
@@ -437,7 +446,7 @@ describe('workflows.instance.resumed bus emission (#7186)', () => {
     harness.nativeUpdate.mockImplementation((async (entity: { name?: string }) =>
       entity?.name === 'UserTask' ? 1 : 0) as never)
 
-    await complete(harness.em)
+    await expect(complete(harness.em)).rejects.toMatchObject({ status: 409, body: { code: 'TASK_STEP_MISMATCH' } })
 
     expect(resumedCalls()).toHaveLength(0)
     expect(transitionHandler.executeTransition).not.toHaveBeenCalled()

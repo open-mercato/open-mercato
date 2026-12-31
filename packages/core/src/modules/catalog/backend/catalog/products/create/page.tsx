@@ -52,6 +52,10 @@ import {
 import { ProductCategorizeSection } from "@open-mercato/core/modules/catalog/components/products/ProductCategorizeSection";
 import { VariantPriceInput } from "@open-mercato/core/modules/catalog/components/products/VariantPriceInput";
 import {
+  resolveVariantSkuErrorMessage,
+  validateVariantSkuInput,
+} from "@open-mercato/core/modules/catalog/components/products/variantForm";
+import {
   PRODUCT_FORM_STEPS,
   type PriceKindSummary,
   type PriceKindApiPayload,
@@ -261,8 +265,12 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
   const handleMediaUploadingChange = React.useCallback((isUploading: boolean) => {
     mediaUploadingRef.current = isUploading;
   }, []);
+  const defaultVariantTitle = t(
+    "catalog.products.create.variants.default",
+    "Default variant",
+  );
   if (!initialValuesRef.current) {
-    const initial = createInitialProductFormValues();
+    const initial = createInitialProductFormValues({ defaultVariantTitle });
     if (inboxDraft?.payload) {
       const p = inboxDraft.payload;
       if (typeof p.title === "string" && p.title.trim()) initial.title = p.title.trim();
@@ -413,7 +421,8 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
           entityId={E.catalog.catalog_product}
           injectionSpotId={extensionPoints.hosts.productForm.spotId}
           initialValues={
-            initialValuesRef.current ?? createInitialProductFormValues()
+            initialValuesRef.current ??
+            createInitialProductFormValues({ defaultVariantTitle })
           }
           schema={productFormTypedSchema}
           submitLabel={t("catalog.products.create.submit", "Create")}
@@ -649,11 +658,24 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                 ? formValues.variants
                 : [
                     createVariantDraft(formValues.taxRateId ?? null, {
+                      title: defaultVariantTitle,
                       isDefault: true,
                     }),
                   ],
               variantPriceEditsRef.current,
             );
+            const variantSkuErrors: Record<string, string> = {};
+            variantDrafts.forEach((variant, index) => {
+              const skuError = validateVariantSkuInput(variant.sku);
+              if (skuError) {
+                variantSkuErrors[`variants.${index}.sku`] =
+                  resolveVariantSkuErrorMessage(skuError, t);
+              }
+            });
+            if (Object.keys(variantSkuErrors).length) {
+              const firstMessage = Object.values(variantSkuErrors)[0];
+              throw createCrudFormError(firstMessage, variantSkuErrors);
+            }
             const priceRequests: VariantPriceRequest[] = [];
             for (const variant of variantDrafts) {
               const { resolvedVariantTaxRateId, resolvedVariantTaxRate } =
@@ -744,7 +766,7 @@ function CreateProduct({ inboxDraft }: { inboxDraft: InboxFormDraft | null }) {
                   name:
                     variant.title?.trim() ||
                     Object.values(variant.optionValues).join(" / ") ||
-                    "Variant",
+                    t("catalog.products.edit.variantList.defaultTitle", "Variant"),
                   sku: variant.sku?.trim() || undefined,
                   isDefault: Boolean(variant.isDefault),
                   isActive: true,
@@ -1159,6 +1181,10 @@ function ProductBuilder({
     [mediaItems, setValue],
   );
 
+  const defaultVariantTitle = t(
+    "catalog.products.create.variants.default",
+    "Default variant",
+  );
   const ensureVariants = React.useCallback(() => {
     const optionDefinitions = Array.isArray(values.options)
       ? values.options
@@ -1166,7 +1192,10 @@ function ProductBuilder({
     if (!values.hasVariants || !optionDefinitions.length) {
       if (!values.variants || !values.variants.length) {
         setValue("variants", [
-          createVariantDraft(values.taxRateId ?? null, { isDefault: true }),
+          createVariantDraft(values.taxRateId ?? null, {
+            title: defaultVariantTitle,
+            isDefault: true,
+          }),
         ]);
       }
       return;
@@ -1210,6 +1239,7 @@ function ProductBuilder({
       setValue("variants", nextVariants);
     }
   }, [
+    defaultVariantTitle,
     values.options,
     values.variants,
     values.hasVariants,
@@ -1692,10 +1722,14 @@ function ProductBuilder({
                     ? values.variants
                     : [
                         createVariantDraft(values.taxRateId ?? null, {
+                          title: defaultVariantTitle,
                           isDefault: true,
                         }),
                       ]
-                  ).map((variant) => (
+                  ).map((variant, variantIndex) => {
+                    const variantSkuError =
+                      errors[`variants.${variantIndex}.sku`];
+                    return (
                     <tr key={variant.id} className="border-t">
                       <td className="px-3 py-2">
                         <label className="inline-flex items-center gap-1 text-xs">
@@ -1746,7 +1780,13 @@ function ProductBuilder({
                             "catalog.products.create.variantsBuilder.skuPlaceholder",
                             "e.g., SKU-001",
                           )}
+                          aria-invalid={Boolean(variantSkuError)}
                         />
+                        {variantSkuError ? (
+                          <p role="alert" className="mt-1 text-xs text-status-error-text">
+                            {variantSkuError}
+                          </p>
+                        ) : null}
                       </td>
                       <td className="px-3 py-2">
                         <Select
@@ -1845,7 +1885,8 @@ function ProductBuilder({
                         />
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -2000,7 +2041,7 @@ function ProductMetaSection({
         <p className="text-xs text-muted-foreground">
           {t(
             "catalog.products.create.skuHelp",
-            "Unique product identifier. Any characters except tabs, line breaks, and other control characters.",
+            "Unique product identifier. Use visible characters and spaces.",
           )}
         </p>
         {errors.sku ? (

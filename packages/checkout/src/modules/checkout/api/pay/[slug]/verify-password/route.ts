@@ -1,9 +1,14 @@
+import {
+  PublicRequestBodyTooLargeError,
+  publicRequestBodyTooLargeErrorSchema,
+  readPublicRequestJson,
+} from '@open-mercato/shared/lib/http/publicRequestBody'
 import { NextResponse } from 'next/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutLink } from '../../../../data/entities'
 import { CHECKOUT_PASSWORD_COOKIE } from '../../../../lib/constants'
-import { publicPasswordVerifySchema } from '../../../../data/validators'
+import { checkoutPublicSlugSchema, publicPasswordVerifySchema } from '../../../../data/validators'
 import { handleCheckoutRouteError } from '../../../helpers'
 import {
   isCheckoutLinkPublic,
@@ -22,12 +27,15 @@ export const metadata = {
 export async function POST(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const container = await createRequestContainer()
     let linkLookup: Promise<CheckoutLink | null> | undefined
-    const loadLink = () => linkLookup ??= findOneWithDecryption(container.resolve('em'), CheckoutLink, {
-      slug: resolvedParams.slug,
-      deletedAt: null,
-    })
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+      })
+      : Promise.resolve(null)
     // Fail-closed: an unenforced limit allows password brute force.
     const rateLimitResponse = await enforceCheckoutRateLimit({
       req,
@@ -43,7 +51,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
       },
     })
     if (rateLimitResponse) return rateLimitResponse
-    const body = publicPasswordVerifySchema.parse(await req.json().catch(() => ({})))
+    const body = publicPasswordVerifySchema.parse(await readPublicRequestJson(req).catch((error: unknown) => {
+      if (error instanceof PublicRequestBodyTooLargeError) throw error
+      return {}
+    }))
     const link = await loadLink()
     if (!link || !isCheckoutLinkPublic(link.status) || !link.passwordHash) {
       return NextResponse.json({ error: 'checkout.payPage.errors.password' }, { status: 401 })
@@ -65,6 +76,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ slug: s
     })
     return response
   } catch (error) {
+    if (error instanceof PublicRequestBodyTooLargeError) return NextResponse.json({ error: 'payload_too_large' }, { status: 413 })
     return handleCheckoutRouteError(error)
   }
 }
@@ -74,6 +86,7 @@ export const openApi = {
   methods: {
     POST: {
       errors: [
+        { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeErrorSchema },
         { status: 429, description: 'Too many password attempts', schema: rateLimitErrorSchema },
         { status: 503, description: 'Rate limiting could not be enforced, so the attempt was rejected', schema: rateLimitErrorSchema },
       ],

@@ -211,7 +211,7 @@ describePg('messages GET hasActions filter with PostgreSQL (#2061)', () => {
   }, 120_000)
 
   beforeEach(async () => {
-    await client.query('truncate messages, message_recipients, message_objects')
+    await client.query('truncate messages, message_external_participants, message_recipients, message_objects')
     resolveMessageContextMock.mockResolvedValue({
       ctx: { container },
       scope: { tenantId: tenantA, organizationId: orgA, userId: userA },

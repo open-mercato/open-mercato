@@ -59,6 +59,7 @@ jest.mock('../../../../lib/test-seed', () => ({
 }))
 
 import { POST } from '../route'
+import { COMMUNICATION_CHANNELS_SYSTEM_USER_ID } from '../../../../lib/system-user'
 
 const CALLER_USER = 'caller-user-id'
 const OTHER_USER = 'other-user-id'
@@ -176,6 +177,13 @@ describe('POST /api/communication_channels/test-seed — emit-inbound channel au
     const res = await POST(emitInboundRequest(CHANNEL_ID))
 
     expect(res.status).toBe(201)
+    expect(mockCreateTestSeedPlatformMessage).toHaveBeenCalledWith(
+      mockEm,
+      expect.objectContaining({
+        senderUserId: COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+        recipientUserId: null,
+      }),
+    )
     expect(mockEmitEvent).toHaveBeenCalledTimes(1)
   })
 
@@ -195,6 +203,13 @@ describe('POST /api/communication_channels/test-seed — emit-inbound channel au
       messageId: 'seeded-message-id',
       conversationId: 'created-row-id',
     })
+    expect(mockCreateTestSeedPlatformMessage).toHaveBeenCalledWith(
+      mockEm,
+      expect.objectContaining({
+        senderUserId: COMMUNICATION_CHANNELS_SYSTEM_USER_ID,
+        recipientUserId: CALLER_USER,
+      }),
+    )
     expect(mockEmitEvent).toHaveBeenCalledWith(
       'communication_channels.message.received',
       expect.objectContaining({ channelId: CHANNEL_ID, tenantId: CALLER_TENANT }),

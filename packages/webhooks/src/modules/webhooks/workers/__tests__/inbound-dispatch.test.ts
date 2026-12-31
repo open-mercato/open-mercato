@@ -5,10 +5,12 @@ import { WEBHOOK_INBOUND_DISPATCH_QUEUE } from '../../lib/queue'
 import type { InboundDispatchJob } from '../../lib/inbound-dispatch'
 
 const mockProcessInboundDispatchJob = jest.fn()
+const mockMaybeReclaimStaleInboundIngestions = jest.fn()
 const mockLoggerError = jest.fn()
 
 jest.mock('../../lib/inbound-dispatch', () => ({
   processInboundDispatchJob: (...args: unknown[]) => mockProcessInboundDispatchJob(...args),
+  maybeReclaimStaleInboundIngestions: (...args: unknown[]) => mockMaybeReclaimStaleInboundIngestions(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/logger', () => {
@@ -87,6 +89,12 @@ describe('webhooks inbound dispatch worker', () => {
       payload,
       expect.objectContaining({ resolve: expect.any(Function) }),
     )
+    expect(mockMaybeReclaimStaleInboundIngestions).toHaveBeenCalledWith(forked, {
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+      sourceKey: payload.sourceKey,
+      startLocalWorker: false,
+    })
   })
 
   it('hands the handler a resolver that delegates to the worker context', async () => {
@@ -105,6 +113,7 @@ describe('webhooks inbound dispatch worker', () => {
     mockProcessInboundDispatchJob.mockRejectedValue(new Error('DB connection lost'))
 
     await expect(handler(job, makeCtx(em))).rejects.toThrow('DB connection lost')
+    expect(mockMaybeReclaimStaleInboundIngestions).not.toHaveBeenCalled()
   })
 
   it('logs the failing job identifiers instead of masking the error', async () => {

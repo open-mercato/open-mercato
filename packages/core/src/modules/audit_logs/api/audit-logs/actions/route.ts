@@ -18,7 +18,7 @@ import { crudFormSectionSinkSnapshotProtocol } from '@open-mercato/shared/lib/cr
 import { isRecord } from '@open-mercato/shared/lib/utils'
 import { ACTION_LOG_FILTER_TYPES } from '@open-mercato/core/modules/audit_logs/lib/projections'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { resolveCanonicalAuthSubject } from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+import { resolveCanonicalAuthSubject } from '@open-mercato/shared/lib/commands/actor-subject'
 import { redactActionLogEntries } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import { createActionLabelLocalizer } from '@open-mercato/core/modules/audit_logs/lib/actionLabel'
 import { applyResponseEnrichers } from '@open-mercato/shared/lib/crud/enricher-runner'
@@ -195,7 +195,8 @@ export async function GET(req: Request) {
     requestedOrganizationId: queryOrgId,
   })
   try {
-    resolveSingleOrganizationIdOrDeny(featureContext.scope, auth)
+    // The read predicate already intersects visibility. Do not select a home organization for a list.
+    resolveSingleOrganizationIdOrDeny(featureContext.scope, null)
   } catch (err) {
     if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
     throw err

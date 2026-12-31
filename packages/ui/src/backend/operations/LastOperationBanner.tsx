@@ -5,10 +5,59 @@ import { useRouter } from 'next/navigation'
 import { Button } from '../../primitives/button'
 import { apiCall } from '../utils/apiCall'
 import { flash } from '../FlashMessages'
-import { useLastOperation, markUndoSuccess, dismissOperation, operationStackConstants } from './store'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLastOperation, markUndoSuccess, markUndoRefused, dismissOperation, getOperationStorageKey, operationStackConstants, type OperationEntry } from './store'
+import { useT, type TranslateFn } from '@open-mercato/shared/lib/i18n/context'
 import { hasFeature } from '@open-mercato/shared/security/features'
 import { useBackendChrome } from '../BackendChromeProvider'
+
+function normalizeCommandSegment(segment: string): string {
+  const parts = segment.split(/([-_]+)/)
+  return parts.map((part, index) => {
+    if (!/^[-_]+$/.test(part)) return part
+    const next = parts[index + 1]
+    if (!next || !/^[A-Za-z0-9]/.test(next)) return part
+    parts[index + 1] = next.charAt(0).toUpperCase() + next.slice(1)
+    return ''
+  }).join('')
+}
+
+function operationAuditKeys(commandId: string): string[] {
+  const trimmed = commandId.trim()
+  const parts = trimmed.split('.').filter(Boolean)
+  if (parts.length < 2) return [trimmed]
+  const [moduleId, ...segments] = parts
+  const candidates = [
+    `${moduleId}.audit.${segments.join('.')}`,
+    `${moduleId}.audit.${segments.map(normalizeCommandSegment).join('.')}`,
+  ]
+  if (parts.length >= 3 && segments[0] === moduleId) {
+    const tail = segments.slice(1)
+    candidates.push(
+      `${moduleId}.audit.${tail.join('.')}`,
+      `${moduleId}.audit.${tail.map(normalizeCommandSegment).join('.')}`,
+    )
+  }
+  return [...candidates, trimmed]
+}
+
+function resolveOperationLabel(
+  operation: Pick<OperationEntry, 'commandId' | 'actionLabel' | 'bulkUndoTokens' | 'bulkCount'>,
+  t: TranslateFn,
+): string {
+  const trimmedActionLabel = operation.actionLabel?.trim() ?? ''
+  const rawLabel = trimmedActionLabel ? operation.actionLabel! : operation.commandId
+  const translatedLabel = t(rawLabel, rawLabel)
+  if (translatedLabel !== rawLabel) return translatedLabel
+  const isCoalescedBulk =
+    (Array.isArray(operation.bulkUndoTokens) && operation.bulkUndoTokens.length > 0)
+    || (typeof operation.bulkCount === 'number' && operation.bulkCount > 1)
+  if (isCoalescedBulk && trimmedActionLabel) return rawLabel
+  for (const candidate of operationAuditKeys(operation.commandId)) {
+    const translated = t(candidate, candidate)
+    if (translated !== candidate && translated.trim() && !/\{\{?[a-zA-Z0-9_]+\}?\}/.test(translated)) return translated
+  }
+  return rawLabel
+}
 
 export function LastOperationBanner() {
   const t = useT()
@@ -31,9 +80,7 @@ export function LastOperationBanner() {
 
   if (!operation || !canUndo) return null
 
-  const rawLabel = operation.actionLabel ?? operation.commandId
-  const translatedLabel = t(rawLabel)
-  const label = translatedLabel === rawLabel ? rawLabel : translatedLabel
+  const label = resolveOperationLabel(operation, t)
 
   async function handleUndo() {
     const undoToken = operation?.undoToken
@@ -41,6 +88,7 @@ export function LastOperationBanner() {
     const tokens = operation.bulkUndoTokens && operation.bulkUndoTokens.length > 0
       ? operation.bulkUndoTokens
       : [undoToken]
+    const operationOwner = getOperationStorageKey()
     setPendingToken(undoToken)
     const completed: string[] = []
     try {
@@ -51,9 +99,17 @@ export function LastOperationBanner() {
           body: JSON.stringify({ undoToken: token }),
         })
         if (!call.ok) {
-          const message =
-            (call.result && typeof call.result.error === 'string' && call.result.error) ||
+          if (call.status === 409 && call.result?.code === 'eudr.errors.undoConflict') {
+            markUndoRefused(token, operationOwner)
+            if (operationOwner === getOperationStorageKey()) router.refresh()
+          }
+          const rawMessage =
+            (call.result && typeof call.result.error === 'string' && call.result.error.trim()) ||
             ''
+          const message = call.status === 403
+            && (!rawMessage || rawMessage.toLowerCase() === 'forbidden' || rawMessage.startsWith('[internal]'))
+            ? t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change.")
+            : rawMessage
           throw new Error(message || t('audit_logs.banner.undo_failed', 'Failed to undo'))
         }
         completed.push(token)

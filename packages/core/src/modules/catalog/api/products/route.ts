@@ -58,6 +58,7 @@ import {
 } from "../../lib/omnibusProductListEnrichment";
 import { omnibusBlockSchema, type OmnibusBlock } from "../../lib/omnibusTypes";
 import {
+  CATALOG_PRODUCT_FILTER_JOINS,
   buildProductFilters,
   catalogProductFilterQuerySchema,
   compareProductSearchRelevance,
@@ -373,30 +374,58 @@ async function loadProductDecorationReads(
       for (const [variantId, productId] of variantToProduct.entries()) {
         if (pricedProductSet.has(productId)) variantIds.push(variantId);
       }
-      const priceWhere =
-        variantIds.length > 0
-          ? {
-              $or: [
-                { product: { $in: pricedProductIds } },
-                { variant: { $in: variantIds } },
-              ],
-            }
-          : { product: { $in: pricedProductIds } };
       const priceScope = restrictToAllowedOrgs ? { ...scope, organizationId: null } : scope;
-      const priceQueryWhere = restrictToAllowedOrgs
+      const scopeFilter = restrictToAllowedOrgs
         ? {
-            ...priceWhere,
             tenantId: priceScope.tenantId,
             organizationId: { $in: Array.from(pricingAccess.allowedOrganizationIds) },
           }
-        : { ...priceWhere, ...priceScope };
-      const rows = await findWithDecryption<CatalogProductPrice>(
+        : priceScope;
+      const productPrices = await findWithDecryption<CatalogProductPrice>(
         em,
         CatalogProductPrice,
-        priceQueryWhere,
+        { product: { $in: pricedProductIds }, ...scopeFilter },
         { populate: ["offer", "variant", "product", "priceKind"] },
         priceScope,
       );
+      if (variantIds.length === 0) {
+        return { rows: productPrices, pricedProductIds, pricingAccess, restrictToAllowedOrgs };
+      }
+      const variantPrices = await findWithDecryption<CatalogProductPrice>(
+        em,
+        CatalogProductPrice,
+        {
+          variant: { $in: variantIds },
+          // Exclude rows already matched by the product lookup in SQL so overlapping
+          // product+variant price rows are not joined, hydrated, and decrypted twice.
+          $or: [{ product: null }, { product: { $nin: pricedProductIds } }],
+          ...scopeFilter,
+        },
+        { populate: ["offer", "variant", "product", "priceKind"] },
+        priceScope,
+      );
+      if (productPrices.length === 0) {
+        return { rows: variantPrices, pricedProductIds, pricingAccess, restrictToAllowedOrgs };
+      }
+      if (variantPrices.length === 0) {
+        return { rows: productPrices, pricedProductIds, pricingAccess, restrictToAllowedOrgs };
+      }
+      const seenIds = new Set<string>();
+      const rows: CatalogProductPrice[] = [];
+      for (const price of productPrices) {
+        if (price.id) {
+          if (seenIds.has(price.id)) continue;
+          seenIds.add(price.id);
+        }
+        rows.push(price);
+      }
+      for (const price of variantPrices) {
+        if (price.id) {
+          if (seenIds.has(price.id)) continue;
+          seenIds.add(price.id);
+        }
+        rows.push(price);
+      }
       return { rows, pricedProductIds, pricingAccess, restrictToAllowedOrgs };
     };
 
@@ -785,6 +814,7 @@ const crud = makeCrudRoute({
   list: {
     schema: listSchema,
     entityId: E.catalog.catalog_product,
+    joins: CATALOG_PRODUCT_FILTER_JOINS,
     fields: [
       F.id,
       "organization_id",

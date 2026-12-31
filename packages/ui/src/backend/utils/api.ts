@@ -11,6 +11,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { TranslateFn, TranslateParams } from '@open-mercato/shared/lib/i18n/context'
 import { translateWithFallback } from '@open-mercato/shared/lib/i18n/translate'
 import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { stripBasePath, withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('ui').child({ component: 'apiFetch' })
 
@@ -100,6 +101,10 @@ function readRedirectOverride(headers: Headers, headerName: string): boolean {
   return headers.get(headerName) === '0'
 }
 
+function isBrowserWithHost(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.location?.host)
+}
+
 function isSameOriginRequest(input: RequestInfo | URL): boolean {
   if (typeof window === 'undefined') return false
   const host = window.location?.host
@@ -122,7 +127,11 @@ export async function withScopedApiHeaders<T>(headers: Record<string, string>, r
 }
 
 function readPathname(): string {
-  return typeof window !== 'undefined' ? window.location?.pathname ?? '' : ''
+  return typeof window !== 'undefined' ? stripBasePath(window.location?.pathname ?? '') : ''
+}
+
+function applyBasePathToInput(input: RequestInfo | URL): RequestInfo | URL {
+  return typeof input === 'string' ? withBasePath(input) : input
 }
 
 // `/start` is the anonymous landing/dashboard page and, like `/login`, runs a
@@ -172,17 +181,18 @@ function recordSessionRefreshAttempt(target: string): void {
 
 export function redirectToSessionRefresh() {
   if (typeof window === 'undefined') return
-  const current = window.location.pathname + window.location.search
+  const appPathname = stripBasePath(window.location.pathname)
+  const current = appPathname + window.location.search
   // Avoid redirect loops if already on an auth/session route
-  if (window.location.pathname.startsWith('/api/auth')) return
+  if (appPathname.startsWith('/api/auth')) return
   // Portal routes have their own customer auth — never redirect to staff login
-  if (/\/[^/]+\/portal(\/|$)/.test(window.location.pathname)) return
+  if (/\/[^/]+\/portal(\/|$)/.test(appPathname)) return
   if (recentlyAttemptedSessionRefresh(current)) return
   recordSessionRefreshAttempt(current)
   try {
     flash(translateAuthNotice('ui.auth.sessionExpired', 'Session expired. Redirecting to sign in…'), 'warning')
     setTimeout(() => {
-      window.location.href = `/api/auth/session/refresh?redirect=${encodeURIComponent(current)}`
+      window.location.href = withBasePath(`/api/auth/session/refresh?redirect=${encodeURIComponent(current)}`)
     }, 20)
   } catch {
     // no-op
@@ -246,7 +256,7 @@ function formatForbiddenAccessMessage(options?: { requiredRoles?: string[] | nul
 export function notifyForbiddenAccess(options?: { requiredRoles?: string[] | null; requiredFeatures?: string[] | null }) {
   if (typeof window === 'undefined') return
   // Portal routes have their own customer auth — keep the existing no-op contract.
-  if (/\/[^/]+\/portal(\/|$)/.test(window.location.pathname)) return
+  if (isPortalPathname(readPathname())) return
   try {
     flash(formatForbiddenAccessMessage(options), 'warning')
   } catch {
@@ -278,9 +288,10 @@ export async function apiFetch(
       { status: 503, headers: { 'content-type': 'application/json' } },
     )
   }
+  const sameOrigin = isSameOriginRequest(input)
   const scoped = composeRequestHeaders(
     options?.inheritScopedHeaders === false ? {} : scopedHeaders.resolveScopedHeaders(),
-    isSameOriginRequest(input) ? resolveProvidedHeaders({ input, init }) : {},
+    sameOrigin ? resolveProvidedHeaders({ input, init }) : {},
   )
   const baseInit: RequestInit = Object.keys(scoped).length
     ? { ...(init ?? {}), headers: mergeHeaders(init?.headers, scoped) }
@@ -290,7 +301,7 @@ export async function apiFetch(
   // without leaking session cookies to third-party hosts.
   const mergedInit: RequestInit = baseInit.credentials
     ? baseInit
-    : isSameOriginRequest(input)
+    : sameOrigin
       ? { ...baseInit, credentials: 'include' }
       : baseInit
   const requestHeaders = new Headers(mergedInit?.headers)
@@ -303,7 +314,11 @@ export async function apiFetch(
   const requestPathname = readPathname()
   const requestScopeVersion = getCurrentOrganizationScopeVersion()
   const operationOwner = getOperationStorageKey()
-  const res = await baseFetch(input, mergedInit)
+  const res = await baseFetch(applyBasePathToInput(input), mergedInit)
+  // The session cookie is bound to this host, so a cross-origin 401/403 says
+  // nothing about the staff session. Global `window.fetch` is routed through
+  // here (QueryProvider), so hand third-party responses back untouched.
+  if (!sameOrigin && isBrowserWithHost()) return res
   const responsePathname = readPathname()
   const onLoginPage = isLoginPathname(requestPathname) || isLoginPathname(responsePathname)
   const onPortalRoute = isPortalPathname(requestPathname) || isPortalPathname(responsePathname)

@@ -914,6 +914,15 @@
       "schema": "public",
       "indexes": [
         {
+          "keyName": "encryption_maps_active_scope_idx",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"encryption_maps_active_scope_idx\" on \"encryption_maps\" (\"tenant_id\", \"organization_id\", \"created_at\", \"id\") where is_active = true and deleted_at is null"
+        },
+        {
           "keyName": "encryption_maps_entity_scope_idx",
           "columnNames": [
             "entity_id",

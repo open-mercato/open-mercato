@@ -1,9 +1,22 @@
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScopeResolver,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload as extractSharedUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CommunicationChannel } from '../data/entities'
 import { emitCommunicationChannelsEvent } from '../events'
 import { pushUnregister } from './push-unregister'
@@ -48,6 +61,28 @@ export interface DisconnectChannelUndoSnapshot {
 export const COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID =
   'communication_channels.channel.disconnect'
 
+function normalizeUserId(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim().toLowerCase()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+async function createDisconnectReplayForbiddenError() {
+  const fallback = 'Forbidden'
+  let message = fallback
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('api.errors.forbidden', fallback)
+  } catch (error) {
+    reportTelemetryError(error, {
+      module: 'communication_channels',
+      code: 'communication_channels.disconnect_replay_error_translation_failed',
+    })
+    message = fallback
+  }
+  return forbidden(message)
+}
+
 /**
  * Disconnect a per-user channel.
  *
@@ -65,6 +100,196 @@ export const COMMUNICATION_CHANNELS_DISCONNECT_CHANNEL_COMMAND_ID =
  * one was disconnected, undo is blocked to avoid violating the partial-unique
  * "one primary per user" constraint.
  */
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  } catch (error) {
+    reportTelemetryError(error, { module: 'communication_channels', code: 'communication_channels.replay_em_unavailable' })
+    return null
+  }
+}
+
+function readRedoInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): DisconnectChannelInput | null {
+  if (operation !== 'redo') return null
+  const candidate = input ?? (
+    logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+      ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
+      : null
+  )
+  const parsed = disconnectChannelSchema.safeParse(candidate)
+  return parsed.success ? parsed.data : null
+}
+
+function resolveConsistentString(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved.toLowerCase() !== trimmed.toLowerCase()) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+const resolveDisconnectChannelReplayScope: CommandReplayScopeResolver = async ({
+  operation,
+  ctx,
+  logEntry,
+  em: explicitEm,
+}) => {
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, undefined, logEntry)
+  const channelId = redoInput?.channelId ?? snapshot?.channelId ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
+  const tenantId = redoInput?.scope.tenantId ?? snapshot?.tenantId ?? (typeof logEntry.tenantId === 'string' ? logEntry.tenantId : null) ?? ctx.auth?.tenantId ?? null
+  const em = resolveReplayEm(ctx, explicitEm)
+  const channel = em && channelId && tenantId
+    ? await findOneWithDecryption(
+        em,
+        CommunicationChannel,
+        { id: channelId, tenantId },
+        undefined,
+        { tenantId, organizationId: null },
+      )
+    : null
+  const resolvedTenantId = channel?.tenantId ?? tenantId
+  const resolvedOrganizationId = channel
+    ? (channel.organizationId ?? null)
+    : redoInput
+      ? (redoInput.scope.organizationId ?? null)
+      : (logEntry.organizationId ?? null)
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  const personalNullOrgSelfReplay = Boolean(
+    channel
+    && channel.channelType === 'calendar'
+    && (channel.organizationId ?? null) === null
+    && channel.userId != null
+    && actorUserId !== null
+    && normalizeUserId(channel.userId) === actorUserId,
+  )
+  return {
+    tenantId: resolvedTenantId,
+    organizationId: resolvedOrganizationId,
+    personalNullOrgSelfReplay,
+  }
+}
+
+async function evaluateDisconnectChannelReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = ctx.auth?.isApiKey ? null : normalizeUserId(ctx.auth?.sub)
+  if (!actorUserId) return false
+  const logActorId = normalizeUserId(logEntry.actorUserId)
+  if (logActorId && logActorId !== actorUserId) return false
+  const em = resolveReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const snapshot = extractSnapshotFromLog(logEntry)
+  const redoInput = readRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeUserId(redoInput.userId) !== actorUserId) return false
+  }
+
+  const channelIdRes = resolveConsistentString([
+    redoInput?.channelId,
+    snapshot?.channelId,
+    logEntry.resourceId,
+  ])
+  const tenantIdRes = resolveConsistentString([
+    redoInput?.scope.tenantId,
+    snapshot?.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!channelIdRes.ok || !channelIdRes.value || !tenantIdRes.ok || !tenantIdRes.value) {
+    return false
+  }
+
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    { id: channelIdRes.value, tenantId: tenantIdRes.value },
+    undefined,
+    { tenantId: tenantIdRes.value, organizationId: null },
+  )
+  if (!channel) return false
+  if (channel.tenantId && channel.tenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' && ctx.auth.tenantId.trim().length > 0
+    ? ctx.auth.tenantId.trim()
+    : null
+  if (!actorTenantId || actorTenantId.toLowerCase() !== tenantIdRes.value.toLowerCase()) return false
+  try {
+    ensureTenantScope(ctx, tenantIdRes.value)
+  } catch {
+    return false
+  }
+  if (ctx.organizationScope?.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope)) {
+    return false
+  }
+
+  // Strict owner-only personal mailbox privacy: communication_channels.admin grants no cross-user access.
+  if (normalizeUserId(channel.userId) !== actorUserId) return false
+
+  const channelOrgId = channel.organizationId ?? null
+  const redoOrgId = redoInput ? (redoInput.scope.organizationId ?? null) : null
+  if (redoInput && (redoOrgId === null) !== (channelOrgId === null)) return false
+  if (redoInput && redoOrgId !== null && channelOrgId !== null && redoOrgId.toLowerCase() !== channelOrgId.toLowerCase()) return false
+  if (
+    channelOrgId !== null
+    && logEntry.organizationId !== undefined
+    && logEntry.organizationId !== null
+    && logEntry.organizationId.toLowerCase() !== channelOrgId.toLowerCase()
+  ) {
+    return false
+  }
+
+  if (channelOrgId !== null) {
+    try {
+      ensureOrganizationScope(ctx, channelOrgId)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // Personal organization_id = null calendar channel self-replay (I2)
+  if (channel.channelType === 'calendar') {
+    return true
+  }
+
+  if (ctx.organizationScope) {
+    return ctx.organizationScope.allowedIds === null
+  }
+  return ctx.auth?.isSuperAdmin === true || (ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null) === null
+}
+
+const authorizeDisconnectChannelReplay = async (
+  args: CommandReplayAuthorizationArgs<DisconnectChannelInput>,
+): Promise<void> => {
+  const allowed = await evaluateDisconnectChannelReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await createDisconnectReplayForbiddenError()
+}
+
 const disconnectChannelCommand: CommandHandler<
   DisconnectChannelInput,
   DisconnectChannelResult
@@ -73,6 +298,11 @@ const disconnectChannelCommand: CommandHandler<
   // Explicitly undoable (the bus also infers this from `undo` below, but
   // declaring it keeps undoability from silently dropping under a refactor).
   isUndoable: true,
+  replayAuthorization: {
+    features: ['communication_channels.connect_user_channel'],
+    resolveScope: resolveDisconnectChannelReplayScope,
+  },
+  authorizeReplay: authorizeDisconnectChannelReplay,
   async execute(rawInput, ctx) {
     const input = disconnectChannelSchema.parse(rawInput) as DisconnectChannelInput
     const em = (ctx.container.resolve('em') as EntityManager).fork()

@@ -38,6 +38,14 @@ describe('toCheckoutSessionErrorResponse (§9.2)', () => {
       status: 503,
       body: { error: 'checkout_sessions_unavailable', message: 't(checkout.sessions.errors.checkout_sessions_unavailable)' },
     })
+    expect(await read(new CrudHttpError(422, { error: '[internal] no rate', code: 'delivery_unavailable' }))).toEqual({
+      status: 422,
+      body: { error: 'delivery_unavailable', message: 't(checkout.sessions.errors.delivery_unavailable)' },
+    })
+    expect(await read(new CrudHttpError(422, { error: '[internal] not offered', code: 'payment_method_unavailable' }))).toEqual({
+      status: 422,
+      body: { error: 'payment_method_unavailable', message: 't(checkout.sessions.errors.payment_method_unavailable)' },
+    })
   })
 
   it('carries details.steps for steps_incomplete', async () => {

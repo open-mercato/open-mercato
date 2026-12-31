@@ -1,7 +1,14 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayScope,
+  type CommandReplayScopeResolver,
+  type CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { LegalDocument, type LegalDocumentLocalesMap, type LegalDocumentStatus } from '../data/entities'
@@ -89,11 +96,130 @@ async function resolveScopeForCommand(
   return { tenantId: resolved.tenantId }
 }
 
+type LegalDocumentReplayCommandKind = 'create' | 'update' | 'delete'
+
+function isLegalDocumentSnapshot(value: unknown): value is LegalDocumentSnapshot {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && 'tenantId' in (value as Record<string, unknown>)
+}
+
+async function authorizeLegalDocumentReplay(
+  commandKind: LegalDocumentReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  if (!ctx.auth && ctx.systemActor === true) return
+  const actorScope = await resolveContentActorScope(ctx.container, ctx.auth)
+
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null
+  const requestedScope = operation === 'redo'
+    ? ((inputRecord?.scope
+      ?? (inputRecord?.query as Record<string, unknown> | undefined)?.scope
+      ?? (inputRecord?.body as Record<string, unknown> | undefined)?.scope
+      ?? null) as 'tenant' | 'instance' | null)
+    : null
+
+  if (requestedScope === 'instance') {
+    if (!actorScope.isSuperAdmin) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+    return
+  }
+
+  const undoPayload = extractUndoPayload(logEntry)
+  const snapshotBefore = undoPayload?.before
+    ?? (isLegalDocumentSnapshot(logEntry?.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const snapshotAfter = undoPayload?.after
+    ?? (isLegalDocumentSnapshot(logEntry?.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const primarySnapshot = commandKind === 'create' ? snapshotAfter : snapshotBefore
+  const candidateSnapshots = [primarySnapshot, snapshotBefore, snapshotAfter].filter(
+    (snap): snap is LegalDocumentSnapshot => Boolean(snap),
+  )
+
+  const inputId = typeof inputRecord?.id === 'string' && inputRecord.id.trim().length > 0 ? inputRecord.id : null
+  const docId = primarySnapshot?.id ?? snapshotBefore?.id ?? snapshotAfter?.id ?? inputId ?? logEntry?.resourceId ?? null
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+  const existing = docId ? await em.findOne(LegalDocument, { id: docId }) : null
+
+  // Derive target tenant scope from live row and snapshots, never from logEntry.tenantId,
+  // because CommandBus backfills null tenantId from the operator's selected tenant/org.
+  const observedTenantIds: Array<string | null> = []
+  if (existing) observedTenantIds.push(existing.tenantId ?? null)
+  for (const snap of candidateSnapshots) {
+    observedTenantIds.push(snap.tenantId ?? null)
+  }
+
+  if (observedTenantIds.length === 0 || observedTenantIds.some((tid) => tid === null)) {
+    if (!actorScope.isSuperAdmin) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+    return
+  }
+
+  for (const targetTenantId of new Set(observedTenantIds)) {
+    if (targetTenantId === null) continue
+    if (!actorScope.isSuperAdmin) {
+      if (actorScope.tenantId !== targetTenantId) {
+        throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+      }
+    } else if (actorScope.tenantId !== null && actorScope.tenantId !== targetTenantId) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+  }
+}
+
+function createLegalDocumentReplayScopeResolver(
+  commandKind: 'create' | 'update' | 'delete',
+): CommandReplayScopeResolver {
+  return async ({ ctx, logEntry, em }): Promise<CommandReplayScope> => {
+    const undoPayload = extractUndoPayload(logEntry)
+    const snapshotBefore = undoPayload?.before
+      ?? (isLegalDocumentSnapshot(logEntry?.snapshotBefore) ? logEntry.snapshotBefore : null)
+    const snapshotAfter = undoPayload?.after
+      ?? (isLegalDocumentSnapshot(logEntry?.snapshotAfter) ? logEntry.snapshotAfter : null)
+    const primarySnapshot = commandKind === 'create' ? snapshotAfter : snapshotBefore
+    const candidateSnapshots = [primarySnapshot, snapshotBefore, snapshotAfter].filter(
+      (snap): snap is LegalDocumentSnapshot => Boolean(snap),
+    )
+
+    const docId = primarySnapshot?.id ?? snapshotBefore?.id ?? snapshotAfter?.id ?? logEntry?.resourceId ?? null
+    const resolvedEm = (em && typeof (em as Partial<EntityManager>).findOne === 'function')
+      ? (em as EntityManager)
+      : (ctx.transactionalEm ?? (() => {
+          const base = tryResolve<EntityManager>(ctx.container, 'em')
+          return base && typeof base.fork === 'function' ? base.fork() : base
+        })())
+    const existing = docId && resolvedEm ? await resolvedEm.findOne(LegalDocument, { id: docId }) : null
+
+    const observedTenantIds: Array<string | null> = []
+    if (existing) observedTenantIds.push(existing.tenantId ?? null)
+    for (const snap of candidateSnapshots) {
+      observedTenantIds.push(snap.tenantId ?? null)
+    }
+
+    if (observedTenantIds.length === 0 || observedTenantIds.some((tid) => tid === null)) {
+      return { tenantId: null, organizationId: null, tenantWide: true }
+    }
+    const uniqueTenants = Array.from(new Set(observedTenantIds))
+    return {
+      tenantId: uniqueTenants.length === 1 ? uniqueTenants[0] : null,
+      organizationId: null,
+      tenantWide: true,
+    }
+  }
+}
+
 const createLegalDocumentCommand: CommandHandler<
   LegalDocumentCreateInput & { tenantId?: string | null },
   { id: string; version: number }
 > = {
   id: 'content.legal_documents.create',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+    resolveScope: createLegalDocumentReplayScopeResolver('create'),
+  },
+  authorizeReplay: (params) => authorizeLegalDocumentReplay('create', params),
   async execute(rawInput, ctx) {
     const explicitTenantId =
       !ctx.auth && rawInput && typeof rawInput === 'object' && 'tenantId' in rawInput
@@ -195,7 +321,8 @@ const createLegalDocumentCommand: CommandHandler<
       },
     }
   },
-  undo: async ({ logEntry, ctx }) => {
+  undo: async ({ input, logEntry, ctx }) => {
+    await authorizeLegalDocumentReplay('create', { operation: 'undo', input, ctx, logEntry })
     const id = logEntry?.resourceId ?? null
     if (!id) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -216,6 +343,12 @@ const createLegalDocumentCommand: CommandHandler<
 
 const updateLegalDocumentCommand: CommandHandler<LegalDocumentUpdateInput, { id: string }> = {
   id: 'content.legal_documents.update',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+    resolveScope: createLegalDocumentReplayScopeResolver('update'),
+  },
+  authorizeReplay: (params) => authorizeLegalDocumentReplay('update', params),
   async prepare(rawInput, ctx) {
     const parsed = legalDocumentUpdateSchema.parse(rawInput)
     const { tenantId } = await resolveScopeForCommand(ctx, parsed.scope ?? null)
@@ -301,7 +434,8 @@ const updateLegalDocumentCommand: CommandHandler<LegalDocumentUpdateInput, { id:
       },
     }
   },
-  undo: async ({ logEntry, ctx }) => {
+  undo: async ({ input, logEntry, ctx }) => {
+    await authorizeLegalDocumentReplay('update', { operation: 'undo', input, ctx, logEntry })
     const payload = extractUndoPayload(logEntry)
     const before = payload?.before
     if (!before) return
@@ -342,6 +476,12 @@ const deleteLegalDocumentCommand: CommandHandler<
   { id: string }
 > = {
   id: 'content.legal_documents.delete',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+    resolveScope: createLegalDocumentReplayScopeResolver('delete'),
+  },
+  authorizeReplay: (params) => authorizeLegalDocumentReplay('delete', params),
   async prepare(input, ctx) {
     const id = requireId(input, 'Legal document id required')
     const requestedScope = (input?.scope ?? input?.query?.scope ?? input?.body?.scope) as 'tenant' | 'instance' | undefined
@@ -412,7 +552,8 @@ const deleteLegalDocumentCommand: CommandHandler<
       },
     }
   },
-  undo: async ({ logEntry, ctx }) => {
+  undo: async ({ input, logEntry, ctx }) => {
+    await authorizeLegalDocumentReplay('delete', { operation: 'undo', input, ctx, logEntry })
     const payload = extractUndoPayload(logEntry)
     const before = payload?.before
     if (!before) return

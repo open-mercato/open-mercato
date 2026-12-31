@@ -86,10 +86,12 @@ describe('bullmqNextRunMatchesTiming', () => {
 
 describe('syncScheduleNextRunAt', () => {
   const originalStrategy = process.env.QUEUE_STRATEGY
+  const originalTriggerProvider = process.env.OM_SCHEDULER_TRIGGER_PROVIDER
 
   beforeEach(() => {
     jest.clearAllMocks()
     process.env.QUEUE_STRATEGY = 'async'
+    delete process.env.OM_SCHEDULER_TRIGGER_PROVIDER
     telemetryRuntime = { reportError: mockReportError }
     mockReportError.mockImplementation(() => undefined)
   })
@@ -97,6 +99,8 @@ describe('syncScheduleNextRunAt', () => {
   afterAll(() => {
     if (originalStrategy === undefined) delete process.env.QUEUE_STRATEGY
     else process.env.QUEUE_STRATEGY = originalStrategy
+    if (originalTriggerProvider === undefined) delete process.env.OM_SCHEDULER_TRIGGER_PROVIDER
+    else process.env.OM_SCHEDULER_TRIGGER_PROVIDER = originalTriggerProvider
   })
 
   it('writes the BullMQ next slot guarded by the loaded timing, the database clock and the stored value', async () => {
@@ -219,4 +223,31 @@ describe('syncScheduleNextRunAt', () => {
 
     await expect(syncScheduleNextRunAt(resolveEm, cronTiming)).resolves.toBeUndefined()
   })
+
+  it.each(['open-mercato/bullmq', '@open-mercato/scheduler-provider-bullmq'])(
+    'syncs next_run_at when OM_SCHEDULER_TRIGGER_PROVIDER is %s',
+    async (provider) => {
+      process.env.OM_SCHEDULER_TRIGGER_PROVIDER = provider
+      mockReadBullmqNextRun.mockResolvedValue({ nextRunAt, pattern: '0 6 * * *', timezone: 'Europe/Warsaw' })
+      const { execute, resolveEm } = buildEm()
+
+      await syncScheduleNextRunAt(resolveEm, cronTiming)
+
+      expect(mockReadBullmqNextRun).toHaveBeenCalledWith(scheduleId)
+      expect(execute).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(['open-mercato/postgres', '@open-mercato/scheduler-trigger-bullmq'])(
+    'skips BullMQ next_run_at sync when OM_SCHEDULER_TRIGGER_PROVIDER is %s',
+    async (provider) => {
+      process.env.OM_SCHEDULER_TRIGGER_PROVIDER = provider
+      const { execute, resolveEm } = buildEm()
+
+      await syncScheduleNextRunAt(resolveEm, cronTiming)
+
+      expect(mockReadBullmqNextRun).not.toHaveBeenCalled()
+      expect(execute).not.toHaveBeenCalled()
+    },
+  )
 })

@@ -236,6 +236,16 @@ describe('resolveCurrentSession — live-cart buyer binding (D-R5-33)', () => {
       .resolves.toEqual(expect.objectContaining({ scope: { tenantId: TENANT_ID, organizationId: ORG_ID } }))
   })
 
+  it('returns the store context the request host resolved, read once, and null for a host no store answers for', async () => {
+    const settings = { shipping: { flatRate: { amount: '9.99', currencyCode: 'EUR' } } }
+    const ownStore = { resolve: jest.fn(async () => ({ store: { id: 'store-1', settings }, channel: null, tenantId: TENANT_ID, organizationId: ORG_ID })) }
+    const resolved = await resolveCurrentSession(containerWith({ view: {}, storeContextService: ownStore }).container, request(), TOKEN)
+    expect(resolved.storeContext).toEqual(expect.objectContaining({ store: { id: 'store-1', settings }, tenantId: TENANT_ID, organizationId: ORG_ID }))
+    expect(ownStore.resolve).toHaveBeenCalledTimes(1)
+    const withoutStore = await resolveCurrentSession(containerWith({ view: {} }).container, request(), TOKEN)
+    expect(withoutStore.storeContext).toBeNull()
+  })
+
   it('answers 503 when the store context fails server-side', async () => {
     const broken = { resolve: jest.fn(async () => { throw Object.assign(new Error('store_misconfigured'), { status: 503 }) }) }
     await expect(resolveCurrentSession(containerWith({ view: {}, storeContextService: broken }).container, request(), TOKEN))

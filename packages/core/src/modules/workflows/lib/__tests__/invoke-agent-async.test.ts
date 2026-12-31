@@ -57,7 +57,7 @@ function makeContext(): ActivityContext {
       organizationId,
       currentStepId: stepId,
       // executeInvokeAgent resolves the traceable principal from the instance
-      // (initiatedBy → definition author); without one it refuses to run.
+      // (initiatedBy); without one it refuses to run.
       metadata: { initiatedBy: 'user-1' },
     } as any,
     workflowContext: {},
@@ -241,14 +241,14 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     expect(enqueueMock).not.toHaveBeenCalled()
   })
 
-  it('carries the step callSettings on the job and omits them when the step declares none', async () => {
+  it('carries the step callSettings including reasoningEffort on the job and omits them when the step declares none', async () => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
     await executeInvokeAgent(
       {
         agentId: 'claims.liability.policy_check',
         input: {},
         onResult: { alwaysAsk: true },
-        callSettings: { temperature: 0, seed: 9 },
+        callSettings: { temperature: 0, seed: 9, reasoningEffort: 'medium' },
       },
       makeContext(),
       container,
@@ -260,23 +260,23 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     )
     const [withSettings] = enqueueMock.mock.calls[0] as [WorkflowActivityJobInvokeAgent]
     const [withoutSettings] = enqueueMock.mock.calls[1] as [WorkflowActivityJobInvokeAgent]
-    expect(withSettings.callSettings).toEqual({ temperature: 0, seed: 9 })
+    expect(withSettings.callSettings).toEqual({ temperature: 0, seed: 9, reasoningEffort: 'medium' })
     expect(withoutSettings).not.toHaveProperty('callSettings')
   })
 
-  it('passes callSettings to the bridge on the inline parallel-branch path', async () => {
+  it('passes callSettings including reasoningEffort to the bridge on the inline parallel-branch path', async () => {
     const invokeAgentForWorkflow = jest.fn().mockResolvedValue({ kind: 'research', data: {} })
     const container = {
       resolve: jest.fn((name: string) => (name === 'agentWorkflowBridge' ? { invokeAgentForWorkflow } : {})),
     } as unknown as AwilixContainer
     await executeInvokeAgent(
-      { agentId: 'a', input: {}, onResult: { alwaysAsk: true }, callSettings: { topK: 40 } },
+      { agentId: 'a', input: {}, onResult: { alwaysAsk: true }, callSettings: { topK: 40, reasoningEffort: 'low' } },
       { ...makeContext(), branchInstanceId: 'branch-1' },
       container,
     )
     expect(enqueueMock).not.toHaveBeenCalled()
     const [args] = invokeAgentForWorkflow.mock.calls[0] as [{ ctx: Record<string, unknown> }]
-    expect(args.ctx.callSettings).toEqual({ topK: 40 })
+    expect(args.ctx.callSettings).toEqual({ topK: 40, reasoningEffort: 'low' })
     expect(args.ctx.tenantId).toBe(tenantId)
     expect(args.ctx.organizationId).toBe(organizationId)
   })
@@ -285,6 +285,7 @@ describe('executeInvokeAgent (enqueue + park)', () => {
     ['providerOptions', { providerOptions: { openai: { store: true } } }],
     ['an unknown key', { notASetting: 1 }],
     ['an out-of-range temperature', { temperature: 5 }],
+    ['an unsupported reasoningEffort', { reasoningEffort: 'ultra' }],
   ])('refuses a step whose callSettings carry %s, before enqueueing', async (_label, callSettings) => {
     const container = { resolve: jest.fn(() => ({})) } as unknown as AwilixContainer
     await expect(
@@ -472,14 +473,17 @@ describe('handleInvokeAgentJob (run agent off-transaction + resume)', () => {
     expect(options.payload[`${stepId}_agent`]).toEqual({ coverage: 'OC' })
   })
 
-  it('forwards the job callSettings to the bridge ctx', async () => {
+  it('forwards the job callSettings including reasoningEffort to the bridge ctx', async () => {
     const { em, container, invokeAgentForWorkflow } = makeDeps(
       { id: 'instance-1', currentStepId: stepId, status: 'PAUSED', tenantId, organizationId },
       { kind: 'research', data: {} },
     )
-    await handleInvokeAgentJob(em, container, { ...makeJob(), callSettings: { maxOutputTokens: 64 } })
+    await handleInvokeAgentJob(em, container, {
+      ...makeJob(),
+      callSettings: { maxOutputTokens: 64, reasoningEffort: 'high' },
+    })
     const [args] = invokeAgentForWorkflow.mock.calls[0] as [{ ctx: Record<string, unknown> }]
-    expect(args.ctx.callSettings).toEqual({ maxOutputTokens: 64 })
+    expect(args.ctx.callSettings).toEqual({ maxOutputTokens: 64, reasoningEffort: 'high' })
     expect(args.ctx.tenantId).toBe(tenantId)
     expect(args.ctx.organizationId).toBe(organizationId)
   })

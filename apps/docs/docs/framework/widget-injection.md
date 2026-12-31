@@ -448,6 +448,30 @@ Set `cacheableOnListHit: true` **only** when the enricher's output for a record 
 
 Opting in on such an enricher would serve stale values from the shared cache entry on a hit.
 
+### Empty-Scope Presence Guard (`presenceGuard`)
+
+Optional modules registered globally across a multi-tenant deployment (`wms`, `wms_sales`, `integrations`, `shipping_carriers`, `catalog`) can avoid wasted `em.fork()`, decryption, and cross-module queries on organizations that have zero rows in their backing tables by declaring `presenceGuard`:
+
+```ts
+const salesShipmentCarrierEnricher: ResponseEnricher = {
+  id: 'shipping_carriers.sales-shipment-carrier',
+  targetEntity: 'sales.shipment',
+  presenceGuard: {
+    tables: ['carrier_shipments'],         // required: physical SQL table names (OR semantics)
+    emptyValue: undefined,                 // optional: static object (deep-cloned per record) or factory
+    when: undefined,                       // optional: predicate evaluated before probing (false skips without emptyValue)
+    ttlMs: 30_000,                         // optional: cache TTL safety net in ms (default 30_000)
+  },
+  // ...
+}
+```
+
+- **Table requirements:** Every declared table name must match `/^[a-z][a-z0-9_]{0,62}$/`, carry `(organization_id, tenant_id, deleted_at)` columns, and have an index leading with `(organization_id, tenant_id)` so cold `SELECT EXISTS(... LIMIT 1)` probes remain O(log N) under noisy-neighbor load.
+- **No `cacheableOnListHit: true` combination:** Registration rejects enrichers that set both `presenceGuard` and `cacheableOnListHit: true` (the presence subscriber invalidates `umes:presence:*` keys, not CRUD list caches).
+- **Automatic post-commit invalidation:** A global MikroORM `EventSubscriber` (`enricherPresenceSubscriber`, registered in `mikro.ts` and populated across both web and non-web worker/CLI/MCP processes) inspects flushed change sets in O(1) per watched table and invalidates `umes:presence:<table>:<tenantId>:<organizationId>` via `deferAfterTransactionCommit` on `CREATE`, `DELETE`, and `UPDATE` touching `deleted_at`, `organization_id`, or `tenant_id`.
+- **Fail-open semantics:** Cache outages, SQL errors, probe timeouts (`<= 500 ms`), and empty tenant/organization sentinels fail open and run the enricher normally.
+
+
 ### Directory Structure
 
 ```

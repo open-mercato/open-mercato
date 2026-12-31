@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -11,6 +12,7 @@ import { createScopedApiHelpers } from '@open-mercato/shared/lib/api/scoped'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { isFormCompilationError } from '../services/form-version-compiler'
 
 const logger = createLogger('forms').child({ component: 'api' })
 
@@ -44,15 +46,15 @@ export async function buildFormsRouteContext(req: Request): Promise<{
     })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth)
   const ctx: CommandRuntimeContext = {
     container,
     auth,
     organizationScope: scope,
-    selectedOrganizationId: scope?.selectedId ?? auth.orgId ?? null,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    selectedOrganizationId: organizationId,
+    organizationIds: scope?.filterIds ?? (organizationId ? [organizationId] : null),
     request: req,
   }
-  const organizationId = scope?.selectedId ?? auth.orgId ?? null
   const tenantId = auth.tenantId ?? null
   return { ctx, organizationId, tenantId, translate: translate as (key: string, fallback?: string) => string }
 }
@@ -77,6 +79,12 @@ export function handleRouteError(scope: string, error: unknown): NextResponse {
   // hand-roll this: `{ error, details: issues }` at 400.
   if (error instanceof z.ZodError) {
     return NextResponse.json({ error: 'forms.errors.invalid_payload', details: error.issues }, { status: 400 })
+  }
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'forms.errors.schema_invalid', code: error.code, path: error.path, message: error.message },
+      { status: 422 },
+    )
   }
   logger.error('forms route failed', { scope, err: error })
   return NextResponse.json({ error: 'forms.errors.internal' }, { status: 500 })

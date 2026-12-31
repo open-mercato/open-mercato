@@ -15,6 +15,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: jest.fn(),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => orgId),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({

@@ -1,3 +1,4 @@
+import type { Opt } from '@mikro-orm/core'
 import { Check, Entity, Enum, Index, ManyToOne, PrimaryKey, Property, Unique } from '@mikro-orm/decorators/legacy'
 
 export type DomainProvider = 'traefik'
@@ -17,6 +18,11 @@ export const DOMAIN_STATUSES: readonly DomainStatus[] = [
   name: 'customer_users_tenant_email_hash_uniq',
   expression:
     'create unique index "customer_users_tenant_email_hash_uniq" on "customer_users" ("tenant_id", "email_hash") where "deleted_at" is null',
+})
+@Index({
+  name: 'customer_users_deletion_cleanup_pending_idx',
+  expression:
+    'create index "customer_users_deletion_cleanup_pending_idx" on "customer_users" ("tenant_id", "deletion_cleanup_next_attempt_at") where "deletion_cleanup_pending_at" is not null',
 })
 export class CustomerUser {
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
@@ -81,6 +87,18 @@ export class CustomerUser {
 
   @Property({ name: 'anonymized_at', type: Date, nullable: true })
   anonymizedAt?: Date | null
+
+  @Property({ name: 'deletion_cleanup_pending_at', type: Date, nullable: true })
+  deletionCleanupPendingAt?: Date | null
+
+  @Property({ name: 'deletion_cleanup_deleted_by', type: 'text', nullable: true })
+  deletionCleanupDeletedBy?: string | null
+
+  @Property({ name: 'deletion_cleanup_next_attempt_at', type: Date, nullable: true })
+  deletionCleanupNextAttemptAt?: Date | null
+
+  @Property({ name: 'deletion_cleanup_attempts', type: 'int', default: 0 })
+  deletionCleanupAttempts: Opt<number> = 0
 }
 
 @Entity({ tableName: 'customer_roles' })

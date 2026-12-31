@@ -390,6 +390,8 @@ export default function ProcessDefinitionsPage() {
   const loadSeqRef = React.useRef(0)
   const { features } = useBackendChromePolicy()
   const canManage = hasFeature(features, 'agent_orchestrator.processes.manage')
+  const canViewAgents = hasFeature(features, 'agent_orchestrator.agents.view')
+  const canViewWorkflows = hasFeature(features, 'workflows.definitions.view')
   const [rows, setRows] = React.useState<ProcessDefinitionRow[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const [error, setError] = React.useState<string | null>(null)
@@ -449,83 +451,109 @@ export default function ProcessDefinitionsPage() {
   )
 
   React.useEffect(() => {
-    if (!canManage) return
+    if (!canManage) {
+      setAgents([])
+      setWorkflows([])
+      setFeatureCatalog([])
+      return
+    }
     let cancelled = false
-    void apiCall<{ items?: Array<Record<string, unknown>> }>(
-      '/api/agent_orchestrator/agents',
-      undefined,
-      { fallback: { items: [] } },
-    ).then((call) => {
-      if (cancelled) return
-      if (!call.ok) {
-        setAgents([])
-        return
-      }
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      setAgents(
-        items
-          .map((item) => {
-            const id = typeof item.id === 'string' ? item.id : ''
-            const label = typeof item.label === 'string' && item.label ? item.label : id
-            return { value: id, label }
-          })
-          .filter((option) => option.value !== ''),
+    const silentForbiddenInit = { headers: { 'x-om-forbidden-redirect': '0' } }
+    if (canViewAgents) {
+      void apiCall<{ items?: Array<Record<string, unknown>> }>(
+        '/api/agent_orchestrator/agents',
+        silentForbiddenInit,
+        { fallback: { items: [] } },
       )
-    })
-    void apiCall<{ data?: Array<Record<string, unknown>> }>(
-      '/api/workflows/definitions?limit=100&kind=workflow&enabled=true&lifecycle=published',
-      undefined,
-      { fallback: { data: [] } },
-    ).then((call) => {
-      if (cancelled) return
-      if (!call.ok) {
-        setWorkflows([])
-        return
-      }
-      const items = Array.isArray(call.result?.data) ? call.result.data : []
-      const seen = new Set<string>()
-      setWorkflows(
-        items
-          .map((item) => {
-            const id = typeof item.workflowId === 'string' ? item.workflowId : ''
-            const name =
-              typeof item.workflowName === 'string' && item.workflowName
-                ? item.workflowName
-                : typeof item.name === 'string' && item.name
-                  ? item.name
-                  : ''
-            const label = name ? `${name} (${id})` : id
-            return { value: id, label }
-          })
-          .filter((option) => {
-            if (!option.value || seen.has(option.value)) return false
-            seen.add(option.value)
-            return true
-          }),
+        .then((call) => {
+          if (cancelled) return
+          if (!call.ok) {
+            setAgents([])
+            return
+          }
+          const items = Array.isArray(call.result?.items) ? call.result.items : []
+          setAgents(
+            items
+              .map((item) => {
+                const id = typeof item.id === 'string' ? item.id : ''
+                const label = typeof item.label === 'string' && item.label ? item.label : id
+                return { value: id, label }
+              })
+              .filter((option) => option.value !== ''),
+          )
+        })
+        .catch(() => {
+          if (!cancelled) setAgents([])
+        })
+    } else {
+      setAgents([])
+    }
+    if (canViewWorkflows) {
+      void apiCall<{ data?: Array<Record<string, unknown>> }>(
+        '/api/workflows/definitions?limit=100&kind=workflow&enabled=true&lifecycle=published',
+        silentForbiddenInit,
+        { fallback: { data: [] } },
       )
-    })
+        .then((call) => {
+          if (cancelled) return
+          if (!call.ok) {
+            setWorkflows([])
+            return
+          }
+          const items = Array.isArray(call.result?.data) ? call.result.data : []
+          const seen = new Set<string>()
+          setWorkflows(
+            items
+              .map((item) => {
+                const id = typeof item.workflowId === 'string' ? item.workflowId : ''
+                const name =
+                  typeof item.workflowName === 'string' && item.workflowName
+                    ? item.workflowName
+                    : typeof item.name === 'string' && item.name
+                      ? item.name
+                      : ''
+                const label = name ? `${name} (${id})` : id
+                return { value: id, label }
+              })
+              .filter((option) => {
+                if (!option.value || seen.has(option.value)) return false
+                seen.add(option.value)
+                return true
+              }),
+          )
+        })
+        .catch(() => {
+          if (!cancelled) setWorkflows([])
+        })
+    } else {
+      setWorkflows([])
+    }
     void apiCall<{ items?: Array<Record<string, unknown>> }>(
       '/api/agent_orchestrator/features',
-      undefined,
+      silentForbiddenInit,
       { fallback: { items: [] } },
-    ).then((call) => {
-      if (cancelled) return
-      if (!call.ok) {
-        setFeatureCatalog([])
-        return
-      }
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
-      setFeatureCatalog(
-        items
-          .map((item) => ({
-            id: typeof item.id === 'string' ? item.id : '',
-            title: typeof item.title === 'string' ? item.title : '',
-          }))
-          .filter((item) => item.id !== ''),
-      )
-    })
+    )
+      .then((call) => {
+        if (cancelled) return
+        if (!call.ok) {
+          setFeatureCatalog([])
+          return
+        }
+        const items = Array.isArray(call.result?.items) ? call.result.items : []
+        setFeatureCatalog(
+          items
+            .map((item) => ({
+              id: typeof item.id === 'string' ? item.id : '',
+              title: typeof item.title === 'string' ? item.title : '',
+            }))
+            .filter((item) => item.id !== ''),
+        )
+      })
+      .catch(() => {
+        if (!cancelled) setFeatureCatalog([])
+      })
     return () => { cancelled = true }
-  }, [canManage, scopeVersion])
+  }, [canManage, canViewAgents, canViewWorkflows, scopeVersion])
 
   const toggleEnabled = React.useCallback(async (row: ProcessDefinitionRow, next: boolean) => {
     if (!canManage) return

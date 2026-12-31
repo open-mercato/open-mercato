@@ -487,6 +487,7 @@ describe('Gmail source helpers', () => {
           pendingMessagesPageToken: 'm',
           pendingMessagesHistoryIdSnapshot: '90',
           pendingMessagesLabelIndex: 2,
+          pendingPageProgress: { consumedIds: ['already-read'], maxResults: 50 },
           pushStatus: 'active',
         },
         previousSources: ['Label_1'],

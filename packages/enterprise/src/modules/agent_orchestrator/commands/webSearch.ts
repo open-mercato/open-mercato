@@ -17,6 +17,7 @@ import { invalidateWebSearchHealthCache } from '../lib/webSearch/healthCache'
 import {
   WEB_SEARCH_CONFIG_MODULE,
   WEB_SEARCH_CONFIG_NAME,
+  describeInstalledAdapterFields,
   isStoredDocument,
   storedSettingsSchema,
 } from '../lib/webSearch/policy'
@@ -26,9 +27,11 @@ import {
   runWithAdapterSecretWritePin,
 } from '../lib/webSearch/secretStorage'
 import {
+  assertStoredAdapterOptionsSafeToMutate,
   mergeWebSearchSettingsPatch,
   redactWebSearchPatch,
   redactWebSearchSecrets,
+  resolveWebSearchRegistryState,
   restoreRedactedWebSearchSecrets,
 } from '../lib/webSearch/settingsWrite'
 
@@ -138,6 +141,9 @@ export const updateWebSearchSettingsCommand: CommandHandler<
 > = {
   id: UPDATE_WEB_SEARCH_SETTINGS_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.manage'],
+  },
   async execute(rawInput, ctx) {
     const input = updateWebSearchSettingsSchema.parse(rawInput)
     assertTenantMatchesActor(ctx, input.tenantId)
@@ -234,7 +240,11 @@ export const updateWebSearchSettingsCommand: CommandHandler<
     if (!payload?.tenantId) return
     assertTenantMatchesActor(ctx, payload.tenantId)
     if (payload.credentialsChanged !== false) await refuseCredentialUndo()
+    const registryState = resolveWebSearchRegistryState(ctx.container)
+    const beforeAdapterOptions = isStoredDocument(payload.before) ? payload.before.adapterOptions : undefined
+    await assertStoredAdapterOptionsSafeToMutate(beforeAdapterOptions, registryState)
     const fields = adapterSecretFields(ctx.container)
+    const describedFields = describeInstalledAdapterFields(ctx.container)
     await undoTenantConfigAtomically({
       container: ctx.container,
       moduleId: WEB_SEARCH_CONFIG_MODULE,
@@ -245,7 +255,7 @@ export const updateWebSearchSettingsCommand: CommandHandler<
       after: payload.after,
       afterUpdatedAt: payload.afterUpdatedAt ?? null,
       projectCurrent: (value) => redactWebSearchSecrets(value, fields),
-      restoreBefore: restoreRedactedWebSearchSecrets,
+      restoreBefore: (before, current) => restoreRedactedWebSearchSecrets(before, current, describedFields),
     })
     await invalidateWebSearchHealthCache(ctx.container, payload.tenantId)
   },

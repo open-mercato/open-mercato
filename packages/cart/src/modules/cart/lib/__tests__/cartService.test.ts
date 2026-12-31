@@ -465,6 +465,21 @@ function findOneWhere(callIndex = 0): Record<string, unknown> {
   return where
 }
 
+describe('getCheckoutPricingInput', () => {
+  it('reads the scoped basket on a forked em without a lock and writes nothing', async () => {
+    seededCarts = [makeViewCart({ id: READ_CART_ID, tenantId: READ_TENANT_ID, organizationId: READ_ORG_ID, status: 'active' })]
+    seededLines = []
+    const em = makeReadEm()
+    const { service } = makeService({ em })
+
+    const input = await service.getCheckoutPricingInput({ cartId: READ_CART_ID, tenantId: READ_TENANT_ID, organizationId: READ_ORG_ID })
+
+    expect(input?.promotion.codes).toEqual([])
+    expect(findOneWhere()).toMatchObject({ id: READ_CART_ID, tenantId: READ_TENANT_ID, organizationId: READ_ORG_ID, kind: 'basket' })
+    expectNoWrite(em)
+  })
+})
+
 describe('getForOrganizations', () => {
   it('reads a basket within the listed organizations and maps it through toCartSummary', async () => {
     mockFindOneWithDecryption.mockResolvedValueOnce(makeCart({ id: READ_CART_ID, tenantId: READ_TENANT_ID, organizationId: OTHER_ORG_ID }))
@@ -779,6 +794,7 @@ describe('reads with ids that are not UUIDs', () => {
     expect(await service.resolveBasketByToken({ token: 'a-real-token', tenantId: READ_TENANT_ID, organizationId: READ_ORG_ID, storeId: 'store' })).toBeNull()
     expect(await service.getProposalCartLines({ ...proposalInput, proposalCartId: 'not-a-uuid' })).toEqual([])
     expect(await service.getProposalCartPricedLines({ ...proposalInput, organizationId: 'not-a-uuid' })).toBeNull()
+    expect(await service.getCheckoutPricingInput({ cartId: 'not-a-uuid', tenantId: READ_TENANT_ID, organizationId: READ_ORG_ID })).toBeNull()
     expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })

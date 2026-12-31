@@ -57,7 +57,7 @@ type PendingRequestAtRest = {
   first_name: string;
   last_name: string;
   organization_name: string;
-  password_hash: string;
+  password_hash: string | null;
 };
 
 const ONBOARDING_PASSWORD = 'IntegrationPass123!';
@@ -184,8 +184,8 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     await page.getByLabel('First name').fill('QA');
     await page.getByLabel('Last name').fill('Onboarding');
     await page.getByLabel('Organization name').fill(organizationName);
-    await page.locator('input[name="password"]').fill(ONBOARDING_PASSWORD);
-    await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
+    await expect(page.locator('input[name="password"]')).toHaveCount(0);
+    await expect(page.locator('input[name="confirmPassword"]')).toHaveCount(0);
     await page.locator('#terms').click();
     await page.locator('#marketingConsent').click();
     const marketingLabelText = await page.locator('label:has(#marketingConsent) > span').last().textContent();
@@ -196,8 +196,6 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
         firstName: 'QA',
         lastName: 'Onboarding',
         organizationName,
-        password: ONBOARDING_PASSWORD,
-        confirmPassword: ONBOARDING_PASSWORD,
         termsAccepted: true,
         marketingConsent: true,
         marketingLabelText: 'A different consent label',
@@ -227,7 +225,7 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
     expectEncryptedPayload(pendingAtRest.first_name);
     expectEncryptedPayload(pendingAtRest.last_name);
     expectEncryptedPayload(pendingAtRest.organization_name);
-    expectEncryptedPayload(pendingAtRest.password_hash);
+    expect(pendingAtRest.password_hash).toBeNull();
 
     const requestId = await readOnboardingRequestId(email);
     const verificationLink = await waitForOnboardingVerificationLink(email);
@@ -235,7 +233,12 @@ test.describe('TC-ONB-001: self-service onboarding with marketing consent', () =
 
     await page.setContent(`<a href="${verifyUrl}">Verify workspace</a>`);
     await page.getByRole('link', { name: 'Verify workspace' }).click();
-    await expect(page).toHaveURL(/\/onboarding\/preparing\?tenant=[0-9a-f-]+/);
+    await expect(page).toHaveURL(/\/onboarding\/verify\?token=/);
+    await expect(page.locator('form[data-verify-ready="1"]')).toBeVisible();
+    await page.locator('input[name="password"]').fill(ONBOARDING_PASSWORD);
+    await page.locator('input[name="confirmPassword"]').fill(ONBOARDING_PASSWORD);
+    await page.getByRole('button', { name: 'Activate workspace' }).click();
+    await expect(page).toHaveURL(/\/onboarding\/preparing\?tenant=[0-9a-f-]+/, { timeout: 60_000 });
     await expect(page.getByText('We are preparing your workspace')).toBeVisible();
 
     const completed = await readCompletedRequest(requestId);

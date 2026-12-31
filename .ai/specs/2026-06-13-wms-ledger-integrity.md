@@ -114,6 +114,16 @@ New query parameter:
 
 ## Migration & Backward Compatibility
 
+### Stock write compatibility (#14380, 2026-12-27)
+
+The public quantity schemas retain finite numeric coercion and their existing sign constraints. The six stock command schemas (`inventoryReceiveSchema`, `inventoryReservationCreateSchema`, `inventoryReservationReleaseSchema`, `inventoryAdjustSchema`, `inventoryMoveSchema`, `inventoryCycleCountSchema`) are deprecated for writes with earliest-removal=0.14.0. The API and commands share the corresponding `WriteSchema` validators. Existing configuration and movement parsers retain their precision. Values outside `numeric(16,4)` never fit in the stock columns and receive a validation error before the write.
+
+For legacy decimal writes, round once at scale four using decimal half-up before reservation checks, identity construction and ledger or balance arithmetic. Reject implicit zero counts and nonzero inputs that round to zero. A transfer of 0.00005 debits and credits the same 0.0001. Exact validators remain available to clients that reject rounding.
+
+Legacy same-bin moves lock the original bucket, check available stock and record the idempotent movement with equal endpoints. Reconciliation nets these endpoints to zero. No balance is changed or reported as updated. New callers can request distinct endpoints with `requireDistinctLocations`, including for case variants of one UUID. See the [upgrade note](../../upgrade-notes/unreleased/2026-12-27-wms-stock-write-compatibility.md).
+
+### Original ledger rollout
+
 - Additive columns and indexes only.
 - New events and notification types are additive.
 - Existing API consumers unaffected; `locationId` is optional.

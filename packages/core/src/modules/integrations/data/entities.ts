@@ -4,6 +4,7 @@ import { Entity, Index, PrimaryKey, Property } from '@mikro-orm/decorators/legac
 @Entity({ tableName: 'sync_external_id_mappings' })
 @Index({ properties: ['internalEntityType', 'internalEntityId', 'organizationId'] })
 @Index({ properties: ['integrationId', 'externalId', 'organizationId'] })
+@Index({ name: 'sync_external_id_mappings_org_tenant_idx', properties: ['organizationId', 'tenantId'] })
 export class SyncExternalIdMapping {
   [OptionalProps]?: 'syncStatus' | 'lastSyncedAt' | 'createdAt' | 'updatedAt' | 'deletedAt'
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })

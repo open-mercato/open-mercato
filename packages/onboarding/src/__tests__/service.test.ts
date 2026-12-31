@@ -4,10 +4,6 @@ import { OnboardingRequest } from '../modules/onboarding/data/entities'
 import { OnboardingService } from '../modules/onboarding/lib/service'
 import { hashForLookup, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 
-jest.mock('bcryptjs', () => ({
-  hash: jest.fn().mockResolvedValue('hashed_password'),
-}))
-
 function hashToken(token: string) {
   return createHash('sha256').update(token).digest('hex')
 }
@@ -24,7 +20,7 @@ function makeRequest(overrides: Record<string, unknown> = {}) {
     locale: 'en',
     termsAccepted: true,
     marketingConsent: false,
-    passwordHash: 'hashed',
+    passwordHash: null,
     expiresAt: new Date(Date.now() + 86400000),
     completedAt: null,
     processingStartedAt: null,
@@ -47,8 +43,6 @@ function makeStartInput(overrides: Record<string, unknown> = {}) {
     firstName: 'Jane',
     lastName: 'Doe',
     organizationName: 'Acme Corp',
-    password: 'Secret1!',
-    confirmPassword: 'Secret1!',
     termsAccepted: true as const,
     marketingConsent: false,
     ...overrides,
@@ -60,10 +54,12 @@ type MockEm = EntityManager & {
   create: jest.Mock
   persist: jest.Mock
   flush: jest.Mock
+  nativeUpdate: jest.Mock
 }
 
 function createMockEm(overrides: Record<string, unknown> = {}): MockEm {
   const flush = jest.fn().mockResolvedValue(undefined)
+  const nativeUpdate = jest.fn().mockResolvedValue(1)
   const persist = jest.fn(function persist(this: unknown) {
     return { flush }
   })
@@ -72,6 +68,7 @@ function createMockEm(overrides: Record<string, unknown> = {}): MockEm {
     create: jest.fn().mockImplementation((_entity: unknown, data: Record<string, unknown>) => data),
     persist,
     flush,
+    nativeUpdate,
     transactional: jest.fn(async (callback: (manager: EntityManager) => Promise<unknown>) => {
       const result = await callback(em)
       await flush()
@@ -144,12 +141,13 @@ describe('OnboardingService', () => {
       expect(result.token.length).toBe(64)
     })
 
-    it('sets status to pending on new request', async () => {
+    it('sets status to pending and stores no passwordHash on new request', async () => {
       const em = createMockEm()
       const service = new OnboardingService(em)
-      const result = await service.createOrUpdateRequest(makeStartInput())
+      await service.createOrUpdateRequest(makeStartInput())
       const createArgs = em.create.mock.calls[0][1]
       expect(createArgs.status).toBe('pending')
+      expect(createArgs.passwordHash).toBeNull()
       expect(createArgs.emailHash).toBe(hashForLookup('user@example.com'))
     })
 
@@ -174,8 +172,11 @@ describe('OnboardingService', () => {
       await expect(service.createOrUpdateRequest(makeStartInput())).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
     })
 
-    it('resends verification while retaining the pending signup details', async () => {
-      const existing = makeRequest({ lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000) })
+    it('resends verification while clearing any legacy passwordHash and retaining pending details until verified', async () => {
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        passwordHash: 'legacy-stranger-hash',
+      })
       const originalTokenHash = existing.tokenHash
       const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
       const service = new OnboardingService(em)
@@ -188,7 +189,7 @@ describe('OnboardingService', () => {
       expect(request).toMatchObject({
         status: 'pending',
         organizationName: 'Acme Corp',
-        passwordHash: 'hashed',
+        passwordHash: null,
         marketingConsent: false,
         tokenHash: hashToken(token),
       })
@@ -196,15 +197,174 @@ describe('OnboardingService', () => {
       expect(em.flush).toHaveBeenCalledTimes(1)
     })
 
-    it('allows a fresh signup when the pending request has expired', async () => {
+    it('clears pre-seeded marketing consent when a later signup omits consent after the resend cooldown (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const originalTokenHash = existing.tokenHash
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request, token } = await service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))
+
+      expect(request).toMatchObject({
+        status: 'pending',
+        marketingConsent: false,
+        marketingLabelHash: null,
+        tokenHash: hashToken(token),
+      })
+      expect(request.tokenHash).not.toBe(originalTokenHash)
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears pre-seeded marketing consent and preserves resend throttling when a later signup omits consent within cooldown (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const originalTokenHash = hashToken('stranger-token')
+      const lastEmailSentAt = new Date(Date.now() - 2 * 60 * 1000)
+      const existing = makeRequest({
+        tokenHash: originalTokenHash,
+        lastEmailSentAt,
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: existing.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null, updatedAt: expect.any(Date) },
+      )
+      expect(existing).toMatchObject({
+        status: 'pending',
+        marketingConsent: false,
+        marketingLabelHash: null,
+        tokenHash: originalTokenHash,
+        lastEmailSentAt,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('clears pre-seeded marketing consent within cooldown without bumping updatedAt when lastEmailSentAt is null (#14966)', async () => {
+      const labelHash = createHash('sha256').update('Marketing consent label').digest('hex')
+      const originalUpdatedAt = new Date(Date.now() - 9 * 60 * 1000)
+      const existing = makeRequest({
+        lastEmailSentAt: null,
+        updatedAt: originalUpdatedAt,
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(makeStartInput({
+        marketingConsent: false,
+      }))).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: existing.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null },
+      )
+      expect(existing).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+        updatedAt: originalUpdatedAt,
+      })
+    })
+
+    it('clears pre-seeded marketing consent within cooldown when the wording hash differs (#14966)', async () => {
+      const strangerLabelHash = createHash('sha256').update('Stranger locale wording').digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 2 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: strangerLabelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: 'Owner locale wording' },
+      )).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: existing.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null, updatedAt: expect.any(Date) },
+      )
+      expect(existing).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('preserves marketing consent within cooldown when the resubmission agrees on the same wording hash (#14966)', async () => {
+      const label = 'Same marketing wording'
+      const labelHash = createHash('sha256').update(label).digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 2 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      await expect(service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: label },
+      )).rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(existing).toMatchObject({
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      expect(em.flush).not.toHaveBeenCalled()
+    })
+
+    it('preserves marketing consent on resend after cooldown when both requests agree on the same wording hash (#14966)', async () => {
+      const label = 'Same marketing wording'
+      const labelHash = createHash('sha256').update(label).digest('hex')
+      const existing = makeRequest({
+        lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      const em = createMockEm({ findOne: jest.fn().mockResolvedValue(existing) })
+      const service = new OnboardingService(em)
+
+      const { request } = await service.createOrUpdateRequest(
+        makeStartInput({ marketingConsent: true }),
+        { renderedMarketingLabel: label },
+      )
+
+      expect(request).toMatchObject({
+        marketingConsent: true,
+        marketingLabelHash: labelHash,
+      })
+      expect(em.flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows a fresh signup without storing a passwordHash when the pending request has expired', async () => {
       const existing = makeRequest({
         lastEmailSentAt: new Date(Date.now() - 30 * 60 * 1000),
         expiresAt: new Date(Date.now() - 1000),
+        passwordHash: 'legacy-stranger-hash',
       })
       const service = new OnboardingService(createMockEm({ findOne: jest.fn().mockResolvedValue(existing) }))
 
       await expect(service.createOrUpdateRequest(makeStartInput({ organizationName: 'Fresh workspace' })))
-        .resolves.toMatchObject({ request: { organizationName: 'Fresh workspace', passwordHash: 'hashed_password' } })
+        .resolves.toMatchObject({ request: { organizationName: 'Fresh workspace', passwordHash: null } })
     })
 
     it('keeps processing active when a resend arrives during provisioning', async () => {
@@ -230,6 +390,39 @@ describe('OnboardingService', () => {
 
       await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput()))
         .rejects.toThrow('PENDING_REQUEST:1')
+    })
+
+    it('retries once after an email hash insert race and clears conflicting marketing consent on the winning row (#14966)', async () => {
+      const raceError = Object.assign(new Error('duplicate key value violates unique constraint "onboarding_requests_email_hash_unique"'), { code: '23505' })
+      const winner = makeRequest({
+        lastEmailSentAt: new Date(),
+        marketingConsent: true,
+        marketingLabelHash: createHash('sha256').update('Stranger wording').digest('hex'),
+      })
+      const findOne = jest.fn().mockResolvedValue(winner)
+      const em = createMockEm({ findOne })
+      let attempt = 0
+      em.transactional = jest.fn(async (callback: (manager: EntityManager) => Promise<unknown>) => {
+        attempt += 1
+        if (attempt === 1) throw raceError
+        const result = await callback(em)
+        await em.flush()
+        return result
+      }) as unknown as EntityManager['transactional']
+
+      await expect(new OnboardingService(em).createOrUpdateRequest(makeStartInput({ marketingConsent: false })))
+        .rejects.toThrow(/^PENDING_REQUEST:\d+$/)
+
+      expect(attempt).toBe(2)
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: winner.id, status: 'pending', expiresAt: { $gt: expect.any(Date) } },
+        { marketingConsent: false, marketingLabelHash: null, updatedAt: expect.any(Date) },
+      )
+      expect(winner).toMatchObject({
+        marketingConsent: false,
+        marketingLabelHash: null,
+      })
     })
 
     it('rethrows other unique violations', async () => {
@@ -327,7 +520,7 @@ describe('OnboardingService', () => {
       const staleLease = new Date(Date.now() - 20 * 60 * 1000)
       const newerLease = new Date()
       const dbRow: DbRow = { id: 'req-1', status: 'processing', processingStartedAt: newerLease, tenantId: 't-new' }
-      const request = makeRequest({ status: 'processing', processingStartedAt: staleLease })
+      const request = makeRequest({ status: 'processing', processingStartedAt: staleLease, passwordHash: 'hashed' })
       const service = new OnboardingService(createRowBackedEm(dbRow))
 
       const completed = await service.markCompleted(request, { tenantId: 't-old', organizationId: 'o', userId: 'u' })
@@ -393,6 +586,46 @@ describe('OnboardingService', () => {
 
       await expect(service.startProcessing(request, new Date())).resolves.toBe(false)
       expect(dbRow.status).toBe('pending')
+    })
+
+    it('atomically persists owner-confirmed details and clears passwordHash when claiming', async () => {
+      const nativeUpdate = jest.fn().mockResolvedValue(1)
+      const service = new OnboardingService({ nativeUpdate } as unknown as EntityManager)
+      const request = makeRequest({
+        firstName: 'Stranger',
+        lastName: 'First',
+        organizationName: 'Stranger Org',
+        passwordHash: 'legacy-stranger-hash',
+      })
+      const startedAt = new Date()
+
+      const claimed = await service.startProcessing(
+        request,
+        startedAt,
+        { firstName: 'Alice', lastName: 'Owner', organizationName: 'Alice Workspace' },
+        { firstName: 'enc:Alice', lastName: 'enc:Owner', organizationName: 'enc:Alice Workspace' },
+      )
+
+      expect(claimed).toBe(true)
+      expect(nativeUpdate).toHaveBeenCalledWith(
+        OnboardingRequest,
+        { id: request.id, status: 'pending', tokenHash: request.tokenHash, expiresAt: { $gt: startedAt } },
+        expect.objectContaining({
+          status: 'processing',
+          processingStartedAt: startedAt,
+          firstName: 'enc:Alice',
+          lastName: 'enc:Owner',
+          organizationName: 'enc:Alice Workspace',
+          passwordHash: null,
+        }),
+      )
+      expect(request).toMatchObject({
+        status: 'processing',
+        firstName: 'Alice',
+        lastName: 'Owner',
+        organizationName: 'Alice Workspace',
+        passwordHash: null,
+      })
     })
   })
 

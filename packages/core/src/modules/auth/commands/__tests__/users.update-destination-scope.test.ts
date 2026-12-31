@@ -334,4 +334,18 @@ describe('auth.users.update destination scope defense', () => {
     expect(em.rollback).toHaveBeenCalledTimes(1)
     expect(em.commit).not.toHaveBeenCalled()
   })
+
+  test('rejects updating a user whose current organization is outside the actor organization scope (#13872)', async () => {
+    const { ctx, updateOrmEntity } = buildContext({
+      organizationIds: [organizationB],
+      allowedOrganizationIds: [organizationB],
+    })
+
+    await expect(getHandler().execute({
+      id: targetUserId,
+      name: 'Unauthorized rename',
+    }, ctx)).rejects.toMatchObject({ status: 403 })
+
+    expect(updateOrmEntity).not.toHaveBeenCalled()
+  })
 })

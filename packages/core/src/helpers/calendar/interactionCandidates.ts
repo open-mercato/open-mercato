@@ -2,7 +2,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { calendarInteractionPayloadSchema, type CalendarInteractionPayload } from './interactionPayload'
 import { projectCalendarInteractionTiming } from './interactionTiming'
 import { expandOccurrencesWithLimit, type CalendarRange } from './recurrence'
-import { calendarDayEndInstant, calendarInstantToWallTime, defaultCalendarTimezone, isCalendarTimezone } from './timezone'
+import { defaultCalendarTimezone } from './timezone'
 
 const PAGE_LIMIT = 100
 export const MAX_WINDOW_ITEMS = 500
@@ -41,14 +41,14 @@ export async function fetchInteractionWindow(
     const params = new URLSearchParams({
       from: window.from.toISOString(),
       to: window.to.toISOString(),
+      overlap: 'true',
+      overlapTimezone: scope?.timezone ?? defaultCalendarTimezone(),
       limit: String(PAGE_LIMIT),
     })
     if (recurrenceMasters) params.set('recurrenceMasters', 'true')
     if (scope) {
       params.set('organizationId', scope.organizationId)
       params.set('actorUserId', scope.userId)
-      params.set('overlap', 'true')
-      params.set('overlapTimezone', scope.timezone)
       params.set('excludeStatus', 'canceled')
     }
     if (cursor) params.set('cursor', cursor)
@@ -156,16 +156,11 @@ export async function fetchScopedCalendarAppointments({
         const timing = projectCalendarInteractionTiming(payload)
         if (!timing || timing.start >= timing.end) continue
 
-        const legacyAllDay = timing.allDay && !isCalendarTimezone(payload.timezone)
-        // All-day Calendar ends are inclusive, and legacy series reuse the anchor day's length.
-        const expansionFrom = timing.allDay ? new Date(chunkStart - (legacyAllDay ? DAY_MS : 1)) : range.from
+        const expansionFrom = timing.allDay ? new Date(chunkStart - 1) : range.from
         const expansion = expandOccurrencesWithLimit({ ...timing, id: payload.id, raw: payload }, { from: expansionFrom, to: range.to })
         truncated ||= expansion.truncated
         for (const occurrence of expansion.items) {
-          const legacyEnd = legacyAllDay
-            ? calendarDayEndInstant(calendarInstantToWallTime(occurrence.start, timezone).date, timezone)
-            : null
-          const end = occurrence.allDay ? new Date((legacyEnd ?? occurrence.end).getTime() + 1) : occurrence.end
+          const end = occurrence.allDay ? new Date(occurrence.end.getTime() + 1) : occurrence.end
           if (occurrence.start >= range.to || end <= range.from || items.has(occurrence.id)) continue
           if (items.size >= MAX_APPOINTMENT_OCCURRENCES) return { items: chronologicalAppointments(items), truncated: true }
           items.set(occurrence.id, {

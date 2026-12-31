@@ -14,10 +14,11 @@ import {
 } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { DefaultDataEngine } from '@open-mercato/shared/lib/data/engine'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { AuthService } from '../../services/authService'
 import { RbacService } from '../../services/rbacService'
 import authCommands from '../../cli'
-import { PasswordReset, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
+import { LoginToken, PasswordReset, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
 import { generateAuthToken, hashAuthToken } from '../../lib/tokenHash'
 import { PUT as updateProfile } from '../../api/profile/route'
 import { POST as validateReset } from '../../api/reset/validate'
@@ -42,6 +43,7 @@ const NEW_PASSWORD = 'Updated4!Fixture'
 const RESET_PASSWORD = 'Recovery5!Fixture'
 
 describeWithPostgres('Core password changes retire reset and setup credentials', () => {
+  const rateLimiter = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'test', trustProxyDepth: 0 })
   let postgres: StartedTestContainer | undefined
   let orm: MikroORM<PostgreSqlDriver, EntityManager>
 
@@ -60,7 +62,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
       dbName: 'auth_test',
       user: 'auth_test',
       password,
-      entities: [User, Role, RoleAcl, UserRole, UserAcl, Session, PasswordReset],
+      entities: [User, Role, RoleAcl, UserRole, UserAcl, Session, PasswordReset, LoginToken],
     })
     await orm.schema.create()
     setPasswordHasher(createPasswordHasher({ algorithm: 'bcrypt', bcryptCost: 4, argon2id: DEFAULT_ARGON2ID_PARAMS }))
@@ -68,6 +70,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
 
   afterAll(async () => {
     setPasswordHasher(null)
+    await rateLimiter.destroy()
     await orm?.close(true)
     await postgres?.stop()
   })
@@ -80,6 +83,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     const container = createContainer()
     return container.register({
       em: asValue(em),
+      rateLimiterService: asValue(rateLimiter),
       dataEngine: asValue(new DefaultDataEngine(em, container)),
       commandBus: asValue(new CommandBus()),
       authService: asValue(new AuthService(em)),
@@ -293,6 +297,38 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(token)).resolves.toBe(true)
     expect(await orm.em.fork().count(Session, { id: session.id })).toBe(1)
     await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+  })
+
+  it('denies repeated profile password attempts with the real limiter while keeping credentials, sessions and other principals intact', async () => {
+    const tenantId = randomUUID()
+    const { user, session } = await createStaff(tenantId)
+    const token = await issueReset(user)
+    const { user: other, session: otherSession } = await createStaff(tenantId)
+    const otherToken = await issueReset(other)
+    jest.mocked(createRequestContainer).mockImplementation(async () => buildContainer(orm.em.fork()))
+    jest.mocked(getAuthFromRequest).mockResolvedValue(authFor(user))
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      expect((await updateProfile(profileRequest('Wrong7!Fixture', NEW_PASSWORD))).status).toBe(400)
+    }
+
+    const denied = await updateProfile(profileRequest(OLD_PASSWORD, NEW_PASSWORD))
+    expect(denied.status).toBe(429)
+    expect(Number(denied.headers.get('Retry-After'))).toBeGreaterThan(0)
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+    await expect(passwordMatches(user, NEW_PASSWORD)).resolves.toBe(false)
+    expect(await orm.em.fork().count(Session, { id: session.id })).toBe(1)
+    await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(token)).resolves.toBe(true)
+
+    jest.mocked(getAuthFromRequest).mockResolvedValue(authFor(other))
+    expect((await updateProfile(profileRequest(OLD_PASSWORD, NEW_PASSWORD))).status).toBe(200)
+    await expect(passwordMatches(other, NEW_PASSWORD)).resolves.toBe(true)
+    expect(await orm.em.fork().count(Session, { id: otherSession.id })).toBe(0)
+    await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(otherToken)).resolves.toBe(false)
+
+    await expect(passwordMatches(user, OLD_PASSWORD)).resolves.toBe(true)
+    expect(await orm.em.fork().count(Session, { id: session.id })).toBe(1)
+    await expect(new AuthService(orm.em.fork()).isPasswordResetTokenValid(token)).resolves.toBe(true)
   })
 
   it('retires a reset credential issued by a transaction that acquires the user lock first', async () => {

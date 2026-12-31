@@ -7,6 +7,7 @@
  * returns — plus the two safety invariants: writes never publish, and a foreign
  * definition is invisible rather than merely forbidden.
  */
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { AiToolLoadBeforeSingleRecord } from '@open-mercato/shared/lib/ai/tool-types'
 import workflowsAiTools from '../../ai-tools'
 import features from '../../acl'
@@ -141,8 +142,17 @@ function makeCtx(
     startWorkflow: jest.fn(async () => ({ id: 'instance-1', status: 'RUNNING' })),
     executeWorkflow: jest.fn(async () => undefined),
   }
+  const commandBus = {
+    execute: jest.fn(async (_command: string, { input }: { input: Row }) => {
+      if (em.tables.get(WorkflowDefinition)?.some(row => row.workflowId === input.workflowId)) {
+        throw new CrudHttpError(409, { error: 'Already exists' })
+      }
+      return { result: { id: 'command-definition', version: 1, ...input } }
+    }),
+  }
   const container = {
     resolve: jest.fn((name: string) => {
+      if (name === 'commandBus') return commandBus
       if (name === 'em') return em
       if (name === 'workflowExecutor') return workflowExecutor
       throw new Error(`unexpected resolve: ${name}`)
@@ -156,6 +166,7 @@ function makeCtx(
     isSuperAdmin: false,
     container,
     em,
+    commandBus,
     workflowExecutor,
     ...overrides,
   }
@@ -392,13 +403,12 @@ describe('workflows.create_definition', () => {
     expect(result.enabled).toBe(false)
     expect(result.published).toBe(false)
 
-    const created = ctx.em.persisted.find((row) => row.__entity === WorkflowDefinition)
-    expect(created).toBeDefined()
-    // The engine refuses to resolve a disabled definition for execution.
-    expect(created!.enabled).toBe(false)
-    expect(created!.tenantId).toBe('tenant-1')
-    // Nothing may set the row to the published lifecycle from this path.
-    expect(created!.lifecycle).toBeUndefined()
+    expect(ctx.commandBus.execute).toHaveBeenCalledWith('workflows.definitions.create', expect.objectContaining({
+      input: expect.objectContaining({ enabled: false, lifecycle: 'draft', workflowId: input.workflowId }),
+      ctx: expect.objectContaining({ selectedOrganizationId: 'org-1', auth: expect.objectContaining({ tenantId: 'tenant-1' }) }),
+    }))
+    expect(result.definitionId).toBe('command-definition')
+    expect(ctx.em.persisted).toHaveLength(0)
   })
 
   it('returns the route-identical structured body for an invalid definition', async () => {
@@ -450,6 +460,13 @@ describe('workflows.update_definition', () => {
     definitionId: definitionRow.id,
     definition: validDefinition,
   }
+
+  it('applies the same editor extension budget as the draft endpoint', async () => {
+    const ctx = makeCtx({ em: makeEm({ definitions: [definitionRow] }) })
+    const result = await tool.handler({ ...input, metadata: { editor: { extra: 'x'.repeat(65_536) } } }, ctx)
+    expect(result.ok).toBe(false)
+    expect(ctx.em.persisted).toHaveLength(0)
+  })
 
   it('previews structural and configuration changes to the draft without copying their values', async () => {
     const before = workflowDefinitionDataSchema.parse(validDefinition)

@@ -87,6 +87,9 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
   resolveOrganizationScopeForRequest: () => mockResolveOrganizationScope(),
 }))
 
+let envelopeApproval: Row | null = null
+let envelopeApprovalRequest: Row | null = null
+
 const mockBuildCartResponseEnvelope = jest.fn(async (_params: Row) => ({
   cart: {
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -101,7 +104,8 @@ const mockBuildCartResponseEnvelope = jest.fn(async (_params: Row) => ({
     ],
     totals: {},
     requiresApproval: false,
-    approval: null,
+    approval: envelopeApproval,
+    approvalRequest: envelopeApprovalRequest,
   },
   warnings: [{ code: 'out_of_stock', lineId: 'line-1', message: 'This line is out of stock' }],
 }))
@@ -120,6 +124,8 @@ describe('GET /api/cart/carts/:id', () => {
     seededCustomer = null
     customerEntityRegistered = true
     proposalsViewGranted = false
+    envelopeApproval = null
+    envelopeApprovalRequest = null
     mockAuth = { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_ID }
     mockOrgScope = { selectedId: ORG_ID, filterIds: [ORG_ID], allowedIds: [ORG_ID], tenantId: TENANT_ID }
   })
@@ -186,6 +192,29 @@ describe('GET /api/cart/carts/:id', () => {
     )
   })
 
+  it('returns the live approval of the envelope at the top level and in the cart view (§9a.4)', async () => {
+    seededCart = makeCartRow({ approvalId: 'approval-1', awaitingApprovalSince: new Date('2026-01-02T00:00:00.000Z') })
+    envelopeApproval = { id: 'approval-1', status: 'pending', amountGross: '120.00', currencyCode: 'EUR', qualifies: false }
+    envelopeApprovalRequest = { requestable: true, notRequestableReason: null }
+    const body = await (await callGet()).json()
+    expect(body.approval).toEqual(envelopeApproval)
+    expect(body.cart.approval).toEqual(envelopeApproval)
+    expect(body.cart.approvalRequest).toEqual(envelopeApprovalRequest)
+  })
+
+  it.each([
+    ['the approval service is absent'],
+    ['the approval belongs to another subject'],
+  ])('returns approval null when %s, as the envelope reads it', async () => {
+    seededCart = makeCartRow({ approvalId: 'approval-1' })
+    envelopeApproval = null
+    const response = await callGet()
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.approval).toBeNull()
+    expect(body.cart.approval).toBeNull()
+  })
+
   it('answers 403 for a proposal without cart.proposals.view', async () => {
     seededCart = makeCartRow({ kind: 'proposal', proposedToCartId: TARGET_CART_ID })
     const response = await callGet()
@@ -202,6 +231,38 @@ describe('GET /api/cart/carts/:id', () => {
     const body = await response.json()
     expect(body.cart).toMatchObject({ kind: 'proposal', proposedToCartId: TARGET_CART_ID })
     expect(mockBuildCartResponseEnvelope).toHaveBeenCalledWith(expect.objectContaining({ kind: 'proposal' }))
+  })
+
+  it('checks cart.proposals.view against the cart organization under All-organizations scope', async () => {
+    mockAuth = { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_ID }
+    mockOrgScope = { selectedId: null, filterIds: [ORG_ID, OTHER_ORG_ID], allowedIds: [ORG_ID, OTHER_ORG_ID], tenantId: TENANT_ID }
+    mockUserHasAllFeatures.mockImplementation(async (_sub: unknown, _features: unknown, opts: { organizationId?: string | null }) =>
+      opts?.organizationId === ORG_ID,
+    )
+
+    seededCart = makeCartRow({ kind: 'proposal', organizationId: OTHER_ORG_ID, proposedToCartId: TARGET_CART_ID })
+    const denied = await callGet()
+    expect(denied.status).toBe(403)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith('staff-1', ['cart.proposals.view'], {
+      tenantId: TENANT_ID,
+      organizationId: OTHER_ORG_ID,
+    })
+
+    seededCart = makeCartRow({ kind: 'proposal', organizationId: ORG_ID, proposedToCartId: TARGET_CART_ID })
+    const allowed = await callGet()
+    expect(allowed.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith('staff-1', ['cart.proposals.view'], {
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+    })
+  })
+
+  it('answers 404 when organization scope is explicitly empty instead of falling back to auth.orgId', async () => {
+    mockAuth = { sub: 'staff-1', tenantId: TENANT_ID, orgId: ORG_ID }
+    mockOrgScope = { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_ID }
+    seededCart = makeCartRow({ organizationId: ORG_ID })
+    expect((await callGet()).status).toBe(404)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
   })
 
   it("decrypts customerName in the cart's own organization through the DI-registered CustomerEntity", async () => {

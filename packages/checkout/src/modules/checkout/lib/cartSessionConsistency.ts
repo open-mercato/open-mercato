@@ -7,7 +7,7 @@ export const SALES_CHANNEL_UNRESOLVED_CODE = 'sales_channel_unresolved'
 
 /** The part of the `ecommerce` store context checkout reads (SPEC-029), declared locally (D-R5-18). */
 export type CheckoutStoreContext = {
-  store: { id: string }
+  store: { id: string; settings?: unknown }
   channel: { salesChannelId: string } | null
   tenantId?: string
   organizationId?: string
@@ -100,27 +100,38 @@ export async function resolveCheckoutStoreContext(
   }
 }
 
+export type RequestStoreContext = CheckoutStoreContext & { tenantId: string; organizationId: string }
+
 /**
- * The tenant and organization of the store the request's host resolves to, or null when no
- * storefront answers for it (no `ecommerce`, an API host, a refused host). A store context that
- * fails server-side answers `503 checkout_sessions_unavailable`.
+ * The store context the request's host resolves to, or null when no storefront answers for it
+ * (no `ecommerce`, an API host, a refused host, a context without tenant or organization). A store
+ * context that fails server-side answers `503 checkout_sessions_unavailable`.
  */
-export async function resolveRequestStoreScope(
+export async function resolveRequestStoreContext(
   container: SoftResolver,
   request: Request,
-): Promise<{ tenantId: string; organizationId: string } | null> {
+): Promise<RequestStoreContext | null> {
   const storeContextService = tryResolve<StoreContextResolver>(container, 'storeContextService')
   if (!storeContextService || typeof storeContextService.resolve !== 'function') return null
   try {
     const context = await storeContextService.resolve(request)
     if (!context?.tenantId || !context.organizationId) return null
-    return { tenantId: context.tenantId, organizationId: context.organizationId }
+    return { ...context, tenantId: context.tenantId, organizationId: context.organizationId }
   } catch (error) {
     const status = storeResolutionStatus(error)
     if (status === null) throw error
     if (status >= 500) throw checkoutSessionsUnavailableError('the store context could not be resolved')
     return null
   }
+}
+
+/** The tenant and organization of the store the request's host resolves to (see `resolveRequestStoreContext`). */
+export async function resolveRequestStoreScope(
+  container: SoftResolver,
+  request: Request,
+): Promise<{ tenantId: string; organizationId: string } | null> {
+  const context = await resolveRequestStoreContext(container, request)
+  return context ? { tenantId: context.tenantId, organizationId: context.organizationId } : null
 }
 
 /**

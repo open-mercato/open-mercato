@@ -1,11 +1,13 @@
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const otherOrganizationId = '22222222-2222-4222-8222-222222222223'
 const userId = '33333333-3333-4333-8333-333333333333'
 
 const runRouteMutationGuardsMock = jest.fn()
 const getStatusMock = jest.fn()
 const setValueMock = jest.fn()
 const deleteByTagsMock = jest.fn()
+const resolveOrganizationScopeMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -17,6 +19,9 @@ const container = {
     }
     if (name === 'cache') {
       return { deleteByTags: (...args: unknown[]) => deleteByTagsMock(...args) }
+    }
+    if (name === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
     }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
@@ -32,8 +37,18 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
 }))
 
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeMock(...args),
+}))
+
 jest.mock('@open-mercato/shared/lib/crud/route-mutation-guard', () => ({
   runRouteMutationGuards: (...args: unknown[]) => runRouteMutationGuardsMock(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
 }))
 
 import { GET, PUT } from '../route'
@@ -57,7 +72,28 @@ const runAfterSuccessMock = jest.fn().mockResolvedValue(undefined)
 describe('catalog ai-categorization settings route', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    container.resolve.mockImplementation((name: string) => {
+      if (name === 'catalogCategorizationService') {
+        return { getStatus: (...args: unknown[]) => getStatusMock(...args) }
+      }
+      if (name === 'moduleConfigService') {
+        return { setValue: (...args: unknown[]) => setValueMock(...args) }
+      }
+      if (name === 'cache') {
+        return { deleteByTags: (...args: unknown[]) => deleteByTagsMock(...args) }
+      }
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+      }
+      throw new Error(`Unexpected container resolve: ${name}`)
+    })
     authValue = { tenantId, sub: userId, orgId: organizationId }
+    resolveOrganizationScopeMock.mockResolvedValue({
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+    })
     runAfterSuccessMock.mockClear().mockResolvedValue(undefined)
     runRouteMutationGuardsMock.mockResolvedValue({ ok: true, runAfterSuccess: runAfterSuccessMock })
     setValueMock.mockResolvedValue(undefined)
@@ -130,7 +166,17 @@ describe('catalog ai-categorization settings route', () => {
     expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
       expect.objectContaining({
         container,
-        auth: { userId, tenantId, organizationId },
+        auth: {
+          userId,
+          tenantId,
+          organizationId,
+          organizationScope: {
+            selectedId: organizationId,
+            filterIds: [organizationId],
+            allowedIds: [organizationId],
+            tenantId,
+          },
+        },
         input: expect.objectContaining({
           resourceKind: 'catalog.ai_categorization_settings',
           resourceId: 'ai_categorization',
@@ -230,6 +276,27 @@ describe('catalog ai-categorization settings route', () => {
     expect(setValueMock).not.toHaveBeenCalled()
   })
 
+  it('rejects a caller limited to some organizations', async () => {
+    container.resolve.mockImplementation((name: string) => {
+      if (name === 'catalogCategorizationService') {
+        return { getStatus: (...args: unknown[]) => getStatusMock(...args) }
+      }
+      if (name === 'moduleConfigService') {
+        return { setValue: (...args: unknown[]) => setValueMock(...args) }
+      }
+      if (name === 'cache') {
+        return { deleteByTags: (...args: unknown[]) => deleteByTagsMock(...args) }
+      }
+      if (name === 'rbacService') {
+        return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: false, filterOrganizationIds: () => [] }) }
+      }
+      throw new Error(`Unexpected container resolve: ${name}`)
+    })
+    const response = await PUT(makePutRequest(DEFAULT_SETTINGS))
+    expect(response.status).toBe(403)
+    expect(setValueMock).not.toHaveBeenCalled()
+  })
+
   it('persists a guard-transformed payload, not the original request body', async () => {
     runRouteMutationGuardsMock.mockResolvedValue({
       ok: true,
@@ -244,5 +311,103 @@ describe('catalog ai-categorization settings route', () => {
       expect.objectContaining({ applyMode: 'auto_apply', autoApplyThreshold: 0.95 }),
       { tenantId },
     )
+  })
+
+  describe('authorized organization scope enforcement', () => {
+    it('returns 422 and expires om_selected_org on GET when selectionRejected is true', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const response = await GET(new Request('http://localhost/api/catalog/ai-categorization/settings'))
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+      expect(getStatusMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 422 without expiring om_selected_org on PUT when selectionRejected is true', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const response = await PUT(makePutRequest(DEFAULT_SETTINGS))
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 on GET and PUT when organization scope is explicitly empty', async () => {
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId,
+      })
+      expect((await GET(new Request('http://localhost/api/catalog/ai-categorization/settings'))).status).toBe(403)
+      expect(getStatusMock).not.toHaveBeenCalled()
+
+      resolveOrganizationScopeMock.mockResolvedValueOnce({
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [],
+        tenantId,
+        selectionRejected: true,
+      })
+      expect((await PUT(makePutRequest(DEFAULT_SETTINGS))).status).toBe(403)
+      expect(runRouteMutationGuardsMock).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
+    })
+
+    it('passes scope-derived organizationId (never raw auth.orgId) to runRouteMutationGuards on PUT', async () => {
+      const selectedScope = {
+        selectedId: otherOrganizationId,
+        filterIds: [otherOrganizationId],
+        allowedIds: [organizationId, otherOrganizationId],
+        tenantId,
+      }
+      resolveOrganizationScopeMock.mockResolvedValueOnce(selectedScope)
+
+      const response = await PUT(makePutRequest(DEFAULT_SETTINGS))
+      expect(response.status).toBe(200)
+      expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({
+            organizationId: otherOrganizationId,
+            organizationScope: selectedScope,
+          }),
+        }),
+      )
+
+      runRouteMutationGuardsMock.mockClear()
+      const allOrgsScope = {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      }
+      resolveOrganizationScopeMock.mockResolvedValueOnce(allOrgsScope)
+
+      const allOrgsResponse = await PUT(makePutRequest(DEFAULT_SETTINGS))
+      expect(allOrgsResponse.status).toBe(200)
+      expect(runRouteMutationGuardsMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          auth: expect.objectContaining({
+            organizationId: null,
+            organizationScope: allOrgsScope,
+          }),
+        }),
+      )
+    })
   })
 })

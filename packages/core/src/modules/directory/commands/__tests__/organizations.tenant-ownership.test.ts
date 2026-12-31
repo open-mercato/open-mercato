@@ -226,13 +226,30 @@ function makeContext(
       }
   return {
     container: {
+      hasRegistration: (token: string) => ['em', 'dataEngine', 'actionLogService', 'rbacService', 'tenantEncryptionService'].includes(token),
       resolve: (token: string) => {
         if (token === 'em') return harness.em
         if (token === 'dataEngine') return harness.dataEngine
         if (token === 'actionLogService') return harness.actionLogService
         if (token === 'rbacService') {
-          const loadAcl = async () => ({ isSuperAdmin, organizations: options.aclOrganizations ?? null, features: ['directory.organizations.manage'] })
-          return { loadAcl, loadAclWithEntityManager: loadAcl }
+          const resolveAcl = (scope?: { organizationId?: string | null }) => {
+            const baseOrgs = options.aclOrganizations ? [...options.aclOrganizations] : null
+            const requestedOrgId = scope?.organizationId ?? null
+            if (baseOrgs && requestedOrgId && !baseOrgs.includes(requestedOrgId)) {
+              const allowedViaAncestor = harness.records.some(
+                (record) => record.deletedAt === null
+                  && baseOrgs.includes(record.id)
+                  && Array.isArray(record.descendantIds)
+                  && record.descendantIds.includes(requestedOrgId),
+              )
+              if (allowedViaAncestor) baseOrgs.push(requestedOrgId)
+            }
+            return { isSuperAdmin, organizations: baseOrgs, features: ['directory.organizations.manage'] }
+          }
+          return {
+            loadAcl: async (_userId: string, scope?: { organizationId?: string | null }) => resolveAcl(scope),
+            loadAclWithEntityManager: async (_em: unknown, _userId: string, scope?: { organizationId?: string | null }) => resolveAcl(scope),
+          }
         }
         if (token === 'tenantEncryptionService') return undefined
         throw new Error(`[internal] Unexpected DI token: ${token}`)
@@ -294,7 +311,7 @@ function expectTenantQualifiedUndoTarget(
 ) {
   if (scenario.label === 'update') {
     expect(harness.updateOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: TARGET_ID, tenant: FOREIGN_TENANT_ID },
+      where: { id: TARGET_ID, deletedAt: null, tenant: FOREIGN_TENANT_ID },
     }))
     return
   }
@@ -566,15 +583,17 @@ describe('directory organization command tenant ownership', () => {
       harness.deleteOrmEntity.mockClear()
       harness.em.findOne.mockClear()
 
+      harness.actionLogService.claimForUndo.mockClear()
+
       await expect(
         bus.undo(undoToken, makeContext(harness)),
-      ).rejects.toMatchObject({ status: 404 })
+      ).rejects.toMatchObject({ status: 403 })
 
       expect(harness.updateOrmEntity).not.toHaveBeenCalled()
       expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
       expect(harness.em.findOne).not.toHaveBeenCalled()
       expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-      expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+      expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
     },
   )
 
@@ -616,9 +635,27 @@ describe('directory organization command tenant ownership', () => {
       })
       expectTenantQualifiedFinalMutation(scenario, harness)
       harness.updateOrmEntity.mockClear()
+      harness.deleteOrmEntity.mockClear()
       harness.em.findOne.mockClear()
+      harness.actionLogService.claimForUndo.mockClear()
+      harness.actionLogService.markUndone.mockClear()
 
-      await bus.undo(String(logEntry?.undoToken), ctx)
+      if (scenario.actorLabel === 'superadmin') {
+        await expect(bus.undo(String(logEntry?.undoToken), ctx)).rejects.toMatchObject({ status: 403 })
+        expect(harness.updateOrmEntity).not.toHaveBeenCalled()
+        expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
+        expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
+        expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
+
+        harness.em.findOne.mockClear()
+        const sameTenantSuperAdminCtx = makeContext(harness, {
+          isSuperAdmin: true,
+          tenantId: FOREIGN_TENANT_ID,
+        })
+        await bus.undo(String(logEntry?.undoToken), sameTenantSuperAdminCtx)
+      } else {
+        await bus.undo(String(logEntry?.undoToken), ctx)
+      }
 
       expect(logEntry?.tenantId).toBe(FOREIGN_TENANT_ID)
       expectTenantQualifiedUndoTarget(scenario, harness)
@@ -647,7 +684,7 @@ describe('directory organization command tenant ownership', () => {
     await expect(bus.undo(String(logEntry.undoToken), ctx)).rejects.toMatchObject({ status: 404 })
 
     expect(harness.updateOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: TARGET_ID, tenant: ACTOR_TENANT_ID },
+      where: { id: TARGET_ID, deletedAt: null, tenant: ACTOR_TENANT_ID },
     }))
     expect(child.parentId).toBeNull()
     expectFailedUndoReleasedClaim(harness, logEntry)
@@ -671,7 +708,7 @@ describe('directory organization command tenant ownership', () => {
     await expect(bus.undo(String(logEntry.undoToken), ctx)).rejects.toMatchObject({ status: 404 })
 
     expect(harness.updateOrmEntity).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: TARGET_ID, tenant: ACTOR_TENANT_ID },
+      where: { id: TARGET_ID, deletedAt: null, tenant: ACTOR_TENANT_ID },
     }))
     expect(foreignCollision.name).toBe('Foreign collision')
     expect(foreignCollision.parentId).toBeNull()
@@ -708,17 +745,18 @@ describe('directory organization command tenant ownership', () => {
     harness.em.find.mockClear()
     harness.em.findOne.mockClear()
     jest.mocked(lockOrganizationHierarchyForTenant).mockClear()
+    harness.actionLogService.claimForUndo.mockClear()
 
     await expect(
       bus.undo(String(logEntry.undoToken), makeContext(harness)),
-    ).rejects.toMatchObject({ status: 404 })
+    ).rejects.toMatchObject({ status: 403 })
 
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
     expect(harness.em.find).not.toHaveBeenCalled()
     expect(lockOrganizationHierarchyForTenant).not.toHaveBeenCalled()
     expect(harness.records.find((record) => record.id === NEW_ORG_ID)?.deletedAt).toBeNull()
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it('rejects a tenant-A redo of a superadmin create in tenant B before any read or write', async () => {
@@ -742,9 +780,9 @@ describe('directory organization command tenant ownership', () => {
   })
 
   it.each([
-    ['superadmin', { isSuperAdmin: true }],
+    ['superadmin', { isSuperAdmin: true, tenantId: FOREIGN_TENANT_ID }],
     ['same-tenant admin', { tenantId: FOREIGN_TENANT_ID }],
-  ] as const)('tenant-qualifies the create undo and redo target for a %s', async (_label, actorOptions) => {
+  ] as const)('tenant-qualifies the create undo and redo target for a %s', async (label, actorOptions) => {
     const harness = makeHarness([])
     const bus = new CommandBus()
     const ctx = makeContext(harness, actorOptions)
@@ -753,6 +791,17 @@ describe('directory organization command tenant ownership', () => {
       ctx,
     })
     if (!logEntry) throw new Error('[internal] Expected an undoable action log')
+
+    if (label === 'superadmin') {
+      harness.deleteOrmEntity.mockClear()
+      harness.actionLogService.claimForUndo.mockClear()
+      await expect(
+        bus.undo(String(logEntry.undoToken), makeContext(harness, { isSuperAdmin: true, tenantId: ACTOR_TENANT_ID })),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
+      expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
+      expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
+    }
 
     await bus.undo(String(logEntry.undoToken), ctx)
 
@@ -1300,13 +1349,15 @@ describe('directory organization command tenant ownership', () => {
     if (!logEntry) throw new Error('[internal] Expected an undoable log')
     clearUndoObservationMocks(harness)
     harness.deleteOrmEntity.mockClear()
+    harness.actionLogService.claimForUndo.mockClear()
     const original = { ...target }
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(target).toEqual(original)
     expect(harness.updateOrmEntity).not.toHaveBeenCalled()
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
-    expectFailedUndoReleasedClaim(harness, logEntry)
+    expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it.each(commandScenarios)('refuses $label undo restoring an out-of-scope hierarchy endpoint before writes', async (scenario) => {
@@ -1320,14 +1371,15 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected an undoable log')
     clearUndoObservationMocks(harness)
+    harness.actionLogService.claimForUndo.mockClear()
     const original = harness.records.map((record) => ({ ...record }))
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [TARGET_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(harness.records).toEqual(original)
     expect(harness.updateOrmEntity).not.toHaveBeenCalled()
     expect(harness.dataEngine.setCustomFields).not.toHaveBeenCalled()
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it('refuses create redo outside actor scope and refuses an out-of-scope saved parent', async () => {
@@ -1402,11 +1454,12 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected log')
     const original = harness.records.map((record) => ({ ...record }))
+    harness.actionLogService.claimForUndo.mockClear()
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [NEW_ORG_ID, CHILD_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(harness.records).toEqual(original)
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
 
@@ -1427,12 +1480,13 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected log')
     harness.records.push(makeOrganization(CHILD_ID, ACTOR_TENANT_ID, { parentId: NEW_ORG_ID }))
+    harness.actionLogService.claimForUndo.mockClear()
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [NEW_ORG_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(harness.records[0].deletedAt).toBeNull()
     expect(harness.records[1].parentId).toBe(NEW_ORG_ID)
     expect(harness.deleteOrmEntity).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
   })
 
   it('restores a deleted in-scope organization on undo even though the tombstone left the live scope', async () => {
@@ -1552,13 +1606,14 @@ describe('directory organization command tenant ownership', () => {
     })
     if (!logEntry) throw new Error('[internal] Expected log')
 
+    harness.actionLogService.claimForUndo.mockClear()
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [NEW_ORG_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(target.deletedAt).not.toBeNull()
     expect(target.parentId).toBeNull()
     expect(child.parentId).toBe(PARENT_ID)
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
-    expect(harness.actionLogService.releaseUndoClaim).toHaveBeenCalledWith(logEntry.id)
+    expect(harness.actionLogService.claimForUndo).not.toHaveBeenCalled()
 
     await bus.undo(String(logEntry.undoToken), makeContext(harness, { allowedIds: [PARENT_ID, CHILD_ID] }))
     expect(target.deletedAt).toBeNull()
@@ -1579,13 +1634,140 @@ describe('directory organization command tenant ownership', () => {
     if (!logEntry) throw new Error('[internal] Expected log')
 
     await expect(bus.undo(String(logEntry.undoToken), makeContext(harness, { aclOrganizations: [PARENT_ID] })))
-      .rejects.toMatchObject({ status: 404 })
+      .rejects.toMatchObject({ status: 403 })
     expect(target.deletedAt).not.toBeNull()
     expect(harness.actionLogService.markUndone).not.toHaveBeenCalled()
 
     await bus.undo(String(logEntry.undoToken), makeContext(harness, { aclOrganizations: [TARGET_ID] }))
     expect(target.deletedAt).toBeNull()
     expect(harness.actionLogService.markUndone).toHaveBeenCalled()
+  })
+
+  describe('feature-scoped organization management and permission cache invalidation (#13872)', () => {
+    function makeFeatureScopedContext(
+      harness: ReturnType<typeof makeHarness>,
+      options: { managedOrganizationIds: string[] | null; invalidateTenantCache?: jest.Mock },
+    ) {
+      const invalidateTenantCache = options.invalidateTenantCache ?? jest.fn(async () => undefined)
+      const resolveAccess = jest.fn(async () => {
+        if (options.managedOrganizationIds === null) {
+          return { unrestricted: true, filterOrganizationIds: (c: Array<{ id: string }>) => c.map((x) => x.id) }
+        }
+        const allowed = new Set(options.managedOrganizationIds)
+        return {
+          unrestricted: false,
+          filterOrganizationIds: (candidates: Array<{ id: string; ancestorIds?: string[] }>) =>
+            candidates
+              .filter((c) => allowed.has(c.id) || (c.ancestorIds ?? []).some((anc) => allowed.has(anc)))
+              .map((c) => c.id),
+        }
+      })
+      const loadAcl = jest.fn(async () => ({
+        isSuperAdmin: false,
+        organizations: null,
+        features: ['dashboards.view', 'directory.organizations.manage'],
+      }))
+      return {
+        invalidateTenantCache,
+        ctx: {
+          container: {
+            hasRegistration: () => false,
+            resolve: (token: string) => {
+              if (token === 'em') return harness.em
+              if (token === 'dataEngine') return harness.dataEngine
+              if (token === 'actionLogService') return harness.actionLogService
+              if (token === 'rbacService') {
+                return {
+                  loadAcl,
+                  loadAclWithEntityManager: loadAcl,
+                  resolveFeatureOrganizationAccess: resolveAccess,
+                  resolveFeatureOrganizationAccessWithEntityManager: resolveAccess,
+                  invalidateTenantCache,
+                }
+              }
+              if (token === 'tenantEncryptionService') return undefined
+              throw new Error(`[internal] Unexpected DI token: ${token}`)
+            },
+          },
+          auth: { sub: 'user-1', tenantId: ACTOR_TENANT_ID, orgId: PARENT_ID, isSuperAdmin: false },
+          // Simulate an unnarrowed/broad scope (e.g., direct command call or broad employee role).
+          organizationScope: {
+            tenantId: ACTOR_TENANT_ID,
+            selectedId: PARENT_ID,
+            allowedIds: null,
+            filterIds: [PARENT_ID],
+          },
+          selectedOrganizationId: PARENT_ID,
+          organizationIds: [PARENT_ID],
+          systemActor: false,
+        } as unknown as Parameters<CommandHandler['execute']>[1],
+      }
+    }
+
+    it('blocks renaming or moving an unmanaged org via parentId or childIds even with a broad non-manage role', async () => {
+      const orgA = makeOrganization(TARGET_ID, ACTOR_TENANT_ID)
+      const orgB = makeOrganization(PARENT_ID, ACTOR_TENANT_ID)
+      const harness = makeHarness([orgA, orgB])
+      const { ctx, invalidateTenantCache } = makeFeatureScopedContext(harness, { managedOrganizationIds: [PARENT_ID] })
+
+      await expect(updateHandler.execute({ id: TARGET_ID, name: 'Renamed A' }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(updateHandler.execute({ id: TARGET_ID, parentId: PARENT_ID }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(updateHandler.execute({ id: PARENT_ID, childIds: [TARGET_ID] }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(createHandler.execute({ name: 'Child of B', parentId: PARENT_ID, childIds: [TARGET_ID] }, ctx))
+        .rejects.toMatchObject({ status: 404 })
+      await expect(createHandler.execute({ name: 'New Root', parentId: null }, ctx))
+        .rejects.toMatchObject({ status: 404 })
+
+      expect(orgA.name).toBe(`Organization ${TARGET_ID}`)
+      expect(orgA.parentId).toBeNull()
+      expect(invalidateTenantCache).not.toHaveBeenCalled()
+    })
+
+    it('blocks reparenting a child whose current parent lacks directory.organizations.manage for both parentId and childIds', async () => {
+      const orgA = makeOrganization(TARGET_ID, ACTOR_TENANT_ID, { childIds: [CHILD_ID] })
+      const orgB = makeOrganization(PARENT_ID, ACTOR_TENANT_ID)
+      const childOfA = makeOrganization(CHILD_ID, ACTOR_TENANT_ID, { parentId: TARGET_ID })
+      const harness = makeHarness([orgA, orgB, childOfA])
+      const { ctx } = makeFeatureScopedContext(harness, { managedOrganizationIds: [PARENT_ID, CHILD_ID] })
+
+      await expect(updateHandler.execute({ id: CHILD_ID, parentId: PARENT_ID }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(updateHandler.execute({ id: PARENT_ID, childIds: [CHILD_ID] }, ctx)).rejects.toMatchObject({ status: 404 })
+      await expect(createHandler.execute({ name: 'Child of B', parentId: PARENT_ID, childIds: [CHILD_ID] }, ctx))
+        .rejects.toMatchObject({ status: 404 })
+      expect(childOfA.parentId).toBe(TARGET_ID)
+    })
+
+    it('clears the tenant permission cache immediately after create, update, delete, and undo mutations', async () => {
+      const orgB = makeOrganization(PARENT_ID, ACTOR_TENANT_ID)
+      const childB = makeOrganization(CHILD_ID, ACTOR_TENANT_ID, { parentId: PARENT_ID, ancestorIds: [PARENT_ID] })
+      const harness = makeHarness([orgB, childB])
+      const { ctx, invalidateTenantCache } = makeFeatureScopedContext(harness, { managedOrganizationIds: [PARENT_ID] })
+      const bus = new CommandBus()
+
+      await bus.execute('directory.organizations.create', {
+        input: { name: 'Created under B', parentId: PARENT_ID },
+        ctx,
+      })
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+
+      invalidateTenantCache.mockClear()
+      const { logEntry } = await bus.execute('directory.organizations.update', {
+        input: { id: CHILD_ID, name: 'Renamed child' },
+        ctx,
+      })
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+
+      invalidateTenantCache.mockClear()
+      await bus.undo(String(logEntry?.undoToken), ctx)
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+
+      invalidateTenantCache.mockClear()
+      await bus.execute('directory.organizations.delete', {
+        input: { body: { id: CHILD_ID }, query: {} },
+        ctx,
+      })
+      expect(invalidateTenantCache).toHaveBeenCalledWith(ACTOR_TENANT_ID)
+    })
   })
 
 })

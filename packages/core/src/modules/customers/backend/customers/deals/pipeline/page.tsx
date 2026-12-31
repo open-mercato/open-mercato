@@ -107,7 +107,7 @@ import { runBulkDelete, groupBulkDeleteFailures } from '@open-mercato/ui/backend
 import {
   fetchAssignableStaffMembers,
   type AssignableStaffMember,
-} from '../../../../components/detail/assignableStaff'
+} from '@open-mercato/core/modules/customers/lib/assignableStaff'
 
 type PipelineRecord = { id: string; name: string; isDefault: boolean; stageProbabilitiesEnabled?: boolean }
 
@@ -2248,7 +2248,7 @@ export default function DealsKanbanPage(): React.ReactElement {
           {
             pipelineId: selectedPipelineId,
             pipelineStageId: stageId,
-            valueAmount: deal.valueAmount,
+            valueAmount: typeof deal.record?.value_amount === 'string' ? deal.record.value_amount : deal.valueAmount,
             valueCurrency: deal.valueCurrency,
             probability: deal.probability,
             dealType: typeof deal.record?.deal_type === 'string' ? deal.record.deal_type : null,
