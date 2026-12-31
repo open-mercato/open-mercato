@@ -2,6 +2,8 @@
 
 import type { AwilixContainer } from 'awilix'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { ALL_ORGANIZATIONS_COOKIE_VALUE, SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { resolveSecurityRequestOrganizationScope } from '../_requestScope'
 
@@ -307,5 +309,50 @@ describe('resolveSecurityRequestOrganizationScope (real organizationScope integr
       body: expect.objectContaining({ code: 'organization_selection_invalid' }),
       headers: expect.objectContaining({ 'set-cookie': expect.stringContaining(`${SELECTED_ORGANIZATION_COOKIE}=;`) }),
     })
+  })
+
+  test('reuses dispatcher-bound feature scope without re-querying DB/RBAC or clobbering non-adjusted delegated bindings', async () => {
+    const auth = { sub: 'delegated-bound-1', tenantId: TENANT_ID, orgId: ORG_A }
+    const resolveEffectiveOrganization = jest.fn(async () => ({
+      organizationId: ORG_B,
+      allowedOrganizationIds: [ORG_B],
+      adjusted: false,
+      outsideScope: false,
+    }))
+    const container = buildContainer({
+      aclOrganizations: null,
+      // Deliberately empty in resolveFeatureOrganizationAccess to prove the delegated binding is NOT overwritten.
+      featureOrganizations: {},
+      resolveEffectiveOrganization,
+    })
+    const em = container.resolve('em') as { find: jest.Mock }
+    const rbacService = container.resolve('rbacService') as { resolveFeatureOrganizationAccess: jest.Mock }
+    const req = makeRequest('GET', ORG_B)
+
+    // Simulate API dispatcher binding both featureScopeRequestMemo and RouteFeatureContext.
+    await resolveFeatureCheckContext({
+      container,
+      auth,
+      request: req,
+      requiredFeatures: ['security.admin.manage'],
+    })
+    bindRouteFeatureContext(req, {
+      requireFeatures: ['security.admin.manage'],
+      effectiveOrganizationId: ORG_B,
+    })
+
+    em.find.mockClear()
+    rbacService.resolveFeatureOrganizationAccess.mockClear()
+    resolveEffectiveOrganization.mockClear()
+
+    const resolved = await resolveSecurityRequestOrganizationScope(container, auth, req, {
+      requiredFeatures: ['security.admin.manage'],
+    })
+    expect(resolved.organizationId).toBe(ORG_B)
+    expect(resolved.selectedOrganizationId).toBe(ORG_B)
+    expect(resolved.organizationIds).toEqual([ORG_B])
+    expect(em.find).not.toHaveBeenCalled()
+    expect(rbacService.resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+    expect(resolveEffectiveOrganization).not.toHaveBeenCalled()
   })
 })

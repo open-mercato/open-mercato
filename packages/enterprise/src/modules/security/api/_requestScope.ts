@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import { getRouteFeatureContext } from '@open-mercato/shared/lib/access/routeContext'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
@@ -52,6 +53,22 @@ function dedupeIds(ids: readonly string[] | null | undefined): string[] | null {
   return Array.from(new Set(ids.filter((id): id is string => typeof id === 'string' && id.length > 0)))
 }
 
+function isDispatcherBoundForFeatures(
+  req: Request,
+  requiredFeatures: readonly string[] | undefined,
+  legacyFeatureSets: readonly (readonly string[])[] | undefined,
+): boolean {
+  if (!requiredFeatures?.length || (legacyFeatureSets && legacyFeatureSets.length > 0)) {
+    return false
+  }
+  const bound = getRouteFeatureContext(req)
+  if (!bound || !Array.isArray(bound.requireFeatures) || bound.requireFeatures.length === 0) {
+    return false
+  }
+  const boundSet = new Set(bound.requireFeatures)
+  return requiredFeatures.every((feature) => boundSet.has(feature))
+}
+
 export async function resolveSecurityRequestOrganizationScope(
   container: AwilixContainer,
   auth: Auth,
@@ -69,12 +86,21 @@ export async function resolveSecurityRequestOrganizationScope(
       request: req,
     })
   } else {
+    const reuseDispatcherBinding = isDispatcherBoundForFeatures(
+      req,
+      options.requiredFeatures,
+      options.legacyFeatureSets,
+    )
     const featureContext = await resolveFeatureCheckContext({
       container,
       auth,
       request: req,
-      ...(options.requiredFeatures?.length ? { requiredFeatures: options.requiredFeatures } : {}),
-      ...(options.legacyFeatureSets?.length ? { legacyFeatureSets: options.legacyFeatureSets } : {}),
+      ...(!reuseDispatcherBinding && options.requiredFeatures?.length
+        ? { requiredFeatures: options.requiredFeatures }
+        : {}),
+      ...(!reuseDispatcherBinding && options.legacyFeatureSets?.length
+        ? { legacyFeatureSets: options.legacyFeatureSets }
+        : {}),
     })
     if (featureContext.outsideScope) {
       const { translate } = await resolveTranslations()

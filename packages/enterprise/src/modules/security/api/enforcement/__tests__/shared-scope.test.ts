@@ -242,6 +242,31 @@ describe('assertActorOwnsEnforcementScope', () => {
       portal: false,
     })
   })
+
+  test('resolveEnforcementAudienceAccess scopes split-audience access to the selected organization when selectedId is set', async () => {
+    const { context } = buildContext({
+      'security.portal_mfa.manage': [orgA],
+      'security.admin.manage': [orgB],
+    })
+    context.organizationScope = { selectedId: orgA, filterIds: [orgA], allowedIds: [orgA, orgB], tenantId }
+
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: false,
+      portal: true,
+    })
+
+    context.organizationScope = { selectedId: orgB, filterIds: [orgB], allowedIds: [orgA, orgB], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+
+    context.organizationScope = { selectedId: null, filterIds: [orgA, orgB], allowedIds: [orgA, orgB], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+  })
 })
 
 describe('resolveActorContext', () => {

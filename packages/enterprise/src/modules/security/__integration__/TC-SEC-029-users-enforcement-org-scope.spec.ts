@@ -64,12 +64,14 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
   let orgAId: string | null = null
   let orgBId: string | null = null
   let companionRoleId: string | null = null
+  let orgAPortalRoleId: string | null = null
   let orgBSecRoleId: string | null = null
   let unrestrictedSecRoleId: string | null = null
   let targetOrgARoleId: string | null = null
   let targetOrgBRoleId: string | null = null
   let crossOrgAdminUserId: string | null = null
   let mixedRoleAdminUserId: string | null = null
+  let splitAudienceAdminUserId: string | null = null
   let unrestrictedAdminUserId: string | null = null
   let userInOrgAId: string | null = null
   let userInOrgBId: string | null = null
@@ -85,6 +87,14 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
       roleId: companionRoleId,
       features: ['dashboards.view'],
       organizations: null,
+    })
+
+    const orgAPortalRoleName = `qa-sec-029-orga-portal-${stamp}`
+    orgAPortalRoleId = await createRoleFixture(request, superadminToken, { name: orgAPortalRoleName, tenantId })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: orgAPortalRoleId,
+      features: ['security.portal_mfa.manage'],
+      organizations: [orgAId],
     })
 
     const orgBSecRoleName = `qa-sec-029-orgb-sec-${stamp}`
@@ -137,6 +147,15 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
       roles: [companionRoleName, orgBSecRoleName],
     })
 
+    // Split-audience user: security.portal_mfa.manage ONLY in org A + security.admin.manage ONLY in org B.
+    const splitAudienceEmail = `qa-sec-029-split-${stamp}@example.com`
+    splitAudienceAdminUserId = await createUserFixture(request, superadminToken, {
+      email: splitAudienceEmail,
+      password,
+      organizationId: orgAId,
+      roles: [orgAPortalRoleName, orgBSecRoleName],
+    })
+
     // Control: unrestricted tenant security admin with home organization A.
     const unrestrictedEmail = `qa-sec-029-unrestricted-${stamp}@example.com`
     unrestrictedAdminUserId = await createUserFixture(request, superadminToken, {
@@ -161,6 +180,7 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
 
     const crossOrgSession = await loginViaApi(request, crossOrgEmail, password)
     const mixedRoleSession = await loginViaApi(request, mixedRoleEmail, password)
+    const splitAudienceSession = await loginViaApi(request, splitAudienceEmail, password)
     const unrestrictedSession = await loginViaApi(request, unrestrictedEmail, password)
 
     // 1. Selecting unauthorized home org A fails closed with 422 on users and enforcement routes.
@@ -456,7 +476,57 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
       'mixed-role enforcement delete audit log must never be stamped under unauthorized home org A',
     ).toBeUndefined()
 
-    // 6. Controls: unrestricted tenant admin and superadmin with All Organizations keep tenant-wide visibility.
+    // 6. Split-audience user (portal_mfa.manage ONLY in org A, admin.manage ONLY in org B):
+    //    selecting org A denies backoffice enforcement mutations/reads (403) while allowing portal enforcement in org A.
+    const splitOrgABackofficeDenied = await apiRequestWithSelectedOrg(
+      request,
+      'POST',
+      '/api/security/enforcement',
+      {
+        token: splitAudienceSession.token,
+        selectedOrgId: orgAId,
+        data: { audience: 'backoffice', scope: 'organisation', tenantId, organizationId: orgBId, isEnforced: false },
+      },
+    )
+    expect(splitOrgABackofficeDenied.status(), 'split-audience user selecting org A must not create backoffice enforcement policy').toBe(403)
+
+    const splitOrgAPortalAllowed = await apiRequestWithSelectedOrg(
+      request,
+      'POST',
+      '/api/security/enforcement',
+      {
+        token: splitAudienceSession.token,
+        selectedOrgId: orgAId,
+        data: { audience: 'portal', scope: 'organisation', tenantId, organizationId: orgAId, isEnforced: false },
+      },
+    )
+    expect(splitOrgAPortalAllowed.status(), 'split-audience user selecting org A may manage org A portal policy').toBe(201)
+    const splitPortalPolicyId = expectId((await readJsonSafe<{ id?: string }>(splitOrgAPortalAllowed))?.id, 'split org-A portal policy id')
+    createdPolicyIds.push(splitPortalPolicyId)
+
+    const splitOrgBBackofficeAllowed = await apiRequestWithSelectedOrg(
+      request,
+      'POST',
+      '/api/security/enforcement',
+      {
+        token: splitAudienceSession.token,
+        selectedOrgId: orgBId,
+        data: { audience: 'backoffice', scope: 'organisation', tenantId, organizationId: orgBId, isEnforced: false },
+      },
+    )
+    expect(splitOrgBBackofficeAllowed.status(), 'split-audience user selecting org B may create org B backoffice policy').toBe(201)
+    const splitBackofficePolicyId = expectId((await readJsonSafe<{ id?: string }>(splitOrgBBackofficeAllowed))?.id, 'split org-B backoffice policy id')
+    createdPolicyIds.push(splitBackofficePolicyId)
+
+    const splitOrgADeleteBackofficeDenied = await apiRequestWithSelectedOrg(
+      request,
+      'DELETE',
+      `/api/security/enforcement/${splitBackofficePolicyId}`,
+      { token: splitAudienceSession.token, selectedOrgId: orgAId },
+    )
+    expect(splitOrgADeleteBackofficeDenied.status(), 'split-audience user selecting org A must not delete org B backoffice policy').toBe(403)
+
+    // 7. Controls: unrestricted tenant admin and superadmin with All Organizations keep tenant-wide visibility.
     const unrestrictedAllOrgsCompliance = await apiRequestWithSelectedOrg(
       request,
       'GET',
@@ -486,7 +556,9 @@ test('TC-SEC-029: security users and enforcement routes enforce authorized selec
     await deleteUserIfExists(request, superadminToken, userInOrgBId)
     await deleteUserIfExists(request, superadminToken, crossOrgAdminUserId)
     await deleteUserIfExists(request, superadminToken, mixedRoleAdminUserId)
+    await deleteUserIfExists(request, superadminToken, splitAudienceAdminUserId)
     await deleteUserIfExists(request, superadminToken, unrestrictedAdminUserId)
+    await deleteRoleIfExists(request, superadminToken, orgAPortalRoleId)
     await deleteRoleIfExists(request, superadminToken, orgBSecRoleId)
     await deleteRoleIfExists(request, superadminToken, unrestrictedSecRoleId)
     await deleteRoleIfExists(request, superadminToken, targetOrgARoleId)

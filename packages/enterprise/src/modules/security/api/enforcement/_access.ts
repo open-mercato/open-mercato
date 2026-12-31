@@ -1,7 +1,9 @@
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
+import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { EnforcementAudience } from '../../data/constants'
 import {
+  canAccessFeatureOrganization,
   hasAnyFeatureOrganizationAccess,
   type FeatureOrganizationRbacService,
 } from '../../lib/feature-organization-scope'
@@ -20,6 +22,7 @@ type EnforcementAccessRbacService = FeatureOrganizationRbacService & {
 export type EnforcementAccessContext = {
   auth: { sub: string; tenantId?: string | null; orgId?: string | null }
   container: SoftResolver & { resolve: <T = unknown>(name: string) => T }
+  organizationScope?: Pick<OrganizationScope, 'selectedId'> | null
 }
 
 export type EnforcementAudienceAccess = {
@@ -36,7 +39,26 @@ export async function resolveEnforcementAudienceAccess(
 ): Promise<EnforcementAudienceAccess> {
   const rbacService = ctx.container.resolve<EnforcementAccessRbacService>('rbacService')
   const tenantId = normalizeId(ctx.auth.tenantId)
+  const selectedOrganizationId = normalizeId(ctx.organizationScope?.selectedId)
   if (tenantId && typeof rbacService?.resolveFeatureOrganizationAccess === 'function') {
+    if (selectedOrganizationId) {
+      const canManageBackoffice = await canAccessFeatureOrganization(
+        ctx.container,
+        ctx.auth.sub,
+        tenantId,
+        selectedOrganizationId,
+        [[SECURITY_ADMIN_MANAGE_FEATURE]],
+      )
+      if (canManageBackoffice) return { backoffice: true, portal: true }
+      const canManagePortal = await canAccessFeatureOrganization(
+        ctx.container,
+        ctx.auth.sub,
+        tenantId,
+        selectedOrganizationId,
+        [[PORTAL_MFA_POLICY_MANAGE_FEATURE]],
+      )
+      return { backoffice: false, portal: canManagePortal }
+    }
     const canManageBackoffice = await hasAnyFeatureOrganizationAccess(
       ctx.container,
       ctx.auth.sub,
@@ -54,7 +76,7 @@ export async function resolveEnforcementAudienceAccess(
   }
   const scope = {
     tenantId,
-    organizationId: normalizeId(ctx.auth.orgId),
+    organizationId: selectedOrganizationId ?? normalizeId(ctx.auth.orgId),
   }
   const canManageBackoffice = await rbacService.userHasAllFeatures(ctx.auth.sub, [SECURITY_ADMIN_MANAGE_FEATURE], scope)
   if (canManageBackoffice) return { backoffice: true, portal: true }
