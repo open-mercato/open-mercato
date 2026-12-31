@@ -1,5 +1,5 @@
 import { PERF_TIERS, type PerfTier } from '@open-mercato/shared/lib/perfSeed'
-import type { CatalogPriceDisplayMode, CatalogProductOptionSchema } from '../../data/types'
+import type { CatalogPriceDisplayMode, CatalogProductOptionSchema } from '@open-mercato/core/modules/catalog/data/types'
 
 export { PERF_TIERS, type PerfTier }
 

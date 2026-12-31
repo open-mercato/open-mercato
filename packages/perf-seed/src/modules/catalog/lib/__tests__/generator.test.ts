@@ -1,5 +1,5 @@
-import type { CatalogProductCategory } from '../../../data/entities'
-import { computeHierarchyForCategories } from '../../categoryHierarchy'
+import type { CatalogProductCategory } from '@open-mercato/core/modules/catalog/data/entities'
+import { computeHierarchyForCategories } from '@open-mercato/core/modules/catalog/lib/categoryHierarchy'
 import {
   buildProductBatch,
   buildProductBundle,

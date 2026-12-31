@@ -47,7 +47,7 @@ jest.mock('../setup', () => {
 })
 
 import type { TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
-import catalogCli from '../../../cli'
+import catalogCli from '../../command'
 import { idNamespace } from '../generator'
 import { parseSeedPerfOptions } from '../options'
 import { PERF_V2 } from '../profile'
@@ -118,8 +118,8 @@ describe('catalog perf seed orchestration (run.ts) and CLI declaration', () => {
     else process.env.TENANT_DATA_ENCRYPTION = prevEnc
   })
 
-  it('registers seed-perf on catalog cli with databaseAccess=tenant-or-maintenance', () => {
-    const command = catalogCli.find((entry) => entry.command === 'seed-perf')
+  it('exposes the catalog seeder command with tenant-or-maintenance access', () => {
+    const command = catalogCli
     expect(command).toBeDefined()
     expect(command?.databaseAccess).toBe('tenant-or-maintenance')
   })

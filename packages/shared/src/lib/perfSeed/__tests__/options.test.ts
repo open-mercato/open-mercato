@@ -192,7 +192,7 @@ describe('perfSeed options', () => {
     expect(result.options['skip-quotes']).toBe(true)
 
     const usage = formatSeedPerfUsage(config)
-    expect(usage).toContain('mercato sales seed-perf')
+    expect(usage).toContain('yarn perf:seed sales')
     expect(usage).toContain('[--link-existing]')
     expect(usage).toContain('[--customers-catalog <path>]')
   })

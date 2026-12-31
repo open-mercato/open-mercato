@@ -6,7 +6,7 @@ import {
   CatalogPriceKind,
   CatalogProductCategory,
   CatalogProductTag,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/catalog/data/entities'
 import { seedRecordId } from '@open-mercato/shared/lib/perfSeed'
 import { TAG_GROUPS, TAG_NAMES, type PerfProfile } from './profile'
 import type { CategoryRef, OptionSchemaRef, PriceKindRef, SeedRefs, SeedScope, TagRef } from './types'

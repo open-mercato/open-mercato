@@ -136,7 +136,7 @@ export function formatSeedPerfUsage<
   const profilesList = config.profiles.join('|')
   const extraPart = config.extraUsageFlags?.length ? ` ${config.extraUsageFlags.join(' ')}` : ''
   return [
-    `Usage: mercato ${config.moduleName} seed-perf --tenant <uuid> --org <uuid> --tier XS|S|M|L ${ownersPart}`,
+    `Usage: yarn perf:seed ${config.moduleName} --tenant <uuid> --org <uuid> --tier XS|S|M|L ${ownersPart}`,
     `  [--profile ${profilesList}] [--out-dir <dir>] [--seed ${config.defaultSeed ?? DEFAULT_PERF_SEED}]`,
     `  [--anchor YYYY-MM-DD] [--batch ${config.defaultBatch ?? DEFAULT_PERF_BATCH}] [--resume]`,
     `  [--scale <float>] [--dry-run] [--allow-non-empty] [--link-existing]${extraPart}`,

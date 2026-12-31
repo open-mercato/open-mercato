@@ -8,7 +8,7 @@ import {
   CatalogProductPrice,
   CatalogProductVariant,
   CatalogService,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/catalog/data/entities'
 import {
   countByColumnValues,
   countScopedRows,

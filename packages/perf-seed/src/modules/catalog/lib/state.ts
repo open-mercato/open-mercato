@@ -240,7 +240,7 @@ export async function readSeedState(outDir: string): Promise<SeedState | null> {
         ? String((identity as Record<string, unknown>).profile)
         : 'perf-v1'
     throw new Error(
-      `Legacy catalog seed-perf v1 checkpoint at ${filePath} (profile=${legacyProfile}) was retired when catalog seed-perf migrated to perf-v2 (shared kit PRNG/IDs and checkpoint format v2) and cannot be resumed. Target a clean tenant/organization and a fresh --out-dir, then re-run mercato catalog seed-perf with --profile perf-v2.`,
+      `Legacy catalog seed-perf v1 checkpoint at ${filePath} (profile=${legacyProfile}) was retired when catalog seed-perf migrated to perf-v2 (shared kit PRNG/IDs and checkpoint format v2) and cannot be resumed. Target a clean tenant/organization and a fresh --out-dir, then re-run yarn perf:seed catalog with --profile perf-v2.`,
     )
   }
   const parsed = seedStateSchema.safeParse(parsedJson)

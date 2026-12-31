@@ -7,8 +7,8 @@ import {
   zipfWeights,
   type Rng,
 } from '@open-mercato/shared/lib/perfSeed'
-import { E as CoreEntities } from '#generated/entities.ids.generated'
-import type { CatalogProductType } from '../../data/types'
+import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
+import type { CatalogProductType } from '@open-mercato/core/modules/catalog/data/types'
 import {
   DESCRIPTION_CLAUSES,
   PRODUCT_ADJECTIVES,

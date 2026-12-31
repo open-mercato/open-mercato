@@ -26,7 +26,7 @@ import {
   CatalogProductPrice,
   CatalogProductVariant,
   CatalogService,
-} from '../../../data/entities'
+} from '@open-mercato/core/modules/catalog/data/entities'
 import { buildProductBundle, buildServiceRow, ENCRYPTION_ENTITY_BY_TABLE } from '../generator'
 import { emptyManifestCounts, MANIFEST_COUNT_KEYS, MANIFEST_TABLE_BY_KEY, type ManifestCounts, type SqlRow } from '../types'
 import { compareCounts, sampleIndices, verifySeed } from '../verify'

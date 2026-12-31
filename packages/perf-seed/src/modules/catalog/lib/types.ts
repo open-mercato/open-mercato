@@ -6,7 +6,7 @@ import {
   type SqlValue,
   type TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { CatalogPriceDisplayMode, CatalogProductType } from '../../data/types'
+import type { CatalogPriceDisplayMode, CatalogProductType } from '@open-mercato/core/modules/catalog/data/types'
 import type { PerfProfile, ProductBucket } from './profile'
 
 export { PERF_TIERS, type PerfTier, type SeedScope, type SqlRow, type SqlValue, type TableSchemaInfo }
