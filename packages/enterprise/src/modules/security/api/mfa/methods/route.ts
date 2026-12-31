@@ -43,7 +43,7 @@ export async function GET(req: Request) {
       })),
     })
   } catch (error) {
-    return mapMfaError(error)
+    return await mapMfaError(error)
   }
 }
 

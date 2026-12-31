@@ -3,26 +3,13 @@ import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@ope
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
-import {
-  isAllOrganizationsSelection,
-  SELECTED_ORGANIZATION_COOKIE,
-} from '@open-mercato/core/modules/directory/constants'
-import {
-  getSelectedOrganizationFromRequest,
-  resolveAuthorizedOrganizationIdForRequest,
-  resolveFeatureCheckContext,
-  resolveOrganizationScopeForRequest,
-  type OrganizationScope,
-} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import type { OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { buildSudoAuthScopeFromAuth } from '../../commands/sudoConfig.shared'
 import type { SudoChallengeConfig } from '../../data/entities'
 import { resolveAllowedFeatureOrganizationIds } from '../../lib/feature-organization-scope'
@@ -31,6 +18,7 @@ import { isSudoRequiredError, requireSudo } from '../../lib/sudo-middleware'
 import type { SudoChallengeService, SudoChallengeServiceError } from '../../services/SudoChallengeService'
 import { attachTenantAndOrganizationNames } from '../_scopeNames'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
+import { resolveProfileOrganizationScope } from '../profile/_shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('security').child({ component: 'sudo' })
@@ -125,120 +113,6 @@ export async function attachSudoConfigScopeNames(
   return attachTenantAndOrganizationNames(container, configs.map(toSudoConfigResponse))
 }
 
-async function createInvalidOrganizationSelectionError(req: Request): Promise<CrudHttpError> {
-  const { translate } = await resolveTranslations()
-  const headers = (req.method ?? 'GET').toUpperCase() === 'GET'
-    ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
-    : undefined
-  return new CrudHttpError(
-    422,
-    {
-      error: translate(
-        'directory.errors.organizationSelectionInvalid',
-        'Your selected organization is no longer available. Please re-select an organization and try again.',
-      ),
-      code: 'organization_selection_invalid',
-    },
-    headers ? { headers } : undefined,
-  )
-}
-
-async function resolveSudoAuthorizedOrganizationScope(
-  container: RequestContainer,
-  auth: Auth,
-  req: Request,
-  options?: ResolveSudoContextOptions,
-): Promise<{
-  organizationId: string | null
-  organizationScope: OrganizationScope
-  tenantId: string | null
-}> {
-  if (isSuperAdminAuth(auth)) {
-    const selectedFromCookie = getSelectedOrganizationFromRequest(req)
-    const tenantId = auth.tenantId ?? null
-    if (selectedFromCookie && isAllOrganizationsSelection(selectedFromCookie)) {
-      return {
-        organizationId: null,
-        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
-        tenantId,
-      }
-    }
-    if (selectedFromCookie && options?.validateSuperAdminSelection !== false) {
-      const scope = await resolveOrganizationScopeForRequest({
-        container,
-        auth,
-        request: req,
-        tenantId,
-      })
-      if (scope.selectionRejected) {
-        throw await createInvalidOrganizationSelectionError(req)
-      }
-      return {
-        organizationId: scope.selectedId,
-        organizationScope: scope,
-        tenantId: scope.tenantId ?? tenantId,
-      }
-    }
-    const hasSwitchedTenantWithoutOrgOverride = 'actorTenantId' in auth
-      && (auth.actorTenantId ?? null) !== tenantId
-      && !('actorOrgId' in auth)
-    const organizationId = hasSwitchedTenantWithoutOrgOverride
-      ? null
-      : await resolveAuthorizedOrganizationIdForRequest({
-        container,
-        auth,
-        request: req,
-        allowAllOrganizations: true,
-      })
-    return {
-      organizationId,
-      organizationScope: {
-        selectedId: organizationId,
-        filterIds: organizationId ? [organizationId] : null,
-        allowedIds: null,
-        tenantId,
-      },
-      tenantId,
-    }
-  }
-
-  const featureContext = await resolveFeatureCheckContext({
-    container,
-    auth,
-    request: req,
-  })
-  if (featureContext.outsideScope) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(403, {
-      error: translate('api.errors.organizationOutsideScope', 'The selected organization is outside your access scope.'),
-      code: 'organization_outside_scope',
-    })
-  }
-  const method = (req.method ?? 'GET').toUpperCase()
-  if (featureContext.adjusted && method !== 'GET' && method !== 'HEAD') {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(409, {
-      error: translate(
-        'api.errors.organizationSelectionAdjusted',
-        'Your organization selection was adjusted. Review the page and try again.',
-      ),
-      code: 'organization_selection_adjusted',
-    })
-  }
-  const organizationScope = featureContext.scope
-  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
-    throw forbidden()
-  }
-  if (organizationScope.selectionRejected) {
-    throw await createInvalidOrganizationSelectionError(req)
-  }
-  return {
-    organizationId: featureContext.organizationId,
-    organizationScope,
-    tenantId: organizationScope.tenantId ?? auth.tenantId ?? null,
-  }
-}
-
 export async function resolveSudoContext(
   req: Request,
   options?: ResolveSudoContextOptions,
@@ -249,30 +123,27 @@ export async function resolveSudoContext(
   }
 
   const container = await createRequestContainer()
-  let resolvedScope: Awaited<ReturnType<typeof resolveSudoAuthorizedOrganizationScope>>
+  let resolvedScope: Awaited<ReturnType<typeof resolveProfileOrganizationScope>>
   try {
-    resolvedScope = await resolveSudoAuthorizedOrganizationScope(container, auth, req, options)
+    resolvedScope = await resolveProfileOrganizationScope(container, auth, req, {
+      validateSuperAdminSelection: options?.validateSuperAdminSelection,
+    })
   } catch (error) {
     return await mapSudoError(error)
   }
 
-  const scopedAuth: Auth = {
-    ...auth,
-    tenantId: resolvedScope.tenantId,
-    orgId: resolvedScope.organizationId,
-  }
-  const scope = buildSudoAuthScope(scopedAuth)
+  const scope = buildSudoAuthScope(resolvedScope.scopedAuth)
   const organizationIds = resolvedScope.organizationId
     ? [resolvedScope.organizationId]
     : (resolvedScope.organizationScope.filterIds ?? null)
   return {
-    auth: scopedAuth,
+    auth: resolvedScope.scopedAuth,
     organizationId: resolvedScope.organizationId,
     organizationScope: resolvedScope.organizationScope,
     container,
     commandContext: {
       container,
-      auth: scopedAuth,
+      auth: resolvedScope.scopedAuth,
       organizationScope: resolvedScope.organizationScope,
       selectedOrganizationId: resolvedScope.organizationId,
       organizationIds,

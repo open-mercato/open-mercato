@@ -117,7 +117,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'Sudo required', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden or sudo required', schema: securityErrorSchema },
         versionConflict,
         { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
@@ -130,7 +130,7 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid route parameters', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
-        { status: 403, description: 'Sudo required', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden or sudo required', schema: securityErrorSchema },
         versionConflict,
         { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],

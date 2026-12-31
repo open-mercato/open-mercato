@@ -4,7 +4,6 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { changePasswordSchema } from '../../../data/validators'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { localizeSecurityApiBody } from '../../i18n'
@@ -12,7 +11,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
-import { resolveProfileOrganizationScope, type ResolvedProfileOrganizationScope } from '../_shared'
+import { mapProfileScopeError, resolveProfileOrganizationScope, type ResolvedProfileOrganizationScope } from '../_shared'
 
 const logger = createLogger('security').child({ component: 'profile-password' })
 
@@ -54,6 +53,16 @@ export async function PUT(req: Request) {
     )
   }
 
+  const container = await createRequestContainer()
+  let resolvedScope: ResolvedProfileOrganizationScope
+  try {
+    resolvedScope = await resolveProfileOrganizationScope(container, auth, req)
+  } catch (error) {
+    const mapped = await mapProfileScopeError(error)
+    if (mapped) return mapped
+    throw error
+  }
+
   let body: unknown
   try {
     body = await req.json()
@@ -73,8 +82,6 @@ export async function PUT(req: Request) {
   }
 
   try {
-    const container = await createRequestContainer()
-    const resolvedScope = await resolveProfileOrganizationScope(container, auth, req)
     const passwordLimit = currentPasswordRateLimit(container, 'staff', auth, translate)
     const blocked = await passwordLimit.check()
     if (blocked) return blocked
@@ -87,12 +94,8 @@ export async function PUT(req: Request) {
     await passwordLimit.reset()
     return NextResponse.json({ ok: true })
   } catch (error) {
-    if (isCrudHttpError(error)) {
-      return NextResponse.json(await localizeSecurityApiBody(error.body), {
-        status: error.status,
-        ...(error.headers ? { headers: error.headers } : {}),
-      })
-    }
+    const mapped = await mapProfileScopeError(error)
+    if (mapped) return mapped
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return NextResponse.json(interceptorRejection.body, { status: interceptorRejection.status })

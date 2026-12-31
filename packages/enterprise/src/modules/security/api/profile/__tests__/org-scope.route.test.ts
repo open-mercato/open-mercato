@@ -236,4 +236,98 @@ describe('Security profile routes authorized organization scope', () => {
     expect(await invalidRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
     expect(invalidRes.headers.get('set-cookie')).toContain(`${SELECTED_ORGANIZATION_COOKIE}=;`)
   })
+
+  test('fails closed on invalid org scope before payload validation on PUT /api/security/profile/password and rethrows transient DB errors', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      roles: ['employee'],
+    })
+
+    const badBodyWithInvalidOrg = await changePassword(new Request('http://localhost/api/security/profile/password', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(ORG_C_ID),
+      },
+      body: JSON.stringify({ currentPassword: '', newPassword: 'short' }),
+    }))
+    expect(badBodyWithInvalidOrg.status).toBe(422)
+    expect(await badBodyWithInvalidOrg.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(consume).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    const transientError = Object.assign(new Error('connection terminated unexpectedly'), { code: '57P01' })
+    loadAcl.mockRejectedValueOnce(transientError)
+    await expect(changePassword(new Request('http://localhost/api/security/profile/password', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword: 'CurrentPass1!', newPassword: 'StrongPass2!' }),
+    }))).rejects.toThrow('connection terminated unexpectedly')
+  })
+
+  test('fails closed with 403 on delegated outsideScope and 409 on write-adjusted selection', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      roles: ['employee'],
+    })
+
+    const outsideContainer = createContainer()
+    outsideContainer.register({
+      em: asValue({ find }),
+      rbacService: asValue({
+        loadAcl,
+        resolveEffectiveOrganization: async () => ({
+          organizationId: ORG_B_ID,
+          allowedOrganizationIds: [ORG_B_ID],
+          outsideScope: true,
+        }),
+      }),
+      mfaService: asValue({ getUserMethods }),
+      commandBus: asValue({ execute }),
+      rateLimiterService: asValue({ consume, delete: reset }),
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce(
+      outsideContainer as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+    const outsideRes = await getProfile(new Request('http://localhost/api/security/profile', {
+      method: 'GET',
+      headers: cookieHeader(ORG_C_ID),
+    }))
+    expect(outsideRes.status).toBe(403)
+    expect(await outsideRes.json()).toMatchObject({ code: 'organization_outside_scope' })
+
+    const adjustedContainer = createContainer()
+    adjustedContainer.register({
+      em: asValue({ find }),
+      rbacService: asValue({
+        loadAcl,
+        resolveEffectiveOrganization: async () => ({
+          organizationId: ORG_B_ID,
+          allowedOrganizationIds: [ORG_B_ID],
+          adjusted: true,
+        }),
+      }),
+      mfaService: asValue({ getUserMethods }),
+      commandBus: asValue({ execute }),
+      rateLimiterService: asValue({ consume, delete: reset }),
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce(
+      adjustedContainer as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+    const adjustedRes = await changePassword(new Request('http://localhost/api/security/profile/password', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(ORG_A_ID),
+      },
+      body: JSON.stringify({ currentPassword: 'CurrentPass1!', newPassword: 'StrongPass2!' }),
+    }))
+    expect(adjustedRes.status).toBe(409)
+    expect(await adjustedRes.json()).toMatchObject({ code: 'organization_selection_adjusted' })
+    expect(execute).not.toHaveBeenCalled()
+  })
 })

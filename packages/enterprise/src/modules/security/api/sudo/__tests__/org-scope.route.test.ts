@@ -299,5 +299,89 @@ describe('Sudo routes authorized organization scope', () => {
       },
       expect.any(Request),
     )
+
+    const missingOrgId = '88888888-8888-4888-8888-888888888888'
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: missingOrgId,
+      actorOrgId: ORG_A_ID,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    const invalidInitRes = await initiateSudo(new Request('http://localhost/api/security/sudo', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(missingOrgId),
+      },
+      body: JSON.stringify({ targetIdentifier: 'security.sudo.manage' }),
+    }))
+    expect(invalidInitRes.status).toBe(422)
+    expect(await invalidInitRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
+  })
+
+  test('fails closed with 403 on delegated outsideScope and 409 on write-adjusted selection', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      roles: ['employee'],
+    })
+
+    const outsideContainer = createContainer()
+    outsideContainer.register({
+      em: asValue({ find }),
+      rbacService: asValue({
+        loadAcl,
+        resolveEffectiveOrganization: async () => ({
+          organizationId: ORG_B_ID,
+          allowedOrganizationIds: [ORG_B_ID],
+          outsideScope: true,
+        }),
+      }),
+      sudoChallengeService: asValue({ initiate, verify, listConfigs }),
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce(
+      outsideContainer as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+    const outsideRes = await initiateSudo(new Request('http://localhost/api/security/sudo', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(ORG_C_ID),
+      },
+      body: JSON.stringify({ targetIdentifier: 'security.sudo.manage' }),
+    }))
+    expect(outsideRes.status).toBe(403)
+    expect(await outsideRes.json()).toMatchObject({ code: 'organization_outside_scope' })
+
+    const adjustedContainer = createContainer()
+    adjustedContainer.register({
+      em: asValue({ find }),
+      rbacService: asValue({
+        loadAcl,
+        resolveEffectiveOrganization: async () => ({
+          organizationId: ORG_B_ID,
+          allowedOrganizationIds: [ORG_B_ID],
+          adjusted: true,
+        }),
+      }),
+      sudoChallengeService: asValue({ initiate, verify, listConfigs }),
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce(
+      adjustedContainer as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+    const adjustedRes = await initiateSudo(new Request('http://localhost/api/security/sudo', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(ORG_A_ID),
+      },
+      body: JSON.stringify({ targetIdentifier: 'security.sudo.manage' }),
+    }))
+    expect(adjustedRes.status).toBe(409)
+    expect(await adjustedRes.json()).toMatchObject({ code: 'organization_selection_adjusted' })
+    expect(initiate).not.toHaveBeenCalled()
   })
 })

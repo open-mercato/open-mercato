@@ -27,7 +27,7 @@ export async function POST(req: Request) {
     })
     return NextResponse.json(result)
   } catch (error) {
-    return mapMfaError(error)
+    return await mapMfaError(error)
   }
 }
 

@@ -11,6 +11,7 @@ import {
 } from '@open-mercato/core/modules/directory/constants'
 import {
   getSelectedOrganizationFromRequest,
+  isSelectionRejectedByFeatureScope,
   resolveAuthorizedOrganizationIdForRequest,
   resolveFeatureCheckContext,
   resolveOrganizationScopeForRequest,
@@ -26,6 +27,12 @@ export type ResolvedProfileOrganizationScope = {
   organizationScope: OrganizationScope
   tenantId: string | null
   scopedAuth: Auth
+}
+
+export type ResolveSecuritySelfServiceScopeOptions = {
+  validateSuperAdminSelection?: boolean
+  resolveOrganizationScope?: typeof resolveOrganizationScopeForRequest
+  resolveAuthorizedOrganizationId?: typeof resolveAuthorizedOrganizationIdForRequest
 }
 
 async function createInvalidOrganizationSelectionError(req: Request): Promise<CrudHttpError> {
@@ -50,7 +57,11 @@ export async function resolveProfileOrganizationScope(
   container: RequestContainer,
   auth: Auth,
   req: Request,
+  options?: ResolveSecuritySelfServiceScopeOptions,
 ): Promise<ResolvedProfileOrganizationScope> {
+  const resolveScope = options?.resolveOrganizationScope ?? resolveOrganizationScopeForRequest
+  const resolveAuthorizedOrgId = options?.resolveAuthorizedOrganizationId ?? resolveAuthorizedOrganizationIdForRequest
+
   if (isSuperAdminAuth(auth)) {
     const selectedFromCookie = getSelectedOrganizationFromRequest(req)
     const tenantId = auth.tenantId ?? null
@@ -62,8 +73,8 @@ export async function resolveProfileOrganizationScope(
         scopedAuth: { ...auth, tenantId, orgId: null },
       }
     }
-    if (selectedFromCookie) {
-      const scope = await resolveOrganizationScopeForRequest({
+    if (selectedFromCookie && options?.validateSuperAdminSelection !== false) {
+      const scope = await resolveScope({
         container,
         auth,
         request: req,
@@ -85,7 +96,7 @@ export async function resolveProfileOrganizationScope(
       && !('actorOrgId' in auth)
     const organizationId = hasSwitchedTenantWithoutOrgOverride
       ? null
-      : await resolveAuthorizedOrganizationIdForRequest({
+      : await resolveAuthorizedOrgId({
         container,
         auth,
         request: req,
@@ -128,11 +139,17 @@ export async function resolveProfileOrganizationScope(
     })
   }
   const organizationScope = featureContext.scope
-  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+  if (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0) {
+    throw forbidden()
+  }
+  if (isSelectionRejectedByFeatureScope(organizationScope)) {
     throw forbidden()
   }
   if (organizationScope.selectionRejected) {
     throw await createInvalidOrganizationSelectionError(req)
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw forbidden()
   }
   const organizationId = featureContext.organizationId
   const tenantId = organizationScope.tenantId ?? auth.tenantId ?? null

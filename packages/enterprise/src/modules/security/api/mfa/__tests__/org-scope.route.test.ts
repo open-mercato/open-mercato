@@ -8,7 +8,9 @@ import { resolveMfaRequestContext } from '../_shared'
 import { GET as getMfaSummary } from '../route'
 import { GET as getMfaProviders } from '../providers/route'
 import { GET as lookupChallenge } from '../challenge/route'
+import { POST as prepareChallenge } from '../prepare/route'
 import { POST as verifyChallenge } from '../verify/route'
+import { POST as verifyRecovery } from '../recovery/route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -40,7 +42,9 @@ const EXISTING_ORGS = new Map<string, { id: string; descendantIds: string[] }>([
 const getAvailableProviders = jest.fn()
 const getUserMethods = jest.fn()
 const describeChallenge = jest.fn()
+const prepareChallengeMock = jest.fn()
 const verifyChallengeMock = jest.fn()
+const verifyStaffRecoveryChallengeMock = jest.fn()
 const loadAcl = jest.fn()
 const find = jest.fn()
 
@@ -52,7 +56,9 @@ function buildContainer() {
     mfaService: asValue({ getAvailableProviders, getUserMethods }),
     mfaVerificationService: asValue({
       describeChallenge,
+      prepareChallenge: prepareChallengeMock,
       verifyChallenge: verifyChallengeMock,
+      verifyStaffRecoveryChallenge: verifyStaffRecoveryChallengeMock,
     }),
   })
   return container as Awaited<ReturnType<typeof createRequestContainer>>
@@ -82,7 +88,9 @@ describe('MFA routes authorized organization scope', () => {
       challengeId: CHALLENGE_ID,
       availableMethods: [{ type: 'totp', label: 'Authenticator', icon: 'shield' }],
     })
+    prepareChallengeMock.mockResolvedValue({ clientData: { sent: true } })
     verifyChallengeMock.mockResolvedValue(true)
+    verifyStaffRecoveryChallengeMock.mockResolvedValue({ status: 'verified' })
     jest.mocked(createRequestContainer).mockImplementation(async () => buildContainer())
   })
 
@@ -299,11 +307,24 @@ describe('MFA routes authorized organization scope', () => {
       mfa_pending: true,
     })
 
-    const challengeRes = await lookupChallenge(new Request(
+    const challengeLookupRes = await lookupChallenge(new Request(
       `http://localhost/api/security/mfa/challenge?challengeId=${CHALLENGE_ID}`,
       { method: 'GET', headers: cookieHeader(staleOrgId) },
     ))
-    expect(challengeRes.status).toBe(200)
+    expect(challengeLookupRes.status).toBe(200)
+
+    const prepareRes = await prepareChallenge(new Request('http://localhost/api/security/mfa/prepare', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(staleOrgId),
+      },
+      body: JSON.stringify({
+        challengeId: CHALLENGE_ID,
+        methodType: 'totp',
+      }),
+    }))
+    expect(prepareRes.status).toBe(200)
 
     const verifyRes = await verifyChallenge(new Request('http://localhost/api/security/mfa/verify', {
       method: 'POST',
@@ -319,5 +340,54 @@ describe('MFA routes authorized organization scope', () => {
     }))
     expect(verifyRes.status).toBe(200)
     expect(await verifyRes.json()).toMatchObject({ ok: true, redirect: '/backend' })
+
+    const recoveryRes = await verifyRecovery(new Request('http://localhost/api/security/mfa/recovery', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...cookieHeader(staleOrgId),
+      },
+      body: JSON.stringify({
+        code: 'ABCDE12345',
+      }),
+    }))
+    expect(recoveryRes.status).toBe(200)
+    expect(await recoveryRes.json()).toMatchObject({ ok: true, redirect: '/backend' })
+  })
+
+  test('returns 422 and clears cookie on GET for malformed om_selected_org even when unrestricted user has null auth.orgId', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: null,
+      roles: ['admin'],
+    })
+    loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: null })
+
+    const res = await getMfaProviders(new Request('http://localhost/api/security/mfa/providers', {
+      method: 'GET',
+      headers: cookieHeader('not-a-uuid'),
+    }))
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toContain(`${SELECTED_ORGANIZATION_COOKIE}=;`)
+  })
+
+  test('does not stamp home-tenant orgId when superadmin switched tenant without an org override cookie', async () => {
+    const foreignTenantId = '77777777-7777-4777-8777-777777777777'
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: foreignTenantId,
+      actorTenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+
+    const res = await getMfaProviders(new Request('http://localhost/api/security/mfa/providers', {
+      method: 'GET',
+    }))
+    expect(res.status).toBe(200)
+    expect(getAvailableProviders).toHaveBeenCalledWith(foreignTenantId, undefined)
   })
 })
