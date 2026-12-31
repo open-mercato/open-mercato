@@ -55,6 +55,10 @@ jest.mock('../../lib/time-tracking/access', () => {
 
 jest.mock('../../lib/staffMemberResolver', () => ({
   getStaffMemberByUserId: jest.fn((...args: unknown[]) => mockGetStaffMemberByUserId(...args)),
+  getOwnStaffMemberIds: jest.fn(async (...args: unknown[]) => {
+    const member = await mockGetStaffMemberByUserId(...args)
+    return member ? [member.id] : []
+  }),
 }))
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'

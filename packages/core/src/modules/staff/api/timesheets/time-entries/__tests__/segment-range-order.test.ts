@@ -41,7 +41,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/staff/lib/staffMemberResolver', () => ({
-  getStaffMemberByUserId: jest.fn(async () => ({ id: STAFF_MEMBER_ID })),
+  getOwnStaffMemberIds: jest.fn(async () => [STAFF_MEMBER_ID]),
 }))
 
 jest.mock('@open-mercato/core/modules/staff/api/guards', () => ({
