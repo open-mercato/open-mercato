@@ -47,6 +47,25 @@ export const GEOJSON_TYPES = ['Feature', 'FeatureCollection', 'Point', 'Polygon'
 
 const uuid = () => z.string().uuid()
 const geoJsonSizeLimit = 1_048_576
+// Database columns `quantity_kg` and `supplementary_quantity` are `numeric(14,3)`
+// (precision 14, scale 3), which requires the rounded absolute value to be strictly
+// less than 10^11 — i.e., at most 99,999,999,999.999.
+export const EUDR_MAX_QUANTITY = 99_999_999_999.999
+const QUANTITY_TOO_LARGE_FALLBACK = 'Quantity must not exceed 99,999,999,999.999.'
+
+const eudrQuantitySchema = () => z.coerce
+  .number()
+  .finite()
+  .positive()
+  .refine((value) => value <= EUDR_MAX_QUANTITY, {
+    message: QUANTITY_TOO_LARGE_FALLBACK,
+    params: {
+      i18nKey: 'eudr.errors.quantityTooLarge',
+      i18nFallback: QUANTITY_TOO_LARGE_FALLBACK,
+    },
+  })
+  .optional()
+  .nullable()
 // Two conventions for server-managed fields on these entities: fields listed below
 // are never advertised as create inputs, so a client sending a real value is rejected
 // (`rejectServerComputedFields` tolerates a null/undefined no-op echo). A field that
@@ -239,7 +258,7 @@ const evidenceSubmissionBaseSchema = z.object({
   statementId: uuid().optional().nullable(),
   originCountry: countryCodeSchema().optional().nullable(),
   geolocation: geoJsonSchema.optional().nullable(),
-  quantityKg: z.coerce.number().positive().optional().nullable(),
+  quantityKg: eudrQuantitySchema(),
   batchNumber: z.string().max(255).optional().nullable(),
   harvestFrom: z.coerce.date().optional().nullable(),
   harvestTo: z.coerce.date().optional().nullable(),
@@ -348,9 +367,9 @@ const statementBaseSchema = z.object({
   activityType: z.enum(EUDR_ACTIVITY_TYPES).optional().nullable(),
   actorRole: z.enum(EUDR_ACTOR_ROLES).optional().nullable(),
   referencedStatements: z.array(referencedStatementSchema).max(100).optional(),
-  quantityKg: z.coerce.number().positive().optional().nullable(),
+  quantityKg: eudrQuantitySchema(),
   supplementaryUnit: z.string().max(16).optional().nullable(),
-  supplementaryQuantity: z.coerce.number().positive().optional().nullable(),
+  supplementaryQuantity: eudrQuantitySchema(),
   orderId: uuid().optional().nullable(),
   referenceIssuedAt: isoDateTimeSchema().optional().nullable(),
   orderSnapshot: orderSnapshotSchema.optional().nullable(),

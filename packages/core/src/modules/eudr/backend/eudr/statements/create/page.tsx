@@ -12,7 +12,6 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import {
   OrderSelectField,
   ReferencedStatementsField,
@@ -23,6 +22,7 @@ import {
   type ReferencedStatementValue,
   translateEudrCrudError,
 } from '../../../../components/formConfig'
+import { parseEudrQuantityInput } from '../../../../components/quantityForm'
 import {
   buildDuplicateSeed,
   pickUnambiguousCommodity,
@@ -168,25 +168,17 @@ function optionalText(value: unknown): string | null {
 }
 
 function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
-  const text = optionalText(value)
-  if (!text) return null
-  const parsedNumber = parseLocaleNumber(text, locale)
-  if (parsedNumber === null) {
-    const message = translate('eudr.statements.form.quantityKgInvalid')
-    throw createCrudFormError(message, { quantityKg: message })
-  }
-  return parsedNumber
+  return parseEudrQuantityInput(value, translate, locale, {
+    field: 'quantityKg',
+    invalidMessage: translate('eudr.statements.form.quantityKgInvalid'),
+  })
 }
 
 function optionalSupplementaryNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
-  const text = optionalText(value)
-  if (!text) return null
-  const parsedNumber = parseLocaleNumber(text, locale)
-  if (parsedNumber === null) {
-    const message = translate('eudr.statements.form.supplementaryQuantityInvalid')
-    throw createCrudFormError(message, { supplementaryQuantity: message })
-  }
-  return parsedNumber
+  return parseEudrQuantityInput(value, translate, locale, {
+    field: 'supplementaryQuantity',
+    invalidMessage: translate('eudr.statements.form.supplementaryQuantityInvalid'),
+  })
 }
 
 function isOrderSnapshot(value: unknown): value is OrderSnapshot {

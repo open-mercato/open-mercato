@@ -13,7 +13,6 @@ import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import {
   CompanySelectField,
   CountrySelectField,
@@ -26,6 +25,7 @@ import {
   type CompanySnapshot,
   translateEudrCrudError,
 } from '../../../../components/formConfig'
+import { parseEudrQuantityInput } from '../../../../components/quantityForm'
 
 type EvidenceSubmissionFormValues = {
   supplierEntityId: string
@@ -57,14 +57,10 @@ function optionalUpperText(value: unknown): string | null {
 }
 
 function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
-  const text = optionalText(value)
-  if (!text) return null
-  const parsedNumber = parseLocaleNumber(text, locale)
-  if (parsedNumber === null) {
-    const message = translate('eudr.evidenceSubmissions.form.quantityKgInvalid')
-    throw createCrudFormError(message, { quantityKg: message })
-  }
-  return parsedNumber
+  return parseEudrQuantityInput(value, translate, locale, {
+    field: 'quantityKg',
+    invalidMessage: translate('eudr.evidenceSubmissions.form.quantityKgInvalid'),
+  })
 }
 
 function isCompanySnapshot(value: unknown): value is CompanySnapshot {
