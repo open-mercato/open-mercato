@@ -34,7 +34,7 @@ import {
   consumeCustomerAuthLinkEmailBudget,
   isCustomerAuthLinkEmailBudgetUnavailableError,
 } from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmailBudget'
-import { reportError } from '@open-mercato/telemetry'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { normalizeEmailFromBody } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { findOrganizationInTenant } from '@open-mercato/core/modules/customer_accounts/lib/organizationLookup'
 import { getSecurityEmailBaseUrl, mapSecurityEmailUrlError } from '@open-mercato/shared/lib/url'
@@ -159,7 +159,7 @@ export async function POST(req: Request) {
             tenantId,
             err: error,
           })
-          reportError(error, {
+          reportTelemetryError(error, {
             module: 'customer_accounts',
             code: 'customer_accounts.signup_email_budget_unavailable',
             attributes: { scope: 'customer_accounts.signup', tenantId },

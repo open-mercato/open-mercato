@@ -53,6 +53,7 @@ const mockEm = {
 let mockEncryptionService: TenantDataEncryptionService | null = null
 let mockRateLimiterService: unknown = null
 const mockReportError = jest.fn()
+const mockReportTelemetryError = jest.fn()
 const mockLoggerError = jest.fn()
 const mockLoggerWarn = jest.fn()
 
@@ -113,6 +114,11 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/telemetry', () => ({
   reportError: (...args: unknown[]) => mockReportError(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
@@ -579,8 +585,8 @@ describe('POST /api/customer_accounts/signup', () => {
           tenantId,
         }),
       )
-      expect(mockReportError).toHaveBeenCalledTimes(2)
-      expect(mockReportError).toHaveBeenCalledWith(
+      expect(mockReportTelemetryError).toHaveBeenCalledTimes(2)
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
         expect.objectContaining({ name: 'CustomerAuthLinkEmailBudgetUnavailableError' }),
         expect.objectContaining({
           module: 'customer_accounts',
