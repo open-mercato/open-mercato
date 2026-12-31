@@ -1,15 +1,24 @@
 import type { McpToolContext } from '../types'
-import { getApiEndpoints } from '../api-endpoint-index'
+import { getApiEndpoints, getRawOpenApiSpec } from '../api-endpoint-index'
 import { fetchWithTimeout } from '@open-mercato/shared/lib/http/fetchWithTimeout'
+import { getToolRegistry } from '../tool-registry'
 import {
   authorizeCodeModeApiRequest,
   CODE_MODE_MAX_API_CALLS,
+  CODE_MODE_MAX_CONCURRENT_GLOBAL,
+  CODE_MODE_MAX_CONCURRENT_PER_TENANT,
+  CODE_MODE_MAX_CONCURRENT_PER_USER,
   CODE_MODE_MAX_MUTATION_CALLS,
   CODE_MODE_REQUIRED_FEATURES,
   createApiRequestFn,
+  createCodeModeConcurrencyLimiter,
+  getCodeModeConcurrencySnapshot,
   isUnsafeApiRequestPath,
   isUnsafeHttpMethod,
+  loadCodeModeTools,
   matchApiEndpointPath,
+  resetCodeModeConcurrencySlots,
+  resolveCodeModeSlotKeys,
 } from '../codemode-tools'
 
 jest.mock('../api-endpoint-index', () => ({
@@ -23,6 +32,7 @@ jest.mock('@open-mercato/shared/lib/http/fetchWithTimeout', () => ({
 }))
 
 const mockedGetApiEndpoints = jest.mocked(getApiEndpoints)
+const mockedGetRawOpenApiSpec = jest.mocked(getRawOpenApiSpec)
 const mockedFetchWithTimeout = jest.mocked(fetchWithTimeout)
 
 function okResponse() {
@@ -621,5 +631,386 @@ describe('scope enforcement (issue #2658)', () => {
     expect(body.name).toBe('Acme')
     expect(Object.prototype.hasOwnProperty.call(body, '__proto__')).toBe(false)
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+  })
+})
+
+describe('Code Mode concurrency slot limiter (issue #13896)', () => {
+  describe('resolveCodeModeSlotKeys', () => {
+    it('shares one per-user bucket across session and user-bound API keys for the same owner', () => {
+      const sessionKeys = resolveCodeModeSlotKeys({
+        tenantId: 'tenant-1',
+        userId: 'user-1',
+      })
+      const boundKeyKeys = resolveCodeModeSlotKeys({
+        tenantId: 'tenant-1',
+        userId: 'api_key:key-1',
+        apiKeyUserId: 'user-1',
+        principalApiKeyId: 'key-1',
+      })
+      const requesterBoundKeys = resolveCodeModeSlotKeys({
+        tenantId: 'tenant-1',
+        userId: 'api_key:key-2',
+        requesterUserId: 'user-1',
+        apiKeyId: 'key-2',
+      })
+
+      expect(sessionKeys).toEqual({ tenantKey: 'tenant-1', userKey: 'tenant-1:user:user-1' })
+      expect(boundKeyKeys).toEqual(sessionKeys)
+      expect(requesterBoundKeys).toEqual(sessionKeys)
+    })
+
+    it('isolates unbound machine keys and scopes identical user IDs per tenant', () => {
+      const machineKey = resolveCodeModeSlotKeys({
+        tenantId: 'tenant-1',
+        userId: null,
+        apiKeyId: 'key-machine',
+      })
+      const tenantA = resolveCodeModeSlotKeys({ tenantId: 'tenant-a', userId: 'u1' })
+      const tenantB = resolveCodeModeSlotKeys({ tenantId: 'tenant-b', userId: 'u1' })
+      const anon = resolveCodeModeSlotKeys({ tenantId: null, userId: null })
+
+      expect(machineKey).toEqual({ tenantKey: 'tenant-1', userKey: 'tenant-1:key:key-machine' })
+      expect(tenantA.userKey).not.toBe(tenantB.userKey)
+      expect(anon).toEqual({ tenantKey: 'no-tenant', userKey: 'no-tenant:user:anonymous' })
+    })
+  })
+
+  describe('createCodeModeConcurrencyLimiter', () => {
+    it('enforces per-user, per-tenant, and global caps independently', () => {
+      const limiter = createCodeModeConcurrencyLimiter()
+      expect(CODE_MODE_MAX_CONCURRENT_GLOBAL).toBe(8)
+      expect(CODE_MODE_MAX_CONCURRENT_PER_TENANT).toBe(4)
+      expect(CODE_MODE_MAX_CONCURRENT_PER_USER).toBe(2)
+
+      const releases: Array<() => void> = []
+
+      // User 1 in Tenant 1 acquires 2 slots; 3rd fails with reason 'user'
+      for (let i = 0; i < CODE_MODE_MAX_CONCURRENT_PER_USER; i++) {
+        const s = limiter.acquire({ tenantId: 't1', userId: 'u1' })
+        expect(s.acquired).toBe(true)
+        releases.push(s.release)
+      }
+      expect(limiter.acquire({ tenantId: 't1', userId: 'u1' })).toMatchObject({
+        acquired: false,
+        reason: 'user',
+      })
+
+      // User 2 in Tenant 1 still acquires 2 slots, reaching tenant cap (4)
+      for (let i = 0; i < CODE_MODE_MAX_CONCURRENT_PER_USER; i++) {
+        const s = limiter.acquire({ tenantId: 't1', userId: 'u2' })
+        expect(s.acquired).toBe(true)
+        releases.push(s.release)
+      }
+      expect(limiter.acquire({ tenantId: 't1', userId: 'u3' })).toMatchObject({
+        acquired: false,
+        reason: 'tenant',
+      })
+
+      // Tenant 2 still acquires 4 slots across 2 users, reaching global cap (8)
+      for (const userId of ['u1', 'u2']) {
+        for (let i = 0; i < CODE_MODE_MAX_CONCURRENT_PER_USER; i++) {
+          const s = limiter.acquire({ tenantId: 't2', userId })
+          expect(s.acquired).toBe(true)
+          releases.push(s.release)
+        }
+      }
+      expect(limiter.acquire({ tenantId: 't3', userId: 'u1' })).toMatchObject({
+        acquired: false,
+        reason: 'global',
+      })
+
+      // Releasing slots is idempotent and clears map entries cleanly
+      for (const release of releases) {
+        release()
+        release()
+      }
+      expect(limiter.getSnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+
+      const afterRelease = limiter.acquire({ tenantId: 't3', userId: 'u1' })
+      expect(afterRelease.acquired).toBe(true)
+      afterRelease.release()
+    })
+  })
+
+  describe('Code Mode search & execute end-to-end integration', () => {
+    function createDeferred<T = void>() {
+      let resolve!: (value: T) => void
+      const promise = new Promise<T>((res) => {
+        resolve = res
+      })
+      return { promise, resolve }
+    }
+
+    beforeEach(async () => {
+      resetCodeModeConcurrencySlots()
+      mockedGetApiEndpoints.mockReset()
+      mockedGetRawOpenApiSpec.mockReset()
+      mockedFetchWithTimeout.mockReset()
+
+      mockedGetRawOpenApiSpec.mockResolvedValue({
+        openapi: '3.0.0',
+        info: { title: 'Test', version: '1.0.0' },
+        paths: {
+          '/api/customers/companies': {
+            get: { summary: 'List companies' },
+          },
+        },
+      })
+      mockedGetApiEndpoints.mockResolvedValue([
+        {
+          id: 'list_companies',
+          operationId: 'list_companies',
+          method: 'GET',
+          path: '/api/customers/companies',
+          summary: 'List companies',
+          description: '',
+          tags: [],
+          requiredFeatures: [],
+          parameters: [],
+          requestBodySchema: null,
+          deprecated: false,
+        },
+      ])
+      mockedFetchWithTimeout.mockResolvedValue(okResponse())
+      await loadCodeModeTools()
+    })
+
+    afterEach(() => {
+      resetCodeModeConcurrencySlots()
+    })
+
+    it('prevents one user from exhausting all 8 search slots for other users and tenants', async () => {
+      const searchTool = getToolRegistry().getTool('search')!
+      expect(searchTool).toBeDefined()
+
+      // Keep 2 search calls for attacker user-1 busy inside the isolate using a controlled CPU loop
+      const busyCode = 'async () => { const end = Date.now() + 250; while (Date.now() < end) {} return "done" }'
+      const attackerCtx = createContext({ tenantId: 'tenant-1', userId: 'attacker' })
+      const sameTenantOtherUserCtx = createContext({ tenantId: 'tenant-1', userId: 'colleague' })
+      const otherTenantUserCtx = createContext({ tenantId: 'tenant-2', userId: 'other-tenant-user' })
+
+      const attackerCalls = Array.from({ length: 8 }, () =>
+        searchTool.handler({ code: busyCode }, attackerCtx) as Promise<{ success: boolean; error?: string; result?: string }>
+      )
+
+      // Immediately run concurrent searches for another user in the same tenant and in another tenant
+      const [colleagueRes, otherTenantRes] = await Promise.all([
+        searchTool.handler(
+          { code: 'async () => Object.keys(spec.paths)' },
+          sameTenantOtherUserCtx
+        ) as Promise<{ success: boolean; result?: string; error?: string }>,
+        searchTool.handler(
+          { code: 'async () => Object.keys(spec.paths)' },
+          otherTenantUserCtx
+        ) as Promise<{ success: boolean; result?: string; error?: string }>,
+      ])
+
+      expect(colleagueRes.success).toBe(true)
+      expect(colleagueRes.result).toContain('/api/customers/companies')
+      expect(otherTenantRes.success).toBe(true)
+      expect(otherTenantRes.result).toContain('/api/customers/companies')
+
+      const attackerResults = await Promise.all(attackerCalls)
+      const succeeded = attackerResults.filter((r) => r.success)
+      const busy = attackerResults.filter((r) => !r.success && r.error === 'Search is busy. Retry shortly.')
+
+      expect(succeeded).toHaveLength(CODE_MODE_MAX_CONCURRENT_PER_USER)
+      expect(busy).toHaveLength(8 - CODE_MODE_MAX_CONCURRENT_PER_USER)
+      expect(getCodeModeConcurrencySnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+
+      // Control: after the busy calls end, the user can search normally again
+      const afterControl = (await searchTool.handler(
+        { code: 'async () => Object.keys(spec.paths)' },
+        attackerCtx
+      )) as { success: boolean; result?: string }
+      expect(afterControl.success).toBe(true)
+      expect(afterControl.result).toContain('/api/customers/companies')
+    })
+
+    it('shares per-user and per-tenant concurrency limits across execute and search tools', async () => {
+      const searchTool = getToolRegistry().getTool('search')!
+      const executeToolDef = getToolRegistry().getTool('execute')!
+      expect(executeToolDef).toBeDefined()
+
+      const gate = createDeferred<Response>()
+      let inFlightFetchCount = 0
+      const twoFetchesStarted = createDeferred<void>()
+
+      mockedFetchWithTimeout.mockImplementation(async () => {
+        inFlightFetchCount += 1
+        if (inFlightFetchCount === 2) {
+          twoFetchesStarted.resolve()
+        }
+        return gate.promise
+      })
+
+      const user1Ctx = createContext({ tenantId: 'tenant-1', userId: 'user-1' })
+      const user2SameTenantCtx = createContext({ tenantId: 'tenant-1', userId: 'user-2' })
+      const otherTenantCtx = createContext({ tenantId: 'tenant-2', userId: 'user-3' })
+
+      const execCallCode = 'async () => api.request({ method: "GET", path: "/api/customers/companies" })'
+
+      // Start 2 execute calls for user-1 that wait on the fetch gate
+      const exec1 = executeToolDef.handler({ code: execCallCode }, user1Ctx) as Promise<{ success: boolean; error?: string }>
+      const exec2 = executeToolDef.handler({ code: execCallCode }, user1Ctx) as Promise<{ success: boolean; error?: string }>
+
+      await twoFetchesStarted.promise
+
+      // User-1's 3rd execute AND concurrent search are both blocked by the shared per-user cap
+      const exec3 = (await executeToolDef.handler({ code: execCallCode }, user1Ctx)) as { success: boolean; error?: string }
+      const searchWhileBusy = (await searchTool.handler(
+        { code: 'async () => Object.keys(spec.paths)' },
+        user1Ctx
+      )) as { success: boolean; error?: string }
+
+      expect(exec3).toEqual({ success: false, error: 'Execute is busy. Retry shortly.' })
+      expect(searchWhileBusy).toEqual({ success: false, error: 'Search is busy. Retry shortly.' })
+
+      // Other user in same tenant and user in another tenant still succeed on search and execute
+      const [otherUserSearch, otherTenantSearch, otherTenantExec] = await Promise.all([
+        searchTool.handler(
+          { code: 'async () => Object.keys(spec.paths)' },
+          user2SameTenantCtx
+        ) as Promise<{ success: boolean; result?: string }>,
+        searchTool.handler(
+          { code: 'async () => Object.keys(spec.paths)' },
+          otherTenantCtx
+        ) as Promise<{ success: boolean; result?: string }>,
+        executeToolDef.handler(
+          { code: 'async () => ({ tenant: context.tenantId })' },
+          otherTenantCtx
+        ) as Promise<{ success: boolean; result?: string }>,
+      ])
+
+      expect(otherUserSearch.success).toBe(true)
+      expect(otherTenantSearch.success).toBe(true)
+      expect(otherTenantExec.success).toBe(true)
+      expect(otherTenantExec.result).toContain('tenant-2')
+
+      // Release the held execute calls and verify slots return to 0 and user-1 works again
+      gate.resolve(okResponse())
+      const [res1, res2] = await Promise.all([exec1, exec2])
+      expect(res1.success).toBe(true)
+      expect(res2.success).toBe(true)
+      expect(getCodeModeConcurrencySnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+
+      const afterControl = (await executeToolDef.handler(
+        { code: 'async () => ({ recovered: true })' },
+        user1Ctx
+      )) as { success: boolean; result?: string }
+      expect(afterControl.success).toBe(true)
+      expect(afterControl.result).toContain('recovered')
+    })
+
+    it('rejects aliased 48x1MB output inside sandbox on both search and execute tools', async () => {
+      const searchTool = getToolRegistry().getTool('search')!
+      const executeToolDef = getToolRegistry().getTool('execute')!
+      const ctx = createContext({ tenantId: 'tenant-1', userId: 'user-1' })
+
+      const aliasedPayloadCode = `
+        async () => {
+          const s = 'x'.repeat(1024 * 1024) + Math.random()
+          const a = []
+          for (let k = 0; k < 48; k++) a.push(s)
+          return a
+        }
+      `
+
+      const searchRes = (await searchTool.handler({ code: aliasedPayloadCode }, ctx)) as {
+        success: boolean
+        error?: string
+      }
+      expect(searchRes.success).toBe(false)
+      expect(searchRes.error).toMatch(/exceeded maximum size/i)
+
+      const executeRes = (await executeToolDef.handler({ code: aliasedPayloadCode }, ctx)) as {
+        success: boolean
+        error?: string
+      }
+      expect(executeRes.success).toBe(false)
+      expect(executeRes.error).toMatch(/exceeded maximum size/i)
+
+      expect(getCodeModeConcurrencySnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+    })
+
+    it('enforces the per-tenant concurrency cap across users without blocking another tenant', async () => {
+      const executeToolDef = getToolRegistry().getTool('execute')!
+      const searchTool = getToolRegistry().getTool('search')!
+
+      const gate = createDeferred<Response>()
+      let inFlightFetchCount = 0
+      const fourFetchesStarted = createDeferred<void>()
+
+      mockedFetchWithTimeout.mockImplementation(async () => {
+        inFlightFetchCount += 1
+        if (inFlightFetchCount === CODE_MODE_MAX_CONCURRENT_PER_TENANT) {
+          fourFetchesStarted.resolve()
+        }
+        return gate.promise
+      })
+
+      const t1User1 = createContext({ tenantId: 'tenant-1', userId: 'u1' })
+      const t1User2 = createContext({ tenantId: 'tenant-1', userId: 'u2' })
+      const t1User3 = createContext({ tenantId: 'tenant-1', userId: 'u3' })
+      const t2User1 = createContext({ tenantId: 'tenant-2', userId: 'u1' })
+
+      const execCode = 'async () => api.request({ method: "GET", path: "/api/customers/companies" })'
+
+      // 2 users in tenant-1 hold 2 slots each = 4 slots (the per-tenant ceiling)
+      const heldCalls = [
+        executeToolDef.handler({ code: execCode }, t1User1),
+        executeToolDef.handler({ code: execCode }, t1User1),
+        executeToolDef.handler({ code: execCode }, t1User2),
+        executeToolDef.handler({ code: execCode }, t1User2),
+      ] as Array<Promise<{ success: boolean }>>
+
+      await fourFetchesStarted.promise
+
+      // 3rd user in tenant-1 is rejected by tenant cap, while tenant-2 still succeeds
+      const blockedSameTenant = (await searchTool.handler(
+        { code: 'async () => Object.keys(spec.paths)' },
+        t1User3
+      )) as { success: boolean; error?: string }
+      const allowedOtherTenant = (await searchTool.handler(
+        { code: 'async () => Object.keys(spec.paths)' },
+        t2User1
+      )) as { success: boolean; result?: string }
+
+      expect(blockedSameTenant).toEqual({ success: false, error: 'Search is busy. Retry shortly.' })
+      expect(allowedOtherTenant.success).toBe(true)
+      expect(allowedOtherTenant.result).toContain('/api/customers/companies')
+
+      gate.resolve(okResponse())
+      const results = await Promise.all(heldCalls)
+      expect(results.every((r) => r.success)).toBe(true)
+      expect(getCodeModeConcurrencySnapshot()).toEqual({ global: 0, tenants: {}, users: {} })
+    })
+
+    it('caps aliased console logs inside the sandbox on search tool calls', async () => {
+      const searchTool = getToolRegistry().getTool('search')!
+      const ctx = createContext({ tenantId: 'tenant-1', userId: 'user-1' })
+
+      const res = (await searchTool.handler(
+        {
+          code: `
+            async () => {
+              const s = 'x'.repeat(1024 * 1024) + Math.random()
+              const a = []
+              for (let k = 0; k < 48; k++) a.push(s)
+              for (let i = 0; i < 120; i++) console.log(a)
+              return Object.keys(spec.paths)
+            }
+          `,
+        },
+        ctx
+      )) as { success: boolean; result?: string; logs?: string[] }
+
+      expect(res.success).toBe(true)
+      expect(res.result).toContain('/api/customers/companies')
+      expect(res.logs).toBeDefined()
+      expect(res.logs!.length).toBeLessThanOrEqual(100)
+      const totalLogBytes = res.logs!.reduce((sum, entry) => sum + Buffer.byteLength(entry, 'utf8'), 0)
+      expect(totalLogBytes).toBeLessThanOrEqual(128 * 1024)
+    })
   })
 })
