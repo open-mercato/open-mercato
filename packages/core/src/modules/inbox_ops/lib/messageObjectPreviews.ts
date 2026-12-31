@@ -3,6 +3,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { InboxEmail } from '../data/entities'
+import { formatExternalEmailSender } from './externalSender'
 
 type PreviewContext = {
   tenantId: string
@@ -48,7 +49,7 @@ export async function loadInboxEmailPreview(entityId: string, ctx: PreviewContex
 
     return {
       title: email.subject || 'Inbox Email',
-      subtitle: email.forwardedByName || email.forwardedByAddress || undefined,
+      subtitle: formatExternalEmailSender(email.forwardedByName, email.forwardedByAddress) || undefined,
       status: email.status,
       statusColor: statusColorMap[email.status] || 'gray',
       metadata: {
