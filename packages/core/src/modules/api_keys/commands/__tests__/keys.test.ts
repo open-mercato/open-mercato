@@ -241,4 +241,51 @@ describe('api_keys.keys.create', () => {
     )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 403 }))
     expect(mockCreateApiKey).not.toHaveBeenCalled()
   })
+
+  it('preserves superadmin and unrestricted tenant-wide creation in createApiKeyCommand', async () => {
+    const superadminHarness = makeContext([])
+    mockResolveIsSuperAdmin.mockResolvedValueOnce(true)
+    mockCreateApiKey.mockResolvedValueOnce({
+      record: {
+        id: 'key-sa',
+        name: 'Superadmin tenant-wide',
+        keyPrefix: 'omk_sa123456',
+        tenantId,
+        organizationId: null,
+      },
+      secret: 'omk_sa123456.secret',
+    })
+
+    await expect(createApiKeyCommand.execute(
+      {
+        name: 'Superadmin tenant-wide',
+        tenantId,
+        organizationId: null,
+        roleIds: [],
+      },
+      superadminHarness.ctx as never,
+    )).resolves.toMatchObject({ id: 'key-sa', organizationId: null })
+
+    const unrestrictedHarness = makeContext(null)
+    mockCreateApiKey.mockResolvedValueOnce({
+      record: {
+        id: 'key-tw',
+        name: 'Unrestricted tenant-wide',
+        keyPrefix: 'omk_tw123456',
+        tenantId,
+        organizationId: null,
+      },
+      secret: 'omk_tw123456.secret',
+    })
+
+    await expect(createApiKeyCommand.execute(
+      {
+        name: 'Unrestricted tenant-wide',
+        tenantId,
+        organizationId: null,
+        roleIds: [],
+      },
+      unrestrictedHarness.ctx as never,
+    )).resolves.toMatchObject({ id: 'key-tw', organizationId: null })
+  })
 })

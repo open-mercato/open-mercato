@@ -7,6 +7,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isSelectionRejectedByFeatureScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { Role } from '@open-mercato/core/modules/auth/data/entities'
@@ -43,11 +44,11 @@ function normalizeOrganizationId(value: unknown): string | null {
 }
 
 function assertValidCommandOrganizationSelection(
-  scope: { selectionRejected?: boolean } | null | undefined,
+  scope: OrganizationScope | null | undefined,
   translate: (key: string, fallback?: string) => string,
 ): void {
   if (!scope?.selectionRejected) return
-  if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope as never)) {
+  if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
     throw new CrudHttpError(403, {
       error: translate('api.errors.forbidden', 'Forbidden'),
     })
@@ -173,6 +174,10 @@ export const deleteApiKeyCommand: CommandHandler<DeleteApiKeyInput, { id: string
     const em = ctx.transactionalEm ?? ctx.container.resolve('em') as EntityManager
     const isSuperAdmin = await resolveIsSuperAdmin(ctx)
     const allowedOrganizationIds = ctx.organizationScope ? ctx.organizationScope.allowedIds : []
+    const normalizedAllowedIds = Array.isArray(allowedOrganizationIds)
+      ? allowedOrganizationIds.map((id) => id.trim().toLowerCase())
+      : allowedOrganizationIds
+    const normalizedTenantId = tenantId.trim().toLowerCase()
     const emptyScope = !isSuperAdmin && isExplicitlyEmptyOrganizationScope(ctx.organizationScope)
     let rbac: RbacService | undefined
     try {
@@ -185,11 +190,11 @@ export const deleteApiKeyCommand: CommandHandler<DeleteApiKeyInput, { id: string
       authorize: (record) => {
         if (
           emptyScope
-          || record.tenantId !== tenantId
+          || record.tenantId?.trim().toLowerCase() !== normalizedTenantId
           || !isOrganizationAccessAllowed({
             isSuperAdmin,
-            allowedOrganizationIds,
-            targetOrganizationId: record.organizationId ?? null,
+            allowedOrganizationIds: normalizedAllowedIds,
+            targetOrganizationId: normalizeOrganizationId(record.organizationId),
           })
         ) {
           throw new CrudHttpError(404, {

@@ -273,16 +273,19 @@ const crud = makeCrudRoute<
       })
 
       let organizationConstraint: { organizationId: string | { $in: string[] } } | null = null
+      const allowedIdSet = Array.isArray(scope?.allowedIds)
+        ? new Set(scope.allowedIds.map((id) => id.trim().toLowerCase()))
+        : null
       if (rawOrganizationIds?.length) {
-        const effectiveOrganizationIds = !isSuperAdmin && Array.isArray(scope?.allowedIds)
-          ? rawOrganizationIds.filter((id) => scope.allowedIds!.includes(id))
+        const effectiveOrganizationIds = !isSuperAdmin && allowedIdSet
+          ? rawOrganizationIds.filter((id) => allowedIdSet.has(id.trim().toLowerCase()))
           : rawOrganizationIds
         if (effectiveOrganizationIds.length === 0) {
           throw json({ items: [], total: 0, page, pageSize, totalPages: 0 })
         }
         organizationConstraint = { organizationId: { $in: effectiveOrganizationIds } }
-      } else if (!isSuperAdmin && Array.isArray(scope?.allowedIds)) {
-        const selectedId = scope.selectedId && scope.allowedIds.includes(scope.selectedId)
+      } else if (!isSuperAdmin && allowedIdSet && Array.isArray(scope?.allowedIds)) {
+        const selectedId = scope.selectedId && allowedIdSet.has(scope.selectedId.trim().toLowerCase())
           ? scope.selectedId
           : null
         const effectiveOrganizationIds = selectedId ? [selectedId] : scope.allowedIds
@@ -396,6 +399,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Tenant context missing', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden by organization scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     POST: {
@@ -418,6 +422,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 400, description: 'Invalid payload or missing tenant context', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Organization outside allowed scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     DELETE: {
@@ -435,6 +440,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Organization outside allowed scope', schema: errorSchema },
         { status: 404, description: 'Key not found within scope', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
   },
