@@ -1752,6 +1752,7 @@
   "staff.time_tracking.reports.errors.projectsRequired": "Pick at least one project for this report.",
   "staff.time_tracking.reports.errors.reasonRequired": "An unlock reason is required.",
   "staff.time_tracking.reports.errors.referenceConflict": "Could not allocate a report number right now. Try again.",
+  "staff.time_tracking.reports.errors.runningTimer": "Cannot close this report while a timer is still running for an included entry. Stop the timer first.",
   "staff.time_tracking.reports.errors.unlockFailed": "Could not unlock this report.",
   "staff.time_tracking.reports.errors.unsupportedFormat": "Supported export formats are pdf, csv and xlsx.",
   "staff.time_tracking.reports.export.billable": "Billable",
