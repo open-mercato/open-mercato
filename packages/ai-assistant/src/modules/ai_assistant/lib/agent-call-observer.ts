@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type {
   LanguageModel,
   LanguageModelCallEndEvent,
@@ -76,6 +76,207 @@ function readNumber(source: unknown, key: string): number | undefined {
   if (!isRecord(source)) return undefined
   const value = source[key]
   return typeof value === 'number' ? value : undefined
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/
+const URL_SCHEME_RE = /^(https?|file|blob|s3|gs):\/\//i
+
+function parseDataUri(
+  source: string,
+): { mediaType: string | null; isBase64: boolean; payload: string } | null {
+  if (!source.slice(0, 5).toLowerCase().startsWith('data:')) return null
+  const commaIdx = source.indexOf(',')
+  if (commaIdx < 0) return null
+  const header = source.slice(5, commaIdx)
+  const payload = source.slice(commaIdx + 1)
+  const tokens = header.split(';').map((token) => token.trim()).filter((token) => token.length > 0)
+  let isBase64 = false
+  if (tokens.length > 0 && tokens[tokens.length - 1].toLowerCase() === 'base64') {
+    isBase64 = true
+    tokens.pop()
+  }
+  const firstToken = tokens[0]
+  const mediaType = firstToken && !firstToken.includes('=') ? firstToken : null
+  return { mediaType, isBase64, payload }
+}
+
+function decodeDataUriPayload(payload: string, isBase64: boolean): Buffer {
+  if (isBase64) return Buffer.from(payload, 'base64')
+  try {
+    return Buffer.from(decodeURIComponent(payload), 'utf8')
+  } catch {
+    return Buffer.from(payload, 'utf8')
+  }
+}
+
+export type ObservedFilePartSummary = {
+  type: 'file'
+  mediaType: string | null
+  bytes: number
+  sha256: string
+}
+
+function sha256OfBytes(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+function canonicalJsonForHash(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map((item) => canonicalJsonForHash(item)).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJsonForHash(entryValue)}`).join(',')}}`
+}
+
+function isAlreadySummarizedFilePart(part: Record<string, unknown>): boolean {
+  return (
+    part.type === 'file' &&
+    (part.mediaType === null || typeof part.mediaType === 'string') &&
+    typeof part.bytes === 'number' &&
+    Number.isFinite(part.bytes) &&
+    part.bytes >= 0 &&
+    typeof part.sha256 === 'string' &&
+    SHA256_HEX_RE.test(part.sha256) &&
+    !('data' in part) &&
+    !('image' in part) &&
+    !('url' in part) &&
+    !('text' in part) &&
+    !('reference' in part)
+  )
+}
+
+function summarizeRawFileData(
+  source: unknown,
+  mediaTypeHint: string | null,
+): ObservedFilePartSummary {
+  if (source instanceof Uint8Array) {
+    return { type: 'file', mediaType: mediaTypeHint, bytes: source.byteLength, sha256: sha256OfBytes(source) }
+  }
+  if (source instanceof ArrayBuffer) {
+    const view = new Uint8Array(source)
+    return { type: 'file', mediaType: mediaTypeHint, bytes: view.byteLength, sha256: sha256OfBytes(view) }
+  }
+  if (ArrayBuffer.isView(source)) {
+    const view = new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
+    return { type: 'file', mediaType: mediaTypeHint, bytes: view.byteLength, sha256: sha256OfBytes(view) }
+  }
+  if (source instanceof URL) {
+    const href = source.href
+    const parsedData = parseDataUri(href)
+    if (parsedData) {
+      const bytes = decodeDataUriPayload(parsedData.payload, parsedData.isBase64)
+      return {
+        type: 'file',
+        mediaType: mediaTypeHint ?? parsedData.mediaType,
+        bytes: bytes.byteLength,
+        sha256: sha256OfBytes(bytes),
+      }
+    }
+    const bytes = Buffer.from(href, 'utf8')
+    return { type: 'file', mediaType: mediaTypeHint, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
+  }
+  if (typeof source === 'string') {
+    const dataUri = parseDataUri(source)
+    if (dataUri) {
+      const resolvedMediaType = mediaTypeHint ?? dataUri.mediaType
+      const bytes = decodeDataUriPayload(dataUri.payload, dataUri.isBase64)
+      return { type: 'file', mediaType: resolvedMediaType, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
+    }
+    if (URL_SCHEME_RE.test(source)) {
+      const bytes = Buffer.from(source, 'utf8')
+      return { type: 'file', mediaType: mediaTypeHint, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
+    }
+    // Base64-encoded payload (standard AI SDK DataContent string)
+    const bytes = Buffer.from(source, 'base64')
+    return { type: 'file', mediaType: mediaTypeHint, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
+  }
+  if (isRecord(source)) {
+    // AI SDK v7 FileData discriminated union shapes
+    if (source.type === 'data' && 'data' in source) {
+      return summarizeRawFileData(source.data, mediaTypeHint)
+    }
+    if (source.type === 'url' && 'url' in source) {
+      const urlVal = source.url
+      const href = urlVal instanceof URL ? urlVal.href : String(urlVal ?? '')
+      if (parseDataUri(href)) {
+        return summarizeRawFileData(href, mediaTypeHint)
+      }
+      const bytes = Buffer.from(href, 'utf8')
+      return { type: 'file', mediaType: mediaTypeHint, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
+    }
+    if (source.type === 'text' && 'text' in source) {
+      const bytes = Buffer.from(String(source.text ?? ''), 'utf8')
+      return { type: 'file', mediaType: mediaTypeHint, bytes: bytes.byteLength, sha256: sha256OfBytes(bytes) }
+    }
+    if (source.type === 'reference' && 'reference' in source) {
+      const canonical = canonicalJsonForHash(source.reference)
+      return { type: 'file', mediaType: mediaTypeHint, bytes: 0, sha256: sha256OfBytes(Buffer.from(canonical, 'utf8')) }
+    }
+    // Bare ProviderReference object (e.g. { fileId: '...' })
+    const canonical = canonicalJsonForHash(source)
+    return { type: 'file', mediaType: mediaTypeHint, bytes: 0, sha256: sha256OfBytes(Buffer.from(canonical, 'utf8')) }
+  }
+  const empty = new Uint8Array(0)
+  return { type: 'file', mediaType: mediaTypeHint, bytes: 0, sha256: sha256OfBytes(empty) }
+}
+
+export function summarizeObservedPart(part: unknown): unknown {
+  if (!isRecord(part)) return part
+  if (part.type !== 'file' && part.type !== 'image') return part
+  if (isAlreadySummarizedFilePart(part)) {
+    return {
+      type: 'file',
+      mediaType: typeof part.mediaType === 'string' ? part.mediaType : null,
+      bytes: part.bytes as number,
+      sha256: part.sha256 as string,
+    }
+  }
+  const mediaType =
+    typeof part.mediaType === 'string' && part.mediaType.trim().length > 0
+      ? part.mediaType
+      : typeof part.mimeType === 'string' && part.mimeType.trim().length > 0
+        ? part.mimeType
+        : null
+  if ('data' in part && part.data !== undefined) {
+    return summarizeRawFileData(part.data, mediaType)
+  }
+  if ('image' in part && part.image !== undefined) {
+    return summarizeRawFileData(part.image, mediaType)
+  }
+  if ('url' in part && part.url !== undefined) {
+    return summarizeRawFileData({ type: 'url', url: part.url }, mediaType)
+  }
+  if ('text' in part && part.text !== undefined) {
+    return summarizeRawFileData({ type: 'text', text: part.text }, mediaType)
+  }
+  if ('reference' in part && part.reference !== undefined) {
+    return summarizeRawFileData({ type: 'reference', reference: part.reference }, mediaType)
+  }
+  return summarizeRawFileData(undefined, mediaType)
+}
+
+export function summarizeObservedMessages(messages: readonly unknown[]): unknown[] {
+  return messages.map((message) => {
+    if (!isRecord(message)) return message
+    let changed = false
+    const copy: Record<string, unknown> = { ...message }
+    if (Array.isArray(message.content)) {
+      copy.content = message.content.map((part) => {
+        const summarized = summarizeObservedPart(part)
+        if (summarized !== part) changed = true
+        return summarized
+      })
+    }
+    if (Array.isArray(message.parts)) {
+      copy.parts = message.parts.map((part) => {
+        const summarized = summarizeObservedPart(part)
+        if (summarized !== part) changed = true
+        return summarized
+      })
+    }
+    return changed ? copy : message
+  })
 }
 
 export function cloneForObserver<TValue>(value: TValue): TValue {
@@ -160,7 +361,7 @@ export function toModelCallStartEvent(
     provider: event.provider,
     modelId: event.modelId,
     system: instructionsToSystem(event.instructions),
-    messages: cloneForObserver([...event.messages]),
+    messages: cloneForObserver(summarizeObservedMessages(event.messages)),
     tools: event.tools === undefined ? undefined : cloneForObserver(event.tools.map((definition) => ({ ...definition }))),
     responseFormat: context.responseFormat === undefined ? undefined : cloneForObserver(context.responseFormat),
     callSettings,
@@ -329,7 +530,7 @@ export function createSynthesizedModelCall(
             provider: context.provider,
             modelId: context.modelId,
             system: lightweight ? undefined : context.system,
-            messages: lightweight ? [] : cloneForObserver([...context.messages]),
+            messages: lightweight ? [] : cloneForObserver(summarizeObservedMessages(context.messages)),
             tools: undefined,
             responseFormat: lightweight ? undefined : cloneForObserver(context.responseFormat),
             callSettings: cloneForObserver(context.callSettings),

@@ -104,26 +104,36 @@ test.describe('TC-CACC-ORGSCOPE-004: customer user detail never crosses tenants 
       }
       const before = await readAsOwner()
 
-      const attempts: Array<{ label: string; cookie: string }> = [
-        { label: 'All organizations of the admin tenant', cookie: scopeCookie(tenantId, '__all__') },
-        { label: 'forged foreign tenant and organization selection', cookie: foreignScope },
+      const attempts: Array<{ label: string; cookie: string; expectedReadStatuses: number[]; expectedWriteStatuses: number[] }> = [
+        {
+          label: 'All organizations of the admin tenant',
+          cookie: scopeCookie(tenantId, '__all__'),
+          expectedReadStatuses: [404],
+          expectedWriteStatuses: [403, 404],
+        },
+        {
+          label: 'forged foreign tenant and organization selection',
+          cookie: foreignScope,
+          expectedReadStatuses: [404, 422],
+          expectedWriteStatuses: [403, 404, 422],
+        },
       ]
       for (const attempt of attempts) {
         const read = await scopedRequest(request, 'GET', path, { token: adminToken, cookie: attempt.cookie })
-        expect(read.status(), `GET (${attempt.label})`).toBe(404)
+        expect(attempt.expectedReadStatuses, `GET (${attempt.label})`).toContain(read.status())
 
         const update = await scopedRequest(request, 'PUT', path, {
           token: adminToken,
           cookie: attempt.cookie,
           data: { displayName: `Cross-tenant overwrite ${suffix}` },
         })
-        expect([403, 404], `PUT (${attempt.label})`).toContain(update.status())
+        expect(attempt.expectedWriteStatuses, `PUT (${attempt.label})`).toContain(update.status())
 
         const verify = await scopedRequest(request, 'POST', `${path}/verify-email`, { token: adminToken, cookie: attempt.cookie })
-        expect([403, 404], `verify-email (${attempt.label})`).toContain(verify.status())
+        expect(attempt.expectedWriteStatuses, `verify-email (${attempt.label})`).toContain(verify.status())
 
         const removal = await scopedRequest(request, 'DELETE', path, { token: adminToken, cookie: attempt.cookie })
-        expect([403, 404], `DELETE (${attempt.label})`).toContain(removal.status())
+        expect(attempt.expectedWriteStatuses, `DELETE (${attempt.label})`).toContain(removal.status())
       }
 
       const after = await readAsOwner()

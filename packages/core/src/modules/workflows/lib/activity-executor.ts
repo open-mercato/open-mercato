@@ -62,6 +62,15 @@ import {
   isDryRunRefusal,
 } from './dry-run'
 import {
+  getActiveWorkflowApiMockContext,
+  recordWorkflowApiCallFixture,
+  redactWorkflowApiUrl,
+  resolveActiveWorkflowApiMockCall,
+  WorkflowApiMockError,
+  type WorkflowApiCallDescriptor,
+  type WorkflowApiMockResolution,
+} from './api-mock-context'
+import {
   resolveConcreteCallApiUrl,
   resolveTemplatedCallApiUrl,
   type CallApiEndpointResolution,
@@ -79,10 +88,15 @@ import {
   WORKFLOW_ACTIVITIES_QUEUE_NAME,
   WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
 } from './activity-queue-types'
+import {
+  resolveWorkflowActivitiesConcurrency,
+  resolveWorkflowInvokeAgentConcurrency,
+} from './worker-concurrency'
 import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
+import { createStepProgressReporter, type StepProgressReporter } from './step-progress'
 import {
   assertInProcessWaitDelay,
   calculateWaitDelayMs,
@@ -272,6 +286,9 @@ export interface ActivityContext {
   // Async activities enforce strict mode at enqueue-time, so the worker-side
   // context deliberately leaves this unset.
   interpolationMode?: WorkflowInterpolationMode
+  // Bound by EXECUTE_FUNCTION only, when the activity runs against a step
+  // attempt: report a sub-status and/or a run-log message (lib/step-progress.ts).
+  reportProgress?: StepProgressReporter
 }
 
 type RbacFeatureResolver = {
@@ -395,7 +412,7 @@ export function getActivityQueue(): Queue<WorkflowActivityJob> {
   if (!activityQueue) {
     activityQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_ACTIVITIES_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5') },
+      { concurrency: resolveWorkflowActivitiesConcurrency() },
     )
   }
 
@@ -413,7 +430,7 @@ function getInvokeAgentQueue(): Queue<WorkflowActivityJob> {
   if (!invokeAgentQueue) {
     invokeAgentQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY || '5', 10) },
+      { concurrency: resolveWorkflowInvokeAgentConcurrency() },
     )
   }
 
@@ -1041,6 +1058,35 @@ async function executeActivityByType(
   // webhook fetch and the agent bridge — which is what makes "no effector runs"
   // a property of a single branch rather than a checklist.
   if (isDryRunInstance(context.workflowInstance)) {
+    const activeApiMockContext =
+      activity.activityType === 'CALL_API' ? getActiveWorkflowApiMockContext() : null
+    if (
+      activity.activityType === 'CALL_API' &&
+      activeApiMockContext &&
+      (activeApiMockContext.mode === 'mock' || activeApiMockContext.mode === 'replay')
+    ) {
+      throwIfAborted(signal)
+      const simulated = await executeCallApiWithActiveMockContext(
+        interpolatedConfig,
+        context,
+        { activityId: activity.activityId, isDryRun: true },
+      )
+      await logWorkflowEvent(em, {
+        workflowInstanceId: context.workflowInstance.id,
+        stepInstanceId: context.stepInstanceId,
+        eventType: DRY_RUN_EVENT_TYPES.activitySimulated,
+        eventData: {
+          activityId: activity.activityId,
+          activityName: activity.activityName,
+          activityType: activity.activityType,
+          output: simulated ?? null,
+        },
+        tenantId: context.workflowInstance.tenantId,
+        organizationId: context.workflowInstance.organizationId,
+      })
+      return simulated
+    }
+
     if (entry.mock === 'refuse' || entry.mock === undefined) {
       const refusal = new WorkflowDryRunRefusalError(
         activity.activityType,
@@ -1092,6 +1138,7 @@ async function executeActivityByType(
     container,
     signal,
     timeoutMs: resolveActivityTimeoutMs(activity),
+    activityId: activity.activityId,
   })
 }
 
@@ -1716,6 +1763,22 @@ export async function executeCallWebhook(
   }, deps.timeoutMs && deps.timeoutMs > 0 ? deps.timeoutMs : WEBHOOK_TIMEOUT_MS)
 }
 
+function withStepProgressReporter(context: ActivityContext, em?: EntityManager): ActivityContext {
+  if (!em || !context.stepInstanceId || context.reportProgress) return context
+  const instance = context.workflowInstance
+  if (!instance?.id || !instance.tenantId || !instance.organizationId) return context
+  return {
+    ...context,
+    reportProgress: createStepProgressReporter(em, {
+      instanceId: instance.id,
+      stepInstanceId: context.stepInstanceId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+      userId: context.userId ?? null,
+    }),
+  }
+}
+
 /**
  * EXECUTE_FUNCTION activity handler
  *
@@ -1727,7 +1790,8 @@ export async function executeFunction(
   config: any,
   context: ActivityContext,
   container: AwilixContainer,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  em?: EntityManager
 ): Promise<any> {
   const { functionName, args = {} } = config
 
@@ -1749,8 +1813,9 @@ export async function executeFunction(
 
     // Call function with args, context, and optional abort signal (additive —
     // existing two-arg functions ignore the third parameter).
+    const functionContext = withStepProgressReporter(context, em)
     const result = await raceAbortable(
-      Promise.resolve(fn(args, context, signal)),
+      Promise.resolve(fn(args, functionContext, signal)),
       signal
     )
     throwIfAborted(signal)
@@ -1914,7 +1979,9 @@ export async function executeInvokeAgent(
   }
   const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
   const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
-    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    ? Object.fromEntries(
+        Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__') || key === '__files'),
+      )
     : input
 
   // The Review section is resolved HERE, against the context the step ran with,
@@ -2008,15 +2075,13 @@ export async function executeInvokeAgent(
 
   // Run the agent OUTSIDE the workflow transaction. Previously the agent ran
   // inline here, on the workflow's transactional EM: a failing statement aborted
-  // the whole workflow transaction ("current transaction is aborted, …") and,
-  // for cross-process OpenCode agents, the per-run api_key / session rows were
-  // written into the still-open transaction so the separate mcp:serve-http
-  // process could not see them to authenticate submit_outcome. Instead we enqueue
-  // a dedicated job and PARK the step on the proposal-ready signal: the
-  // workflow-invoke-agent worker runs the agent on its own connection (committed,
-  // cross-process visible) and resumes the parked step via sendSignal. user_task
-  // outcomes stay parked until agent_orchestrator's human dispose fires the same
-  // signal — identical to the prior park behavior.
+  // the whole workflow transaction ("current transaction is aborted, …") and
+  // long-running/external agents held the workflow transaction open. Instead we
+  // enqueue a dedicated job and PARK the step on the proposal-ready signal: the
+  // workflow-invoke-agent worker runs the agent on its own connection and
+  // resumes the parked step via sendSignal. user_task outcomes stay parked until
+  // agent_orchestrator's human dispose fires the same signal — identical to the
+  // prior park behavior.
   const queue = getInvokeAgentQueue()
   const job: WorkflowActivityJobInvokeAgent = {
     kind: 'invoke_agent',
@@ -2166,6 +2231,141 @@ async function readBoundedCallApiResponseText(
   return null
 }
 
+function resolveCallApiStepId(context: ActivityContext): string | undefined {
+  const stepContextStepId = context.stepContext?.stepId
+  if (typeof stepContextStepId === 'string' && stepContextStepId.length > 0) {
+    return stepContextStepId
+  }
+  const currentStepId = context.workflowInstance?.currentStepId
+  return typeof currentStepId === 'string' && currentStepId.length > 0 ? currentStepId : undefined
+}
+
+async function prepareCallApiInvocation(
+  config: unknown,
+  context: ActivityContext,
+  activityId?: string,
+): Promise<{
+  method: string
+  sanitizedUserHeaders: Record<string, string>
+  body: unknown
+  validateTenantMatch: boolean
+  requestUrl: URL
+  descriptor: WorkflowApiCallDescriptor
+}> {
+  const rawConfig: Record<string, unknown> =
+    config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
+  const rawEndpoint = rawConfig.endpoint
+  if (typeof rawEndpoint !== 'string' || !rawEndpoint) {
+    throw new Error('CALL_API requires "endpoint" field')
+  }
+
+  const { endpoint: _ignoredRawEndpoint, ...restRawConfig } = rawConfig
+  const interpolatedConfig = interpolateActivityConfig(restRawConfig, context, 'CALL_API')
+
+  const {
+    method = 'GET',
+    headers = {},
+    body,
+    validateTenantMatch = true,
+  } = interpolatedConfig
+
+  const normalizedMethod = typeof method === 'string' && method.trim().length > 0 ? method : 'GET'
+  const sanitizedUserHeaders = sanitizeCallApiHeaders(headers)
+  const requestUrl = await resolveCallApiEndpointTemplate(rawEndpoint, context)
+  const stepId = resolveCallApiStepId(context)
+
+  return {
+    method: normalizedMethod,
+    sanitizedUserHeaders,
+    body,
+    validateTenantMatch: Boolean(validateTenantMatch),
+    requestUrl,
+    descriptor: {
+      method: normalizedMethod,
+      url: requestUrl.href,
+      headers: sanitizedUserHeaders,
+      body,
+      stepId,
+      activityId,
+    },
+  }
+}
+
+function applyWorkflowApiMockResolution(
+  resolution: WorkflowApiMockResolution,
+  params: {
+    requestUrl: URL
+    validateTenantMatch: boolean
+    workflowInstance: WorkflowInstance
+    method: string
+    stepId?: string
+    activityId?: string
+  },
+): Record<string, unknown> {
+  if (resolution.kind === 'error') {
+    throw new WorkflowApiMockError({
+      code: 'workflow_api_mock_error',
+      message: resolution.error.message,
+      method: params.method,
+      url: redactWorkflowApiUrl(params.requestUrl.href),
+      stepId: params.stepId,
+      activityId: params.activityId,
+      retriable: resolution.error.retriable,
+    })
+  }
+
+  const { status, statusText, headers, body } = resolution.response
+  if (status < 200 || status >= 300) {
+    classifyAndThrowError(status, body, params.requestUrl.href)
+  }
+
+  if (params.validateTenantMatch && body && typeof body === 'object') {
+    const responseTenantId = (body as { tenantId?: unknown }).tenantId
+    if (responseTenantId && responseTenantId !== params.workflowInstance.tenantId) {
+      throw new CallApiRefusalError(
+        `Tenant ID mismatch: workflow expects ${params.workflowInstance.tenantId} but API returned ${String(responseTenantId)}`,
+      )
+    }
+  }
+
+  return {
+    status,
+    statusText,
+    headers,
+    body,
+    authenticated: true,
+    tenantId: params.workflowInstance.tenantId,
+    organizationId: params.workflowInstance.organizationId,
+  }
+}
+
+/**
+ * Resolve a `CALL_API` activity strictly against an active `mock` or `replay`
+ * context without minting credentials or touching the network. Used by dry-run
+ * execution and the `test-step` route when inline API mocks are provided.
+ */
+export async function executeCallApiWithActiveMockContext(
+  config: unknown,
+  context: ActivityContext,
+  options?: { activityId?: string; isDryRun?: boolean },
+): Promise<Record<string, unknown>> {
+  const prepared = await prepareCallApiInvocation(config, context, options?.activityId)
+  const decision = resolveActiveWorkflowApiMockCall(prepared.descriptor, {
+    isDryRun: options?.isDryRun ?? true,
+  })
+  if (decision.kind !== 'mocked') {
+    throw new WorkflowDryRunRefusalError('CALL_API', 'refused')
+  }
+  return applyWorkflowApiMockResolution(decision.resolution, {
+    requestUrl: prepared.requestUrl,
+    validateTenantMatch: prepared.validateTenantMatch,
+    workflowInstance: context.workflowInstance,
+    method: prepared.method,
+    stepId: prepared.descriptor.stepId,
+    activityId: options?.activityId,
+  })
+}
+
 /**
  * CALL_API activity handler
  *
@@ -2184,34 +2384,42 @@ export async function executeCallApi(
   context: ActivityContext,
   container: AwilixContainer,
   signal?: AbortSignal,
-  options?: { timeoutMs?: number },
+  options?: { timeoutMs?: number; activityId?: string },
 ): Promise<any> {
   assertTrustedEventTriggerIdentity(context.workflowInstance)
 
-  // 1. Validate raw endpoint presence, then interpolate non-endpoint fields once
-  //    and resolve/encode the endpoint template with traversal guards (#13908).
-  const rawConfig: Record<string, unknown> =
-    config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
-  const rawEndpoint = rawConfig.endpoint
-  if (typeof rawEndpoint !== 'string' || !rawEndpoint) {
-    throw new Error('CALL_API requires "endpoint" field')
-  }
-
-  const { endpoint: _ignoredRawEndpoint, ...restRawConfig } = rawConfig
-  const interpolatedConfig = interpolateActivityConfig(restRawConfig, context, 'CALL_API')
-
+  // 1 & 2. Validate raw endpoint presence, interpolate non-endpoint fields once,
+  //        sanitize custom headers, and resolve/encode the endpoint template with
+  //        traversal & SSRF guards (#13908).
+  const prepared = await prepareCallApiInvocation(config, context, options?.activityId)
   const {
-    method = 'GET',
-    headers = {},
+    method,
+    sanitizedUserHeaders,
     body,
-    validateTenantMatch = true,
-  } = interpolatedConfig
+    validateTenantMatch,
+    requestUrl,
+    descriptor,
+  } = prepared
 
-  // Validate and sanitize custom headers before issuing credentials
-  const sanitizedUserHeaders = sanitizeCallApiHeaders(headers)
-
-  // 2. Interpolate endpoint safely and build full URL (prepend APP_URL for relative paths)
-  const requestUrl = await resolveCallApiEndpointTemplate(rawEndpoint, context)
+  // 2b. Consult an active AsyncLocalStorage mock/record-replay context before
+  //     minting credentials or issuing any outbound HTTP request.
+  throwIfAborted(signal)
+  const isDryRun = isDryRunInstance(context.workflowInstance)
+  const mockDecision = resolveActiveWorkflowApiMockCall(descriptor, { isDryRun })
+  if (mockDecision.kind === 'mocked') {
+    return applyWorkflowApiMockResolution(mockDecision.resolution, {
+      requestUrl,
+      validateTenantMatch,
+      workflowInstance: context.workflowInstance,
+      method,
+      stepId: descriptor.stepId,
+      activityId: options?.activityId,
+    })
+  }
+  if (mockDecision.kind === 'record' && isDryRun) {
+    throw new WorkflowDryRunRefusalError('CALL_API', 'refused')
+  }
+  const recordOccurrence = mockDecision.kind === 'record' ? mockDecision.occurrence : null
 
   // 3. Soft-resolve the API Keys-owned one-time credential issuer from the active container.
   //    A missing registration takes the translated API Keys-unavailable refusal; a present
@@ -2271,6 +2479,10 @@ export async function executeCallApi(
         'X-Organization-Id': context.workflowInstance.organizationId,
         'X-Workflow-Instance-Id': context.workflowInstance.id,
       }
+      const recordDescriptor: WorkflowApiCallDescriptor = {
+        ...descriptor,
+        headers: requestHeaders,
+      }
 
       return await executeWithTimeout(async (deadlineSignal) => {
         const effectiveSignal = signal
@@ -2279,6 +2491,7 @@ export async function executeCallApi(
         throwIfAborted(effectiveSignal)
 
         let response: Response | undefined
+        let fixtureRecorded = false
         try {
           const guarded = await fetchCallApiWithGuardedRedirects(requestUrl, {
             method,
@@ -2326,6 +2539,20 @@ export async function executeCallApi(
             }
           }
 
+          if (recordOccurrence !== null) {
+            recordWorkflowApiCallFixture(
+              recordDescriptor,
+              recordOccurrence,
+              {
+                status: response.status,
+                statusText: response.statusText,
+                headers: response.headers,
+                body: responseBody,
+              },
+            )
+            fixtureRecorded = true
+          }
+
           // Check for HTTP errors and classify
           if (!response.ok) {
             classifyAndThrowError(response.status, responseBody, responseUrl.href)
@@ -2350,6 +2577,17 @@ export async function executeCallApi(
             tenantId: context.workflowInstance.tenantId,
             organizationId: context.workflowInstance.organizationId,
           }
+        } catch (error) {
+          if (recordOccurrence !== null && !fixtureRecorded) {
+            recordWorkflowApiCallFixture(recordDescriptor, recordOccurrence, {
+              error: {
+                message: error instanceof Error ? error.message : String(error),
+                ...((error as { retriable?: unknown })?.retriable === true ? { retriable: true } : {}),
+              },
+            })
+            fixtureRecorded = true
+          }
+          throw error
         } finally {
           void response?.body?.cancel().catch(() => undefined)
         }

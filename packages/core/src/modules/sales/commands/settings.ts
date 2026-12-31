@@ -184,16 +184,13 @@ async function replayQuoteValidity(
 
 const saveQuoteValiditySettingsCommand: CommandHandler<QuoteValiditySettingsSaveInput, QuoteValiditySaveResult> = {
   id: 'sales.settings.quote_validity.save',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   atomicReplay: true,
   async authorizeReplay({ logEntry, ctx }) {
     const scope = quoteValidityReplayScopeSchema.parse(logEntry)
+    if (ctx.systemActor === true && !ctx.auth) return
     ensureTenantScope(ctx, scope.tenantId)
     ensureOrganizationScope(ctx, scope.organizationId)
-    const rbac = ctx.container.resolve('rbacService') as RbacService
-    if (!ctx.auth?.sub || !(await rbac.userHasAllFeatures(ctx.auth.sub, ['sales.settings.manage'], scope))) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(403, { error: translate('sales.documents.errors.forbidden', 'Forbidden') })
-    }
   },
   async execute(rawInput, ctx) {
     const input = quoteValiditySettingsSaveSchema.parse(rawInput)

@@ -11,7 +11,6 @@ import { register } from '../../di'
 jest.mock('../tool-registry', () => ({ toolRegistry: {} }))
 jest.mock('../moderation', () => ({ createModerationService: jest.fn() }))
 jest.mock('../decision-model-service', () => ({ createDecisionModelService: jest.fn() }))
-jest.mock('../opencode-client', () => ({ createOpenCodeClient: jest.fn() }))
 jest.mock('../../data/entities', () => ({
   AiAgentRun: class {},
   AiAgentRunStep: class {},

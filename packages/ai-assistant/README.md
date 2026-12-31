@@ -4,24 +4,18 @@ AI-powered chat and tool execution for Open Mercato, using MCP (Model Context Pr
 
 ## What This Module Does
 
-- **AI Chat Interface**: Dockable chat panel (`Cmd+J`) for natural language interaction
-- **MCP Server**: Exposes platform tools to AI agents via Model Context Protocol
-- **API Discovery**: Meta-tools (`api_discover`, `api_execute`, `api_schema`) for dynamic API access
-- **OpenCode Integration**: Go-based AI backend for processing requests and executing tools
-- **Typed Agent Framework** *(new — 2026-04-18)*: `AiAgentDefinition` + `defineAiTool()`, generated `ai-agents.generated.ts` discovery, dispatcher route `POST /api/ai_assistant/ai/chat?agent=<module>.<agent>`, AI SDK helpers (`createAiAgentTransport`, `runAiAgentText`, `runAiAgentObject`), attachment bridge, and tool packs for customers + catalog — see the spec at [`.ai/specs/implemented/2026-04-11-unified-ai-tooling-and-subagents.md`](../../.ai/specs/implemented/2026-04-11-unified-ai-tooling-and-subagents.md)
-- **Mutation Approval Gate (D16)** *(new — 2026-04-18)*: additive `ai_pending_actions` table, `prepareMutation` runtime wrapper, three pending-action routes (`GET` / `confirm` / `cancel`), four new UI parts (`mutation-preview-card`, `field-diff-card`, `confirmation-card`, `mutation-result-card`), typed `ai.action.{confirmed,cancelled,expired}` events, and a cleanup worker for expired approvals — see the **Upgrading / Operator rollout notes** section in [`AGENTS.md`](./AGENTS.md)
+- **Typed Agent Framework**: `AiAgentDefinition` + `defineAiTool()`, generated `ai-agents.generated.ts` discovery, dispatcher routes `POST /api/ai_assistant/ai/chat?agent=<module>.<agent>` and `POST /api/ai_assistant/ai/run-object`, AI SDK helpers (`createAiAgentTransport`, `runAiAgentText`, `runAiAgentObject`), attachment bridge, global AI launcher (`Cmd/Ctrl+L` via `@open-mercato/ui/ai`), and module tool packs
+- **Mutation Approval Gate (D16)**: additive `ai_pending_actions` table, `prepareMutation` runtime wrapper, pending-action routes (`GET` / `confirm` / `cancel`), UI approval cards (`mutation-preview-card`, `field-diff-card`, `confirmation-card`, `mutation-result-card`), typed `ai.action.{confirmed,cancelled,expired}` events, and a cleanup worker for expired approvals — see the **Upgrading / Operator rollout notes** section in [`AGENTS.md`](./AGENTS.md)
 - **Playground + Settings**: `/backend/config/ai-assistant/playground` (agent picker + debug + object-mode) and `/backend/config/ai-assistant/agents` (versioned prompt overrides + feature-gated `mutationPolicy`)
-
-Both stacks coexist: OpenCode Code Mode keeps powering the Command Palette and `/api/chat` unchanged; the new typed framework adds focused, mutation-capable agents alongside it.
+- **MCP Server & Code Mode**: Exposes platform tools and Code Mode (`search` + `execute`) to external MCP clients (Claude Code, Cursor, custom integrations) via Model Context Protocol
 
 ## Quick Start
 
 ### Prerequisites
 
 - Node.js 24+
-- Docker (for OpenCode)
-- An LLM API key (Anthropic, OpenAI, or Google)
-- An Open Mercato API key (created via Backend > Settings > API Keys)
+- An LLM API key (Anthropic, OpenAI, Google, or any registered OpenAI-compatible provider)
+- An Open Mercato API key (created via Backend > Settings > API Keys) — needed for external MCP clients
 
 ### Step 1: Configure LLM Provider
 
@@ -31,15 +25,15 @@ Add your LLM provider configuration to `.env`. You need both the provider select
 # Choose ONE provider and set BOTH values
 
 # Option A: Anthropic
-OPENCODE_PROVIDER=anthropic
+OM_AI_PROVIDER=anthropic
 ANTHROPIC_API_KEY=sk-ant-api03-...
 
 # Option B: OpenAI
-# OPENCODE_PROVIDER=openai
+# OM_AI_PROVIDER=openai
 # OPENAI_API_KEY=sk-...
 
 # Option C: Google
-# OPENCODE_PROVIDER=google
+# OM_AI_PROVIDER=google
 # GOOGLE_GENERATIVE_AI_API_KEY=AIza...
 ```
 
@@ -79,31 +73,28 @@ The `x-api-key` should be an Open Mercato API key created in the backend admin (
 
 ### Step 4: Start Services
 
-The default hybrid dev mode needs just two commands — `yarn infra:up` starts OpenCode plus the infrastructure containers, and `yarn dev` runs the app **and** the MCP server on the host (provisioning the MCP API key into `.mercato/mcp-shared/mcp-api-key` automatically):
+The default hybrid dev mode needs just two commands — `yarn infra:up` starts the infrastructure containers (PostgreSQL, Redis, Meilisearch), and `yarn dev` runs the app **and** the MCP server on the host (provisioning the MCP API key into `.mercato/mcp-shared/mcp-api-key` automatically):
 
 ```bash
 yarn infra:up
 yarn dev
 ```
 
-On POSIX hosts, hybrid startup creates a private directory (`0700`) and key file (`0600`). It replaces previously exposed keys and checks the configured owner's current roles before reuse. OpenCode reads the key through a read-only mount. On native Linux the hybrid starter maps OpenCode to the non-root host UID and GID and provides a private writable home when needed. For direct Compose launches, set `OM_HYBRID_OPENCODE_USER="$(id -u):$(id -g)"` as a non-root user.
+On POSIX hosts, startup creates a private directory (`0700`) and key file (`0600`). It replaces previously exposed keys and checks the configured owner's current roles before reuse.
 
 If startup rejects the path, stop the development services, inspect ownership and links, and move unsafe entries aside. Create a private directory owned by the development user, then restart to provision a fresh key. For custom paths, set directory permissions yourself. Never copy a key into logs or issue reports.
 
 The MCP endpoint (`MCP_PORT`, default 3001) is owned by `yarn dev` from the start, but the server process itself only starts on the first MCP request, so an idle session does not pay for it. Set `OM_DEV_MCP_LAZY=0` to start it together with `yarn dev`.
 
-Cold starts accept the provisioned key (or `MCP_SERVER_API_KEY`) from any peer. Other user-created keys can start MCP only from loopback or an explicitly trusted socket peer: set `OM_DEV_MCP_TRUSTED_PEERS=172.18.0.2` on the `yarn dev` process for a trusted container's exact source IP (comma-separated IPv4/IPv6 addresses, not CIDRs or hostnames). The shipped OpenCode sidecar uses the provisioned key and needs no change. Unknown keys from other peers receive `401` before startup or queue admission, even with spoofed forwarded headers. Trust authorizes startup work only; the upstream still authenticates every key. Do not trust a reverse proxy that forwards untrusted callers without its own access control.
+Cold starts accept the provisioned key (or `MCP_SERVER_API_KEY`) from any peer. Other user-created keys can start MCP only from loopback or an explicitly trusted socket peer: set `OM_DEV_MCP_TRUSTED_PEERS=172.18.0.2` on the `yarn dev` process for a trusted container's exact source IP (comma-separated IPv4/IPv6 addresses, not CIDRs or hostnames). Unknown keys from other peers receive `401` before startup or queue admission, even with spoofed forwarded headers. Trust authorizes startup work only; the upstream still authenticates every key. Do not trust a reverse proxy that forwards untrusted callers without its own access control.
 
-To run the pieces individually instead:
+To run the MCP development server individually instead:
 
 ```bash
 # Terminal 1: Start MCP development server
 yarn mcp:dev
 
-# Terminal 2: Start OpenCode container
-docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode
-
-# Terminal 3: Start Next.js app
+# Terminal 2: Start Next.js app
 yarn dev
 ```
 
@@ -112,19 +103,13 @@ yarn dev
 ```bash
 # Check MCP server health
 curl http://localhost:3001/health
-
-# Check OpenCode health
-curl http://localhost:4096/global/health
-
-# Check MCP connection from OpenCode
-curl http://localhost:4096/mcp
 ```
 
 ### Step 6: Use the AI Assistant
 
-- **Keyboard**: Press `Cmd+J` (Mac) or `Ctrl+J` (Windows/Linux)
+- **Keyboard**: Press `Cmd+L` (Mac) or `Ctrl+L` (Windows/Linux) to open the AI launcher
 - **Header**: Click the sparkles icon
-- **Command Palette**: Press `Cmd+K` and type a question
+- **Playground**: Visit `/backend/config/ai-assistant/playground`
 
 ---
 
@@ -149,12 +134,11 @@ curl http://localhost:4096/mcp
 | `OLLAMA_API_KEY` | If using Ollama | `ollama` | Ollama API key (usually `ollama`) |
 | `OLLAMA_BASE_URL` | If using Ollama | `http://localhost:11434/v1` | Ollama local URL |
 | `CHEAPER_INFERENCE_API_KEY` | If using Cheaper Inference | - | Cheaper Inference API key (OpenAI-compatible preset) |
-| `OPENCODE_PROVIDER` | Yes | - | LLM provider id (any registered provider, see below) |
-| `OPENCODE_MODEL` | No | See table below | Override the model for selected provider |
-| `MCP_SERVER_API_KEY` | For production | - | Open Mercato API key (`omk_...`) for MCP server auth |
+| `OM_AI_PROVIDER` | No | `openai` (when `OPENAI_API_KEY` set) | LLM provider id (any registered provider, see below) |
+| `OM_AI_MODEL` | No | See table below | Override the model for selected provider |
+| `MCP_SERVER_API_KEY` | For `mcp:serve-http` | - | Open Mercato API key (`omk_...`) for MCP server auth |
 | `MCP_DEV_PORT` | No | `3001` | Port for development MCP server |
 | `MCP_DEBUG` | No | `false` | Enable debug logging |
-| `OPENCODE_URL` | No | `http://localhost:4096` | OpenCode server URL |
 
 ### Built-in Providers
 
@@ -218,8 +202,8 @@ llmProviderRegistry.register(
 ```
 
 The custom provider is immediately available under its id in
-`OPENCODE_PROVIDER`, the backend settings dropdown, and the routing
-layer — no changes needed in core.
+`OM_AI_PROVIDER`, the backend settings dropdown, and the model factory —
+no changes needed in core.
 
 Presets speak the Chat Completions protocol (`POST {baseURL}/chat/completions`)
 by default, which every OpenAI-compatible backend implements. Set
@@ -257,27 +241,26 @@ The `x-api-key` value must be a valid Open Mercato API key:
 ### High-Level Flow
 
 ```
-Browser (Cmd+J)
+Browser (<AiAssistantLauncher> Cmd/Ctrl+L, or embedded <AiChat>)
     |
     v
-/api/chat (SSE stream)
+POST /api/ai_assistant/ai/chat?agent=<module>.<agent>
     |
     v
-OpenCode Server (:4096)
+Unified Agent Runtime (model-factory + policy + mutation approval gate)
     |
     v
-MCP Server (:3001)
-    |
-    v
-Platform Tools (customers, sales, catalog, search...)
+Typed Tool Packs (defineAiTool from modules)
 ```
+
+External MCP clients (Claude Code, Cursor, custom integrations) connect separately to the standalone MCP server (`yarn mcp:dev` / `yarn mcp:serve-http`) on port 3001.
 
 ### Components
 
-1. **Chat UI** - Dockable panel in the frontend
-2. **Chat API** (`/api/chat`) - SSE endpoint that bridges frontend to OpenCode
-3. **OpenCode** - Go-based AI agent running in Docker
-4. **MCP Server** - HTTP server exposing tools via Model Context Protocol
+1. **Chat UI (`@open-mercato/ui/ai`)** - `<AiAssistantLauncher>` (`Cmd/Ctrl+L`) and embedded `<AiChat>`
+2. **Unified Agent API** (`/api/ai_assistant/ai/chat`, `/api/ai_assistant/ai/run-object`) - Streaming chat & structured object execution
+3. **Mutation Approval Gate** (`/api/ai/actions/:id/*`) - `ai_pending_actions` preview/confirm/cancel flow
+4. **MCP Server** - HTTP/stdio server exposing tools and Code Mode to external MCP clients
 5. **Tool Registry** - Registered tools from all modules
 
 ### MCP Server Modes
@@ -351,47 +334,16 @@ Instead of exposing hundreds of individual API endpoints as tools, the module pr
 
 ## Frontend Components
 
-### Integration
-
-```tsx
-import {
-  AiAssistantIntegration,
-  AiChatHeaderButton,
-} from '@open-mercato/ai-assistant/frontend'
-
-function Layout({ children }) {
-  return (
-    <AiAssistantIntegration tenantId={auth.tenantId} organizationId={auth.orgId}>
-      <Header>
-        <AiChatHeaderButton />
-      </Header>
-      {children}
-    </AiAssistantIntegration>
-  )
-}
-```
+In-app AI components live in `@open-mercato/ui/ai` (`<AiAssistantLauncher>`, `<AiChat>`, `<AiChatProvider>`, mutation approval cards).
 
 ### Keyboard Shortcuts
 
 | Shortcut | Action |
 |----------|--------|
-| `Cmd+J` / `Ctrl+J` | Open AI chat directly |
-| `Cmd+K` / `Ctrl+K` | Open command palette |
-| `Escape` | Close chat or reset |
-| `Enter` | Submit message |
-
-### Dockable Chat Panel
-
-The chat panel supports multiple positions:
-
-| Mode | Description |
-|------|-------------|
-| Modal | Centered overlay (default) |
-| Dock Right | Fixed panel on right side |
-| Dock Left | Fixed panel on left side |
-| Dock Bottom | Fixed panel at bottom |
-
-Position preference is persisted in localStorage.
+| `Cmd+L` / `Ctrl+L` | Open AI assistant launcher |
+| `Cmd+K` / `Ctrl+K` | Open global search |
+| `Escape` | Close dialog or cancel streaming |
+| `Cmd+Enter` / `Ctrl+Enter` | Submit message |
 
 ---
 
@@ -503,14 +455,6 @@ yarn mercato ai_assistant entity-graph --entity SalesOrder
 # MCP server health
 curl http://localhost:3001/health
 # Expected: {"status":"ok","mode":"development","tools":10}
-
-# OpenCode health
-curl http://localhost:4096/global/health
-# Expected: {"healthy":true,"version":"..."}
-
-# MCP connection from OpenCode
-curl http://localhost:4096/mcp
-# Expected: {"open-mercato":{"status":"connected"}}
 ```
 
 ### Debug Mode
@@ -539,27 +483,20 @@ packages/ai-assistant/
 │   │   ├── cli.ts                  # CLI commands
 │   │   │
 │   │   ├── lib/
-│   │   │   ├── opencode-client.ts      # OpenCode API client
-│   │   │   ├── opencode-handlers.ts    # Request handlers
+│   │   │   ├── agent-runtime.ts        # Unified agent runtime
+│   │   │   ├── model-factory.ts        # Multi-provider model factory
 │   │   │   ├── codemode-tools.ts       # Code Mode meta-tools (search + execute)
 │   │   │   ├── api-endpoint-index.ts   # OpenAPI parsing + raw spec cache
 │   │   │   ├── http-server.ts          # MCP HTTP server
 │   │   │   ├── mcp-dev-server.ts       # Development MCP server
+│   │   │   ├── mcp-health.ts           # MCP health check helper
 │   │   │   └── tool-registry.ts        # Tool registration
 │   │   │
-│   │   └── api/chat/
-│   │       └── route.ts            # POST /api/chat handler
+│   │   └── api/
+│   │       ├── ai/chat/route.ts        # POST /api/ai_assistant/ai/chat handler
+│   │       ├── ai/run-object/route.ts  # POST /api/ai_assistant/ai/run-object handler
+│   │       └── health/route.ts         # GET /api/ai_assistant/health handler
 │   │
-│   └── frontend/
-│       ├── index.ts                # Frontend exports
-│       ├── components/
-│       │   ├── DockableChat/       # Main chat component
-│       │   ├── AiAssistantIntegration.tsx
-│       │   └── AiChatHeaderButton.tsx
-│       └── hooks/
-│           ├── useCommandPalette.ts
-│           └── useMcpTools.ts
-│
 └── README.md                       # This file
 ```
 
@@ -569,76 +506,21 @@ packages/ai-assistant/
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `/api/chat` | POST | Streaming chat with AI (SSE) |
-| `/api/tools` | GET | List available tools |
-| `/api/tools/execute` | POST | Execute a specific tool |
-| `/api/settings` | GET | AI provider configuration |
-| `/api/mcp-servers` | GET/POST | External MCP server management |
-
-### Chat API
-
-**Request:**
-```typescript
-{
-  messages: Array<{ role: 'user' | 'assistant'; content: string }>
-  sessionId?: string  // For continuing conversation
-}
-```
-
-**SSE Events:**
-```typescript
-| { type: 'thinking' }
-| { type: 'text'; content: string }
-| { type: 'tool-call'; id: string; toolName: string; args: unknown }
-| { type: 'tool-result'; id: string; result: unknown }
-| { type: 'done'; sessionId: string }
-| { type: 'error'; error: string }
-```
+| `/api/ai_assistant/ai/chat` | POST | Streaming chat with typed AI agents |
+| `/api/ai_assistant/ai/run-object` | POST | Structured-output agent execution |
+| `/api/ai_assistant/health` | GET | AI assistant + MCP server health status |
+| `/api/ai_assistant/tools` | GET | List available MCP tools |
+| `/api/ai_assistant/tools/execute` | POST | Execute a specific MCP tool |
+| `/api/ai_assistant/settings` | GET/PUT | AI provider & runtime configuration |
+| `/api/ai_assistant/mcp-servers` | GET/POST | External MCP server management |
 
 ---
 
-## Session Management
+## MCP Session Tokens
 
-### How Sessions Work
+External MCP HTTP clients acting on behalf of a user authenticate with `x-api-key` plus a short-lived session token (2-hour TTL) issued via `/api/ai_assistant/session-key`:
 
-1. **First message**: Chat API creates a session token (2-hour TTL)
-2. **Token injection**: Token is injected into the message for OpenCode
-3. **Tool calls**: Each tool call includes `_sessionToken` parameter
-4. **Permission check**: MCP server resolves user permissions from token
-5. **Expiry**: After 2 hours of inactivity, session expires
-
-### Session Expiry
-
-When a session expires, the AI receives:
-> "Your chat session has expired. Please close and reopen the chat window to continue."
-
-The AI will relay this message naturally to the user.
-
-When tenant encryption is unavailable, the call is still refused but returns `ENCRYPTION_UNAVAILABLE` with a message to retry later (or to reopen the chat once encryption is back), not an expiry message.
-
----
-
-## Docker Configuration
-
-The OpenCode container is configured via `starters/docker/compose.infra.yml`. It reads environment variables from your `.env` file:
-
-```yaml
-services:
-  opencode:
-    build: ./docker/opencode
-    environment:
-      OPENCODE_PROVIDER: ${OPENCODE_PROVIDER}        # Required
-      OPENCODE_MODEL: ${OPENCODE_MODEL:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}      # Set if using anthropic
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}            # Set if using openai
-      GOOGLE_GENERATIVE_AI_API_KEY: ${GOOGLE_GENERATIVE_AI_API_KEY:-}  # Set if using google
-      OPENCODE_MCP_URL: ${OPENCODE_MCP_URL:-http://host.docker.internal:3001/mcp}
-      MCP_SERVER_API_KEY: ${MCP_SERVER_API_KEY}      # Required
-    ports:
-      - "4096:4096"
-```
-
-Start with:
-```bash
-docker compose --project-directory . -f starters/docker/compose.infra.yml up -d opencode
-```
+1. Client mints a session token (`sess_...`) for the authenticated user
+2. Each MCP tool call passes `_sessionToken` (and optionally `x-om-session-token` for filtered `tools/list`)
+3. The MCP server resolves user permissions from the session token
+4. After 2 hours of inactivity, the token expires; if tenant encryption is unavailable, calls return `ENCRYPTION_UNAVAILABLE`
