@@ -380,7 +380,13 @@ test('TC-AGENT-UIDEF-002: saves attachment limits and shows the inline Save & Te
     await expect(result).toContainText('Inline result', { timeout: 15_000 })
     await expect(result.getByRole('link', { name: 'Trace' })).toHaveAttribute('href', `/backend/traces/${runId}`)
     await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`))
-    expect(runRequests).toEqual([{ input: {}, lifecycle: 'draft' }])
+    expect(runRequests).toEqual([
+      {
+        input: {},
+        lifecycle: 'draft',
+        clientRunId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+      },
+    ])
 
     const detail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
     const body = await readJsonSafe<{ draft: Record<string, unknown> }>(detail)
