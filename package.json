@@ -231,7 +231,11 @@
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
     "ai": "7.0.83",
+<<<<<<< HEAD
     "minimatch": "11.0.5",
+=======
+    "minimatch": "11.0.25",
+>>>>>>> 492f29d3d0 (fix(deps): update minimatch resolution to 11.0.25 (GHSA-p9q2-3w37-w9wr) (#15007))
     "glob": "14.0.6",
     "test-exclude": "7.0.2",
     "katex": "0.18.2",
@@ -259,7 +263,7 @@
     "websocket-driver": "0.7.5",
     "deepmerge-ts": "8.0.1",
     "nodemailer": "10.1.4",
-    "brace-expansion": "5.0.12",
+    "brace-expansion": "5.1.6",
     "handlebars": "4.7.10",
     "path-to-regexp": "0.1.13",
     "protobufjs": "7.6.6",
