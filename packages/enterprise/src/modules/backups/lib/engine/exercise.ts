@@ -33,7 +33,7 @@ export async function exerciseBackup(options: RestoreBackupOptions & { checksFil
         if (!target.readCanary) throw new BackupError('BACKUP_CANARY_UNSUPPORTED',3)
         try {
           const envelope=await target.readCanary(entity,{field:check.field,key:check.key})
-          const plaintext=decryptWithAesGcmStrict(envelope,keys[check.keyHandle])
+          const plaintext=decryptWithAesGcmStrict(envelope,keys[check.keyHandle],check.aad?{aad:check.aad}:undefined)
           if(createHash('sha256').update(plaintext).digest('hex')!==check.expectedSha256) throw new BackupError('BACKUP_CANARY_FAILED',6)
         } catch { throw new BackupError('BACKUP_CANARY_FAILED',6) }
       }

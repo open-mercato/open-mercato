@@ -68,7 +68,10 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
   const [isVerifyingSudo, setIsVerifyingSudo] = useState(false)
   const [copiedConfig, setCopiedConfig] = useState(false)
   const [copiedKey, setCopiedKey] = useState(false)
+  const sudoAbortRef = React.useRef<AbortController | null>(null)
   const clear = React.useCallback(() => {
+    sudoAbortRef.current?.abort()
+    sudoAbortRef.current = null
     setApiKey(null)
     setPassword('')
     setSudoChallenge(null)
@@ -78,6 +81,10 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
     setIsVerifyingSudo(false)
     setCopiedConfig(false)
     setCopiedKey(false)
+  }, [])
+  React.useEffect(() => () => {
+    sudoAbortRef.current?.abort()
+    sudoAbortRef.current = null
   }, [])
   const { generate, reset, copy, error, isGenerating } = useCredentialDialog(open, clear)
   const isBusy = isGenerating || isVerifyingSudo
@@ -137,10 +144,12 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
   }, t('ai_assistant.mcp.error.failed'))
 
   const verifySudoAndGenerate = async () => {
-    if (!sudoChallenge || isBusy) return
+    if (!sudoChallenge || isBusy || !sudoCode.trim()) return
     setIsVerifyingSudo(true)
     setSudoError(null)
+    sudoAbortRef.current?.abort()
     const controller = new AbortController()
+    sudoAbortRef.current = controller
     try {
       const verifyPayload: Record<string, unknown> = {
         sessionId: sudoChallenge.sessionId,
@@ -155,11 +164,13 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
         headers: { 'x-om-forbidden-redirect': '0' },
         body: JSON.stringify(verifyPayload),
       })
+      if (controller.signal.aborted) return
       if (!verifyRes.ok || !verifyRes.result?.sudoToken) {
         setSudoError(t('ai_assistant.mcp.error.sudoFailed', 'Verification failed. Unable to generate API key.'))
         return
       }
       const { ok, result } = await requestKeyWithOptionalSudo(controller.signal, verifyRes.result.sudoToken)
+      if (controller.signal.aborted) return
       if (ok && result?.secret) {
         setApiKey(result.secret)
         setPassword('')
@@ -170,15 +181,22 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
       }
       setSudoError(t('ai_assistant.mcp.error.sudoFailed', 'Verification failed. Unable to generate API key.'))
     } catch {
+      if (controller.signal.aborted) return
       setSudoError(t('ai_assistant.mcp.error.sudoFailed', 'Verification failed. Unable to generate API key.'))
     } finally {
+      if (sudoAbortRef.current === controller) {
+        sudoAbortRef.current = null
+      }
       setIsVerifyingSudo(false)
     }
   }
 
   const cancelSudoChallenge = () => {
+    sudoAbortRef.current?.abort()
+    sudoAbortRef.current = null
     setSudoChallenge(null)
     setSudoCode('')
+    setIsVerifyingSudo(false)
     setSudoError(t('ai_assistant.mcp.error.sudoCancelled', 'Verification cancelled.'))
   }
 
@@ -207,7 +225,7 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
   const handleKeyDown = useDialogKeyHandler({
     onConfirm: () => {
       if (sudoChallenge) {
-        void verifySudoAndGenerate()
+        if (sudoCode.trim()) void verifySudoAndGenerate()
       } else {
         void generateApiKey()
       }
@@ -256,7 +274,7 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 placeholder={t('ai_assistant.mcp.passwordPlaceholder', 'Enter your account password')}
-                disabled={isGenerating}
+                disabled={isBusy}
               />
             </div>
           )}
@@ -284,7 +302,7 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
                       ? t('ai_assistant.mcp.sudoCodePlaceholder', 'Enter verification code')
                       : t('ai_assistant.mcp.passwordPlaceholder', 'Enter your account password')
                   }
-                  disabled={isGenerating}
+                  disabled={isBusy}
                 />
               </div>
               <div className="flex items-center gap-2">
@@ -292,7 +310,7 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
                   variant="default"
                   size="sm"
                   onClick={verifySudoAndGenerate}
-                  disabled={isGenerating || !sudoCode.trim()}
+                  disabled={isBusy || !sudoCode.trim()}
                 >
                   {t('ai_assistant.mcp.sudoVerify', 'Verify & generate key')}
                 </Button>
@@ -300,7 +318,7 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
                   variant="outline"
                   size="sm"
                   onClick={cancelSudoChallenge}
-                  disabled={isGenerating}
+                  disabled={isBusy}
                 >
                   {t('ai_assistant.mcp.sudoCancel', 'Cancel')}
                 </Button>
@@ -328,10 +346,10 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
               variant="outline"
               size="sm"
               onClick={generateApiKey}
-              disabled={isGenerating || sudoChallenge !== null}
+              disabled={isBusy || sudoChallenge !== null}
               className="gap-1.5"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${isBusy ? 'animate-spin' : ''}`} />
               {apiKey ? t('ai_assistant.mcp.generateNew') : t('ai_assistant.mcp.generateApiKey')}
             </Button>
           </div>

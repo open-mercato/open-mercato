@@ -160,9 +160,18 @@ test.describe('TC-ENTITIES-015: encryption settings Add field picker offers enti
       await expect(page.getByRole('table')).toContainText('Display Name', { timeout: 15_000 })
       // Mandatory entity toggle and required fields are locked by module policy.
       await expect(page.getByRole('checkbox').first()).toBeDisabled()
+      await expect(
+        page.getByText('Module-declared encryption is required for this entity and cannot be turned off.'),
+      ).toBeVisible()
 
       const rows = page.locator('tbody tr')
       await expect(rows).toHaveCount(initialFieldCount)
+      const displayNameRow = rows.filter({ hasText: 'Display Name' }).first()
+      await expect(displayNameRow.getByRole('combobox').first()).toBeDisabled()
+      await expect(displayNameRow.getByRole('button', { name: 'Remove' })).toBeDisabled()
+      await expect(
+        displayNameRow.getByText('Required by module security policy and cannot be removed.'),
+      ).toBeVisible()
       await page.getByRole('button', { name: 'Add field' }).click()
       await expect(rows).toHaveCount(initialFieldCount + 1)
       await rows.last().getByRole('combobox').first().click()

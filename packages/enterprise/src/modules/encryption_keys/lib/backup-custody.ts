@@ -18,7 +18,7 @@ export type VerifyRestoredCustodyOptions = {
   adaptersByDriver?: ReadonlyMap<string, EnterpriseEnvelopeAdapter>
   resolveAdapter?: (reference: { driverId: string; profileId: string; settingsRevision: string }) => Promise<EnterpriseEnvelopeAdapter>
   /** Optional sample encrypted payloads per logicalKeyId to prove end-to-end decryptability. */
-  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string>>
+  sampleCiphertexts?: ReadonlyMap<string, ReadonlyArray<string | { ciphertext: string; aad?: string }>>
   operationDeadlineMs?: number
   env?: Record<string, string | undefined>
 }
@@ -214,8 +214,10 @@ export async function verifyRestoredKmsCustody(
         && envelope.wrapperRevision === scope.activeWrapperRevision
       ) {
         const samples = options.sampleCiphertexts?.get(scope.logicalKeyId) ?? []
-        for (const ciphertext of samples) {
-          if (decryptWithAesGcm(ciphertext, dekBytes.toString('base64')) === null) {
+        for (const sample of samples) {
+          const ciphertext = typeof sample === 'string' ? sample : sample.ciphertext
+          const aad = typeof sample === 'string' ? undefined : sample.aad
+          if (decryptWithAesGcm(ciphertext, dekBytes.toString('base64'), aad ? { aad } : undefined) === null) {
             throw new EnterpriseKmsError(
               'custody_unverified',
               '[internal] Restored application ciphertext failed authenticated decrypt under restored DEK.',

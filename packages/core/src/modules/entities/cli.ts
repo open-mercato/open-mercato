@@ -1464,7 +1464,8 @@ async function runDecryptCheck(
           const rawValue = row[col]
           if (rawValue === null || rawValue === undefined) continue
           try {
-            decryptStrictWithReadDeks(String(rawValue), deks)
+            const fieldAad = buildEncryptionAad({ keyId: tenantId, entityId, field: fieldRule.field })
+            decryptStrictWithReadDeks(String(rawValue), deks, fieldAad)
             rowHasEncrypted = true
           } catch (error: unknown) {
             if (isEncryptedPayloadShape(rawValue)) throw error
@@ -1634,7 +1635,8 @@ const decryptDatabase: ModuleCli = {
                 const rawValue = row[col]
                 if (rawValue === null || rawValue === undefined) continue
                 try {
-                  const decrypted = decryptStrictWithReadDeks(String(rawValue), deks)
+                  const fieldAad = buildEncryptionAad({ keyId: tenantId, entityId, field: fieldRule.field })
+                  const decrypted = decryptStrictWithReadDeks(String(rawValue), deks, fieldAad)
                   updates[col] = formatDecryptedValueForColumn(decrypted, Boolean(columns.get(col)))
                   rowDecrypted = true
                 } catch (error: unknown) {

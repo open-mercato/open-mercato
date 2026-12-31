@@ -172,4 +172,98 @@ describe('0.12.0-encrypt-legacy-secrets-and-reindex upgrade action', () => {
     expect(decryptedOnce).toBe('nested-secret-value')
     expect(isEncryptedPayloadShape(decryptedOnce)).toBe(false)
   })
+
+  it('scrubs default and OM_SEARCH_FIELD_BLOCKLIST secret keys from entity_indexes without hardcoded SQL filters', async () => {
+    const dekKey = generateDek()
+    const tenantId = '11111111-1111-4111-8111-111111111112'
+    const previousBlocklist = process.env.OM_SEARCH_FIELD_BLOCKLIST
+    process.env.OM_SEARCH_FIELD_BLOCKLIST = 'custom_secret_token'
+
+    const indexDocs = new Map<string, { id: string; entity_id: string; entity_type: string; doc: Record<string, unknown> }>([
+      [
+        'idx-1',
+        {
+          id: 'idx-1',
+          entity_id: 'rec-1',
+          entity_type: 'customers:customer_entity',
+          doc: {
+            display_name: 'Acme Corp',
+            api_key: 'sk_live_should_be_scrubbed',
+            custom_secret_token: 'custom_secret_should_be_scrubbed',
+            search_text: 'Acme Corp sk_live_should_be_scrubbed custom_secret_should_be_scrubbed',
+          },
+        },
+      ],
+      [
+        'idx-2',
+        {
+          id: 'idx-2',
+          entity_id: 'rec-2',
+          entity_type: 'customers:customer_entity',
+          doc: {
+            display_name: 'Clean Row',
+            search_text: 'Clean Row',
+          },
+        },
+      ],
+    ])
+    const updatedIds: string[] = []
+
+    const execute = jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('information_schema.tables')) {
+        return [{ exists: params[0] === 'entity_indexes' }]
+      }
+      if (sql.includes('information_schema.columns')) {
+        return [
+          { column_name: 'id', data_type: 'text' },
+          { column_name: 'entity_id', data_type: 'text' },
+          { column_name: 'entity_type', data_type: 'text' },
+          { column_name: 'doc', data_type: 'jsonb' },
+        ]
+      }
+      if (sql.startsWith('select id, entity_id, entity_type') && sql.includes('from entity_indexes')) {
+        return Array.from(indexDocs.values())
+      }
+      if (sql.startsWith('update entity_indexes set doc = ?::jsonb')) {
+        const [docJson, id] = params as [string, string]
+        updatedIds.push(id)
+        const existing = indexDocs.get(id)
+        if (existing) existing.doc = JSON.parse(docJson)
+        return []
+      }
+      return []
+    })
+
+    const fakeEncryptionService = {
+      isEnabled: () => true,
+      getWriteDek: async () => ({ tenantId, key: dekKey, fetchedAt: Date.now() }),
+      getReadDeks: async () => [{ tenantId, key: dekKey, fetchedAt: Date.now() }],
+      encryptEntityPayload: async (_entityId: string, payload: Record<string, unknown>) => payload,
+      invalidateMap: jest.fn(async () => undefined),
+    }
+
+    registerModules([])
+    try {
+      await encryptLegacySecretsAndReindex.run({
+        em: { getConnection: () => ({ execute }) } as never,
+        container: {
+          hasRegistration: (key: string) => key === 'tenantEncryptionService',
+          resolve: (key: string) => (key === 'tenantEncryptionService' ? fakeEncryptionService : undefined),
+        } as never,
+        tenantId,
+        organizationId: null,
+        version: '0.12.0',
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+      } as never)
+    } finally {
+      if (previousBlocklist === undefined) delete process.env.OM_SEARCH_FIELD_BLOCKLIST
+      else process.env.OM_SEARCH_FIELD_BLOCKLIST = previousBlocklist
+    }
+
+    expect(updatedIds).toEqual(['idx-1'])
+    expect(indexDocs.get('idx-1')!.doc).toEqual({
+      display_name: 'Acme Corp',
+      search_text: 'Acme Corp',
+    })
+  })
 })

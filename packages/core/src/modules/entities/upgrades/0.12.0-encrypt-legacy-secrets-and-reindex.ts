@@ -12,6 +12,7 @@ import {
   filterIndexDocumentForStorage,
   rebuildAggregateSearchField,
 } from '@open-mercato/core/modules/query_index/lib/document'
+import { resolveSearchConfig } from '@open-mercato/shared/lib/search/config'
 import { getExcludedQueryIndexEntities } from '@open-mercato/core/modules/query_index/lib/entity-exclusions'
 import {
   replaceSearchTokensForRecord,
@@ -275,48 +276,53 @@ async function scrubSearchIndexSecrets(
 
   const indexCols = await getColumnTypes(em, 'entity_indexes')
   const hasOrg = indexCols.has('organization_id')
-  const rows = await conn.execute<
-    Array<{ id: string; entity_id: string; entity_type: string; organization_id?: string | null; doc: unknown }>
-  >(
-    `select id, entity_id, entity_type${hasOrg ? ', organization_id' : ''}, doc from entity_indexes where tenant_id = ? and (
-      doc::text ilike '%providerSettings%'
-      or doc::text ilike '%gatewaySettings%'
-      or doc::text ilike '%secretKey%'
-      or doc::text ilike '%secret_key%'
-      or doc::text ilike '%client_secret%'
-      or doc::text ilike '%clientSecret%'
-      or doc::text ilike '%custom_headers%'
-      or doc::text ilike '%webhook_secret%'
-    )`,
-    [tenantId],
-  )
+  const searchConfig = resolveSearchConfig()
   const db = hasKysely ? em.getKysely() : null
-  for (const row of rows ?? []) {
-    if (!row.doc || typeof row.doc !== 'object' || Array.isArray(row.doc)) continue
-    const filtered = filterIndexDocumentForStorage(row.doc as Record<string, unknown>, undefined, row.entity_type)
-    const rebuilt = rebuildAggregateSearchField(filtered, { entityType: row.entity_type })
-    await conn.execute(
-      `update entity_indexes set doc = ?::jsonb where id = ? and tenant_id = ?`,
-      [JSON.stringify(rebuilt), row.id, tenantId],
-    )
-    if (db && row.entity_id) {
-      const orgId = hasOrg && typeof row.organization_id === 'string' ? row.organization_id : null
-      const encryptedFields = await resolveEncryptedFieldsForTokenPolicy({
-        entityType: row.entity_type,
-        tenantId,
-        organizationId: orgId,
-        encryption: encryptionService ?? undefined,
-        em,
-      })
-      await replaceSearchTokensForRecord(db, {
-        entityType: row.entity_type,
-        recordId: row.entity_id,
-        tenantId,
-        organizationId: orgId,
-        doc: rebuilt,
-        encryptedFields,
-      })
+  let lastIndexId: string | null = null
+  while (true) {
+    const rows: Array<{ id: string; entity_id: string; entity_type: string; organization_id?: string | null; doc: unknown }> = lastIndexId === null
+      ? await conn.execute(
+          `select id, entity_id, entity_type${hasOrg ? ', organization_id' : ''}, doc from entity_indexes where tenant_id = ? order by id asc limit ?`,
+          [tenantId, BACKFILL_BATCH_SIZE],
+        )
+      : await conn.execute(
+          `select id, entity_id, entity_type${hasOrg ? ', organization_id' : ''}, doc from entity_indexes where tenant_id = ? and id > ? order by id asc limit ?`,
+          [tenantId, lastIndexId, BACKFILL_BATCH_SIZE],
+        )
+    if (!Array.isArray(rows) || rows.length === 0) break
+    for (const row of rows) {
+      if (!row.doc || typeof row.doc !== 'object' || Array.isArray(row.doc)) continue
+      const originalDoc = row.doc as Record<string, unknown>
+      const filtered = filterIndexDocumentForStorage(originalDoc, searchConfig, row.entity_type)
+      const rebuilt = rebuildAggregateSearchField(filtered, { config: searchConfig, entityType: row.entity_type })
+      if (JSON.stringify(rebuilt) === JSON.stringify(originalDoc)) continue
+      await conn.execute(
+        `update entity_indexes set doc = ?::jsonb where id = ? and tenant_id = ?`,
+        [JSON.stringify(rebuilt), row.id, tenantId],
+      )
+      if (db && row.entity_id) {
+        const orgId = hasOrg && typeof row.organization_id === 'string' ? row.organization_id : null
+        const encryptedFields = await resolveEncryptedFieldsForTokenPolicy({
+          entityType: row.entity_type,
+          tenantId,
+          organizationId: orgId,
+          encryption: encryptionService ?? undefined,
+          em,
+        })
+        await replaceSearchTokensForRecord(db, {
+          entityType: row.entity_type,
+          recordId: row.entity_id,
+          tenantId,
+          organizationId: orgId,
+          doc: rebuilt,
+          encryptedFields,
+        })
+      }
     }
+    if (rows.length < BACKFILL_BATCH_SIZE) break
+    const nextId = rows[rows.length - 1]?.id
+    if (!nextId) break
+    lastIndexId = nextId
   }
 }
 

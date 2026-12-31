@@ -162,3 +162,56 @@ it('handles sudo challenge refusal and cancellation without issuing a key', asyn
   expect(screen.queryByText(dict['ai_assistant.mcp.sudoTitle'])).toBeNull()
   expect(apiCallMock).toHaveBeenCalledTimes(3)
 })
+
+it('blocks empty sudo shortcut submission, disables sudo controls while verifying, and aborts on close', async () => {
+  const apiCallMock = jest.mocked(apiCall)
+  let capturedSignal: AbortSignal | undefined
+  let resolveVerify: ((value: unknown) => void) | null = null
+
+  apiCallMock
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      result: { error: 'sudo_required', targetIdentifier: 'api_keys.create' },
+    } as never)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { required: true, sessionId: 'sudo-sess-3', method: 'mfa', availableMfaMethods: [] },
+    } as never)
+    .mockImplementationOnce((_url, init) => {
+      capturedSignal = (init as { signal?: AbortSignal } | undefined)?.signal
+      return new Promise((resolve) => {
+        resolveVerify = resolve
+      }) as never
+    })
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.generateApiKey'] }))
+  })
+
+  // Cmd/Ctrl+Enter with an empty sudo code must not fire /api/security/sudo/verify.
+  await act(async () => {
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', ctrlKey: true })
+  })
+  expect(apiCallMock).toHaveBeenCalledTimes(2)
+
+  const sudoInput = screen.getByLabelText(dict['ai_assistant.mcp.sudoCodeLabel']) as HTMLInputElement
+  fireEvent.change(sudoInput, { target: { value: '654321' } })
+
+  act(() => {
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', ctrlKey: true })
+  })
+  expect(apiCallMock).toHaveBeenCalledTimes(3)
+  expect(sudoInput.disabled).toBe(true)
+  expect((screen.getByRole('button', { name: dict['ai_assistant.mcp.sudoVerify'] }) as HTMLButtonElement).disabled).toBe(true)
+  expect((screen.getByRole('button', { name: dict['ai_assistant.mcp.sudoCancel'] }) as HTMLButtonElement).disabled).toBe(true)
+
+  // Closing the dialog while sudo verification is in flight aborts the pending request.
+  await act(async () => {
+    const closeButtons = screen.getAllByRole('button', { name: dict['ai_assistant.mcp.close'] })
+    fireEvent.click(closeButtons[closeButtons.length - 1]!)
+    resolveVerify?.({ ok: false, status: 0, result: null })
+  })
+  expect(capturedSignal?.aborted).toBe(true)
+})
