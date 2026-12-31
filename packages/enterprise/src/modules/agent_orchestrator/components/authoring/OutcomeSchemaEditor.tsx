@@ -8,6 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildManagedProposalSchema, type AuthoringResultKind, type VisualFieldRow } from './types'
 import {
   areVisualFieldNamesValid,
+  isOutcomeSchemaTextValid,
   outcomeSchemaToVisualFields,
   validateOutcomeSchemaClient,
   visualFieldsToObjectSchema,
@@ -19,9 +20,10 @@ type OutcomeSchemaEditorProps = {
   jsonText: string
   resultKind: AuthoringResultKind
   allowedActions: readonly string[]
+  pendingVisualFields: VisualFieldRow[] | null
+  onPendingVisualFieldsChange: (next: VisualFieldRow[] | null) => void
   onChange: (next: Record<string, unknown>, jsonText?: string) => void
   onJsonTextChange: (text: string) => void
-  onVisualValidityChange: (valid: boolean) => void
   disabled?: boolean
 }
 
@@ -30,28 +32,45 @@ export function OutcomeSchemaEditor({
   jsonText,
   resultKind,
   allowedActions,
+  pendingVisualFields,
+  onPendingVisualFieldsChange,
   onChange,
   onJsonTextChange,
-  onVisualValidityChange,
   disabled = false,
 }: OutcomeSchemaEditorProps) {
   const t = useT()
-  const [tab, setTab] = React.useState<'visual' | 'json'>('visual')
-  const [jsonParseError, setJsonParseError] = React.useState<string | null>(null)
+  const [tab, setTab] = React.useState<'visual' | 'json' | 'full'>(() =>
+    isOutcomeSchemaTextValid(jsonText) ? 'visual' : 'json',
+  )
+  const [jsonParseError, setJsonParseError] = React.useState<string | null>(() =>
+    isOutcomeSchemaTextValid(jsonText) ? null : t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON'),
+  )
   const [visualFields, setVisualFields] = React.useState<VisualFieldRow[] | null>(() =>
-    outcomeSchemaToVisualFields(value, resultKind, allowedActions),
+    pendingVisualFields ?? outcomeSchemaToVisualFields(value, resultKind, allowedActions),
   )
   const lastEmittedRef = React.useRef<string>(JSON.stringify(value))
+  const prevPendingPropRef = React.useRef<VisualFieldRow[] | null>(pendingVisualFields)
+  const selfClearedPendingRef = React.useRef(false)
 
   React.useEffect(() => {
     const serialized = JSON.stringify(value)
-    if (serialized !== lastEmittedRef.current) {
+    const schemaChanged = serialized !== lastEmittedRef.current
+    const prevPending = prevPendingPropRef.current
+    prevPendingPropRef.current = pendingVisualFields
+    const wasSelfCleared = selfClearedPendingRef.current
+    selfClearedPendingRef.current = false
+    const pendingClearedExternally = prevPending !== null && pendingVisualFields === null && !wasSelfCleared
+
+    if (schemaChanged || pendingClearedExternally) {
       lastEmittedRef.current = serialized
       setJsonParseError(null)
       setVisualFields(outcomeSchemaToVisualFields(value, resultKind, allowedActions))
-      onVisualValidityChange(true)
+      if (schemaChanged && pendingVisualFields !== null) {
+        selfClearedPendingRef.current = true
+        onPendingVisualFieldsChange(null)
+      }
     }
-  }, [value, resultKind, allowedActions, onVisualValidityChange])
+  }, [value, resultKind, allowedActions, pendingVisualFields, onPendingVisualFieldsChange])
 
   const validationErrors = React.useMemo(
     () => {
@@ -73,8 +92,15 @@ export function OutcomeSchemaEditor({
   const handleVisualChange = (nextFields: VisualFieldRow[]) => {
     setVisualFields(nextFields)
     const valid = areVisualFieldNamesValid(nextFields, { requireNonEmpty: resultKind === 'proposal' })
-    onVisualValidityChange(valid)
-    if (!valid) return
+    if (!valid) {
+      selfClearedPendingRef.current = false
+      onPendingVisualFieldsChange(nextFields)
+      return
+    }
+    if (pendingVisualFields !== null) {
+      selfClearedPendingRef.current = true
+    }
+    onPendingVisualFieldsChange(null)
     const objectSchema = visualFieldsToObjectSchema(nextFields)
     if (resultKind === 'proposal') {
       emitSchema(buildManagedProposalSchema(objectSchema, allowedActions))
@@ -94,7 +120,10 @@ export function OutcomeSchemaEditor({
       setJsonParseError(null)
       lastEmittedRef.current = JSON.stringify(parsed)
       setVisualFields(outcomeSchemaToVisualFields(parsed, resultKind, allowedActions))
-      onVisualValidityChange(true)
+      if (pendingVisualFields !== null) {
+        selfClearedPendingRef.current = true
+      }
+      onPendingVisualFieldsChange(null)
       onChange(parsed as Record<string, unknown>, raw)
     } catch (err) {
       setJsonParseError(err instanceof Error ? err.message : t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON'))
@@ -115,13 +144,19 @@ export function OutcomeSchemaEditor({
         </Alert>
       ) : null}
 
-      <Tabs value={tab} onValueChange={(next) => setTab(next === 'json' ? 'json' : 'visual')}>
+      <Tabs
+        value={tab}
+        onValueChange={(next) => setTab(next === 'json' ? 'json' : next === 'full' ? 'full' : 'visual')}
+      >
         <TabsList>
           <TabsTrigger value="visual" data-testid="outcome-tab-visual">
             {t('agent_orchestrator.authoring.outcome.visualTab', 'Visual Builder')}
           </TabsTrigger>
           <TabsTrigger value="json" data-testid="outcome-tab-json">
             {t('agent_orchestrator.authoring.outcome.jsonTab', 'JSON Schema')}
+          </TabsTrigger>
+          <TabsTrigger value="full" data-testid="outcome-tab-full">
+            {t('agent_orchestrator.authoring.outcome.fullTab', 'Full contract')}
           </TabsTrigger>
         </TabsList>
 
@@ -151,6 +186,18 @@ export function OutcomeSchemaEditor({
             data-testid="outcome-json-textarea"
             aria-label={t('agent_orchestrator.authoring.outcome.jsonTab', 'JSON Schema')}
           />
+        </TabsContent>
+
+        <TabsContent value="full" className="space-y-2 pt-3">
+          <p className="text-xs text-muted-foreground">
+            {t('agent_orchestrator.authoring.outcome.fullDescription', 'What the model is asked to return. Read-only.')}
+          </p>
+          <pre
+            className="max-h-96 overflow-auto rounded-lg border border-border bg-muted/50 p-3 font-mono text-xs text-foreground"
+            data-testid="outcome-full-contract"
+          >
+            {JSON.stringify(value, null, 2)}
+          </pre>
         </TabsContent>
       </Tabs>
 

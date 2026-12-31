@@ -7,17 +7,22 @@ import {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
 import {
+  agentDefinitionAttachmentLimitsSchema,
   agentFactSchema,
   agentTypeSchema,
   normalizeAgentRequiredFeatures,
   type AgentType,
 } from '../../data/validators'
+import type { AiAgentAcceptedMediaType } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import type { AgentDefinitionResultKind } from '../../data/entities'
 import { CUSTOM_AGENT_ID_PREFIX } from './agentDefinitionSource'
 import {
+  ACCEPTED_MEDIA_TYPES,
   DELEGATE_TOOL_ID,
   FILE_AGENT_LOAD_SKILL_TOOL_ID,
   FILE_AGENT_RUN_SKILL_SCRIPT_TOOL_ID,
+  UNTRUSTED_ATTACHMENT_INSTRUCTION,
+  type AgentAttachmentLimits,
   type AgentFact,
   type AgentRegistryEntry,
 } from './defineAgent'
@@ -129,6 +134,8 @@ export interface AgentDefinitionCompileInput {
   maxSteps?: number | null
   sampleInput?: unknown
   requiredFeatures?: readonly string[] | null
+  acceptedMediaTypes?: readonly string[] | null
+  attachmentLimits?: AgentAttachmentLimits | Record<string, unknown> | null
 }
 
 export interface CompileAgentDefinitionOptions {
@@ -383,6 +390,8 @@ export type UiAgentDefinitionHashInput = {
   maxSteps: number | null
   resultKind: AgentDefinitionResultKind
   agentType: AgentType
+  acceptedMediaTypes?: readonly AiAgentAcceptedMediaType[] | null
+  attachmentLimits?: AgentAttachmentLimits | null
 }
 
 /**
@@ -390,6 +399,14 @@ export type UiAgentDefinitionHashInput = {
  * contract (including merged skill instructions and tools).
  */
 export function computeUiAgentDefinitionHash(input: UiAgentDefinitionHashInput): string {
+  const acceptedMediaTypes =
+    input.acceptedMediaTypes && input.acceptedMediaTypes.length > 0
+      ? [...input.acceptedMediaTypes].sort(compareCodePoints)
+      : undefined
+  const attachmentLimits =
+    input.attachmentLimits && Object.keys(input.attachmentLimits).length > 0
+      ? input.attachmentLimits
+      : undefined
   const canonical = canonicalJsonStringify({
     effectiveInstructions: input.effectiveInstructions,
     effectiveTools: [...input.effectiveTools].sort(compareCodePoints),
@@ -403,6 +420,8 @@ export function computeUiAgentDefinitionHash(input: UiAgentDefinitionHashInput):
     maxSteps: input.maxSteps ?? null,
     resultKind: input.resultKind,
     agentType: input.agentType,
+    ...(acceptedMediaTypes ? { acceptedMediaTypes } : {}),
+    ...(attachmentLimits ? { attachmentLimits } : {}),
   })
   const digest = createHash('sha256').update(canonical).digest('hex')
   return `${DEFINITION_HASH_PREFIX}${digest}`
@@ -646,6 +665,54 @@ export async function compileAgentDefinition(
     )
   }
 
+  // 5b. Native input attachments (acceptedMediaTypes + attachmentLimits)
+  let acceptedMediaTypes: AiAgentAcceptedMediaType[] | undefined
+  if (input.acceptedMediaTypes !== undefined && input.acceptedMediaTypes !== null) {
+    if (!Array.isArray(input.acceptedMediaTypes)) {
+      throw new AgentDefinitionCompileError(
+        422,
+        'agent_definition_invalid_attachments',
+        'acceptedMediaTypes must be an array of image, pdf, or file',
+        { acceptedMediaTypes: ['Must be an array of image, pdf, or file'] },
+      )
+    }
+    const allowedMedia = new Set<string>(ACCEPTED_MEDIA_TYPES)
+    const dedupedMedia: AiAgentAcceptedMediaType[] = []
+    for (const rawEntry of input.acceptedMediaTypes) {
+      const normalized = typeof rawEntry === 'string' ? rawEntry.trim() : ''
+      if (!allowedMedia.has(normalized)) {
+        throw new AgentDefinitionCompileError(
+          422,
+          'agent_definition_invalid_attachments',
+          `Invalid acceptedMediaTypes entry "${String(rawEntry)}"`,
+          { acceptedMediaTypes: [`Unsupported media type "${String(rawEntry)}"; expected image, pdf, or file`] },
+        )
+      }
+      const typed = normalized as AiAgentAcceptedMediaType
+      if (!dedupedMedia.includes(typed)) dedupedMedia.push(typed)
+    }
+    if (dedupedMedia.length > 0) acceptedMediaTypes = dedupedMedia
+  }
+
+  let attachmentLimits: AgentAttachmentLimits | undefined
+  if (input.attachmentLimits !== undefined && input.attachmentLimits !== null) {
+    const parsedLimits = agentDefinitionAttachmentLimitsSchema.safeParse(input.attachmentLimits)
+    if (!parsedLimits.success) {
+      const issues = parsedLimits.error.issues.map(
+        (issue) => `${issue.path.join('.') || 'attachmentLimits'}: ${issue.message}`,
+      )
+      throw new AgentDefinitionCompileError(
+        422,
+        'agent_definition_invalid_attachment_limits',
+        `Invalid attachmentLimits: ${issues.join('; ')}`,
+        { attachmentLimits: issues },
+      )
+    }
+    if (Object.keys(parsedLimits.data).length > 0) {
+      attachmentLimits = parsedLimits.data
+    }
+  }
+
   // 6. Facts
   let facts: AgentFact[] | undefined
   if (input.facts !== undefined && input.facts !== null) {
@@ -748,8 +815,9 @@ export async function compileAgentDefinition(
   const skillSections = resolvedSkills.map(
     (skill) => `## Skill: ${skill.label}\n${skill.instructions}`,
   )
+  const untrustedAttachmentSection = acceptedMediaTypes?.length ? [UNTRUSTED_ATTACHMENT_INSTRUCTION] : []
   const effectiveInstructions = includeSensitive
-    ? [authoredInstructions, ...skillSections].join('\n\n')
+    ? [authoredInstructions, ...skillSections, ...untrustedAttachmentSection].join('\n\n')
     : ''
 
   // 8. allowedActions validation & vocabulary narrowing
@@ -905,6 +973,8 @@ export async function compileAgentDefinition(
         maxSteps,
         resultKind,
         agentType,
+        acceptedMediaTypes: acceptedMediaTypes ?? null,
+        attachmentLimits: attachmentLimits ?? null,
       })
     : (input.definitionHash ?? '')
 
@@ -937,6 +1007,8 @@ export async function compileAgentDefinition(
       ? { sampleInput: input.sampleInput }
       : {}),
     ...(facts !== undefined ? { facts } : {}),
+    ...(acceptedMediaTypes ? { acceptedMediaTypes } : {}),
+    ...(attachmentLimits ? { attachmentLimits } : {}),
     requiredFeatures: normalizedFeatures,
   }
 
@@ -981,6 +1053,8 @@ export function buildDegradedStaleAgentEntry(
     | 'modelSettings'
     | 'maxSteps'
     | 'requiredFeatures'
+    | 'acceptedMediaTypes'
+    | 'attachmentLimits'
   >,
   staleReason: string,
   sensitive?: { instructions?: string; sampleInput?: unknown },
@@ -1021,6 +1095,12 @@ export function buildDegradedStaleAgentEntry(
     definitionSource: 'ui',
     ...(isPlainObject(input.outcomeSchema) ? { outcomeSchema: input.outcomeSchema as JsonSchemaNode } : {}),
     ...(Array.isArray(input.facts) ? { facts: input.facts as AgentFact[] } : {}),
+    ...(Array.isArray(input.acceptedMediaTypes) && input.acceptedMediaTypes.length > 0
+      ? { acceptedMediaTypes: [...input.acceptedMediaTypes] as AiAgentAcceptedMediaType[] }
+      : {}),
+    ...(input.attachmentLimits && isPlainObject(input.attachmentLimits) && Object.keys(input.attachmentLimits).length > 0
+      ? { attachmentLimits: input.attachmentLimits as AgentAttachmentLimits }
+      : {}),
     requiredFeatures,
     stale: true,
     staleReason,
