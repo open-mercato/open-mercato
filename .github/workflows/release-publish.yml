@@ -45,7 +45,7 @@ jobs:
     environment: production
     permissions:
       contents: read
-      id-token: write  # npm Trusted Publishing and provenance
+      id-token: write  # npm Trusted Publishing and provenance, and proves this run to 1Password
     env:
       HUSKY: '0'
 
@@ -71,16 +71,16 @@ jobs:
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
         with:
           export-env: false
-          version: 2.44.0
         env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          RELEASE_APP_PRIVATE_KEY: op://open-mercato-release/release-app/private-key
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
 
       - name: Mint the release token
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          client-id: ${{ steps.release_app.outputs.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       # Fails closed: a tag off its line, a version mismatch or an unreadable registry stops here.
@@ -137,7 +137,7 @@ jobs:
         if: steps.publish.outputs.published == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          client-id: ${{ steps.release_app.outputs.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       # The changelog PR first, the GitHub Release last: the Release marks the version done.

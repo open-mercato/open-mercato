@@ -82,6 +82,7 @@ export const formsEventPayloadSchemas = {
     invitationId: z.string().uuid(),
     distributionId: z.string().uuid(),
     source: z.enum(['create', 'send']).optional(),
+    budgetReserved: z.boolean().optional(),
   }),
   'forms.invitation.opened': z.object({
     invitationId: z.string().uuid(),
