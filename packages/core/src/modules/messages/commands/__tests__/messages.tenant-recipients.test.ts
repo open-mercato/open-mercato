@@ -123,6 +123,15 @@ describe('messages commands — tenant-scoped recipient validation (#14638)', ()
       }),
       persist: jest.fn(),
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) {
+          return directory.find((user) => {
+            if (user.id !== where.id) return false
+            if (where.tenantId !== undefined && user.tenantId !== where.tenantId) return false
+            if ('deletedAt' in where && where.deletedAt === null && user.deletedAt !== null) return false
+            if ('isConfirmed' in where && user.isConfirmed !== where.isConfirmed) return false
+            return true
+          }) ?? null
+        }
         if (entity === Message && storedMessage && where.id === storedMessage.id) return storedMessage
         if (entity === MessageRecipient) {
           return storedRecipients.find((r) => r.messageId === where.messageId && r.recipientUserId === where.recipientUserId) ?? null

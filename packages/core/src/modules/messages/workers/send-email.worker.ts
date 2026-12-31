@@ -126,12 +126,13 @@ async function resolveSender(em: EntityManager, message: Message) {
       id: message.senderUserId,
       tenantId: message.tenantId,
       deletedAt: null,
+      isConfirmed: true,
     },
     undefined,
     { tenantId: message.tenantId, organizationId: message.organizationId ?? null }
   )
   return {
-    exists: Boolean(sender),
+    exists: Boolean(sender && sender.isConfirmed !== false),
     name: sender?.name ?? null,
     email: sender?.email ?? null,
   }

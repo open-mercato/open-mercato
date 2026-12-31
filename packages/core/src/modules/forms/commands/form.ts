@@ -67,6 +67,7 @@ function isUniqueViolation(error: unknown, constraint: string): boolean {
 
 const createFormCommand: CommandHandler<FormCreateCommandInput, { formId: string }> = {
   id: 'forms.form.create',
+  replayAuthorization: { features: ['forms.design'] },
   async execute(rawInput, ctx) {
     const parsed = formCreateCommandSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -164,6 +165,7 @@ const createFormCommand: CommandHandler<FormCreateCommandInput, { formId: string
 
 const renameFormCommand: CommandHandler<FormRenameCommandInput, { formId: string; updatedAt: string }> = {
   id: 'forms.form.rename',
+  replayAuthorization: { features: ['forms.design'] },
   async prepare(rawInput, ctx) {
     const parsed = formRenameCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)
@@ -304,6 +306,7 @@ const renameFormCommand: CommandHandler<FormRenameCommandInput, { formId: string
 
 const archiveFormCommand: CommandHandler<FormArchiveCommandInput, { formId: string; updatedAt: string }> = {
   id: 'forms.form.archive',
+  replayAuthorization: { features: ['forms.design'] },
   async prepare(rawInput, ctx) {
     const parsed = formArchiveCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)
@@ -402,6 +405,7 @@ const archiveFormCommand: CommandHandler<FormArchiveCommandInput, { formId: stri
 
 const restoreFormCommand: CommandHandler<FormRestoreCommandInput, { formId: string; updatedAt: string }> = {
   id: 'forms.form.restore',
+  replayAuthorization: { features: ['forms.design'] },
   async prepare(rawInput, ctx) {
     const parsed = formRestoreCommandSchema.parse(rawInput)
     const em = resolveEntityManager(ctx)

@@ -20,8 +20,13 @@ export const AGENT_EXTERNAL_TOOL_GATEWAY_KEY = 'agentExternalToolGateway'
 const ROUTE_KEY_PATTERN = /^[A-Za-z0-9_-]{16,64}$/
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/
 
+export function isValidToolRouteKey(routeKey: string | null | undefined): boolean {
+  return Boolean(routeKey && ROUTE_KEY_PATTERN.test(routeKey))
+}
+
 export type ToolRouteResult =
   | { status: 401; body: { ok: false; error: 'unauthorized' } }
+  | { status: 429; response: Response }
   | { status: 200; body: { ok: true; result: unknown } | { ok: false; error: ToolRouteErrorCode } }
 
 type IntegrationStateServiceLike = {
@@ -58,6 +63,7 @@ export async function handleToolCall(params: {
   presentedSecret: string | null
   readBody: () => Promise<unknown>
   now?: Date
+  onAuthenticated?: (binding: { id: string; tenantId: string; organizationId: string; routeKey: string }) => Promise<Response | null>
 }): Promise<ToolRouteResult> {
   const { container } = params
   const now = params.now ?? new Date()
@@ -75,6 +81,16 @@ export async function handleToolCall(params: {
   if (!verifyToolSecret(params.presentedSecret, accepted)) {
     logger.warn('server-tool call with an invalid tool secret', { bindingId: binding.id })
     return UNAUTHORIZED
+  }
+
+  if (params.onAuthenticated) {
+    const limited = await params.onAuthenticated({
+      id: binding.id,
+      tenantId: binding.tenantId,
+      organizationId: binding.organizationId,
+      routeKey: binding.routeKey,
+    })
+    if (limited) return { status: 429, response: limited }
   }
 
   if (!params.toolName || !TOOL_NAME_PATTERN.test(params.toolName)) return refused('not_allowed')

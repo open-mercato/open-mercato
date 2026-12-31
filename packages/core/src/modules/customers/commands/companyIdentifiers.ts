@@ -237,16 +237,19 @@ function replayHandlers(operation: Operation): Pick<CommandHandler<unknown, Iden
 
 registerCommand({
   id: 'customers.company_identifiers.create',
+  replayAuthorization: { features: ['customers.companies.manage'] },
   ...replayHandlers('create'),
   execute: (input, ctx) => writeIdentifier({ operation: 'create', input: companyIdentifierCreateSchema.parse(input) }, ctx),
 })
 registerCommand({
   id: 'customers.company_identifiers.update',
+  replayAuthorization: { features: ['customers.companies.manage'] },
   ...replayHandlers('update'),
   execute: (input, ctx) => writeIdentifier({ operation: 'update', input: companyIdentifierUpdateSchema.parse(input) }, ctx),
 })
 registerCommand({
   id: 'customers.company_identifiers.delete',
+  replayAuthorization: { features: ['customers.companies.manage'] },
   ...replayHandlers('delete'),
   execute: (input, ctx) => writeIdentifier({ operation: 'delete', input: companyIdentifierDeleteSchema.parse(input) }, ctx),
 })

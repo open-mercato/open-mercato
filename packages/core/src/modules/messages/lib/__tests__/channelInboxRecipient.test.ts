@@ -13,6 +13,7 @@ import { buildChannelInboxPredicate } from '../../../communication_channels/lib/
 import {
   clearChannelInboxStatesForThreads,
   ensureChannelInboxRecipient,
+  isChannelInboxRecipientEligible,
   pruneIneligibleChannelInboxStatesForTenant,
 } from '../channelInboxRecipient'
 import type { MessagesParticipantScopeDatabase } from '../participantScope'
@@ -276,5 +277,104 @@ describe('ensureChannelInboxRecipient (#6106)', () => {
       organizationId: null,
       recipientUserId: 'user-d',
     })
+  })
+})
+
+describe('isChannelInboxRecipientEligible', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    canUseChannelThreadFallbackMock.mockResolvedValue(true)
+  })
+
+  it('returns true for an eligible message with the channel-inbox hub registered and verifies compiled SQL clauses without writing', async () => {
+    const nativeDelete = jest.fn(async () => 1)
+    const harness = makeHarness({ eligible: true })
+    Object.assign(harness.em, { nativeDelete })
+
+    await expect(
+      isChannelInboxRecipientEligible(makeContainer() as never, harness.em as never, SCOPE, MESSAGE_ID),
+    ).resolves.toBe(true)
+
+    expect(harness.recorded).toHaveLength(1)
+    const compiled = harness.recorded[0]!
+    const text = compiled.sql.replace(/\s+/g, ' ')
+    expect(text).toContain('"m"."id" = $')
+    expect(text).toContain('"m"."tenant_id" = $')
+    expect(text).toContain('"m"."deleted_at" is null')
+    expect(text).toContain('"m"."is_draft" = $')
+    expect(text).toContain('"m"."organization_id" = $')
+    expect(text).toContain('"mcl"."direction" = $')
+    expect(text).toContain('"ctm"."assigned_user_id" is null')
+    expect(text).toMatch(/not exists \(select 1 as "one" from "message_recipients" as "rx"/)
+    expect(compiled.parameters).toEqual(
+      expect.arrayContaining([MESSAGE_ID, SCOPE.tenantId, false, SCOPE.organizationId, 'public', 'inbound', SCOPE.userId]),
+    )
+    expect(harness.em.fork).not.toHaveBeenCalled()
+    expect(harness.writeEm.create).not.toHaveBeenCalled()
+    expect(harness.writeEm.flush).not.toHaveBeenCalled()
+    expect(nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('returns false for an ineligible message without writing or pruning', async () => {
+    const nativeDelete = jest.fn(async () => 1)
+    const harness = makeHarness({ eligible: false })
+    Object.assign(harness.em, { nativeDelete })
+
+    await expect(
+      isChannelInboxRecipientEligible(makeContainer() as never, harness.em as never, SCOPE, MESSAGE_ID),
+    ).resolves.toBe(false)
+
+    expect(harness.recorded).toHaveLength(1)
+    expect(harness.em.fork).not.toHaveBeenCalled()
+    expect(nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('returns false without querying when canUseChannelThreadFallback returns false', async () => {
+    canUseChannelThreadFallbackMock.mockResolvedValue(false)
+    const harness = makeHarness({ eligible: true })
+
+    await expect(
+      isChannelInboxRecipientEligible(makeContainer() as never, harness.em as never, SCOPE, MESSAGE_ID),
+    ).resolves.toBe(false)
+
+    expect(harness.recorded).toHaveLength(0)
+  })
+
+  it('returns false without querying when the channel-inbox hub is absent', async () => {
+    const harness = makeHarness({ eligible: true })
+
+    await expect(
+      isChannelInboxRecipientEligible(makeContainer({ hub: false }) as never, harness.em as never, SCOPE, MESSAGE_ID),
+    ).resolves.toBe(false)
+
+    expect(harness.recorded).toHaveLength(0)
+  })
+
+  it('scopes organizationId: null to organization-less messages and concrete org to that organization', async () => {
+    const nullOrgHarness = makeHarness({ eligible: true })
+    await expect(
+      isChannelInboxRecipientEligible(
+        makeContainer() as never,
+        nullOrgHarness.em as never,
+        { ...SCOPE, organizationId: null },
+        MESSAGE_ID,
+      ),
+    ).resolves.toBe(true)
+    const nullOrgSql = nullOrgHarness.recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(nullOrgSql).toContain('"m"."organization_id" is null')
+    expect(nullOrgSql).not.toContain('"m"."organization_id" = $')
+
+    const concreteOrgHarness = makeHarness({ eligible: true })
+    await expect(
+      isChannelInboxRecipientEligible(
+        makeContainer() as never,
+        concreteOrgHarness.em as never,
+        SCOPE,
+        MESSAGE_ID,
+      ),
+    ).resolves.toBe(true)
+    const concreteOrgSql = concreteOrgHarness.recorded[0]!.sql.replace(/\s+/g, ' ')
+    expect(concreteOrgSql).toContain('"m"."organization_id" = $')
+    expect(concreteOrgHarness.recorded[0]!.parameters).toContain(SCOPE.organizationId)
   })
 })

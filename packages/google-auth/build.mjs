@@ -11,7 +11,10 @@ const addJsExtension = {
   setup(build) {
     build.onEnd((result) => {
       if (result.errors.length > 0) return
-      const outputFiles = glob.sync(join(__dirname, 'dist/**/*.js'))
+      const outputFiles = glob.sync('dist/**/*.js', {
+        cwd: __dirname,
+        absolute: true,
+      })
       for (const file of outputFiles) {
         const fileDir = dirname(file)
         let content = readFileSync(file, 'utf-8')
@@ -44,7 +47,9 @@ const addJsExtension = {
 }
 
 async function build() {
-  const entryPoints = await glob(join(__dirname, 'src/**/*.ts'), {
+  const entryPoints = await glob('src/**/*.ts', {
+    cwd: __dirname,
+    absolute: true,
     ignore: ['**/__tests__/**', '**/*.test.ts', '**/*.spec.ts'],
   })
 
