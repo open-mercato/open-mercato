@@ -30,11 +30,12 @@ const seedCli = path.join(repoRoot, 'packages', 'perf-seed', 'src', 'cli.ts')
 
 function nodeArgs(args: string[]): string[] {
   const [suite, command, ...rest] = args
-  return command === 'seed-perf' ? ['--import', 'tsx', seedCli, suite, ...rest] : [cliBin, ...args]
+  return command === 'seed-perf' ? [seedCli, suite, ...rest] : [cliBin, ...args]
 }
 
+const { NODE_V8_COVERAGE: _ignoredCoverage, ...baseCliEnv } = process.env;
 const cliEnv: NodeJS.ProcessEnv = {
-  ...process.env,
+  ...baseCliEnv,
   TENANT_DATA_ENCRYPTION: 'yes',
   ALLOW_DERIVED_KMS_FALLBACK: 'true',
   FORCE_COLOR: '0',

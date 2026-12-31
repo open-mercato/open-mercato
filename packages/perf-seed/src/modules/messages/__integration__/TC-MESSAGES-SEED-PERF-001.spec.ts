@@ -35,8 +35,9 @@ const ENCRYPTION_ENV = {
   ALLOW_DERIVED_KMS_FALLBACK: 'true',
 }
 
+const { NODE_V8_COVERAGE: _ignoredCoverage, ...baseCliEnv } = process.env
 const cliEnv: NodeJS.ProcessEnv = {
-  ...process.env,
+  ...baseCliEnv,
   ...ENCRYPTION_ENV,
   FORCE_COLOR: '0',
   NODE_NO_WARNINGS: '1',
@@ -57,7 +58,7 @@ function runMercato(args: string[]): string {
 }
 
 function runSeed(args: string[]): string {
-  return execFileSync(process.execPath, ['--import', 'tsx', seedCli, ...args], {
+  return execFileSync(process.execPath, [seedCli, ...args], {
     cwd: appDir,
     encoding: 'utf8',
     timeout: 60_000,
@@ -150,7 +151,7 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
       )
 
     const runRejected = (args: string[]) =>
-      spawnSync(process.execPath, ['--import', 'tsx', seedCli, ...args], {
+      spawnSync(process.execPath, [seedCli, ...args], {
         cwd: appDir,
         encoding: 'utf8',
         env: cliEnv,

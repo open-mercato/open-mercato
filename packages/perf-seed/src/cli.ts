@@ -1,24 +1,46 @@
-import messagesSeeder from './modules/messages/command'
-import catalogSeeder from './modules/catalog/command'
-import customersSeeder from './modules/customers/command'
-import salesSeeder from './modules/sales/command'
-import staffSeeder from './modules/staff/command'
-import warrantyClaimsSeeder from './modules/warranty_claims/command'
-import wmsSeeder from './modules/wms/command'
-import ledgerSeeder from './modules/ledger/command'
-import { runSeeder } from './lib/runSeeder'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import type { ModuleCli } from '@open-mercato/shared/modules/registry'
+import { runSeeder } from './lib/runSeeder.ts'
 
-const seeders = { messages: messagesSeeder, catalog: catalogSeeder, customers: customersSeeder, sales: salesSeeder, staff: staffSeeder, warranty_claims: warrantyClaimsSeeder, wms: wmsSeeder, ledger: ledgerSeeder }
+const currentDir = path.dirname(fileURLToPath(import.meta.url))
+
+const seederModules = {
+  messages: './modules/messages/command.ts',
+  catalog: './modules/catalog/command.ts',
+  customers: './modules/customers/command.ts',
+  sales: './modules/sales/command.ts',
+  staff: './modules/staff/command.ts',
+  warranty_claims: './modules/warranty_claims/command.ts',
+  wms: './modules/wms/command.ts',
+  ledger: './modules/ledger/command.ts',
+} as const
 
 const [suite, ...argv] = process.argv.slice(2)
-const seeder = Object.hasOwn(seeders, suite ?? '') ? seeders[suite as keyof typeof seeders] : null
+const relativeModule = Object.hasOwn(seederModules, suite ?? '')
+  ? seederModules[suite as keyof typeof seederModules]
+  : null
 
-if (!seeder) {
-  process.stderr.write(`Usage: yarn perf:seed <${Object.keys(seeders).join('|')}> --tenant <uuid> --org <uuid> --tier <XS|S|M|L>\n`)
+if (!relativeModule) {
+  process.stderr.write(`Usage: yarn perf:seed <${Object.keys(seederModules).join('|')}> --tenant <uuid> --org <uuid> --tier <XS|S|M|L>\n`)
   process.exit(2)
 }
 
-runSeeder(seeder, argv, `perf-seed:${suite}`).then(
+const moduleUrl = pathToFileURL(path.resolve(currentDir, relativeModule)).href
+
+// Register tsx only after runSeeder finishes bootstrapping the compiled app graph,
+// so the ESM loader hook does not intercept thousands of compiled .mercato/cache files.
+async function loadSeederCommand(): Promise<ModuleCli> {
+  const { register } = await import('tsx/esm/api')
+  register()
+  const loaded = await import(moduleUrl) as { default?: ModuleCli }
+  if (!loaded.default) {
+    throw new Error(`Performance seeder "${suite}" did not export a default ModuleCli command.`)
+  }
+  return loaded.default
+}
+
+runSeeder(loadSeederCommand, argv, `perf-seed:${suite}`).then(
   (code) => process.exit(code),
   (error: unknown) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)

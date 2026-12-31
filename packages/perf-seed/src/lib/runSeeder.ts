@@ -1,7 +1,13 @@
 import { installNextSubpathResolveHook } from '@open-mercato/shared/lib/bootstrap/next-subpath-resolve-hook'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 
-export async function runSeeder(command: ModuleCli, argv: string[], operation: string): Promise<number> {
+export type SeederCommandSource = ModuleCli | (() => Promise<ModuleCli>)
+
+export async function runSeeder(
+  commandOrLoader: SeederCommandSource,
+  argv: string[],
+  operation: string,
+): Promise<number> {
   installNextSubpathResolveHook()
 
   const { createResolver } = await import('@open-mercato/cli/lib/resolver')
@@ -23,6 +29,7 @@ export async function runSeeder(command: ModuleCli, argv: string[], operation: s
   await bootstrapFromAppRoot(appDir)
 
   try {
+    const command = typeof commandOrLoader === 'function' ? await commandOrLoader() : commandOrLoader
     const { runDatabaseCliCommand } = await import('@open-mercato/shared/lib/db/cli')
     await runDatabaseCliCommand(command, argv, operation)
     return Number(process.exitCode ?? 0)
