@@ -10,6 +10,7 @@ const mockScopedHeaders: Array<Record<string, string>> = []
 const mockUpdateCrud = jest.fn()
 const mockSurfaceRecordConflict = jest.fn()
 const mockFlash = jest.fn()
+const mockRunMutation = jest.fn(({ operation }: { operation: () => Promise<unknown> }) => operation())
 
 jest.mock('@open-mercato/shared/lib/i18n/context', () => ({
   useLocale: () => 'en',
@@ -69,7 +70,7 @@ jest.mock('@open-mercato/ui/backend/FlashMessages', () => ({
 
 jest.mock('@open-mercato/ui/backend/injection/useGuardedMutation', () => ({
   useGuardedMutation: () => ({
-    runMutation: ({ operation }: { operation: () => Promise<unknown> }) => operation(),
+    runMutation: (input: { operation: () => Promise<unknown> }) => mockRunMutation(input),
     retryLastMutation: jest.fn(),
   }),
 }))
@@ -91,15 +92,30 @@ jest.mock('../../../../../../components/detail/ScheduleActivityDialog', () => ({
 }))
 
 jest.mock('../../../../../../components/detail/ConfirmDealLostDialog', () => ({
-  ConfirmDealLostDialog: () => null,
+  ConfirmDealLostDialog: (props: { open: boolean; onConfirm: (input: { lossReasonId: string }) => void }) =>
+    props.open ? (
+      <button type="button" onClick={() => props.onConfirm({ lossReasonId: 'reason-1' })}>
+        confirm-lost
+      </button>
+    ) : null,
 }))
 
 jest.mock('../../../../../../components/detail/DealWonPopup', () => ({
-  DealWonPopup: () => null,
+  DealWonPopup: (props: { open: boolean; backActionLabel?: string }) =>
+    props.open ? (
+      <div data-testid="deal-won-popup">
+        <button type="button">{props.backActionLabel ?? 'Back to pipeline'}</button>
+      </div>
+    ) : null,
 }))
 
 jest.mock('../../../../../../components/detail/DealLostSummaryDialog', () => ({
-  DealLostSummaryDialog: () => null,
+  DealLostSummaryDialog: (props: { open: boolean; backActionLabel?: string }) =>
+    props.open ? (
+      <div data-testid="deal-lost-summary-dialog">
+        <button type="button">{props.backActionLabel ?? 'Back to pipeline'}</button>
+      </div>
+    ) : null,
 }))
 
 jest.mock('../../../pipeline/components/ChangeStageDialog', () => ({
@@ -111,7 +127,12 @@ jest.mock('../../../pipeline/components/ChangeStageDialog', () => ({
     ) : null,
 }))
 
-import { TimelineDealDrawer, isDealOverdue, resolveDealStatusKind } from '../TimelineDealDrawer'
+import {
+  TimelineDealDrawer,
+  isDealOverdue,
+  resolveDealStatusKind,
+  resolveTimelineDrawerErrorMessage,
+} from '../TimelineDealDrawer'
 import { resetDealDrawerPermissionsCache } from '../useDealDrawerData'
 
 const DEAL_ID = '11111111-1111-4111-8111-111111111111'
@@ -197,6 +218,7 @@ async function findDrawer() {
 
 beforeEach(() => {
   jest.clearAllMocks()
+  mockRunMutation.mockImplementation(({ operation }: { operation: () => Promise<unknown> }) => operation())
   mockScopedHeaders.length = 0
   resetDealDrawerPermissionsCache()
 })
@@ -328,7 +350,11 @@ describe('TimelineDealDrawer', () => {
     })
 
     await waitFor(() => expect(props.onRescheduled).toHaveBeenCalledWith({ dealId: DEAL_ID, expectedCloseAt: '2099-12-01' }))
-    expect(mockUpdateCrud).toHaveBeenCalledWith('customers/deals', { id: DEAL_ID, expectedCloseAt: '2099-12-01' })
+    expect(mockUpdateCrud).toHaveBeenCalledWith(
+      'customers/deals',
+      { id: DEAL_ID, expectedCloseAt: '2099-12-01' },
+      { errorMessage: 'Could not change the close date.' },
+    )
     expect(mockScopedHeaders).toContainEqual({ 'x-om-lock-version': '2026-10-23T09:12:44.120Z' })
     expect(props.onDealChanged).not.toHaveBeenCalled()
     const detailCalls = mockApiCall.mock.calls.filter(([url]) => String(url).startsWith(`/api/customers/deals/${DEAL_ID}`))
@@ -367,7 +393,11 @@ describe('TimelineDealDrawer', () => {
     })
 
     await waitFor(() => expect(props.onDealChanged).toHaveBeenCalledWith(DEAL_ID))
-    expect(mockUpdateCrud).toHaveBeenCalledWith('customers/deals', { id: DEAL_ID, pipelineStageId: 'stage-2' })
+    expect(mockUpdateCrud).toHaveBeenCalledWith(
+      'customers/deals',
+      { id: DEAL_ID, pipelineStageId: 'stage-2' },
+      { errorMessage: 'Failed to update deal stage.' },
+    )
     expect(props.onRescheduled).not.toHaveBeenCalled()
   })
 
@@ -487,5 +517,67 @@ describe('TimelineDealDrawer', () => {
     await waitFor(() => expect(onRefreshed).toHaveBeenCalledWith(DEAL_ID))
     await waitFor(() => expect(within(drawer).queryByTestId('timeline-drawer-refresh-error')).toBeNull())
     expect(within(drawer).getByRole('button', { name: 'Mark won' })).toBeEnabled()
+  })
+
+  it('flashes the guard message instead of a generic reschedule error when before-save validation refuses', async () => {
+    mockBackend()
+    mockSurfaceRecordConflict.mockReturnValue(false)
+    mockRunMutation.mockRejectedValueOnce(new Error('Record conflict detected'))
+    const props = renderDrawer()
+    const drawer = await findDrawer()
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Change close date' }))
+    const input = (await screen.findByLabelText('New close date')) as HTMLInputElement
+    fireEvent.change(input, { target: { value: '2099-12-01' } })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    })
+
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Record conflict detected', 'error'))
+    expect(mockUpdateCrud).not.toHaveBeenCalled()
+    expect(props.onRescheduled).not.toHaveBeenCalled()
+  })
+
+  it('flashes the guard message instead of a generic stage-update error when before-save validation refuses', async () => {
+    mockBackend()
+    mockSurfaceRecordConflict.mockReturnValue(false)
+    mockRunMutation.mockRejectedValueOnce(new Error('Record conflict detected'))
+    renderDrawer()
+    const drawer = await findDrawer()
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Change stage' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'confirm-stage', hidden: true }))
+    })
+
+    await waitFor(() => expect(mockFlash).toHaveBeenCalledWith('Record conflict detected', 'error'))
+    expect(mockUpdateCrud).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the generic error when the error has an empty or internal message', () => {
+    expect(resolveTimelineDrawerErrorMessage(new Error('Record conflict detected'), 'Fallback')).toBe('Record conflict detected')
+    expect(resolveTimelineDrawerErrorMessage(new Error('   '), 'Fallback')).toBe('Fallback')
+    expect(resolveTimelineDrawerErrorMessage(new Error('[internal] aborted'), 'Fallback')).toBe('Fallback')
+    expect(resolveTimelineDrawerErrorMessage('unexpected', 'Fallback')).toBe('Fallback')
+  })
+
+  it('labels the closing modal back button for the timeline in both won and lost dialogs', async () => {
+    mockBackend()
+    mockUpdateCrud.mockResolvedValue({ ok: true })
+    renderDrawer()
+    const drawer = await findDrawer()
+
+    await act(async () => {
+      fireEvent.click(within(drawer).getByRole('button', { name: 'Mark won' }))
+    })
+    const wonPopup = await screen.findByTestId('deal-won-popup')
+    expect(within(wonPopup).getByRole('button', { name: 'Back to timeline', hidden: true })).toBeInTheDocument()
+
+    fireEvent.click(within(drawer).getByRole('button', { name: 'Mark lost' }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'confirm-lost', hidden: true }))
+    })
+    const lostDialog = await screen.findByTestId('deal-lost-summary-dialog')
+    expect(within(lostDialog).getByRole('button', { name: 'Back to timeline', hidden: true })).toBeInTheDocument()
   })
 })

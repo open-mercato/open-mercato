@@ -85,6 +85,9 @@ export const updateTraceCapturePolicyCommand: CommandHandler<
 > = {
   id: UPDATE_TRACE_CAPTURE_POLICY_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.manage', 'agent_orchestrator.trace.view_content'],
+  },
   async prepare(rawInput, ctx) {
     const input = updateTraceCapturePolicySchema.parse(rawInput)
     const record = await readTenantConfigRow(ctx.container, {

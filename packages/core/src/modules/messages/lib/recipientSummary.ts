@@ -36,7 +36,13 @@ export async function buildRecipientSummaries(
 
   const userIds = Array.from(new Set(recipients.map((recipient) => recipient.recipientUserId)))
   const users = userIds.length > 0
-    ? await findWithDecryption(em, User, { id: { $in: userIds } }, undefined, scope)
+    ? (await findWithDecryption(
+      em,
+      User,
+      { id: { $in: userIds }, tenantId: scope.tenantId },
+      undefined,
+      scope,
+    )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
   const userLabelById = new Map<string, string>()
   for (const user of users) {

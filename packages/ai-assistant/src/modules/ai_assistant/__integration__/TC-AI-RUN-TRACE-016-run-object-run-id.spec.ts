@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api';
 
 /**
@@ -100,12 +101,45 @@ test.describe('TC-AI-RUN-TRACE-016: run-object run id and call settings', () => 
           stopSequences: ['END'],
           presencePenalty: 0,
           frequencyPenalty: 0,
+          reasoningEffort: 'none',
         },
       },
     });
     expect(response.status()).toBe(404);
     const body = await readJson(response);
     expect(body.code).toBe('agent_unknown');
+  });
+
+  test('accepts each portable reasoning effort before the unknown-agent policy gate', async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin');
+    for (const reasoningEffort of ['none', 'low', 'medium', 'high']) {
+      const response = await apiRequest(request, 'POST', RUN_OBJECT_PATH, {
+        token,
+        data: {
+          agent: `qa_missing_module.reasoning_${randomUUID().replaceAll('-', '')}`,
+          messages: [{ role: 'user', content: 'Validate portable reasoning effort.' }],
+          callSettings: { reasoningEffort, maxOutputTokens: 256 },
+        },
+      });
+      expect(response.status(), reasoningEffort).toBe(404);
+      expect((await readJson(response)).code).toBe('agent_unknown');
+    }
+  });
+
+  test('rejects native-only and unsupported reasoning tiers before model work', async ({ request }) => {
+    const token = await getAuthToken(request, 'superadmin');
+    for (const reasoningEffort of ['minimal', 'xhigh', 'max', 'ultra', '']) {
+      const response = await apiRequest(request, 'POST', RUN_OBJECT_PATH, {
+        token,
+        data: {
+          agent: `qa_missing_module.reasoning_${randomUUID().replaceAll('-', '')}`,
+          messages: [{ role: 'user', content: 'Reject unsupported portable reasoning effort.' }],
+          callSettings: { reasoningEffort },
+        },
+      });
+      expect(response.status(), reasoningEffort).toBe(400);
+      expect((await readJson(response)).code).toBe('validation_error');
+    }
   });
 
   test('refuses providerOptions in callSettings over HTTP', async ({ request }) => {
@@ -115,7 +149,7 @@ test.describe('TC-AI-RUN-TRACE-016: run-object run id and call settings', () => 
       data: {
         agent: 'qa_missing_module.qa_missing_agent',
         messages: [{ role: 'user', content: 'Hello.' }],
-        callSettings: { temperature: 0, providerOptions: { openai: { user: 'qa' } } },
+        callSettings: { temperature: 0, reasoningEffort: 'none', providerOptions: { openai: { user: 'qa' } } },
       },
     });
     expect(response.status()).toBe(400);

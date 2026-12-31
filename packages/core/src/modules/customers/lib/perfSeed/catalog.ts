@@ -1,6 +1,15 @@
-import { createHash } from 'node:crypto'
-import { formatAnchorDate, heavyOwnerCount, planDeal, planEntity } from './generator'
-import { createRng, type Rng } from './prng'
+import {
+  buildManifestBase,
+  canonicalJson,
+  computeManifestChecksum,
+  createRng,
+  formatAnchorDate,
+  type PerfManifestBase,
+  type PerfTier,
+  type Rng,
+} from '@open-mercato/shared/lib/perfSeed'
+import { heavyOwnerCount, planDeal, planEntity } from './generator'
+import { CUSTOMERS_SUITE } from './state'
 import {
   COMPANY_HEADS,
   COMPANY_TAILS,
@@ -18,10 +27,12 @@ export type SearchTerm = { term: string; expected: number }
 
 export type PerfCatalog = {
   version: 1
+  suite: typeof CUSTOMERS_SUITE
   profile: string
-  tier: string
+  tier: PerfTier
   seed: number
   anchor: string
+  scale: number
   tenantId: string
   organizationId: string
   people: Record<InteractionBucket, string[]>
@@ -42,20 +53,9 @@ export type PerfCatalog = {
   dictionaries: { statuses: string[]; lifecycleStages: string[]; sources: string[] }
 }
 
-export type PerfManifest = {
-  version: 1
-  profile: string
-  tier: string
-  seed: number
-  anchor: string
-  tenantId: string
-  organizationId: string
-  counts: ManifestCounts
-  checksum: string
-  startedAt: string
-  finishedAt: string
-  durationMs: number
-}
+export type PerfManifest = PerfManifestBase<ManifestCounts>
+
+export { canonicalJson }
 
 const UNIQUE_TERM_LIMIT = 50
 const COMMON_FIRST_NAME_LIMIT = 15
@@ -109,19 +109,23 @@ function prefixCollides(prefix: string): boolean {
   return otherWords.some((word) => word.toLowerCase().startsWith(lowered))
 }
 
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`
-  if (value && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`).join(',')}}`
-  }
-  return JSON.stringify(value)
-}
-
-export function manifestChecksum(input: { profile: string; tier: string; seed: number; anchor: string; counts: ManifestCounts }): string {
-  return createHash('sha256')
-    .update(canonicalJson({ profile: input.profile, tier: input.tier, seed: input.seed, anchor: input.anchor, counts: input.counts }))
-    .digest('hex')
+export function manifestChecksum(input: {
+  profile: string
+  tier: PerfTier
+  seed: number
+  anchor: string
+  scale: number
+  counts: ManifestCounts
+}): string {
+  return computeManifestChecksum({
+    suite: CUSTOMERS_SUITE,
+    profile: input.profile,
+    tier: input.tier,
+    seed: input.seed,
+    anchor: input.anchor,
+    scale: input.scale,
+    counts: input.counts,
+  })
 }
 
 export function buildManifest(
@@ -129,22 +133,18 @@ export function buildManifest(
   counts: ManifestCounts,
   timing: { startedAt: string; finishedAt: Date },
 ): PerfManifest {
-  const anchor = formatAnchorDate(ctx.anchor)
-  const startedMs = Date.parse(timing.startedAt)
-  return {
-    version: 1,
+  return buildManifestBase({
+    suite: CUSTOMERS_SUITE,
     profile: ctx.profile.id,
     tier: ctx.tier,
     seed: ctx.seed,
-    anchor,
-    tenantId: ctx.scope.tenantId,
-    organizationId: ctx.scope.organizationId,
+    anchor: formatAnchorDate(ctx.anchor),
+    scale: ctx.scale,
+    scope: ctx.scope,
     counts,
-    checksum: manifestChecksum({ profile: ctx.profile.id, tier: ctx.tier, seed: ctx.seed, anchor, counts }),
     startedAt: timing.startedAt,
-    finishedAt: timing.finishedAt.toISOString(),
-    durationMs: Number.isFinite(startedMs) ? Math.max(0, timing.finishedAt.getTime() - startedMs) : 0,
-  }
+    finishedAt: timing.finishedAt,
+  })
 }
 
 export function buildCatalog(ctx: GeneratorContext): PerfCatalog {
@@ -235,10 +235,12 @@ export function buildCatalog(ctx: GeneratorContext): PerfCatalog {
   const owners = ctx.refs.owners.slice(0, cap)
   return {
     version: 1,
+    suite: CUSTOMERS_SUITE,
     profile: ctx.profile.id,
     tier: ctx.tier,
     seed: ctx.seed,
     anchor: formatAnchorDate(ctx.anchor),
+    scale: ctx.scale,
     tenantId: ctx.scope.tenantId,
     organizationId: ctx.scope.organizationId,
     people,
