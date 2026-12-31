@@ -121,6 +121,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
       },
       {
+        path: 'src/__tests__/command-replay-authorization-coverage.test.ts',
+        scans: 'apps/mercato, packages/*, and packages/create-app/template — every undoable/redoable CommandHandler declares a valid replayAuthorization policy, every referenced feature exists in a module acl.ts, and makeCrudRoute / custom-route / route-less command inventories maintain two-way parity (#10694, #13937)',
+      },
+      {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
         scans: 'git-tracked files repo-wide — enterprise license headers',
       },

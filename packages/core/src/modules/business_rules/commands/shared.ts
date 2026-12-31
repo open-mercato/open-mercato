@@ -64,6 +64,28 @@ function readHistory(log: CommandUndoLogEntry, t: Awaited<ReturnType<typeof reso
   }
 }
 
+async function assertReplayAccess(
+  ctx: CommandRuntimeContext,
+  logEntry: CommandUndoLogEntry,
+  manageFeature: string,
+  explicitEm?: EntityManager,
+): Promise<void> {
+  const scope = scopeFor(ctx)
+  if (scope.tenantId !== logEntry.tenantId || scope.organizationId !== logEntry.organizationId) throw forbidden()
+  const rbac = ctx.container.resolve<RbacService>('rbacService')
+  const em = explicitEm ?? ctx.transactionalEm ?? (() => {
+    try {
+      return ctx.container.resolve<EntityManager>('em')
+    } catch {
+      return undefined
+    }
+  })()
+  const allowed = em && typeof rbac.userHasAllFeaturesWithEntityManager === 'function'
+    ? await rbac.userHasAllFeaturesWithEntityManager(em, ctx.auth!.sub, [manageFeature], scope)
+    : await rbac.userHasAllFeatures(ctx.auth!.sub, [manageFeature], scope)
+  if (!allowed) throw forbidden()
+}
+
 export function writeHandlers(
   entity: Entity,
   action: 'create' | 'update' | 'delete' | 'add' | 'remove',
@@ -72,10 +94,14 @@ export function writeHandlers(
 ): Omit<CommandHandler<unknown, Change>, 'id'> {
   const resourceKind = `business_rules.${entity}`
   const create = action === 'create' || action === 'add'
+  const manageFeature = entity === 'rule' ? 'business_rules.manage' : 'business_rules.manage_sets'
   return {
     atomicWrite: true,
     atomicReplay: true,
     isUndoable: true,
+    replayAuthorization: {
+      features: [manageFeature],
+    },
     async execute(input, ctx) {
       if (!isRecord(input)) throw forbidden()
       const state = await writeContext(ctx)
@@ -95,13 +121,7 @@ export function writeHandlers(
         ...(create ? { redoInput: { id: result.id } } : {}),
       }
     },
-    async authorizeReplay({ ctx, logEntry }) {
-      const scope = scopeFor(ctx)
-      if (scope.tenantId !== logEntry.tenantId || scope.organizationId !== logEntry.organizationId) throw forbidden()
-      const feature = entity === 'rule' ? 'business_rules.manage' : 'business_rules.manage_sets'
-      const rbac = ctx.container.resolve<RbacService>('rbacService')
-      if (!await rbac.userHasAllFeatures(ctx.auth!.sub, [feature], scope)) throw forbidden()
-    },
+    authorizeReplay: ({ ctx, logEntry }) => assertReplayAccess(ctx, logEntry, manageFeature),
     async undo({ ctx, logEntry }) {
       const state = await writeContext(ctx)
       const saved = readHistory(logEntry, state.t)

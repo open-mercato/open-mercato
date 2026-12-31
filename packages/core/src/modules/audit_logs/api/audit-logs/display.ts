@@ -9,7 +9,7 @@ import {
   ACTION_LOG_ACTOR_SUBJECT_CONTEXT_KEY,
   canonicalizeActorSubject,
   resolveActionLogActorSubject,
-} from '../../lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
 import type { AccessLog } from '../../data/entities'
 
 type DisplayEntry = Pick<AccessLog, 'id' | 'actorUserId' | 'contextJson' | 'tenantId' | 'organizationId'>
@@ -19,6 +19,7 @@ type DisplayMaps = {
   actors: Record<string, string>
   tenants: Record<string, string>
   organizations: Record<string, string>
+  organizationsByEntry?: Record<string, string>
 }
 
 function toUniqueArray(values: Iterable<string>): string[] {
@@ -91,20 +92,65 @@ export async function loadAuditLogActorNames(
   return actorNames
 }
 
+function readOrganizationTenantId(
+  organization: Organization & { tenantId?: string | null },
+): string | null {
+  const direct = organization.tenantId
+  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim()
+  const tenantRef = organization.tenant as unknown
+  if (typeof tenantRef === 'string' && tenantRef.trim().length > 0) return tenantRef.trim()
+  if (tenantRef && typeof tenantRef === 'object' && 'id' in tenantRef) {
+    const id = (tenantRef as { id?: unknown }).id
+    if (typeof id === 'string' && id.trim().length > 0) return id.trim()
+  }
+  return null
+}
+
 export async function loadAuditLogDisplayMaps(
   em: EntityManager,
   entries: readonly DisplayEntry[],
   options?: { translate?: TranslateWithFallbackFn },
 ): Promise<DisplayMaps> {
   const tenantIds = toUniqueArray(entries.flatMap(({ tenantId }) => tenantId ? [tenantId] : []))
-  const organizationIds = toUniqueArray(entries.flatMap(({ organizationId }) => organizationId ? [organizationId] : []))
+  const orgIdsByTenant = new Map<string, Set<string>>()
+  for (const entry of entries) {
+    const tenantId = typeof entry.tenantId === 'string' ? entry.tenantId.trim() : ''
+    const organizationId = typeof entry.organizationId === 'string' ? entry.organizationId.trim() : ''
+    if (!tenantId || !organizationId) continue
+    let ids = orgIdsByTenant.get(tenantId)
+    if (!ids) {
+      ids = new Set<string>()
+      orgIdsByTenant.set(tenantId, ids)
+    }
+    ids.add(organizationId)
+  }
+  let organizationWhere: FilterQuery<Organization> | null = null
+  let organizationDecryptScope: { tenantId: string | null; organizationId: string | null } | undefined
+  if (orgIdsByTenant.size === 1) {
+    const [[tenantId, ids]] = orgIdsByTenant.entries()
+    const idList = Array.from(ids)
+    organizationWhere = { tenant: tenantId, id: { $in: idList }, deletedAt: null }
+    organizationDecryptScope = {
+      tenantId,
+      organizationId: idList.length === 1 ? idList[0] : null,
+    }
+  } else if (orgIdsByTenant.size > 1) {
+    organizationWhere = {
+      $or: Array.from(orgIdsByTenant.entries()).map(([tenantId, ids]) => ({
+        tenant: tenantId,
+        id: { $in: Array.from(ids) },
+        deletedAt: null,
+      })),
+    }
+  }
+
   const [actors, tenants, organizations] = await Promise.all([
     loadAuditLogActorNames(em, entries, options),
     tenantIds.length
       ? findWithDecryption(em, Tenant, { id: { $in: tenantIds }, deletedAt: null })
       : Promise.resolve([]),
-    organizationIds.length
-      ? findWithDecryption(em, Organization, { id: { $in: organizationIds }, deletedAt: null })
+    organizationWhere
+      ? findWithDecryption(em, Organization, organizationWhere, undefined, organizationDecryptScope)
       : Promise.resolve([]),
   ])
 
@@ -114,15 +160,33 @@ export async function loadAuditLogDisplayMaps(
     return acc
   }, {})
 
+  const organizationNamesByTenantPair = new Map<string, string>()
   const organizationsMap = organizations.reduce<Record<string, string>>((acc, organization) => {
+    if (organization.deletedAt) return acc
     const id = String(organization.id)
-    acc[id] = typeof organization.name === 'string' && organization.name.length ? organization.name : id
+    const orgTenantId = readOrganizationTenantId(organization)
+    if (!orgTenantId || !orgIdsByTenant.get(orgTenantId)?.has(id)) return acc
+    const displayName = typeof organization.name === 'string' && organization.name.length ? organization.name : id
+    organizationNamesByTenantPair.set(`${orgTenantId}|${id}`, displayName)
+    acc[id] = displayName
     return acc
   }, {})
+
+  const organizationsByEntry: Record<string, string> = {}
+  for (const entry of entries) {
+    const tenantId = typeof entry.tenantId === 'string' ? entry.tenantId.trim() : ''
+    const organizationId = typeof entry.organizationId === 'string' ? entry.organizationId.trim() : ''
+    if (!tenantId || !organizationId) continue
+    const name = organizationNamesByTenantPair.get(`${tenantId}|${organizationId}`)
+    if (name !== undefined) {
+      organizationsByEntry[entry.id] = name
+    }
+  }
 
   return {
     actors,
     tenants: tenantsMap,
     organizations: organizationsMap,
+    organizationsByEntry,
   }
 }

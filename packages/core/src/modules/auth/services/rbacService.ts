@@ -585,10 +585,12 @@ export class RbacService {
   /**
    * Invalidates cached ACL data for a specific user across all tenants and organizations.
    * Call this when a user's roles or user-specific ACL is modified.
-   * 
+   *
    * @param userId - The ID of the user whose cache should be invalidated
+   * @param tenantId - Optional target tenant ID so cross-tenant mutations (e.g. a superadmin
+   *   editing another tenant's user ACL) also evict entries sealed under that tenant's cache namespace.
    */
-  async invalidateUserCache(userId: string, tenantId?: string): Promise<void> {
+  async invalidateUserCache(userId: string, tenantId?: string | null): Promise<void> {
     invalidateStaffAuth(userId)
     this.globalSuperAdminCache.delete(userId)
     // Also drop the directory OrganizationScope cache for this user. That scope's
@@ -621,12 +623,16 @@ export class RbacService {
   /**
    * Invalidates cached ACL data for all users within a specific organization.
    * Call this when organization-level permissions or visibility changes.
-   * 
+   *
    * @param organizationId - The ID of the organization whose cache should be invalidated
+   * @param tenantId - Optional target tenant ID to evict entries in that tenant's cache namespace
    */
-  async invalidateOrganizationCache(organizationId: string): Promise<void> {
+  async invalidateOrganizationCache(organizationId: string, tenantId?: string | null): Promise<void> {
     invalidateStaffAuth()
-    await this.deleteCacheByTags([this.getOrganizationTag(organizationId)])
+    await this.deleteCacheByTags(
+      [this.getOrganizationTag(organizationId)],
+      tenantId ? [tenantId] : undefined,
+    )
   }
 
   /**
@@ -1515,13 +1521,17 @@ export class RbacService {
     requiredFeatures: readonly string[],
   ): Promise<string[]> {
     if (scope.organizationId === null) {
+      if (userIds.length === 0) return []
+      // Use a fresh identity map so this authorization batch reads persisted ACLs independently of the caller.
       const acls = await this.loadAclsForUsersWithEntityManager(this.em.fork(), userIds, scope)
       return userIds.filter((userId) => {
         const acl = acls.get(userId)
-        return acl !== undefined && authorizeFeatures(requiredFeatures, {
-          grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin,
-          scopeAllowed: aclAllowsOrganizationScope(acl, null),
-        })
+        return acl !== undefined
+          && aclAllowsOrganizationScope(acl, null)
+          && authorizeFeatures(requiredFeatures, {
+            grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin,
+            scopeAllowed: true,
+          })
       })
     }
     return this.filterUsersByScopedAcl(userIds, { ...scope, organizationId: scope.organizationId }, requiredFeatures)

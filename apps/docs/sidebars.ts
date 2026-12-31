@@ -76,6 +76,7 @@ const sidebars: SidebarsConfig = {
         "deployment/enterprise-backup-recovery",
         "deployment/railway",
         "deployment/vercel",
+        "deployment/embedded-hosting",
         "deployment/github-ci",
         "deployment/agent-orchestration-scaling",
         {

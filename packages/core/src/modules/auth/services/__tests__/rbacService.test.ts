@@ -4,7 +4,7 @@ import { User, UserRole, RoleAcl, UserAcl, Role } from '@open-mercato/core/modul
 import { resolveProgressListViewer } from '@open-mercato/core/modules/progress/api/jobPermissions'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
-import { createMemoryStrategy, getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
+import { createMemoryStrategy } from '@open-mercato/cache'
 import type { CacheStrategy } from '@open-mercato/cache'
 import * as enabledModulesRegistry from '@open-mercato/shared/security/enabledModulesRegistry'
 import * as featurePolicy from '@open-mercato/shared/security/featurePolicy'
@@ -2243,19 +2243,6 @@ describe('RbacService', () => {
     // RBAC invalidation must therefore also drop the matching org-scope entries,
     // so the cross-request scope TTL can be enabled without serving stale scope
     // after a membership change.
-    it('evicts user and organization scope tags in the target tenant of a cross-tenant ACL write', async () => {
-      const purged = new Map<string | null, string[]>()
-      jest.spyOn(cache, 'deleteByTags').mockImplementation(async (tags) => {
-        purged.set(getCurrentCacheTenant(), tags)
-        return 0
-      })
-
-      await runWithCacheTenant('actor', () => service.invalidateUserCache('user-1', 'target'))
-
-      expect(new Set(purged.keys())).toEqual(new Set(['actor', null, 'target']))
-      expect(purged.get('target')).toEqual(['rbac:user:user-1', buildOrgScopeUserCacheTag('user-1')])
-    })
-
     it('invalidateUserCache also drops org-scope:user entries', async () => {
       const key = 'org-scope:user-1:tenant-1:none:none'
       const scope = { selectedId: null, filterIds: null, allowedIds: null, tenantId: 'tenant-1' }

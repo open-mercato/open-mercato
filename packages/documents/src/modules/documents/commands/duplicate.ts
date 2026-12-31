@@ -354,6 +354,10 @@ async function compensateHiddenCopy(
 
 const duplicateDocumentCommand: CommandHandler<DuplicateDocumentCommandInput, DuplicateDocumentCommandResult> = {
   id: 'documents.document.duplicate',
+  replayAuthorization: {
+    undoFeatures: ['documents.create', 'documents.edit', 'documents.delete'],
+    redoFeatures: ['documents.create', 'documents.edit'],
+  },
   async execute(rawInput, ctx) {
     const input = duplicateDocumentCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)

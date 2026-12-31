@@ -1,9 +1,15 @@
 import { commandOrganizationId } from '../lib/organization'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+} from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
   optimisticLockConflictFromUniqueViolation,
@@ -62,6 +68,58 @@ async function readWinnerUpdatedAt(em: EntityManager, tenantId: string, organiza
   }
 }
 
+function resolveConsistentId(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved !== trimmed) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+const authorizeSettingsReplay = async ({
+  operation,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<CalendarSyncSettingsUpdateInput>): Promise<void> => {
+  if (ctx.systemActor === true && !ctx.auth) return
+  const actorUserId = typeof ctx.auth?.sub === 'string' ? ctx.auth.sub.trim() : ''
+  if (!actorUserId) throw forbidden()
+
+  const payload = extractUndoPayload<SettingsUndoPayload>(logEntry)
+  const before = payload?.before ?? (logEntry.snapshotBefore as SettingsSnapshot | null | undefined) ?? null
+  const after = payload?.after ?? (logEntry.snapshotAfter as SettingsSnapshot | null | undefined) ?? null
+
+  const tenantIdRes = resolveConsistentId([before?.tenantId, after?.tenantId, logEntry.tenantId])
+  const orgIdRes = resolveConsistentId([before?.organizationId, after?.organizationId, logEntry.organizationId])
+  if (!tenantIdRes.ok || !tenantIdRes.value || !orgIdRes.ok || !orgIdRes.value) {
+    throw forbidden()
+  }
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
+  ensureTenantScope(ctx, tenantIdRes.value)
+  if (!actorTenantId || actorTenantId !== tenantIdRes.value) {
+    throw forbidden()
+  }
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
+    throw forbidden()
+  }
+  ensureOrganizationScope(ctx, orgIdRes.value)
+
+  if (operation === 'redo') {
+    const activeOrgId = commandOrganizationId(ctx)
+    if (activeOrgId !== orgIdRes.value) {
+      throw forbidden()
+    }
+  }
+}
+
 const updateSettingsCommand: CommandHandler<
   CalendarSyncSettingsUpdateInput,
   {
@@ -74,6 +132,10 @@ const updateSettingsCommand: CommandHandler<
   }
 > = {
   id: 'calendar_sync.settings.update',
+  replayAuthorization: {
+    features: ['calendar_sync.configure'],
+  },
+  authorizeReplay: authorizeSettingsReplay,
   async prepare(_rawInput, ctx) {
     const tenantId = ctx.auth?.tenantId
     const organizationId = commandOrganizationId(ctx)

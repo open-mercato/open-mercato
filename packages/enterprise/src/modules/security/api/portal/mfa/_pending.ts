@@ -12,8 +12,8 @@ import { issueCustomerSessionResponse } from '@open-mercato/core/modules/custome
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { PrincipalType } from '../../../data/constants'
-import type { MfaChallenge } from '../../../data/entities'
+import { EnforcementAudience, PrincipalType } from '../../../data/constants'
+import type { MfaChallenge, MfaEnforcementPolicy, UserMfaMethod } from '../../../data/entities'
 import type { MfaPrincipal } from '../../../lib/mfa-principal'
 import {
   createPortalMfaFailureLimiter,
@@ -38,10 +38,12 @@ import type { CustomerMfaPrincipalResolver } from '../../../services/CustomerMfa
 import type { MfaEnforcementService } from '../../../services/MfaEnforcementService'
 import type { MfaService } from '../../../services/MfaService'
 import type { MfaVerificationService } from '../../../services/MfaVerificationService'
+import { filterMethodsByPolicy } from '../../../services/PortalMfaGate'
 import { securityApiError } from '../../i18n'
 import { mapMfaError } from '../../mfa/_shared'
 import {
   buildPortalMfaCustomerContext,
+  listPortalActiveMethods,
   resolvePortalMfaBaseContext,
   type PortalMfaBaseContext,
   type PortalMfaCustomerContext,
@@ -69,6 +71,7 @@ export type PortalMfaPendingContext = PortalMfaBaseContext & {
   principal: MfaPrincipal
   tenantId: string
   organizationId: string | null
+  sessionsRevokedAt?: Date | null
   mfaService: MfaService
   mfaVerificationService: MfaVerificationService
   mfaEnforcementService: MfaEnforcementService
@@ -127,6 +130,7 @@ export async function buildPortalMfaPendingContext(
     principal: { type: PrincipalType.CUSTOMER_USER, id: claims.sub },
     tenantId: claims.tenantId,
     organizationId: claims.orgId,
+    sessionsRevokedAt: user.sessionsRevokedAt ?? null,
     mfaService: container.resolve<MfaService>('mfaService'),
     mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
     mfaEnforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
@@ -170,6 +174,23 @@ export function isPortalChallengeSpent(challenge: MfaChallenge, now: Date = new 
   return challenge.attempts >= portalMfaMaxAttempts()
 }
 
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+  if (value == null) return null
+  const timestamp = value instanceof Date ? value.getTime() : new Date(value).getTime()
+  return Number.isNaN(timestamp) ? null : timestamp
+}
+
+export function isPortalChallengeRevoked(
+  challenge: Pick<MfaChallenge, 'createdAt'>,
+  sessionsRevokedAt: Date | string | null | undefined,
+): boolean {
+  if (sessionsRevokedAt == null) return false
+  const revokedAtMs = toTimestampMs(sessionsRevokedAt)
+  const createdAtMs = toTimestampMs(challenge.createdAt)
+  if (revokedAtMs === null || createdAtMs === null) return true
+  return createdAtMs < revokedAtMs
+}
+
 export async function loadPortalPendingChallenge(
   context: PortalMfaPendingContext,
 ): Promise<MfaChallenge | NextResponse> {
@@ -183,11 +204,40 @@ export async function loadPortalPendingChallenge(
     challenge.tenantId !== context.tenantId
     || (challenge.organizationId ?? null) !== context.organizationId
     || challenge.step !== context.claims.step
+    || isPortalChallengeRevoked(challenge, context.sessionsRevokedAt)
   ) {
     return portalMfaSignInExpired()
   }
   if (isPortalChallengeSpent(challenge)) return portalMfaChallengeGone({ attemptsRemaining: 0 })
   return challenge
+}
+
+export type PortalMfaPendingEnrollmentState = {
+  challenge: MfaChallenge
+  policy: MfaEnforcementPolicy | null
+  existingMethods: UserMfaMethod[]
+}
+
+export async function loadPortalPendingEnrollment(
+  context: PortalMfaPendingContext,
+): Promise<PortalMfaPendingEnrollmentState | NextResponse> {
+  const challenge = await loadPortalPendingChallenge(context)
+  if (challenge instanceof NextResponse) return challenge
+
+  const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
+    context.tenantId,
+    context.organizationId ?? undefined,
+    EnforcementAudience.PORTAL,
+  )
+  const existingMethods = await listPortalActiveMethods(context)
+  if (filterMethodsByPolicy(existingMethods, policy).length > 0) {
+    await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+      tenantId: context.tenantId,
+    })
+    return portalMfaChallengeGone()
+  }
+
+  return { challenge, policy, existingMethods }
 }
 
 export async function readPortalAttemptsRemaining(context: PortalMfaPendingContext): Promise<number> {
@@ -275,7 +325,7 @@ async function issuePortalMfaSession(
 
 export async function completePortalMfaSignIn(
   context: PortalMfaPendingContext,
-  challenge: Pick<MfaChallenge, 'organizationId'>,
+  challenge: Pick<MfaChallenge, 'organizationId' | 'createdAt'>,
   req: Request,
   extraBody: Record<string, unknown> = {},
 ): Promise<NextResponse> {
@@ -283,6 +333,7 @@ export async function completePortalMfaSignIn(
   if (!user || user.tenantId !== context.tenantId) return portalMfaSignInExpired()
   const challengeOrganizationId = challenge.organizationId ?? null
   if (challengeOrganizationId && user.organizationId !== challengeOrganizationId) return portalMfaSignInExpired()
+  if (isPortalChallengeRevoked(challenge, user.sessionsRevokedAt)) return portalMfaSignInExpired()
 
   await context.failureLimiter.reset(portalMfaFailurePrincipal(context))
 

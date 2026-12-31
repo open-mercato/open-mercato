@@ -67,7 +67,10 @@ const events = [
   // step-by-step progress while a synchronous run is in flight (the run POST does
   // not return until the run finishes). Payload: { runId, agentId, tenantId,
   // organizationId, sequence, callId, tool, phase: 'started'|'finished', status,
-  // label }. excludeFromTriggers: it is a transient per-step echo, not a domain
+  // label }. A native run started with `clientRunId` emits { runId, agentId,
+  // tenantId, organizationId, recipientUserId, clientRunId, sequence, stage,
+  // stepIndex, maxSteps, toolNames? } to that user only.
+  // excludeFromTriggers: it is a transient per-step echo, not a domain
   // fact — like process.updated it must never drive workflow triggers.
   { id: 'agent_orchestrator.run.progress', label: 'Agent Run Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
   // Per-adapter web-search narration, one level below run.progress: which source
@@ -78,12 +81,18 @@ const events = [
   // a transient echo must never drive a workflow.
   { id: 'agent_orchestrator.web_search.progress', label: 'Agent Web Search Progress', entity: 'run', category: 'lifecycle', clientBroadcast: true, excludeFromTriggers: true },
   // File plane overlay (spec 2026-06-26). `artifact.captured` fires after a
-  // file-enabled OpenCode run's outputs are hashed + stored (clientBroadcast so
+  // run's artifact outputs are hashed + stored (clientBroadcast so
   // the run-detail Artifacts panel live-updates). `artifact.promoted` fires when
   // an approved `attachments.attach_artifact` proposal materializes a durable
   // Attachment from a captured artifact.
   { id: 'agent_orchestrator.artifact.captured', label: 'Agent Artifact Captured', entity: 'artifact', category: 'lifecycle', clientBroadcast: true },
   { id: 'agent_orchestrator.artifact.promoted', label: 'Agent Artifact Promoted', entity: 'artifact', category: 'lifecycle', clientBroadcast: true },
+  // UI-defined agent authoring lifecycle (spec 2026-12-24-ui-defined-agents).
+  { id: 'agent_orchestrator.agent_definition.created', label: 'Agent Definition Created', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.updated', label: 'Agent Definition Updated', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.deleted', label: 'Agent Definition Deleted', entity: 'agent_definition', category: 'crud' },
+  { id: 'agent_orchestrator.agent_definition.published', label: 'Agent Definition Published', entity: 'agent_definition', category: 'lifecycle', clientBroadcast: true },
+  { id: 'agent_orchestrator.agent_definition.archived', label: 'Agent Definition Archived', entity: 'agent_definition', category: 'lifecycle', clientBroadcast: true },
 ] as const
 
 export const eventsConfig = createModuleEvents({

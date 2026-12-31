@@ -113,7 +113,7 @@ export function AddressesSection({
           if (!addressLine1) return null
           return {
             id,
-            name: typeof record.name === 'string' ? record.name : null,
+            name: typeof record.name === 'string' && record.name.trim().length > 0 ? record.name.trim() : null,
             recipientName: typeof record.recipient_name === 'string'
               ? record.recipient_name
               : typeof record.recipientName === 'string'

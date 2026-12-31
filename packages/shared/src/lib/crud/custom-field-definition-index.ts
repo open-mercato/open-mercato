@@ -310,6 +310,85 @@ function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+// Shared definitions (`organization_id` NULL) are visible to every organization
+// in the tenant. Org-owned definitions are visible only when that organization
+// is in the query's candidate set — the same rule `loadScopedCustomFieldDefs`
+// applies for a single organization, extended to a multi-org query scope.
+export function isCustomFieldDefinitionInOrganizationScope(
+  organizationId: string | null | undefined,
+  organizationIds: readonly string[] | null,
+): boolean {
+  if (organizationIds == null) return true
+  if (organizationId == null) return true
+  const normalized = String(organizationId).trim()
+  if (!normalized) return true
+  return organizationIds.includes(normalized)
+}
+
+export function resolveCustomFieldQueryOrganizationScope(
+  organizationIds: Array<string | null | undefined> | null | undefined,
+  fallbackOrganizationId: string | null | undefined,
+): string[] | null {
+  if (Array.isArray(organizationIds)) {
+    const explicit = organizationIds
+      .map((id) => (typeof id === 'string' ? id.trim() : id))
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    return Array.from(new Set(explicit))
+  }
+  const hasFallback = typeof fallbackOrganizationId === 'string' && fallbackOrganizationId.trim().length > 0
+  if (!hasFallback) return null
+  return [fallbackOrganizationId.trim()]
+}
+
+export function readRecordOrganizationId(
+  record: Record<string, unknown>,
+  fallbackOrganizationId: string | null,
+): string | null {
+  const raw = record.organization_id ?? record.organizationId
+  if (typeof raw === 'string' && raw.trim()) return raw.trim()
+  return fallbackOrganizationId
+}
+
+export function stripCustomFieldKeysInvisibleToRecord(
+  record: Record<string, unknown>,
+  definitions: CustomFieldDefinitionIndex,
+  organizationId: string | null,
+  tenantId: string | null,
+  options: { dropUnknownKeys?: boolean; retainedKeys?: ReadonlySet<string> } = {},
+): void {
+  for (const key of Object.keys(record)) {
+    if (!(key.startsWith('cf_') || key.startsWith('cf:'))) continue
+    const bareKey = key.slice(3)
+    const normalized = normalizeDefinitionKey(bareKey)
+    if (options.retainedKeys?.has(bareKey) || options.retainedKeys?.has(normalized)) continue
+    const defs = definitions.get(normalized) ?? []
+    if (!defs.length) {
+      if (options.dropUnknownKeys) delete record[key]
+      continue
+    }
+    if (!selectDefinitionForRecord(defs, organizationId, tenantId)) delete record[key]
+  }
+}
+
+export function stripInvisibleCustomFieldKeysFromRecords(
+  records: Array<Record<string, unknown>>,
+  definitions: CustomFieldDefinitionIndex,
+  fallbackOrganizationId: string | null,
+  tenantId: string | null,
+  options: { dropUnknownKeys?: boolean; retainedKeys?: ReadonlySet<string> } = {},
+): void {
+  for (const record of records) {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) continue
+    stripCustomFieldKeysInvisibleToRecord(
+      record,
+      definitions,
+      readRecordOrganizationId(record, fallbackOrganizationId),
+      tenantId,
+      options,
+    )
+  }
+}
+
 // Decide whether a precomputed definition index from a QueryEngine result can be
 // reused for a decoration request. Reuse is only safe when the engine resolved
 // definitions for exactly the same entity-id set, tenant, and org candidates.

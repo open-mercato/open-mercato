@@ -41,10 +41,10 @@
   <tr><th>Runs on your machine (natively, via <code>yarn dev</code>)</th><th>Runs in Docker containers</th></tr>
   <tr>
     <td>The <strong>application</strong> (port 3000, hot reload), the <strong>MCP server</strong> (port 3001), queue workers, and the scheduler</td>
-    <td>The <strong>OpenCode AI agent</strong> (port 4096), <strong>PostgreSQL</strong>, <strong>Redis</strong>, and <strong>Meilisearch</strong></td>
+    <td><strong>PostgreSQL</strong>, <strong>Redis</strong>, and <strong>Meilisearch</strong></td>
   </tr>
 </table>
-<p>Because the app runs natively, editor IntelliSense works out of the box and iteration is instant. The database is created and seeded automatically. The AI assistant (<span class="kbd">Ctrl</span>+<span class="kbd">K</span> in the app) works once you provide an LLM provider API key during setup.</p>
+<p>Because the app runs natively, editor IntelliSense works out of the box and iteration is instant. The database is created and seeded automatically. The AI assistant (<span class="kbd">Ctrl</span>+<span class="kbd">L</span> in the app) works once you provide an LLM provider API key during setup.</p>
 <p>Every command is <strong>idempotent</strong>: re-running the starter is always safe, skips what is already done, and repairs what is missing.</p>
 <div class="note"><strong>Prefer everything in containers?</strong> Run the starter with <code>up --mode docker</code> — the app and MCP server then run inside Docker too (useful on machines where running Node workloads directly on the host is not permitted). The chosen mode is remembered. This manual describes the default <strong>hybrid</strong> mode unless noted.</div>
 
@@ -80,7 +80,7 @@
   <li>Make sure a container runtime is installed and running (Docker Desktop or Rancher Desktop — see section 2; <code>doctor</code> will tell you if it is missing).</li>
   <li>Open <strong>PowerShell</strong> and paste the Windows one-liner above. It installs a private Node 24, fetches the starter, and clones the repository into <code>%USERPROFILE%\open-mercato</code>.</li>
   <li>When asked, pick your LLM provider and paste its API key (input is hidden). This powers the AI assistant.</li>
-  <li>Wait. The <strong>first run takes several minutes</strong> while dependencies install, packages build, the OpenCode image is pulled, and the database is seeded. Every later start takes seconds.</li>
+  <li>Wait. The <strong>first run takes several minutes</strong> while dependencies install, packages build, container images are pulled, and the database is seeded. Every later start takes seconds.</li>
   <li>At the end the console prints all URLs and the <strong>superadmin login and password</strong>. Open <code>http://127.0.0.1:3000/backend</code> and sign in.</li>
 </ol>
 
@@ -101,7 +101,7 @@
   <tr><td>Corporate TLS trust</td><td>Probes real egress hosts; if interception is detected, captures the corporate CA and provisions it into Node, Yarn, Git, and image builds</td><td>a few seconds</td></tr>
   <tr><td><code>.env</code> / secrets</td><td>Generates <code>.env</code> secrets once and never overwrites them; prompts for your LLM provider</td><td>instant + your input</td></tr>
   <tr><td>Install &amp; build</td><td><code>yarn install</code>, then builds workspace packages and generates artifacts</td><td>first run several min</td></tr>
-  <tr><td>Infra containers</td><td>Pulls the OpenCode base image, then starts OpenCode + PostgreSQL + Redis + Meilisearch (waits for health)</td><td>first run several min</td></tr>
+  <tr><td>Infra containers</td><td>Starts PostgreSQL + Redis + Meilisearch (waits for health)</td><td>first run several min</td></tr>
   <tr><td>Database</td><td>Applies migrations and seeds initial data; on later runs it is skipped entirely until new migration files appear</td><td>1–2 min (first run)</td></tr>
   <tr><td>Dev runtime</td><td>Starts <code>yarn dev</code> — the app, queue workers, scheduler, and MCP server on your machine</td><td>seconds</td></tr>
 </table>
@@ -119,7 +119,6 @@ Then quit the runtime and run <code>wsl --shutdown</code> to apply. (Unlike earl
   <tr><td>Admin app</td><td><code>http://127.0.0.1:3000/backend</code></td></tr>
   <tr><td>Build/status splash</td><td><code>http://127.0.0.1:4000</code></td></tr>
   <tr><td>MCP server health</td><td><code>http://127.0.0.1:3001/health</code></td></tr>
-  <tr><td>OpenCode agent health</td><td><code>http://127.0.0.1:4096/global/health</code></td></tr>
   <tr><td>Keycloak (dev SSO, opt-in)</td><td><code>http://127.0.0.1:8080</code> — start with <code>yarn om infra up --profile sso</code></td></tr>
 </table>
 <p>All commands below work as <code>yarn om &lt;command&gt;</code> inside a clone, or <code>npx @open-mercato/starter &lt;command&gt;</code> from anywhere.</p>
@@ -134,8 +133,7 @@ Then quit the runtime and run <code>wsl --shutdown</code> to apply. (Unlike earl
   <tr><td>Follow the dev logs</td><td><code>yarn om logs --follow</code></td></tr>
   <tr><td>Read-only machine audit (+ IT hand-off sheet)</td><td><code>yarn om doctor</code></td></tr>
   <tr><td>Just the infra containers</td><td><code>yarn om infra up</code> / <code>yarn om infra down</code></td></tr>
-  <tr><td>Rebuild the OpenCode image (e.g. after <code>yarn generate</code>)</td><td><code>yarn om infra up --rebuild</code></td></tr>
-  <tr><td>Force a full re-converge — re-runs install, build, and migrations and rebuilds the OpenCode image; <strong>data untouched</strong></td><td><code>yarn om up --clean</code></td></tr>
+  <tr><td>Force a full re-converge — re-runs install, build, and migrations; <strong>data untouched</strong></td><td><code>yarn om up --clean</code></td></tr>
   <tr><td>Full reset — <strong>DELETES all data</strong> (asks first)</td><td><code>yarn om reset</code></td></tr>
 </table>
 <p>Useful flags on <code>up</code>: <code>--non-interactive</code>, <code>--skip-llm-prompt</code>, <code>--skip-db</code>, <code>--no-infra</code> (run the app against services you point <code>.env</code> at), <code>--profile &lt;name&gt;</code> (e.g. <code>sso</code>, <code>storage-s3</code>), and <code>-- &lt;args&gt;</code> to pass extra arguments through to <code>yarn dev</code>.</p>
@@ -146,7 +144,7 @@ Then quit the runtime and run <code>wsl --shutdown</code> to apply. (Unlike earl
 <div class="note"><strong>In <code>--mode docker</code></strong> the app runs inside a container, so <code>node_modules</code> is in a container volume rather than your folder. For full IntelliSense, either install the VS Code &ldquo;Dev Containers&rdquo; extension and <em>Attach to Running Container</em> → <code>app</code> → open <code>/app</code>, or run <code>corepack enable &amp;&amp; yarn install</code> once in the folder for the editor's sake. This is not needed in hybrid mode.</div>
 
 <h2>7. Troubleshooting</h2>
-<div class="note"><strong>First move:</strong> run <code>yarn om doctor</code>. It is read-only and pinpoints most issues (runtime, WSL2, proxy/TLS, ports, container→host connectivity) with an exact remediation for each. The dev logs are at <code>.mercato/logs/</code>; tail them with <code>yarn om logs --follow</code>. Container logs: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml logs -f opencode</code> (swap <code>opencode</code> for <code>postgres</code>, <code>redis</code>, <code>meilisearch</code>).</div>
+<div class="note"><strong>First move:</strong> run <code>yarn om doctor</code>. It is read-only and pinpoints most issues (runtime, WSL2, proxy/TLS, ports) with an exact remediation for each. The dev logs are at <code>.mercato/logs/</code>; tail them with <code>yarn om logs --follow</code>. Container logs: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml logs -f postgres</code> (swap <code>postgres</code> for <code>redis</code> or <code>meilisearch</code>).</div>
 
 <h3>Prerequisites and runtime</h3>
 <table>
@@ -170,20 +168,16 @@ Then quit the runtime and run <code>wsl --shutdown</code> to apply. (Unlike earl
 <h3>AI assistant and connectivity</h3>
 <table>
   <tr><th>Symptom</th><th>Cause &amp; fix</th></tr>
-  <tr><td>AI chat (Ctrl+K) shows authorization errors / MCP &ldquo;disconnected&rdquo;</td><td>The OpenCode container reads the MCP key only at start; the key rotates when the database is reset. Restart it: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml restart opencode</code>. Verify with <code>curl http://127.0.0.1:4096/mcp</code> → should show <code>"status":"connected"</code>.</td></tr>
-  <tr><td>Doctor: &ldquo;the compose extra_hosts pin does NOT reach the host&rdquo; (common on Rancher Desktop / WSL2)</td><td>The OpenCode container reaches the host MCP server via <code>host.docker.internal</code>, which on some WSL2 setups resolves to the WSL distro instead of Windows. Doctor prints the fix: set <code>OM_HOST_GATEWAY=&lt;ip&gt;</code> in the repo-root <code>.env</code>, then restart the OpenCode container.</td></tr>
-  <tr><td>Windows Firewall prompt on first start</td><td>The MCP server listens on the host; Windows asks once whether to allow <code>node.exe</code>. Allow it on <strong>Private networks</strong> so containers can reach it. Dismissed the prompt? <code>yarn om doctor</code> detects the blocked container→host hop and prints the exact <code>New-NetFirewallRule</code> command (also on the IT hand-off sheet).</td></tr>
-  <tr><td>AI chat gives provider/model errors</td><td>Check the provider key (e.g. <code>OPENAI_API_KEY</code>) and <code>OM_AI_PROVIDER</code> in the repo-root <code>.env</code>, then re-run <code>yarn om</code> — it syncs the provider config into <code>apps/mercato/.env</code> (which the host app reads) and restarts OpenCode with the new settings. On Azure, name each deployment after its model family (e.g. <code>gpt-5…</code>, <code>o4-mini…</code>) — reasoning-model parameters are mapped from the deployment name.</td></tr>
+  <tr><td>AI chat gives provider/model errors</td><td>Check the provider key (e.g. <code>OPENAI_API_KEY</code>) and <code>OM_AI_PROVIDER</code> in the repo-root <code>.env</code>, then re-run <code>yarn om</code> — it syncs the provider config into <code>apps/mercato/.env</code> (which the host app reads). On Azure, name each deployment after its model family (e.g. <code>gpt-5…</code>, <code>o4-mini…</code>) — reasoning-model parameters are mapped from the deployment name.</td></tr>
 </table>
 
 <h3>Application, data, and ports</h3>
 <table>
   <tr><th>Symptom</th><th>Cause &amp; fix</th></tr>
-  <tr><td>First boot &ldquo;looks stuck&rdquo;</td><td>The first run installs dependencies, builds packages, pulls the OpenCode image, and seeds the database — several minutes. Watch <code>http://127.0.0.1:4000</code> or <code>yarn om logs --follow</code>. It fails loudly if something actually breaks.</td></tr>
-  <tr><td>&ldquo;Port 3000/3001/4096… already in use&rdquo;</td><td>Another process owns the port (a local PostgreSQL on 5432 is common). Stop leftovers with <code>yarn om stop</code>, or override the port in the repo-root <code>.env</code> (<code>APP_PORT</code>, <code>MCP_PORT</code>, <code>OPENCODE_PORT</code>, <code>POSTGRES_PORT</code>, <code>OM_DEV_SPLASH_PORT</code>) and re-run.</td></tr>
+  <tr><td>First boot &ldquo;looks stuck&rdquo;</td><td>The first run installs dependencies, builds packages, pulls container images, and seeds the database — several minutes. Watch <code>http://127.0.0.1:4000</code> or <code>yarn om logs --follow</code>. It fails loudly if something actually breaks.</td></tr>
+  <tr><td>&ldquo;Port 3000/3001… already in use&rdquo;</td><td>Another process owns the port (a local PostgreSQL on 5432 is common). Stop leftovers with <code>yarn om stop</code>, or override the port in the repo-root <code>.env</code> (<code>APP_PORT</code>, <code>MCP_PORT</code>, <code>POSTGRES_PORT</code>, <code>OM_DEV_SPLASH_PORT</code>) and re-run.</td></tr>
   <tr><td>Login credentials from the summary do not work</td><td>If you recreated <code>.env</code> while keeping the old database volume, the printed password may differ from the seeded one. Cleanest fix: <code>yarn om reset</code> (deletes data), then a fresh run.</td></tr>
   <tr><td>Containers keep dying on a 16 GB machine</td><td>Usually the WSL2 VM running out of memory — set a <code>.wslconfig</code> cap (see the note in section 4), close other heavy apps during the first build, then <code>wsl --shutdown</code> and re-run.</td></tr>
-  <tr><td>New agents/skills not visible after <code>yarn generate</code></td><td>OpenCode loads them on new sessions from a bind mount. Restart it: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml restart opencode</code>.</td></tr>
 </table>
 
 <h2>8. FAQ</h2>
@@ -202,9 +196,9 @@ Then quit the runtime and run <code>wsl --shutdown</code> to apply. (Unlike earl
 <p class="faq-q">How do I update to the latest code?</p>
 <p><code>git pull</code>, then <code>yarn om</code>. The starter reconverges — installs new dependencies, applies new migrations, and restarts. If something looks stale after a big update, <code>yarn om up --clean</code> forces a full re-converge (re-install, rebuild, re-migrate) without touching your data.</p>
 <p class="faq-q">Can I change the AI provider later?</p>
-<p>Yes — edit the repo-root <code>.env</code> (provider key + <code>OM_AI_PROVIDER</code>, optionally <code>OM_AI_MODEL</code>), then run <code>yarn om</code>. It syncs the provider and model into <code>apps/mercato/.env</code> (which the host app reads) and restarts the OpenCode container with the new settings. One caveat: the sync never overwrites an existing API key — when rotating a key for the <em>same</em> provider, update it in both <code>.env</code> files.</p>
+<p>Yes — edit the repo-root <code>.env</code> (provider key + <code>OM_AI_PROVIDER</code>, optionally <code>OM_AI_MODEL</code>), then run <code>yarn om</code>. It syncs the provider and model into <code>apps/mercato/.env</code> (which the host app reads). One caveat: the sync never overwrites an existing API key — when rotating a key for the <em>same</em> provider, update it in both <code>.env</code> files.</p>
 <p class="faq-q">Which ports are used?</p>
-<p>3000 (app), 4000 (build splash), 3001 (MCP), 4096 (OpenCode), 5432 (PostgreSQL), 6379 (Redis), 7700 (Meilisearch), 8080 (Keycloak, opt-in). All overridable in <code>.env</code>.</p>
+<p>3000 (app), 4000 (build splash), 3001 (MCP), 5432 (PostgreSQL), 6379 (Redis), 7700 (Meilisearch), 8080 (Keycloak, opt-in). All overridable in <code>.env</code>.</p>
 <p class="faq-q">Does it work offline?</p>
 <p>The first run needs the internet for Docker images and npm packages. After a successful first boot, day-to-day work is local.</p>
 

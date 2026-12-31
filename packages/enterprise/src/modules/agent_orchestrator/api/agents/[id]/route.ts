@@ -59,14 +59,20 @@ const agentDetailSchema = z.object({
   // null semantics (undeclared type, un-narrowed catalogue).
   agentType: agentTypeSchema.nullable(),
   allowedActions: z.array(z.string()).nullable(),
-  runtime: z.enum(['native', 'opencode', 'external']),
+  runtime: z.enum(['native', 'external']),
   /** Registered runner key for `runtime: 'external'` agents; null otherwise. */
   externalRunner: z.string().nullable(),
-  // Where the agent is authored (`file` = an agents/<id>/ directory), independent
-  // of the runtime it executes on — file agents run natively by default.
-  source: z.enum(['code', 'file']),
+  // Where the agent is authored (`file` = an agents/<id>/ directory, `ui` = DB-backed UI definition),
+  // independent of the runtime it executes on — file and UI agents run natively by default.
+  source: z.enum(['code', 'file', 'ui']),
+  version: z.number().int().optional(),
+  stale: z.boolean().optional(),
+  staleReason: z.string().optional(),
+  instructionsRedacted: z.boolean().optional(),
+  sampleInput: z.unknown().optional(),
   tools: z.array(z.string()),
   skills: z.array(z.string()),
+  acceptedMediaTypes: z.array(z.enum(['image', 'pdf', 'file'])),
   skillDetails: z.array(skillDetailSchema),
   subAgents: z.array(z.string()),
   label: z.string(),
@@ -82,7 +88,7 @@ const agentDetailSchema = z.object({
   defaultProvider: z.string().nullable(),
   defaultModel: z.string().nullable(),
   loop: z.object({ maxSteps: z.number().optional() }).nullable(),
-  // Baked token-usage estimate for file-defined (opencode) agents; null otherwise.
+  // Baked token-usage estimate for file-defined agents; null otherwise.
   tokenUsage: tokenUsageSchema.nullable(),
   // Declared output-integrity rules (pipeline order; empty when none) and the
   // integrity set's content-hash version (null when the agent declares none).
@@ -96,6 +102,7 @@ const agentDetailSchema = z.object({
 const errorSchema = z.object({ error: z.string() })
 
 const AGENTS_MANAGE_FEATURE = 'agent_orchestrator.agents.manage'
+const AGENTS_AUTHOR_FEATURE = 'agent_orchestrator.agents.author'
 
 type RouteContext = { params: Promise<{ id: string }>; auth?: AuthContext | null }
 
@@ -104,11 +111,9 @@ async function loadPrincipalForManager(
   auth: NonNullable<AuthContext>,
   organizationId: string | null,
   entry: Pick<AgentRegistryEntry, 'id' | 'principal'>,
+  isManager: boolean,
 ): Promise<AgentPrincipalSummary | undefined> {
-  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), { tenantId: auth.tenantId ?? null, organizationId })
-  if (!authorizeFeatures([AGENTS_MANAGE_FEATURE], { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin })) {
-    return undefined
-  }
+  if (!isManager) return undefined
   const em = (container.resolve('em') as EntityManager).fork()
   const states = await loadAgentPrincipalStates(em, { tenantId: auth.tenantId ?? null, organizationId }, [entry.id])
   return summarizeAgentPrincipal(entry, states.get(entry.id))
@@ -121,12 +126,24 @@ export async function GET(req: Request, ctx: RouteContext) {
   const container = await createRequestContainer()
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
   const organizationId = scope?.selectedId ?? null
+  const acl = await loadInvokerAcl(container, invokerFromAuth(auth), {
+    tenantId: auth.tenantId ?? null,
+    organizationId,
+  })
+  const isManager = authorizeFeatures([AGENTS_MANAGE_FEATURE], {
+    grantedFeatures: acl.features,
+    unrestricted: acl.isSuperAdmin,
+  })
+  const hasAuthor = authorizeFeatures([AGENTS_AUTHOR_FEATURE], {
+    grantedFeatures: acl.features,
+    unrestricted: acl.isSuperAdmin,
+  })
   const [entry] = await Promise.all([
     auth.tenantId && organizationId
       ? resolveAgentRegistry(container).get(
           id,
           { tenantId: auth.tenantId, organizationId },
-          { includeSensitive: false, allowStale: true },
+          { includeSensitive: hasAuthor, allowStale: true },
         )
       : getStaticAgent(id),
     ensureSkillsLoaded(),
@@ -156,7 +173,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       iconUpdatedAt = null
     }
   }
-  const principal = await loadPrincipalForManager(container, auth, organizationId, entry)
+  const principal = await loadPrincipalForManager(container, auth, organizationId, entry, isManager)
   const skillDetails = entry.skills.map((skillId) => {
     const skill = getSkillEntry(skillId)
     if (skill) {
@@ -168,7 +185,7 @@ export async function GET(req: Request, ctx: RouteContext) {
         tools: skill.tools,
       }
     }
-    // File-defined (OpenCode) agents carry agent-local skills (their SKILL.md
+    // File-defined agents carry agent-local skills (their SKILL.md
     // content) in `fileAgentSkills`, NOT the in-process `defineSkill` registry —
     // so resolve those from there, else the drawer shows the empty-default fallback.
     const fileSkill = getAgentSkill(entry.id, skillId)
@@ -180,6 +197,8 @@ export async function GET(req: Request, ctx: RouteContext) {
       tools: fileSkill?.tools ?? [],
     }
   })
+  const source = resolveAgentDefinitionSource(entry)
+  const redactSensitive = source === 'ui' && !hasAuthor
   return NextResponse.json({
     id: entry.id,
     moduleId: entry.moduleId,
@@ -188,9 +207,15 @@ export async function GET(req: Request, ctx: RouteContext) {
     allowedActions: entry.allowedActions ? [...entry.allowedActions] : null,
     runtime: entry.runtime,
     externalRunner: entry.externalRunner ?? null,
-    source: resolveAgentDefinitionSource(entry),
+    source,
+    ...(source === 'ui' && entry.version !== undefined ? { version: entry.version } : {}),
+    ...(entry.stale ? { stale: true } : {}),
+    ...(entry.staleReason ? { staleReason: entry.staleReason } : {}),
+    ...(redactSensitive ? { instructionsRedacted: true } : {}),
+    ...(source === 'ui' && hasAuthor && entry.sampleInput !== undefined ? { sampleInput: entry.sampleInput } : {}),
     tools: entry.tools,
     skills: entry.skills,
+    acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
     skillDetails,
     subAgents: entry.subAgents,
     label: entry.label,
@@ -198,7 +223,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     icon,
     tags,
     iconUpdatedAt,
-    instructions: entry.instructions,
+    instructions: redactSensitive ? '' : entry.instructions,
     defaultProvider: entry.defaultProvider ?? null,
     defaultModel: entry.defaultModel ?? null,
     loop: entry.loop ?? null,

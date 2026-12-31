@@ -1,11 +1,13 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
+import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { splitCustomFieldPayload } from '@open-mercato/shared/lib/crud/custom-fields'
 import { buildIlikeTerm } from '@open-mercato/shared/lib/db/buildIlikeTerm'
 import { withScopedPayload } from '@open-mercato/shared/lib/api/scoped'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { E } from '#generated/entities.ids.generated'
 import { EudrDueDiligenceStatement, EudrRiskAssessment } from '../../data/entities'
@@ -117,6 +119,109 @@ function transformStatementItem(item: unknown) {
   }
 }
 
+type StatementRiskScope = {
+  tenantId: string
+  userId: string
+  organizationIds: string[] | null
+}
+
+function resolveStatementRiskScope(ctx: CrudCtx): StatementRiskScope | null {
+  const tenantId = ctx.auth?.tenantId ?? null
+  const userId = ctx.auth?.sub ?? null
+  if (!tenantId || !userId) return null
+
+  const organizationScope = ctx.organizationScope
+  if (organizationScope && (
+    organizationScope.tenantId !== tenantId
+    || organizationScope.selectionRejected
+    || organizationScope.allowedIds?.length === 0
+    || organizationScope.filterIds?.length === 0
+  )) {
+    return null
+  }
+
+  if (Array.isArray(ctx.organizationIds)) {
+    const unique = Array.from(new Set(
+      ctx.organizationIds.filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ))
+    if (!unique.length) return null
+    return { tenantId, userId, organizationIds: unique }
+  }
+
+  if (typeof ctx.selectedOrganizationId === 'string' && ctx.selectedOrganizationId.length > 0) {
+    return { tenantId, userId, organizationIds: [ctx.selectedOrganizationId] }
+  }
+
+  if (
+    organizationScope
+    && ctx.organizationIds === null
+    && ctx.selectedOrganizationId === null
+    && organizationScope.selectedId === null
+    && organizationScope.allowedIds === null
+    && organizationScope.filterIds === null
+  ) {
+    return { tenantId, userId, organizationIds: null }
+  }
+
+  if (typeof ctx.auth?.orgId === 'string' && ctx.auth.orgId.length > 0) {
+    return { tenantId, userId, organizationIds: [ctx.auth.orgId] }
+  }
+
+  return null
+}
+
+async function resolveRiskPermittedOrganizationIds(
+  rbacService: RbacService,
+  userId: string,
+  tenantId: string,
+  organizationIds: string[],
+): Promise<Set<string>> {
+  const unique = Array.from(new Set(organizationIds.filter((id) => id.length > 0)))
+  const permitted = new Set<string>()
+  if (!unique.length) return permitted
+
+  if (unique.length === 1) {
+    const [organizationId] = unique
+    const allowed = await rbacService.userHasAllFeatures(userId, ['eudr.risk.view'], {
+      tenantId,
+      organizationId,
+    })
+    if (allowed) permitted.add(organizationId)
+    return permitted
+  }
+
+  if (typeof rbacService.loadOrganizationAcls === 'function') {
+    const acls = await rbacService.loadOrganizationAcls(userId, tenantId, unique)
+    for (const organizationId of unique) {
+      const acl = acls.get(organizationId)
+      if (!acl) continue
+      const scopeAllowed = !acl.organizations
+        || acl.organizations.includes('__all__')
+        || acl.organizations.includes(organizationId)
+      if (authorizeFeatures(['eudr.risk.view'], {
+        grantedFeatures: acl.features,
+        unrestricted: acl.isSuperAdmin,
+        scopeAllowed,
+      })) {
+        permitted.add(organizationId)
+      }
+    }
+    return permitted
+  }
+
+  const checks = await Promise.all(unique.map(async (organizationId) => ({
+    organizationId,
+    allowed: await rbacService.userHasAllFeatures(userId, ['eudr.risk.view'], {
+      tenantId,
+      organizationId,
+    }),
+  })))
+  for (const entry of checks) {
+    if (entry.allowed) permitted.add(entry.organizationId)
+  }
+  return permitted
+}
+
 const crud = makeCrudRoute({
   metadata: routeMetadata,
   orm: {
@@ -218,39 +323,79 @@ const crud = makeCrudRoute({
       for (const item of items) {
         if (item && typeof item === 'object') delete (item as Record<string, unknown>).latestRisk
       }
-      const tenantId = ctx.auth?.tenantId ?? null
-      const userId = ctx.auth?.sub ?? null
-      const organizationIds = ctx.organizationIds ?? (ctx.selectedOrganizationId
-        ? [ctx.selectedOrganizationId]
-        : (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
-      if (!tenantId || !userId || !organizationIds?.length) return
+      const scope = resolveStatementRiskScope(ctx)
+      if (!scope) return
+      const statementIds = Array.from(new Set(
+        items
+          .map((item) => (item && typeof item === 'object' ? asStringOrNull((item as Record<string, unknown>).id) : null))
+          .filter((id): id is string => id !== null && id.length > 0),
+      ))
+      if (!statementIds.length) return
+
+      const em = ctx.container.resolve('em') as EntityManager
+      const orgIdByStatementId = new Map<string, string>()
+
+      if (scope.organizationIds !== null && scope.organizationIds.length === 1) {
+        const [singleOrganizationId] = scope.organizationIds
+        for (const id of statementIds) {
+          orgIdByStatementId.set(id, singleOrganizationId)
+        }
+      } else {
+        const statementWhere: FilterQuery<EudrDueDiligenceStatement> = {
+          id: { $in: statementIds },
+          deletedAt: null,
+          tenantId: scope.tenantId,
+          ...(scope.organizationIds ? { organizationId: { $in: scope.organizationIds } } : {}),
+        }
+        const statementRows = await em.find(EudrDueDiligenceStatement, statementWhere, {
+          fields: ['id', 'organizationId'],
+        })
+        for (const row of statementRows) {
+          if (typeof row.id === 'string' && typeof row.organizationId === 'string' && row.organizationId.length > 0) {
+            orgIdByStatementId.set(row.id, row.organizationId)
+          }
+        }
+      }
+
+      const distinctOrganizationIds = Array.from(new Set(orgIdByStatementId.values()))
+      if (!distinctOrganizationIds.length) return
+
+      let permittedOrganizationIds: Set<string>
       try {
         const rbacService = ctx.container.resolve('rbacService') as RbacService
-        const canViewRisk = await rbacService.userHasAllFeatures(userId, ['eudr.risk.view'], {
-          tenantId,
-          organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? organizationIds[0],
-        })
-        if (!canViewRisk) return
-      } catch {
+        permittedOrganizationIds = await resolveRiskPermittedOrganizationIds(
+          rbacService,
+          scope.userId,
+          scope.tenantId,
+          distinctOrganizationIds,
+        )
+      } catch (error) {
+        reportTelemetryError(error, { module: 'eudr', code: 'eudr.statements_risk_rbac_failed' })
         return
       }
-      const statementIds = items
-        .map((item) => (item && typeof item === 'object' ? asStringOrNull((item as Record<string, unknown>).id) : null))
-        .filter((id): id is string => id !== null)
-      if (!statementIds.length) return
-      const em = ctx.container.resolve('em') as EntityManager
+      if (!permittedOrganizationIds.size) return
+
+      const permittedStatementIds = statementIds.filter((id) => {
+        const organizationId = orgIdByStatementId.get(id)
+        return organizationId !== undefined && permittedOrganizationIds.has(organizationId)
+      })
+      if (!permittedStatementIds.length) return
+
+      const permittedOrgList = Array.from(permittedOrganizationIds)
       const where: FilterQuery<EudrRiskAssessment> = {
-        statementId: { $in: statementIds },
+        statementId: { $in: permittedStatementIds },
         deletedAt: null,
-        tenantId,
-        organizationId: { $in: organizationIds },
+        tenantId: scope.tenantId,
+        organizationId: permittedOrgList.length === 1 ? permittedOrgList[0] : { $in: permittedOrgList },
       }
       const assessments = await em.find(EudrRiskAssessment, where, {
-        fields: ['id', 'statementId', 'conclusion', 'overallTier', 'reviewDueAt', 'assessedAt', 'createdAt'],
-        orderBy: { assessedAt: 'DESC', createdAt: 'DESC' },
+        fields: ['id', 'statementId', 'organizationId', 'conclusion', 'overallTier', 'reviewDueAt', 'assessedAt', 'createdAt'],
+        orderBy: { assessedAt: 'DESC', createdAt: 'DESC', id: 'DESC' },
       })
-      const latestByStatementId = new Map<string, Pick<EudrRiskAssessment, 'id' | 'statementId' | 'conclusion' | 'overallTier' | 'reviewDueAt' | 'assessedAt' | 'createdAt'>>()
+      const latestByStatementId = new Map<string, Pick<EudrRiskAssessment, 'id' | 'statementId' | 'organizationId' | 'conclusion' | 'overallTier' | 'reviewDueAt' | 'assessedAt' | 'createdAt'>>()
       for (const assessment of assessments) {
+        const expectedOrganizationId = orgIdByStatementId.get(assessment.statementId)
+        if (!expectedOrganizationId || assessment.organizationId !== expectedOrganizationId) continue
         if (latestByStatementId.has(assessment.statementId)) continue
         latestByStatementId.set(assessment.statementId, assessment)
       }
@@ -258,7 +403,10 @@ const crud = makeCrudRoute({
         if (!item || typeof item !== 'object') continue
         const record = item as Record<string, unknown>
         const id = asStringOrNull(record.id)
-        const latest = id ? latestByStatementId.get(id) : null
+        if (!id) continue
+        const statementOrganizationId = orgIdByStatementId.get(id)
+        if (!statementOrganizationId || !permittedOrganizationIds.has(statementOrganizationId)) continue
+        const latest = latestByStatementId.get(id) ?? null
         record.latestRisk = latest
           ? {
               conclusion: latest.conclusion,
