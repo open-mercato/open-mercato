@@ -8,6 +8,7 @@ import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { buildManagedProposalSchema, type AuthoringResultKind, type VisualFieldRow } from './types'
 import {
   areVisualFieldNamesValid,
+  isOutcomeSchemaTextValid,
   outcomeSchemaToVisualFields,
   validateOutcomeSchemaClient,
   visualFieldsToObjectSchema,
@@ -36,12 +37,20 @@ export function OutcomeSchemaEditor({
   disabled = false,
 }: OutcomeSchemaEditorProps) {
   const t = useT()
-  const [tab, setTab] = React.useState<'visual' | 'json' | 'full'>('visual')
-  const [jsonParseError, setJsonParseError] = React.useState<string | null>(null)
+  const [tab, setTab] = React.useState<'visual' | 'json' | 'full'>(() =>
+    isOutcomeSchemaTextValid(jsonText) ? 'visual' : 'json',
+  )
+  const [jsonParseError, setJsonParseError] = React.useState<string | null>(() =>
+    isOutcomeSchemaTextValid(jsonText) ? null : t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON'),
+  )
   const [visualFields, setVisualFields] = React.useState<VisualFieldRow[] | null>(() =>
     outcomeSchemaToVisualFields(value, resultKind, allowedActions),
   )
   const lastEmittedRef = React.useRef<string>(JSON.stringify(value))
+
+  React.useEffect(() => {
+    onVisualValidityChange(true)
+  }, [onVisualValidityChange])
 
   React.useEffect(() => {
     const serialized = JSON.stringify(value)

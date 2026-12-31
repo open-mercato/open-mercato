@@ -129,4 +129,31 @@ describe('OutcomeSchemaEditor', () => {
     expect(new Set(names).size).toBe(names.length)
     expect(onValidityChange).toHaveBeenLastCalledWith(true)
   })
+
+  it('restores visual validity when the editor remounts after an incomplete row was left behind', () => {
+    const onValidityChange = jest.fn()
+    const first = render(<Editor onValidityChange={onValidityChange} />)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Field name' }), { target: { value: '' } })
+    expect(onValidityChange).toHaveBeenLastCalledWith(false)
+    first.unmount()
+    render(<Editor onValidityChange={onValidityChange} />)
+    expect(onValidityChange).toHaveBeenLastCalledWith(true)
+    expect(screen.queryByTestId('outcome-schema-errors')).toBeNull()
+  })
+
+  it('reopens on the JSON tab with the error visible when the saved text is not valid JSON', () => {
+    render(
+      <OutcomeSchemaEditor
+        value={defaultResearchSchema()}
+        jsonText="{broken"
+        resultKind="research"
+        allowedActions={[]}
+        onChange={jest.fn()}
+        onJsonTextChange={jest.fn()}
+        onVisualValidityChange={jest.fn()}
+      />,
+    )
+    expect((screen.getByTestId('outcome-json-textarea') as HTMLTextAreaElement).value).toBe('{broken')
+    expect(screen.getByTestId('outcome-schema-errors').textContent).toContain('Invalid JSON')
+  })
 })

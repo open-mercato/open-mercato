@@ -33,7 +33,7 @@ import { AccessInspector } from './inspectors/AccessInspector'
 import { SampleInputInspector } from './inspectors/SampleInputInspector'
 import { FactsEditor } from './FactsEditor'
 import { AuthoringConfirmDialog } from './AuthoringConfirmDialog'
-import { validateOutcomeSchemaClient } from './schemaValidation'
+import { isOutcomeSchemaTextValid, validateOutcomeSchemaClient } from './schemaValidation'
 
 const SLUG_REGEX = /^[a-z][a-z0-9_-]{1,56}$/
 
@@ -104,6 +104,11 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
     [form.outcomeSchema, form.resultKind, form.allowedActions],
   )
 
+  const outcomeTextValid = React.useMemo(
+    () => isOutcomeSchemaTextValid(form.outcomeSchemaText),
+    [form.outcomeSchemaText],
+  )
+
   if (editor.loading) {
     return <LoadingMessage label={t('agent_orchestrator.authoring.loading', 'Loading agent editor…')} />
   }
@@ -169,7 +174,8 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
   const instructionsOk = Boolean(form.instructions.trim()) && form.instructions.length <= 32_768
   const actionsScopeNeedsSelection =
     form.resultKind === 'proposal' && form.actionScopeMode === 'selected' && form.allowedActions.length === 0
-  const outcomeOk = editor.visualFieldsValid && outcomeErrors.length === 0 && !actionsScopeNeedsSelection
+  const outcomeOk =
+    editor.visualFieldsValid && outcomeTextValid && outcomeErrors.length === 0 && !actionsScopeNeedsSelection
   const sampleOk = sampleParsed.state !== 'invalid'
 
   const leftSlots: AuthoringSlotMeta[] = [
