@@ -123,9 +123,25 @@ describe('staff login limiter outage policy', () => {
     expect(consume).toHaveBeenCalledWith(expect.stringMatching(/^global:v2:/), compoundConfig)
   })
 
-  it('fails closed with 503 in directModeFallbackMode=slowdown when the shared burst store is degraded or throws', async () => {
+  it('fails closed with 503 in directModeFallbackMode=slowdown when the shared aggregate or burst store is degraded or throws', async () => {
+    // 1. Degraded on aggregate ceiling check (first consume) -> 503 before allocating identifier buckets
     jest.spyOn(service, 'consume')
-      .mockResolvedValueOnce(allowed)
+      .mockResolvedValueOnce({ ...allowed, degraded: true })
+    const aggregateDegradedResult = await checkAuthRateLimit({
+      req: new Request('http://localhost/api/auth/login', { method: 'POST' }),
+      ipConfig,
+      compoundConfig,
+      compoundIdentifier: 'staff@example.test',
+      requireShared: true,
+      isolateByIdentifierWithoutTrustedIp: true,
+      directModeFallbackMode: 'slowdown',
+      directModeSlowdownDelayMs: 0,
+    })
+    expect(aggregateDegradedResult.error?.status).toBe(503)
+    expect(aggregateDegradedResult.compoundKey).toBeNull()
+
+    // 2. Aggregate passes, burst monitor degraded (second consume) -> 503 before allocating identifier buckets
+    jest.spyOn(service, 'consume')
       .mockResolvedValueOnce(allowed)
       .mockResolvedValueOnce({ ...allowed, degraded: true })
     const degradedResult = await checkAuthRateLimit({
@@ -141,8 +157,8 @@ describe('staff login limiter outage policy', () => {
     expect(degradedResult.error?.status).toBe(503)
     expect(degradedResult.compoundKey).toBeNull()
 
+    // 3. Aggregate passes, burst monitor throws -> 503 before allocating identifier buckets
     jest.spyOn(service, 'consume')
-      .mockResolvedValueOnce(allowed)
       .mockResolvedValueOnce(allowed)
       .mockRejectedValueOnce(new Error('redis lost during fallback consume'))
     const threwResult = await checkAuthRateLimit({

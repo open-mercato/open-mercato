@@ -350,6 +350,182 @@ describe('checkAuthRateLimit', () => {
       expect(midAborted.error?.status).toBe(408)
       expect(midAborted.compoundKey).toBeNull()
       expect(Date.now() - midAbortStart).toBeLessThan(250)
+      // Mid-wait abort must happen BEFORE allocating per-identifier buckets
+      expect(await service.get('global:hash_four@example.test', baseOptions.compoundConfig)).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('enforces hard aggregate ceiling in slowdown mode BEFORE allocating per-identifier buckets', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-agg-cap', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    try {
+      const options = {
+        req: makeRequest(),
+        ipConfig: { ...ipConfig, points: 2 },
+        compoundConfig: { ...compoundConfig, points: 5 },
+        isolateByIdentifierWithoutTrustedIp: true,
+        directModeFallbackMode: 'slowdown' as const,
+        directModeSlowdownDelayMs: 0,
+        directModeAggregateMaxPoints: 4,
+      }
+
+      for (let i = 1; i <= 4; i += 1) {
+        const res = await checkAuthRateLimit({ ...options, compoundIdentifier: `user-${i}@example.test` })
+        expect(res.error).toBeNull()
+      }
+
+      // 5th distinct identifier exceeds aggregate ceiling (4) -> 429 BEFORE allocating identifier bucket
+      const blocked = await checkAuthRateLimit({ ...options, compoundIdentifier: 'overflow@example.test' })
+      expect(blocked.error?.status).toBe(429)
+      expect(blocked.error?.headers.get('X-RateLimit-Limit')).toBe('4')
+      expect(blocked.compoundKey).toBeNull()
+      expect(await service.get('global:hash_overflow@example.test', options.compoundConfig)).toBeNull()
+      expect(await service.get('identifier:global:hash_overflow@example.test', options.ipConfig)).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('serializes concurrent overflow requests and fails fast with 429 past directModeMaxPending without allocating buckets', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-queue-cap', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    try {
+      const baseOptions = {
+        ipConfig: { ...ipConfig, points: 1 },
+        compoundConfig: { ...compoundConfig, points: 5 },
+        isolateByIdentifierWithoutTrustedIp: true,
+        directModeFallbackMode: 'slowdown' as const,
+        directModeSlowdownDelayMs: 60,
+        directModeMaxPending: 2,
+      }
+      // Consume the normal quota (1) so subsequent requests enter overflow admission
+      expect((await checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'seed@example.test' })).error).toBeNull()
+
+      const start = Date.now()
+      const [first, second, third, fourth] = await Promise.all([
+        checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'c1@example.test' }),
+        checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'c2@example.test' }),
+        checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'c3@example.test' }),
+        checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'c4@example.test' }),
+      ])
+      const elapsed = Date.now() - start
+
+      // First two admitted serially (total >= ~100ms, proving serialization rather than parallel timers)
+      expect(first.error).toBeNull()
+      expect(second.error).toBeNull()
+      expect(elapsed).toBeGreaterThanOrEqual(90)
+
+      // Third and fourth rejected immediately with 429 and ZERO per-identifier buckets allocated
+      expect(third.error?.status).toBe(429)
+      expect(third.compoundKey).toBeNull()
+      expect(fourth.error?.status).toBe(429)
+      expect(fourth.compoundKey).toBeNull()
+      expect(await service.get('global:hash_c3@example.test', baseOptions.compoundConfig)).toBeNull()
+      expect(await service.get('global:hash_c4@example.test', baseOptions.compoundConfig)).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('removes an aborted queued overflow request immediately and frees its pending slot', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-queue-abort', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    try {
+      const baseOptions = {
+        ipConfig: { ...ipConfig, points: 1 },
+        compoundConfig: { ...compoundConfig, points: 5 },
+        isolateByIdentifierWithoutTrustedIp: true,
+        directModeFallbackMode: 'slowdown' as const,
+        directModeSlowdownDelayMs: 80,
+        directModeMaxPending: 2,
+      }
+      expect((await checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'seed@example.test' })).error).toBeNull()
+
+      const queuedController = new AbortController()
+      const firstPromise = checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'active@example.test' })
+      const secondPromise = checkAuthRateLimit({
+        ...baseOptions,
+        req: new Request('http://localhost/api/auth/login', { method: 'POST', signal: queuedController.signal }),
+        compoundIdentifier: 'queued-abort@example.test',
+      })
+      // Let both enter the overflow gate, then abort the queued one
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      queuedController.abort()
+      const secondRes = await secondPromise
+      expect(secondRes.error?.status).toBe(408)
+      expect(await service.get('global:hash_queued-abort@example.test', baseOptions.compoundConfig)).toBeNull()
+
+      // Freed slot immediately accepts a replacement request
+      const replacementRes = await checkAuthRateLimit({ ...baseOptions, req: makeRequest(), compoundIdentifier: 'replacement@example.test' })
+      const firstRes = await firstPromise
+      expect(firstRes.error).toBeNull()
+      expect(replacementRes.error).toBeNull()
+    } finally {
+      await service.destroy()
+    }
+  })
+
+  it('caps distinct direct-mode identifiers per prefix before allocating new rate-limiter store entries', async () => {
+    const { RateLimiterService } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/service')>('@open-mercato/shared/lib/ratelimit/service')
+    const { checkRateLimit: checkWithRealLimiter } = jest.requireActual<typeof import('@open-mercato/shared/lib/ratelimit/helpers')>('@open-mercato/shared/lib/ratelimit/helpers')
+    const service = new RateLimiterService({ enabled: true, strategy: 'memory', keyPrefix: 'slowdown-card-cap', trustProxyDepth: 0 })
+    mockGetCachedRateLimiterService.mockReturnValue(service)
+    mockGetClientIp.mockReturnValue(null)
+    mockCheckRateLimit.mockImplementation(checkWithRealLimiter)
+
+    try {
+      const options = {
+        req: makeRequest(),
+        ipConfig: { ...ipConfig, points: 2 },
+        compoundConfig: { ...compoundConfig, points: 5 },
+        isolateByIdentifierWithoutTrustedIp: true,
+        useSignedClientCookieWithoutTrustedIp: true,
+        directModeFallbackMode: 'slowdown' as const,
+        directModeSlowdownDelayMs: 0,
+        directModeAggregateMaxPoints: 50,
+        directModeMaxIdentifiers: 3,
+      }
+
+      // 3 distinct identifiers fill the cardinality table
+      for (let i = 1; i <= 3; i += 1) {
+        expect((await checkAuthRateLimit({ ...options, compoundIdentifier: `id-${i}@example.test` })).error).toBeNull()
+      }
+
+      // Already-tracked identifier continues to work
+      expect((await checkAuthRateLimit({ ...options, compoundIdentifier: 'id-1@example.test' })).error).toBeNull()
+
+      // 4th unseen identifier is rejected with 429 BEFORE allocating a bucket in the rate limiter store
+      const rejected = await checkAuthRateLimit({ ...options, compoundIdentifier: 'unseen-4@example.test' })
+      expect(rejected.error?.status).toBe(429)
+      expect(rejected.error?.headers.get('X-RateLimit-Limit')).toBe('3')
+      expect(rejected.compoundKey).toBeNull()
+      expect(await service.get('global:hash_unseen-4@example.test', options.compoundConfig)).toBeNull()
+
+      // Returning browser with a valid signed om_rl_client cookie bypasses anonymous direct-mode cardinality cap
+      const validToken = createAuthRateLimitClientToken('returning@example.test')!
+      const returningReq = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { cookie: `${AUTH_RATE_LIMIT_CLIENT_COOKIE}=${validToken}` },
+      })
+      const returningRes = await checkAuthRateLimit({ ...options, req: returningReq, compoundIdentifier: 'returning@example.test' })
+      expect(returningRes.error).toBeNull()
     } finally {
       await service.destroy()
     }
