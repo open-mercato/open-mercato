@@ -1,8 +1,8 @@
 ---
-pr: 0
+pr: 15145
 ---
 
-## Agent Orchestrator: evaluation results name their case
+## Agent Orchestrator: evaluation results name their case (#15145)
 
 No database migration, no new permission.
 
@@ -10,7 +10,7 @@ No database migration, no new permission.
 - `GET /api/agent_orchestrator/eval-runs/:id` adds `eval_case_key` (eval-set file runs only) and `eval_case_deleted` to every case run. **Behaviour change:** `eval_case_name` is now the name frozen when the run started, so renaming a case no longer changes finished runs. Runs without a frozen eval set still use the current name.
 - `GET /api/agent_orchestrator/eval-runs/compare` adds `deleted` to every case, and `GET /api/agent_orchestrator/eval-cases` adds `process_type` to every item.
 
-## `.env.example`: default OpenAI model is `gpt-5.4-mini`
+## `.env.example`: default OpenAI model is `gpt-5.4-mini` (#15145)
 
 OpenAI has deprecated `gpt-5-mini`, the previous example value of `OM_AI_MODEL`, and rejects calls to it. New apps start with `gpt-5.4-mini`.
 
