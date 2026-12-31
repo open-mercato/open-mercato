@@ -18,6 +18,9 @@ const SESSION_ERROR_MESSAGE_KEYS = {
   cart_already_ordered: 'checkout.sessions.errors.cart_already_ordered',
   delivery_unavailable: 'checkout.sessions.errors.delivery_unavailable',
   payment_method_unavailable: 'checkout.sessions.errors.payment_method_unavailable',
+  link_usage_limit_reached: 'checkout.sessions.errors.link_usage_limit_reached',
+  link_password_required: 'checkout.sessions.errors.link_password_required',
+  link_unavailable: 'checkout.sessions.errors.link_unavailable',
 } as const
 
 export type CheckoutSessionErrorCode = keyof typeof SESSION_ERROR_MESSAGE_KEYS
