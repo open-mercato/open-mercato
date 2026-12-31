@@ -62,10 +62,29 @@ type BoundPendingSudoSession = SudoSession & {
   sudoConfigUpdatedAt: Date
 }
 
+<<<<<<< HEAD
 export type SudoAuthScope = {
   tenantId: string | null
   organizationId?: string | null
   isSuperAdmin?: boolean
+=======
+function readableConfigCriteria(scope?: SudoAuthScope) {
+  const authority = configAuthority(scope)
+  if (authority.kind === 'unselected') return null
+  if (authority.kind === 'platform') return {}
+  if (authority.allowedOrganizationIds === null) {
+    return { $or: [{ tenantId: authority.tenantId }, { tenantId: null }] }
+  }
+  return {
+    $or: [
+      { tenantId: null, organizationId: null },
+      { tenantId: authority.tenantId, organizationId: null },
+      ...(authority.allowedOrganizationIds.length > 0
+        ? [{ tenantId: authority.tenantId, organizationId: { $in: [...authority.allowedOrganizationIds] } }]
+        : []),
+    ],
+  }
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
 }
 
 type DeveloperDefaultPayload = {

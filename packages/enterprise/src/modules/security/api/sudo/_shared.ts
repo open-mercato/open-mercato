@@ -5,6 +5,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+<<<<<<< HEAD
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import type { SudoChallengeConfig } from '../../data/entities'
 import type {
@@ -13,6 +14,17 @@ import type {
   SudoChallengeServiceError,
 } from '../../services/SudoChallengeService'
 import { isSudoRequiredError } from '../../lib/sudo-middleware'
+=======
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import { buildSudoAuthScopeFromAuth } from '../../commands/sudoConfig.shared'
+import type { SudoChallengeConfig } from '../../data/entities'
+import { resolveAllowedFeatureOrganizationIds } from '../../lib/feature-organization-scope'
+import type { SudoAuthScope } from '../../lib/sudo-config-scope'
+import { isSudoRequiredError, requireSudo } from '../../lib/sudo-middleware'
+import type { SudoChallengeService, SudoChallengeServiceError } from '../../services/SudoChallengeService'
+import { attachTenantAndOrganizationNames } from '../_scopeNames'
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -29,6 +41,8 @@ export type SudoRequestContext = {
   scope: SudoAuthScope
 }
 
+const SUDO_VIEW_FEATURE_SETS = [['security.sudo.view']] as const
+
 export function buildSudoAuthScope(auth: Auth): SudoAuthScope {
   return {
     tenantId: auth.tenantId ?? null,
@@ -37,6 +51,50 @@ export function buildSudoAuthScope(auth: Auth): SudoAuthScope {
   }
 }
 
+<<<<<<< HEAD
+=======
+export async function resolveSudoReadScope(context: SudoRequestContext): Promise<SudoAuthScope> {
+  const baseScope = context.scope
+  const userId = context.auth.sub
+  if (!userId) {
+    return { tenantId: baseScope.tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
+  if (await resolveIsSuperAdmin({ auth: context.auth, container: context.container })) {
+    return { ...baseScope, isSuperAdmin: true }
+  }
+  if (!baseScope.tenantId) {
+    return { tenantId: null, organizationId: null, isSuperAdmin: false, allowedOrganizationIds: [] }
+  }
+  const allowedOrganizationIds = await resolveAllowedFeatureOrganizationIds(
+    context.container,
+    userId,
+    baseScope.tenantId,
+    SUDO_VIEW_FEATURE_SETS,
+  )
+  return {
+    tenantId: baseScope.tenantId,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds,
+  }
+}
+
+export const sudoConfigItemSchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.string().uuid().nullable(),
+  organizationId: z.string().uuid().nullable(),
+  label: z.string().nullable(),
+  targetIdentifier: z.string(),
+  isEnabled: z.boolean(),
+  isDeveloperDefault: z.boolean(),
+  ttlSeconds: z.number().int(),
+  challengeMethod: z.string(),
+  configuredBy: z.string().uuid().nullable(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+})
+
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
 export function toSudoConfigResponse(config: SudoChallengeConfig) {
   return {
     id: config.id,
