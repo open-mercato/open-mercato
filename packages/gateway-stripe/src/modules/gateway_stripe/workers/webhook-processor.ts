@@ -6,6 +6,7 @@ import type { IntegrationLogService } from '@open-mercato/core/modules/integrati
 import type { PaymentGatewayService } from '@open-mercato/core/modules/payment_gateways/lib/gateway-service'
 import { claimWebhookProcessing, releaseWebhookClaim } from '@open-mercato/core/modules/payment_gateways/lib/webhook-utils'
 import { resolveStripeWebhookStatus } from '../lib/status-map'
+import { sanitizeStripeWebhookData } from '../lib/webhook-handler'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('gateway_stripe').child({ component: 'webhook-processor' })
@@ -87,7 +88,7 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
       await paymentGatewayService.syncTransactionStatus(transaction.id, {
         unifiedStatus,
         providerStatus: event.eventType,
-        providerData: event.data,
+        providerData: sanitizeStripeWebhookData(event.data),
         webhookEvent: {
           eventType: event.eventType,
           idempotencyKey: event.idempotencyKey,

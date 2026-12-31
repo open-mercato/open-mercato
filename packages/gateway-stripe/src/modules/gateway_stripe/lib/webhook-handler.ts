@@ -2,6 +2,47 @@ import Stripe from 'stripe'
 import type { VerifyWebhookInput, WebhookEvent } from '@open-mercato/shared/modules/payment_gateways/types'
 
 /**
+ * Explicit allow-list of non-PII, non-secret scalar fields kept from verified Stripe
+ * webhook objects (`PaymentIntent`, `Charge`, `Refund`, `Dispute`).
+ * Excludes buyer PII (`billing_details`, `receipt_email`, `shipping`, `customer_details`,
+ * `customer`, `payment_method_details`, `metadata`, `description`) and secrets (`client_secret`).
+ */
+export const STRIPE_SAFE_WEBHOOK_FIELDS: ReadonlySet<string> = new Set([
+  'id',
+  'object',
+  'status',
+  'payment_intent',
+  'charge',
+  'latest_charge',
+  'currency',
+  'amount',
+  'amount_received',
+  'amount_capturable',
+  'amount_captured',
+  'amount_refunded',
+  'captured',
+  'refunded',
+  'capture_method',
+  'cancellation_reason',
+  'reason',
+  'created',
+  'livemode',
+  'failure_code',
+])
+
+export function sanitizeStripeWebhookData(raw: unknown): Record<string, unknown> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!STRIPE_SAFE_WEBHOOK_FIELDS.has(key)) continue
+    if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) {
+      result[key] = value
+    }
+  }
+  return result
+}
+
+/**
  * Transactions are stored under the PaymentIntent id (`createSession` returns it as the session
  * id). Charge, Refund and Dispute objects carry their own id plus `payment_intent`, so the
  * reference wins over the object id; a PaymentIntent object has no such field and falls back to
@@ -46,7 +87,7 @@ export async function verifyStripeWebhook(input: VerifyWebhookInput): Promise<We
   return {
     eventType: event.type,
     eventId: event.id,
-    data: event.data.object as unknown as Record<string, unknown>,
+    data: sanitizeStripeWebhookData(event.data.object),
     idempotencyKey: event.id,
     timestamp: new Date(event.created * 1000),
     ...(typeof event.api_version === 'string' ? { apiVersion: event.api_version } : {}),
