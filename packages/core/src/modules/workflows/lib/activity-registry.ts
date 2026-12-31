@@ -39,6 +39,7 @@ export interface ActivityExecuteDeps {
   container: AwilixContainer
   signal?: AbortSignal
   timeoutMs?: number
+  activityId?: string
 }
 
 export interface ActivityTypeEntry<TConfig = unknown> {

@@ -1,3 +1,4 @@
+import { mergeCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 import { normalizeAgentPrincipalDeclaration } from '../../data/validators'
 import { parseAgentIntegrityRules, parseAgentUntrustedInputs } from '../guardrails/integrity/declaration'
 import {
@@ -56,6 +57,10 @@ export function applyFileAgentGovernance(
   if (principal) entry.principal = principal
   if (integrity) entry.integrity = integrity
   if (untrustedInputs) entry.untrustedInputs = untrustedInputs
-  if (modelSettings) entry.modelSettings = modelSettings
+  if (modelSettings) {
+    entry.modelSettings = entry.modelSettings
+      ? mergeCallSettings(entry.modelSettings, modelSettings)
+      : modelSettings
+  }
   if (typeof governance.outputRepair === 'boolean') entry.outputRepair = governance.outputRepair
 }

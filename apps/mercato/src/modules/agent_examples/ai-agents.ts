@@ -1,5 +1,9 @@
 import { defineAiAgent, type AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import { defineAgent } from '@open-mercato/enterprise/modules/agent_orchestrator/lib/sdk/defineAgent'
+import {
+  getAgentRuntimeRunner,
+  registerAgentRuntimeRunner,
+} from '@open-mercato/enterprise/modules/agent_orchestrator/lib/runtime/runnerRegistry'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { policyCheckResult, ticketTriageResult, triageBatchResult } from './data/validators'
 import { GET_SUPPORT_POLICY_TOOL_ID, policyCheckIntegrity } from './lib/policyCheckIntegrity'
@@ -127,6 +131,14 @@ export const aiAgents: AiAgentDefinition[] = [
 ]
 
 if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
+  if (!getAgentRuntimeRunner('integration_stub')) {
+    registerAgentRuntimeRunner({
+      key: 'integration_stub',
+      async start() {
+        throw new Error('[internal] integration_stub external runner must not be started in attachment rejection tests')
+      },
+    })
+  }
   aiAgents.push(defineAgent({
     id: 'support.integration_pinned_triage',
     moduleId: 'agent_examples',
@@ -135,6 +147,45 @@ if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
     instructions: 'Classify the support ticket.',
     result: { kind: 'research', schema: ticketTriageResult },
     allowRuntimeOverride: false,
+  }))
+  aiAgents.push(defineAgent({
+    id: 'support.integration_attachments_all',
+    moduleId: 'agent_examples',
+    label: 'Integration test: attachments (all classes)',
+    description: 'Native agent accepting image, pdf, and text attachments for integration testing.',
+    instructions: 'Inspect the ticket and any attached files, then classify the support ticket.',
+    result: { kind: 'research', schema: ticketTriageResult },
+    acceptedMediaTypes: ['image', 'pdf', 'file'],
+  }))
+  aiAgents.push(defineAgent({
+    id: 'support.integration_attachments_text_only_model',
+    moduleId: 'agent_examples',
+    label: 'Integration test: attachments on text-only model',
+    description: 'Native agent pinned to a text-only DeepInfra model for pre-flight modality rejection tests.',
+    instructions: 'Inspect the ticket and any attached files, then classify the support ticket.',
+    result: { kind: 'research', schema: ticketTriageResult },
+    acceptedMediaTypes: ['image', 'pdf', 'file'],
+    allowRuntimeOverride: false,
+    defaultProvider: 'deepinfra',
+    defaultModel: 'Qwen/Qwen3-Coder-30B-A3B-Instruct',
+  }))
+  aiAgents.push(defineAgent({
+    id: 'support.integration_attachments_none',
+    moduleId: 'agent_examples',
+    label: 'Integration test: attachments disabled',
+    description: 'Native agent omitting acceptedMediaTypes for fail-closed rejection tests.',
+    instructions: 'Classify the support ticket.',
+    result: { kind: 'research', schema: ticketTriageResult },
+  }))
+  aiAgents.push(defineAgent({
+    id: 'support.integration_external_no_attachments',
+    moduleId: 'agent_examples',
+    label: 'Integration test: external runtime no attachments',
+    description: 'External-runtime agent exercising fail-closed __files rejection before external dispatch.',
+    instructions: 'External stub agent.',
+    runtime: 'external',
+    externalRunner: 'integration_stub',
+    result: { kind: 'research', schema: ticketTriageResult },
   }))
   aiAgents.push(defineAiAgent({
     id: 'agent_examples.integration_runtime_precedence',

@@ -174,6 +174,7 @@ function withoutDraft(snapshot: ModelCreateSnapshot): ModelAuditSnapshot {
 
 const createModelCommand: CommandHandler<ModelCreateInput, { id: string }> = {
   id: 'product_configurator.models.create',
+  replayAuthorization: { features: ['product_configurator.models.manage'] },
   async execute(rawInput, ctx) {
     const input = modelCreateSchema.parse(rawInput)
     const scope = await resolveModelScope(ctx)
@@ -280,6 +281,7 @@ function toDraftSnapshot(model: ConfigurationModel): ModelDraftSnapshot {
 
 const updateModelCommand: CommandHandler<ModelUpdateInput, { id: string; updatedAt: string }> = {
   id: 'product_configurator.models.update',
+  replayAuthorization: { features: ['product_configurator.models.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const input = modelUpdateSchema.parse(rawInput)
@@ -355,6 +357,7 @@ const updateModelCommand: CommandHandler<ModelUpdateInput, { id: string; updated
 
 const deleteModelCommand: CommandHandler<ModelIdInput, { id: string }> = {
   id: 'product_configurator.models.delete',
+  replayAuthorization: { features: ['product_configurator.models.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const input = modelIdSchema.parse(rawInput)

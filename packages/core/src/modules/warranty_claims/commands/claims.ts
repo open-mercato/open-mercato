@@ -1669,6 +1669,11 @@ export function assertLineAdjustmentsAllowed(claimType: string, line: {
 const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.create',
   isUndoable: true,
+  replayAuthorization: {
+    selfUndoFeatures: ['warranty_claims.claim.create'],
+    undoFeatures: ['warranty_claims.claim.delete'],
+    redoFeatures: ['warranty_claims.claim.create'],
+  },
   async execute(rawInput, ctx) {
     const input = parseCommandInput(claimCreateSchema, rawInput)
     input.lines?.forEach((line, lineIndex) => {
@@ -1814,6 +1819,7 @@ const createClaimCommand: CommandHandler<ClaimCreateInput, { claimId: string }> 
 const updateClaimCommand: CommandHandler<ClaimUpdateInput, { claimId: string }> = {
   id: 'warranty_claims.claim.update',
   isUndoable: true,
+  replayAuthorization: { features: ['warranty_claims.claim.manage'] },
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimUpdateSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -1964,6 +1970,10 @@ export async function changeRecoveryLinks(
 const deleteClaimCommand: CommandHandler<ClaimDeleteInput, { claimId: string; releasedLinks?: RecoveryLinks }> = {
   id: 'warranty_claims.claim.delete',
   isUndoable: true,
+  replayAuthorization: {
+    undoFeatures: ['warranty_claims.claim.create'],
+    redoFeatures: ['warranty_claims.claim.delete'],
+  },
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimDeleteSchema, rawInput)
     const scope = resolveScope(ctx, input)
@@ -2118,6 +2128,7 @@ const submitClaimCommand: CommandHandler<SubmitClaimInput, { claimId: string }> 
 const transitionClaimCommand: CommandHandler<TransitionClaimInput, { claimId: string }> = {
   id: 'warranty_claims.claim.transition',
   isUndoable: true,
+  replayAuthorization: { features: ['warranty_claims.claim.manage'] },
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(transitionClaimInputSchema, rawInput)
     const scope = resolveScope(ctx, {})
@@ -2272,6 +2283,7 @@ const assignClaimCommand: CommandHandler<AssignClaimInput, { claimId: string }> 
 const setReturnLabelCommand: CommandHandler<ClaimSetReturnLabelInput, ClaimSetReturnLabelResult> = {
   id: 'warranty_claims.claim.set_return_label',
   isUndoable: true,
+  replayAuthorization: { features: ['warranty_claims.claim.manage'] },
   redo: ({ input, ctx }) => setReturnLabelCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimSetReturnLabelSchema, rawInput)
@@ -2796,6 +2808,11 @@ async function dispatchSalesReturnDelete(
 const createSalesReturnCommand: CommandHandler<ClaimCreateSalesReturnInput, ClaimCreateSalesReturnResult> = {
   id: 'warranty_claims.claim.create_sales_return',
   isUndoable: true,
+  replayAuthorization: {
+    selfUndoFeatures: ['warranty_claims.claim.manage', 'sales.returns.create'],
+    undoFeatures: ['warranty_claims.claim.manage', 'sales.returns.manage'],
+    redoFeatures: ['warranty_claims.claim.manage', 'sales.returns.create'],
+  },
   redo: ({ input, ctx }) => createSalesReturnCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateSalesReturnSchema, rawInput)
@@ -3134,6 +3151,7 @@ async function dispatchCreditMemoDelete(
 const createCreditMemoCommand: CommandHandler<ClaimCreateCreditMemoInput, ClaimCreateCreditMemoResult> = {
   id: 'warranty_claims.claim.create_credit_memo',
   isUndoable: true,
+  replayAuthorization: { features: ['warranty_claims.claim.manage', 'sales.credit_memos.manage'] },
   redo: ({ input, ctx }) => createCreditMemoCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateCreditMemoSchema, rawInput)
@@ -3496,6 +3514,7 @@ async function dispatchSalesOrderDelete(
 const createReplacementOrderCommand: CommandHandler<ClaimCreateReplacementOrderInput, ClaimCreateReplacementOrderResult> = {
   id: 'warranty_claims.claim.create_replacement_order',
   isUndoable: true,
+  replayAuthorization: { features: ['warranty_claims.claim.manage', 'sales.orders.manage'] },
   redo: ({ input, ctx }) => createReplacementOrderCommand.execute({ ...input, updatedAt: undefined }, ctx),
   prepare: async (rawInput, ctx) => {
     const input = parseCommandInput(claimCreateReplacementOrderSchema, rawInput)
