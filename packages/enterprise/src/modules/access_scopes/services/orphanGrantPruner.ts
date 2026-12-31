@@ -6,13 +6,17 @@ import type {
 } from '@open-mercato/shared/lib/commands/command-interceptor'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { AccessScopeGrant, AccessScopeReportingLine } from '../data/entities'
 import { invalidateHierarchyCrudCaches } from '../lib/crudCacheResources'
-import { DEFAULT_REPORTING_DEPTH_CAP, DEFAULT_REPORTING_REACH_CAP } from '../lib/reportingHierarchy'
 import { invalidateGrantCaches } from './grantAdministration'
-import { applyReportingClosureChange, lockTenantReportingHierarchy } from './reportingLines'
+import {
+  applyReportingClosureChange,
+  lockTenantReportingHierarchy,
+  readReportingCaps,
+  type ReportingCapsConfigService,
+} from './reportingLines'
 
 export const USER_DELETE_GRANT_IDS_LOG_KEY = 'accessScopeUserGrantIds'
 export const USER_DELETE_REPORTING_LINE_IDS_LOG_KEY = 'accessScopeUserReportingLineIds'
@@ -145,9 +149,14 @@ function readId(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null
 }
 
+function resolveReportingConfig(container: SoftResolver): ReportingCapsConfigService | null {
+  return tryResolve<ReportingCapsConfigService>(container, 'moduleConfigService') ?? null
+}
+
 export async function pruneOrphanReportingLines(
   em: EntityManager,
   input: { tenantId: string | null; userId: string },
+  configService: ReportingCapsConfigService | null = null,
 ): Promise<{ pruned: number; affectedByTenant: Map<string, Set<string>> }> {
   const affectedByTenant = new Map<string, Set<string>>()
   const tenantIds: string[] = []
@@ -164,9 +173,9 @@ export async function pruneOrphanReportingLines(
     }
   }
   if (!tenantIds.length) return { pruned: 0, affectedByTenant }
-  const caps = { depth: DEFAULT_REPORTING_DEPTH_CAP, reach: DEFAULT_REPORTING_REACH_CAP }
   let pruned = 0
   for (const tenantId of tenantIds) {
+    const caps = await readReportingCaps(configService, tenantId)
     const affected = new Set<string>()
     let tenantLines: AccessScopeReportingLine[] = []
     let skippedLiveUser = false
@@ -227,7 +236,7 @@ export async function handleSubjectDeleted(
     await invalidateGrantCaches(ctx, { tenantId, userId: kind === 'user' && !tenantId ? subjectId : null })
   }
   if (kind === 'user') {
-    const reporting = await pruneOrphanReportingLines(em, { tenantId, userId: subjectId })
+    const reporting = await pruneOrphanReportingLines(em, { tenantId, userId: subjectId }, resolveReportingConfig(ctx))
     for (const [reportingTenantId, ancestorIds] of reporting.affectedByTenant) {
       for (const ancestorId of ancestorIds) {
         await invalidateGrantCaches(ctx, { tenantId: reportingTenantId, userId: ancestorId })
@@ -285,11 +294,12 @@ function readStringArray(value: unknown): string[] {
 async function restoreUserReportingLines(
   em: EntityManager,
   input: { tenantId: string; userId: string; reportingLineIds: readonly string[] },
+  configService: ReportingCapsConfigService | null,
 ): Promise<{ restored: number; affectedAncestorIds: Set<string> }> {
   const affectedAncestorIds = new Set<string>()
   let restored = 0
   if (input.reportingLineIds.length === 0) return { restored, affectedAncestorIds }
-  const caps = { depth: DEFAULT_REPORTING_DEPTH_CAP, reach: DEFAULT_REPORTING_REACH_CAP }
+  const caps = await readReportingCaps(configService, input.tenantId)
   await withAtomicFlush(em, [
     async () => {
       await lockTenantReportingHierarchy(em, input.tenantId)
@@ -415,7 +425,7 @@ export function createUserDeleteGrantRestoreInterceptor(): CommandInterceptor {
         }
       }
       if (reportingLineIds.length > 0) {
-        const reporting = await restoreUserReportingLines(em, { tenantId, userId, reportingLineIds })
+        const reporting = await restoreUserReportingLines(em, { tenantId, userId, reportingLineIds }, resolveReportingConfig(context.container))
         if (reporting.restored > 0) {
           const usersToInvalidate = new Set([userId, ...reporting.affectedAncestorIds])
           for (const targetUserId of usersToInvalidate) {

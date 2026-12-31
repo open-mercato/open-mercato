@@ -230,13 +230,19 @@ describe('orphan grant subscribers', () => {
     })
   })
 
-  it('preserves and restores reporting lines and closure edges when auth.users.delete is undone', async () => {
+  it.each([
+    { label: 'default caps', depthCap: null, restoredLines: 2 },
+    { label: 'a stricter tenant depth cap', depthCap: 1, restoredLines: 1 },
+  ])('preserves and restores reporting lines and closure edges when auth.users.delete is undone ($label)', async ({ depthCap, restoredLines }) => {
     const lines = [
       { id: 'rl-boss', tenantId: 'tenant-1', userId: 'mgr-1', managerUserId: 'vp-1', deletedAt: null as Date | null },
       { id: 'rl-sub', tenantId: 'tenant-1', userId: 'rep-1', managerUserId: 'mgr-1', deletedAt: null as Date | null },
     ]
     const closures: Array<{ tenantId: string; ancestorUserId: string; descendantUserId: string; depth: number }> = []
     const invalidatedUsers: Array<string | null | undefined> = []
+    const moduleConfigService = depthCap === null ? undefined : {
+      getValue: jest.fn(async (_moduleId: string, name: string) => (name === 'reporting_depth_cap' ? depthCap : null)),
+    }
     const rbacService = {
       invalidateAccessScopeCache: jest.fn(async (input: { userId?: string | null }) => { invalidatedUsers.push(input.userId) }),
       invalidateUserCache: jest.fn(async () => undefined),
@@ -278,7 +284,7 @@ describe('orphan grant subscribers', () => {
       fork: () => em,
     }
     const container = {
-      resolve: (name: string) => (name === 'em' ? em : name === 'rbacService' ? rbacService : undefined),
+      resolve: (name: string) => (name === 'em' ? em : name === 'rbacService' ? rbacService : name === 'moduleConfigService' ? moduleConfigService : undefined),
     }
     const interceptor = createUserDeleteGrantRestoreInterceptor()
 
@@ -309,7 +315,8 @@ describe('orphan grant subscribers', () => {
       { commandId: 'auth.users.delete', container, auth: { sub: 'admin-1', tenantId: 'tenant-1' } } as never,
     )
 
-    expect(lines.every((line) => line.deletedAt === null)).toBe(true)
+    expect(lines.filter((line) => line.deletedAt === null)).toHaveLength(restoredLines)
+    if (depthCap !== null) return
     expect(closures).toEqual(expect.arrayContaining([
       { tenantId: 'tenant-1', ancestorUserId: 'vp-1', descendantUserId: 'mgr-1', depth: 1 },
       { tenantId: 'tenant-1', ancestorUserId: 'mgr-1', descendantUserId: 'rep-1', depth: 1 },
