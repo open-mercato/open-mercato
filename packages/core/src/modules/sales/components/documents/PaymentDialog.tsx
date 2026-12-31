@@ -3,7 +3,9 @@
 import * as React from 'react'
 import { CreditCard } from 'lucide-react'
 import { CrudForm, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { collectCustomFieldValues } from '@open-mercato/ui/backend/utils/customFieldValues'
@@ -93,6 +95,9 @@ export function PaymentDialog({
 }: PaymentDialogProps) {
   const t = useT()
   const locale = useLocale()
+  const { state: chromePolicyState, features } = useBackendChromePolicy()
+  const canManageOrders = chromePolicyState === 'ready' && hasFeature(features, 'sales.orders.manage')
+  const canChangeOrderStatus = mode === 'create' && canManageOrders
   const dialogContentRef = React.useRef<HTMLDivElement | null>(null)
   const [formResetKey, setFormResetKey] = React.useState(0)
   const [paymentMethods, setPaymentMethods] = React.useState<PaymentMethodOption[]>([])
@@ -285,14 +290,7 @@ export function PaymentDialog({
     if (!paymentStatuses.length) {
       void loadPaymentStatuses()
     }
-    if (mode === 'create') {
-      if (!documentStatuses.length) {
-        void loadDocumentStatuses()
-      }
-    }
   }, [
-    documentStatuses.length,
-    loadDocumentStatuses,
     loadPaymentStatuses,
     loadPaymentMethods,
     mode,
@@ -301,6 +299,13 @@ export function PaymentDialog({
     paymentStatuses.length,
     paymentMethods.length,
   ])
+
+  React.useEffect(() => {
+    if (!open || !canChangeOrderStatus) return
+    if (!documentStatuses.length) {
+      void loadDocumentStatuses()
+    }
+  }, [canChangeOrderStatus, documentStatuses.length, loadDocumentStatuses, open])
 
   const fetchDocumentStatusItems = React.useCallback(
     async (query?: string): Promise<LookupSelectItem[]> => {
@@ -411,7 +416,7 @@ export function PaymentDialog({
           )
         },
       },
-      ...(mode === 'create'
+      ...(canChangeOrderStatus
         ? ([
             {
               id: 'documentStatusEntryId',
@@ -449,13 +454,13 @@ export function PaymentDialog({
       },
     ],
     [
+      canChangeOrderStatus,
       currencyLabel,
       documentStatusLoading,
       fetchPaymentStatusItems,
       fetchDocumentStatusItems,
       fetchPaymentMethodItems,
       paymentStatusLoading,
-      mode,
       t,
     ],
   )
@@ -470,7 +475,7 @@ export function PaymentDialog({
           fields: ['amount', 'paymentMethodId', 'statusEntryId'],
         },
       ]
-      if (mode === 'create') {
+      if (canChangeOrderStatus) {
         base.push({
           id: 'statusChanges',
           title: t('sales.documents.status.sectionTitle', 'Status changes'),
@@ -492,7 +497,7 @@ export function PaymentDialog({
       })
       return base
     },
-    [mode, t],
+    [canChangeOrderStatus, t],
   )
 
   const handleSubmit = React.useCallback(
@@ -537,7 +542,9 @@ export function PaymentDialog({
         tenantId: tenantId ?? undefined,
       }
       const documentStatusEntryId =
-        typeof values.documentStatusEntryId === 'string' && values.documentStatusEntryId.trim().length
+        canChangeOrderStatus &&
+        typeof values.documentStatusEntryId === 'string' &&
+        values.documentStatusEntryId.trim().length
           ? values.documentStatusEntryId
           : null
       if (documentStatusEntryId) {
@@ -586,7 +593,11 @@ export function PaymentDialog({
         throw err
       }
     },
+<<<<<<< HEAD
     [currencyCode, documentUpdatedAt, mode, onOpenChange, onSaved, orderId, organizationId, payment?.id, t, tenantId]
+=======
+    [canChangeOrderStatus, currencyCode, documentUpdatedAt, locale, orderId, organizationId, payment?.id, t, tenantId]
+>>>>>>> 35486d3c23 (fix(sales): require sales.orders.manage for payment and shipment order status changes (#14656) (#14756))
   )
 
   const handleSubmitForm = React.useCallback(
