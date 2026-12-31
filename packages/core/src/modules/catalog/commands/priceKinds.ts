@@ -88,6 +88,7 @@ function resolveOptionalDataEngine(ctx: { container: { resolve: (key: string) =>
 
 const createPriceKindCommand: CommandHandler<PriceKindCreateInput, { priceKindId: string }> = {
   id: 'catalog.priceKinds.create',
+  replayAuthorization: { features: ['catalog.settings.manage'], tenantWide: true },
   atomicReplay: true,
   async execute(input, ctx) {
     const parsed = priceKindCreateSchema.parse(input)
@@ -192,6 +193,7 @@ async function translatePriceKindNotFound(): Promise<string> {
 
 const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId: string }> = {
   id: 'catalog.priceKinds.update',
+  replayAuthorization: { features: ['catalog.settings.manage'], tenantWide: true },
   atomicReplay: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price kind id is required')
@@ -303,6 +305,7 @@ const updatePriceKindCommand: CommandHandler<PriceKindUpdateInput, { priceKindId
 
 const deletePriceKindCommand: CommandHandler<{ id?: string }, { priceKindId: string }> = {
   id: 'catalog.priceKinds.delete',
+  replayAuthorization: { features: ['catalog.settings.manage'], tenantWide: true },
   atomicReplay: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price kind id is required')

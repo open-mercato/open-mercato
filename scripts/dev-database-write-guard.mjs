@@ -78,3 +78,27 @@ export async function assertDatabaseWriteAllowed({ argv = [], input = process.st
   }
   return { ...resolved, argument: `--allow-remote-database=${resolved.target}` }
 }
+
+export function resolveComposeDatabaseAllowArg({ expectedHost, expectedPort = 5432, ...options } = {}) {
+  const normalizedExpectedHost = String(expectedHost ?? '').trim().toLowerCase()
+  const normalizedExpectedPort = Number(expectedPort)
+  if (
+    !normalizedExpectedHost ||
+    !/^[a-z0-9._-]+$/.test(normalizedExpectedHost) ||
+    !Number.isInteger(normalizedExpectedPort) ||
+    normalizedExpectedPort < 1 ||
+    normalizedExpectedPort > 65535
+  ) {
+    return null
+  }
+  try {
+    const resolved = resolveDatabaseWriteTarget(options)
+    if (!resolved.remote) return null
+    const resolvedHost = String(resolved.connectionEnv.PGHOST ?? '').trim().toLowerCase()
+    const resolvedPort = Number(resolved.connectionEnv.PGPORT)
+    if (resolvedHost !== normalizedExpectedHost || resolvedPort !== normalizedExpectedPort) return null
+    return `--allow-remote-database=${resolved.target}`
+  } catch {
+    return null
+  }
+}

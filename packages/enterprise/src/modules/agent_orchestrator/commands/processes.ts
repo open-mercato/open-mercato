@@ -13,6 +13,7 @@ import { jsonSchemaToZod, type JsonSchemaNode } from '../lib/sdk/outcomeSchema'
 import { processRunTriggeredBySchema } from '../data/validators'
 import { allowsManualEntry } from '../lib/tasks/triggers'
 import { isWorkflowExecutorAvailable, WORKFLOWS_UNAVAILABLE_CODE } from '../lib/processes/workflowsAvailability'
+import { FILE_INPUT_ENVELOPE_KEY } from '../lib/runtime/fileInput'
 
 const logger = createLogger('agent_orchestrator').child({ command: 'processes' })
 
@@ -49,7 +50,10 @@ function validateAgainstInputSchema(definition: ProcessDefinition, input: Record
     })
     return
   }
-  const parsed = compiled.safeParse(input)
+  const businessInput = FILE_INPUT_ENVELOPE_KEY in input
+    ? Object.fromEntries(Object.entries(input).filter(([key]) => key !== FILE_INPUT_ENVELOPE_KEY))
+    : input
+  const parsed = compiled.safeParse(businessInput)
   if (!parsed.success) {
     throw new CrudHttpError(400, {
       error: 'Validation failed',

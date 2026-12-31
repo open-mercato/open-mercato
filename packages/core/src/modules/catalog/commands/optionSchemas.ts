@@ -107,6 +107,7 @@ const createOptionSchemaCommand: CommandHandler<
   { schemaId: string }
 > = {
   id: 'catalog.optionSchemas.create',
+  replayAuthorization: { features: ['catalog.settings.manage'] },
   atomicReplay: true,
   async execute(input, ctx) {
     const parsed = optionSchemaTemplateCreateSchema.parse(input)
@@ -204,6 +205,7 @@ const updateOptionSchemaCommand: CommandHandler<
   { schemaId: string }
 > = {
   id: 'catalog.optionSchemas.update',
+  replayAuthorization: { features: ['catalog.settings.manage'] },
   atomicReplay: true,
   async prepare(input, ctx) {
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
@@ -323,6 +325,7 @@ const updateOptionSchemaCommand: CommandHandler<
 
 const deleteOptionSchemaCommand: CommandHandler<{ id: string }, { schemaId: string }> = {
   id: 'catalog.optionSchemas.delete',
+  replayAuthorization: { features: ['catalog.settings.manage'] },
   atomicReplay: true,
   async prepare(input, ctx) {
     const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)

@@ -4,7 +4,7 @@ import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import authCommands from '../cli'
-import { PasswordReset, Session, User } from '../data/entities'
+import { LoginToken, PasswordReset, Session, User } from '../data/entities'
 
 jest.mock('@open-mercato/shared/lib/auth/passwordHasher')
 jest.mock('@open-mercato/shared/lib/di/container')
@@ -60,6 +60,7 @@ describe('mercato auth set-password', () => {
     expect(transaction.flush).toHaveBeenCalledTimes(1)
     expect(transaction.nativeDelete.mock.calls).toEqual([
       [PasswordReset, { user: id, usedAt: null }],
+      [LoginToken, { user: id, usedAt: null }],
       [Session, { user: id }],
     ])
   })
