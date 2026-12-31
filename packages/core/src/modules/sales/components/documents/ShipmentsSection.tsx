@@ -22,6 +22,7 @@ import { formatAddressString, type AddressValue } from '@open-mercato/ui/backend
 import { ShipmentDialog } from './ShipmentDialog'
 import { handleSectionMutationError, readRowUpdatedAt } from './optimisticLock'
 import { extractCustomFieldValues } from './customFieldHelpers'
+import { isActiveShipmentStatus } from '@open-mercato/core/modules/sales/lib/shipments/status'
 import type { OrderLine, ShipmentRow, ShipmentItem } from './shipmentTypes'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -141,6 +142,7 @@ export function SalesShipmentsSection({
   const shippedTotals = React.useMemo(() => {
     const totals = new Map<string, number>()
     shipments.forEach((shipment) => {
+      if (!isActiveShipmentStatus(shipment.status)) return
       shipment.items.forEach((item) => {
         const current = totals.get(item.orderLineId) ?? 0
         totals.set(item.orderLineId, current + (Number.isFinite(item.quantity) ? item.quantity : 0))
@@ -156,9 +158,11 @@ export function SalesShipmentsSection({
       const shipped = shippedTotals.get(lineId) ?? 0
       const editingShipment = excludeShipmentId ? shipments.find((entry) => entry.id === excludeShipmentId) : null
       const editingQty =
-        editingShipment?.items
-          .filter((item) => item.orderLineId === lineId)
-          .reduce((acc, item) => acc + (Number.isFinite(item.quantity) ? item.quantity : 0), 0) ?? 0
+        editingShipment && isActiveShipmentStatus(editingShipment.status)
+          ? editingShipment.items
+              .filter((item) => item.orderLineId === lineId)
+              .reduce((acc, item) => acc + (Number.isFinite(item.quantity) ? item.quantity : 0), 0)
+          : 0
       const remaining = line.quantity - (shipped - editingQty)
       return remaining < 0 ? 0 : remaining
     },

@@ -1,3 +1,5 @@
+import { isDispatchedShipmentStatus } from './shipments/status'
+
 export type ReturnAvailableInput = {
   quantity: number
   returnedQuantity: number
@@ -24,12 +26,13 @@ function coerceQuantity(value: unknown): number {
 }
 
 /**
- * Aggregate shipped quantity per order line from the `/api/sales/shipments`
- * list payload. Mirrors the server-side `loadShippedQuantityByLine` cap so the
- * Return dialog's "Available" figure matches what `sales.returns.create`
- * enforces. Each shipment exposes its lines under `items` (either the
- * persisted snapshot or DB-grouped rows), both carrying `orderLineId` and
- * `quantity`.
+ * Aggregate dispatched shipped quantity per order line from the
+ * `/api/sales/shipments` list payload. Mirrors the server-side
+ * `loadShippedQuantityByLine` cap so the Return dialog's "Available" figure
+ * matches what `sales.returns.create` enforces (excluding canceled and
+ * undispatched `pending`/`packed` shipments). Each shipment exposes its lines
+ * under `items` (either the persisted snapshot or DB-grouped rows), both
+ * carrying `orderLineId` and `quantity`.
  */
 export function sumShippedQuantityByLine(
   shipments: ReadonlyArray<Record<string, unknown>> | null | undefined,
@@ -38,7 +41,9 @@ export function sumShippedQuantityByLine(
   if (!Array.isArray(shipments)) return shippedByLine
   for (const shipment of shipments) {
     if (!shipment || typeof shipment !== 'object') continue
-    const lineItems = (shipment as Record<string, unknown>).items
+    const shipmentRecord = shipment as Record<string, unknown>
+    if (!isDispatchedShipmentStatus(shipmentRecord.status)) continue
+    const lineItems = shipmentRecord.items
     if (!Array.isArray(lineItems)) continue
     for (const lineItem of lineItems) {
       if (!lineItem || typeof lineItem !== 'object') continue
