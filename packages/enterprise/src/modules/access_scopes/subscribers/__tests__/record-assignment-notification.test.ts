@@ -15,6 +15,7 @@ jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
   isModuleEnabled: (moduleId: string) => moduleId === 'notifications',
 }))
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import handle, { metadata } from '../record-assignment-notification'
 
 const payload = {
@@ -40,7 +41,7 @@ describe('record assignment notification subscriber', () => {
     expect(metadata).toMatchObject({ event: 'access_scopes.record_assignment.created', persistent: true })
   })
 
-  test('notifies the new assignee in the record scope', async () => {
+  test('notifies the new assignee tenant-wide so cross-company recipients are reachable', async () => {
     await handle(payload, ctx)
     expect(mockCreateNotification).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -49,8 +50,17 @@ describe('record assignment notification subscriber', () => {
         sourceEntityType: 'catalog:catalog_product',
         sourceEntityId: 'record-1',
       }),
-      { tenantId: 'tenant-1', organizationId: 'org-1' },
+      { tenantId: 'tenant-1', organizationId: null },
     )
+  })
+
+  test('ignores 404 when the recipient is deactivated or missing, and rethrows other errors', async () => {
+    mockCreateNotification.mockRejectedValueOnce(new CrudHttpError(404, { error: 'User not found' }))
+    await expect(handle(payload, ctx)).resolves.toBeUndefined()
+
+    const transient = new Error('db unavailable')
+    mockCreateNotification.mockRejectedValueOnce(transient)
+    await expect(handle(payload, ctx)).rejects.toBe(transient)
   })
 
   test('skips self-assignments and team assignments', async () => {
