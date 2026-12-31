@@ -73,9 +73,10 @@ describe('mercato auth setup --orgSlug', () => {
     findOne.mockImplementation(async (Entity: any, where: any) => {
       const name = (Entity && Entity.name) || ''
       if (name === 'Role') {
-        if (where?.name === 'superadmin') return { id: 'r-superadmin', name: 'superadmin' }
-        if (where?.name === 'admin') return { id: 'r-admin', name: 'admin' }
-        if (where?.name === 'employee') return { id: 'r-employee', name: 'employee' }
+        const roleKey = where?.seededKey ?? where?.name
+        if (roleKey === 'superadmin') return { id: 'r-superadmin', name: 'superadmin', seededKey: 'superadmin' }
+        if (roleKey === 'admin') return { id: 'r-admin', name: 'admin', seededKey: 'admin' }
+        if (roleKey === 'employee') return { id: 'r-employee', name: 'employee', seededKey: 'employee' }
       }
       return null
     })
@@ -207,9 +208,10 @@ describe('mercato auth setup --orgSlug', () => {
         }
       }
       if (name === 'Role') {
-        if (where?.name === 'superadmin') return { id: 'r-superadmin', name: 'superadmin' }
-        if (where?.name === 'admin') return { id: 'r-admin', name: 'admin' }
-        if (where?.name === 'employee') return { id: 'r-employee', name: 'employee' }
+        const roleKey = where?.seededKey ?? where?.name
+        if (roleKey === 'superadmin') return { id: 'r-superadmin', name: 'superadmin', seededKey: 'superadmin' }
+        if (roleKey === 'admin') return { id: 'r-admin', name: 'admin', seededKey: 'admin' }
+        if (roleKey === 'employee') return { id: 'r-employee', name: 'employee', seededKey: 'employee' }
       }
       return null
     })

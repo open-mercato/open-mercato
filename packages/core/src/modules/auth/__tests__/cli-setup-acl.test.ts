@@ -72,12 +72,16 @@ describe('auth CLI setup seeds ACLs', () => {
 
     // Arrange mocks: roles exist
     findOne.mockImplementation(async (Entity: any, where: any) => {
-      if (where?.name === 'superadmin') return { id: 'r-superadmin', name: 'superadmin' }
-      if (where?.name === 'admin') return { id: 'r-admin', name: 'admin' }
-      if (where?.name === 'employee') return { id: 'r-employee', name: 'employee' }
+      const roleKey = where?.seededKey ?? where?.name
+      if (roleKey === 'superadmin') return { id: 'r-superadmin', name: 'superadmin', seededKey: 'superadmin' }
+      if (roleKey === 'admin') return { id: 'r-admin', name: 'admin', seededKey: 'admin' }
+      if (roleKey === 'employee') return { id: 'r-employee', name: 'employee', seededKey: 'employee' }
       return null
     })
-    findOneOrFail.mockImplementation(async (_: any, where: any) => ({ id: 'role-' + where.name, name: where.name }))
+    findOneOrFail.mockImplementation(async (_: any, where: any) => {
+      const roleKey = where?.seededKey ?? where?.name
+      return { id: 'role-' + roleKey, name: roleKey, seededKey: roleKey }
+    })
 
     // Act
     await setup.run(['--orgName', 'Acme', '--email', 'root@acme.com', '--password', 'secret', '--skip-password-policy'])

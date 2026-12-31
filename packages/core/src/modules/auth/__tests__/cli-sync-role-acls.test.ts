@@ -19,7 +19,17 @@ const testModules: Module[] = [
 registerModules(testModules)
 registerCliModules(testModules)
 
+<<<<<<< HEAD
 type RoleStub = { id: string; name: string; tenantId: string | null }
+=======
+function getSyncRoleAclsCommand(): ModuleCli {
+  const command = cli.find((entry) => entry.command === 'sync-role-acls')
+  if (!command) throw new Error('[internal] sync-role-acls command is not registered')
+  return command
+}
+
+type RoleStub = { id: string; name: string; tenantId: string | null; seededKey?: string | null }
+>>>>>>> 7d781c4ca5 (fix(auth): reserve module-declared role names and bind role sync to seeded roles (#13885) (#14187))
 type RoleAclStub = { role: RoleStub; tenantId: string; featuresJson: string[]; isSuperAdmin: boolean }
 type CustomerRoleStub = { id: string; slug: string; tenantId: string }
 type CustomerRoleAclStub = { role: CustomerRoleStub; tenantId: string; featuresJson: string[] }
@@ -43,7 +53,20 @@ const findOne = jest.fn(async (Entity: any, where: any) => {
   }
   if (Entity?.name === 'Role') {
     const tid = where?.tenantId ?? null
+<<<<<<< HEAD
+=======
+    const lookupKey = where?.seededKey ?? where?.name
+    if (onRoleLookup) {
+      await onRoleLookup(tid, lookupKey)
+    }
+    if (failingRoleTenantId && tid === failingRoleTenantId) {
+      throw new Error(`role lookup failed for ${tid}`)
+    }
+>>>>>>> 7d781c4ca5 (fix(auth): reserve module-declared role names and bind role sync to seeded roles (#13885) (#14187))
     const roles = rolesByTenant[tid ?? '__null__'] ?? []
+    if (where && 'seededKey' in where) {
+      return roles.find((r) => r.seededKey === where.seededKey) ?? null
+    }
     return roles.find((r) => r.name === where?.name) ?? null
   }
   if (Entity?.name === 'RoleAcl') {
@@ -103,10 +126,10 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 function seedRoles(tenantId: string) {
   rolesByTenant[tenantId] = [
-    { id: `r-superadmin-${tenantId}`, name: 'superadmin', tenantId },
-    { id: `r-admin-${tenantId}`, name: 'admin', tenantId },
-    { id: `r-employee-${tenantId}`, name: 'employee', tenantId },
-    { id: `r-reports-${tenantId}`, name: 'reports_viewer', tenantId },
+    { id: `r-superadmin-${tenantId}`, name: 'superadmin', tenantId, seededKey: 'superadmin' },
+    { id: `r-admin-${tenantId}`, name: 'admin', tenantId, seededKey: 'admin' },
+    { id: `r-employee-${tenantId}`, name: 'employee', tenantId, seededKey: 'employee' },
+    { id: `r-reports-${tenantId}`, name: 'reports_viewer', tenantId, seededKey: 'reports_viewer' },
   ]
   if (!tenantsList.some((t) => t.id === tenantId)) tenantsList.push({ id: tenantId })
 }
@@ -141,6 +164,25 @@ describe('auth CLI sync-role-acls', () => {
     expect(adminAcl?.featuresJson).toEqual(expect.arrayContaining(['auth.*', 'customers.*']))
     expect(employeeAcl?.featuresJson).toEqual(expect.arrayContaining(['auth.view', 'customers.view']))
     expect(reportsAcl?.featuresJson).toEqual(['reports.view'])
+  })
+
+  it('does not write default features into an unseeded custom role matching a module-declared role name (#13885)', async () => {
+    const cmd = getSyncRoleAclsCommand()
+    rolesByTenant['t-1'] = [
+      { id: 'r-superadmin-t-1', name: 'superadmin', tenantId: 't-1', seededKey: 'superadmin' },
+      { id: 'r-admin-t-1', name: 'admin', tenantId: 't-1', seededKey: 'admin' },
+      { id: 'r-employee-t-1', name: 'employee', tenantId: 't-1', seededKey: 'employee' },
+      // User-created custom role with no seededKey colliding with `reports_viewer`.
+      { id: 'r-custom-reports-t-1', name: 'reports_viewer', tenantId: 't-1', seededKey: null },
+    ]
+    tenantsList = [{ id: 't-1' }]
+
+    await cmd.run(['--tenant', 't-1'])
+
+    expect(persistedAcls.find((a) => a.role?.id === 'r-custom-reports-t-1')).toBeUndefined()
+    expect(persistedAcls.find((a) => a.role?.id === 'r-admin-t-1')?.featuresJson).toEqual(
+      expect.arrayContaining(['auth.*', 'customers.*']),
+    )
   })
 
   it('is additive and idempotent — preserves existing features, adds missing ones', async () => {

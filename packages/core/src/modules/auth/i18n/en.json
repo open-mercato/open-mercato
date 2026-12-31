@@ -581,6 +581,18 @@
   "auth.resetPassword": "Reset password",
   "auth.roles.admin": "Admin",
   "auth.roles.employee": "Employee",
+<<<<<<< HEAD
+=======
+  "auth.roles.errors.nameChangeBlockedByAssignments": "Role name cannot be changed while users are assigned",
+  "auth.roles.errors.nameExists": "A role with this name already exists",
+  "auth.roles.errors.nameReserved": "Role name is reserved",
+  "auth.roles.errors.notFound": "Role not found",
+  "auth.roles.errors.rolesNotFound": "Role(s) not found: {roles}",
+  "auth.roles.errors.seededRoleSlotOccupied": "Seeded role slot is already occupied in this tenant",
+  "auth.roles.errors.seededRoleTenantMoveBlocked": "Seeded system roles cannot be moved to another tenant",
+  "auth.roles.errors.superAdminTargetProtected": "Only super administrators can modify super administrator roles.",
+  "auth.roles.errors.tenantMoveBlockedByAssignments": "Role cannot be moved to another tenant while users are assigned",
+>>>>>>> 7d781c4ca5 (fix(auth): reserve module-declared role names and bind role sync to seeded roles (#13885) (#14187))
   "auth.roles.flash.created": "Role created",
   "auth.roles.flash.deleted": "Role deleted",
   "auth.roles.flash.updated": "Role saved",
