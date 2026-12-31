@@ -83,6 +83,7 @@ export type PlanInput = {
   includeFiles?: boolean
   moduleIds?: readonly string[] | null
   hashFieldsByEntity?: Readonly<Record<string, readonly string[]>>
+  mode?: 'encrypted' | 'plain'
 }
 
 export function tableFileName(table: TableDescriptor): string {
@@ -97,6 +98,7 @@ export function tableStrategyId(table: TableDescriptor): string {
 export function buildDataExitPlan(input: PlanInput): DataExitPlan {
   const { tables, declarations, scope } = input
   const profile: DataExitProfile = input.profile ?? 'standard'
+  const usePlainAllowlist = profile === 'gdpr_return' || input.mode === 'plain'
   const includeFiles = input.includeFiles !== false
   const moduleFilter = input.moduleIds && input.moduleIds.length > 0 ? new Set(input.moduleIds) : null
   const declarationByModule = new Map(declarations.map((declaration) => [declaration.moduleId, declaration]))
@@ -208,20 +210,23 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
       ...((table.entityId && input.hashFieldsByEntity?.[table.entityId]) || []),
     ])
 
-    if (profile === 'gdpr_return') {
+    if (usePlainAllowlist) {
       if (!table.entityId) {
         skipped.push({ ...base, reason: 'unmapped_table_missing_projection' })
-        unresolvedSources.push({
-          kind: 'entity_projection',
-          moduleId: table.moduleId,
-          target: table.tableName,
-          reason: 'unmapped_table_missing_projection',
-        })
+        if (profile === 'gdpr_return') {
+          unresolvedSources.push({
+            kind: 'entity_projection',
+            moduleId: table.moduleId,
+            target: table.tableName,
+            reason: 'unmapped_table_missing_projection',
+          })
+        }
         continue
       }
 
       const requiredExternalKind = REQUIRED_EXTERNAL_OBJECT_KINDS[table.entityId]
       if (
+        profile === 'gdpr_return' &&
         includeFiles &&
         requiredExternalKind &&
         !externalSourceKindsByModule.get(table.moduleId)?.has(requiredExternalKind) &&
@@ -239,12 +244,14 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
       const declaredPolicy = declaration?.gdprReturn?.entities?.[table.entityId]
       if (!declaredPolicy) {
         skipped.push({ ...base, reason: 'missing_projection' })
-        unresolvedSources.push({
-          kind: 'entity_projection',
-          moduleId: table.moduleId,
-          target: table.entityId,
-          reason: 'missing_projection',
-        })
+        if (profile === 'gdpr_return') {
+          unresolvedSources.push({
+            kind: 'entity_projection',
+            moduleId: table.moduleId,
+            target: table.entityId,
+            reason: 'missing_projection',
+          })
+        }
         continue
       }
 
@@ -260,6 +267,10 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
         omittedColumns: sanitized.omittedColumns,
         includeTenantSharedRows: declaration?.includeTenantSharedRowsInOrgScope === true,
         gdprReturnPolicy: sanitized.policy,
+      }
+      if (profile === 'standard' && claimed.has(table.entityId)) {
+        readable[table.entityId] = tablePlan
+        continue
       }
       readable[table.entityId] = tablePlan
       items.push({

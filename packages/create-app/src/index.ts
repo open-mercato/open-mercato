@@ -840,6 +840,7 @@ function printGitHubSyncInstructions(gitResult: GitInitializationResult, isTempl
     console.log(pc.cyan('  git init -b main'))
   }
 
+  console.log(pc.dim('  # Verify no .env* secret files are staged before committing (.gitignore ignores .env* except .env.example):'))
   console.log(pc.cyan('  git add -A'))
   console.log(pc.cyan('  git commit -m "Initial commit"'))
   console.log(pc.dim('  # With GitHub CLI:'))

@@ -9,6 +9,7 @@ import { generateWebhookSecret } from '@open-mercato/shared/lib/webhooks'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import type { WebhookCreateInput, WebhookUpdateInput } from '../../data/validators'
@@ -215,6 +216,13 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       qb.orderBy({ createdAt: 'desc', id: 'desc' })
       qb.limit(pageSize).offset((page - 1) * pageSize)
       const [items, total] = await qb.getResultAndCount()
+      if (items.length > 0) {
+        await decryptEntitiesWithFallbackScope(items, {
+          em,
+          tenantId,
+          organizationId: selectedId ?? null,
+        })
+      }
 
       const payload = {
         items: await Promise.all(items.map(async (item) =>

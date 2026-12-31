@@ -149,6 +149,11 @@ export async function POST(req: Request) {
     }
   }
   const archivePassword = parsed.data.archivePassword ?? null
+  if (!isSubjectRun && initialMode === 'plain' && (!archivePassword || archivePassword.trim().length === 0)) {
+    return apiError('validation_failed', 400, {
+      fieldErrors: { archivePassword: ['Archive password is required for plain (decrypted) exports.'] },
+    })
+  }
   const archiveEncrypted = Boolean(archivePassword)
   const { archivePassword: _omittedArchivePassword, ...parsedWithoutPassword } = parsed.data
   void _omittedArchivePassword

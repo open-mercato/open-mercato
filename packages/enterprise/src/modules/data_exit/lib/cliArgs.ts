@@ -114,6 +114,9 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
         .refine((value) => value.trim().length > 0, { message: 'Archive password cannot be blank.' })
         .parse(values['archive-password'])
     : null
+  if (mode === 'plain' && !archivePassword) {
+    throw new Error('Archive password (--archive-password) is required for plain (decrypted) exports.')
+  }
   return {
     tenantId,
     organizationId,

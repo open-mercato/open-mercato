@@ -3,13 +3,17 @@ import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
+import { compare } from 'bcryptjs'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getUserRoleIds } from '../../lib/user-role-ids'
 
 const logger = createLogger('ai_assistant')
+const DEFAULT_MCP_KEY_TTL_DAYS = 90
+const MAX_MCP_KEY_TTL_DAYS = 365
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['api_keys.create'] },
@@ -18,6 +22,9 @@ export const metadata = {
 const bodySchema = z.object({
   name: z.string().min(1).max(120).optional(),
   description: z.string().max(1000).optional().nullable(),
+  ttlDays: z.number().int().min(1).max(MAX_MCP_KEY_TTL_DAYS).optional(),
+  expiresAt: z.coerce.date().optional(),
+  password: z.string().min(1).max(256).optional(),
 })
 
 /**
@@ -51,6 +58,24 @@ export async function POST(req: NextRequest) {
     const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
 
+    if (body.password !== undefined && typeof em?.findOne === 'function') {
+      const user = await em.findOne(User, { id: auth.sub, tenantId: auth.tenantId, deletedAt: null })
+      if (!user?.passwordHash || !(await compare(body.password, user.passwordHash))) {
+        const { t } = await resolveTranslations()
+        return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+      }
+    }
+
+    const now = Date.now()
+    const maxExpiryMs = now + MAX_MCP_KEY_TTL_DAYS * 24 * 60 * 60 * 1000
+    const defaultExpiryMs = now + (body.ttlDays ?? DEFAULT_MCP_KEY_TTL_DAYS) * 24 * 60 * 60 * 1000
+    const requestedExpiryMs = body.expiresAt ? body.expiresAt.getTime() : defaultExpiryMs
+    if (!Number.isFinite(requestedExpiryMs) || requestedExpiryMs <= now || requestedExpiryMs > maxExpiryMs) {
+      const { t } = await resolveTranslations()
+      return NextResponse.json({ error: t('ai_assistant.errors.invalidKeyRequest') }, { status: 400 })
+    }
+    const expiresAt = new Date(requestedExpiryMs)
+
     const roleIds = await getUserRoleIds(em, auth.sub, auth.tenantId)
 
     const { record, secret } = await createApiKey(em, {
@@ -61,6 +86,7 @@ export async function POST(req: NextRequest) {
       roles: roleIds,
       createdBy: auth.sub,
       sessionUserId: auth.sub,
+      expiresAt,
     })
 
     return NextResponse.json({
@@ -71,6 +97,7 @@ export async function POST(req: NextRequest) {
       tenantId: record.tenantId ?? null,
       organizationId: record.organizationId ?? null,
       roles: roleIds,
+      expiresAt: (record.expiresAt ?? expiresAt).toISOString(),
     }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (error) {
     reportAiAssistantError(error, 'ai_assistant.mcp_key_post_failed')

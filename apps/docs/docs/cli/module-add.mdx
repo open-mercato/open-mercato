@@ -50,6 +50,14 @@ Module identity and ejectability are read directly from each module's `src/modul
 
 When a descriptor declares `metadata.requires`, it must use a static array containing only string literals. Computed arrays, spreads, identifiers, and non-string entries fail enablement because the CLI must validate dependencies without executing package code.
 
+## Module Trust Model
+
+Installed modules execute **in-process** inside the Open Mercato runtime and share the same Awilix dependency-injection container, database connection pool, and `integrationCredentialsService` as core modules. There is no process sandbox between modules.
+
+- Only install modules from sources you trust and have reviewed.
+- Credential reads through `integrationCredentialsService` emit structured `integrations.credentials.read` audit log entries (`integrationId`, `tenantId`, `organizationId`, `caller`, `timestamp`) without logging secret values.
+- Adapters and extensions that only need a subset of integrations should wrap the service with `createScopedCredentialsService(credentialsService, { caller, allowedIntegrations })`.
+
 ## Fresh Releases and the 5-Day Age Gate
 
 Apps created with `create-mercato-app` set `npmMinimalAgeGate: 5d` in `.yarnrc.yml`, so Yarn refuses third-party versions published less than 5 days ago. The `@open-mercato/*` scope is preapproved and installs immediately. The [module page](https://modules.openmercato.com) shows the date a fresh release becomes installable as **Installable from**, and its install command keeps the previous version until then. Pass that exact version in `<packageSpec>`.

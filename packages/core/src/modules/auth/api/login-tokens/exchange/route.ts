@@ -39,6 +39,7 @@ import {
   resolveExchangedSessionExpiresAt,
 } from '@open-mercato/core/modules/auth/lib/loginTokens'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 
 const logger = createLogger('auth').child({ component: 'login-token-exchange' })
 
@@ -265,7 +266,7 @@ async function exchange(
         email: user.email,
         ...scope,
         ...resolveLoginClientMeta(req, container),
-        attemptId: String(created.session.id),
+        attemptId: deriveStaffSignInAttemptId(String(created.session.id)),
         ...(mfaChallenge ? { mfaPending: true } : {}),
       }
     : { id: String(user.id), email: user.email, ...scope }
@@ -288,7 +289,6 @@ async function exchange(
   void emitAuthEvent('auth.login_token.exchanged', {
     id: String(record.id),
     userId: String(user.id),
-    sessionId: String(created.session.id),
     ...scope,
   }, scope).catch((error) => {
     logger.warn('Failed to emit auth.login_token.exchanged event', { err: error, loginTokenId: String(record.id) })

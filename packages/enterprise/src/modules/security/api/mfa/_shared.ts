@@ -20,6 +20,7 @@ import {
   expireLegacyAuthDeviceCookie,
   resolveOrCreateLoginDevice,
 } from '@open-mercato/core/modules/auth/lib/deviceCookie'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import type { SignInActivityService } from '../../services/SignInActivityService'
 import { issueStaffSessionToken } from '../../../../lib/staffSessionToken'
 
@@ -202,7 +203,7 @@ export async function completeMfaDeviceRecognition(
       const activityService = context.container.resolve<SignInActivityService>('signInActivityService')
       if (activityService && typeof activityService.reconcileVerifiedMfaDevice === 'function') {
         const attemptId = typeof context.auth.sid === 'string' && z.string().uuid().safeParse(context.auth.sid).success
-          ? context.auth.sid
+          ? deriveStaffSignInAttemptId(context.auth.sid)
           : null
         const reconciledDeviceId = await activityService.reconcileVerifiedMfaDevice({
           tenantId,

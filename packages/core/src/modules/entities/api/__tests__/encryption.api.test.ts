@@ -569,4 +569,46 @@ describe('entities/encryption API', () => {
       }),
     )
   })
+
+  it('rejects disabling or removing module-declared mandatory encryption rules', async () => {
+    const registry = await import('@open-mercato/shared/lib/modules/registry')
+    const spy = jest.spyOn(registry, 'tryGetModules').mockReturnValue([
+      {
+        id: 'integrations',
+        defaultEncryptionMaps: [
+          {
+            entityId: 'integrations:integration_credentials',
+            fields: [{ field: 'credentials' }],
+          },
+        ],
+      } as never,
+    ])
+    try {
+      mockMapRepo.find.mockResolvedValue([])
+      const disableRes = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify({
+          entityId: 'integrations:integration_credentials',
+          fields: [{ field: 'credentials' }],
+          isActive: false,
+        }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(disableRes.status).toBe(400)
+
+      const removeFieldRes = await POST(new Request('http://x/api/entities/encryption', {
+        method: 'POST',
+        body: JSON.stringify({
+          entityId: 'integrations:integration_credentials',
+          fields: [],
+          isActive: true,
+        }),
+        headers: { 'content-type': 'application/json' },
+      }))
+      expect(removeFieldRes.status).toBe(400)
+      expect(mockUpsertCanonicalEncryptionMap).not.toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

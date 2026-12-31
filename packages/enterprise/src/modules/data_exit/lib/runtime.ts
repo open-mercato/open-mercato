@@ -135,6 +135,7 @@ export async function loadDataExitPlan(
   input: {
     scope: DataExitScope
     profile?: DataExitProfile
+    mode?: 'encrypted' | 'plain'
     includeFiles?: boolean
     moduleIds?: readonly string[] | null
   },
@@ -153,6 +154,7 @@ export async function loadDataExitPlan(
     declarations: getDataExitDeclarations(getModules()),
     scope: input.scope,
     profile: input.profile ?? 'standard',
+    mode: input.mode,
     includeFiles: input.includeFiles ?? true,
     moduleIds: input.moduleIds ?? null,
     hashFieldsByEntity,

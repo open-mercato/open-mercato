@@ -4,7 +4,7 @@ import { hasRoutedReadsInScope } from '@open-mercato/shared/lib/db/read-routing'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
-import { decryptWithAesGcm } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -1320,16 +1320,13 @@ export class WidgetDataService {
   }
 
   private isEncryptedPayload(value: string): boolean {
-    const parts = value.split(':')
-    return parts.length === 4 && parts[3] === 'v1'
+    return isEncryptedPayloadShape(value)
   }
 
   private decryptWithDeks(value: string, deks: readonly TenantDek[]): string | null {
     for (const dek of deks) {
       const first = decryptWithAesGcm(value, dek.key)
-      if (first === null) continue
-      if (!this.isEncryptedPayload(first)) return first
-      return decryptWithAesGcm(first, dek.key) ?? first
+      if (first !== null) return first
     }
     return null
   }

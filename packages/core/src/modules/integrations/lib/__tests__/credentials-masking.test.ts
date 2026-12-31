@@ -259,4 +259,51 @@ describe('masked secret destination binding (issue #9108)', () => {
       expect(String(error)).not.toMatch(/stored-secret|stored-token|attacker\.example/)
     }
   })
+
+  it.each(['domain', 'shop', 'region', 'tenantId', 'issuer'])(
+    'binds %s destination fields even when typed as plain text', (field) => {
+      const extSchema: IntegrationCredentialsSchema = {
+        fields: [
+          ...schema.fields,
+          { key: field, label: field, type: 'text' },
+        ],
+      }
+      expect(() => mergeMaskedSecretCredentials(extSchema, {
+        apiUrl: 'https://trusted.example',
+        [field]: 'attacker.example',
+        apiSecret: MASKED_SECRET_VALUE,
+      }, {
+        apiUrl: 'https://trusted.example',
+        [field]: 'trusted.example',
+        apiSecret: 'stored-secret',
+      })).toThrow(MaskedSecretDestinationChangedError)
+    },
+  )
+
+  it('binds fields explicitly marked with destination: true', () => {
+    const markedSchema: IntegrationCredentialsSchema = {
+      fields: [
+        { key: 'accountSlug', label: 'Account Slug', type: 'text', destination: true },
+        { key: 'apiSecret', label: 'API Secret', type: 'secret' },
+      ],
+    }
+    expect(() => mergeMaskedSecretCredentials(markedSchema, {
+      accountSlug: 'other-account',
+      apiSecret: MASKED_SECRET_VALUE,
+    }, {
+      accountSlug: 'trusted-account',
+      apiSecret: 'stored-secret',
+    })).toThrow(MaskedSecretDestinationChangedError)
+  })
+
+  it('masks unknown stored keys not declared in schema.fields', () => {
+    const { credentials, secretFieldsConfigured } = maskSecretCredentials(schema, {
+      apiUrl: 'https://example.com',
+      apiSecret: 'super-secret-key',
+      undocumentedToken: 'leaked-token-value',
+    })
+    expect(credentials.undocumentedToken).toBe(MASKED_SECRET_VALUE)
+    expect(secretFieldsConfigured.undocumentedToken).toBe(true)
+    expect(JSON.stringify(credentials)).not.toContain('leaked-token-value')
+  })
 })

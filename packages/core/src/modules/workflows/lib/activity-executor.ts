@@ -50,6 +50,11 @@ import {
   setVariableConfigSchema,
 } from '../data/activity-config-schemas'
 import {
+  resolveWebhookSecretHeaderRefs,
+  type CredentialsResolverLike,
+} from './webhook-secret-refs'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import {
   buildSetVariableContextPatch,
   isSetVariableOutput,
   splitAssignmentPath,
@@ -1635,6 +1640,7 @@ export type CallWebhookDeps = {
   fetchImpl?: typeof fetch
   signal?: AbortSignal
   timeoutMs?: number
+  container?: AwilixContainer
 }
 
 const WEBHOOK_TIMEOUT_MS = 30_000
@@ -1681,7 +1687,18 @@ export async function executeCallWebhook(
     throw new Error(`CALL_WEBHOOK config invalid: ${issues}`)
   }
   const { url, method, headers: rawHeaders, body } = parsed.data
-  const headers = rawHeaders ?? {}
+  const credentialsService = deps.container
+    ? tryResolve<CredentialsResolverLike>(deps.container, 'integrationCredentialsService')
+    : null
+  const headers = await resolveWebhookSecretHeaderRefs(
+    rawHeaders ?? {},
+    credentialsService,
+    {
+      tenantId: context.workflowInstance.tenantId,
+      organizationId: context.workflowInstance.organizationId,
+    },
+    'workflows.call_webhook',
+  )
 
   const allowPrivate = deps.allowPrivate ?? isAllowPrivateWorkflowWebhookUrlsEnabled()
 
@@ -2454,6 +2471,30 @@ export async function executeCallApi(
     )
   }
 
+  // Defense-in-depth against confused-deputy secret exfiltration: when CALL_API
+  // runs under the initiating user's ambient roles (no explicit definition
+  // `grantedFeatures`), refuse secret/credential/key/auth management endpoints.
+  if (actingUserId !== null) {
+    const pathname = new URL(requestUrl).pathname.toLowerCase()
+    const isRestrictedSecretEndpoint =
+      pathname === '/api/webhooks'
+      || pathname.startsWith('/api/webhooks/')
+      || pathname === '/api/api_keys'
+      || pathname.startsWith('/api/api_keys/')
+      || pathname === '/api/ai_assistant/mcp-key'
+      || pathname.startsWith('/api/ai_assistant/mcp-key/')
+      || pathname === '/api/entities/encryption'
+      || pathname.startsWith('/api/entities/encryption/')
+      || pathname.startsWith('/api/auth/')
+      || /^\/api\/integrations\/[^/]+\/credentials(?:\/|$)/.test(pathname)
+    if (isRestrictedSecretEndpoint) {
+      throw new CallApiRefusalError(
+        `[CALL_API] Refusing to invoke sensitive endpoint "${pathname}" under initiator permissions. ` +
+        `Declare explicit workflow definition grantedFeatures to authorize access.`,
+      )
+    }
+  }
+
   const effectiveTimeoutMs =
     options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : CALL_API_TIMEOUT_MS
 
@@ -2988,6 +3029,12 @@ function resolveInterpolationBaseValue(
       default:
         return { status: 'unknown-workflow-key', workflowKey }
     }
+  }
+
+  if (path.startsWith('secret.')) {
+    // Keep {{secret.<integrationId>.<field>}} deferred until execution time so
+    // resolved secrets are never serialized into workflow contexts or queue jobs.
+    return { status: 'resolved', value: `{{${path}}}` }
   }
 
   if (path.startsWith('env.')) {

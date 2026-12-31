@@ -20,6 +20,10 @@ import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
+  ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+  containsEncryptedPayloadShape,
+} from '@open-mercato/shared/lib/encryption/inputGuard'
+import {
   getTelemetryRuntime,
   hasTelemetryHttpObserver,
   hasTelemetryMetricConsumer,
@@ -1214,6 +1218,45 @@ async function routeAdmittedRequest(
             durationMs: Date.now() - startedAt,
           })
           return NextResponse.json(admission.body, { status: admission.statusCode })
+        }
+      }
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+        const contentType = (req.headers.get('content-type') ?? '').toLowerCase()
+        if (contentType.includes('application/json')) {
+          try {
+            const parsedBody = await req.clone().json()
+            if (containsEncryptedPayloadShape(parsedBody)) {
+              const { t } = await resolveTranslations()
+              return NextResponse.json(
+                {
+                  error: t('api.errors.invalidPayload', 'Invalid payload.'),
+                  code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+                },
+                { status: 400 },
+              )
+            }
+          } catch {
+            // Invalid or empty JSON is handled by the route handler itself.
+          }
+        } else if (contentType.includes('application/x-www-form-urlencoded')) {
+          try {
+            const textBody = await req.clone().text()
+            const params = new URLSearchParams(textBody)
+            for (const value of params.values()) {
+              if (containsEncryptedPayloadShape(value)) {
+                const { t } = await resolveTranslations()
+                return NextResponse.json(
+                  {
+                    error: t('api.errors.invalidPayload', 'Invalid payload.'),
+                    code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+                  },
+                  { status: 400 },
+                )
+              }
+            }
+          } catch {
+            // Ignore unreadable form bodies and let the route handler respond.
+          }
         }
       }
       const handlerContext: HandlerContext = { params: match.params, auth, ...verifiedContext }

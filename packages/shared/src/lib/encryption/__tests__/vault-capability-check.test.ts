@@ -109,7 +109,7 @@ describe('Vault capability check (D58, D68)', () => {
     for (const key of ENV_KEYS) delete process.env[key]
     process.env.NODE_ENV = 'production'
     process.env.TENANT_DATA_ENCRYPTION = 'yes'
-    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'unit-test-fallback-key'
+    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY = 'unit-test-fallback-key-0123456789abcdef'
     process.env.VAULT_ADDR = vault.url
     process.env.VAULT_TOKEN = TOKEN
     process.env.VAULT_REQUEST_TIMEOUT_MS = '500'

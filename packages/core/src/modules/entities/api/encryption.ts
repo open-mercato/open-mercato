@@ -27,6 +27,26 @@ import {
   resolveCanonicalEncryptionMap,
   upsertCanonicalEncryptionMap,
 } from '@open-mercato/core/modules/entities/lib/encryption-maps'
+import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
+import type { ModuleEncryptionFieldRule } from '@open-mercato/shared/modules/encryption'
+
+function normalizeFieldToken(value: string): string {
+  return value.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+}
+
+function getDeclaredMandatoryRules(entityId: string): ModuleEncryptionFieldRule[] {
+  const modules = tryGetModules()
+  if (!modules) return []
+  const rules: ModuleEncryptionFieldRule[] = []
+  for (const mod of modules) {
+    for (const map of mod.defaultEncryptionMaps ?? []) {
+      if (map.entityId === entityId) {
+        rules.push(...map.fields)
+      }
+    }
+  }
+  return rules
+}
 
 const ENCRYPTION_MAP_RESOURCE_KIND = 'entities.encryption_map'
 
@@ -90,12 +110,17 @@ export async function GET(req: Request) {
     }
   }
 
+  const mandatoryRules = getDeclaredMandatoryRules(entityId)
+  const mandatoryFields = mandatoryRules.map((rule) => rule.field)
+
   return NextResponse.json({
     entityId,
     tenantId,
     organizationId,
-    fields: record?.fieldsJson ?? [],
+    fields: record?.fieldsJson ?? mandatoryRules.map((rule) => ({ field: rule.field, hashField: rule.hashField ?? null })),
     isActive: record?.isActive ?? true,
+    mandatoryFields,
+    locked: mandatoryFields.length > 0,
     updatedAt: toIsoOrNull(record?.updatedAt),
   })
 }
@@ -173,6 +198,43 @@ export async function POST(req: Request) {
       const updated = upsertEncryptionMapSchema.safeParse({ ...guardResult.modifiedPayload, entityId: payload.entityId })
       if (!updated.success) return invalidPayloadResponse(updated.error)
       payload = updated.data
+    }
+
+    const mandatoryRules = getDeclaredMandatoryRules(payload.entityId)
+    if (mandatoryRules.length > 0) {
+      if (payload.isActive === false) {
+        return NextResponse.json(
+          {
+            error: 'Encryption cannot be disabled for entities with module-declared encrypted fields.',
+            code: 'mandatory_encryption_cannot_be_disabled',
+          },
+          { status: 400 },
+        )
+      }
+      const submittedByField = new Map(
+        payload.fields.map((rule) => [normalizeFieldToken(rule.field), rule]),
+      )
+      const missingFields = mandatoryRules
+        .filter((required) => {
+          const submitted = submittedByField.get(normalizeFieldToken(required.field))
+          if (!submitted) return true
+          if (required.hashField) {
+            const submittedHash = submitted.hashField ? normalizeFieldToken(submitted.hashField) : null
+            if (submittedHash !== normalizeFieldToken(required.hashField)) return true
+          }
+          return false
+        })
+        .map((required) => required.field)
+      if (missingFields.length > 0) {
+        return NextResponse.json(
+          {
+            error: 'Module-declared encrypted fields cannot be removed or have their required hash column removed.',
+            code: 'mandatory_encryption_fields_required',
+            requiredFields: missingFields,
+          },
+          { status: 400 },
+        )
+      }
     }
 
     let saved: Awaited<ReturnType<typeof upsertCanonicalEncryptionMap>>

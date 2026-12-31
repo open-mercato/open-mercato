@@ -52,10 +52,30 @@ const BASE64_PART = /^[A-Za-z0-9+/]+={0,2}$/
  * agree on anything the server actually wrote; use this one for offline detection with no DEK
  * reachable, and that one to predict whether a decrypt attempt will succeed.
  */
+const SUPPORTED_ENCRYPTION_VERSIONS = new Set(['v1', 'v2'])
+
+export type EncryptionAadContext = {
+  keyId?: string | null
+  tenantId?: string | null
+  entityId: string
+  field: string
+}
+
+/**
+ * Canonical Additional Authenticated Data (AAD) for v2 AES-GCM envelopes.
+ * Binds ciphertext to the owning key scope, entity ID, and snake_case field name
+ * so ciphertext copied into another entity or field cannot be decrypted under the
+ * same tenant DEK.
+ */
+export function buildEncryptionAad(ctx: EncryptionAadContext): string {
+  const scope = ctx.keyId ?? ctx.tenantId ?? 'system'
+  return `om:enc:v2:${scope}:${ctx.entityId}:${ctx.field}`
+}
+
 export function looksLikeEncryptedPayload(value: unknown): boolean {
   if (typeof value !== 'string') return false
   const parts = value.split(':')
-  if (parts.length !== 4 || parts[3] !== 'v1') return false
+  if (parts.length !== 4 || !SUPPORTED_ENCRYPTION_VERSIONS.has(parts[3] ?? '')) return false
   const [iv, ciphertext, tag] = parts as [string, string, string, string]
   return iv.length === 16
     && tag.length === 24
@@ -77,20 +97,29 @@ function logDebug(event: string, payload: Record<string, unknown>) {
   }
 }
 
-export function encryptWithAesGcm(value: string, dekBase64: string): EncryptionPayload {
+export function encryptWithAesGcm(
+  value: string,
+  dekBase64: string,
+  options?: { aad?: string },
+): EncryptionPayload {
   const dek = Buffer.from(dekBase64, 'base64')
   const iv = crypto.randomBytes(12)
   const cipher = crypto.createCipheriv('aes-256-gcm', dek, iv)
+  const aad = options?.aad
+  const version = aad ? 'v2' : 'v1'
+  if (aad) {
+    cipher.setAAD(Buffer.from(aad, 'utf8'))
+  }
   const ciphertext = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()])
   const tag = cipher.getAuthTag()
   const payload = [
     iv.toString('base64'),
     ciphertext.toString('base64'),
     tag.toString('base64'),
-    'v1',
+    version,
   ].join(':')
-  if (isEncryptionDebugEnabled()) logDebug('encrypt', { length: ciphertext.length })
-  return { value: payload, raw: payload, version: 'v1' }
+  if (isEncryptionDebugEnabled()) logDebug('encrypt', { length: ciphertext.length, version })
+  return { value: payload, raw: payload, version }
 }
 
 const AES_GCM_IV_BYTES = 12
@@ -118,7 +147,7 @@ const AES_GCM_TAG_BYTES = 16
 export function isEncryptedPayloadShape(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const parts = value.split(':')
-  if (parts.length !== 4 || parts[3] !== 'v1') return false
+  if (parts.length !== 4 || !SUPPORTED_ENCRYPTION_VERSIONS.has(parts[3] ?? '')) return false
   const [ivB64, ciphertextB64, tagB64] = parts as [string, string, string, string]
   try {
     return (
@@ -131,8 +160,18 @@ export function isEncryptedPayloadShape(value: unknown): value is string {
   }
 }
 
-function runAesGcmDecrypt(dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buffer, requireValidUtf8 = false): string {
+function runAesGcmDecrypt(
+  dek: Buffer,
+  iv: Buffer,
+  ciphertext: Buffer,
+  tag: Buffer,
+  requireValidUtf8 = false,
+  aad?: string,
+): string {
   const decipher = crypto.createDecipheriv('aes-256-gcm', dek, iv, { authTagLength: AES_GCM_TAG_BYTES })
+  if (aad !== undefined) {
+    decipher.setAAD(Buffer.from(aad, 'utf8'))
+  }
   decipher.setAuthTag(tag)
   const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()])
   if (requireValidUtf8 && !isUtf8(plaintext)) throw new Error('Invalid encrypted UTF-8 text')
@@ -141,23 +180,35 @@ function runAesGcmDecrypt(dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buff
 
 /** Maintenance shape includes empty ciphertext; callers must still authenticate with the DEK. */
 export function isRotationCiphertextShape(value: unknown): value is string {
-  return isEncryptedPayloadShape(value) || (typeof value === 'string' && /^[A-Za-z0-9+/]{16}::[A-Za-z0-9+/]{22}==:v1$/.test(value))
+  return isEncryptedPayloadShape(value) || (typeof value === 'string' && /^[A-Za-z0-9+/]{16}::[A-Za-z0-9+/]{22}==:v[12]$/.test(value))
 }
 
 /** Protected maintenance can reject lossy text decoding without changing legacy callers. */
-export function decryptWithAesGcm(payload: string, dekBase64: string, options?: { requireValidUtf8?: boolean }): string | null {
+export function decryptWithAesGcm(
+  payload: string,
+  dekBase64: string,
+  options?: { requireValidUtf8?: boolean; aad?: string },
+): string | null {
   if (!payload) return null
   const parts = payload.split(':')
   if (parts.length !== 4) return null
   const [ivB64, ciphertextB64, tagB64, version] = parts
-  if (version !== 'v1') return null
+  if (!SUPPORTED_ENCRYPTION_VERSIONS.has(version ?? '')) return null
+  if (version === 'v2' && !options?.aad) return null
   const dek = Buffer.from(dekBase64, 'base64')
   const iv = Buffer.from(ivB64, 'base64')
   const ciphertext = Buffer.from(ciphertextB64, 'base64')
   const tag = Buffer.from(tagB64, 'base64')
   try {
-    const result = runAesGcmDecrypt(dek, iv, ciphertext, tag, options?.requireValidUtf8)
-    if (isEncryptionDebugEnabled()) logDebug('decrypt', { iv: ivB64, tag: tagB64 })
+    const result = runAesGcmDecrypt(
+      dek,
+      iv,
+      ciphertext,
+      tag,
+      options?.requireValidUtf8,
+      version === 'v2' ? options?.aad : undefined,
+    )
+    if (isEncryptionDebugEnabled()) logDebug('decrypt', { iv: ivB64, tag: tagB64, version })
     return result
   } catch (err) {
     if (isEncryptionDebugEnabled()) logDebug('decrypt_error', { message: (err as Error)?.message || String(err) })
@@ -258,15 +309,25 @@ export function lookupHashCandidates(value: string, context?: string): string[] 
  * - AES-GCM auth tag failure: throws AUTH_FAILED.
  * - Unexpected crypto error: throws DECRYPT_INTERNAL.
  */
-export function decryptWithAesGcmStrict(payload: string, dekBase64: string): string {
+export function decryptWithAesGcmStrict(
+  payload: string,
+  dekBase64: string,
+  options?: { aad?: string },
+): string {
   const parts = payload.split(':')
-  if (parts.length !== 4 || parts[3] !== 'v1') {
+  if (parts.length !== 4 || !SUPPORTED_ENCRYPTION_VERSIONS.has(parts[3] ?? '')) {
     throw new TenantDataEncryptionError(
       TenantDataEncryptionErrorCode.AUTH_FAILED,
       'Value is not an encrypted payload (format mismatch)',
     )
   }
-  const [ivB64, ciphertextB64, tagB64] = parts as [string, string, string, string]
+  const [ivB64, ciphertextB64, tagB64, version] = parts as [string, string, string, string]
+  if (version === 'v2' && !options?.aad) {
+    throw new TenantDataEncryptionError(
+      TenantDataEncryptionErrorCode.AUTH_FAILED,
+      'Encrypted v2 payload requires matching AAD context',
+    )
+  }
   let dek: Buffer, iv: Buffer, ciphertext: Buffer, tag: Buffer
   try {
     dek = Buffer.from(dekBase64, 'base64')
@@ -286,7 +347,7 @@ export function decryptWithAesGcmStrict(payload: string, dekBase64: string): str
     )
   }
   try {
-    return runAesGcmDecrypt(dek, iv, ciphertext, tag)
+    return runAesGcmDecrypt(dek, iv, ciphertext, tag, false, version === 'v2' ? options?.aad : undefined)
   } catch {
     throw new TenantDataEncryptionError(
       TenantDataEncryptionErrorCode.AUTH_FAILED,

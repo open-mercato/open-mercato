@@ -1,5 +1,5 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -327,7 +327,7 @@ export class SudoChallengeService {
     }
 
     const pendingToken = session.sessionToken
-    const { sudoToken, expiresAt, verifiedAt } = await this.em.transactional(async (transactionalEm) => {
+    const { sudoToken, hashedSudoToken, expiresAt, verifiedAt } = await this.em.transactional(async (transactionalEm) => {
       await transactionalEm.execute('lock table "sudo_challenge_configs" in share mode')
       const currentProtection = await this.resolveProtection(
         transactionalEm,
@@ -355,6 +355,7 @@ export class SudoChallengeService {
         tgt: session.targetIdentifier,
         exp: currentExpiresAt.getTime(),
       })
+      const hashedSudoToken = createHash('sha256').update(currentSudoToken).digest('hex')
       const consumedRows = await transactionalEm.nativeUpdate(
         SudoSession,
         {
@@ -364,7 +365,7 @@ export class SudoChallengeService {
           expiresAt: { $gt: currentVerifiedAt },
         },
         {
-          sessionToken: currentSudoToken,
+          sessionToken: hashedSudoToken,
           expiresAt: currentExpiresAt,
           verifiedAt: currentVerifiedAt,
         },
@@ -374,11 +375,12 @@ export class SudoChallengeService {
       }
       return {
         sudoToken: currentSudoToken,
+        hashedSudoToken,
         expiresAt: currentExpiresAt,
         verifiedAt: currentVerifiedAt,
       }
     })
-    session.sessionToken = sudoToken
+    session.sessionToken = hashedSudoToken
     session.expiresAt = expiresAt
     session.verifiedAt = verifiedAt
 
@@ -412,15 +414,18 @@ export class SudoChallengeService {
     if (options?.tenantId !== undefined && payload.tid !== (options.tenantId ?? null)) return false
     if (options?.organizationId !== undefined && payload.oid !== (options.organizationId ?? null)) return false
 
-    const session = await this.em.findOne(SudoSession, {
+    const hashedToken = createHash('sha256').update(token).digest('hex')
+    const baseWhere = {
       id: payload.sid,
       userId: payload.sub,
-      sessionToken: token,
       targetIdentifier,
       scopeTenantId: payload.tid,
       scopeOrganizationId: payload.oid,
       verifiedAt: { $ne: null },
-    } as FilterQuery<SudoSession>)
+    }
+    const session =
+      (await this.em.findOne(SudoSession, { ...baseWhere, sessionToken: hashedToken } as FilterQuery<SudoSession>))
+      ?? (await this.em.findOne(SudoSession, { ...baseWhere, sessionToken: token } as FilterQuery<SudoSession>))
 
     return Boolean(session && session.expiresAt.getTime() > Date.now())
   }

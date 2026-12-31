@@ -23,6 +23,7 @@ SINGLE='x'
     expect(secrets.AUTH_SECRET).toBe('existing')
     expect(secrets.JWT_SECRET).toHaveLength(128)
     expect(secrets.TENANT_DATA_ENCRYPTION_FALLBACK_KEY.length).toBeGreaterThan(30)
+    expect(secrets.QUEUE_PAYLOAD_ENCRYPTION_KEY.length).toBeGreaterThan(30)
   })
 
   it('computes app and worker settings without leaking Railway tokens', () => {
@@ -66,5 +67,31 @@ SINGLE='x'
       },
     })
     expect(variables.OM_MCP_MUTATION_MODE).toBe('deny')
+  })
+
+  it('strips app-only auth secrets and local tokens from Railway worker variables', () => {
+    const workerVars = computeRailwayVariables({
+      env: {
+        GITHUB_TOKEN: 'ghp_local_token',
+        NEXT_PUBLIC_APP_NAME: 'Demo',
+        CUSTOM_WORKER_FLAG: 'yes',
+      },
+      role: 'worker',
+      workerEnabled: true,
+      protectedSecrets: {
+        AUTH_SECRET: 'auth-secret',
+        JWT_SECRET: 'jwt-secret',
+        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'encryption-key',
+        QUEUE_PAYLOAD_ENCRYPTION_KEY: 'queue-key',
+      },
+    })
+    expect(workerVars.AUTH_SECRET).toBeUndefined()
+    expect(workerVars.JWT_SECRET).toBeUndefined()
+    expect(workerVars.GITHUB_TOKEN).toBeUndefined()
+    expect(workerVars.NEXT_PUBLIC_APP_NAME).toBeUndefined()
+    expect(workerVars.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe('encryption-key')
+    expect(workerVars.CUSTOM_WORKER_FLAG).toBe('yes')
+    expect(workerVars.QUEUE_PAYLOAD_ENCRYPTION_KEY).toBe('queue-key')
+    expect(workerVars.QUEUE_PAYLOAD_ENCRYPTION_MODE).toBe('write')
   })
 })

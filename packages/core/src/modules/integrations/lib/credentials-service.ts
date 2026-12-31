@@ -41,6 +41,67 @@ const CREDENTIAL_LOCK_SQL = `
   ))
 `
 
+const credentialsAuditLogger = createLogger('integrations').child({ component: 'credentials-audit' })
+
+export type CredentialsReadOptions = {
+  caller?: string
+}
+
+function inferCredentialReadCaller(): string {
+  const stack = new Error().stack
+  if (!stack) return 'unknown'
+  const lines = stack.split('\n').slice(2)
+  for (const line of lines) {
+    if (
+      line.includes('credentials-service.')
+      || line.includes('node:internal')
+      || line.includes('inferCredentialReadCaller')
+      || line.includes('logCredentialRead')
+    ) {
+      continue
+    }
+    const trimmed = line.trim().replace(/^at\s+/, '')
+    if (trimmed) return trimmed.slice(0, 200)
+  }
+  return 'unknown'
+}
+
+function logCredentialRead(input: {
+  operation: 'getRaw' | 'resolve' | 'resolveById'
+  integrationId: string
+  scope: IntegrationScope
+  found: boolean
+  caller?: string
+  rowId?: string
+}): void {
+  try {
+    credentialsAuditLogger.info('integrations.credentials.read', {
+      event: 'integrations.credentials.read',
+      operation: input.operation,
+      integrationId: input.integrationId,
+      tenantId: input.scope.tenantId,
+      organizationId: input.scope.organizationId,
+      userId: input.scope.userId ?? null,
+      ...(input.rowId ? { rowId: input.rowId } : {}),
+      found: input.found,
+      caller: input.caller ?? inferCredentialReadCaller(),
+      timestamp: new Date().toISOString(),
+    })
+  } catch {
+    // Audit logging must never break credential resolution.
+  }
+}
+
+export class CredentialsAccessDeniedError extends Error {
+  constructor(
+    readonly integrationId: string,
+    readonly caller: string,
+  ) {
+    super(`[internal] Caller "${caller}" is not permitted to access integration "${integrationId}"`)
+    this.name = 'CredentialsAccessDeniedError'
+  }
+}
+
 /**
  * Raised when integration credentials cannot be encrypted or decrypted because
  * no tenant DEK is available — typically a production deployment with neither
@@ -561,7 +622,11 @@ export function createCredentialsService(
   }
 
   return {
-    async getRaw(integrationId: string, scope: IntegrationScope): Promise<Record<string, unknown> | null> {
+    async getRaw(
+      integrationId: string,
+      scope: IntegrationScope,
+      options?: CredentialsReadOptions,
+    ): Promise<Record<string, unknown> | null> {
       let row = await loadCredentialRow(integrationId, scope, scope)
       // Spec 2026-05-21 (email-integration-foundation) "Hub credentials store":
       // per-user secrets resolve as `WHERE user_id = currentUser.id OR user_id IS NULL`.
@@ -574,8 +639,13 @@ export function createCredentialsService(
       if (!row && scope.userId) {
         row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
-      if (!row) return null
-      return decryptCredentialsBlob(row.credentials, scope)
+      if (!row) {
+        logCredentialRead({ operation: 'getRaw', integrationId, scope, found: false, caller: options?.caller })
+        return null
+      }
+      const decrypted = await decryptCredentialsBlob(row.credentials, scope)
+      logCredentialRead({ operation: 'getRaw', integrationId, scope, found: true, caller: options?.caller })
+      return decrypted
     },
 
     async getRowUpdatedAt(integrationId: string, scope: IntegrationScope): Promise<Date | null> {
@@ -606,13 +676,17 @@ export function createCredentialsService(
      * The integration's own credentials, else its bundle's. A `bundleId` ending in the reserved
      * `__oauth_grant` suffix is never followed.
      */
-    async resolve(integrationId: string, scope: IntegrationScope): Promise<Record<string, unknown> | null> {
-      const direct = await this.getRaw(integrationId, scope)
+    async resolve(
+      integrationId: string,
+      scope: IntegrationScope,
+      options?: CredentialsReadOptions,
+    ): Promise<Record<string, unknown> | null> {
+      const direct = await this.getRaw(integrationId, scope, options)
       if (direct) return direct
 
       const bundleId = bundleFallthroughId(integrationId)
       if (!bundleId) return null
-      return this.getRaw(bundleId, scope)
+      return this.getRaw(bundleId, scope, options)
     },
 
     async save(
@@ -659,6 +733,7 @@ export function createCredentialsService(
       rowId: string,
       integrationId: string,
       scope: IntegrationScope,
+      options?: CredentialsReadOptions,
     ): Promise<Record<string, unknown> | null> {
       const row = await reportRowLoadOutage(scope, () => findOneWithDecryption(
         em,
@@ -667,8 +742,13 @@ export function createCredentialsService(
         { refresh: true },
         scope,
       ))
-      if (!row) return null
-      return decryptCredentialsBlob(row.credentials, scope)
+      if (!row) {
+        logCredentialRead({ operation: 'resolveById', integrationId, scope, rowId, found: false, caller: options?.caller })
+        return null
+      }
+      const decrypted = await decryptCredentialsBlob(row.credentials, scope)
+      logCredentialRead({ operation: 'resolveById', integrationId, scope, rowId, found: true, caller: options?.caller })
+      return decrypted
     },
 
     async hasInstance(
@@ -797,6 +877,45 @@ export function createCredentialsService(
 }
 
 export type CredentialsService = ReturnType<typeof createCredentialsService>
+
+/**
+ * Wrap a {@link CredentialsService} with a declared caller identity and an explicit
+ * allowlist of integration IDs that caller may read. Reads outside the allowlist
+ * throw {@link CredentialsAccessDeniedError}, and every read carries `caller` in
+ * the credential audit log.
+ */
+export function createScopedCredentialsService(
+  service: CredentialsService,
+  policy: { caller: string; allowedIntegrations: readonly string[] },
+): CredentialsService {
+  const allowed = new Set(policy.allowedIntegrations)
+  const assertAllowed = (integrationId: string) => {
+    if (!allowed.has(integrationId)) {
+      credentialsAuditLogger.warn('integrations.credentials.read_denied', {
+        event: 'integrations.credentials.read_denied',
+        integrationId,
+        caller: policy.caller,
+        timestamp: new Date().toISOString(),
+      })
+      throw new CredentialsAccessDeniedError(integrationId, policy.caller)
+    }
+  }
+  return {
+    ...service,
+    async getRaw(integrationId, scope, options) {
+      assertAllowed(integrationId)
+      return service.getRaw(integrationId, scope, { caller: options?.caller ?? policy.caller })
+    },
+    async resolve(integrationId, scope, options) {
+      assertAllowed(integrationId)
+      return service.resolve(integrationId, scope, { caller: options?.caller ?? policy.caller })
+    },
+    async resolveById(rowId, integrationId, scope, options) {
+      assertAllowed(integrationId)
+      return service.resolveById(rowId, integrationId, scope, { caller: options?.caller ?? policy.caller })
+    },
+  }
+}
 
 export type StoredCredentialsInspection =
   | { state: 'absent' }

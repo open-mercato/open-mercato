@@ -2,6 +2,7 @@ import type {
   CredentialFieldType,
   IntegrationCredentialsSchema,
 } from '@open-mercato/shared/modules/integrations/types'
+import { isSensitiveLogKey } from '@open-mercato/shared/lib/logger/redact'
 
 /**
  * Credential field types whose stored value is a secret (API keys, OAuth client
@@ -22,7 +23,33 @@ export const SECRET_CREDENTIAL_FIELD_TYPES: ReadonlySet<CredentialFieldType> = n
  */
 export const MASKED_SECRET_VALUE = '__om_secret_unchanged__'
 
-const DESTINATION_CREDENTIAL_KEYS = new Set(['host', 'hostname', 'port', 'apiurl', 'baseurl', 'endpoint', 'serverurl', 'url'])
+const DESTINATION_CREDENTIAL_KEYS = new Set([
+  'host',
+  'hostname',
+  'port',
+  'apiurl',
+  'baseurl',
+  'endpoint',
+  'endpointurl',
+  'serverurl',
+  'siteurl',
+  'storeurl',
+  'url',
+  'domain',
+  'subdomain',
+  'shop',
+  'shopdomain',
+  'region',
+  'tenantid',
+  'issuer',
+  'bucket',
+  'realm',
+  'account',
+  'instance',
+  'environment',
+  'server',
+  'origin',
+])
 
 export class MaskedSecretDestinationChangedError extends Error {
   constructor(readonly fields: readonly string[]) {
@@ -36,7 +63,11 @@ function hasChangedDestination(
   incoming: Record<string, unknown>,
   existing: Record<string, unknown>,
 ): boolean {
-  const destinationKeys = new Set((schema?.fields ?? []).filter((field) => field.type === 'url').map((field) => field.key))
+  const destinationKeys = new Set(
+    (schema?.fields ?? [])
+      .filter((field) => field.type === 'url' || field.destination === true)
+      .map((field) => field.key),
+  )
   for (const key of new Set([...Object.keys(existing), ...Object.keys(incoming)])) {
     const normalizedKey = key
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
@@ -92,6 +123,7 @@ export function maskSecretCredentials(
 ): MaskSecretCredentialsResult {
   const credentials: Record<string, unknown> = { ...values }
   const secretFieldsConfigured: Record<string, boolean> = {}
+  const declaredKeys = new Set((schema?.fields ?? []).map((field) => field.key))
 
   for (const field of schema?.fields ?? []) {
     if (field.type === 'url') {
@@ -105,6 +137,21 @@ export function maskSecretCredentials(
       credentials[field.key] = MASKED_SECRET_VALUE
     } else {
       delete credentials[field.key]
+    }
+  }
+
+  for (const key of Object.keys(credentials)) {
+    if (declaredKeys.has(key)) continue
+    // Unknown keys not declared in an explicit schema (or secret-named keys when no
+    // schema is present) are treated as sensitive and never returned in plaintext.
+    const shouldMask = schema !== undefined || isSensitiveLogKey(key)
+    if (!shouldMask) continue
+    const configured = hasPresentValue(credentials[key])
+    secretFieldsConfigured[key] = configured
+    if (configured) {
+      credentials[key] = MASKED_SECRET_VALUE
+    } else {
+      delete credentials[key]
     }
   }
 

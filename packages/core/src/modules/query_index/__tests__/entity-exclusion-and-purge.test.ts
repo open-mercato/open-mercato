@@ -821,19 +821,29 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     'ai_assistant:ai_token_usage_event',
     'audit_logs:access_log',
     'audit_logs:action_log',
+    'audit_logs:command_recovery_operation',
     'business_rules:rule_execution_log',
     'communication_channels:channel_ingest_dead_letter',
     'communication_channels:message_channel_link',
     'communication_channels:system_email_delivery',
+    'data_exit:data_exit_run',
     'data_sync:sync_cursor',
     'data_sync:sync_mapping',
+    'inbox_ops:inbox_settings',
+    'integrations:integration_credentials',
     'integrations:integration_log',
     'integrations:sync_external_id_mapping',
     'messages:message_access_token',
+    'payment_gateways:gateway_transaction',
     'payment_gateways:webhook_processed_event',
     'scheduler:scheduled_job_execution',
     'scheduler:scheduled_job_occurrence',
+    'security:user_mfa_method',
     'shipping_carriers:carrier_webhook_processed_event',
+    'sso:sso_config',
+    'webhooks:webhook_delivery_entity',
+    'webhooks:webhook_entity',
+    'webhooks:webhook_ingestion_entity',
     'workflows:workflow_event',
   ]
 
@@ -842,8 +852,8 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = originalBlocklist
   })
 
-  it('exports the exact 32 verified default excluded entity types', () => {
-    expect(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES.size).toBe(32)
+  it('exports the exact 42 verified default excluded entity types', () => {
+    expect(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES.size).toBe(42)
     expect(Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES).sort()).toEqual([...EXPECTED_DEFAULTS].sort())
   })
 
@@ -851,7 +861,7 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     ['unset', undefined],
     ['empty string', ''],
     ['whitespace-only', '   ,  '],
-  ])('excludes all 32 default entities and allows ordinary entities when env is %s', (_label, value) => {
+  ])('excludes all 42 default entities and allows ordinary entities when env is %s', (_label, value) => {
     if (value === undefined) delete process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST
     else process.env.OM_QUERY_INDEX_ENTITY_BLOCKLIST = value
 
@@ -880,7 +890,7 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     expect(isQueryIndexEntityExcluded('custom:extra')).toBe(true)
     expect(isQueryIndexEntityExcluded('other:table')).toBe(true)
     expect(isQueryIndexEntityExcluded('customers:customer_entity')).toBe(false)
-    expect(getExcludedQueryIndexEntities()).toHaveLength(34)
+    expect(getExcludedQueryIndexEntities()).toHaveLength(44)
   })
 
   it('supports -module:entity opt-outs alongside additive entries', () => {
@@ -892,7 +902,7 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
       if (entityType === 'customers:customer_interaction') continue
       expect(isQueryIndexEntityExcluded(entityType)).toBe(true)
     }
-    expect(getExcludedQueryIndexEntities()).toHaveLength(32)
+    expect(getExcludedQueryIndexEntities()).toHaveLength(42)
   })
 
   it('excludes catalog:catalog_price_history_entry by default and allows opting back in via -catalog:catalog_price_history_entry', () => {
@@ -904,7 +914,7 @@ describe('DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES & additive OM_QUERY_INDEX_EN
     expect(isQueryIndexEntityExcluded('catalog:catalog_price_history_entry')).toBe(false)
     expect(isTokenExcludedEntityType('catalog:catalog_price_history_entry')).toBe(false)
     expect(isQueryIndexEntityExcluded('catalog:catalog_product_category_assignment')).toBe(true)
-    expect(getExcludedQueryIndexEntities()).toHaveLength(31)
+    expect(getExcludedQueryIndexEntities()).toHaveLength(41)
   })
 
   it('handles whitespace after dash, bare dashes, and deterministic left-to-right precedence', () => {

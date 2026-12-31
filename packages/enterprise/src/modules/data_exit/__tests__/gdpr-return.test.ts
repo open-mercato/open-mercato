@@ -202,7 +202,7 @@ describe('GDPR tenant return — validators & CLI arguments', () => {
     ).toBe(false)
   })
 
-  it('parses CLI --profile gdpr_return and optional --actor, rejecting --mode encrypted', () => {
+  it('parses CLI --profile gdpr_return and optional --actor, requiring archive password and rejecting --mode encrypted', () => {
     const parsed = parseExportArgs([
       '--tenant',
       TENANT,
@@ -212,6 +212,8 @@ describe('GDPR tenant return — validators & CLI arguments', () => {
       ATT_OK,
       '--profile',
       'gdpr_return',
+      '--archive-password',
+      'StrongPass123',
       '--store',
     ])
     expect(parsed).toMatchObject({
@@ -220,8 +222,12 @@ describe('GDPR tenant return — validators & CLI arguments', () => {
       actorUserId: ATT_OK,
       profile: 'gdpr_return',
       mode: 'plain',
+      archivePassword: 'StrongPass123',
       includeFiles: true,
     })
+    expect(() =>
+      parseExportArgs(['--tenant', TENANT, '--profile', 'gdpr_return', '--store']),
+    ).toThrow('Archive password (--archive-password) is required for plain (decrypted) exports.')
     expect(() =>
       parseExportArgs(['--tenant', TENANT, '--profile', 'gdpr_return', '--mode', 'encrypted', '--store']),
     ).toThrow('data_exit.export.cli.gdprReturnRequiresPlain')

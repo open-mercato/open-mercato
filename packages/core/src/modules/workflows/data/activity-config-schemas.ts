@@ -72,14 +72,27 @@ export const callApiConfigSchema = z.object({
   timeout: z.union([z.number().int().positive(), templateStringSchema]).optional(),
 })
 
-export const callWebhookConfigSchema = z.object({
-  url: z.string().min(1, 'Webhook URL is required'),
-  method: z
-    .union([z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']), templateStringSchema])
-    .default('POST'),
-  headers: z.record(z.string(), z.string()).optional(),
-  body: z.any().optional(),
-})
+import { findHandTypedSecretHeaders } from '../lib/webhook-secret-refs'
+
+export const callWebhookConfigSchema = z
+  .object({
+    url: z.string().min(1, 'Webhook URL is required'),
+    method: z
+      .union([z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']), templateStringSchema])
+      .default('POST'),
+    headers: z.record(z.string(), z.string()).optional(),
+    body: z.any().optional(),
+  })
+  .superRefine((data, ctx) => {
+    const violations = findHandTypedSecretHeaders(data.headers)
+    for (const headerName of violations) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['headers', headerName],
+        message: `Header "${headerName}" cannot store a literal secret. Use a {{secret.<integrationId>.<field>}} reference instead.`,
+      })
+    }
+  })
 export type CallWebhookConfig = z.infer<typeof callWebhookConfigSchema>
 
 export const sendEmailConfigSchema = z.looseObject({

@@ -7,6 +7,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveMfaEnrollmentRedirect } from '../lib/enforcement-redirect'
 import { readSignInActivityConfig } from '../lib/sign-in-activity-config'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import { persistSignInMfaReceipt, reportSignInMfaFailure, type SignInMfaIdentity } from '../lib/sign-in-mfa-receipt'
 import type { StaffSessionIdentity } from '../../../lib/staffSessionToken'
 import { resolveLoginMfaAdmission } from '../lib/login-mfa-admission'
@@ -31,7 +32,9 @@ const signInIdentitySchema = z.object({ tenantId: z.string().uuid(), userId: z.s
 function readSignInIdentity(identity: StaffSessionIdentity): SignInMfaIdentity | undefined {
   if (!readSignInActivityConfig().enabled || parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) !== true) return undefined
   const parsed = signInIdentitySchema.safeParse({
-    tenantId: identity.tenantId, userId: identity.subject, attemptId: identity.sessionId,
+    tenantId: identity.tenantId,
+    userId: identity.subject,
+    attemptId: identity.sessionId ? deriveStaffSignInAttemptId(identity.sessionId) : identity.sessionId,
   })
   if (parsed.success) return parsed.data
   reportSignInMfaFailure('security.sign_in_mfa_claims_invalid')

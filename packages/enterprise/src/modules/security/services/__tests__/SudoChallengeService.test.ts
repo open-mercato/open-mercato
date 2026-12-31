@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -524,7 +524,8 @@ describe('SudoChallengeService', () => {
     )
 
     expect(verified.sudoToken).toBeTruthy()
-    expect(sessions[0].sessionToken).toBe(verified.sudoToken)
+    expect(sessions[0].sessionToken).not.toBe(verified.sudoToken)
+    expect(sessions[0].sessionToken).toBe(createHash('sha256').update(verified.sudoToken).digest('hex'))
     await expect(service.validateToken(verified.sudoToken, 'security.sudo.manage', {
       expectedUserId: 'user-1',
       tenantId: 'tenant-1',

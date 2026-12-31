@@ -1,6 +1,7 @@
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { createApiKey } from './services/apiKeyService'
+import { createApiKey, deleteApiKey } from './services/apiKeyService'
+import { ApiKey } from './data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
 import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
@@ -9,10 +10,17 @@ import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 
 function parseArgs(rest: string[]): Record<string, string> {
   const args: Record<string, string> = {}
-  for (let i = 0; i < rest.length; i += 2) {
-    const key = rest[i]?.replace(/^--/, '')
-    const value = rest[i + 1]
-    if (key) args[key] = value ?? ''
+  for (let i = 0; i < rest.length; i += 1) {
+    const token = rest[i]
+    if (!token?.startsWith('--')) continue
+    const key = token.replace(/^--/, '')
+    const next = rest[i + 1]
+    if (next && !next.startsWith('--')) {
+      args[key] = next
+      i += 1
+    } else {
+      args[key] = 'true'
+    }
   }
   return args
 }
@@ -127,4 +135,84 @@ const addApiKey: ModuleCli = {
   },
 }
 
-export default [addApiKey]
+const listApiKeys: ModuleCli = {
+  command: 'list',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantId = args.tenantId || args.tenant || null
+    const organizationId = args.organizationId || args.orgId || args.org || null
+    const userId = args.userId || args.user || null
+
+    const { resolve } = await createRequestContainer()
+    const em = resolve('em') as any
+    const where: Record<string, unknown> = { deletedAt: null }
+    if (tenantId) where.tenantId = tenantId
+    if (organizationId) where.organizationId = organizationId
+    if (userId) where.createdBy = userId
+
+    const records = await em.find(ApiKey, where, { orderBy: { createdAt: 'desc' } })
+    if (!records.length) {
+      console.log('No active API keys found.')
+      return
+    }
+    for (const key of records) {
+      const expires = key.expiresAt ? new Date(key.expiresAt).toISOString() : 'never'
+      console.log(
+        `${key.id}  prefix=${key.keyPrefix}  name=${JSON.stringify(key.name)}  tenant=${key.tenantId ?? '-'}  org=${key.organizationId ?? '-'}  owner=${key.createdBy ?? '-'}  expires=${expires}`,
+      )
+    }
+  },
+}
+
+const revokeApiKey: ModuleCli = {
+  command: 'revoke',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const id = args.id
+    if (!id) {
+      console.error('Usage: mercato api_keys revoke --id <uuid>')
+      return
+    }
+    const { resolve } = await createRequestContainer()
+    const em = resolve('em') as any
+    const rbac = resolve('rbacService') as any
+    const deleted = await deleteApiKey(em, id, { rbac })
+    if (!deleted) {
+      console.error(`API key not found or already revoked: ${id}`)
+      return
+    }
+    console.log(`Revoked API key: ${id}`)
+  },
+}
+
+const revokeAllApiKeys: ModuleCli = {
+  command: 'revoke-all',
+  async run(rest) {
+    const args = parseArgs(rest)
+    const tenantId = args.tenantId || args.tenant || null
+    const userId = args.userId || args.user || null
+    const all = args.all === 'true'
+
+    if (!tenantId && !userId && !all) {
+      console.error('Usage: mercato api_keys revoke-all (--tenant <uuid> | --user <uuid> | --all)')
+      return
+    }
+
+    const { resolve } = await createRequestContainer()
+    const em = resolve('em') as any
+    const rbac = resolve('rbacService') as any
+    const where: Record<string, unknown> = { deletedAt: null }
+    if (tenantId) where.tenantId = tenantId
+    if (userId) where.createdBy = userId
+
+    const records = await em.find(ApiKey, where)
+    let revokedCount = 0
+    for (const record of records) {
+      const deleted = await deleteApiKey(em, String(record.id), { rbac })
+      if (deleted) revokedCount += 1
+    }
+    console.log(`Revoked ${revokedCount} API key(s).`)
+  },
+}
+
+export default [addApiKey, listApiKeys, revokeApiKey, revokeAllApiKeys]

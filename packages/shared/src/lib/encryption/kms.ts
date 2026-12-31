@@ -10,6 +10,7 @@ import {
   type EncryptionUnavailablePolicy,
 } from './toggles'
 import { parseBooleanToken } from '../boolean'
+import { readSecretEnv } from '../env/secretEnv'
 import { createLogger } from '../logger'
 import { createBoundedTtlMemo } from '../query/bounded-ttl-memo'
 import { resolveTimeoutMs } from '../http/fetchWithTimeout'
@@ -393,8 +394,8 @@ export type DerivedSecret = { secret: string; source: 'explicit' | 'dev-default'
 
 export function resolveDerivedKeySecret(): DerivedSecret | null {
   const candidates: Array<{ value: string | null; envName: string }> = [
-    { value: process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY ?? null, envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' },
-    { value: process.env.TENANT_DATA_ENCRYPTION_KEY ?? null, envName: 'TENANT_DATA_ENCRYPTION_KEY' },
+    { value: readSecretEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY') ?? null, envName: 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY' },
+    { value: readSecretEnv('TENANT_DATA_ENCRYPTION_KEY') ?? null, envName: 'TENANT_DATA_ENCRYPTION_KEY' },
   ]
   for (const raw of candidates) {
     const normalized = normalizeEnv(raw.value ?? undefined)

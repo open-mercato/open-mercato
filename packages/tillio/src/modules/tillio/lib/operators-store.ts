@@ -22,6 +22,7 @@ export const operatorRecordSchema = z.object({
   token: z.string().trim().min(1),
   tenantDomain: z.string().trim().min(1),
   envFingerprint: z.string().trim().min(1),
+  envDestinationFingerprint: z.string().trim().min(1).optional(),
 })
 export type TillioOperatorRecord = z.infer<typeof operatorRecordSchema>
 
@@ -41,6 +42,11 @@ export type TillioCredentialsService = {
 export function computeEnvFingerprint(env: { tenantSystemId: string; apiUrl: string; apiKey: string }): string {
   const material = `${env.tenantSystemId}\n${env.apiUrl}\n${env.apiKey}`
   return scryptSync(material, 'open-mercato:tillio:environment-fingerprint:v1', 32).toString('hex')
+}
+
+export function computeEnvDestinationFingerprint(env: { tenantSystemId: string; apiUrl: string }): string {
+  const material = `${env.tenantSystemId}\n${env.apiUrl}`
+  return scryptSync(material, 'open-mercato:tillio:destination-fingerprint:v1', 32).toString('hex')
 }
 
 export function resolveAppHost(appUrl: string): string {

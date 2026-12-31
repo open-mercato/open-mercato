@@ -158,6 +158,7 @@ export async function loadRunRuntime(container: AwilixContainer, run: DataExitRu
   const runtime = await loadDataExitPlan(container, {
     scope,
     profile,
+    mode: run.mode,
     includeFiles: run.includeFiles,
     moduleIds: run.moduleIds ?? null,
   })

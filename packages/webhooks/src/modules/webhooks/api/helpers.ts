@@ -202,9 +202,9 @@ export function serializeWebhookDetail(
 ) {
   return {
     ...serializeWebhookListItem(item, options.revealCredentialHeaders),
-    customHeaders: options.revealCredentialHeaders
-      ? item.customHeaders ?? null
-      : redactWebhookCustomHeaders(item.customHeaders),
+    // Custom header values are write-only for all callers so stored tokens cannot be
+    // read back via GET even with `webhooks.secrets`.
+    customHeaders: redactWebhookCustomHeaders(item.customHeaders),
     strategyConfig: options.revealCredentialHeaders ? item.strategyConfig ?? null : null,
     timeoutMs: item.timeoutMs,
     rateLimitPerMinute: item.rateLimitPerMinute,

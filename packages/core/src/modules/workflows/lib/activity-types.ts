@@ -310,6 +310,7 @@ export function registerBuiltinActivityTypes(): void {
     execute: async (config, ctx, deps) => (await loadExecutor()).executeCallWebhook(config, ctx, {
       signal: deps.signal,
       timeoutMs: deps.timeoutMs,
+      container: deps.container,
     }),
     async: { capable: true },
     mock: (config) => {

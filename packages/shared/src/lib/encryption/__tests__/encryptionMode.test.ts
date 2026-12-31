@@ -26,7 +26,7 @@ describe('looksLikeEncryptedPayload', () => {
     ['plain text', 'Renewal for ACME Ltd'],
     ['empty string', ''],
     ['a colon-separated value with the wrong arity', 'a:b:v1'],
-    ['a four-part value with the wrong version', 'aaaaaaaaaaaaaaaa:Y2lwaGVy:aaaaaaaaaaaaaaaaaaaaaaaa:v2'],
+    ['a four-part value with the wrong version', 'aaaaaaaaaaaaaaaa:Y2lwaGVy:aaaaaaaaaaaaaaaaaaaaaaaa:v99'],
     ['a time-like string', '12:30:00:v1'],
     ['non-base64 components of the right length', '****************:Y2lwaGVy:************************:v1'],
     ['empty ciphertext with invalid IV and tag sizes', 'YWJjZGVmZ2hpamtsbW5v:' + ':YWJjZGVmZ2hpamtsbW5vcHFyc3R1:v1'],

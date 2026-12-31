@@ -271,7 +271,10 @@ describe('decryptEntityPayload / createFieldDecryptor parity', () => {
       expect(payloadPath.outcomes[0]).toMatchObject({ kind: 'ok', payload: { display_name: 'Current Name', primary_email: 'current@example.test' }, status: true })
       expect(payloadPath.outcomes[1]).toMatchObject({ kind: 'ok', payload: { display_name: 'Older Name', primary_email: 'older@example.test' }, status: true })
       expect(payloadPath.outcomes[2]).toMatchObject({ kind: 'ok', payload: { display_name: 'Mixed Name', primary_email: 'mixed@example.test' }, status: true })
-      expect(payloadPath.outcomes[6]).toMatchObject({ kind: 'ok', payload: { display_name: 'Double Name' }, status: true })
+      // Double-encrypted values unwrap exactly one layer (no automatic nested decrypt oracle).
+      expect(payloadPath.outcomes[6]).toMatchObject({ kind: 'ok', status: true })
+      expect(typeof (payloadPath.outcomes[6] as { payload: { display_name: string } }).payload.display_name).toBe('string')
+      expect((payloadPath.outcomes[6] as { payload: { display_name: string } }).payload.display_name).toMatch(/:v1$/)
       expect(payloadPath.outcomes[7]).toMatchObject({ kind: 'ok', payload: { displayName: 'Camel Name', primaryEmail: 'camel@example.test' }, status: true })
       expect(payloadPath.outcomes[9]).toMatchObject({ kind: 'ok', payload: { display_name: '' }, status: true })
     }

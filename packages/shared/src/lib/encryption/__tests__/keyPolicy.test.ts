@@ -329,26 +329,28 @@ describe('keyPolicy', () => {
       expect(formsErr.message).not.toContain(String(formsB64Probe.length))
     })
 
-    it('logs one warning per process in production for weak or unset tenant secrets without leaking secret material', () => {
+    it('rejects weak tenant secrets in production and warns once for unset secrets without leaking secret material', () => {
       const weakSecret = 'short-weak-secret-19'
       const weakDigest = sha256Hex(weakSecret)
 
-      assertEncryptionKeyPolicy({
-        NODE_ENV: 'production',
-        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: weakSecret,
-      })
-      assertEncryptionKeyPolicy({
-        NODE_ENV: 'production',
-        TENANT_DATA_ENCRYPTION_FALLBACK_KEY: weakSecret,
-      })
-      expect(warn).toHaveBeenCalledTimes(1)
-      expect(error).not.toHaveBeenCalled()
-      const weakMessage = String(warn.mock.calls[0]?.[0] ?? '')
-      expect(weakMessage).toContain('TENANT_DATA_ENCRYPTION_FALLBACK_KEY')
-      expect(weakMessage).toContain('do not generate a new key over existing data')
-      expect(weakMessage).not.toContain(weakSecret)
-      expect(weakMessage).not.toContain(weakDigest)
-      expect(weakMessage).not.toContain(String(weakSecret.length))
+      let weakThrown: unknown
+      try {
+        assertEncryptionKeyPolicy({
+          NODE_ENV: 'production',
+          TENANT_DATA_ENCRYPTION_FALLBACK_KEY: weakSecret,
+        })
+      } catch (err) {
+        weakThrown = err
+      }
+      expect(isPublishedEncryptionKeyError(weakThrown)).toBe(true)
+      const weakErr = weakThrown as PublishedEncryptionKeyError
+      expect(weakErr.code).toBe('weak_tenant_key')
+      expect(weakErr.envName).toBe('TENANT_DATA_ENCRYPTION_FALLBACK_KEY')
+      expect(weakErr.message).toContain('TENANT_DATA_ENCRYPTION_FALLBACK_KEY')
+      expect(weakErr.message).toContain('do not generate a new key over existing data')
+      expect(weakErr.message).not.toContain(weakSecret)
+      expect(weakErr.message).not.toContain(weakDigest)
+      expect(weakErr.message).not.toContain(String(weakSecret.length))
 
       warn.mockClear()
       resetEncryptionKeyPolicyWarningsForTests()

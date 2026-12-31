@@ -836,6 +836,11 @@ jobs:
         # getTelemetryRuntime()?.reportError silently drops the error.
         run: yarn telemetry:check-client
 
+      - name: Guard against declared encryption maps missing migration backfills
+        # Ensures every tenant-scoped field in module encryption.ts files has an
+        # idempotent migration backfill so existing tenants receive new rules.
+        run: yarn encryption:check-backfills
+
   # ── Design showcase ─────────────────────────────────────────────────────────
   # apps/design is a statically exported Next.js app that reads packages/ui,
   # packages/core and packages/shared from source. The Mercato build never

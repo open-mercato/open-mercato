@@ -307,7 +307,7 @@ describe('built-in activity types', () => {
       },
       {
         id: 'CALL_WEBHOOK',
-        valid: { url: 'https://example.com/hook', method: 'POST', headers: { 'X-Key': 'v' } },
+        valid: { url: 'https://example.com/hook', method: 'POST', headers: { 'X-Event': 'v', Authorization: 'Bearer {{secret.example.token}}' } },
         templated: { url: '{{context.webhookUrl}}', method: '{{context.method}}' },
         invalid: { method: 'POST' },
       },

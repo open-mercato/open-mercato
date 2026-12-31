@@ -1575,7 +1575,7 @@ describe('Activity Executor (Unit Tests)', () => {
           url: 'https://example.com/webhook',
           method: 'POST',
           headers: {
-            Authorization: 'Bearer {{env.OM_WORKFLOWS_TEST_WEBHOOK_SECRET}}',
+            'X-Custom-Header': 'prefix-{{env.OM_WORKFLOWS_TEST_WEBHOOK_SECRET}}',
           },
           body: {
             secret: '{{env.OM_WORKFLOWS_TEST_WEBHOOK_SECRET}}',
@@ -1596,7 +1596,7 @@ describe('Activity Executor (Unit Tests)', () => {
           'https://example.com/webhook',
           expect.objectContaining({
             headers: expect.objectContaining({
-              Authorization: 'Bearer ',
+              'X-Custom-Header': 'prefix-',
             }),
             body: JSON.stringify({ secret: '' }),
           })

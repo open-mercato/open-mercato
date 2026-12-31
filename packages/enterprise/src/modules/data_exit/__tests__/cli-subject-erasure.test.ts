@@ -153,12 +153,15 @@ describe('data_exit subject-erase and subject-export CLI parsing', () => {
     expect(statusArgs.statusRunId).toBe(runId)
   })
 
-  it('accepts the gdpr_return profile in plain mode and rejects encrypted mode for gdpr_return', () => {
+  it('accepts the gdpr_return profile in plain mode with an archive password and rejects encrypted mode or missing password', () => {
     expect(parseExportArgs(['--tenant', tenantId, '--store']).profile).toBe('standard')
-    expect(parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--store'])).toMatchObject({
+    expect(parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--archive-password', 'StrongPass123', '--store'])).toMatchObject({
       profile: 'gdpr_return',
       mode: 'plain',
+      archivePassword: 'StrongPass123',
     })
+    expect(() => parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--store']))
+      .toThrow('Archive password (--archive-password) is required for plain (decrypted) exports.')
     expect(() => parseExportArgs(['--tenant', tenantId, '--profile', 'gdpr_return', '--mode', 'encrypted', '--store']))
       .toThrow('data_exit.export.cli.gdprReturnRequiresPlain')
   })

@@ -118,9 +118,11 @@ describe('PUT /api/webhooks credential header handling (issue #7237)', () => {
     grantedFeatures = ['webhooks.view', 'webhooks.manage', 'webhooks.secrets']
     const entity = makeEntity()
 
-    await captured.applyToEntity?.(entity, { url: 'https://other.example.net/hook' }, ctx)
+    await expect(
+      captured.applyToEntity?.(entity, { url: 'https://other.example.net/hook' }, ctx),
+    ).rejects.toMatchObject({ status: 400 })
 
-    expect(entity.url).toBe('https://other.example.net/hook')
+    expect(entity.url).toBe(makeEntity().url)
     expect(entity.customHeaders).toEqual(makeEntity().customHeaders)
   })
 })

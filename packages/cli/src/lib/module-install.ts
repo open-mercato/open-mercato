@@ -186,7 +186,13 @@ function assertPackageName(packageName: string | null): asserts packageName is s
 }
 
 function assertThirdPartyAllowed(packageName: string, allowThirdParty: boolean): void {
-  if (isOfficialPackage(packageName) || allowThirdParty) {
+  if (isOfficialPackage(packageName)) {
+    return
+  }
+  if (allowThirdParty) {
+    console.warn(
+      `[security] Installing third-party module "${packageName}". Modules run in-process with full access to the application DI container, database, and tenant integration credentials. Only install modules whose source you trust and have audited.`,
+    )
     return
   }
 

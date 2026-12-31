@@ -1,3 +1,5 @@
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
+
 const mockEmitSecurityEvent = jest.fn().mockResolvedValue(undefined)
 jest.mock('../../events', () => ({ emitSecurityEvent: mockEmitSecurityEvent }))
 
@@ -354,8 +356,10 @@ describe('security auth/login api interceptor', () => {
 
     expect(result).toEqual({})
     expect(createChallenge).not.toHaveBeenCalled()
+    const expectedAttemptId = deriveStaffSignInAttemptId(identity.sid)
+    expect(expectedAttemptId).not.toBe(identity.sid)
     expect(execute).toHaveBeenNthCalledWith(2, expect.stringContaining('insert into security_sign_in_mfa_receipts'), [
-      identity.tenantId, identity.sub, identity.sid, null, 'bypassed', null,
+      identity.tenantId, identity.sub, expectedAttemptId, null, 'bypassed', null,
     ])
   })
 

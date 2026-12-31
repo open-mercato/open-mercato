@@ -1,6 +1,7 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { redactLogData, redactLogString } from '@open-mercato/shared/lib/logger/redact'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { groupableCode } from '@open-mercato/shared/lib/telemetry/error-code'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
@@ -166,20 +167,22 @@ export function createIntegrationLogService(em: EntityManager) {
 
   return {
     async write(input: LogInput, scope: IntegrationScope): Promise<IntegrationLog> {
+      const sanitizedMessage = redactLogString(input.message)
+      const sanitizedPayload = input.payload !== undefined ? redactLogData(input.payload) : undefined
       const row = em.create(IntegrationLog, {
         integrationId: input.integrationId,
         runId: input.runId,
         scopeEntityType: input.scopeEntityType,
         scopeEntityId: input.scopeEntityId,
         level: input.level,
-        message: input.message,
+        message: sanitizedMessage,
         code: input.code,
-        payload: input.payload,
+        payload: sanitizedPayload,
         organizationId: scope.organizationId,
         tenantId: scope.tenantId,
       })
       await em.persist(row).flush()
-      if (input.level === 'error') reportErrorLog(input, scope)
+      if (input.level === 'error') reportErrorLog({ ...input, message: sanitizedMessage, payload: sanitizedPayload }, scope)
       return row
     },
 

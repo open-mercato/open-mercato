@@ -76,6 +76,12 @@ export interface IntegrationCredentialFieldBase {
   /** Optional i18n key resolved by the integrations detail page via `useT`. */
   labelKey?: string
   required?: boolean
+  /**
+   * Marks this field as part of the credential's remote destination (host, domain,
+   * shop, region, tenantId, issuer, etc.). Changing any destination field requires
+   * re-entering masked secret fields so stored secrets cannot be redirected.
+   */
+  destination?: boolean
   placeholder?: string
   placeholderKey?: string
   helpText?: string

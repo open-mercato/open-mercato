@@ -165,14 +165,16 @@ describe('webhook custom credential headers (issue #7237)', () => {
       await expect(response.json()).resolves.toMatchObject({ strategyConfig: null })
     })
 
-    it('returns values verbatim to a webhooks.secrets holder', async () => {
+    it('masks customHeaders as write-only even for a webhooks.secrets holder', async () => {
       grantedFeatures = ['webhooks.view', 'webhooks.secrets']
 
       const response = await GET(request('GET'), context)
 
       await expect(response.json()).resolves.toMatchObject({
         url: DESTINATION,
-        customHeaders: makeWebhook().customHeaders,
+        customHeaders: {
+          Authorization: REDACTED,
+        },
         strategyConfig: STRATEGY_CONFIG,
       })
     })
@@ -378,7 +380,7 @@ describe('webhook custom credential headers (issue #7237)', () => {
       expect(webhookRecord.customHeaders).toEqual({ Authorization: 'Bearer live-destination-token' })
     })
 
-    it('lets a webhooks.secrets holder keep stored values on a new host', async () => {
+    it('requires re-entry of stored custom headers on a new host even for a webhooks.secrets holder', async () => {
       grantedFeatures = ['webhooks.view', 'webhooks.manage', 'webhooks.secrets']
 
       const res = await PUT(
@@ -386,8 +388,9 @@ describe('webhook custom credential headers (issue #7237)', () => {
         context,
       )
 
-      expect(res.status).toBe(200)
-      expect(webhookRecord.customHeaders).toEqual({ Authorization: 'Bearer live-destination-token' })
+      expect(res.status).toBe(400)
+      expect(webhookRecord.url).toBe(DESTINATION)
+      expect(webhookRecord.customHeaders).toEqual(makeWebhook().customHeaders)
     })
   })
 })

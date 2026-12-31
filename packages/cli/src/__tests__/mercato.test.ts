@@ -1100,10 +1100,15 @@ describe('service commands refuse production without a tenant encryption key (#1
     expect(errors).toContain('TENANT_DATA_ENCRYPTION=no')
   })
 
-  it('starts the worker in production when a tenant key is configured', async () => {
+  it('starts the worker in production when a strong tenant key is configured and refuses a short key', async () => {
     const commands = registerServiceCommands()
     ;(process.env as Record<string, string | undefined>).NODE_ENV = 'production'
     process.env.TENANT_DATA_ENCRYPTION_KEY = 'cli-test-tenant-key'
+
+    expect(await run(['node', 'mercato', 'queue', 'worker', 'events'])).toBe(1)
+    expect(commands.worker).not.toHaveBeenCalled()
+
+    process.env.TENANT_DATA_ENCRYPTION_KEY = 'cli-test-tenant-key-with-strong-32-bytes-min'
 
     expect(await run(['node', 'mercato', 'queue', 'worker', 'events'])).toBe(0)
     expect(commands.worker).toHaveBeenCalledTimes(1)

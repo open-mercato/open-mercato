@@ -3,6 +3,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { WebhookDeliveryEntity, WebhookEntity } from '../../data/entities'
 import { webhookDeliveryQuerySchema } from '../../data/validators'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -104,6 +105,13 @@ const crud = makeCrudRoute<never, never, z.infer<typeof webhookDeliveryQuerySche
       qb.orderBy({ createdAt: 'desc', id: 'desc' })
       qb.limit(pageSize).offset((page - 1) * pageSize)
       const [items, total] = await qb.getResultAndCount()
+      if (items.length > 0) {
+        await decryptEntitiesWithFallbackScope(items, {
+          em,
+          tenantId: auth.tenantId,
+          organizationId: scopedOrganizationId ?? null,
+        })
+      }
       const webhookIds = Array.from(new Set(items.map((item) => item.webhookId)))
       const webhooks = webhookIds.length > 0
         ? await findWithDecryption(

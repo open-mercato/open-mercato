@@ -604,11 +604,14 @@ describe('integration cache and options', () => {
     }
   })
 
-  it('keeps a safe operator-provided JWT secret for the ephemeral environment', () => {
+  it('keeps a safe operator-provided JWT secret for the ephemeral environment and rejects published CI placeholders', () => {
     const strongSecret = 'f'.repeat(64)
     expect(resolveEphemeralJwtSecret({ JWT_SECRET: strongSecret })).toBe(strongSecret)
+    expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'operator-custom-jwt-secret-value-not-published' })).toBe(
+      'operator-custom-jwt-secret-value-not-published',
+    )
     expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' })).toBe(
-      'ci-ephemeral-test-jwt-secret-32-chars-min',
+      'om-ephemeral-integration-jwt-secret',
     )
   })
 
