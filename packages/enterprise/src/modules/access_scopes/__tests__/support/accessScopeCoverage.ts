@@ -24,6 +24,7 @@ const DIRECT_READ_PATTERN = /\bfindWithDecryption\b|\bfindOneWithDecryption\b|\b
 const ACCESS_PATTERN = /\bresolveRouteRecordReadGuard\(|\bcreateRecordReadGuard\(|\bgetRecordAccess\(|\baccessSubject\s*:|\bmakeCrudRoute\s*(?:<[^>]*>)?\(/
 const QUERY_ENGINE_PATTERN = /\b(?:queryEngine|qe)\.query\s*(?:<[^>]*>)?\(/
 const PROJECT_ROWS_PATTERN = /\bprojectRows\(|\bprojectRecord\(/
+const CRUD_ROUTE_PATTERN = /\bmakeCrudRoute\s*(?:<[^>]*>)?\(/
 const MODULE_PATH_PATTERN = /(?:^|\/)modules\/([a-z0-9_]+)\//
 
 function moduleOfPath(filePath: string): string | null {
@@ -102,15 +103,19 @@ function allBoundEntities(entries: readonly AccessScopeDeclarationEntry[]): Set<
 }
 
 export function findUncoveredRouteReads(input: CoverageInput): string[] {
-  const bound = rowBoundEntities(input.entries)
+  const bound = allBoundEntities(input.entries)
   if (bound.size === 0) return []
+  const rowBound = rowBoundEntities(input.entries)
   const declaredRoutes = new Set(input.entries.flatMap(({ declarations }) => (declarations.routes ?? []).map((route) => route.path)))
   const offenders: string[] = []
   for (const file of input.routeFiles) {
     const url = routeUrlOfFile(file.path)
     if (!url || declaredRoutes.has(url) || matchesExemption(url, input.exemptions.routes)) continue
-    if (!DIRECT_READ_PATTERN.test(file.source) || ACCESS_PATTERN.test(file.source)) continue
+    if (!DIRECT_READ_PATTERN.test(file.source)) continue
+    const guardsRows = ACCESS_PATTERN.test(file.source)
+    const guardsFields = PROJECT_ROWS_PATTERN.test(file.source) || CRUD_ROUTE_PATTERN.test(file.source)
     for (const entityId of bound) {
+      if (rowBound.has(entityId) ? guardsRows : guardsFields) continue
       if (referencesEntity(file.source, entityId)) offenders.push(`${url} reads ${entityId}`)
     }
   }
@@ -145,7 +150,7 @@ export function extractCommandIds(source: string, moduleId: string): string[] {
 }
 
 export function findUnmappedCommands(input: CoverageInput): string[] {
-  const boundModules = new Set(Array.from(rowBoundEntities(input.entries), moduleOfEntity))
+  const boundModules = new Set(Array.from(allBoundEntities(input.entries), moduleOfEntity))
   if (boundModules.size === 0) return []
   const mapped = new Set(input.entries.flatMap(({ declarations }) => (declarations.commands ?? []).flatMap((command) => command.commandIds)))
   const offenders: string[] = []

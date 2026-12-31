@@ -49,7 +49,7 @@ const COMMENT_ID = '40000000-0000-4000-8000-000000000002'
 const DEAL = 'customers:customer_deal'
 const COMMENT = 'customers:customer_comment'
 
-const apiKeySubject: PrincipalAccessSubject = {
+const tokenPrincipalSubject: PrincipalAccessSubject = {
   kind: 'principal',
   userId: ADMIN_USER,
   apiKeyId: API_KEY_ID,
@@ -138,7 +138,7 @@ describe('B1: API-key principal clamping across access_scopes hooks and services
       loadPolicies: async () => [fieldPolicy],
       bindingsOf: (entityId) => (entityId === DEAL ? dealBindings : null),
     })
-    const access = await fieldHook.resolveFieldAccess(DEAL, TENANT, apiKeySubject)
+    const access = await fieldHook.resolveFieldAccess(DEAL, TENANT, tokenPrincipalSubject)
     expect(access?.canReveal('value_amount', ORG_A)).toBe(false)
 
     const queryHook = createAccessScopeQueryHook({
@@ -146,13 +146,13 @@ describe('B1: API-key principal clamping across access_scopes hooks and services
       resolveTable: () => 'customer_deals',
       bindingsOf: (entityId) => (entityId === DEAL ? dealBindings : null),
     })
-    const decision = await queryHook.decide(DEAL, apiKeySubject)
+    const decision = await queryHook.decide(DEAL, tokenPrincipalSubject)
     expect(decision.kind).toBe('deny')
 
     const container = createContainer()
     container.register({ rbacService: asValue(rbac) })
     const helper = createAccessScopeHelper(container)
-    expect(await helper.valuesOf('sales_pipeline', apiKeySubject)).toEqual({ unrestricted: false, values: [] })
+    expect(await helper.valuesOf('sales_pipeline', tokenPrincipalSubject)).toEqual({ unrestricted: false, values: [] })
 
     const ownerEnv: OwnerChangeEnvironment = {
       loadPolicy: async () => ({
@@ -179,10 +179,10 @@ describe('B1: API-key principal clamping across access_scopes hooks and services
       binding: dealBindings.relationship!,
       changes: [{ column: 'owner_user_id', value: ADMIN_USER }],
       recordIds: [DEAL_ID],
-      subject: apiKeySubject,
+      subject: tokenPrincipalSubject,
     })).rejects.toBeInstanceOf(CrudHttpError)
 
-    const revealOutcome = await revealField(container, apiKeySubject, {
+    const revealOutcome = await revealField(container, tokenPrincipalSubject, {
       entityId: DEAL,
       recordId: DEAL_ID,
       field: 'value_amount',

@@ -8,7 +8,8 @@ import { ALL_ORGANIZATIONS, AccessScopeFixtures, listIds, readErrorCode } from '
  * Spec: .ai/specs/enterprise/2026-11-20-enterprise-access-scopes.md (Phase 3 integration tests).
  * The scope administrator manages grants and reaches deals in the home company and company A only.
  * Limiting a coordinator's deals to company A takes effect immediately; granting company B, which
- * the administrator does not reach, is rejected with 403 ACCESS_SCOPE_ESCALATION.
+ * the administrator does not reach, is rejected with 403 ACCESS_SCOPE_ESCALATION. So is a wildcard
+ * pattern, which covers features the administrator does not hold.
  *
  * Requires OM_ENABLE_ENTERPRISE_MODULES=true and OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES=true.
  */
@@ -26,7 +27,8 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
       const dealB = await fixtures.deal(companyB, 'B')
       const deals = [dealHome, dealA, dealB]
 
-      const coordinatorRole = await fixtures.role('coordinator', ['customers.deals.view', 'customers.deals.manage'], null)
+      const dealFeatures = ['customers.deals.view', 'customers.deals.manage']
+      const coordinatorRole = await fixtures.role('coordinator', dealFeatures, null)
       const coordinator = await fixtures.user('coordinator', [coordinatorRole])
       const scopeAdminRole = await fixtures.role(
         'scope-admin',
@@ -51,7 +53,7 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
       const escalation = await fixtures.postGrant({
         subjectKind: 'role_assignment',
         ...assignment,
-        featurePatterns: ['customers.deals.*'],
+        featurePatterns: dealFeatures,
         organizationIds: [companyA, companyB],
       }, scopeAdmin.token)
       expect(escalation.status(), 'granting a company the administrator does not reach').toBe(403)
@@ -60,16 +62,25 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
       const allCompanies = await fixtures.postGrant({
         subjectKind: 'role_assignment',
         ...assignment,
-        featurePatterns: ['customers.deals.*'],
+        featurePatterns: dealFeatures,
         organizationIds: ['__all__'],
       }, scopeAdmin.token)
       expect(allCompanies.status(), 'granting all companies beyond the administrator reach').toBe(403)
       expect(await readErrorCode(allCompanies)).toBe('ACCESS_SCOPE_ESCALATION')
 
-      const limited = await fixtures.postGrant({
+      const wildcard = await fixtures.postGrant({
         subjectKind: 'role_assignment',
         ...assignment,
         featurePatterns: ['customers.deals.*'],
+        organizationIds: [companyA],
+      }, scopeAdmin.token)
+      expect(wildcard.status(), 'a wildcard also covers deal features the administrator does not hold').toBe(403)
+      expect(await readErrorCode(wildcard)).toBe('ACCESS_SCOPE_ESCALATION')
+
+      const limited = await fixtures.postGrant({
+        subjectKind: 'role_assignment',
+        ...assignment,
+        featurePatterns: dealFeatures,
         organizationIds: [companyA],
       }, scopeAdmin.token)
       const limitedBody = await readJsonSafe(limited)

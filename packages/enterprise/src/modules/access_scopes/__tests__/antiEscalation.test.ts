@@ -136,6 +136,17 @@ describe('findGrantEscalation', () => {
     expect(findGrantEscalation(proposal({ organizationIds: ['__all__'] }), superAdmin, options)).toBeNull()
   })
 
+  it('rejects a wildcard over a role whose features are all within reach, and accepts the same features listed', () => {
+    const grantor = reach({
+      'customers.deals.view': { held: true, organizations: [ORG_A], restrictions: {} },
+      'customers.deals.manage': { held: true, organizations: [ORG_A], restrictions: {} },
+    })
+    const subjectFeatures = ['customers.deals.view', 'customers.deals.manage']
+    expect(findGrantEscalation(proposal({ subjectFeatures, featurePatterns: ['customers.deals.*'] }), grantor, options))
+      .toEqual({ reason: 'feature', feature: 'customers.deals.*' })
+    expect(findGrantEscalation(proposal({ subjectFeatures, featurePatterns: subjectFeatures }), grantor, options)).toBeNull()
+  })
+
   it('M1: fails closed when proposal features are empty and checks wider wildcard featurePatterns directly', () => {
     // Empty role with no feature patterns cannot be granted by a non-super-admin
     expect(findGrantEscalation(

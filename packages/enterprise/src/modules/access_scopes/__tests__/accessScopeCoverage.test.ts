@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import {
   defineCommandBinding,
+  defineFieldBinding,
   defineParentBinding,
   defineRestrictionBinding,
   defineRoute,
@@ -209,5 +210,37 @@ describe('access scope coverage detectors on fixture declarations', () => {
     expect(routeUrlOfFile('packages/core/src/modules/customers/api/route.ts')).toBe('/api/customers')
     expect(extractCommandIds(commandFile.source, 'fixture_crm')).toEqual(['fixture_crm.deals.close', 'fixture_crm.deals.update'])
     expect(extractIndexedEntityIds(searchFile.source)).toEqual(['fixture_crm:fixture_deal', 'fixture_crm:fixture_deal_note'])
+  })
+})
+
+describe('coverage of record types with only field bindings', () => {
+  const INVOICE = 'fixture_billing:fixture_invoice'
+  const readRoute = (name: string, guard: string) => ({
+    path: `packages/fixture/src/modules/fixture_billing/api/invoices/${name}/route.ts`,
+    source: `export async function GET() { ${guard} return findOneWithDecryption(em, FixtureInvoice, { id }) }`,
+  })
+  const input: CoverageInput = {
+    entries: [{ moduleId: 'fixture_billing', declarations: { bindings: [defineFieldBinding({ entityId: INVOICE, fields: ['total'] })] } }],
+    routeFiles: [
+      readRoute('plain', ''),
+      readRoute('rows-only', 'const guard = resolveRouteRecordReadGuard(container, { auth });'),
+      readRoute('projected', 'await access.projectRows(entityId, rows);'),
+      readRoute('crud', 'makeCrudRoute({});'),
+    ],
+    commandFiles: [{ path: 'packages/fixture/src/modules/fixture_billing/commands/invoices.ts', source: "const update = { id: 'fixture_billing.invoices.update' }" }],
+    searchFiles: [],
+    entityFiles: [],
+    exemptions: { routes: {}, commands: {}, children: {} },
+  }
+
+  it('requires field projection on direct reads', () => {
+    expect(findUncoveredRouteReads(input)).toEqual([
+      `/api/fixture_billing/invoices/plain reads ${INVOICE}`,
+      `/api/fixture_billing/invoices/rows-only reads ${INVOICE}`,
+    ])
+  })
+
+  it('requires the commands to be mapped', () => {
+    expect(findUnmappedCommands(input)).toEqual(['fixture_billing.invoices.update'])
   })
 })
