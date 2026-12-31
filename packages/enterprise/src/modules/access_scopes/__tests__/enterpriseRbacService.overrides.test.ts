@@ -311,6 +311,41 @@ describe('EnterpriseRbacService H3 actingUserId and standalone API keys', () => 
   })
 })
 
+describe('EnterpriseRbacService API keys whose roles and owner reach different companies', () => {
+  const FEATURE = 'customers.deals.view'
+  const dataset = (ownerOrganizations: string[] | null, roleOrganizations: string[] | null, keyOrganizationId: string | null = null): Dataset => ({
+    users: [user('u-owner', ORG_A)],
+    userAcls: [],
+    userRoles: [assignment('ua-owner', 'u-owner', 'r-owner')],
+    roleAcls: [roleAcl('r-key', [FEATURE], roleOrganizations), roleAcl('r-owner', [FEATURE], ownerOrganizations)],
+    organizations,
+    apiKeys: [{
+      id: 'key-1',
+      tenantId: TENANT,
+      organizationId: keyOrganizationId,
+      rolesJson: ['r-key'],
+      sessionUserId: null,
+      actingUserId: 'u-owner',
+      expiresAt: null,
+      deletedAt: null,
+    }],
+    grants: [grant({ subjectKind: 'role', subjectId: 'r-key', organizationIds: [ORG_A, ORG_B], replacesGeneral: true })],
+  })
+  const anyCompany = { tenantId: TENANT, organizationId: null }
+
+  it.each([
+    ['denies disjoint companies', dataset([ORG_C], null), false],
+    ['allows a shared company', dataset([ORG_A], null), true],
+    ['allows an owner without company limits', dataset(null, null), true],
+    ['allows a key bound to a company the owner reaches', dataset([ORG_B], null, ORG_B), true],
+    ['denies a key bound to a company the owner does not reach', dataset([ORG_C], null, ORG_B), false],
+  ])('%s when no company is selected', async (_label, data, expected) => {
+    const { service } = buildService(data)
+    expect(await service.userHasAllFeatures('api_key:key-1', [FEATURE], anyCompany)).toBe(expected)
+    expect(await service.userHasAllFeaturesWithEntityManager(createEm(data), 'api_key:key-1', [FEATURE], anyCompany)).toBe(expected)
+  })
+})
+
 describe('EnterpriseRbacService H7a cache-tenant partitioning and invalidation overrides', () => {
   it('evicts tenant-sealed access_scopes entries via invalidateUserCache, invalidateTenantCache, and invalidateAllCache', async () => {
     const data: Dataset = {

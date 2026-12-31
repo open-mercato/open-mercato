@@ -1256,9 +1256,21 @@ export class EnterpriseRbacService extends RbacService {
       tenantId: keyCtx.tenantId,
       organizationId: evaluatedOrgId,
     }
-    return transactionEm
-      ? this.userHasAllFeaturesWithEntityManager(transactionEm, keyCtx.ownerId, required, ownerScope)
-      : this.userHasAllFeatures(keyCtx.ownerId, required, ownerScope)
+    const ownerAllowed = transactionEm
+      ? await this.userHasAllFeaturesWithEntityManager(transactionEm, keyCtx.ownerId, required, ownerScope)
+      : await this.userHasAllFeatures(keyCtx.ownerId, required, ownerScope)
+    if (!ownerAllowed) return false
+    if (evaluatedOrgId !== null || scope.tenantWide) return true
+    // Without a selected company both sides pass on their own; the key is usable only where they overlap.
+    const access = await this.resolveApiKeyFeatureOrganizationAccess(principalId, required, { tenantId: keyCtx.tenantId }, transactionEm)
+    if (access.unrestricted) return true
+    const candidates = await this.loadTenantOrganizationCandidates(
+      keyCtx.tenantId,
+      null,
+      transactionEm,
+      scope.includeDeletedOrganization === true,
+    )
+    return access.filterOrganizationIds(candidates).length > 0
   }
 
   private async resolveApiKeyFeatureOrganizationAccess(
