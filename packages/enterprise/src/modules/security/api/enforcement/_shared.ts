@@ -7,8 +7,18 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+<<<<<<< HEAD
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
+=======
+import { EnforcementAudience, EnforcementScope, type MfaEnforcementPolicy } from '../../data/entities'
+import {
+  canAccessFeatureOrganization,
+  enforcementFeatureSets,
+  hasUnrestrictedFeatureOrganizationAccess,
+  resolveAllowedFeatureOrganizationIds,
+} from '../../lib/feature-organization-scope'
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
 import type {
   EnforcementActorContext,
   MfaEnforcementServiceError,
@@ -33,6 +43,7 @@ function normalizeNullableString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
+<<<<<<< HEAD
 function normalizeOrganizationList(values: unknown): string[] | null {
   if (values === null || values === undefined) return null
   if (!Array.isArray(values)) return null
@@ -46,10 +57,63 @@ function normalizeOrganizationList(values: unknown): string[] | null {
 }
 
 export async function resolveActorContext(ctx: EnforcementRequestContext): Promise<EnforcementActorContext> {
+=======
+export async function resolveActorContext(
+  ctx: EnforcementRequestContext,
+  options?: { includeOrganizationScope?: boolean; audience?: EnforcementAudience },
+): Promise<EnforcementActorContext> {
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
   const isSuperAdmin = await resolveIsSuperAdmin({ auth: ctx.auth, container: ctx.container })
+  const tenantId = normalizeNullableString(ctx.auth.tenantId)
+  if (!options?.includeOrganizationScope || isSuperAdmin) {
+    return {
+      tenantId,
+      isSuperAdmin,
+    }
+  }
+  if (!tenantId) {
+    return {
+      tenantId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: [],
+    }
+  }
+  if (options.audience) {
+    const allowed = await resolveAllowedFeatureOrganizationIds(
+      ctx.container,
+      ctx.auth.sub,
+      tenantId,
+      enforcementFeatureSets(options.audience),
+    )
+    return {
+      tenantId,
+      isSuperAdmin: false,
+      allowedOrganizationIdsByAudience: {
+        [options.audience]: allowed,
+      },
+    }
+  }
+  const [backofficeAllowed, portalAllowed] = await Promise.all([
+    resolveAllowedFeatureOrganizationIds(
+      ctx.container,
+      ctx.auth.sub,
+      tenantId,
+      enforcementFeatureSets(EnforcementAudience.BACKOFFICE),
+    ),
+    resolveAllowedFeatureOrganizationIds(
+      ctx.container,
+      ctx.auth.sub,
+      tenantId,
+      enforcementFeatureSets(EnforcementAudience.PORTAL),
+    ),
+  ])
   return {
-    tenantId: normalizeNullableString(ctx.auth.tenantId),
-    isSuperAdmin,
+    tenantId,
+    isSuperAdmin: false,
+    allowedOrganizationIdsByAudience: {
+      [EnforcementAudience.BACKOFFICE]: backofficeAllowed,
+      [EnforcementAudience.PORTAL]: portalAllowed,
+    },
   }
 }
 

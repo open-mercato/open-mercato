@@ -5,6 +5,7 @@ import { sudoConfigSchema } from '../../../data/validators'
 import { requireSudo } from '../../../lib/sudo-middleware'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../openapi'
 import { securityApiError } from '../../i18n'
+<<<<<<< HEAD
 import { attachSudoConfigScopeNames, mapSudoError, resolveSudoContext } from '../_shared'
 
 const sudoConfigItemSchema = z.object({
@@ -23,6 +24,17 @@ const sudoConfigItemSchema = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
 })
+=======
+import {
+  attachSudoConfigScopeNames,
+  executeSudoConfigMutation,
+  mapSudoError,
+  parseSudoConfigBody,
+  resolveSudoContext,
+  resolveSudoReadScope,
+  sudoConfigItemSchema,
+} from '../_shared'
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
 
 const sudoConfigListSchema = z.object({
   items: z.array(sudoConfigItemSchema),
@@ -42,9 +54,16 @@ export async function GET(req: Request) {
   if (context instanceof NextResponse) return context
 
   try {
+<<<<<<< HEAD
     const items = await context.sudoChallengeService.listConfigs(context.scope)
     const enriched = await attachSudoConfigScopeNames(context.container, items)
     return NextResponse.json({ items: enriched })
+=======
+    const { container, sudoChallengeService } = context
+    const scope = await resolveSudoReadScope(context)
+    const configs = await sudoChallengeService.listConfigs(scope)
+    return NextResponse.json({ items: await attachSudoConfigScopeNames(container, configs) })
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
   } catch (error) {
     return mapSudoError(error)
   }
