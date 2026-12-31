@@ -83,6 +83,7 @@ type DraftOperationParams = Omit<ComposeOperationParams, 'createableMessageTypes
 export const MAX_EXTERNAL_EMAILS = 50
 const MAX_VISIBLE_REJECTED_ADDRESSES = 5
 const EMAIL_LOCAL_PART_PATTERN = /^[a-zA-Z0-9_'+\-.]+$/
+const EMAIL_LOCAL_END_PATTERN = /[a-zA-Z0-9_+-]$/
 const EMAIL_DOMAIN_LABEL_PATTERN = /^[a-zA-Z0-9-]+$/
 const EMAIL_TLD_PATTERN = /^[a-zA-Z]{2,}$/
 
@@ -108,7 +109,7 @@ export function isValidEmailAddress(value: string): boolean {
   const domainPart = email.slice(atIndex + 1)
   if (!localPart || !domainPart || localPart.length > 64) return false
   if (localPart.startsWith('.') || localPart.endsWith('.') || localPart.includes('..')) return false
-  if (!EMAIL_LOCAL_PART_PATTERN.test(localPart)) return false
+  if (!EMAIL_LOCAL_PART_PATTERN.test(localPart) || !EMAIL_LOCAL_END_PATTERN.test(localPart)) return false
   if (domainPart.length > 253 || !domainPart.includes('.')) return false
   if (domainPart.startsWith('.') || domainPart.endsWith('.') || domainPart.includes('..')) return false
 
@@ -144,6 +145,9 @@ export function commitExternalEmailTokens(
   const inputInvalidSeen = new Set<string>()
   const overflowAddresses: string[] = []
   const overflowSeen = new Set<string>()
+  const inputOverflowAddresses: string[] = []
+  const inputOverflowSeen = new Set<string>()
+  let validCount = 0
 
   for (const existing of current) {
     const trimmed = existing.trim()
@@ -161,8 +165,16 @@ export function commitExternalEmailTokens(
       continue
     }
     if (seen.has(key)) continue
+    if (validCount >= max) {
+      if (!overflowSeen.has(key)) {
+        overflowSeen.add(key)
+        overflowAddresses.push(trimmed)
+      }
+      continue
+    }
     seen.add(key)
     accepted.push(trimmed)
+    validCount += 1
   }
 
   for (const token of parseExternalEmailTokens(raw)) {
@@ -179,20 +191,25 @@ export function commitExternalEmailTokens(
       continue
     }
     if (seen.has(key)) continue
-    if (accepted.length >= max) {
+    if (validCount >= max) {
       if (!overflowSeen.has(key)) {
         overflowSeen.add(key)
         overflowAddresses.push(token)
+      }
+      if (!inputOverflowSeen.has(key)) {
+        inputOverflowSeen.add(key)
+        inputOverflowAddresses.push(token)
       }
       continue
     }
     seen.add(key)
     accepted.push(token)
+    validCount += 1
   }
 
   return {
     externalEmails: accepted,
-    remainingInput: [...inputInvalidAddresses, ...overflowAddresses].join(', '),
+    remainingInput: [...inputInvalidAddresses, ...inputOverflowAddresses].join(', '),
     invalidAddresses,
     overflowAddresses,
   }
@@ -290,7 +307,7 @@ export function formatExternalEmailsValidationError(
       }),
     )
   }
-  return parts.length > 0 ? parts.join(' ') : null
+  return parts.length > 0 ? parts.join(' — ') : null
 }
 
 function mapRecipients(recipientIds: string[]): MessageRecipient[] {

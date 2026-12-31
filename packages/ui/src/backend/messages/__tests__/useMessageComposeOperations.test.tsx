@@ -201,6 +201,7 @@ describe('external email input parsing, validation, and limits (#15024)', () => 
     expect(isValidEmailAddress('a@b.c')).toBe(false)
     expect(isValidEmailAddress('.a@example.com')).toBe(false)
     expect(isValidEmailAddress('a..b@example.com')).toBe(false)
+    expect(isValidEmailAddress("a'@example.com")).toBe(false)
     expect(isValidEmailAddress('a@x_y.com')).toBe(false)
   })
 
@@ -308,6 +309,45 @@ describe('external email input parsing, validation, and limits (#15024)', () => 
       'klient1@example.com',
       'klient2@example.com',
     ])
+  })
+
+  it('handles mixed invalid + overflow lists with em-dash separation and counts only valid chips toward max', () => {
+    const fortyNineValid = Array.from({ length: 49 }, (_, index) => `valid${index + 1}@example.com`)
+    const result = commitExternalEmailTokens(['bad@nope', ...fortyNineValid], 'valid50@example.com, valid51@example.com, also-bad')
+
+    expect(result.externalEmails).toHaveLength(51) // 1 retained invalid chip + 50 valid chips
+    expect(result.invalidAddresses).toEqual(['bad@nope', 'also-bad'])
+    expect(result.overflowAddresses).toEqual(['valid51@example.com'])
+    expect(result.remainingInput).toBe('also-bad, valid51@example.com')
+    expect(formatExternalEmailsValidationError(result, t)).toBe(
+      'Invalid email address: bad@nope, also-bad — You can add up to 50 recipients. Not added: valid51@example.com',
+    )
+  })
+
+  it('blocks updateDraft and sendDraft when uncommitted input is invalid or over limit', () => {
+    const updateInvalid = renderHook(() =>
+      useUpdateDraftOperation({
+        ...buildParams({
+          visibility: 'public',
+          externalEmails: ['klient1@example.com'],
+          externalEmailInput: 'jan.kowalski@firma',
+        }),
+        messageId: 'draft-1',
+      }),
+    )
+    expect(updateInvalid.result.current.validate()).toBe('Invalid email address: jan.kowalski@firma')
+
+    const sendInvalid = renderHook(() =>
+      useSendDraftOperation({
+        ...buildParams({
+          visibility: 'public',
+          externalEmails: ['klient1@example.com'],
+          externalEmailInput: 'jan.kowalski@firma',
+        }),
+        messageId: 'draft-1',
+      }),
+    )
+    expect(sendInvalid.result.current.validate()).toBe('Invalid email address: jan.kowalski@firma')
   })
 })
 

@@ -125,6 +125,7 @@ export type UseMessageComposeResult = {
   externalEmailInput: string
   setExternalEmailInput: (next: string) => void
   externalEmailsError: string | null
+  hasReplyAllExternalAudience: boolean
   commitExternalEmailInput: (rawOverride?: string) => ExternalEmailCommitResult
   removeExternalEmail: (email: string) => void
   sendSeparately: boolean
@@ -212,9 +213,10 @@ export function useMessageCompose({
   }, [])
   const setExternalEmailInput = React.useCallback((next: string) => {
     setExternalEmailInputState(next)
-    setExternalEmailsError(null)
+    const committedResolved = resolveExternalEmailsState(externalEmails, '')
+    setExternalEmailsError(formatExternalEmailsValidationError(committedResolved, t))
     setSubmitError(null)
-  }, [])
+  }, [externalEmails, t])
   const commitExternalEmailInput = React.useCallback((rawOverride?: string): ExternalEmailCommitResult => {
     const raw = rawOverride ?? externalEmailInput
     const resolved = commitExternalEmailTokens(externalEmails, raw)
@@ -235,6 +237,7 @@ export function useMessageCompose({
     setExternalEmails(next)
     const resolved = resolveExternalEmailsState(next, externalEmailInput)
     setExternalEmailsError(formatExternalEmailsValidationError(resolved, t))
+    setSubmitError(null)
   }, [externalEmailInput, externalEmails, t])
   const [attachmentIds, setAttachmentIds] = React.useState<string[]>([])
   const [sendViaEmail, setSendViaEmail] = React.useState(false)
@@ -399,13 +402,13 @@ export function useMessageCompose({
     setBodyFormat(defaultValues?.bodyFormat ?? 'text')
     setPriority(defaultValues?.priority ?? 'normal')
     setVisibility(defaultValues?.visibility ?? 'internal')
-    setExternalEmails(
-      defaultValues?.externalEmails?.length
-        ? defaultValues.externalEmails
-        : defaultValues?.externalEmail ? [defaultValues.externalEmail] : [],
-    )
-    setExternalEmailInputState('')
-    setExternalEmailsError(null)
+    const initialExternalEmails = defaultValues?.externalEmails?.length
+      ? defaultValues.externalEmails
+      : defaultValues?.externalEmail ? [defaultValues.externalEmail] : []
+    const normalizedInitialExternal = commitExternalEmailTokens(initialExternalEmails, '')
+    setExternalEmails(normalizedInitialExternal.externalEmails)
+    setExternalEmailInputState(normalizedInitialExternal.overflowAddresses.join(', '))
+    setExternalEmailsError(formatExternalEmailsValidationError(normalizedInitialExternal, t))
     setSendSeparately(Boolean(defaultValues?.sendSeparately))
     setAttachmentIds(
       Array.isArray(defaultValues?.attachmentIds)
@@ -445,6 +448,7 @@ export function useMessageCompose({
     normalizedRequiredActionMode,
     requiredActionConfig?.defaultActionType,
     setSenderChannelId,
+    t,
   ])
 
   React.useEffect(() => {
@@ -492,10 +496,14 @@ export function useMessageCompose({
 
   React.useEffect(() => {
     if (variant !== 'reply') return
-    setExternalEmails(replyAll && replyAllSource ? buildReplyAllExternalEmails(replyAllSource, ownMailboxAddresses) : [])
-    setExternalEmailInputState('')
-    setExternalEmailsError(null)
-  }, [ownMailboxAddresses, replyAll, replyAllSource, variant])
+    const nextReplyEmails = replyAll && replyAllSource
+      ? buildReplyAllExternalEmails(replyAllSource, ownMailboxAddresses)
+      : []
+    const normalizedReplyExternal = commitExternalEmailTokens(nextReplyEmails, '')
+    setExternalEmails(normalizedReplyExternal.externalEmails)
+    setExternalEmailInputState(normalizedReplyExternal.overflowAddresses.join(', '))
+    setExternalEmailsError(formatExternalEmailsValidationError(normalizedReplyExternal, t))
+  }, [ownMailboxAddresses, replyAll, replyAllSource, t, variant])
 
   React.useEffect(() => {
     if (!isOpen) return
@@ -563,10 +571,17 @@ export function useMessageCompose({
     setMessageType(defaultType?.type ?? createableMessageTypes[0]?.type ?? 'default')
   }, [createableMessageTypes, lockedType, messageType, variant])
 
+  const previousVisibilityRef = React.useRef<'public' | 'internal'>(visibility)
+
   React.useEffect(() => {
+    const previousVisibility = previousVisibilityRef.current
+    previousVisibilityRef.current = visibility
     if (variant !== 'compose') return
     if (visibility !== 'public') {
-      setExternalEmailsError(null)
+      if (previousVisibility === 'public') {
+        setExternalEmailsError(null)
+        setSubmitError(null)
+      }
       return
     }
     setSendViaEmail(true)
@@ -802,9 +817,7 @@ export function useMessageCompose({
       } else {
         const resolved = resolveExternalEmailsState(externalEmails, externalEmailInput)
         const fieldError = formatExternalEmailsValidationError(resolved, t)
-        if (fieldError) {
-          setExternalEmailsError(fieldError)
-        }
+        setExternalEmailsError(fieldError)
       }
     }
 
@@ -1107,6 +1120,7 @@ export function useMessageCompose({
     externalEmailInput,
     setExternalEmailInput,
     externalEmailsError,
+    hasReplyAllExternalAudience: replyAllSource !== null,
     commitExternalEmailInput,
     removeExternalEmail,
     sendSeparately,

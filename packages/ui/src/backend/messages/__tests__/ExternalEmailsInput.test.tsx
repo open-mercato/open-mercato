@@ -264,5 +264,74 @@ describe('MessageComposer ExternalEmailsInput (#15024)', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('Invalid email address: jan.kowalski@firma')
     })
     expect((apiCall as jest.Mock).mock.calls.filter(([url]) => url === '/api/messages/msg-public/reply')).toHaveLength(0)
+
+    // Removing the chips and clearing invalid text keeps ExternalEmailsInput mounted in Reply all
+    fireEvent.click(screen.getByRole('button', { name: 'Remove sender@example.com' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Remove other@example.com' }))
+    fireEvent.change(toInput, { target: { value: '' } })
+    expect(screen.getByPlaceholderText('Type an email address and press Enter')).toBeInTheDocument()
+  })
+
+  it('surfaces initial invalid/overflow defaultValues, clears errors on removal or visibility switch, and ignores IME Enter', async () => {
+    const fiftyOne = Array.from({ length: 51 }, (_, index) => `init${index + 1}@example.com`)
+    renderWithProviders(
+      <MessageComposer
+        inline
+        variant="compose"
+        defaultValues={{
+          visibility: 'public',
+          externalEmails: ['bad@nope', ...fiftyOne],
+          subject: 'Initial draft',
+          body: 'Body text',
+        }}
+      />,
+      { dict: {} },
+    )
+
+    const toInput = await screen.findByPlaceholderText('Type an email address and press Enter')
+    expect(screen.getByText('51 / 50')).toBeInTheDocument()
+    expect(toInput).toHaveValue('init51@example.com')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Invalid email address: bad@nope — You can add up to 50 recipients. Not added: init51@example.com',
+    )
+
+    // IME composition Enter must not commit
+    fireEvent.change(toInput, { target: { value: 'composing' } })
+    const composingEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    Object.defineProperty(composingEvent, 'isComposing', { value: true })
+    toInput.dispatchEvent(composingEvent)
+    expect(toInput).toHaveValue('composing')
+
+    // Clearing input preserves the error for the committed invalid chip until removed
+    fireEvent.change(toInput, { target: { value: '' } })
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid email address: bad@nope')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove bad@nope' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByText('50 / 50')).toBeInTheDocument()
+
+    // Switching visibility public -> internal clears any external email error and allows internal flow
+    fireEvent.change(toInput, { target: { value: 'bad-again@firma' } })
+    fireEvent.keyDown(toInput, { key: 'Enter' })
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid email address: bad-again@firma')
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Internal' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('clears empty-To error when saving a public draft', async () => {
+    const { toInput, sendButton } = await openPublicCompose()
+
+    fireEvent.click(sendButton)
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Please enter a valid external email.')
+    })
+    expect(toInput).toHaveAttribute('aria-invalid', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save draft' }))
+    await waitFor(() => {
+      expect(getPostMessageCalls()).toHaveLength(1)
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
