@@ -274,6 +274,7 @@ function createTransactionalWorld(initial: {
             }
           }
           if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+          if (name === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
           throw new Error(`unexpected resolve: ${name}`)
         },
       },

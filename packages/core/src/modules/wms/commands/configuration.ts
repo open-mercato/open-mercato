@@ -43,7 +43,12 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+<<<<<<< HEAD
 import { CrudHttpError, isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
+>>>>>>> eacdea1125 (fix(wms): verify organization belongs to tenant on warehouse and configuration creates (#14688))
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -106,6 +111,25 @@ function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
 }
 
+async function ensureOrganizationBelongsToTenant(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const organizationHierarchy = ctx.container.resolve<OrganizationHierarchyService>('organizationHierarchyService')
+  if (typeof organizationHierarchy?.resolveAncestorIds !== 'function') {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  }
+  const ancestorIds = await organizationHierarchy.resolveAncestorIds({
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  if (!Array.isArray(ancestorIds)) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  }
+}
+
 function toJsonValue(value: Record<string, unknown> | null | undefined): JsonValue | null | undefined {
   if (value === undefined) return undefined
   return (value ?? null) as JsonValue | null
@@ -149,14 +173,27 @@ async function loadWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
+<<<<<<< HEAD
   options?: { lock?: boolean },
+=======
+  options?: {
+    lock?: boolean
+    requiredFeatures?: CommandFeatureRequirement
+    scope?: { tenantId: string; organizationId: string }
+  },
+>>>>>>> eacdea1125 (fix(wms): verify organization belongs to tenant on warehouse and configuration creates (#14688))
 ) {
+  const filters: Record<string, unknown> = { id, deletedAt: null }
+  if (options?.scope) {
+    filters.tenantId = options.scope.tenantId
+    filters.organizationId = options.scope.organizationId
+  }
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id, deletedAt: null },
+    filters,
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
-    resolveScope(ctx),
+    resolveScope(ctx, options?.scope),
   )
   if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
   ensureTenantScope(ctx, warehouse.tenantId)
@@ -1140,6 +1177,7 @@ const createWarehouseCommand: CommandHandler<
     const { parsed, custom } = parseWithCustomFields(warehouseCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     await ensureWarehouseCodeUnique(em, parsed.tenantId, parsed.organizationId, parsed.code)
     const isActive = parsed.isActive ?? true
@@ -1584,8 +1622,16 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
     const { parsed, custom } = parseWithCustomFields(warehouseZoneCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
+<<<<<<< HEAD
     const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId)
+=======
+    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
+      requiredFeatures: ZONE_FEATURES,
+      scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    })
+>>>>>>> eacdea1125 (fix(wms): verify organization belongs to tenant on warehouse and configuration creates (#14688))
     await ensureZoneCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
     const zone = em.create(WarehouseZone, {
       organizationId: parsed.organizationId,
@@ -1652,7 +1698,16 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const em = resolveEm(ctx)
     const zone = await loadZone(em, ctx, parsed.id)
     const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
+<<<<<<< HEAD
     const warehouse = parsed.warehouseId !== undefined ? await loadWarehouse(em, ctx, parsed.warehouseId) : null
+=======
+    const warehouse = parsed.warehouseId !== undefined
+      ? await loadWarehouse(em, ctx, parsed.warehouseId, {
+          requiredFeatures: ZONE_FEATURES,
+          scope: { tenantId: zone.tenantId, organizationId: zone.organizationId },
+        })
+      : null
+>>>>>>> eacdea1125 (fix(wms): verify organization belongs to tenant on warehouse and configuration creates (#14688))
     const warehouseId = warehouse ? warehouse.id : currentWarehouseId
     const warehouseChanged = warehouseId !== currentWarehouseId
     const code = parsed.code ?? zone.code
@@ -1822,6 +1877,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
     const parsed = warehouseLocationCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     let location!: WarehouseLocation
     await withAtomicFlush(
@@ -1830,7 +1886,15 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
         async () => {
           // Lock order: warehouse row first, then parent location row — serializes
           // child creation with parent location moves and archives.
+<<<<<<< HEAD
           const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, { lock: true })
+=======
+          const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
+            lock: true,
+            requiredFeatures: LOCATION_FEATURES,
+            scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+          })
+>>>>>>> eacdea1125 (fix(wms): verify organization belongs to tenant on warehouse and configuration creates (#14688))
           await ensureLocationCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
           const parent = await resolveParentLocation(em, ctx, warehouse.id, parsed.parentId ?? null, { lock: true })
           location = em.create(WarehouseLocation, {
@@ -2147,6 +2211,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     const parsed = productInventoryProfileCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
     await ensureVariantBelongsToProduct(em, parsed)
@@ -2386,6 +2451,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     const parsed = inventoryLotCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     await ensureLotUniqueness(em, parsed)
     const lot = em.create(InventoryLot, {
