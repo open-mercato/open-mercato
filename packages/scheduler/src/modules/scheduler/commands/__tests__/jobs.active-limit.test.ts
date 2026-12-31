@@ -47,6 +47,12 @@ function makeEm(schedule: Record<string, unknown> | null) {
 function makeCtx(em: ReturnType<typeof makeEm>): CommandRuntimeContext {
   return {
     auth: { isSuperAdmin: false, tenantId: 'tenant-a', orgId: 'org-a' },
+    organizationScope: {
+      tenantId: 'tenant-a',
+      selectedId: 'org-a',
+      filterIds: ['org-a'],
+      allowedIds: null,
+    },
     container: { resolve: jest.fn(() => em) },
   } as unknown as CommandRuntimeContext
 }
