@@ -3,7 +3,14 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
 import { StaffTeamMember } from '../data/entities'
+=======
+import { LockMode } from '@mikro-orm/core'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { StaffTeamMember, StaffTimeProject } from '../data/entities'
+>>>>>>> 1f2f1fdc5b (fix(staff): validate authorUserId tenant scope on activity/comment create and update (#13704))
 
 export { ensureOrganizationScope, ensureTenantScope, extractUndoPayload }
 
@@ -122,6 +129,63 @@ export async function requireTeamMember(
     StaffTeamMember,
     applyScopeToWhere<StaffTeamMember>({ id: memberId, deletedAt: null }, scope),
   )
+<<<<<<< HEAD
   if (!member) throw new CrudHttpError(404, { error: message })
   return member
+=======
+  if (member) return member
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(404, {
+    error: message ?? translate('staff.teamMembers.form.errors.notFound', 'Team member not found.'),
+  })
+}
+
+/**
+ * Ensures a supplied `authorUserId` resolves to a live user belonging to the
+ * record's tenant scope. Mirrors `customers/lib/interactionUsers.ts`
+ * (`requireInteractionUsersInScope`): fails closed when either `tenantId` or
+ * `organizationId` is missing, filters by `{ id, tenantId, deletedAt: null }`,
+ * and preserves tenant-wide attribution across home organizations within the
+ * same tenant.
+ */
+export async function requireAuthorUserInScope(
+  em: EntityManager,
+  userId: string,
+  scope: StaffSnapshotScope,
+): Promise<void> {
+  if (scope.tenantId && scope.organizationId) {
+    const user = await findOneWithDecryption(
+      em,
+      User,
+      { id: userId, tenantId: scope.tenantId, deletedAt: null },
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )
+    if (user) return
+  }
+  const { translate } = await resolveTranslations()
+  throw new CrudHttpError(400, {
+    error: translate('auth.users.form.errors.notFound', 'User not found'),
+  })
+}
+
+/**
+ * Shared row lock every writer takes before it makes a task live on a project (create,
+ * portal intake, restore) or points a support routing rule at one. The fallback-project
+ * undo holds the exclusive lock across its checks and the project's soft-delete, so a
+ * writer either lands first and the undo sees it, or waits and then sees the project
+ * gone. Lock order is always project before rule. MUST run inside the writer's
+ * transaction; `null` means the project is not live once the lock is granted.
+ */
+export async function lockLiveProjectForWrite(
+  em: EntityManager,
+  timeProjectId: string,
+  scope: StaffCommandScope,
+): Promise<StaffTimeProject | null> {
+  return em.findOne(
+    StaffTimeProject,
+    applyScopeToWhere<StaffTimeProject>({ id: timeProjectId, deletedAt: null }, scope),
+    { lockMode: LockMode.PESSIMISTIC_READ },
+  )
+>>>>>>> 1f2f1fdc5b (fix(staff): validate authorUserId tenant scope on activity/comment create and update (#13704))
 }
