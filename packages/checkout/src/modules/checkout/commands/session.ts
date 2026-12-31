@@ -33,6 +33,7 @@ import {
   seedCartFromCheckoutLink,
 } from '../lib/payLinkCartSeed'
 import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
+import { releaseStaleCartHolder } from '../lib/staleCartHolder'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
 import type { StoredQuotedTotals, StoredShippingMethod } from '../lib/sessionView'
 import { CHECKOUT_SESSION_STEPS, validateStepMove } from '../lib/sessionSteps'
@@ -317,6 +318,7 @@ async function findResumableLinkSession(
   if (!session.expiresAt || session.expiresAt.getTime() <= Date.now()) return null
   const view = await readCartCheckoutView(container, { cartId: session.cartId, ...scope })
   if (!view || !(await canBuyerAccessCart(view, scope, request))) return null
+  await releaseStaleCartHolder(container, { cartId: session.cartId, view }, scope)
   return { token, session }
 }
 
@@ -371,9 +373,10 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
     let linkId: string | null = null
     if (input.source === 'cart') {
       const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
-      const view = await readCartCheckoutView(ctx.container, { cartId: input.cartId, ...scope })
-      if (!view) throw cartNotFoundError()
-      if (!(await canBuyerAccessCart(view, scope, request))) throw cartNotFoundError()
+      const read = await readCartCheckoutView(ctx.container, { cartId: input.cartId, ...scope })
+      if (!read) throw cartNotFoundError()
+      if (!(await canBuyerAccessCart(read, scope, request))) throw cartNotFoundError()
+      const view = await releaseStaleCartHolder(ctx.container, { cartId: input.cartId, view: read }, scope)
       if (!PROCEEDING_CART_STATUSES.has(view.status)) {
         throw new CrudHttpError(409, { error: '[internal] the cart is not active', code: 'cart_not_active' })
       }

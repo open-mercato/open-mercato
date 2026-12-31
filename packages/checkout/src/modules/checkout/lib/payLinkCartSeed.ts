@@ -63,6 +63,79 @@ export function probeCheckoutLinkCapacity(
   }
 }
 
+/**
+ * §4.3 / §7.2 step 0: the submit's pending hold on one of the link's `maxCompletions` slots, in the
+ * caller's step 0 transaction. The predicate is Phase A's own reservation (`transactions.ts`); zero
+ * rows (the limit reached, or a link deactivated or deleted since the session opened) answers
+ * `409 link_usage_limit_reached` and the caller's transaction rolls back. No legacy link event.
+ */
+export async function reserveCheckoutLinkSlot(
+  em: EntityManager,
+  input: {
+    link: Pick<CheckoutLink, 'id' | 'tenantId' | 'organizationId'>
+    sessionId: string
+    attempt: number
+  },
+): Promise<void> {
+  const { link } = input
+  const reserved = await em.execute<Array<{ active_reservation_count: number }>>(
+    `UPDATE checkout_links
+        SET active_reservation_count = active_reservation_count + 1,
+            is_locked = true,
+            updated_at = clock_timestamp()
+      WHERE id = ?
+        AND organization_id = ?
+        AND tenant_id = ?
+        AND deleted_at IS NULL
+        AND status = 'active'
+        AND (max_completions IS NULL OR completion_count + active_reservation_count < max_completions)
+      RETURNING active_reservation_count`,
+    [link.id, link.organizationId, link.tenantId],
+  )
+  if (!Array.isArray(reserved) || reserved.length === 0) throw checkoutLinkUsageLimitReachedError()
+  await em.execute(
+    `UPDATE checkout_sessions SET link_slot_attempt = ? WHERE id = ? AND tenant_id = ? AND organization_id = ?`,
+    [input.attempt, input.sessionId, link.tenantId, link.organizationId],
+  )
+}
+
+/**
+ * §4.3: releases (or, with `completed`, promotes) the slot exactly once. The session-pinned
+ * write decides; the link's counters move only when it matched a row, and `is_locked` follows
+ * Phase A's terminal expression, so the link unlocks once no hold and no reservation is left.
+ * Returns whether this call released the slot.
+ */
+export async function releaseCheckoutLinkSlot(
+  em: EntityManager,
+  input: {
+    scope: { tenantId: string; organizationId: string }
+    sessionId: string
+    linkId: string
+    attempt: number
+    completed: boolean
+  },
+): Promise<boolean> {
+  const { scope } = input
+  const released = await em.execute<Array<{ id: string }>>(
+    `UPDATE checkout_sessions
+        SET link_slot_attempt = NULL
+      WHERE id = ? AND tenant_id = ? AND organization_id = ? AND link_slot_attempt = ?
+      RETURNING id`,
+    [input.sessionId, scope.tenantId, scope.organizationId, input.attempt],
+  )
+  if (!Array.isArray(released) || released.length === 0) return false
+  await em.execute(
+    `UPDATE checkout_links
+        SET active_reservation_count = GREATEST(active_reservation_count - 1, 0),
+            completion_count = completion_count + ?,
+            is_locked = GREATEST(active_reservation_count - 1, 0) > 0,
+            updated_at = clock_timestamp()
+      WHERE id = ? AND organization_id = ? AND tenant_id = ? AND deleted_at IS NULL`,
+    [input.completed ? 1 : 0, input.linkId, scope.organizationId, scope.tenantId],
+  )
+  return true
+}
+
 /** The live template lines in order; rows written outside the commands can still be empty or mixed. */
 export async function loadCheckoutLinkCartTemplate(
   em: EntityManager,

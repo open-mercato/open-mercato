@@ -61,6 +61,17 @@ export const notificationTypes: NotificationTypeDefinition[] = [
     linkHref: '/backend/checkout/pay-links/{sourceEntityId}',
     expiresAfterHours: 168,
   },
+  {
+    type: 'checkout.session.attentionRequired',
+    module: 'checkout',
+    channels: ['in_app', 'email'],
+    titleKey: 'checkout.notifications.session.attentionRequired.title',
+    bodyKey: 'checkout.notifications.session.attentionRequired.body',
+    icon: 'alert-triangle',
+    severity: 'warning',
+    actions: [],
+    expiresAfterHours: 168,
+  },
 ]
 
 export default notificationTypes

@@ -909,8 +909,22 @@ const releaseLinkReservationsCommand: CommandHandler<Record<string, unknown>, Re
         await tx.execute(
           `
             UPDATE checkout_links
-            SET active_reservation_count = 0,
-                is_locked = false,
+            SET active_reservation_count = (
+                  SELECT count(*)
+                  FROM checkout_sessions s
+                  WHERE s.link_id = checkout_links.id
+                    AND s.tenant_id = checkout_links.tenant_id
+                    AND s.organization_id = checkout_links.organization_id
+                    AND s.link_slot_attempt IS NOT NULL
+                ),
+                is_locked = EXISTS (
+                  SELECT 1
+                  FROM checkout_sessions s
+                  WHERE s.link_id = checkout_links.id
+                    AND s.tenant_id = checkout_links.tenant_id
+                    AND s.organization_id = checkout_links.organization_id
+                    AND s.link_slot_attempt IS NOT NULL
+                ),
                 updated_at = clock_timestamp()
             WHERE id = ?
               AND organization_id = ?
