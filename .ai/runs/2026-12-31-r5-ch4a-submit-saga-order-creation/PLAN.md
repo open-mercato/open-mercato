@@ -61,11 +61,24 @@ Step 7 (payment session, lock extension, `awaiting_payment`), the lost-lock reve
 7. Live-path refusals before an order exists end in `open` through the reopen claim, not in `failed` (Docs prerequisite 3).
 8. Expired session → `409 session_not_open`; empty cart → `422 steps_incomplete` with `details.steps ['cart']` (Docs prerequisite 4).
 
+9. `promotions.usage.register` / `promotions.code.use` read their scope from `ctx.auth`; the trusted system context has `auth: null`, so those two calls get a scope-only `auth` (`{ tenantId, orgId }`), the same child-scope shape `promotionsDeliveryEvaluation` already uses.
+10. Step 6a (`availability.commit`) runs outside the 6c transaction; commit is keyed and idempotent, and 6c is the only transaction under the `finalized` predicate.
+11. D-CH4-3 comparison scope: cart-level (`CART_DISCOUNT`) evaluated promotions missing from the snapshot are `promotion_newly_eligible`; snapshot promotion ids (adjustments ∪ appliedCodes) the evaluation no longer applies are too. Line-only effects carry no promotion id on the snapshot; the lock's re-price owns them. Compared only when the evaluation ran (`status: 'evaluated'`); a failed evaluation with snapshot promotions answers `review_required` (or `promotion_newly_eligible` when a quoted delivery discount is lost).
+12. A deactivated pay link answers `409 link_usage_limit_reached` at step 0 (the slot UPDATE requires `status = 'active'`).
+13. No encryption-map change: checkout encrypts nothing new; the order's buyer fields are encrypted by `sales`' own map.
+14. Availability absent (`policyResolutionService` not registered): step 3 still writes the `stock_reserved` checkpoint with `skipped: true` (spec: "skipped when availability is absent: all not_tracked"); 6a is skipped too.
+15. Terms acceptance: nothing configures "terms required" yet, so there is no terms precondition.
+16. 5c compares the 12 amount keys from a local `Record<…, true>` list typed with `import type` from sales (`SUBMIT_AMOUNT_FIELDS`); a missing key is a mismatch. No value import of `SALES_DOCUMENT_AMOUNT_FIELDS`, so no module guard is needed for it.
+17. `promotions.code.use` needs the code kind; it comes from the pricing input's `promotion.codes` (`codeTypes` on the lock result), default `static`.
+18. A `document_creation_key_conflict` (a quote holds the key) is a defect: `reportError`, 500, ops notification; compensation reopens without retirement (no order of the attempt can exist).
+19. An unmarked throw after step 0 (a peer bug) is still compensated, with the stage fallback (`3`, or `5a` with retirement first).
+20. The ops-notification order link is guarded with `isModuleEnabled('sales')` (coupling rule R2; found at checkpoint 1, Step 2.6).
+
 (More are appended as the Steps land.)
 
 ## Risks
 
-- Size: card estimate ~1,750 code / ~2,450 tests; the prompt's R2 stop line is ~1,900 code lines after Step 8 (2.5).
+- Size: card estimate ~1,750 code / ~2,450 tests; the prompt's R2 stop line is ~1,900 code lines after Step 8 (2.5). **Hit at checkpoint 1: ~2,960 non-test code lines (excluding generated, i18n, snapshot) after 2.6; tests ~2,430. Run stopped after Step 8 per R2; Steps 3.1–3.3 wait for the owner's answer on the proposed split (move the stale-holder release and the §3.4 sales gate to CH4b).**
 - Real-Postgres suites need a throwaway database (testcontainers); if Docker is unavailable locally, CI is their first run.
 - Shared files with open checkout PRs #14504 / #14575 (`data/validators.ts`): rebase-level only.
 
