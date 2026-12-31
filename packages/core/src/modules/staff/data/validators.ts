@@ -214,6 +214,7 @@ export const staffLeaveRequestCreateSchema = z
     unavailabilityReasonEntryId: z.string().uuid().optional().nullable(),
     unavailabilityReasonValue: z.string().trim().min(1).max(150).optional().nullable(),
     note: z.string().max(2000).optional().nullable(),
+    // Ignored server-side; submitter is always derived from the authenticated session.
     submittedByUserId: z.string().uuid().optional().nullable(),
   })
   .superRefine(validateStaffLeaveRequestDateRange)
@@ -234,6 +235,7 @@ export const staffLeaveRequestUpdateSchema = z
 export const staffLeaveRequestDecisionSchema = z.object({
   id: z.string().uuid(),
   decisionComment: z.string().max(2000).optional().nullable(),
+  // Ignored server-side; approver is always derived from the authenticated session.
   decidedByUserId: z.string().uuid().optional().nullable(),
 })
 
