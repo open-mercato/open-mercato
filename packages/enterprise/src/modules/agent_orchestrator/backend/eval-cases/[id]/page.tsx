@@ -48,6 +48,7 @@ type AssertionOverride = {
 
 type EvalCaseDetail = {
   id: string
+  name: string | null
   status: EvalCaseStatus
   sourceType: EvalCaseSourceType
   sourceId: string | null
@@ -93,6 +94,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
   const sourceTypeRaw = readString(record, 'source_type', 'sourceType')
   return {
     id,
+    name: readString(record, 'name') || null,
     status: statusRaw === 'approved' ? 'approved' : statusRaw === 'archived' ? 'archived' : 'draft',
     sourceType: parseSourceType(sourceTypeRaw),
     sourceId: readString(record, 'source_id', 'sourceId'),
@@ -312,9 +314,12 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                       {t(SOURCE_TYPE_LABEL_KEY[detail.sourceType])}
                     </span>
                   </div>
-                  <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
-                    {agentLabelFor(agentLabels, detail.agentDefinitionId)}
+                  <h1 className="mt-2 break-words text-2xl font-bold tracking-tight text-foreground">
+                    {detail.name ?? t('agent_orchestrator.evalCases.col.unnamed')}
                   </h1>
+                  <p className="mt-0.5 text-sm text-muted-foreground">
+                    {agentLabelFor(agentLabels, detail.agentDefinitionId)}
+                  </p>
                   <p className="mt-0.5 font-mono text-xs text-muted-foreground">
                     {detail.agentDefinitionId} · {detail.id}
                   </p>

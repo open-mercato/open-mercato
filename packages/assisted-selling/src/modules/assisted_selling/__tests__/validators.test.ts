@@ -1,4 +1,11 @@
 import {
+  ASSISTED_SELLING_IDEMPOTENCY_KEY_MAX_LENGTH,
+  ASSISTED_SELLING_IDEMPOTENCY_KEY_MIN_LENGTH,
+  ASSISTED_SELLING_PROPOSAL_MAX_LINES,
+  assistedSellingProposalAuthorLineSchema,
+  assistedSellingProposalAuthorRequestSchema,
+  assistedSellingProposalReauthorRequestSchema,
+  assistedSellingProposalWithdrawRequestSchema,
   ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT,
   ASSISTED_SELLING_MESSAGE_MAX_LENGTH,
   assistedSellingBuyerMessagePostRequestSchema,
@@ -220,5 +227,75 @@ describe('assisted_selling buyer request schemas (§6.2)', () => {
 
   test('the buyer thread read returns at most 100 messages', () => {
     expect(ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT).toBe(100)
+  })
+})
+
+describe('proposal authoring validators (spec §6.3, §10.2)', () => {
+  const PRODUCT_ID = '55555555-5555-4555-8555-555555555555'
+  const VARIANT_ID = '66666666-6666-4666-8666-666666666666'
+  const line = { productId: PRODUCT_ID, quantity: '2' }
+  const body = { lines: [line], idempotencyKey: 'key-12345678' }
+
+  test('accepts a line with an optional variant, a decimal quantity and a configuration', () => {
+    expect(assistedSellingProposalAuthorLineSchema.parse({ ...line, variantId: VARIANT_ID, quantity: '1.5', configuration: { size: 'L' } })).toEqual({
+      productId: PRODUCT_ID,
+      variantId: VARIANT_ID,
+      quantity: '1.5',
+      configuration: { size: 'L' },
+    })
+    expect(assistedSellingProposalAuthorLineSchema.parse({ ...line, configuration: null }).configuration).toBeNull()
+  })
+
+  test("turns an empty variantId into null (#8418 server half)", () => {
+    expect(assistedSellingProposalAuthorLineSchema.parse({ ...line, variantId: '' }).variantId).toBeNull()
+  })
+
+  test.each(['0', '0.0', '-1', '1e3', '', ' 1', 'abc'])('refuses quantity %p', (quantity) => {
+    expect(assistedSellingProposalAuthorLineSchema.safeParse({ ...line, quantity }).success).toBe(false)
+  })
+
+  test('refuses a number quantity and unknown line keys', () => {
+    expect(assistedSellingProposalAuthorLineSchema.safeParse({ ...line, quantity: 2 }).success).toBe(false)
+    expect(assistedSellingProposalAuthorLineSchema.safeParse({ ...line, unitPrice: '1' }).success).toBe(false)
+  })
+
+  test('requires 1 to 100 lines', () => {
+    expect(ASSISTED_SELLING_PROPOSAL_MAX_LINES).toBe(100)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, lines: [] }).success).toBe(false)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, lines: Array.from({ length: 100 }, () => line) }).success).toBe(true)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, lines: Array.from({ length: 101 }, () => line) }).success).toBe(false)
+  })
+
+  test('bounds the idempotency key to 8…128 characters', () => {
+    expect(ASSISTED_SELLING_IDEMPOTENCY_KEY_MIN_LENGTH).toBe(8)
+    expect(ASSISTED_SELLING_IDEMPOTENCY_KEY_MAX_LENGTH).toBe(128)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, idempotencyKey: 'x'.repeat(7) }).success).toBe(false)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, idempotencyKey: 'x'.repeat(128) }).success).toBe(true)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, idempotencyKey: 'x'.repeat(129) }).success).toBe(false)
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ lines: [line] }).success).toBe(false)
+  })
+
+  test('trims the note and caps it at 2000 characters', () => {
+    expect(assistedSellingProposalAuthorRequestSchema.parse({ ...body, note: '  hi  ' }).note).toBe('hi')
+    expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, note: 'x'.repeat(ASSISTED_SELLING_MESSAGE_MAX_LENGTH + 1) }).success).toBe(false)
+  })
+
+  test.each([['assortmentScope', { mode: 'all' }], ['buyerContext', {}], ['authoredByActorId', PRODUCT_ID], ['ttlSeconds', 3600]])(
+    'refuses %s in the body (.strict())',
+    (key, value) => {
+      expect(assistedSellingProposalAuthorRequestSchema.safeParse({ ...body, [key]: value }).success).toBe(false)
+    },
+  )
+
+  test('withdraw takes an optional version and nothing else', () => {
+    expect(assistedSellingProposalWithdrawRequestSchema.parse({})).toEqual({})
+    expect(assistedSellingProposalWithdrawRequestSchema.parse({ updatedAt: '2026-12-27T10:00:00.000Z' }).updatedAt).toBe('2026-12-27T10:00:00.000Z')
+    expect(assistedSellingProposalWithdrawRequestSchema.safeParse({ reason: 'x' }).success).toBe(false)
+  })
+
+  test('re-author takes a key and an optional note, and no lines', () => {
+    expect(assistedSellingProposalReauthorRequestSchema.parse({ idempotencyKey: 'key-12345678' })).toEqual({ idempotencyKey: 'key-12345678' })
+    expect(assistedSellingProposalReauthorRequestSchema.safeParse({ idempotencyKey: 'key-12345678', lines: [line] }).success).toBe(false)
+    expect(assistedSellingProposalReauthorRequestSchema.safeParse({}).success).toBe(false)
   })
 })
