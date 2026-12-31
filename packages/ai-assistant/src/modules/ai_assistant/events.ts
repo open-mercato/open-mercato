@@ -1,4 +1,5 @@
 import { createModuleEvents } from '@open-mercato/shared/modules/events'
+import type { AiPendingActionReconciliationMetadata } from './lib/pending-action-types'
 
 /**
  * AI Assistant Module Events
@@ -100,6 +101,7 @@ export interface AiActionExecutionResultPayload {
   recordId?: string
   commandName?: string
   error?: { code: string; message: string }
+  reconciliation?: AiPendingActionReconciliationMetadata
 }
 
 export interface AiActionConfirmedPayload {

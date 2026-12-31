@@ -4,6 +4,7 @@ const authMock = jest.fn()
 const loadAclMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const repoGetByIdMock = jest.fn()
+const repoIsExecutionActiveMock = jest.fn().mockResolvedValue(false)
 const ensureModuleToolsLoadedMock = jest.fn()
 const getToolMock = jest.fn()
 
@@ -29,6 +30,7 @@ jest.mock('../../../../../data/repositories/AiPendingActionRepository', () => {
     ...actual,
     AiPendingActionRepository: jest.fn().mockImplementation(() => ({
       getById: repoGetByIdMock,
+      isExecutionActive: repoIsExecutionActiveMock,
       getByIdForApprover: async (
         id: string,
         scope: { tenantId: string; organizationId?: string | null },
@@ -369,6 +371,81 @@ describe('GET /api/ai/actions/:id route (Step 5.7)', () => {
     const body = await response.json()
     expect(body.code).toBe('pending_action_not_found')
     expect(repoGetByIdMock).not.toHaveBeenCalled()
+  })
+
+  it('attaches reconciliation metadata with correlationId only for executing rows', async () => {
+    loadAclMock.mockResolvedValueOnce({
+      features: ['ai_assistant.view', 'ai_assistant.pending_actions.approve'],
+      isSuperAdmin: false,
+    })
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({
+        status: 'executing',
+        channel: 'mcp',
+        correlationId: 'corr-exec-1',
+        resolvedAt: new Date(Date.now() - 3600 * 1000),
+      }),
+    )
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.reconciliation).toMatchObject({
+      eligible: true,
+      stale: true,
+      executionActive: false,
+      correlationId: 'corr-exec-1',
+      canReconcile: true,
+    })
+    expect(body).not.toHaveProperty('normalizedInput')
+    expect(body).not.toHaveProperty('idempotencyKey')
+  })
+
+  it('marks reconciliation ineligible when execution is still actively running', async () => {
+    loadAclMock.mockResolvedValueOnce({
+      features: ['ai_assistant.view', 'ai_assistant.pending_actions.approve'],
+      isSuperAdmin: false,
+    })
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({
+        status: 'executing',
+        channel: 'mcp',
+        correlationId: 'corr-exec-active',
+        resolvedAt: new Date(Date.now() - 3600 * 1000),
+      }),
+    )
+    repoIsExecutionActiveMock.mockResolvedValueOnce(true)
+
+    const response = await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))
+    expect(response.status).toBe(200)
+    const body = await response.json()
+    expect(body.reconciliation).toMatchObject({
+      eligible: false,
+      stale: true,
+      executionActive: true,
+      correlationId: 'corr-exec-active',
+      canReconcile: true,
+    })
+  })
+
+  it('omits reconciliation metadata for pending rows and sets canReconcile=false without approve feature', async () => {
+    repoGetByIdMock.mockResolvedValueOnce(makeRow({ status: 'pending', correlationId: 'corr-1' }))
+    const pendingBody = await (await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))).json()
+    expect(pendingBody).not.toHaveProperty('reconciliation')
+
+    repoGetByIdMock.mockResolvedValueOnce(
+      makeRow({
+        status: 'executing',
+        correlationId: 'corr-exec-2',
+        resolvedAt: new Date(Date.now() - 3600 * 1000),
+      }),
+    )
+    const execBody = await (await GET(buildRequest() as Parameters<typeof GET>[0], buildContext(PENDING_ACTION_ID))).json()
+    expect(execBody.reconciliation).toMatchObject({
+      eligible: true,
+      stale: true,
+      canReconcile: false,
+    })
   })
 
   it('returns 500 when the repository throws', async () => {
