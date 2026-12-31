@@ -346,6 +346,8 @@
   "customer_accounts.domainMapping.empty.description": "Connect your own domain so customers can reach the portal at a branded URL.",
   "customer_accounts.domainMapping.empty.title": "No custom domain yet",
   "customer_accounts.domainMapping.error.load": "Could not load custom-domain configuration",
+  "customer_accounts.domainMapping.errors.invalidId": "ID de asignación de dominio no válido",
+  "customer_accounts.domainMapping.errors.invalidOrganizationId": "ID de organización no válido",
   "customer_accounts.domainMapping.errors.required": "Domain is required",
   "customer_accounts.domainMapping.hostname.label": "Domain",
   "customer_accounts.domainMapping.hostname.placeholder": "e.g., shop.yourdomain.com",

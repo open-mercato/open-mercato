@@ -635,7 +635,7 @@ COPY --from=builder /app/apps/mercato/tsconfig.json ./apps/mercato/
 COPY --from=builder /app/apps/mercato/postcss.config.mjs ./apps/mercato/
 
 # Copy generated files and other runtime necessities
-COPY --from=builder /app/apps/mercato/.mercato/generated ./apps/mercato/.mercato/generated
+COPY --chown=1001:1001 --from=builder /app/apps/mercato/.mercato/generated ./apps/mercato/.mercato/generated
 COPY --from=builder /app/apps/mercato/src ./apps/mercato/src
 COPY --from=builder /app/apps/mercato/types ./apps/mercato/types
 # The init/migration entrypoint invokes the workspace CLI through this launcher.
@@ -655,12 +655,23 @@ RUN chmod +x /app/docker/scripts/railway-entrypoint.sh \
 COPY docker/scripts/init-storage.sh /usr/local/sbin/om-init-storage
 
 # The server writes its start lock into .mercato and optimized images into
-# .mercato/next/cache. Keep these chowns non-recursive: a recursive one would
-# copy the whole build cache into a new layer.
+# .mercato/next/cache. Pre-create named-volume mount points (/tmp/init-marker,
+# /run/mcp-shared) and /app/node_modules/.cache with omuser ownership so fresh
+# Docker named volumes inherit writable permissions without running as root.
+# Keep these chowns non-recursive: a recursive one would copy the whole build
+# cache into a new layer.
 RUN adduser -D -u 1001 omuser \
  && mkdir -p /app/apps/mercato/.mercato/next/cache \
+ && mkdir -p /app/node_modules/.cache /tmp/init-marker /run/mcp-shared \
+ && mkdir -p /app/docker/opencode/agents /app/docker/opencode/skills \
  && chown omuser:omuser /app/apps/mercato/.mercato /app/apps/mercato/.mercato/next/cache \
  && chown omuser:omuser /app/apps/mercato/.mercato/generated \
+ && find /app/packages \( -path '*/node_modules' -o -path '*/modules/*/api' \) -prune -o -type d -name generated -prune -exec chown -Rh omuser:omuser {} \; \
+ && chown omuser:omuser /app/docker/opencode/agents /app/docker/opencode/skills \
+ && chown omuser:omuser /app/node_modules/.cache /tmp/init-marker \
+ && chmod 0750 /tmp/init-marker \
+ && chown 1001:54817 /run/mcp-shared \
+ && chmod 0750 /run/mcp-shared \
  && chown -R omuser:omuser /app/apps/mercato/storage \
  && chown root:root /usr/local/sbin/om-init-storage \
  && chmod 0755 /usr/local/sbin/om-init-storage \

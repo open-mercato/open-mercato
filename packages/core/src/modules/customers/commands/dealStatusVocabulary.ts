@@ -67,6 +67,7 @@ async function loadTenantSnapshot(ctx: CommandRuntimeContext, tenantId: string):
 export const saveDealStatusVocabularyCommand: CommandHandler<SaveDealStatusVocabularyInput, VocabularyResult> = {
   id: 'customers.settings.save_deal_status_vocabulary',
   isUndoable: true,
+  replayAuthorization: { features: ['customers.deals.manage'], tenantWide: true },
   prepareSnapshotInsideTransaction: true,
   async prepare(_input, ctx) {
     const tenantId = await requireTenantDealStatusManageAccess(ctx)

@@ -295,6 +295,7 @@ const replayedPlotCreates = new WeakSet<PlotCommandResult>()
 
 const createPlotCommand: CommandHandler<ScopedPlotCreateInput, PlotCommandResult> = {
   id: 'eudr.plots.create',
+  replayAuthorization: { features: ['eudr.plots.manage'] },
   atomicWrite: true,
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(plotCreateSchema, rawInput)
@@ -441,6 +442,7 @@ const updatePlotSnapshots = new WeakMap<PlotCommandResult, { before: PlotSnapsho
 
 const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult> = {
   id: 'eudr.plots.update',
+  replayAuthorization: { features: ['eudr.plots.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(plotUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
@@ -575,6 +577,7 @@ const updatePlotCommand: CommandHandler<ScopedPlotUpdateInput, PlotCommandResult
 
 const deletePlotCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, PlotCommandResult> = {
   id: 'eudr.plots.delete',
+  replayAuthorization: { features: ['eudr.plots.manage'] },
   async prepare(input, ctx) {
     const entityId = requireId(input, 'eudr.errors.plotIdRequired')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()

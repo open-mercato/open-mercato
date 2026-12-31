@@ -12,9 +12,9 @@ import { getArtifactBytes, type MinimalContainer } from '../lib/runtime/artifact
 import { emitAgentOrchestratorEvent } from '../events'
 
 /**
- * File plane (#12) capture command. The `ArtifactCollector` performs the IO
- * (scan the sandbox `out/`, hash, size-cap, encrypt + upload the bytes) and then
- * calls this audited command with the resulting per-file metadata; the command
+ * Artifact capture command. Callers (such as external artifact runners) handle
+ * file IO (hashing, size checks, encryption, and storage upload) and invoke
+ * this audited command with the resulting per-file metadata; the command
  * persists one `AgentRunArtifact` row per file and emits `artifact.captured`.
  *
  * Idempotent (at-least-once safe): rows are keyed by `(run_id, sha256, file_name)`

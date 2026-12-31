@@ -1,5 +1,6 @@
-export const PERF_TIERS = ['XS', 'S', 'M', 'L'] as const
-export type PerfTier = (typeof PERF_TIERS)[number]
+import { PERF_TIERS, type PerfTier } from '@open-mercato/shared/lib/perfSeed'
+
+export { PERF_TIERS, type PerfTier }
 
 export const PERF_PROFILE_IDS = ['perf-v1', 'perf-v2'] as const
 export type PerfProfileId = (typeof PERF_PROFILE_IDS)[number]
