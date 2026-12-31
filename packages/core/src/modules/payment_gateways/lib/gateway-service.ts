@@ -34,7 +34,7 @@ import { reconcileSessionAmountWithOrder, resolveConflictTranslator, resolvePaym
 import { RECONCILIATION_KEY, readReconciliation, reconciliationResponse, storeReconciliationState } from './reconciliation'
 import { decimalToNumber, parseDecimal, resolveExactDecimal, resolveIsoCurrencyDecimalPlaces, toDecimal } from '@open-mercato/shared/lib/decimal'
 import { resolveCurrencyDecimalPlaces, type CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
-import { restoreMoney } from '@open-mercato/shared/lib/money'
+import { restoreMoney, type MoneySnapshot } from '@open-mercato/shared/lib/money'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
 import {
   alignCapturedAmountWithStatus,
@@ -112,6 +112,7 @@ function applyReportedStatus(
     amountReceived?: unknown
     currency?: unknown
     reconciliationRequired?: boolean
+    refundedTotal?: MoneySnapshot
   },
 ) {
   const previousStatus = transaction.unifiedStatus as UnifiedPaymentStatus
@@ -121,6 +122,7 @@ function applyReportedStatus(
     isValidTransition(previousStatus, nextStatus) || implied !== null || (nextStatus === 'captured' && options.recoverCapture)
   )
   const previousAmount = transaction.capturedAmount
+  const previousRefundedAmount = transaction.refundedAmount
   let conflict = options.reconciliationRequired === true
   if (!conflict && (canTransition || previousStatus === nextStatus) && (implied || nextStatus === 'captured')) {
     if (options.amountReceived !== undefined) {
@@ -130,15 +132,18 @@ function applyReportedStatus(
     }
   }
   const applied = Boolean(canTransition && !conflict)
-  if (applied) {
-    transaction.unifiedStatus = nextStatus
-    alignRefundedAmountWithStatus(transaction, nextStatus)
+  if (applied) transaction.unifiedStatus = nextStatus
+  const furtherPartialRefund = !conflict
+    && previousStatus === 'partially_refunded' && nextStatus === 'partially_refunded'
+  if (applied || furtherPartialRefund) {
+    alignRefundedAmountWithStatus(transaction, nextStatus, options.refundedTotal)
   }
   return {
     applied,
     previousStatus,
     impliedCaptureStatus: applied ? implied : null,
-    amountChanged: transaction.capturedAmount !== previousAmount,
+    amountChanged: transaction.capturedAmount !== previousAmount
+      || transaction.refundedAmount !== previousRefundedAmount,
     conflict,
     blockedCancel,
   }
@@ -1014,7 +1019,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
 
       const polledAt = new Date()
       if (status.status === transaction.unifiedStatus && status.status !== 'captured'
-        && !status.providerData?.reconciliationRequired && !hasPendingStatusEvents(transaction)) {
+        && !status.providerData?.reconciliationRequired && !status.refundedTotal && !hasPendingStatusEvents(transaction)) {
         await stampLastPolledAt(transaction, polledAt)
         return status
       }
@@ -1025,6 +1030,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           amountReceived: status.amountReceivedExact,
           currency: status.currencyCode,
           reconciliationRequired: status.providerData?.reconciliationRequired === true,
+          refundedTotal: status.refundedTotal,
         })
         if (result.applied) locked.gatewayStatus = status.status
         if (result.applied || result.amountChanged || result.conflict) {
@@ -1087,6 +1093,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
       unifiedStatus: UnifiedPaymentStatus
       providerStatus?: string
       providerData?: Record<string, unknown>
+      refundedTotal?: MoneySnapshot
       webhookEvent?: {
         eventType: string
         idempotencyKey: string
@@ -1105,6 +1112,7 @@ export function createPaymentGatewayService(deps: PaymentGatewayServiceDeps) {
           amountReceived: update.providerData?.amountReceived,
           currency: update.providerData?.currencyCode ?? update.providerData?.currency,
           reconciliationRequired: update.providerData?.anomaly === 'settlement_mismatch',
+          refundedTotal: update.refundedTotal,
         })
         if (result.applied || !recoverableFailure) {
           if (update.providerStatus) locked.gatewayStatus = update.providerStatus

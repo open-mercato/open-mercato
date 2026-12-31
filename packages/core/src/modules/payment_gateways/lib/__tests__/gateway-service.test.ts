@@ -5,6 +5,7 @@ import { setGlobalEventBus } from '@open-mercato/shared/modules/events'
 import {
   registerGatewayAdapter,
   clearGatewayAdapters,
+  getGatewayAdapter,
   type GatewayAdapter,
   type UnifiedPaymentStatus,
 } from '@open-mercato/shared/modules/payment_gateways/types'
@@ -1029,6 +1030,108 @@ describe('payment gateway service — refund webhook that overtakes the capture'
       expect(emitted).toEqual([])
     },
   )
+})
+
+describe('payment gateway service — partial refund reported by the provider (#14976)', () => {
+  beforeEach(() => {
+    clearGatewayAdapters()
+    findOneMock.mockReset()
+  })
+
+  afterEach(() => {
+    clearGatewayAdapters()
+  })
+
+  const refundedTotal = (amount: string, currencyCode = 'USD') => ({ amount, currencyCode, currencyDecimalPlaces: 2 })
+
+  function makeCapturedTransaction() {
+    return Object.assign(makeTransaction('captured', '100.0000'), { currencyCode: 'USD' })
+  }
+
+  const partialRefund = (amount: string, currencyCode?: string) => ({
+    unifiedStatus: 'partially_refunded' as UnifiedPaymentStatus,
+    providerStatus: 'charge.refunded',
+    refundedTotal: refundedTotal(amount, currencyCode),
+  })
+
+  it('records the refunded amount once, however often it is reported', async () => {
+    const transaction = makeCapturedTransaction()
+    const { service } = buildService(transaction, {})
+
+    await service.syncTransactionStatus(transaction.id, partialRefund('30'), scope)
+    expect(transaction.refundedAmount).toBe('30')
+
+    await service.syncTransactionStatus(transaction.id, partialRefund('30'), scope)
+    expect(transaction.refundedAmount).toBe('30')
+  })
+
+  it('does not add a refund made in the app a second time', async () => {
+    const transaction = makeCapturedTransaction()
+    const { service } = buildService(transaction, {
+      refund: { status: 'partially_refunded', refundedAmount: 30, refundId: 're_app' },
+    })
+
+    await service.refundPayment(transaction.id, 30, undefined, scope)
+    await service.syncTransactionStatus(transaction.id, partialRefund('30'), scope)
+
+    expect(transaction.refundedAmount).toBe('30')
+  })
+
+  it('raises the amount on a further partial refund and never lowers it', async () => {
+    const transaction = makeCapturedTransaction()
+    const { service } = buildService(transaction, {})
+
+    await service.syncTransactionStatus(transaction.id, partialRefund('30'), scope)
+    await service.syncTransactionStatus(transaction.id, partialRefund('50'), scope)
+    await service.syncTransactionStatus(transaction.id, partialRefund('30'), scope)
+
+    expect(transaction.refundedAmount).toBe('50')
+  })
+
+  it('refuses an app refund larger than what the provider left refundable', async () => {
+    const transaction = makeCapturedTransaction()
+    const { service, refundFn } = buildService(transaction, {})
+
+    await service.syncTransactionStatus(transaction.id, partialRefund('30'), scope)
+
+    await expect(service.refundPayment(transaction.id, 100, undefined, scope)).rejects.toMatchObject({ status: 409 })
+    expect(refundFn).not.toHaveBeenCalled()
+  })
+
+  it('leaves the refunded amount alone without a reported total or in another currency', async () => {
+    const transaction = makeCapturedTransaction()
+    const { service } = buildService(transaction, {})
+
+    await service.syncTransactionStatus(transaction.id, { unifiedStatus: 'partially_refunded' }, scope)
+    await service.syncTransactionStatus(transaction.id, partialRefund('30', 'EUR'), scope)
+
+    expect(transaction.refundedAmount).toBe('0')
+  })
+
+  it('records the refunded amount reported by a status poll', async () => {
+    const transaction = makeCapturedTransaction()
+    const { service } = buildService(transaction, {})
+    jest.mocked(getGatewayAdapter(PROVIDER_KEY)!.getStatus).mockResolvedValue({
+      status: 'partially_refunded',
+      amount: 100,
+      amountReceived: 100,
+      currencyCode: 'USD',
+      refundedTotal: refundedTotal('30'),
+    })
+
+    await service.getPaymentStatus(transaction.id, scope)
+    expect(transaction.refundedAmount).toBe('30')
+
+    jest.mocked(getGatewayAdapter(PROVIDER_KEY)!.getStatus).mockResolvedValue({
+      status: 'partially_refunded',
+      amount: 100,
+      amountReceived: 100,
+      currencyCode: 'USD',
+      refundedTotal: refundedTotal('45'),
+    })
+    await service.getPaymentStatus(transaction.id, scope)
+    expect(transaction.refundedAmount).toBe('45')
+  })
 })
 
 describe('payment gateway service — cancel with captured funds', () => {

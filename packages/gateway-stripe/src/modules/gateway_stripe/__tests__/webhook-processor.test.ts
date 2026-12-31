@@ -106,4 +106,18 @@ describe('gateway_stripe webhook worker scope handling', () => {
       { organizationId: scope.organizationId, tenantId: scope.tenantId },
     )
   })
+
+  it('passes the refunded total reported with the event to the gateway service', async () => {
+    const scope = { organizationId: 'org-trusted', tenantId: 'tenant-trusted' }
+    const refundedTotal = { amount: '30', currencyCode: 'USD', currencyDecimalPlaces: 2 }
+    paymentGatewayService.findTransactionBySessionId.mockResolvedValue({ id: 'txn_1', ...scope })
+
+    await handle(makeJob({ event: makeEvent({ data: { id: 'ch_1' }, refundedTotal }), scope, transactionId: null }), ctx)
+
+    expect(paymentGatewayService.syncTransactionStatus).toHaveBeenCalledWith(
+      'txn_1',
+      expect.objectContaining({ refundedTotal }),
+      scope,
+    )
+  })
 })

@@ -1,5 +1,5 @@
 import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '../../lib/webhooks/body'
-import type { Money } from '../../lib/money'
+import type { Money, MoneySnapshot } from '../../lib/money'
 
 // ── Unified Payment Status ──────────────────────────────────────────────────
 
@@ -269,6 +269,8 @@ export interface GatewayPaymentStatus {
   /** Float copy of `amountReceivedExact`; prefer the exact field. */
   amountReceived: number
   amountReceivedExact?: string
+  /** Total the provider reports as refunded out of the captured amount, across all refunds. */
+  refundedTotal?: MoneySnapshot
   currencyCode: string
   providerData?: Record<string, unknown>
 }
@@ -324,6 +326,8 @@ export interface WebhookEvent {
   data: Record<string, unknown>
   idempotencyKey: string
   timestamp: Date
+  /** Total the provider reports as refunded out of the captured amount, across all refunds. */
+  refundedTotal?: MoneySnapshot
   /** Provider API version the payload was rendered with, when the provider reports one */
   apiVersion?: string
 }

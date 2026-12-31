@@ -98,6 +98,7 @@ describe('stripe webhook helper', () => {
       captured: true,
       refunded: false,
     })
+    expect(verified.refundedTotal).toEqual({ amount: '4', currencyCode: 'USD', currencyDecimalPlaces: 2 })
     const serialized = JSON.stringify(verified)
     expect(serialized).not.toContain('alice@example.com')
     expect(serialized).not.toContain('Alice Buyer')

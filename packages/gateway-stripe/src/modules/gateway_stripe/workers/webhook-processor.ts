@@ -91,6 +91,7 @@ export default async function handle(job: QueuedJob<WebhookJobPayload>, ctx: Han
         unifiedStatus,
         providerStatus: event.eventType,
         providerData: sanitizeStripeWebhookData(event.data),
+        refundedTotal: event.refundedTotal,
         webhookEvent: {
           eventType: event.eventType,
           idempotencyKey: event.idempotencyKey,

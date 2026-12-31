@@ -99,6 +99,7 @@ describe('processPaymentGatewayWebhookJob status mapping', () => {
       timestamp: new Date('2026-01-01T00:00:00.000Z'),
       data,
       apiVersion: '2025-03-31.basil',
+      refundedTotal: { amount: '4', currencyCode: 'USD', currencyDecimalPlaces: 2 },
     }
 
     await processPaymentGatewayWebhookJob(deps, markQueueJobOrigin({
@@ -114,7 +115,7 @@ describe('processPaymentGatewayWebhookJob status mapping', () => {
     expect(passedEvent?.timestamp).toBeInstanceOf(Date)
     expect(syncTransactionStatus).toHaveBeenCalledWith(
       'tx-1',
-      expect.objectContaining({ unifiedStatus: 'partially_refunded', providerStatus: 'charge.refunded', providerData: data }),
+      expect.objectContaining({ unifiedStatus: 'partially_refunded', providerStatus: 'charge.refunded', providerData: data, refundedTotal: event.refundedTotal }),
       scope,
     )
   })

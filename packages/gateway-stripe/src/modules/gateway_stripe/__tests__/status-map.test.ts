@@ -2,6 +2,7 @@ import { describe, expect, it } from '@jest/globals'
 import {
   mapStripeAdapterStatus,
   mapStripeStatus,
+  resolveStripeRefundedTotal,
   mapWebhookEventToStatus,
   resolveStripeWebhookStatus,
 } from '../lib/status-map'
@@ -209,5 +210,34 @@ describe('mapStripeAdapterStatus', () => {
   it('treats an empty event payload as a payload', () => {
     expect(mapStripeAdapterStatus('', 'charge.refunded', stripeEvent('charge.refunded', {}))).toBe('unknown')
     expect(mapStripeAdapterStatus('', 'payment_intent.succeeded', stripeEvent('payment_intent.succeeded', {}))).toBe('captured')
+  })
+})
+
+describe('resolveStripeRefundedTotal', () => {
+  const charge = { id: 'ch_1', amount: 10000, currency: 'usd', captured: true, refunded: false }
+  const usd = (amount: string) => ({ amount, currencyCode: 'USD', currencyDecimalPlaces: 2 })
+
+  it('returns the refunded part of a fully captured charge', () => {
+    expect(resolveStripeRefundedTotal('charge.refunded', { ...charge, amount_captured: 10000, amount_refunded: 3000 })).toEqual(usd('30'))
+  })
+
+  it('leaves out the uncaptured remainder that pre-Basil versions count as refunded', () => {
+    const partialCapture = { ...charge, amount_captured: 6000, amount_refunded: 5000 }
+    expect(resolveStripeRefundedTotal('charge.refunded', partialCapture, '2025-02-24.acacia')).toEqual(usd('10'))
+    expect(resolveStripeRefundedTotal('charge.refunded', partialCapture, '2025-03-31.basil')).toEqual(usd('50'))
+  })
+
+  it('uses the minor unit of the charge currency', () => {
+    expect(resolveStripeRefundedTotal('charge.refunded', { ...charge, currency: 'jpy', amount_captured: 10000, amount_refunded: 3000 }))
+      .toEqual({ amount: '3000', currencyCode: 'JPY', currencyDecimalPlaces: 0 })
+  })
+
+  it.each([
+    ['another event', 'payment_intent.succeeded', { ...charge, amount_captured: 10000, amount_refunded: 3000 }],
+    ['an unreadable partial capture', 'charge.refunded', { ...charge, amount_captured: 6000, amount_refunded: 5000 }],
+    ['a released authorization', 'charge.refunded', { ...charge, captured: false, amount_refunded: 10000 }],
+    ['a charge without a currency', 'charge.refunded', { ...charge, currency: undefined, amount_captured: 10000, amount_refunded: 3000 }],
+  ])('returns nothing for %s', (_case, eventType, data) => {
+    expect(resolveStripeRefundedTotal(eventType, data)).toBeUndefined()
   })
 })
