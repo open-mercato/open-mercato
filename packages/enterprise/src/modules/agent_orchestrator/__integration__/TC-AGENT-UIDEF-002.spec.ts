@@ -137,13 +137,14 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
         await firstToolCheckbox.click()
       }
 
-      // 5. Save draft -> redirects to /backend/agents/custom.<slug>/edit
+      // 5. Save draft -> promotes the URL to /backend/agents/custom.<slug>/edit in place, keeping the selected slot
       await page.getByTestId('save-draft-button').click()
       await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`), {
         timeout: 15_000,
       })
 
       // 5a. Stale optimistic-lock conflict surfaces banner, reloads concurrent edit, and successful retry clears banner
+      await page.getByTestId('agent-slot-identity').click()
       await expect(page.locator('#agent-def-label')).toHaveValue('E2E UI Agent', { timeout: 15_000 })
       const currentRes = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, {
         token: adminToken,
@@ -327,6 +328,62 @@ test('TC-AGENT-UIDEF-002: keeps constrained schemas JSON-only and preserves hidd
     expect(body?.draft.label).toBe('Only the label changed')
     expect(body?.draft.outcomeSchema).toEqual(outcomeSchema)
     expect(body?.draft.modelSettings).toEqual(modelSettings)
+  } finally {
+    await cleanupAgentDefinition(request, token, agentId)
+  }
+})
+
+test('TC-AGENT-UIDEF-002: saves attachment limits and shows the inline Save & Test result', async ({ page, request }) => {
+  const token = await getAuthToken(request, 'admin')
+  const probeRes = await apiRequest(request, 'GET', `${BASE_PATH}/catalog`, { token })
+  test.skip(probeRes.status() === 404, 'Enterprise agent_orchestrator authoring is disabled in this environment')
+  const slug = uniqueSlug('ui_save_test')
+  const agentId = `custom.${slug}`
+  const runId = '7d0f6f0e-3a53-4b52-9d0c-0c6a3f0f6b11'
+  const runRequests: unknown[] = []
+  try {
+    await login(page, 'admin')
+    // The model call is the only stubbed part, so the flow needs no LLM provider.
+    await page.route('**/api/agent_orchestrator/agents/*/run', async (route) => {
+      runRequests.push(route.request().postDataJSON())
+      await route.fulfill({ json: { kind: 'research', data: { summary: 'Inline result' }, runId, proposalId: null, integrity: null } })
+    })
+    await page.goto('/backend/agents/new', { waitUntil: 'domcontentloaded' })
+    await expect(page.getByTestId('agent-definition-editor')).toBeVisible({ timeout: 15_000 })
+    await page.locator('#agent-def-label').fill('Save and test agent')
+    await page.locator('#agent-def-slug').fill(slug)
+    await page.getByTestId('agent-slot-instructions').click()
+    await page.locator('#agent-def-instructions').fill('Return a structured summary.')
+
+    await page.getByTestId('agent-slot-output').click()
+    await page.getByTestId('visual-field-add').click()
+    await page.getByRole('textbox', { name: 'Field name', exact: true }).last().fill('')
+    await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
+    await page.getByTestId('agent-slot-attachments').click()
+    await page.getByTestId('agent-slot-output').click()
+    await expect(page.getByTestId('save-and-test-button')).toBeEnabled()
+
+    await page.getByTestId('agent-slot-attachments').click()
+    await page.getByTestId('attachment-media-pdf').click()
+    await page.locator('#agent-att-max-count').fill('2')
+    await page.locator('#agent-att-max-pdf').fill('1.5')
+
+    await page.getByTestId('save-and-test-button').click()
+    const result = page.getByTestId('inline-draft-test-result')
+    await expect(result).toContainText('Inline result', { timeout: 15_000 })
+    await expect(result.getByRole('link', { name: 'Trace' })).toHaveAttribute('href', `/backend/traces/${runId}`)
+    await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`))
+    expect(runRequests).toEqual([{ input: {}, lifecycle: 'draft' }])
+
+    const detail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
+    const body = await readJsonSafe<{ draft: Record<string, unknown> }>(detail)
+    expect(body?.draft).toMatchObject({
+      acceptedMediaTypes: ['pdf'],
+      attachmentLimits: { maxCount: 2, maxPdfBytes: 1.5 * 1024 * 1024 },
+    })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByTestId('agent-slot-attachments').click()
+    await expect(page.locator('#agent-att-max-pdf')).toHaveValue('1.5')
   } finally {
     await cleanupAgentDefinition(request, token, agentId)
   }

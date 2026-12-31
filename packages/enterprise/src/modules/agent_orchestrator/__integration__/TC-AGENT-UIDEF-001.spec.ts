@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { createFreshOrgActor, createMinimalRoleUser, createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import { createOrganizationFixture, createRoleFixture, createUserFixture, deleteOrganizationIfExists, deleteRoleIfExists, deleteUserIfExists, setRoleAclFeatures } from '@open-mercato/core/helpers/integration/authFixtures'
 import { redoByLogId, undoByToken } from '@open-mercato/core/helpers/integration/undoHarness'
+import { deleteAttachmentIfExists, uploadAttachmentFixture } from '@open-mercato/core/helpers/integration/attachmentsFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   AGENT_RUN_FEATURE,
@@ -277,6 +278,93 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
       expect(listAfterArchive?.items.some((i) => i.id === agentId)).toBe(false)
     } finally {
       await cleanupAgentDefinition(request, adminToken, agentId)
+    }
+  })
+
+  test('round-trips attachment settings and enforces them on draft and published runs without an LLM call', async ({ request }) => {
+    const adminToken = await getAuthToken(request, 'admin')
+    const slug = uniqueSlug('uidef_att')
+    const agentId = `custom.${slug}`
+    const agentPath = `${BASE_PATH}/${encodeURIComponent(agentId)}`
+    const settings = { acceptedMediaTypes: ['pdf'], attachmentLimits: { maxCount: 1, maxPdfBytes: 1024 } }
+    const fields = {
+      label: 'Attachment Agent',
+      description: 'Integration test agent',
+      agentType: 'researcher',
+      resultKind: 'research',
+      instructions: 'Summarize the attached document.',
+      tools: [],
+      skills: [],
+      outcomeSchema: VALID_RESEARCH_SCHEMA,
+    }
+    type Definition = { updatedAt: string; acceptedMediaTypes: string[] | null; attachmentLimits: Record<string, number> | null }
+    let textAttachmentId: string | null = null
+
+    const runWithFiles = async (attachmentIds: string[], lifecycle?: 'draft') => {
+      const response = await apiRequest(request, 'POST', `/api/agent_orchestrator/agents/${encodeURIComponent(agentId)}/run`, {
+        token: adminToken,
+        data: {
+          input: { __files: { attachments: attachmentIds.map((attachmentId) => ({ attachmentId })) } },
+          ...(lifecycle ? { lifecycle } : {}),
+        },
+      })
+      return { status: response.status(), code: (await readJsonSafe<{ code?: string }>(response))?.code }
+    }
+    const expectEnforced = async (lifecycle?: 'draft') => {
+      expect(await runWithFiles([randomUUID(), randomUUID()], lifecycle)).toEqual({
+        status: 422,
+        code: 'agent_attachment_limit_exceeded',
+      })
+      expect(await runWithFiles([textAttachmentId!], lifecycle)).toEqual({
+        status: 422,
+        code: 'agent_attachment_not_accepted',
+      })
+      expect(await runWithFiles([randomUUID()], lifecycle)).toEqual({ status: 404, code: 'agent_attachment_not_found' })
+    }
+
+    try {
+      const uploaded = await uploadAttachmentFixture(request, adminToken, {
+        entityId: 'attachments:library',
+        recordId: randomUUID(),
+        fileName: 'note.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from('Plain text is not accepted by this agent.', 'utf8'),
+      })
+      textAttachmentId = uploaded.id
+
+      const invalid = await apiRequest(request, 'POST', BASE_PATH, {
+        token: adminToken,
+        data: { ...fields, ...settings, slug, attachmentLimits: { maxCount: 0 } },
+      })
+      expect(invalid.status()).toBe(422)
+
+      const createRes = await apiRequest(request, 'POST', BASE_PATH, { token: adminToken, data: { ...fields, ...settings, slug } })
+      expect(createRes.status(), await createRes.text()).toBe(201)
+      const draftDetail = await readJsonSafe<{ draft: Definition }>(await apiRequest(request, 'GET', agentPath, { token: adminToken }))
+      expect(draftDetail?.draft).toMatchObject(settings)
+      await expectEnforced('draft')
+
+      const publishRes = await apiRequest(request, 'POST', `${agentPath}/publish`, {
+        token: adminToken,
+        headers: { [LOCK_HEADER]: draftDetail!.draft.updatedAt },
+      })
+      expect(publishRes.status(), await publishRes.text()).toBe(200)
+      const publishedDetail = await readJsonSafe<{ published: Definition }>(await apiRequest(request, 'GET', agentPath, { token: adminToken }))
+      expect(publishedDetail?.published).toMatchObject(settings)
+      await expectEnforced()
+
+      const clearRes = await apiRequest(request, 'PUT', agentPath, {
+        token: adminToken,
+        headers: { [LOCK_HEADER]: publishedDetail!.published.updatedAt },
+        data: { ...fields, acceptedMediaTypes: null, attachmentLimits: null },
+      })
+      expect(clearRes.status(), await clearRes.text()).toBe(200)
+      const clearedDetail = await readJsonSafe<{ draft: Definition }>(await apiRequest(request, 'GET', agentPath, { token: adminToken }))
+      expect(clearedDetail?.draft).toMatchObject({ acceptedMediaTypes: null, attachmentLimits: null })
+      expect(await runWithFiles([textAttachmentId], 'draft')).toEqual({ status: 422, code: 'agent_attachment_not_accepted' })
+    } finally {
+      await cleanupAgentDefinition(request, adminToken, agentId)
+      await deleteAttachmentIfExists(request, adminToken, textAttachmentId)
     }
   })
 
