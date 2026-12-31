@@ -16,6 +16,23 @@ import {
   ListObjectsV2Command,
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+<<<<<<< HEAD
+=======
+import {
+  StorageDriverError,
+  isStorageDriverError,
+  scrubStorageSecrets,
+  type StorageCapabilities,
+  type StorageDriverErrorCode,
+  type StorageDriverInstance,
+} from '@open-mercato/shared/lib/storage/storage-driver'
+import {
+  isAmbientAuthAllowed,
+  isBucketAllowedForOperatorCredentials,
+  isEndpointAllowedForOperatorCredentials,
+  readAllowedCredentialPrefixes,
+} from '@open-mercato/shared/lib/storage/storage-host'
+>>>>>>> c97ee4f9e0 (fix(storage_s3): restrict operator AWS identity and bucket overrides on partitions (#14414))
 import type {
   PrepareFilePayload,
   StorageDriver,
@@ -59,6 +76,123 @@ export type S3DriverConfig = {
   sessionToken?: string
   organizationId?: string | null
   tenantId?: string | null
+<<<<<<< HEAD
+=======
+  /** Explicit provenance for credential policy enforcement. */
+  credentialSource?: 'operator' | 'tenant_integration'
+  /** Optional operator-configured default bucket from deployment settings */
+  operatorDefaultBucket?: string
+  /** Optional operator-configured default endpoint from deployment settings */
+  operatorDefaultEndpoint?: string
+  /** Optional operator-configured bucket allowlist */
+  allowedBuckets?: readonly string[]
+  /** Optional env map override for credentialsEnvPrefix resolution */
+  env?: Record<string, string | undefined>
+}
+
+export const S3_STORAGE_PROVIDER_ID = 'open-mercato/s3' as const
+
+export const S3_STORAGE_CAPABILITIES: StorageCapabilities = Object.freeze({
+  streamingUpload: true,
+  streamingDownload: true,
+  conditionalCreateOnly: true,
+  signedUrls: true,
+  listObjects: true,
+  pendingUploadCleanup: true,
+})
+
+function mapS3Error(error: unknown, operation: 'read' | 'write'): unknown {
+  if (isStorageDriverError(error)) return error
+  if (!error || typeof error !== 'object') return error
+  const errObj = error as {
+    name?: unknown
+    code?: unknown
+    Code?: unknown
+    message?: unknown
+    $metadata?: { httpStatusCode?: number }
+  }
+  const name = typeof errObj.name === 'string' ? errObj.name : undefined
+  const awsCode = typeof errObj.Code === 'string'
+    ? errObj.Code
+    : (typeof errObj.code === 'string' ? errObj.code : undefined)
+  const status = errObj.$metadata?.httpStatusCode
+  const rawMessage = typeof errObj.message === 'string' && errObj.message.length > 0
+    ? errObj.message
+    : name ?? awsCode ?? 'S3 operation failed'
+
+  if (
+    operation === 'read' &&
+    (name === 'NoSuchKey' ||
+      name === 'NotFound' ||
+      awsCode === 'NoSuchKey' ||
+      awsCode === 'NotFound' ||
+      status === 404)
+  ) {
+    const mapped = new StorageDriverError('object_not_found', rawMessage, { cause: error })
+    if (name === 'NoSuchKey' || name === 'NotFound') {
+      mapped.name = name
+    }
+    if (awsCode) {
+      Object.defineProperty(mapped, 'Code', { value: awsCode, enumerable: true, configurable: true })
+    }
+    if (errObj.$metadata) {
+      Object.defineProperty(mapped, '$metadata', { value: errObj.$metadata, enumerable: true, configurable: true })
+    }
+    return mapped
+  }
+
+  if (
+    operation === 'write' &&
+    (name === 'PreconditionFailed' ||
+      name === 'ConditionalRequestConflict' ||
+      awsCode === 'PreconditionFailed' ||
+      awsCode === 'ConditionalRequestConflict' ||
+      status === 412)
+  ) {
+    const mapped = new StorageDriverError('object_already_exists', rawMessage, { cause: error })
+    if (name === 'PreconditionFailed' || name === 'ConditionalRequestConflict') {
+      mapped.name = name
+    }
+    if (awsCode) {
+      Object.defineProperty(mapped, 'Code', { value: awsCode, enumerable: true, configurable: true })
+    }
+    if (errObj.$metadata) {
+      Object.defineProperty(mapped, '$metadata', { value: errObj.$metadata, enumerable: true, configurable: true })
+    }
+    return mapped
+  }
+
+  return error
+}
+
+function classifyS3ProbeError(error: unknown, signal?: AbortSignal): StorageDriverErrorCode {
+  if (signal?.aborted) return 'timeout'
+  if (isStorageDriverError(error)) return error.code
+  const errObj = error && typeof error === 'object'
+    ? (error as { name?: unknown; code?: unknown; Code?: unknown; $metadata?: { httpStatusCode?: number } })
+    : null
+  const name = typeof errObj?.name === 'string' ? errObj.name : ''
+  const code = typeof errObj?.Code === 'string'
+    ? errObj.Code
+    : (typeof errObj?.code === 'string' ? errObj.code : '')
+  const status = errObj?.$metadata?.httpStatusCode
+  if (name === 'AbortError' || name === 'TimeoutError' || code === 'TimeoutError') return 'timeout'
+  if (
+    status === 401 ||
+    name === 'InvalidAccessKeyId' ||
+    name === 'SignatureDoesNotMatch' ||
+    name === 'ExpiredToken' ||
+    name === 'CredentialsProviderError' ||
+    code === 'InvalidAccessKeyId' ||
+    code === 'SignatureDoesNotMatch'
+  ) {
+    return 'auth_failed'
+  }
+  if (status === 403 || name === 'AccessDenied' || name === 'Forbidden' || code === 'AccessDenied') {
+    return 'permission_denied'
+  }
+  return 'probe_failed'
+>>>>>>> c97ee4f9e0 (fix(storage_s3): restrict operator AWS identity and bucket overrides on partitions (#14414))
 }
 
 function sanitizeFileName(fileName: string): string {
@@ -118,13 +252,27 @@ export class S3StorageDriver implements StorageDriver {
 
   constructor(config: Record<string, unknown>) {
     const cfg = config as S3DriverConfig
+<<<<<<< HEAD
     this.bucket = cfg.bucket
+=======
+    const hasOwn = (key: keyof S3DriverConfig): boolean =>
+      Object.prototype.hasOwnProperty.call(cfg, key)
+    const ownEnv = hasOwn('env') ? cfg.env : undefined
+    const ownCredentialSource = hasOwn('credentialSource') ? cfg.credentialSource : undefined
+    const ownOperatorDefaultBucket = hasOwn('operatorDefaultBucket') ? cfg.operatorDefaultBucket : undefined
+    const ownOperatorDefaultEndpoint = hasOwn('operatorDefaultEndpoint') ? cfg.operatorDefaultEndpoint : undefined
+    const ownAllowedBuckets = hasOwn('allowedBuckets') ? cfg.allowedBuckets : undefined
+
+    const env = ownEnv ?? process.env
+    this.bucket = typeof cfg.bucket === 'string' ? cfg.bucket.trim() : cfg.bucket
+>>>>>>> c97ee4f9e0 (fix(storage_s3): restrict operator AWS identity and bucket overrides on partitions (#14414))
     this.endpoint = cfg.endpoint
     this.pathPrefix = cfg.pathPrefix ?? ''
     this.scope = cfg.organizationId && cfg.tenantId
       ? { organizationId: cfg.organizationId, tenantId: cfg.tenantId }
       : null
 
+<<<<<<< HEAD
     const authMode = cfg.authMode
     const shouldUseAccessKeys =
       authMode === 'access_keys'
@@ -142,13 +290,134 @@ export class S3StorageDriver implements StorageDriver {
         const sessionToken = process.env[`${prefix}_SESSION_TOKEN`]
         if (accessKeyId && secretAccessKey) {
           credentials = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }
+=======
+    const isScoped = Boolean(cfg.organizationId || cfg.tenantId)
+    const isOperatorAuthorized = ownCredentialSource === 'operator'
+
+    if (ownCredentialSource === 'tenant_integration') {
+      if (
+        cfg.credentialsEnvPrefix !== undefined
+        || cfg.authMode === 'ambient'
+        || !tenantS3AuthenticationSchema.safeParse(cfg).success
+      ) {
+        throw new Error('[internal] Tenant S3 storage requires explicit access keys')
+      }
+    }
+
+    const authMode = typeof cfg.authMode === 'string' ? cfg.authMode.trim() : undefined
+    const credentialsEnvPrefix =
+      typeof cfg.credentialsEnvPrefix === 'string' && cfg.credentialsEnvPrefix.trim().length > 0
+        ? cfg.credentialsEnvPrefix.trim()
+        : undefined
+    const directAccessKeyId =
+      typeof cfg.accessKeyId === 'string' && cfg.accessKeyId.trim().length > 0
+        ? cfg.accessKeyId
+        : undefined
+    const directSecretAccessKey =
+      typeof cfg.secretAccessKey === 'string' && cfg.secretAccessKey.trim().length > 0
+        ? cfg.secretAccessKey
+        : undefined
+    const directSessionToken =
+      typeof cfg.sessionToken === 'string' && cfg.sessionToken.trim().length > 0
+        ? cfg.sessionToken
+        : undefined
+
+    const bucketPolicyOptions = {
+      defaultBucket: ownOperatorDefaultBucket,
+      allowedBuckets: ownAllowedBuckets,
+    }
+    const endpointPolicyOptions = {
+      defaultEndpoint: ownOperatorDefaultEndpoint,
+    }
+
+    let credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } | undefined
+
+    if (authMode === 'ambient') {
+      if (isScoped && !isOperatorAuthorized) {
+        if (!isAmbientAuthAllowed('s3', env)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] Ambient AWS credentials are not allowed for scoped S3 storage',
+          )
+>>>>>>> c97ee4f9e0 (fix(storage_s3): restrict operator AWS identity and bucket overrides on partitions (#14414))
         }
-      } else if (cfg.accessKeyId && cfg.secretAccessKey) {
-        credentials = {
-          accessKeyId: cfg.accessKeyId,
-          secretAccessKey: cfg.secretAccessKey,
-          ...(cfg.sessionToken ? { sessionToken: cfg.sessionToken } : {}),
+        if (!this.bucket || !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 bucket is not allowed with operator credentials',
+          )
         }
+        if (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
+          )
+        }
+      }
+    } else if (credentialsEnvPrefix) {
+      if (isScoped && !isOperatorAuthorized) {
+        if (!readAllowedCredentialPrefixes('s3', env).includes(credentialsEnvPrefix)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 credentialsEnvPrefix requires superadmin privileges or an operator-declared allowlist',
+          )
+        }
+        if (!this.bucket || !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 bucket is not allowed with operator credentials',
+          )
+        }
+        if (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions)) {
+          throw new StorageDriverError(
+            'permission_denied',
+            '[internal] S3 endpoint override is not allowed with operator credentials',
+          )
+        }
+      }
+      const accessKeyId = env[`${credentialsEnvPrefix}_ACCESS_KEY_ID`]?.trim()
+      const secretAccessKey = env[`${credentialsEnvPrefix}_SECRET_ACCESS_KEY`]?.trim()
+      const sessionToken = env[`${credentialsEnvPrefix}_SESSION_TOKEN`]?.trim()
+      if (!accessKeyId || !secretAccessKey) {
+        throw new StorageDriverError(
+          'invalid_config',
+          '[internal] S3 credentialsEnvPrefix requires configured access key environment variables',
+        )
+      }
+      credentials = { accessKeyId, secretAccessKey, ...(sessionToken ? { sessionToken } : {}) }
+    } else if (cfg.accessKeyId !== undefined || cfg.secretAccessKey !== undefined) {
+      if (!directAccessKeyId || !directSecretAccessKey) {
+        throw new StorageDriverError(
+          'invalid_config',
+          '[internal] S3 requires both non-blank accessKeyId and secretAccessKey',
+        )
+      }
+      credentials = {
+        accessKeyId: directAccessKeyId,
+        secretAccessKey: directSecretAccessKey,
+        ...(directSessionToken ? { sessionToken: directSessionToken } : {}),
+      }
+    } else if (authMode === 'access_keys') {
+      throw new StorageDriverError(
+        'invalid_config',
+        '[internal] S3 access_keys mode requires explicit accessKeyId and secretAccessKey',
+      )
+    } else if (authMode) {
+      throw new StorageDriverError(
+        'invalid_config',
+        '[internal] Unsupported S3 authMode',
+      )
+    } else if (isScoped && !isOperatorAuthorized) {
+      if (
+        !isAmbientAuthAllowed('s3', env) ||
+        !this.bucket ||
+        !isBucketAllowedForOperatorCredentials('s3', this.bucket, env, bucketPolicyOptions) ||
+        (cfg.endpoint && !isEndpointAllowedForOperatorCredentials('s3', cfg.endpoint, env, endpointPolicyOptions))
+      ) {
+        throw new StorageDriverError(
+          'permission_denied',
+          '[internal] Scoped S3 storage requires explicit access keys and cannot use the default AWS credential chain',
+        )
       }
     }
 

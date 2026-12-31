@@ -7,6 +7,9 @@ afterEach(() => {
   else process.env.OM_STORAGE_S3_ALLOW_INTERNAL_ENDPOINTS = previousInternal
   delete process.env.OM_TEST_STORAGE_ACCESS_KEY_ID
   delete process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY
+  delete process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES
+  delete process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH
+  delete process.env.OM_STORAGE_S3_ALLOWED_BUCKETS
 })
 
 it.each([
@@ -54,3 +57,124 @@ it('supports configured environment credentials without copying them', () => {
     bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE',
   } })).toBe(true)
 })
+<<<<<<< HEAD
+=======
+
+it('rejects unallowlisted scoped ambient auth, omitted keys, and credentialsEnvPrefix unless operator-authorized or allowlisted', () => {
+  process.env.OM_TEST_STORAGE_ACCESS_KEY_ID = 'test-key'
+  process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY = 'test-secret'
+  const scope = { tenantId: 'tenant', organizationId: 'organization' }
+
+  // Rejected without operator credentialSource or explicit allowlists
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', authMode: 'ambient', ...scope },
+  })).toBe(false)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', ...scope },
+  })).toBe(false)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
+  })).toBe(false)
+
+  // Accepted with explicit operator provenance
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', ...scope, credentialSource: 'operator' },
+  })).toBe(true)
+
+  // Accepted when operator allowlists prefix/ambient + bucket
+  process.env.OM_STORAGE_S3_ALLOWED_CREDENTIAL_PREFIXES = 'OM_TEST_STORAGE'
+  process.env.OM_STORAGE_S3_ALLOW_AMBIENT_AUTH = 'true'
+  process.env.OM_STORAGE_S3_ALLOWED_BUCKETS = 'example'
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', authMode: 'ambient', ...scope },
+  })).toBe(true)
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'example', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
+  })).toBe(true)
+
+  // Unallowlisted bucket is still rejected
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: { bucket: 'other-bucket', credentialsEnvPrefix: 'OM_TEST_STORAGE', ...scope },
+  })).toBe(false)
+
+  // Attacker endpoint override is rejected under operator credentials unless matching operatorDefaultEndpoint
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    config: {
+      bucket: 'example',
+      endpoint: 'https://attacker.example.com',
+      credentialsEnvPrefix: 'OM_TEST_STORAGE',
+      ...scope,
+    },
+  })).toBe(false)
+
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    scope,
+    operatorDefaultEndpoint: 'https://s3-operator.example.com',
+    config: {
+      bucket: 'example',
+      endpoint: 'https://s3-operator.example.com/',
+      credentialsEnvPrefix: 'OM_TEST_STORAGE',
+      ...scope,
+    },
+  })).toBe(true)
+
+  // Whitespace-only direct keys fail validation
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    config: { bucket: 'example', accessKeyId: '   ', secretAccessKey: 'test-secret' },
+  })).toBe(false)
+})
+
+it.each([
+  { bucket: 'example', credentialSource: 'tenant_integration' },
+  { bucket: 'example', credentialSource: 'tenant_integration', authMode: 'ambient' },
+  { bucket: 'example', credentialSource: 'tenant_integration', credentialsEnvPrefix: 'OM_TEST_STORAGE' },
+  { bucket: 'example', credentialSource: 'tenant_integration', accessKeyId: '   ', secretAccessKey: 'test-secret' },
+  { bucket: 'example', credentialSource: 'tenant_integration', accessKeyId: 'test-key', secretAccessKey: '   ' },
+])('rejects invalid tenant_integration configurations: %j', (config) => {
+  process.env.OM_TEST_STORAGE_ACCESS_KEY_ID = 'test-key'
+  process.env.OM_TEST_STORAGE_SECRET_ACCESS_KEY = 'test-secret'
+  expect(validateS3StorageConfiguration({ driverKey: 's3', stage: 'resolved', config })).toBe(false)
+})
+
+it('accepts valid tenant_integration configurations with explicit nonblank keys', () => {
+  expect(validateS3StorageConfiguration({
+    driverKey: 's3',
+    stage: 'resolved',
+    config: {
+      bucket: 'example',
+      credentialSource: 'tenant_integration',
+      authMode: 'access_keys',
+      accessKeyId: 'tenant-key',
+      secretAccessKey: 'tenant-secret',
+    },
+  })).toBe(true)
+})
+>>>>>>> c97ee4f9e0 (fix(storage_s3): restrict operator AWS identity and bucket overrides on partitions (#14414))
