@@ -11,10 +11,10 @@ import {
   serializeMoney,
   sumMoney,
 } from '@open-mercato/shared/lib/money'
-import { E } from '#generated/entities.ids.generated'
-import { roundMinutes } from '../time-tracking/rounding'
-import { formatTaskReference } from '../timesheets-tasks/taskReference'
-import { REPORT_REFERENCE_PREFIX } from '../timesheets-reports/reportReference'
+import { E } from '@open-mercato/core/generated/entities.ids.generated'
+import { roundMinutes } from '@open-mercato/core/modules/staff/lib/time-tracking/rounding'
+import { formatTaskReference } from '@open-mercato/core/modules/staff/lib/timesheets-tasks/taskReference'
+import { REPORT_REFERENCE_PREFIX } from '@open-mercato/core/modules/staff/lib/timesheets-reports/reportReference'
 import type {
   StaffLeaveRequestStatus,
   StaffSupportPortalStatus,
@@ -22,7 +22,7 @@ import type {
   StaffTimeReportNonBillableMode,
   StaffTimeReportPeriodKind,
   StaffTimeReportStatus,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/staff/data/entities'
 import {
   ACTIVITY_OUTCOMES,
   CITIES,

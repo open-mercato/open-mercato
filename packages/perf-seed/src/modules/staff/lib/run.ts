@@ -39,7 +39,7 @@ import {
   type SeedScope,
   type SqlRow,
 } from '@open-mercato/shared/lib/perfSeed'
-import { E } from '#generated/entities.ids.generated'
+import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import { buildStaffCatalog, buildStaffManifest } from './catalog'
 import {
   buildEntryBatch,

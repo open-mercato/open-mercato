@@ -2,7 +2,7 @@
 
 ## TLDR
 
-`mercato staff seed-perf` creates repeatable staff teams, members, projects, tasks, leave, time entries and reports in a dedicated performance-test tenant/organization. This records the additive implementation in PR #14474.
+`yarn perf:seed staff` creates repeatable staff teams, members, projects, tasks, leave, time entries and reports in a dedicated performance-test tenant/organization. This records the additive implementation in PR #14474.
 
 ## Overview and Problem Statement
 
@@ -10,7 +10,7 @@ Example seeds are too small and unstable for repeatable load measurements. The f
 
 ## Proposed Solution and Architecture
 
-The module-local CLI delegates to `packages/core/src/modules/staff/lib/perfSeed/`, reusing `@open-mercato/shared/lib/perfSeed` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: standalone synthetic customer/portal identifiers; `--link-existing` is rejected.
+The module-local CLI delegates to `packages/perf-seed/src/modules/staff/lib/`, reusing `@open-mercato/shared/lib/perfSeed` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: standalone synthetic customer/portal identifiers; `--link-existing` is rejected.
 
 Task assignees and time-entry members come from the project membership cohort. Support subjects cover the full five-subject pool. Draft reports have null monetary totals and no report-entry locks.
 
@@ -20,7 +20,7 @@ Writes 25 staff tables plus existing custom-field values; introduces no entity, 
 
 ## API Contracts
 
-The additive command is `mercato staff seed-perf --tenant <uuid> --org <uuid> --tier <XS|S|M|L>`. Common options include `--profile perf-v1`, `--seed`, `--anchor YYYY-MM-DD`, `--scale`, `--batch`, `--owners-file`, `--out-dir`, `--dry-run`, `--resume` and `--allow-non-empty`. Module-specific linking options are described above. Existing parser validation and shared exit codes remain authoritative.
+The additive command is `yarn perf:seed staff --tenant <uuid> --org <uuid> --tier <XS|S|M|L>`. Common options include `--profile perf-v1`, `--seed`, `--anchor YYYY-MM-DD`, `--scale`, `--batch`, `--owners-file`, `--out-dir`, `--dry-run`, `--resume` and `--allow-non-empty`. Module-specific linking options are described above. Existing parser validation and shared exit codes remain authoritative.
 
 The output directory contains `seed-state.json`, `manifest.json` and `catalog.json`. Batch inserts commit before checkpoint advancement and replay deterministic IDs on resume. Resume requires compatible identity and input checksums. `--dry-run` previews generated counts without a container or database write. No HTTP route or UI screen is added.
 
@@ -48,3 +48,9 @@ The command, pure generator, guarded runner, verification/catalog artifacts, uni
 ## Changelog
 
 - 2026-12-28: Recorded the implemented additive command, isolation/encryption/financial safeguards, resume behavior and integration coverage during PR review; documented the review fixes.
+
+## Migration & Backward Compatibility (move to perf-seed)
+
+The seeder moved from `core` to the private `@open-mercato/perf-seed` package and `mercato staff seed-perf` was
+removed without a deprecation bridge: it never shipped in a tagged release or a published npm build.
+Maintainer-approved exception to `BACKWARD_COMPATIBILITY.md` category 13.

@@ -44,3 +44,20 @@ yarn mercato query_index reindex --tenant <tenant-uuid> --force
 ## sales
 
 - `yarn perf:seed sales` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `@open-mercato/shared/lib/perfSeed`, optional `--link-existing` with `--customers-catalog` / `--catalog-catalog`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).
+
+## staff
+
+Generate deterministic standalone `perf-v1` datasets (`XS`/`S`/`M`/`L`) covering teams, roles, members, addresses, job histories, comments, activities, encrypted leave requests, custom fields, time-tracking projects/statuses/tasks/support tickets (with encrypted `customer_request_snapshot` JSONB), entries/segments/tags, and draft/closed billing reports:
+
+```bash
+yarn perf:seed staff --tenant <tenantId> --org <organizationId> --tier XS --dry-run
+yarn perf:seed staff --tenant <tenantId> --org <organizationId> --tier XS [--owners-file owners.json] [--scale 0.1] [--out-dir .mercato/perf-seed/staff/XS]
+yarn perf:seed staff --tenant <tenantId> --org <organizationId> --tier XS --resume
+```
+
+After seeding, rebuild search and query indexes so `$ilike` filters and global search see the inserted rows:
+
+```bash
+yarn mercato search reindex --tenant <tenantId> --org <organizationId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```

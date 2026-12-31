@@ -15,7 +15,7 @@ import {
   type SqlRow,
   type TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
-import { E } from '#generated/entities.ids.generated'
+import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import {
   StaffLeaveRequest,
   StaffSupportTicket,
@@ -24,7 +24,7 @@ import {
   StaffTimeProject,
   StaffTimeReport,
   StaffTimeTask,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/staff/data/entities'
 import {
   buildEntryBatch,
   buildMemberBatch,

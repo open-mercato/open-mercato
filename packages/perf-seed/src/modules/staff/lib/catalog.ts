@@ -7,7 +7,7 @@ import type {
   StaffLeaveRequestStatus,
   StaffTimeProjectStatus,
   StaffTimeReportStatus,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/staff/data/entities'
 import {
   planTask,
   planTeamMember,

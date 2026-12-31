@@ -6,7 +6,7 @@ import {
   type TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { E } from '#generated/entities.ids.generated'
+import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import { buildMemberBatch, buildTaskBatch, customFieldRowId } from '../generator'
 import { resolveScaledCounts, STAFF_PERF_PROFILE_V1, STAFF_PERF_SUITE } from '../profile'
 import { buildStaffSetupBundle, defaultStaffSeedDictionaries } from '../setup'

@@ -1,7 +1,7 @@
 import type { PerfTier } from '@open-mercato/shared/lib/perfSeed'
-import { PROJECT_COLOR_KEYS, type ProjectColorKey } from '../timesheets-ui/colors'
-import { BUILT_IN_TIME_ENTRY_SOURCE_IDS, type BuiltInTimeEntrySource } from '../time-tracking/timeEntrySources'
-import { BUILT_IN_REPORT_GROUPING_IDS, type BuiltInReportGrouping } from '../timesheets-reports/reportGroupings'
+import { PROJECT_COLOR_KEYS, type ProjectColorKey } from '@open-mercato/core/modules/staff/lib/timesheets-ui/colors'
+import { BUILT_IN_TIME_ENTRY_SOURCE_IDS, type BuiltInTimeEntrySource } from '@open-mercato/core/modules/staff/lib/time-tracking/timeEntrySources'
+import { BUILT_IN_REPORT_GROUPING_IDS, type BuiltInReportGrouping } from '@open-mercato/core/modules/staff/lib/timesheets-reports/reportGroupings'
 import type {
   StaffLeaveRequestStatus,
   StaffSupportPortalStatus,
@@ -10,7 +10,7 @@ import type {
   StaffTimeReportNonBillableMode,
   StaffTimeReportPeriodKind,
   StaffTimeReportStatus,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/staff/data/entities'
 
 export const STAFF_PERF_SUITE = 'staff' as const
 export const STAFF_PERF_PROFILES = ['perf-v1'] as const

@@ -25,6 +25,13 @@ const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js')
 const appDir = path.join(repoRoot, 'apps', 'mercato')
 
+const seedCli = path.join(repoRoot, 'packages', 'perf-seed', 'src', 'cli.ts')
+
+function nodeArgs(args: string[]): string[] {
+  const [suite, command, ...rest] = args
+  return command === 'seed-perf' ? ['--import', 'tsx', seedCli, suite, ...rest] : [cliBin, ...args]
+}
+
 const ENCRYPTION_ENV = {
   TENANT_DATA_ENCRYPTION: 'yes',
   ALLOW_DERIVED_KMS_FALLBACK: 'true',
@@ -43,7 +50,7 @@ if (inspectTenantEncryptionSecret(effectiveCliEnv) !== 'ok') {
 }
 
 function runMercato(args: string[]): string {
-  return execFileSync(process.execPath, [cliBin, ...args], {
+  return execFileSync(process.execPath, nodeArgs(args), {
     cwd: appDir,
     encoding: 'utf8',
     timeout: 90_000,
@@ -94,7 +101,7 @@ test('TC-STAFF-SEED-PERF-001: staff seed-perf validates tenant scope, encrypts t
     ]
 
     const runRejected = (args: string[]) =>
-      spawnSync(process.execPath, [cliBin, ...args], {
+      spawnSync(process.execPath, nodeArgs(args), {
         cwd: appDir,
         encoding: 'utf8',
         env: cliEnv,

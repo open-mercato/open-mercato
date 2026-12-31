@@ -7,18 +7,18 @@ import { ensureCustomFieldDefinitions } from '@open-mercato/core/modules/entitie
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { multiplyMoney, restoreMoney, serializeMoney } from '@open-mercato/shared/lib/money'
 import { seedRecordId, type SeedScope, type SqlRow } from '@open-mercato/shared/lib/perfSeed'
-import { E } from '#generated/entities.ids.generated'
-import { StaffSupportRoutingRule } from '../../data/entities'
+import { E } from '@open-mercato/core/generated/entities.ids.generated'
+import { StaffSupportRoutingRule } from '@open-mercato/core/modules/staff/data/entities'
 import {
   STAFF_TEAM_MEMBER_ACTIVITY_CUSTOM_FIELD_SETS,
   STAFF_TEAM_MEMBER_CUSTOM_FIELD_SETS,
   STAFF_TEAM_MEMBER_FIELDSETS,
-} from '../customFields'
-import { isStaffOptionalPeerEnabled } from '../optionalModules'
-import { seedStaffActivityTypes, seedStaffAddressTypes } from '../seeds'
-import { seedSupportTicketCategories, SUPPORT_TICKET_CATEGORY_DICTIONARY_KEY } from '../support/dictionaries'
-import { DEFAULT_TASK_STATUS_TEMPLATE } from '../timesheets-tasks/defaultStatusTemplate'
-import { STATUS_POSITION_GAP } from '../timesheets-tasks/statusPositions'
+} from '@open-mercato/core/modules/staff/lib/customFields'
+import { isStaffOptionalPeerEnabled } from '@open-mercato/core/modules/staff/lib/optionalModules'
+import { seedStaffActivityTypes, seedStaffAddressTypes } from '@open-mercato/core/modules/staff/lib/seeds'
+import { seedSupportTicketCategories, SUPPORT_TICKET_CATEGORY_DICTIONARY_KEY } from '@open-mercato/core/modules/staff/lib/support/dictionaries'
+import { DEFAULT_TASK_STATUS_TEMPLATE } from '@open-mercato/core/modules/staff/lib/timesheets-tasks/defaultStatusTemplate'
+import { STATUS_POSITION_GAP } from '@open-mercato/core/modules/staff/lib/timesheets-tasks/statusPositions'
 import {
   CUSTOMER_ACCOUNT_NAMES,
   DEFAULT_ACTIVITY_TYPES,

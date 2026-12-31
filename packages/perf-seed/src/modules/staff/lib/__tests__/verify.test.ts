@@ -28,7 +28,7 @@ import {
   StaffTimeProject,
   StaffTimeReport,
   StaffTimeTask,
-} from '../../../data/entities'
+} from '@open-mercato/core/modules/staff/data/entities'
 import { buildEntryBatch, buildMemberBatch, buildReportBatch, buildTaskBatch } from '../generator'
 import { resolveScaledCounts, STAFF_PERF_PROFILE_V1, STAFF_PERF_SUITE } from '../profile'
 import { buildStaffSetupBundle, defaultStaffSeedDictionaries } from '../setup'

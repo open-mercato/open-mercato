@@ -75,7 +75,7 @@ describe('staff perfSeed options', () => {
   })
 
   it('exposes formatted staff CLI usage', () => {
-    expect(STAFF_SEED_PERF_USAGE).toContain('mercato staff seed-perf')
+    expect(STAFF_SEED_PERF_USAGE).toContain('yarn perf:seed staff')
     expect(STAFF_SEED_PERF_USAGE).toContain('[--owners-file <path>]')
     expect(STAFF_SEED_PERF_USAGE).toContain('--profile perf-v1')
     expect(STAFF_SEED_PERF_USAGE).not.toContain('--link-existing')
