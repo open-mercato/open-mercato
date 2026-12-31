@@ -1,6 +1,9 @@
 /** @jest-environment node */
 
+import type { EntityManager } from '@mikro-orm/postgresql'
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import type { CrudEmitContext } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
 import {
   InventoryBalance,
@@ -168,7 +171,7 @@ function createHarness(options: {
         throw new Error(`unexpected resolve: ${name}`)
       },
     },
-  } as any
+  } as unknown as CommandRuntimeContext
 
   return { em, ctx, dataEngine, markedChanges, callOrder, lots }
 }
@@ -314,7 +317,7 @@ describe('WMS inventory receive — lot query-index side effects (#15157)', () =
   it('emits lot created side effect exactly once when ASN multi-serial receipt creates a shared lot in one transaction', async () => {
     const harness = createHarness()
 
-    const first = await applyInventoryReceiveInTransaction(harness.em as any, harness.ctx, {
+    const first = await applyInventoryReceiveInTransaction(harness.em as unknown as EntityManager, harness.ctx, {
       tenantId: TENANT,
       organizationId: ORG,
       warehouseId: WAREHOUSE_ID,
@@ -327,7 +330,7 @@ describe('WMS inventory receive — lot query-index side effects (#15157)', () =
       referenceId: 'asn-attempt-1:SN-001',
       performedBy: USER_ID,
     })
-    const second = await applyInventoryReceiveInTransaction(harness.em as any, harness.ctx, {
+    const second = await applyInventoryReceiveInTransaction(harness.em as unknown as EntityManager, harness.ctx, {
       tenantId: TENANT,
       organizationId: ORG,
       warehouseId: WAREHOUSE_ID,
@@ -354,13 +357,16 @@ describe('WMS inventory receive — lot query-index side effects (#15157)', () =
   })
 
   it('includes WMS_INVENTORY_LOT_RESOURCE in receive cacheAliases and builds the canonical lot event payload', async () => {
+    type BuildLogArgs = Parameters<NonNullable<CommandHandler['buildLog']>>[0]
+    type LogWithCacheAliases = { context?: { cacheAliases?: string[] } } | null | undefined
+
     const receiveHandler = commandRegistry.get('wms.inventory.receive')!
     const receiveLog = (await receiveHandler.buildLog?.({
       input: { tenantId: TENANT, organizationId: ORG, warehouseId: WAREHOUSE_ID, catalogVariantId: VARIANT_ID },
       result: { movementId: 'mov-1' },
-      ctx: { auth: { tenantId: TENANT, orgId: ORG } } as any,
+      ctx: { auth: { tenantId: TENANT, orgId: ORG } } as unknown as CommandRuntimeContext,
       snapshots: {},
-    } as any)) as any
+    } as unknown as BuildLogArgs)) as LogWithCacheAliases
 
     expect(receiveLog?.context?.cacheAliases).toEqual(
       expect.arrayContaining(['wms.inventoryBalance', 'wms.inventoryLot']),
@@ -370,19 +376,20 @@ describe('WMS inventory receive — lot query-index side effects (#15157)', () =
     const asnLog = (await asnReceiveHandler.buildLog?.({
       input: { tenantId: TENANT, organizationId: ORG, asnId: 'asn-1', lineId: 'line-1' },
       result: { asnId: 'asn-1', lineId: 'line-1', movementIds: ['mov-1'], putawayTaskIds: [] },
-      ctx: { auth: { tenantId: TENANT, orgId: ORG } } as any,
+      ctx: { auth: { tenantId: TENANT, orgId: ORG } } as unknown as CommandRuntimeContext,
       snapshots: {},
-    } as any)) as any
+    } as unknown as BuildLogArgs)) as LogWithCacheAliases
 
     expect(asnLog?.context?.cacheAliases).toEqual(
       expect.arrayContaining(['wms.inventoryBalance', 'wms.receivingLine', 'wms.inventoryLot']),
     )
 
-    const builtPayload = inventoryLotCrudEvents.buildPayload?.({
+    const emitCtx: CrudEmitContext<InventoryLot> = {
       action: 'created',
       entity: {} as InventoryLot,
       identifiers: { id: EXISTING_LOT_ID, organizationId: ORG, tenantId: TENANT },
-    } as any)
+    }
+    const builtPayload = inventoryLotCrudEvents.buildPayload?.(emitCtx)
     expect(builtPayload).toEqual({
       id: EXISTING_LOT_ID,
       lotId: EXISTING_LOT_ID,

@@ -17,8 +17,6 @@ import { expectOperation, undoByToken, undoTestsDisabled } from '@open-mercato/c
 import {
   createCrudFixture,
   ensureRoleFeatures,
-  fetchBalancesAtLocation,
-  fetchReservations,
   postAction,
   toNumber,
 } from './helpers/wmsFixtures'
@@ -68,6 +66,47 @@ async function searchLots(
   return body?.items ?? []
 }
 
+type BalanceCleanupItem = {
+  warehouse_id?: string | null
+  catalog_variant_id?: string | null
+  lot_id?: string | null
+  serial_number?: string | null
+  quantity_on_hand?: string | number | null
+}
+
+async function releaseWarehouseReservationsBestEffort(
+  request: APIRequestContext,
+  token: string,
+  scopeIds: { organizationId: string; tenantId: string },
+  warehouseId: string,
+): Promise<void> {
+  try {
+    const query = new URLSearchParams({ warehouseId, status: 'active', page: '1', pageSize: '100' })
+    const res = await apiRequest(request, 'GET', `/api/wms/inventory/reservations?${query}`, { token })
+    if (!res.ok()) return
+    const body = await readJsonSafe<{ items?: Array<{ id?: string }> }>(res)
+    for (const item of body?.items ?? []) {
+      if (!item.id) continue
+      try {
+        await apiRequest(request, 'POST', '/api/wms/inventory/release', {
+          token,
+          data: {
+            ...scopeIds,
+            reservationId: item.id,
+            reason: 'TC-WMS-15157 cleanup',
+          },
+        })
+      } catch (cleanupErr) {
+        // Best-effort teardown: do not mask test assertions or skip remaining reservations
+        void cleanupErr
+      }
+    }
+  } catch (cleanupErr) {
+    // Best-effort teardown: do not mask test assertions
+    void cleanupErr
+  }
+}
+
 async function zeroLocationBalancesAndCollectLotIds(
   request: APIRequestContext,
   token: string,
@@ -77,9 +116,18 @@ async function zeroLocationBalancesAndCollectLotIds(
   locationId: string,
 ): Promise<string[]> {
   const discoveredLotIds = new Set<string>()
-  const balances = (await fetchBalancesAtLocation(request, token, locationId)) as Array<
-    Awaited<ReturnType<typeof fetchBalancesAtLocation>>[number] & { lot_id?: string | null }
-  >
+  let balances: BalanceCleanupItem[] = []
+  try {
+    const params = new URLSearchParams({ locationId, page: '1', pageSize: '100' })
+    const response = await apiRequest(request, 'GET', `/api/wms/inventory/balances?${params}`, { token })
+    if (!response.ok()) return []
+    const body = await readJsonSafe<{ items?: BalanceCleanupItem[] }>(response)
+    balances = body?.items ?? []
+  } catch (cleanupErr) {
+    // Best-effort teardown: return empty list rather than masking test failures
+    void cleanupErr
+    return []
+  }
   for (const balance of balances) {
     if (balance.warehouse_id !== warehouseId) continue
     const balanceLotId = typeof balance.lot_id === 'string' && balance.lot_id.length > 0 ? balance.lot_id : null
@@ -88,22 +136,27 @@ async function zeroLocationBalancesAndCollectLotIds(
     }
     const onHand = toNumber(balance.quantity_on_hand)
     if (onHand <= 0 || !balance.catalog_variant_id) continue
-    await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
-      token,
-      data: {
-        ...scopeIds,
-        warehouseId,
-        locationId,
-        catalogVariantId: balance.catalog_variant_id,
-        ...(balanceLotId ? { lotId: balanceLotId } : {}),
-        ...(balance.serial_number ? { serialNumber: balance.serial_number } : {}),
-        delta: -onHand,
-        reason: 'TC-WMS-15157 zero stock for cleanup',
-        referenceType: 'manual',
-        referenceId: randomUUID(),
-        performedBy: userId,
-      },
-    })
+    try {
+      await apiRequest(request, 'POST', '/api/wms/inventory/adjust', {
+        token,
+        data: {
+          ...scopeIds,
+          warehouseId,
+          locationId,
+          catalogVariantId: balance.catalog_variant_id,
+          ...(balanceLotId ? { lotId: balanceLotId } : {}),
+          ...(balance.serial_number ? { serialNumber: balance.serial_number } : {}),
+          delta: -onHand,
+          reason: 'TC-WMS-15157 zero stock for cleanup',
+          referenceType: 'manual',
+          referenceId: randomUUID(),
+          performedBy: userId,
+        },
+      })
+    } catch (cleanupErr) {
+      // Best-effort teardown: continue zeroing remaining balances and return collected lot ids
+      void cleanupErr
+    }
   }
   return Array.from(discoveredLotIds)
 }
@@ -130,7 +183,7 @@ test.describe('TC-WMS-15157: WMS lot query-index sync across receive and lot CRU
       superadminToken,
       scope.tenantId,
       'admin',
-      [...WMS_INVENTORY_CONSOLE_ROW_ACTION_FEATURES],
+      [...WMS_INVENTORY_CONSOLE_ROW_ACTION_FEATURES, 'wms.receive_inventory'],
     )
 
     let productId: string | null = null
@@ -282,42 +335,29 @@ test.describe('TC-WMS-15157: WMS lot query-index sync across receive and lot CRU
       const cleanupLotIds = new Set<string>()
       if (receivedLotId) cleanupLotIds.add(receivedLotId)
       if (seedLotId) cleanupLotIds.add(seedLotId)
-      try {
-        if (warehouseId) {
-          const reservations = await fetchReservations(request, adminToken, {
-            warehouseId,
-            status: 'active',
-          })
-          for (const reservation of reservations) {
-            await postAction(request, adminToken, '/api/wms/inventory/release', {
-              ...scopeIds,
-              reservationId: reservation.id,
-              reason: 'TC-WMS-15157 cleanup',
-            })
-          }
-        }
-        if (warehouseId && locationId) {
-          for (const discoveredId of await zeroLocationBalancesAndCollectLotIds(
-            request,
-            adminToken,
-            scopeIds,
-            scope.userId,
-            warehouseId,
-            locationId,
-          )) {
-            cleanupLotIds.add(discoveredId)
-          }
-        }
-      } finally {
-        for (const id of cleanupLotIds) {
-          await deleteGeneralEntityIfExists(request, adminToken, LOTS_PATH, id)
-        }
-        await deleteGeneralEntityIfExists(request, adminToken, PROFILES_PATH, profileId)
-        await deleteGeneralEntityIfExists(request, adminToken, LOCATIONS_PATH, locationId)
-        await deleteGeneralEntityIfExists(request, adminToken, WAREHOUSES_PATH, warehouseId)
-        await deleteCatalogProductIfExists(request, adminToken, productId)
-        await restoreAdminAcl()
+      if (warehouseId) {
+        await releaseWarehouseReservationsBestEffort(request, adminToken, scopeIds, warehouseId)
       }
+      if (warehouseId && locationId) {
+        for (const discoveredId of await zeroLocationBalancesAndCollectLotIds(
+          request,
+          adminToken,
+          scopeIds,
+          scope.userId,
+          warehouseId,
+          locationId,
+        )) {
+          cleanupLotIds.add(discoveredId)
+        }
+      }
+      for (const id of cleanupLotIds) {
+        await deleteGeneralEntityIfExists(request, adminToken, LOTS_PATH, id)
+      }
+      await deleteGeneralEntityIfExists(request, adminToken, PROFILES_PATH, profileId)
+      await deleteGeneralEntityIfExists(request, adminToken, LOCATIONS_PATH, locationId)
+      await deleteGeneralEntityIfExists(request, adminToken, WAREHOUSES_PATH, warehouseId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
+      await restoreAdminAcl()
     }
   })
 
@@ -588,36 +628,38 @@ test.describe('TC-WMS-15157: WMS lot query-index sync across receive and lot CRU
       if (asnLotId) cleanupLotIds.add(asnLotId)
       if (createUndoLotId) cleanupLotIds.add(createUndoLotId)
       if (lotId) cleanupLotIds.add(lotId)
-      try {
-        for (const taskId of putawayTaskIds) {
+      for (const taskId of putawayTaskIds) {
+        try {
           await apiRequest(request, 'POST', `/api/wms/putaway-tasks/${encodeURIComponent(taskId)}/cancel`, {
             token: adminToken,
             data: { ...scopeIds },
           })
-          await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/putaway-tasks', taskId)
+        } catch (cleanupErr) {
+          // Best-effort teardown: continue to task delete and remaining cleanup
+          void cleanupErr
         }
-        if (warehouseId && stagingLocationId) {
-          for (const discoveredId of await zeroLocationBalancesAndCollectLotIds(
-            request,
-            adminToken,
-            scopeIds,
-            scope.userId,
-            warehouseId,
-            stagingLocationId,
-          )) {
-            cleanupLotIds.add(discoveredId)
-          }
-        }
-      } finally {
-        for (const id of cleanupLotIds) {
-          await deleteGeneralEntityIfExists(request, adminToken, LOTS_PATH, id)
-        }
-        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/asns', asnId)
-        await deleteGeneralEntityIfExists(request, adminToken, LOCATIONS_PATH, stagingLocationId)
-        await deleteGeneralEntityIfExists(request, adminToken, WAREHOUSES_PATH, warehouseId)
-        await deleteCatalogProductIfExists(request, adminToken, productId)
-        await restoreAdminAcl()
+        await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/putaway-tasks', taskId)
       }
+      if (warehouseId && stagingLocationId) {
+        for (const discoveredId of await zeroLocationBalancesAndCollectLotIds(
+          request,
+          adminToken,
+          scopeIds,
+          scope.userId,
+          warehouseId,
+          stagingLocationId,
+        )) {
+          cleanupLotIds.add(discoveredId)
+        }
+      }
+      for (const id of cleanupLotIds) {
+        await deleteGeneralEntityIfExists(request, adminToken, LOTS_PATH, id)
+      }
+      await deleteGeneralEntityIfExists(request, adminToken, '/api/wms/asns', asnId)
+      await deleteGeneralEntityIfExists(request, adminToken, LOCATIONS_PATH, stagingLocationId)
+      await deleteGeneralEntityIfExists(request, adminToken, WAREHOUSES_PATH, warehouseId)
+      await deleteCatalogProductIfExists(request, adminToken, productId)
+      await restoreAdminAcl()
     }
   })
 })

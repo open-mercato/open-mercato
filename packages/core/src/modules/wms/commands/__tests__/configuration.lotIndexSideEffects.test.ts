@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
@@ -62,6 +63,25 @@ type IndexChange = {
   identifiers: { id: string; organizationId: string | null; tenantId: string | null }
   indexerEntityType?: string
   hasEvents: boolean
+}
+
+type MarkOrmEntityChangeOpts = {
+  action: string
+  entity: unknown
+  identifiers: IndexChange['identifiers']
+  indexer?: { entityType?: string }
+  events?: unknown
+}
+
+type UndoArgs = Parameters<NonNullable<CommandHandler['undo']>>[0]
+
+function undoArgs(undoPayload: Record<string, unknown>, ctx: CommandRuntimeContext, undoToken: string): UndoArgs {
+  return {
+    input: {},
+    logEntry: { commandPayload: { undo: undoPayload } } as UndoArgs['logEntry'],
+    ctx,
+    undoToken,
+  } as UndoArgs
 }
 
 function lotRecord(overrides: Partial<LotRecord> = {}): LotRecord {
@@ -171,13 +191,7 @@ function createLotHarness(options: {
   }
 
   const dataEngine = {
-    markOrmEntityChange: jest.fn((opts: {
-      action: string
-      entity: unknown
-      identifiers: IndexChange['identifiers']
-      indexer?: { entityType?: string }
-      events?: unknown
-    }) => {
+    markOrmEntityChange: jest.fn((opts: MarkOrmEntityChangeOpts) => {
       indexChanges.push({
         action: opts.action,
         entity: opts.entity,
@@ -200,7 +214,7 @@ function createLotHarness(options: {
         throw new Error(`unexpected resolve: ${name}`)
       },
     },
-  } as any
+  } as unknown as CommandRuntimeContext
 
   return { em, dataEngine, ctx, records, indexChanges }
 }
@@ -222,7 +236,7 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     const harness = createLotHarness({ lot: null })
     const callOrder: string[] = []
     harness.em.flush.mockImplementation(async () => { callOrder.push('flush') })
-    harness.dataEngine.markOrmEntityChange.mockImplementation((opts: any) => {
+    harness.dataEngine.markOrmEntityChange.mockImplementation((opts: MarkOrmEntityChangeOpts) => {
       callOrder.push(`index:${opts.action}`)
       harness.indexChanges.push({
         action: opts.action,
@@ -286,7 +300,7 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     const harness = createLotHarness()
     const callOrder: string[] = []
     harness.em.commit.mockImplementation(async () => { callOrder.push('commit') })
-    harness.dataEngine.markOrmEntityChange.mockImplementation((opts: any) => {
+    harness.dataEngine.markOrmEntityChange.mockImplementation((opts: MarkOrmEntityChangeOpts) => {
       callOrder.push(`index:${opts.action}`)
       harness.indexChanges.push({
         action: opts.action,
@@ -326,7 +340,7 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     const harness = createLotHarness()
     const callOrder: string[] = []
     harness.em.commit.mockImplementation(async () => { callOrder.push('commit') })
-    harness.dataEngine.markOrmEntityChange.mockImplementation((opts: any) => {
+    harness.dataEngine.markOrmEntityChange.mockImplementation((opts: MarkOrmEntityChangeOpts) => {
       callOrder.push(`index:${opts.action}`)
       harness.indexChanges.push({
         action: opts.action,
@@ -367,12 +381,7 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
   it('emits deleted query-index side effect on wms.lots.create undo and skips when already deleted or missing', async () => {
     const harness = createLotHarness()
     const handler = commandRegistry.get('wms.lots.create')!
-    await handler.undo!({
-      input: {},
-      logEntry: { commandPayload: { undo: { after: lotSnapshot() } } } as any,
-      ctx: harness.ctx,
-      undoToken: 'undo-create-1',
-    } as any)
+    await handler.undo!(undoArgs({ after: lotSnapshot() }, harness.ctx, 'undo-create-1'))
 
     expect(harness.indexChanges).toHaveLength(1)
     expect(harness.indexChanges[0]).toMatchObject({
@@ -382,21 +391,11 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     })
 
     const alreadyDeleted = createLotHarness({ lot: lotRecord({ deletedAt: new Date() }) })
-    await handler.undo!({
-      input: {},
-      logEntry: { commandPayload: { undo: { after: lotSnapshot() } } } as any,
-      ctx: alreadyDeleted.ctx,
-      undoToken: 'undo-create-2',
-    } as any)
+    await handler.undo!(undoArgs({ after: lotSnapshot() }, alreadyDeleted.ctx, 'undo-create-2'))
     expect(alreadyDeleted.dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
 
     const missing = createLotHarness({ lot: null })
-    await handler.undo!({
-      input: {},
-      logEntry: { commandPayload: { undo: { after: lotSnapshot() } } } as any,
-      ctx: missing.ctx,
-      undoToken: 'undo-create-3',
-    } as any)
+    await handler.undo!(undoArgs({ after: lotSnapshot() }, missing.ctx, 'undo-create-3'))
     expect(missing.dataEngine.markOrmEntityChange).not.toHaveBeenCalled()
   })
 
@@ -404,19 +403,16 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     const harness = createLotHarness({ lot: lotRecord({ lotNumber: 'BATCH-7742', status: 'hold' }) })
     const handler = commandRegistry.get('wms.lots.update')!
 
-    await handler.undo!({
-      input: {},
-      logEntry: {
-        commandPayload: {
-          undo: {
-            before: lotSnapshot({ lotNumber: 'BATCH-7741', status: 'available' }),
-            after: lotSnapshot({ lotNumber: 'BATCH-7742', status: 'hold' }),
-          },
+    await handler.undo!(
+      undoArgs(
+        {
+          before: lotSnapshot({ lotNumber: 'BATCH-7741', status: 'available' }),
+          after: lotSnapshot({ lotNumber: 'BATCH-7742', status: 'hold' }),
         },
-      } as any,
-      ctx: harness.ctx,
-      undoToken: 'undo-update-1',
-    } as any)
+        harness.ctx,
+        'undo-update-1',
+      ),
+    )
 
     expect(harness.indexChanges).toHaveLength(1)
     expect(harness.indexChanges[0]).toMatchObject({
@@ -431,12 +427,7 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     const softDeleted = createLotHarness({ lot: lotRecord({ deletedAt: new Date() }) })
     const handler = commandRegistry.get('wms.lots.delete')!
 
-    await handler.undo!({
-      input: {},
-      logEntry: { commandPayload: { undo: { before: lotSnapshot() } } } as any,
-      ctx: softDeleted.ctx,
-      undoToken: 'undo-delete-soft',
-    } as any)
+    await handler.undo!(undoArgs({ before: lotSnapshot() }, softDeleted.ctx, 'undo-delete-soft'))
 
     expect(softDeleted.indexChanges).toHaveLength(1)
     expect(softDeleted.indexChanges[0]).toMatchObject({
@@ -447,12 +438,7 @@ describe('WMS inventory lot commands — query-index side effects (#15157)', () 
     expect((softDeleted.indexChanges[0].entity as LotRecord).deletedAt).toBeNull()
 
     const hardDeleted = createLotHarness({ lot: null })
-    await handler.undo!({
-      input: {},
-      logEntry: { commandPayload: { undo: { before: lotSnapshot() } } } as any,
-      ctx: hardDeleted.ctx,
-      undoToken: 'undo-delete-hard',
-    } as any)
+    await handler.undo!(undoArgs({ before: lotSnapshot() }, hardDeleted.ctx, 'undo-delete-hard'))
 
     expect(hardDeleted.indexChanges).toHaveLength(1)
     expect(hardDeleted.indexChanges[0]).toMatchObject({
