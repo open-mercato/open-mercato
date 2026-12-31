@@ -206,6 +206,7 @@ export type CreateApiKeyInput = {
   expiresAt?: Date | null
   createdBy?: string | null
   sessionUserId?: string | null
+  actingUserId?: string | null
 }
 
 export type ApiKeyWithSecret = {
@@ -241,6 +242,15 @@ export async function createApiKey(
     authorizeRoles?: (roleIds: readonly string[]) => Promise<void> | void
   } = {},
 ): Promise<ApiKeyWithSecret> {
+  const hasActingUserId = input.actingUserId !== undefined && input.actingUserId !== null
+  const actingUserId = typeof input.actingUserId === 'string' ? input.actingUserId.trim() : ''
+  if (hasActingUserId && !actingUserId) {
+    throw new Error('actingUserId must be a non-empty string when provided.')
+  }
+  const normalizedSessionUserId = typeof input.sessionUserId === 'string' ? input.sessionUserId.trim() : ''
+  if (hasActingUserId && normalizedSessionUserId && normalizedSessionUserId !== actingUserId) {
+    throw new Error('actingUserId must match sessionUserId when both are provided.')
+  }
   const { secret, prefix } = generateApiKeySecret()
   const keyHash = await hashApiKey(secret)
   const roleIds = Array.from(new Set((input.roles ?? []).filter(Boolean))).sort((left, right) => left.localeCompare(right))
@@ -258,6 +268,7 @@ export async function createApiKey(
       rolesJson: roleIds,
       createdBy: input.createdBy ?? null,
       sessionUserId: input.sessionUserId ?? null,
+      actingUserId: hasActingUserId ? actingUserId : null,
       expiresAt: input.expiresAt ?? null,
       createdAt: new Date(),
     })

@@ -27,7 +27,7 @@ describe('apiKeysPrivacyHandler', () => {
     expect(validated.dataClasses[0]?.tables).toEqual(['api_keys'])
   })
 
-  it('queries strictly by sessionUserId and exports name and dates without secrets', async () => {
+  it('queries by sessionUserId or actingUserId and exports name and dates without secrets', async () => {
     findWithDecryptionMock.mockResolvedValue([
       {
         id: 'key-1',
@@ -36,6 +36,7 @@ describe('apiKeysPrivacyHandler', () => {
         tenantId,
         organizationId: orgId,
         sessionUserId: userId,
+        actingUserId: null,
         createdBy: userId,
         keyHash: '$2b$10$secret-bcrypt-hash',
         keyPrefix: 'omk_secret_prefix',
@@ -49,6 +50,23 @@ describe('apiKeysPrivacyHandler', () => {
         updatedAt: new Date('2026-12-01T12:00:00.000Z'),
         deletedAt: null,
       },
+      {
+        id: 'key-2',
+        name: '__workflow_inst-1__',
+        description: 'One-time workflow key',
+        tenantId,
+        organizationId: orgId,
+        sessionUserId: null,
+        actingUserId: userId,
+        createdBy: null,
+        keyHash: '$2b$10$secret-bcrypt-hash-2',
+        keyPrefix: 'omk_secret_prefix_2',
+        lastUsedAt: null,
+        expiresAt: new Date('2026-12-01T14:05:00.000Z'),
+        createdAt: new Date('2026-12-01T10:05:00.000Z'),
+        updatedAt: new Date('2026-12-01T10:05:01.000Z'),
+        deletedAt: new Date('2026-12-01T10:05:01.000Z'),
+      },
     ])
 
     const handler = createApiKeysPrivacyHandler({} as any)
@@ -59,14 +77,16 @@ describe('apiKeysPrivacyHandler', () => {
     }
 
     const count = await handler.countSubject!(request)
-    expect(count).toEqual({ sections: [{ key: 'api_keys', records: 1 }], files: 0 })
+    expect(count).toEqual({ sections: [{ key: 'api_keys', records: 2 }], files: 0 })
     expect(findWithDecryptionMock).toHaveBeenCalledWith(
       expect.anything(),
       ApiKey,
       {
-        sessionUserId: userId,
         tenantId,
-        $or: [{ organizationId: orgId }, { organizationId: null }],
+        $and: [
+          { $or: [{ sessionUserId: userId }, { actingUserId: userId }] },
+          { $or: [{ organizationId: orgId }, { organizationId: null }] },
+        ],
       },
       expect.anything(),
       { tenantId, organizationId: orgId },
@@ -82,18 +102,25 @@ describe('apiKeysPrivacyHandler', () => {
     expect(serialized).not.toContain('oc-session-secret')
     expect(serialized).not.toContain('keyHash')
     expect(serialized).not.toContain('keyPrefix')
+    expect(exported.sections[0]?.records).toHaveLength(2)
     expect(exported.sections[0]?.records[0]).toMatchObject({
       id: 'key-1',
       name: 'AI Chat Session Key',
       organizationId: orgId,
     })
+    expect(exported.sections[0]?.records[1]).toMatchObject({
+      id: 'key-2',
+      name: '__workflow_inst-1__',
+      organizationId: orgId,
+    })
   })
 
-  it('supports dryRun and deletes only sessionUserId keys on erase (never createdBy)', async () => {
+  it('supports dryRun and deletes only sessionUserId or actingUserId keys on erase (never createdBy)', async () => {
     findWithDecryptionMock.mockResolvedValue([
       { id: 'key-1', sessionUserId: userId, tenantId, organizationId: orgId },
+      { id: 'key-2', actingUserId: userId, tenantId, organizationId: orgId },
     ])
-    const nativeDelete = jest.fn().mockResolvedValue(1)
+    const nativeDelete = jest.fn().mockResolvedValue(2)
     const handler = createApiKeysPrivacyHandler({ nativeDelete } as any)
     const request = {
       scope: { tenantId, organizationId: orgId },
@@ -103,21 +130,22 @@ describe('apiKeysPrivacyHandler', () => {
 
     const dry = await handler.eraseSubject!(request, { dryRun: true })
     expect(nativeDelete).not.toHaveBeenCalled()
-    expect(dry.deleted).toBe(1)
+    expect(dry.deleted).toBe(2)
     expect(dry.deletedRefs).toEqual([
       { entityType: 'api_keys:api_key', recordId: 'key-1', organizationId: orgId },
+      { entityType: 'api_keys:api_key', recordId: 'key-2', organizationId: orgId },
     ])
 
     const applied = await handler.eraseSubject!(request, { dryRun: false })
-    expect(applied.deleted).toBe(1)
+    expect(applied.deleted).toBe(2)
     expect(nativeDelete).toHaveBeenCalledWith(ApiKey, {
-      id: { $in: ['key-1'] },
-      sessionUserId: userId,
+      id: { $in: ['key-1', 'key-2'] },
       tenantId,
+      $or: [{ sessionUserId: userId }, { actingUserId: userId }],
     })
   })
 
-  it('cleans up session API keys on auth.user.deleted and fails closed when invalid', async () => {
+  it('cleans up session and actingUserId API keys on auth.user.deleted and fails closed when invalid', async () => {
     expect(subscriberMetadata).toEqual({
       event: 'auth.user.deleted',
       persistent: true,
@@ -133,10 +161,20 @@ describe('apiKeysPrivacyHandler', () => {
 
     findWithDecryptionMock.mockResolvedValue([{ id: 'key-1', organizationId: null }])
     await userDeletedCleanup({ id: userId, tenantId }, ctx)
+    expect(findWithDecryptionMock).toHaveBeenCalledWith(
+      expect.anything(),
+      ApiKey,
+      {
+        tenantId,
+        $or: [{ sessionUserId: userId }, { actingUserId: userId }],
+      },
+      expect.anything(),
+      { tenantId, organizationId: null },
+    )
     expect(nativeDelete).toHaveBeenCalledWith(ApiKey, {
       id: { $in: ['key-1'] },
-      sessionUserId: userId,
       tenantId,
+      $or: [{ sessionUserId: userId }, { actingUserId: userId }],
     })
   })
 })

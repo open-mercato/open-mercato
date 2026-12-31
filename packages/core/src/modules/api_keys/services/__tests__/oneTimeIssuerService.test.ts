@@ -161,6 +161,41 @@ describe('apiKeyOneTimeIssuer', () => {
     expect(createdRecords[0].organizationId).toBeNull()
     expect(createdRecords[0].name).toBe('__onetime__')
     expect(createdRecords[0].rolesJson).toEqual(['role-1'])
+    expect(createdRecords[0].actingUserId).toBeNull()
+    expect(createdRecords[0].sessionUserId).toBeNull()
+  })
+
+  it('persists trimmed actingUserId separately from sessionUserId and rejects blank actingUserId', async () => {
+    const issuer = createApiKeyOneTimeIssuer(mockEm)
+
+    await issuer.withOneTimeApiKey(
+      {
+        name: '__workflow_inst-acting__',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        roles: ['role-1'],
+        actingUserId: '  user-acting-1  ',
+      },
+      async () => 'ok',
+    )
+
+    expect(createdRecords).toHaveLength(1)
+    expect(createdRecords[0].actingUserId).toBe('user-acting-1')
+    expect(createdRecords[0].sessionUserId).toBeNull()
+
+    await expect(
+      issuer.withOneTimeApiKey(
+        {
+          name: '__workflow_inst-blank__',
+          tenantId: 'tenant-1',
+          organizationId: 'org-1',
+          roles: ['role-1'],
+          actingUserId: '   ',
+        },
+        async () => 'never',
+      ),
+    ).rejects.toThrow(/actingUserId/)
+    expect(createdRecords).toHaveLength(1)
   })
 
   it('supports replacing apiKeyOneTimeIssuer via applyDiOverridesToContainer on the request-container path', async () => {
