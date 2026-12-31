@@ -32,6 +32,8 @@ export type TimePickerProps = {
   format?: TimeFormat
   /** Opt in when the picker renders inside a Dialog, so the slot list stays scrollable. */
   popoverModal?: boolean
+  /** Opt in to the primitive's text field, so a time between two slots can be typed. */
+  allowTypedEntry?: boolean
 }
 
 function localHHMM(now: Date): string {
@@ -66,6 +68,7 @@ export function TimePicker({
   showClearButton = false,
   format,
   popoverModal = false,
+  allowTypedEntry = false,
 }: TimePickerProps) {
   const t = useT()
   const localeFormat = useTimeDisplayFormat()
@@ -165,6 +168,7 @@ export function TimePicker({
       onOpenChange={setOpen}
       disabled={disabled}
       popoverModal={popoverModal}
+      allowTypedEntry={allowTypedEntry}
     />
   )
 }
