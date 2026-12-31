@@ -4,6 +4,7 @@
 
 > **Status:** Implemented · **Created:** 2026-11-17 · **Module:** `agent_orchestrator` (enterprise), with one additive seam in `ai-assistant`
 > **Extends (does not replace):** [`2026-10-21-eval-reports-and-reproducible-regression.md`](./2026-10-21-eval-reports-and-reproducible-regression.md). Its §(c) owns the file-based eval sets, the frozen manifest and the content hash. Its §(d) owns tool record/replay and the A-3 model replay.
+> **Superseded in part:** [`2026-12-31-eval-case-mocks-persistence.md`](./2026-12-31-eval-case-mocks-persistence.md) (draft) replaces the "file and CLI only" storage decision and the DB import behavior below.
 > **Roadmap item:** A-4 in the agent-platform gap audit (open-mercato/open-mercato#9648), feature 28: "Tool and API mocks per case, strict or name-only matching, mock usage report". See [Scope Decision: API mocks](#scope-decision-api-mocks) for why "API mocks" is delivered as tool mocks.
 > **Stacks on:** `feat/a3-offline-model-replay` (A-3). This spec reuses A-3's per-case `withCaseModelFixtures` binding in `runCase`, the `offline_tool_fixtures_required` check, `trialScoped` fixture refs and the `--offline` flag.
 
