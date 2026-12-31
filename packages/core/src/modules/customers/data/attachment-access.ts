@@ -32,9 +32,11 @@ function hasFeature(input: AttachmentAccessInput, feature: string): boolean {
   })
 }
 
-async function filterRecordAccessDealIds(
+async function filterRecordAccessIds(
   em: EntityManager,
   scope: OwnerScope,
+  entityId: string,
+  features: KindFeatures,
   ids: string[],
   input: AttachmentAccessInput,
   isManageAction: boolean,
@@ -43,24 +45,29 @@ async function filterRecordAccessDealIds(
   if (!input.container || typeof input.container.resolve !== 'function') return ids
   const recordAccess = getRecordAccess(input.container)
   const queryHook = recordAccess.queryHook as WriteCapableQueryHook | null
-  if (!queryHook || !queryHook.governs('customers:customer_deal')) return ids
+  if (!queryHook || !queryHook.governs(entityId)) return ids
   const subject = buildAccessSubject({
     auth: input.subject.auth,
-    requiredFeatures: [isManageAction ? 'customers.deals.manage' : 'customers.deals.view'],
+    requiredFeatures: [isManageAction ? features.manage : features.view],
     effectiveOrganizationId: scope.organizationId,
   })
-  const effectiveHook: AccessScopeQueryHook = isManageAction && typeof queryHook.decideWrite === 'function'
-    ? {
-      governs: (entityId) => queryHook.governs(entityId),
-      decide: (entityId, nextSubject) => queryHook.decideWrite!(entityId, nextSubject),
-    }
-    : queryHook
-  const access = createRecordAccess({
-    queryHook: effectiveHook,
-    runIdQuery: createKyselyIdQueryRunner(() => em),
-  })
-  return access.filterReadableIds('customers:customer_deal', subject, ids)
+  const runIdQuery = createKyselyIdQueryRunner(() => em)
+  const readableIds = await createRecordAccess({ queryHook, runIdQuery }).filterReadableIds(entityId, subject, ids)
+  if (!isManageAction || typeof queryHook.decideWrite !== 'function') return readableIds
+  const writeHook: AccessScopeQueryHook = {
+    governs: (target) => queryHook.governs(target),
+    decide: (target, nextSubject) => queryHook.decideWrite!(target, nextSubject),
+  }
+  return createRecordAccess({ queryHook: writeHook, runIdQuery }).filterReadableIds(entityId, subject, readableIds)
 }
+
+const CONTACT_ENTITY = 'customers:customer_entity'
+const DEAL_ENTITY = 'customers:customer_deal'
+const DEAL_FEATURES: KindFeatures = { view: 'customers.deals.view', manage: 'customers.deals.manage' }
+const CONTACT_FEATURES = new Map<string, KindFeatures>([
+  ['person', { view: 'customers.people.view', manage: 'customers.people.manage' }],
+  ['company', { view: 'customers.companies.view', manage: 'customers.companies.manage' }],
+])
 
 function ownerResolver(
   id: string,
@@ -113,24 +120,27 @@ function ownerResolver(
 }
 
 export const attachmentAccessResolvers: CustomerAttachmentResolver[] = [
-  ownerResolver('customers.contact-attachments', 'customers:customer_entity', new Map([
-    ['person', { view: 'customers.people.view', manage: 'customers.people.manage' }],
-    ['company', { view: 'customers.companies.view', manage: 'customers.companies.manage' }],
-  ]), async (em, scope, ids) => {
+  ownerResolver('customers.contact-attachments', CONTACT_ENTITY, CONTACT_FEATURES, async (em, scope, ids, input, isManageAction) => {
     const contacts = await findWithDecryption(
       em, CustomerEntity, { ...scope, id: { $in: ids }, deletedAt: null }, { fields: ['id', 'kind'] }, scope,
     )
-    return new Map(contacts.map((contact) => [contact.id, contact.kind]))
+    const allowed = new Map<string, string>()
+    for (const [kind, features] of CONTACT_FEATURES) {
+      const kindIds = contacts.filter((contact) => contact.kind === kind).map((contact) => contact.id)
+      const allowedIds = await filterRecordAccessIds(em, scope, CONTACT_ENTITY, features, kindIds, input, isManageAction)
+      for (const id of allowedIds) allowed.set(id, kind)
+    }
+    return allowed
   }),
-  ownerResolver('customers.deal-attachments', 'customers:customer_deal', new Map([
-    ['deal', { view: 'customers.deals.view', manage: 'customers.deals.manage' }],
-  ]), async (em, scope, ids, input, isManageAction) => {
+  ownerResolver('customers.deal-attachments', DEAL_ENTITY, new Map([['deal', DEAL_FEATURES]]), async (em, scope, ids, input, isManageAction) => {
     const deals = await findWithDecryption(
       em, CustomerDeal, { ...scope, id: { $in: ids }, deletedAt: null }, { fields: ['id'] }, scope,
     )
-    const allowedIds = await filterRecordAccessDealIds(
+    const allowedIds = await filterRecordAccessIds(
       em,
       scope,
+      DEAL_ENTITY,
+      DEAL_FEATURES,
       deals.map((deal) => deal.id),
       input,
       isManageAction,

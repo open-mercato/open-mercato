@@ -37,6 +37,7 @@ async function assertWritableByRecordAccess(
 ): Promise<boolean> {
   const queryHook = recordAccess.queryHook as WriteCapableQueryHook | null
   if (!queryHook || !queryHook.governs(entityId)) return true
+  if (!await recordAccess.assertReadable(entityId, subject, ids)) return false
   if (typeof queryHook.decideWrite === 'function') {
     const writeAccess = createRecordAccess({
       queryHook: {
@@ -47,7 +48,7 @@ async function assertWritableByRecordAccess(
     })
     return writeAccess.assertReadable(entityId, subject, ids)
   }
-  return recordAccess.assertReadable(entityId, subject, ids)
+  return true
 }
 
 export async function assertUploadOwnerAccess(input: {
@@ -89,7 +90,7 @@ export async function assertUploadOwnerAccess(input: {
     const requiredFeatures = [...features]
     const subject = buildAccessSubject({ auth, requiredFeatures, effectiveOrganizationId: scope.organizationId })
     if (!await rbac.userHasAllFeatures(auth.sub, requiredFeatures, scope)
-      || !await recordAccess.assertReadable(CUSTOMER_ENTITY, subject, ids)) return throwAttachmentAccessError(403)
+      || !await assertWritableByRecordAccess(recordAccess, em, CUSTOMER_ENTITY, subject, ids)) return throwAttachmentAccessError(403)
   }
 
   if (dealIds.size) {
@@ -112,7 +113,7 @@ export async function assertUploadOwnerAccess(input: {
     const ids = [...orderIds]
     const subject = buildAccessSubject({ auth, requiredFeatures, effectiveOrganizationId: scope.organizationId })
     if (!await rbac.userHasAllFeatures(auth.sub, [...requiredFeatures], scope)
-      || !await recordAccess.assertReadable(ORDER_ENTITY, subject, ids)) return throwAttachmentAccessError(403)
+      || !await assertWritableByRecordAccess(recordAccess, em, ORDER_ENTITY, subject, ids)) return throwAttachmentAccessError(403)
     const owners = await findWithDecryption<ScopedOwner>(em, entity, { ...scope, id: { $in: ids }, deletedAt: null },
       { fields: ['id'] }, scope)
     if (owners.length !== ids.length) return throwAttachmentAccessError(403)

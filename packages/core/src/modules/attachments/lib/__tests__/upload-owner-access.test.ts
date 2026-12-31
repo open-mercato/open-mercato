@@ -58,7 +58,7 @@ describe('assertUploadOwnerAccess — deal record access', () => {
     const decideWrite = jest.fn(async () => ({ kind: 'unrestricted' as const }))
     const queryHook = {
       governs: (entityId: string) => entityId === 'customers:customer_deal',
-      decide: jest.fn(async () => ({ kind: 'deny' as const, reason: 'unused' })),
+      decide: jest.fn(async () => ({ kind: 'unrestricted' as const })),
       decideWrite,
     }
     await expect(assertUploadOwnerAccess({
@@ -69,5 +69,48 @@ describe('assertUploadOwnerAccess — deal record access', () => {
       owners: [{ type: 'customers:customer_deal', id: DEAL_ID }],
     })).resolves.toBeUndefined()
     expect(decideWrite).toHaveBeenCalledTimes(1)
+  })
+
+  it('denies uploads to a deal the caller may write but not read', async () => {
+    const queryHook = {
+      governs: (entityId: string) => entityId === 'customers:customer_deal',
+      decide: jest.fn(async () => ({ kind: 'deny' as const, reason: 'not-owner' })),
+      decideWrite: jest.fn(async () => ({ kind: 'unrestricted' as const })),
+    }
+    await expect(assertUploadOwnerAccess({
+      auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
+      container: makeContainer(queryHook),
+      em: {} as EntityManager,
+      scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+      owners: [{ type: 'customers:customer_deal', id: DEAL_ID }],
+    })).rejects.toMatchObject({ status: 403 })
+  })
+
+  it.each([
+    ['customers:customer_entity', 'CustomerEntity'],
+    ['sales:sales_order', 'SalesOrder'],
+  ])('denies uploads to a readable %s the caller cannot write', async (entityId, entityKey) => {
+    mockFind.mockResolvedValue([{ id: DEAL_ID, kind: 'person' }])
+    const buildInput = (write: 'deny' | 'unrestricted') => {
+      const queryHook = {
+        governs: (governed: string) => governed === entityId,
+        decide: jest.fn(async () => ({ kind: 'unrestricted' as const })),
+        decideWrite: jest.fn(async () => (write === 'deny' ? { kind: 'deny' as const, reason: 'read-only' } : { kind: 'unrestricted' as const })),
+      }
+      const base = makeContainer(queryHook)
+      const container = {
+        hasRegistration: (key: string) => key === entityKey || base.hasRegistration(key),
+        resolve: (key: string) => (key === entityKey ? MockCustomerDeal : base.resolve(key)),
+      } as unknown as AwilixContainer
+      return {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
+        container,
+        em: {} as EntityManager,
+        scope: { tenantId: TENANT_ID, organizationId: ORG_ID },
+        owners: [{ type: entityId, id: DEAL_ID }],
+      }
+    }
+    await expect(assertUploadOwnerAccess(buildInput('unrestricted'))).resolves.toBeUndefined()
+    await expect(assertUploadOwnerAccess(buildInput('deny'))).rejects.toMatchObject({ status: 403 })
   })
 })
