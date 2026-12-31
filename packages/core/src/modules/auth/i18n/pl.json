@@ -15,6 +15,7 @@
   "auth.acl.deps.unknown.title": "Niektóre zadeklarowane zależności nie pasują do żadnego znanego uprawnienia:",
   "auth.acl.errors.aclGrantTenantRequired": "Do nadania uprawnień ACL wymagany jest kontekst najemcy.",
   "auth.acl.errors.actorRequired": "Brak uprawnień do nadawania uprawnień ACL.",
+  "auth.acl.errors.executionPrincipalRoleGrantDenied": "Ról technicznych podmiotów wykonawczych nie można nadawać bezpośrednio.",
   "auth.acl.errors.featureGrantDenied": "Nie można nadać uprawnienia {feature}.",
   "auth.acl.errors.featureWildcardGrantDenied": "Nie można nadać uprawnień z symbolem wieloznacznym {feature}.",
   "auth.acl.errors.globalWildcardGrantDenied": "Tylko superadministratorzy mogą nadać pełny dostęp do wszystkich uprawnień.",
@@ -795,6 +796,11 @@
   "auth.users.errors.alreadyHasPassword": "Użytkownik ma już ustawione hasło",
   "auth.users.errors.destinationOrganizationOutsideScope": "Nie można przypisać użytkownika do organizacji docelowej poza zakresem dostępu.",
   "auth.users.errors.emailExists": "Adres e-mail jest już używany",
+<<<<<<< HEAD
+=======
+  "auth.users.errors.emailReserved": "Ten adres e-mail jest zarezerwowany do użytku systemowego.",
+  "auth.users.errors.executionPrincipalRoleForbidden": "Ról technicznych podmiotów wykonawczych nie można przypisywać użytkownikom",
+>>>>>>> 58577809b4 (fix(auth): reserve execution-principal role prefixes and verify role ownership (#13927) (#14233))
   "auth.users.errors.invalidRoleAssignment": "Użytkownik ma nieprawidłowo przypisaną rolę.",
   "auth.users.errors.lastHolderOfCriticalRole": "Nie można usunąć ostatniego aktywnego posiadacza roli \"{roleName}\"",
   "auth.users.errors.notFound": "Nie znaleziono użytkownika",

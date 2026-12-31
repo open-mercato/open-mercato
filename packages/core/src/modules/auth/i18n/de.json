@@ -15,6 +15,7 @@
   "auth.acl.deps.unknown.title": "Einige deklarierte Abhängigkeiten passen zu keiner bekannten Berechtigung:",
   "auth.acl.errors.aclGrantTenantRequired": "Zum Vergeben von ACL-Berechtigungen ist ein Mandantenkontext erforderlich.",
   "auth.acl.errors.actorRequired": "Keine Berechtigung zum Vergeben von ACL-Rechten.",
+  "auth.acl.errors.executionPrincipalRoleGrantDenied": "Rollen für Ausführungsprinzipale können nicht direkt vergeben werden.",
   "auth.acl.errors.featureGrantDenied": "Die Berechtigung {feature} kann nicht vergeben werden.",
   "auth.acl.errors.featureWildcardGrantDenied": "Die Platzhalter-Berechtigung {feature} kann nicht vergeben werden.",
   "auth.acl.errors.globalWildcardGrantDenied": "Nur Superadministratoren können globalen Platzhalterzugriff vergeben.",
@@ -795,6 +796,11 @@
   "auth.users.errors.alreadyHasPassword": "Der Benutzer hat bereits ein Passwort",
   "auth.users.errors.destinationOrganizationOutsideScope": "Der Benutzer kann keiner Zielorganisation außerhalb Ihres Zugriffsbereichs zugewiesen werden.",
   "auth.users.errors.emailExists": "E-Mail-Adresse wird bereits verwendet",
+<<<<<<< HEAD
+=======
+  "auth.users.errors.emailReserved": "Diese E-Mail-Adresse ist für die Systemverwendung reserviert.",
+  "auth.users.errors.executionPrincipalRoleForbidden": "Rollen für Ausführungsprinzipale können keinen menschlichen Benutzern zugewiesen werden",
+>>>>>>> 58577809b4 (fix(auth): reserve execution-principal role prefixes and verify role ownership (#13927) (#14233))
   "auth.users.errors.invalidRoleAssignment": "Der Benutzer hat eine ungültige Rollenzuweisung.",
   "auth.users.errors.lastHolderOfCriticalRole": "Der letzte aktive Inhaber der Rolle \"{roleName}\" kann nicht entfernt werden",
   "auth.users.errors.notFound": "Benutzer nicht gefunden",
