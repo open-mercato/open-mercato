@@ -112,16 +112,17 @@ export const ConfigureStep = (props: ConfigureStepProps) => {
           <CardContent>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label htmlFor="sender-phone" className="text-xs font-medium text-muted-foreground">
                   {t('shipping_carriers.create.field.phone', 'Phone')}
                 </label>
                 <Input
+                  id="sender-phone"
                   type="tel"
                   size="sm"
                   value={senderContact.phone}
                   onChange={(e) => onSenderContactChange({ ...senderContact, phone: e.target.value })}
                   disabled={isFetchingRates}
-                  placeholder="e.g. 500000000"
+                  placeholder={t('shipping_carriers.create.field.phonePlaceholder', 'e.g. 500000000')}
                   aria-invalid={senderContactErrors.phone ? true : undefined}
                 />
                 {senderContactErrors.phone ? (
@@ -129,15 +130,16 @@ export const ConfigureStep = (props: ConfigureStepProps) => {
                 ) : null}
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label htmlFor="sender-email" className="text-xs font-medium text-muted-foreground">
                   {t('shipping_carriers.create.field.email', 'Email')}
                 </label>
                 <EmailInput
+                  id="sender-email"
                   size="sm"
                   value={senderContact.email}
                   onChange={(e) => onSenderContactChange({ ...senderContact, email: e.target.value })}
                   disabled={isFetchingRates}
-                  placeholder="e.g. sender@example.com"
+                  placeholder={t('shipping_carriers.create.field.senderEmailPlaceholder', 'e.g. sender@example.com')}
                   aria-invalid={senderContactErrors.email ? true : undefined}
                 />
                 {senderContactErrors.email ? (
@@ -157,16 +159,17 @@ export const ConfigureStep = (props: ConfigureStepProps) => {
           <CardContent>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label htmlFor="receiver-phone" className="text-xs font-medium text-muted-foreground">
                   {t('shipping_carriers.create.field.phone', 'Phone')}
                 </label>
                 <Input
+                  id="receiver-phone"
                   type="tel"
                   size="sm"
                   value={receiverContact.phone}
                   onChange={(e) => onReceiverContactChange({ ...receiverContact, phone: e.target.value })}
                   disabled={isFetchingRates}
-                  placeholder="e.g. 500000000"
+                  placeholder={t('shipping_carriers.create.field.phonePlaceholder', 'e.g. 500000000')}
                   aria-invalid={receiverContactErrors.phone ? true : undefined}
                 />
                 {receiverContactErrors.phone ? (
@@ -174,15 +177,16 @@ export const ConfigureStep = (props: ConfigureStepProps) => {
                 ) : null}
               </div>
               <div className="space-y-1">
-                <label className="text-xs font-medium text-muted-foreground">
+                <label htmlFor="receiver-email" className="text-xs font-medium text-muted-foreground">
                   {t('shipping_carriers.create.field.email', 'Email')}
                 </label>
                 <EmailInput
+                  id="receiver-email"
                   size="sm"
                   value={receiverContact.email}
                   onChange={(e) => onReceiverContactChange({ ...receiverContact, email: e.target.value })}
                   disabled={isFetchingRates}
-                  placeholder="e.g. receiver@example.com"
+                  placeholder={t('shipping_carriers.create.field.receiverEmailPlaceholder', 'e.g. receiver@example.com')}
                   aria-invalid={receiverContactErrors.email ? true : undefined}
                 />
                 {receiverContactErrors.email ? (
