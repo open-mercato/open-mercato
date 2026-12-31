@@ -940,7 +940,11 @@
   "customers.deals.create.fields.datePlaceholder": "날짜 선택",
   "customers.deals.create.fields.expectedCloseAt": "예상 종료일",
   "customers.deals.create.fields.probability": "성사 확률",
+<<<<<<< HEAD
   "customers.deals.create.fields.stageOf": "· {total}단계 중 {position}단계",
+=======
+  "customers.deals.create.fields.required": "필수",
+>>>>>>> 0da0713726 (fix(customers): wire aria-required, aria-invalid, and error links in DealCustomFieldControl (#14047))
   "customers.deals.create.fields.title": "거래명",
   "customers.deals.create.fields.valueAmount": "거래 금액",
   "customers.deals.create.hints.pipelineStage": "단계는 선택한 파이프라인에 따라 달라집니다",

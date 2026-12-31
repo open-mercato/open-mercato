@@ -940,7 +940,11 @@
   "customers.deals.create.fields.datePlaceholder": "Datum auswählen",
   "customers.deals.create.fields.expectedCloseAt": "Voraussichtliches Abschlussdatum",
   "customers.deals.create.fields.probability": "Wahrscheinlichkeit",
+<<<<<<< HEAD
   "customers.deals.create.fields.stageOf": "· Phase {position} von {total}",
+=======
+  "customers.deals.create.fields.required": "Erforderlich",
+>>>>>>> 0da0713726 (fix(customers): wire aria-required, aria-invalid, and error links in DealCustomFieldControl (#14047))
   "customers.deals.create.fields.title": "Deal-Titel",
   "customers.deals.create.fields.valueAmount": "Deal-Wert",
   "customers.deals.create.hints.pipelineStage": "Die Phasen hängen von der ausgewählten Pipeline ab",

@@ -940,7 +940,11 @@
   "customers.deals.create.fields.datePlaceholder": "Pick a date",
   "customers.deals.create.fields.expectedCloseAt": "Expected close date",
   "customers.deals.create.fields.probability": "Probability",
+<<<<<<< HEAD
   "customers.deals.create.fields.stageOf": "· stage {position} of {total}",
+=======
+  "customers.deals.create.fields.required": "Required",
+>>>>>>> 0da0713726 (fix(customers): wire aria-required, aria-invalid, and error links in DealCustomFieldControl (#14047))
   "customers.deals.create.fields.title": "Deal title",
   "customers.deals.create.fields.valueAmount": "Deal value",
   "customers.deals.create.hints.pipelineStage": "Stages depend on the selected pipeline",
