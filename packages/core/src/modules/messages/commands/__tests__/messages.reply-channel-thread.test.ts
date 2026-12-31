@@ -1,5 +1,6 @@
 import '@open-mercato/core/modules/messages/commands/messages'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageRecipient } from '@open-mercato/core/modules/messages/data/entities'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
@@ -82,7 +83,13 @@ describe('messages.messages.reply on a channel-linked thread (#5535)', () => {
         if (entity === Message && where.id === inboundMessageId) return inboundMessage
         return null
       }),
-      find: jest.fn(async () => []),
+      find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId }))
+        }
+        return []
+      }),
       transactional: jest.fn(async (callback: (em: typeof trx) => Promise<void>) => callback(trx)),
       fork: jest.fn(),
     }
@@ -340,10 +347,16 @@ describe('messages.messages.reply on a channel-linked thread (#5535)', () => {
       const { container, trx } = makeContainer(grantedThread())
       withAssignedOperator(container, inboundMessage)
       const emFork = (container.resolve('em') as { fork: () => { find: jest.Mock } }).fork()
-      emFork.find.mockResolvedValue([
-        { messageId: inboundMessageId, recipientUserId: operatorUserId },
-        { messageId: inboundMessageId, recipientUserId: otherOperatorUserId },
-      ])
+      emFork.find.mockImplementation(async (entity: unknown, where?: Record<string, unknown>) => {
+        if (entity === User) {
+          const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+          return ids.map((id) => ({ id, tenantId }))
+        }
+        return [
+          { messageId: inboundMessageId, recipientUserId: operatorUserId },
+          { messageId: inboundMessageId, recipientUserId: otherOperatorUserId },
+        ]
+      })
 
       await command!.execute(
         { ...replyInput(), replyAll: true },

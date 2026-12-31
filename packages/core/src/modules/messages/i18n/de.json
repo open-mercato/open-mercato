@@ -119,7 +119,13 @@
   "messages.errors.externalRecipientDailyLimit": "Das tägliche Limit für externe Empfänger wurde erreicht. Versuche es morgen erneut.",
   "messages.errors.forwardPreviewFailed": "Weiterleitungs-Vorschau konnte nicht geladen werden.",
   "messages.errors.invalidContext": "Nachrichtenkontext fehlt.",
+<<<<<<< HEAD
   "messages.errors.invalidInput": "Ungültige Nachrichtendaten.",
+=======
+  "messages.errors.invalidListQuery": "Ungültige Anfrageparameter",
+  "messages.errors.invalidRecipients": "Ein oder mehrere Empfänger sind ungültig.",
+  "messages.errors.invalidResendPayload": "Ungültige Anfrage zum erneuten Senden",
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
   "messages.errors.loadAttachmentOptionsFailed": "Anhänge konnten nicht geladen werden.",
   "messages.errors.loadAttachmentsFailed": "Anhänge konnten nicht geladen werden.",
   "messages.errors.loadDetailFailed": "Nachrichtendetails konnten nicht geladen werden.",

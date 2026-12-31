@@ -11,6 +11,7 @@ import {
 } from '../../openapi'
 import { MessageCommandExecuteResult } from '../../../commands/shared'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../../lib/externalEmailBudget'
 
 export const metadata = {
@@ -70,6 +71,14 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   } catch (error) {
     const budgetResponse = getExternalEmailBudgetErrorResponse(error)
     if (budgetResponse) return budgetResponse
+<<<<<<< HEAD
+=======
+    const policyResponse = getOutboundPolicyErrorResponse(error)
+    if (policyResponse) return policyResponse
+    if (isCrudHttpError(error)) {
+      return Response.json(error.body, { status: error.status })
+    }
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })
@@ -120,6 +129,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 201, description: 'Reply created', schema: forwardResponseSchema },
       ],
       errors: [
+        { status: 400, description: 'Reply payload failed validation (including invalid recipients)', schema: errorResponseSchema },
         { status: 403, description: 'Access denied', schema: errorResponseSchema },
         { status: 404, description: 'Message not found', schema: errorResponseSchema },
         { status: 409, description: 'Reply not allowed for message type', schema: errorResponseSchema },
