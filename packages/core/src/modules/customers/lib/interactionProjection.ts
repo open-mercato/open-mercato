@@ -2,6 +2,9 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { TERMINAL_INTERACTION_STATUS_LIST } from './interactionStatus'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerInteraction } from '../data/entities'
 
 export type NextInteractionProjectionResult = {
@@ -24,6 +27,7 @@ export async function recomputeNextInteraction(
   em: EntityManager,
   entityId: string,
   organizationId?: string | null,
+  options?: { encryptionService?: TenantDataEncryptionService | null },
 ): Promise<NextInteractionProjectionResult> {
   const db = em.getKysely<any>() as any
 
@@ -31,6 +35,8 @@ export async function recomputeNextInteraction(
     .selectFrom('customer_interactions')
     .select([
       'id',
+      'tenant_id',
+      'organization_id',
       'scheduled_at',
       'title',
       'interaction_type',
@@ -54,17 +60,58 @@ export async function recomputeNextInteraction(
     .executeTakeFirst() as Record<string, any> | undefined
 
   if (candidate) {
-    const interactionName = candidate.interaction_type === 'email' && candidate.visibility === 'private'
+    const encryption = options?.encryptionService !== undefined
+      ? options.encryptionService
+      : (isTenantDataEncryptionEnabled() && typeof (em as { find?: unknown }).find === 'function'
+          ? resolveTenantEncryptionService(em as any)
+          : null)
+    const tenantId = typeof candidate.tenant_id === 'string' && candidate.tenant_id.length > 0
+      ? candidate.tenant_id
+      : null
+    const candidateOrgId = typeof candidate.organization_id === 'string' && candidate.organization_id.length > 0
+      ? candidate.organization_id
+      : (organizationId ?? null)
+    const isPrivateEmail = candidate.interaction_type === 'email' && candidate.visibility === 'private'
+
+    let plainTitle: string | null = typeof candidate.title === 'string' ? candidate.title : null
+    if (!isPrivateEmail && plainTitle && encryption?.isEnabled()) {
+      const decrypted = await encryption.decryptEntityPayload(
+        'customers:customer_interaction',
+        { id: String(candidate.id), title: plainTitle },
+        tenantId,
+        candidateOrgId,
+        { em, recordId: String(candidate.id) },
+      )
+      if (typeof decrypted?.title === 'string') {
+        plainTitle = decrypted.title
+      }
+    }
+
+    const plainInteractionName = isPrivateEmail
       ? null
-      : candidate.title && candidate.title.trim() !== ''
-        ? candidate.title
+      : plainTitle && plainTitle.trim() !== ''
+        ? plainTitle
         : candidate.interaction_type
+
+    let storedInteractionName = plainInteractionName
+    if (typeof plainInteractionName === 'string' && encryption?.isEnabled()) {
+      const sealed = await encryption.encryptEntityPayload(
+        'customers:customer_entity',
+        { id: entityId, next_interaction_name: plainInteractionName },
+        tenantId,
+        candidateOrgId,
+        { em, recordId: entityId },
+      )
+      if (typeof sealed?.next_interaction_name === 'string') {
+        storedInteractionName = sealed.next_interaction_name
+      }
+    }
 
     await db
       .updateTable('customer_entities')
       .set({
         next_interaction_at: candidate.scheduled_at,
-        next_interaction_name: interactionName,
+        next_interaction_name: storedInteractionName,
         next_interaction_ref_id: candidate.id,
         next_interaction_icon: candidate.appearance_icon,
         next_interaction_color: candidate.appearance_color,

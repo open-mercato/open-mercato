@@ -55,6 +55,24 @@ describe('todo update patch encryption', () => {
     ])
   })
 
+  it('binds recordId in AAD options when todo id is provided', async () => {
+    const calls: unknown[][] = []
+    const service: TodoEncryptionService = {
+      encryptEntityPayload: async (entityId, payload, tenantId, organizationId, options) => {
+        calls.push([entityId, payload, tenantId, organizationId, options])
+        return { ...payload, notes: `enc(${String(payload.notes)})` }
+      },
+    }
+    const todoId = '44444444-4444-4444-8444-444444444444'
+
+    const patch = await buildTodoUpdatePatch({ id: todoId, notes: 'private' }, SCOPE, service)
+
+    expect(patch.notes).toBe('enc(private)')
+    expect(calls).toEqual([
+      ['example:todo', { id: todoId, notes: 'private' }, SCOPE.tenantId, SCOPE.organizationId, { recordId: todoId }],
+    ])
+  })
+
   it('leaves the non-encrypted columns untouched', async () => {
     const { service, calls } = createEncryption()
 

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { CommandHandler } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
@@ -81,6 +82,7 @@ export type TodoEncryptionService = {
     payload: Record<string, unknown>,
     tenantId: string | null | undefined,
     organizationId?: string | null,
+    options?: { recordId?: string | null },
   ) => Promise<Record<string, unknown>>
 }
 
@@ -109,7 +111,7 @@ function tryResolveTodoEncryptionService(ctx: CommandRuntimeContext): TodoEncryp
  * plaintext into a column the module declares as encrypted at rest.
  */
 export async function buildTodoUpdatePatch(
-  input: { title?: string; isDone?: boolean; notes?: string | null },
+  input: { id?: string; title?: string; isDone?: boolean; notes?: string | null },
   scope: { tenantId: string; organizationId: string },
   encryption: TodoEncryptionService | null,
 ): Promise<EntityData<Todo>> {
@@ -122,12 +124,20 @@ export async function buildTodoUpdatePatch(
       patch.notes = plaintext
     } else {
       if (!encryption) throw new Error('[internal] Todo notes encryption service is unavailable')
-      const encrypted = await encryption.encryptEntityPayload(
-        ENTITY_ID,
-        { notes: plaintext },
-        scope.tenantId,
-        scope.organizationId,
-      )
+      const encrypted = input.id
+        ? await encryption.encryptEntityPayload(
+            ENTITY_ID,
+            { id: input.id, notes: plaintext },
+            scope.tenantId,
+            scope.organizationId,
+            { recordId: input.id },
+          )
+        : await encryption.encryptEntityPayload(
+            ENTITY_ID,
+            { notes: plaintext },
+            scope.tenantId,
+            scope.organizationId,
+          )
       const stored = encrypted?.notes
       if (typeof stored !== 'string' || stored === plaintext) {
         throw new Error('[internal] Todo notes encryption did not produce ciphertext')
@@ -206,18 +216,19 @@ const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
     const { parsed, custom } = parseWithCustomFields(todoCreateSchema, rawInput)
     const scope = ensureScope(ctx)
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
+    const todoId = parsed.id ?? randomUUID()
     const encryption = parsed.notes != null
       ? tryResolveTodoEncryptionService(ctx)
       : null
     const encryptedNotes = parsed.notes === undefined
       ? null
-      : (await buildTodoUpdatePatch({ notes: parsed.notes }, scope, encryption)).notes ?? null
+      : (await buildTodoUpdatePatch({ id: todoId, notes: parsed.notes }, scope, encryption)).notes ?? null
 
     await beforeTodoTransactionalWrite(ctx, rawInput)
     const todo = await de.createOrmEntity({
       entity: Todo,
       data: {
-        ...(parsed.id ? { id: parsed.id } : {}),
+        id: todoId,
         title: parsed.title,
         // Pre-encrypt so a missing map, DEK, or service fails before persistence.
         // The ORM subscriber recognizes authenticated ciphertext and leaves it
@@ -333,7 +344,7 @@ const createTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
     return withTodoReplayDataEngine(args.ctx, async (ctx) => {
       const em = ctx.container.resolve<EntityManager>('em')
       try {
-        const notes = (await buildTodoUpdatePatch({ notes: snapshot.notes ?? null }, scope, tryResolveTodoEncryptionService(ctx))).notes ?? null
+        const notes = (await buildTodoUpdatePatch({ id: snapshot.id, notes: snapshot.notes ?? null }, scope, tryResolveTodoEncryptionService(ctx))).notes ?? null
         const entity = await restoreCreatedRow(em, Todo, snapshot.id,
           () => ({ ...todoSeedFromSnapshot(snapshot), ...scope, notes }),
           (manager, id) => readScopedTodo(manager, id, scope, { lock: true, includeDeleted: true }))
@@ -402,6 +413,7 @@ const updateTodoCommand: CommandHandler<Record<string, unknown>, Todo> = {
     const configured = ctx.crudFormSectionTargetVersionRequired ? locked : undefined
     const notes = configured && parsed.notes === (configured.notes ?? null) ? undefined : parsed.notes
     const patch = await buildTodoUpdatePatch({
+      id: parsed.id,
       title: parsed.title === configured?.title ? undefined : parsed.title,
       isDone: parsed.is_done === configured?.isDone ? undefined : parsed.is_done,
       notes,

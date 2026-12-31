@@ -117,7 +117,11 @@ test('normalizes an authorized fallback row and decrypts once under its actual o
   expect(encryption.getReadDeks).toHaveBeenCalledWith(tenantId)
   expect(encryption.decryptEntityPayload).toHaveBeenCalledTimes(1)
   expect(encryption.decryptEntityPayload).toHaveBeenCalledWith(
-    'audit_logs:action_log', expect.any(Object), tenantId, organizationId, expect.any(Object),
+    'audit_logs:action_log',
+    expect.objectContaining({ id: rowId }),
+    tenantId,
+    organizationId,
+    expect.any(Object),
   )
 })
 

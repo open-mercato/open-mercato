@@ -1154,6 +1154,7 @@ export class ActionLogService {
     }
     try {
       const decrypted = await this.decryptEntryPayload({
+        id: row.id,
         tenantId: row.tenant_id,
         organizationId: row.organization_id,
         changesJson: row.changes_json,

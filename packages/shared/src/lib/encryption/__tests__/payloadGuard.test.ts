@@ -382,5 +382,22 @@ describe('Encrypted payload request guard (#14953)', () => {
       })
       await expect(inspectRequestForEncryptedPayload(bmCsvReq, 'POST')).resolves.toBe(true)
     })
+
+    it('leaves oversize multipart streams untouched for route-level 413 Content-Length guards', async () => {
+      const boundary = '----OversizeBoundary'
+      const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\n\r\nhello\r\n--${boundary}--\r\n`
+      const req = new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: {
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+          'content-length': String(27 * 1024 * 1024),
+        },
+        body,
+      })
+      const cloneSpy = jest.spyOn(req, 'clone')
+      await expect(inspectRequestForEncryptedPayload(req, 'POST')).resolves.toBe(false)
+      expect(cloneSpy).not.toHaveBeenCalled()
+      expect(req.bodyUsed).toBe(false)
+    })
   })
 })

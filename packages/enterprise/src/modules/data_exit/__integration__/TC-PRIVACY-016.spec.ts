@@ -5,7 +5,7 @@ import { apiRequestWithSelectedOrg } from '@open-mercato/core/helpers/integratio
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
-import { decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { createKmsService, resolveReadDeks } from '@open-mercato/shared/lib/encryption/kms'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { createExportOrganization, getRunDetail, removeFixtures } from './helpers/dataExit'
@@ -79,6 +79,7 @@ async function decryptStoredFieldValue(
   value: unknown,
   tenantId: string,
   encryptionEnabled: boolean,
+  aadContext: { entityId: string; field: string; recordId?: string | null },
 ): Promise<unknown> {
   if (value === null || value === undefined) return value
   if (typeof value !== 'string') return value
@@ -91,10 +92,11 @@ async function decryptStoredFieldValue(
   }
   expect(encryptionEnabled, 'Encrypted payload should only exist when tenant data encryption is enabled').toBe(true)
   const keys = await resolveReadDeks(createKmsService(), tenantId)
+  const aad = { tenantId, ...aadContext }
   for (const { key } of keys) {
-    const decrypted = decryptWithAesGcm(value, key)
+    const decrypted = decryptEntityFieldWithAesGcm(value, key, aad)
     if (decrypted === null) continue
-    const plaintext = looksLikeEncryptedPayload(decrypted) ? decryptWithAesGcm(decrypted, key) : decrypted
+    const plaintext = looksLikeEncryptedPayload(decrypted) ? decryptEntityFieldWithAesGcm(decrypted, key, aad) : decrypted
     if (plaintext !== null) {
       try {
         return JSON.parse(plaintext)
@@ -133,11 +135,20 @@ async function readStoredRunPrivacyFields(
     expect(typeof row?.erasure_report === 'string' && looksLikeEncryptedPayload(row.erasure_report)).toBe(true)
   }
   return {
-    subjectRequest: await decryptStoredFieldValue(row?.subject_request, tenantId, encryptionEnabled),
+    subjectRequest: await decryptStoredFieldValue(row?.subject_request, tenantId, encryptionEnabled, {
+      entityId: 'data_exit:data_exit_run',
+      field: 'subject_request',
+      recordId: runId,
+    }),
     erasureReport: (await decryptStoredFieldValue(
       row?.erasure_report,
       tenantId,
       encryptionEnabled,
+      {
+        entityId: 'data_exit:data_exit_run',
+        field: 'erasure_report',
+        recordId: runId,
+      },
     )) as ErasureReportShape | null,
   }
 }
@@ -652,6 +663,11 @@ test('TC-PRIVACY-016: schema-wide residue scan enforces exact retained-row and J
         rawOrder?.customer_snapshot,
         org.tenantId,
         encryptionEnabled,
+        {
+          entityId: 'sales:sales_order',
+          field: 'customer_snapshot',
+          recordId: orderId,
+        },
       )
       const customerPaths = validateStructuredLeafPaths(
         decryptedCustomer,
@@ -670,6 +686,11 @@ test('TC-PRIVACY-016: schema-wide residue scan enforces exact retained-row and J
         rawOrder?.billing_address_snapshot,
         org.tenantId,
         encryptionEnabled,
+        {
+          entityId: 'sales:sales_order',
+          field: 'billing_address_snapshot',
+          recordId: orderId,
+        },
       )
       const billingPaths = validateStructuredLeafPaths(
         decryptedBilling,
