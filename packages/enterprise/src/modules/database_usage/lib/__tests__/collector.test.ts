@@ -261,6 +261,154 @@ describe('collectDatabaseUsageSnapshot (unit)', () => {
     expect(snapshot.coverage.physicalNodeCount).toBe(2)
     expect(snapshot.coverage.status).toBe('partial')
   })
+
+  it('prefers valid reltuples over partial post-restart n_live_tup when unanalyzed', async () => {
+    const txEm = {
+      execute: jest.fn(async (sql: string) => {
+        if (sql.includes('pg_database_size')) {
+          return [{ db_name: 'mercato', db_oid: '16384', database_bytes: '50000000' }]
+        }
+        if (sql.includes('jsonb_to_recordset')) {
+          return [
+            { schema_name: 'public', rel_name: 'entity_indexes', oid: 801, relkind: 'r', relpersistence: 'p' },
+            { schema_name: 'public', rel_name: 'analyzed_manual', oid: 802, relkind: 'r', relpersistence: 'p' },
+            { schema_name: 'public', rel_name: 'analyzed_auto', oid: 803, relkind: 'r', relpersistence: 'p' },
+            { schema_name: 'public', rel_name: 'action_logs', oid: 804, relkind: 'r', relpersistence: 'p' },
+            { schema_name: 'public', rel_name: 'fresh_inserts', oid: 805, relkind: 'r', relpersistence: 'p' },
+          ]
+        }
+        if (sql.includes('WITH RECURSIVE tree')) {
+          return [
+            {
+              root_oid: 801,
+              leaf_oid: 801,
+              is_partition_child: false,
+              table_bytes: '18874368',
+              index_bytes: '0',
+              total_bytes: '18874368',
+              n_live_tup: '1',
+              n_tup_ins: '1',
+              last_analyze: null,
+              last_autoanalyze: null,
+              reltuples: 10410,
+            },
+            {
+              root_oid: 802,
+              leaf_oid: 802,
+              is_partition_child: false,
+              table_bytes: '16384',
+              index_bytes: '0',
+              total_bytes: '16384',
+              n_live_tup: '250',
+              n_tup_ins: '300',
+              last_analyze: '2026-12-25T10:00:00Z',
+              last_autoanalyze: null,
+              reltuples: 180,
+            },
+            {
+              root_oid: 803,
+              leaf_oid: 803,
+              is_partition_child: false,
+              table_bytes: '16384',
+              index_bytes: '0',
+              total_bytes: '16384',
+              n_live_tup: '0',
+              n_tup_ins: '50',
+              last_analyze: null,
+              last_autoanalyze: '2026-12-25T11:00:00Z',
+              reltuples: 50,
+            },
+            {
+              root_oid: 804,
+              leaf_oid: 804,
+              is_partition_child: false,
+              table_bytes: '655360',
+              index_bytes: '0',
+              total_bytes: '655360',
+              n_live_tup: '0',
+              n_tup_ins: '0',
+              last_analyze: null,
+              last_autoanalyze: null,
+              reltuples: -1,
+            },
+            {
+              root_oid: 805,
+              leaf_oid: 805,
+              is_partition_child: false,
+              table_bytes: '8192',
+              index_bytes: '0',
+              total_bytes: '8192',
+              n_live_tup: '42',
+              n_tup_ins: '42',
+              last_analyze: null,
+              last_autoanalyze: null,
+              reltuples: -1,
+            },
+          ]
+        }
+        return []
+      }),
+    } as unknown as EntityManager
+
+    const em = {
+      fork: () => ({
+        transactional: async <T>(fn: (inner: EntityManager) => Promise<T>) => fn(txEm),
+      }),
+    } as unknown as EntityManager
+
+    const makeSpec = (tableName: string) => ({
+      id: buildOpaqueEntityId(`mod.${tableName}@public.${tableName}`),
+      canonicalId: `mod.${tableName}@public.${tableName}`,
+      entityName: `mod.${tableName}`,
+      displayLabel: tableName,
+      moduleId: 'mod',
+      moduleLabel: 'Mod',
+      ownerClaims: ['mod'],
+      aliases: [],
+      schemaName: 'public',
+      tableName,
+      qualifiedName: `public.${tableName}`,
+      source: 'package' as const,
+      hasAmbiguousOwnership: false,
+    })
+
+    const inventory: DatabaseUsageInventory = {
+      fingerprint: 'fp-unanalyzed',
+      enabledModuleCount: 1,
+      ambiguousOwnershipCount: 0,
+      unsupportedRelationCount: 0,
+      rollingOwnershipFallback: false,
+      relations: [
+        makeSpec('entity_indexes'),
+        makeSpec('analyzed_manual'),
+        makeSpec('analyzed_auto'),
+        makeSpec('action_logs'),
+        makeSpec('fresh_inserts'),
+      ],
+    }
+
+    const snapshot = await collectDatabaseUsageSnapshot({ em, inventory })
+
+    const entityIndexes = snapshot.entities.find((e) => e.tableName === 'entity_indexes')
+    expect(entityIndexes?.estimatedRows).toBe('10410')
+    expect(entityIndexes?.estimateQuality).toBe('catalog_fallback')
+
+    const analyzedManual = snapshot.entities.find((e) => e.tableName === 'analyzed_manual')
+    expect(analyzedManual?.estimatedRows).toBe('250')
+    expect(analyzedManual?.estimateQuality).toBe('live_stats')
+
+    const analyzedAuto = snapshot.entities.find((e) => e.tableName === 'analyzed_auto')
+    expect(analyzedAuto?.estimatedRows).toBe('0')
+    expect(analyzedAuto?.estimateQuality).toBe('live_stats')
+
+    const actionLogs = snapshot.entities.find((e) => e.tableName === 'action_logs')
+    expect(actionLogs?.estimatedRows).toBeNull()
+    expect(actionLogs?.estimateQuality).toBe('unknown')
+
+    const freshInserts = snapshot.entities.find((e) => e.tableName === 'fresh_inserts')
+    expect(freshInserts?.estimatedRows).toBe('42')
+    expect(freshInserts?.estimateQuality).toBe('live_stats')
+  })
 })
 
 const testDbUrl = process.env.DATABASE_USAGE_TEST_DB_URL || process.env.DATABASE_URL

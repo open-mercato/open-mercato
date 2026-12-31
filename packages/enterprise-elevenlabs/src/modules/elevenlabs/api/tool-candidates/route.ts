@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { areExternalWritesEnabled, loadToolCandidates } from '../../lib/tool-candidates'
+import { loadToolCandidates } from '../../lib/tool-candidates'
 import { handleElevenLabsRouteError, resolveElevenLabsRouteContext } from '../../lib/route-context'
 import { ELEVENLABS_OPENAPI_TAG, elevenLabsErrors } from '../openapi'
 
@@ -15,6 +15,8 @@ const toolCandidateSchema = z.object({
   description: z.string(),
   isMutation: z.boolean(),
   mutationAllowed: z.boolean(),
+  writeActive: z.boolean(),
+  effectiveMutationMode: z.enum(['deny', 'approval', 'direct']).nullable(),
   requiredFeatures: z.array(z.string()),
   timeoutMs: z.number(),
 })
@@ -24,7 +26,12 @@ export async function GET(req: Request) {
   const gate = await resolveElevenLabsRouteContext(req, { requireIntegrationEnabled: false })
   if (!gate.ok) return gate.response
   try {
-    const [candidates, writesEnabled] = await Promise.all([loadToolCandidates(), areExternalWritesEnabled()])
+    const candidates = await loadToolCandidates({
+      container: gate.ctx.container,
+      tenantId: gate.ctx.scope.tenantId,
+      organizationId: gate.ctx.scope.organizationId,
+    })
+    const writesEnabled = candidates.some((candidate) => candidate.writeActive)
     return NextResponse.json({
       ok: true,
       writesEnabled,
@@ -34,6 +41,8 @@ export async function GET(req: Request) {
         description: candidate.description,
         isMutation: candidate.isMutation,
         mutationAllowed: candidate.mutationAllowed,
+        writeActive: candidate.writeActive,
+        effectiveMutationMode: candidate.effectiveMutationMode,
         requiredFeatures: candidate.requiredFeatures,
         timeoutMs: candidate.timeoutMs,
       })),

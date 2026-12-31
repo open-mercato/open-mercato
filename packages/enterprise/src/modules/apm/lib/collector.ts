@@ -4,6 +4,7 @@ import type {
   TelemetryHttpEvent,
   TelemetryJobEvent,
   TelemetryMetricPoint,
+  TelemetryRateLimitEvent,
 } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ApmConfig } from './config'
 import {
@@ -12,6 +13,11 @@ import {
   observeHistogramMs,
   observeHistogramSeconds,
 } from './histogram'
+import {
+  RateLimitOverrunAggregator,
+  type ActiveRlWindow,
+} from './rateLimitCollector'
+import type { ResolvedRateLimitHashKey } from './rateLimitHashKey'
 import type {
   ApmCompletenessInput,
   ApmHttpBucketInput,
@@ -131,6 +137,7 @@ type ActiveMinuteWindow = {
   flushFailuresCarry: number
   conflictDroppedCarry: number
   breakerOpenSecondsCarry: number
+  rlShedRowsCarry: number
 }
 
 type ActiveTenantWindow = {
@@ -143,6 +150,7 @@ export type SealedApmWindow = {
   partial: boolean
   minuteWindow: ActiveMinuteWindow
   tenantWindow: ActiveTenantWindow | null
+  rlWindow: ActiveRlWindow
   capturedAtMs: number
 }
 
@@ -157,6 +165,7 @@ function createMinuteWindow(boundaryMs: number): ActiveMinuteWindow {
     flushFailuresCarry: 0,
     conflictDroppedCarry: 0,
     breakerOpenSecondsCarry: 0,
+    rlShedRowsCarry: 0,
   }
 }
 
@@ -190,6 +199,7 @@ function classifyMetricPoint(point: TelemetryMetricPoint): {
   histogramUnitIsSeconds: boolean
 } | null {
   const name = point.name
+  if (name === 'om.ratelimit.overruns') return null
   if (isIgnoredOtelRuntimeMetric(name)) return null
 
   const labels = point.labels ?? {}
@@ -290,6 +300,7 @@ export type ApmCollectorOptions = {
   pid?: number
   bootId8?: string
   now?: () => number
+  initialRlHashKey?: ResolvedRateLimitHashKey | null
 }
 
 export class ApmCollector {
@@ -300,6 +311,7 @@ export class ApmCollector {
   readonly startedAtIso: string
   private readonly config: ApmConfig
   private readonly now: () => number
+  private readonly rlAggregator: RateLimitOverrunAggregator
   private activeMinute: ActiveMinuteWindow
   private activeTenant: ActiveTenantWindow
   private lastRotatedBoundaryMs = -1
@@ -318,8 +330,21 @@ export class ApmCollector {
       pid: this.pid,
       bootId8: options.bootId8,
     })
+    this.rlAggregator = new RateLimitOverrunAggregator(this.config, options.initialRlHashKey ?? null)
     this.activeMinute = createMinuteWindow(alignMinuteBoundaryMs(bootNow))
     this.activeTenant = createTenantWindow(alignFiveMinuteBoundaryMs(bootNow))
+  }
+
+  setRateLimitHashKey(key: ResolvedRateLimitHashKey | null): void {
+    this.rlAggregator.setResolvedKey(key)
+  }
+
+  hasRateLimitHashKey(): boolean {
+    return this.rlAggregator.hasResolvedKey()
+  }
+
+  recordRateLimit(event: TelemetryRateLimitEvent): void {
+    this.rlAggregator.record(event)
   }
 
   getActiveBoundaryMs(): number {
@@ -339,11 +364,13 @@ export class ApmCollector {
     conflictDroppedRows?: number
     breakerOpenSeconds?: number
     droppedEvents?: number
+    rlShedRows?: number
   }): void {
     if (delta.flushFailures) this.activeMinute.flushFailuresCarry += delta.flushFailures
     if (delta.conflictDroppedRows) this.activeMinute.conflictDroppedCarry += delta.conflictDroppedRows
     if (delta.breakerOpenSeconds) this.activeMinute.breakerOpenSecondsCarry += delta.breakerOpenSeconds
     if (delta.droppedEvents) this.activeMinute.droppedEvents += delta.droppedEvents
+    if (delta.rlShedRows) this.activeMinute.rlShedRowsCarry += delta.rlShedRows
   }
 
   private getOrCreateTenantAccumulator(rawTenantId: string | null | undefined): TenantAccumulator {
@@ -619,11 +646,14 @@ export class ApmCollector {
       this.activeTenant = createTenantWindow(currentFiveMinBoundary)
     }
 
+    const sealedRl = this.rlAggregator.rotate()
+
     return {
       boundaryMs: sealedMinute.boundaryMs,
       partial,
       minuteWindow: sealedMinute,
       tenantWindow: sealedTenant,
+      rlWindow: sealedRl,
       capturedAtMs: nowMs,
     }
   }
@@ -713,6 +743,13 @@ export class ApmCollector {
       }
     }
 
+    const serializedRl = this.rlAggregator.serializeSealedWindow(
+      sealed.rlWindow,
+      bucketIso,
+      this.instanceId,
+      sealed.partial,
+    )
+
     const mw = sealed.minuteWindow
     const hasCompleteness =
       mw.droppedEvents > 0
@@ -721,6 +758,9 @@ export class ApmCollector {
       || mw.routeOverflowHits > 0
       || mw.tenantOverflowHits > 0
       || mw.conflictDroppedCarry > 0
+      || serializedRl.rlOverflowHits > 0
+      || serializedRl.rlShedRows > 0
+      || mw.rlShedRowsCarry > 0
 
     const completeness: ApmCompletenessInput | null = hasCompleteness
       ? {
@@ -732,6 +772,8 @@ export class ApmCollector {
           routeOverflowHits: mw.routeOverflowHits,
           tenantOverflowHits: mw.tenantOverflowHits,
           conflictDroppedRows: mw.conflictDroppedCarry,
+          rlOverflowHits: serializedRl.rlOverflowHits,
+          rlShedRows: mw.rlShedRowsCarry + serializedRl.rlShedRows,
         }
       : null
 
@@ -750,6 +792,8 @@ export class ApmCollector {
       httpBuckets,
       signalBuckets,
       tenantHealthBuckets,
+      rlBuckets: serializedRl.rlBuckets,
+      rlOffenders: serializedRl.rlOffenders,
       completeness,
       heartbeat,
     }
@@ -765,7 +809,8 @@ export class ApmCollector {
     const signalBytes = this.activeMinute.signals.size * 380
     // Each tenant entry holds 1 histogram + scalars (~480 B)
     const tenantBytes = this.activeTenant.tenants.size * (200 + APM_HISTOGRAM_BUCKET_COUNT * 8)
-    return httpBytes + signalBytes + tenantBytes
+    const rlBytes = this.rlAggregator.estimateActiveMemoryBytes()
+    return httpBytes + signalBytes + tenantBytes + rlBytes
   }
 }
 
@@ -774,7 +819,9 @@ export function estimatePayloadBytes(payload: ApmWindowPayload): number {
     payload.httpBuckets.length * 420
     + payload.signalBuckets.length * 320
     + payload.tenantHealthBuckets.length * 360
-    + (payload.completeness ? 160 : 0)
+    + (payload.rlBuckets?.length ?? 0) * 360
+    + (payload.rlOffenders?.length ?? 0) * 280
+    + (payload.completeness ? 180 : 0)
     + 240
   )
 }
@@ -784,5 +831,10 @@ export function countPayloadEvents(payload: ApmWindowPayload): number {
   for (const h of payload.httpBuckets) total += h.reqCount
   for (const s of payload.signalBuckets) total += s.sampleCount
   for (const t of payload.tenantHealthBuckets) total += t.queueJobs
+  if (payload.rlBuckets) {
+    for (const b of payload.rlBuckets) {
+      total += b.limited429Count + b.failClosed503Count + b.failOpenDegradedCount
+    }
+  }
   return Math.max(1, total)
 }

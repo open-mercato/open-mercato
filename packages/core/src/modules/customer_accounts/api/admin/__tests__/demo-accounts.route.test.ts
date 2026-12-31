@@ -20,6 +20,7 @@ import { EXAMPLE_PORTAL_ACCOUNTS } from '@open-mercato/core/modules/customer_acc
 const mockUserHasAllFeatures = jest.fn()
 const mockGetAuthFromRequest = jest.fn()
 const mockFindWithDecryption = jest.fn()
+const mockResolveAdminTargetOrganization = jest.fn()
 
 const tenantId = '22222222-2222-4222-8222-222222222222'
 const organizationId = '33333333-3333-4333-8333-333333333333'
@@ -48,6 +49,10 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   ...jest.requireActual('@open-mercato/shared/lib/encryption/find'),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope', () => ({
+  resolveAdminTargetOrganization: (...args: unknown[]) => mockResolveAdminTargetOrganization(...args),
 }))
 
 const [alice, bob] = EXAMPLE_PORTAL_ACCOUNTS
@@ -84,6 +89,7 @@ describe('admin demo portal accounts route', () => {
       tenantId,
       orgId: organizationId,
     })
+    mockResolveAdminTargetOrganization.mockResolvedValue({ ok: true, organizationId })
   })
 
   it('returns an empty list when example data was never seeded', async () => {
@@ -250,6 +256,39 @@ describe('admin demo portal accounts route', () => {
       ['customer_accounts.view'],
       { tenantId, organizationId },
     )
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('scopes RBAC and seeded demo-account lookups to the authorized selected organization instead of home auth.orgId', async () => {
+    const selectedOrgId = '88888888-8888-4888-8888-888888888888'
+    mockResolveAdminTargetOrganization.mockResolvedValueOnce({ ok: true, organizationId: selectedOrgId })
+    mockFindWithDecryption.mockResolvedValueOnce([])
+    const { GET } = await import('../demo-accounts')
+
+    const response = await GET(makeRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockUserHasAllFeatures).toHaveBeenCalledWith(
+      staffUserId,
+      ['customer_accounts.view'],
+      { tenantId, organizationId: selectedOrgId },
+    )
+    const [, , where, , scope] = mockFindWithDecryption.mock.calls[0]
+    expect(where.organizationId).toBe(selectedOrgId)
+    expect(scope).toEqual({ tenantId, organizationId: selectedOrgId })
+  })
+
+  it('fails closed when the selected organization is rejected', async () => {
+    mockResolveAdminTargetOrganization.mockResolvedValueOnce({
+      ok: false,
+      response: Response.json({ ok: false, code: 'organization_selection_invalid' }, { status: 422 }),
+    })
+    const { GET } = await import('../demo-accounts')
+
+    const response = await GET(makeRequest())
+
+    expect(response.status).toBe(422)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalled()
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

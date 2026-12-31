@@ -1,12 +1,19 @@
 // @ts-nocheck
 
 import { isDeepStrictEqual } from 'node:util'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+  type ReplayRbacService,
+} from '@open-mercato/shared/lib/commands'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
   documentAddressCreateSchema,
   documentAddressDeleteSchema,
@@ -248,8 +255,199 @@ async function resolveAdditionalAddressValues(
   return sealAddressCustomValues(ctx.container, { ...host, column: 'customValues', values, em })
 }
 
+const DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES = [
+  ['sales.orders.manage'],
+  ['sales.quotes.manage'],
+] as const
+
+const DOCUMENT_ADDRESS_MANAGE_FEATURE_BY_KIND: Record<'order' | 'quote', string> = {
+  order: 'sales.orders.manage',
+  quote: 'sales.quotes.manage',
+}
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function toAddressDocumentKind(value: unknown): 'order' | 'quote' | null {
+  return value === 'order' || value === 'quote' ? value : null
+}
+
+function readRedoInputRecord(
+  logEntry: CommandUndoLogEntry | null | undefined,
+  explicitInput?: unknown,
+): Record<string, unknown> | null {
+  const direct = asPlainRecord(explicitInput)
+  if (direct && Object.keys(direct).length > 0) return direct
+  const payload = asPlainRecord(logEntry?.commandPayload)
+  if (!payload) return null
+  const redoInput = asPlainRecord(payload.__redoInput)
+  if (redoInput) return redoInput
+  if ('undo' in payload || 'value' in payload) return null
+  return payload
+}
+
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
+  if (explicitEm && typeof explicitEm === 'object') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  const baseEm = ctx.container.resolve('em') as EntityManager
+  return typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
+}
+
+async function hasLiveDocumentAddressFeatures(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  required: string[],
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const userId = readNonEmptyString(ctx.auth?.sub)
+  if (!userId) return false
+  let rbac: ReplayRbacService | null = null
+  try {
+    rbac = (ctx.container.resolve('rbacService') as ReplayRbacService | undefined) ?? null
+  } catch {
+    rbac = null
+  }
+  if (!rbac) return false
+  if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+    return rbac.userHasAllFeaturesWithEntityManager(em, userId, required, scope)
+  }
+  if (typeof rbac.userHasAllFeatures === 'function') {
+    return rbac.userHasAllFeatures(userId, required, scope)
+  }
+  return false
+}
+
+async function evaluateDocumentAddressReplayAccess(params: {
+  operation: 'undo' | 'redo'
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: EntityManager
+  input?: unknown
+}): Promise<boolean> {
+  const { operation, ctx, logEntry, em, input } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  if (!readNonEmptyString(ctx.auth?.sub)) return false
+
+  const payload = extractUndoPayload<DocumentAddressUndoPayload>(logEntry)
+  const before = (payload?.before ?? (logEntry.snapshotBefore as DocumentAddressSnapshot | null | undefined)) ?? null
+  const after = (payload?.after ?? (logEntry.snapshotAfter as DocumentAddressSnapshot | null | undefined)) ?? null
+  const redoInput = operation === 'redo' ? readRedoInputRecord(logEntry, input) : null
+
+  const tenantId =
+    readNonEmptyString(before?.tenantId) ??
+    readNonEmptyString(after?.tenantId) ??
+    readNonEmptyString(redoInput?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth?.tenantId)
+  const organizationId =
+    readNonEmptyString(before?.organizationId) ??
+    readNonEmptyString(after?.organizationId) ??
+    readNonEmptyString(redoInput?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId)
+
+  if (!tenantId || !organizationId) return false
+  if (
+    before &&
+    after &&
+    (before.tenantId !== after.tenantId || before.organizationId !== after.organizationId)
+  ) {
+    return false
+  }
+  if (operation === 'redo' && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId)
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId)
+    if (redoTenantId && redoTenantId !== tenantId) return false
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false
+  }
+  try {
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+  } catch {
+    return false
+  }
+
+  const addressId =
+    readNonEmptyString(before?.id) ??
+    readNonEmptyString(after?.id) ??
+    readNonEmptyString(redoInput?.id) ??
+    readNonEmptyString(logEntry.resourceId)
+  if (operation === 'redo' && redoInput) {
+    const redoId = readNonEmptyString(redoInput.id)
+    if (redoId && addressId && redoId !== addressId) return false
+  }
+  const liveRow = addressId
+    ? await findOneWithDecryption(
+        em,
+        SalesDocumentAddress,
+        { id: addressId, tenantId, organizationId },
+        undefined,
+        { tenantId, organizationId },
+      )
+    : null
+
+  const rawKinds: unknown[] = []
+  if (liveRow) rawKinds.push(liveRow.documentKind)
+  if (before) rawKinds.push(before.documentKind)
+  if (after) rawKinds.push(after.documentKind)
+  if (
+    redoInput &&
+    'documentKind' in redoInput &&
+    redoInput.documentKind !== undefined &&
+    redoInput.documentKind !== null
+  ) {
+    rawKinds.push(redoInput.documentKind)
+  }
+
+  const kinds = new Set<'order' | 'quote'>()
+  for (const rawKind of rawKinds) {
+    const parsed = toAddressDocumentKind(rawKind)
+    if (!parsed) return false
+    kinds.add(parsed)
+  }
+  if (kinds.size === 0) return false
+
+  const requiredFeatures = Array.from(kinds, (kind) => DOCUMENT_ADDRESS_MANAGE_FEATURE_BY_KIND[kind])
+  return hasLiveDocumentAddressFeatures(ctx, em, requiredFeatures, { tenantId, organizationId })
+}
+
+
+async function authorizeDocumentAddressReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<unknown>): Promise<void> {
+  const allowed = await evaluateDocumentAddressReplayAccess({
+    operation,
+    ctx,
+    logEntry,
+    em: resolveReplayEm(ctx),
+    input,
+  })
+  if (!allowed) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+}
+
 const createDocumentAddress = {
   id: 'sales.document-addresses.create',
+  replayAuthorization: {
+    features: DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES,
+  },
+  authorizeReplay: authorizeDocumentAddressReplay,
   async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const input = documentAddressCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
@@ -331,6 +529,10 @@ const createDocumentAddress = {
 
 const updateDocumentAddress = {
   id: 'sales.document-addresses.update',
+  replayAuthorization: {
+    features: DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES,
+  },
+  authorizeReplay: authorizeDocumentAddressReplay,
   async execute(rawInput, ctx, redoLogEntry?: CommandUndoLogEntry) {
     const input = documentAddressUpdateSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)
@@ -435,6 +637,10 @@ const deleteDocumentAddress: CommandHandler<
   { ok: true; id: string }
 > = {
   id: 'sales.document-addresses.delete',
+  replayAuthorization: {
+    features: DOCUMENT_ADDRESS_REPLAY_BASE_FEATURES,
+  },
+  authorizeReplay: authorizeDocumentAddressReplay,
   async execute(rawInput, ctx) {
     const input = documentAddressDeleteSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)

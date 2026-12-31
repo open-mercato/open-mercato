@@ -181,10 +181,6 @@ Changing `output` or `input` inside the checker has no effect on the run. A chec
 
 Set `OM_AGENT_INTEGRITY=off` to roll rules out safely. Rules still run and record their check rows, but nothing is dropped, repaired or blocked, and auto-approval is not held: a would-be block is recorded as `warn` with `wouldBlock`. The default is `on`.
 
-## OpenCode agents
-
-Agents that run on OpenCode check only the submitted outcome: the declared integrity rules, or the schema and tool scope when none are declared. Grounding and untrusted-input screening do not run there.
-
 ## Related
 
 - [Agents](./agents) — defining agents and result schemas.

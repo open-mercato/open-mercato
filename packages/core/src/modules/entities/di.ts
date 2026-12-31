@@ -1,6 +1,10 @@
 import { asFunction } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
+import {
+  registerAclFeatureCatalogProvider,
+  type AclFeatureCatalogProvider,
+} from '@open-mercato/shared/lib/auth/featureCatalog'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { asScopedService, defineProcessDiRegistrar } from '@open-mercato/shared/lib/di/process-registrar'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -14,8 +18,18 @@ import {
   createEntitiesPrivacyService,
   type EntitiesPrivacyService,
 } from './lib/privacy'
+import { synthesizeRestrictedEntityFeatures } from './lib/restrictedEntityFeatures'
+
+const restrictedEntityFeatureCatalogProvider: AclFeatureCatalogProvider = {
+  async listFeatures({ tenantId, container: scopedContainer }) {
+    const em = tryResolve<EntityManager>(scopedContainer, 'em')
+    if (!em) return []
+    return synthesizeRestrictedEntityFeatures(em, tenantId)
+  },
+}
 
 export function register(container: AppContainer) {
+  registerAclFeatureCatalogProvider(container, restrictedEntityFeatureCatalogProvider)
   container.register({
     entitiesPrivacyService: asFunction(
       (cradle: { em: EntityManager; tenantEncryptionService?: TenantDataEncryptionService | null }) =>

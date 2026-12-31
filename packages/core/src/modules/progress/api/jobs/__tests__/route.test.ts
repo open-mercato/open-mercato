@@ -243,13 +243,150 @@ describe('progress jobs route', () => {
     )
   })
 
-  it('stores the home organization when "All organizations" is selected', async () => {
+  it('does not fall back to raw home auth.orgId when "All organizations" is selected', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      isSuperAdmin: true,
+    })
     mockResolveForRequest.mockResolvedValue({
       tenantId: 'tenant-1',
       selectedId: null,
       filterIds: null,
       allowedIds: null,
     })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_org=__all__',
+      },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockResolveForRequest).toHaveBeenCalledTimes(1)
+    expect(mockCreateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'export' }),
+      {
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: null,
+        userId: 'superadmin-1',
+      },
+    )
+  })
+
+  it('does not default to home organization when a superadmin switched to another tenant without an org cookie', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-2',
+      actorTenantId: 'tenant-1',
+      orgId: 'tenant-1-home-org',
+      isSuperAdmin: true,
+    })
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-2',
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_tenant=tenant-2',
+      },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockResolveForRequest).toHaveBeenCalledTimes(1)
+    expect(mockCreateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'export' }),
+      {
+        tenantId: 'tenant-2',
+        organizationId: null,
+        organizationIds: null,
+        userId: 'superadmin-1',
+      },
+    )
+  })
+
+  it.each([
+    ['absent om_selected_org cookie', undefined],
+    ['blank om_selected_org cookie', 'om_selected_org='],
+  ])('targets the verified home organization for a same-tenant superadmin with %s', async (_label, cookie) => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: cookie ? null : 'org-1',
+      ...(cookie ? { actorOrgId: 'org-1' } : {}),
+      isSuperAdmin: true,
+    })
+    mockResolveForRequest
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: 'org-1',
+        filterIds: ['org-1'],
+        allowedIds: null,
+      })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(cookie ? { cookie } : {}),
+      },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(201)
+    expect(mockResolveForRequest).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      tenantId: 'tenant-1',
+      selectedId: 'org-1',
+    }))
+    expect(mockCreateJob).toHaveBeenCalledWith(
+      expect.objectContaining({ jobType: 'export' }),
+      {
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        organizationIds: ['org-1'],
+        userId: 'superadmin-1',
+      },
+    )
+  })
+
+  it('keeps organizationId=null when the superadmin home organization cannot be verified in the tenant', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'superadmin-1',
+      tenantId: 'tenant-1',
+      orgId: 'deleted-home-org',
+      isSuperAdmin: true,
+    })
+    mockResolveForRequest
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      })
+      .mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        selectedId: null,
+        filterIds: [],
+        allowedIds: null,
+        selectionRejected: true,
+      })
 
     const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
       method: 'POST',
@@ -262,11 +399,164 @@ describe('progress jobs route', () => {
       expect.objectContaining({ jobType: 'export' }),
       {
         tenantId: 'tenant-1',
-        organizationId: 'org-1',
+        organizationId: null,
         organizationIds: null,
-        userId: 'user-1',
+        userId: 'superadmin-1',
       },
     )
+  })
+
+  it('rejects finite-scope creation without a selected organization even when auth.orgId is set', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      isSuperAdmin: false,
+    })
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: ['org-1', 'org-2'],
+      allowedIds: ['org-1', 'org-2'],
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(mockCreateJob).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'fallback org scope',
+      { tenantId: 'tenant-1', selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'], selectionRejected: true },
+    ],
+    [
+      'narrowed empty filterIds with non-empty allowedIds',
+      { tenantId: 'tenant-1', selectedId: null, filterIds: [], allowedIds: ['org-1'], selectionRejected: true },
+    ],
+    [
+      'malformed selection for unrestricted caller',
+      { tenantId: 'tenant-1', selectedId: null, filterIds: [], allowedIds: null, selectionRejected: true },
+    ],
+  ])('returns 422 organization_selection_invalid and expires om_selected_org on GET when selectionRejected is true (%s)', async (_label, scope) => {
+    mockResolveForRequest.mockResolvedValue(scope)
+
+    const response = await listHandler(new Request('http://localhost/api/progress/jobs'))
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_selection_invalid',
+      error: expect.any(String),
+    })
+    expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+    expect(mockFindAndCount).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [
+      'fallback org scope',
+      { tenantId: 'tenant-1', selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'], selectionRejected: true },
+    ],
+    [
+      'narrowed empty filterIds with non-empty allowedIds',
+      { tenantId: 'tenant-1', selectedId: null, filterIds: [], allowedIds: ['org-1'], selectionRejected: true },
+    ],
+    [
+      'malformed selection for unrestricted caller',
+      { tenantId: 'tenant-1', selectedId: null, filterIds: [], allowedIds: null, selectionRejected: true },
+    ],
+  ])('returns 422 organization_selection_invalid without clearing cookie on POST when selectionRejected is true (%s)', async (_label, scope) => {
+    mockResolveForRequest.mockResolvedValue(scope)
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({
+      code: 'organization_selection_invalid',
+      error: expect.any(String),
+    })
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(mockCreateJob).not.toHaveBeenCalled()
+  })
+
+  it('preserves empty 200 on GET and 403 on POST for explicitly empty allowedIds even when selectionRejected is true', async () => {
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      selectionRejected: true,
+    })
+
+    const getRes = await listHandler(new Request('http://localhost/api/progress/jobs'))
+    expect(getRes.status).toBe(200)
+    await expect(getRes.json()).resolves.toEqual({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+    })
+    expect(getRes.headers.get('set-cookie')).toBeNull()
+
+    const postRes = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+    expect(postRes.status).toBe(403)
+    await expect(postRes.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(postRes.headers.get('set-cookie')).toBeNull()
+    expect(mockFindAndCount).not.toHaveBeenCalled()
+    expect(mockCreateJob).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 on POST for an explicit finite deny-all scope without selectionRejected', async () => {
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(mockCreateJob).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 on POST when selectedId is outside allowedIds or filterIds', async () => {
+    mockResolveForRequest.mockResolvedValue({
+      tenantId: 'tenant-1',
+      selectedId: 'org-outside',
+      filterIds: ['org-1'],
+      allowedIds: ['org-1'],
+    })
+
+    const response = await postHandler(new Request('http://localhost/api/progress/jobs', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jobType: 'export', name: 'Export job' }),
+    }))
+
+    expect(response.status).toBe(403)
+    await expect(response.json()).resolves.toEqual({ error: 'Forbidden' })
+    expect(mockCreateJob).not.toHaveBeenCalled()
   })
 
   it('returns an empty list for an explicit finite deny-all scope', async () => {

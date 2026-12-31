@@ -25,7 +25,6 @@ import {
   AgentProposal,
   AgentRun,
   AgentRunArtifact,
-  AgentRunSession,
   AgentSpan,
   AgentToolCall,
 } from '../data/entities'
@@ -73,7 +72,6 @@ const RUNTIME_AUDIT_CLASSES: EntityClass[] = [
   AgentToolCall,
   AgentEvalResult,
   AgentRunArtifact,
-  AgentRunSession,
   AgentRun,
 ]
 
