@@ -51,6 +51,7 @@ import {
   submitInterruptedError,
   trustedPromotionsContext,
   trustedSubmitContext,
+  withFailureAttempt,
   withSubmitTransaction,
   type SubmitScope,
   type SubmitStep,
@@ -681,7 +682,7 @@ const lockSessionCommand: CommandHandler<unknown, SubmitLockResult> = {
         codeTypes: priced.codeTypes,
       }
     } catch (error) {
-      throw markSubmitFailure(error, { atStep: '2', compensate: true })
+      throw withFailureAttempt(error, attempt, { atStep: '2', compensate: true })
     }
   },
 }

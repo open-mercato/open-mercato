@@ -14,12 +14,9 @@ jest.mock('../../lib/opsNotification', () => ({
   notifyCheckoutAttentionRequired: (...args: unknown[]) => mockNotify(...args),
 }))
 
-import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core/modules/sales/lib/types'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createMoney } from '@open-mercato/shared/lib/money'
 import { registerTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { priceDelivery, toPricedOption } from '../../lib/deliveryPricing'
-import { readStoredShippingMethod } from '../../lib/sessionView'
 import { readSubmitFailure } from '../../lib/submitSupport'
 import { lockSessionCommand, type SubmitLockResult } from '../submit'
 import {
@@ -30,16 +27,21 @@ import {
   LINK_ID,
   SESSION_ID,
   UPDATED_AT,
+  EUR,
+  buildCart,
+  cartStub,
   cartTotals,
-  cartView,
   discountDraft,
   line,
+  quoteFor,
   makeContainer,
   makeCtx,
   makeSession,
   makeState,
   scope,
+  type CartStubOptions,
   type DbState,
+  type Fixture,
   type Peers,
   type Row,
 } from './submitHarness'
@@ -54,71 +56,6 @@ const stopReporting = registerTelemetryRuntime({
   shutdown: async () => undefined,
 })
 afterAll(stopReporting)
-
-const EUR = { code: 'EUR', decimalPlaces: 2 } as const
-
-type Fixture = {
-  lines: SalesLineSnapshot[]
-  adjustments: SalesAdjustmentDraft[]
-  snapshotAdjustments?: SalesAdjustmentDraft[]
-  appliedCodes?: Array<{ codeId: string; codeString: string; promotionId: string }>
-  totals?: Record<string, unknown>
-}
-
-async function buildCart(fixture: Partial<Fixture> = {}) {
-  const lines = fixture.lines ?? [line()]
-  const adjustments = fixture.adjustments ?? [discountDraft()]
-  const totals = fixture.totals ?? (await cartTotals(lines, adjustments))
-  const snapshot = {
-    lines: lines.map((snapshotLine, index) => ({ cartLineId: `line-${index + 1}`, snapshot: snapshotLine })),
-    adjustments: fixture.snapshotAdjustments ?? adjustments,
-    appliedCodes: fixture.appliedCodes ?? [],
-    totals,
-    currencyCode: 'EUR',
-    updatedAt: CART_UPDATED_AT,
-  }
-  const pricingInput = {
-    lines: snapshot.lines,
-    adjustments,
-    totals,
-    currencyCode: 'EUR',
-    updatedAt: CART_UPDATED_AT,
-    promotion: { items: [], buyer: null, codes: [] },
-  }
-  return { snapshot, pricingInput }
-}
-
-type CartStubOptions = {
-  view?: Row
-  lock?: jest.Mock
-  snapshot?: Row
-  pricingInput?: Row
-}
-
-function cartStub(state: { locked: boolean }, built: Awaited<ReturnType<typeof buildCart>>, options: CartStubOptions = {}) {
-  return {
-    getCheckoutView: jest.fn(async () => cartView({
-      ...(state.locked ? { status: 'locked', checkoutSessionId: SESSION_ID, checkoutAttempt: 1 } : {}),
-      ...(options.view ?? {}),
-    })),
-    lock: options.lock ?? jest.fn(async () => { state.locked = true; return { cart: {}, priceChanges: [] } }),
-    unlock: jest.fn(async () => { state.locked = false; return { ok: true } }),
-    getSalesSnapshot: jest.fn(async () => options.snapshot ?? built.snapshot),
-    getCheckoutPricingInput: jest.fn(async () => options.pricingInput ?? built.pricingInput),
-  }
-}
-
-async function quoteFor(container: Parameters<typeof priceDelivery>[0], db: DbState) {
-  const stored = readStoredShippingMethod(db.session.shippingMethod)!
-  const cartService = container.resolve('cartService') as { getCheckoutPricingInput: () => Promise<unknown> }
-  const price = await priceDelivery(container, {
-    pricingInput: (await cartService.getCheckoutPricingInput()) as never,
-    option: toPricedOption(stored, EUR as never),
-    currency: EUR as never,
-    scope: { ...scope, sessionId: SESSION_ID },
-  })
-  return price.quotedTotals as unknown as Row
-}
 
 type Setup = {
   db: DbState

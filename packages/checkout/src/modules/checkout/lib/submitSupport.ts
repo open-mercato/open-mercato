@@ -27,6 +27,8 @@ export type SubmitFailureMeta = {
   salesOrderId?: string
   /** The session `failure_code` when the HTTP body carries no code. */
   failureCode?: string
+  /** The attempt step 0 started, so the orchestrator can compensate a failure of `checkout.session.lock`. */
+  attempt?: number
 }
 
 const SUBMIT_FAILURE = Symbol.for('open-mercato.checkout.submit-failure')
@@ -54,6 +56,14 @@ export function markSubmitFailure<T>(error: T, meta: SubmitFailureMeta): T {
   if (error && typeof error === 'object' && !(SUBMIT_FAILURE in error)) {
     Object.defineProperty(error, SUBMIT_FAILURE, { value: meta, enumerable: false })
   }
+  return error
+}
+
+/** Records the attempt on an error's failure meta (marking it first when it has none). */
+export function withFailureAttempt<T>(error: T, attempt: number, fallback: SubmitFailureMeta): T {
+  markSubmitFailure(error, fallback)
+  const meta = readSubmitFailure(error)
+  if (meta && meta.attempt === undefined) meta.attempt = attempt
   return error
 }
 

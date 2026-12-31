@@ -4,6 +4,8 @@ import type { SalesAdjustmentDraft, SalesLineSnapshot } from '@open-mercato/core
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { CheckoutLink, CheckoutSession } from '../../data/entities'
+import { priceDelivery, toPricedOption } from '../../lib/deliveryPricing'
+import { readStoredShippingMethod } from '../../lib/sessionView'
 
 export const TENANT_ID = '11111111-1111-4111-8111-111111111111'
 export const ORG_ID = '22222222-2222-4222-8222-222222222222'
@@ -439,3 +441,69 @@ export function lockResult(overrides: Row = {}): Row {
 export function submittingSession(progress: string | null, overrides: Partial<SessionState> = {}): SessionState {
   return makeSession({ status: 'submitting', submitAttempt: 1, submitProgress: progress, ...overrides })
 }
+
+export const EUR = { code: 'EUR', decimalPlaces: 2 } as const
+
+export type Fixture = {
+  lines: SalesLineSnapshot[]
+  adjustments: SalesAdjustmentDraft[]
+  snapshotAdjustments?: SalesAdjustmentDraft[]
+  appliedCodes?: Array<{ codeId: string; codeString: string; promotionId: string }>
+  totals?: Record<string, unknown>
+}
+
+export async function buildCart(fixture: Partial<Fixture> = {}) {
+  const lines = fixture.lines ?? [line()]
+  const adjustments = fixture.adjustments ?? [discountDraft()]
+  const totals = fixture.totals ?? (await cartTotals(lines, adjustments))
+  const snapshot = {
+    lines: lines.map((snapshotLine, index) => ({ cartLineId: `line-${index + 1}`, snapshot: snapshotLine })),
+    adjustments: fixture.snapshotAdjustments ?? adjustments,
+    appliedCodes: fixture.appliedCodes ?? [],
+    totals,
+    currencyCode: 'EUR',
+    updatedAt: CART_UPDATED_AT,
+  }
+  const pricingInput = {
+    lines: snapshot.lines,
+    adjustments,
+    totals,
+    currencyCode: 'EUR',
+    updatedAt: CART_UPDATED_AT,
+    promotion: { items: [], buyer: null, codes: [] },
+  }
+  return { snapshot, pricingInput }
+}
+
+export type CartStubOptions = {
+  view?: Row
+  lock?: jest.Mock
+  snapshot?: Row
+  pricingInput?: Row
+}
+
+export function cartStub(state: { locked: boolean }, built: Awaited<ReturnType<typeof buildCart>>, options: CartStubOptions = {}) {
+  return {
+    getCheckoutView: jest.fn(async () => cartView({
+      ...(state.locked ? { status: 'locked', checkoutSessionId: SESSION_ID, checkoutAttempt: 1 } : {}),
+      ...(options.view ?? {}),
+    })),
+    lock: options.lock ?? jest.fn(async () => { state.locked = true; return { cart: {}, priceChanges: [] } }),
+    unlock: jest.fn(async () => { state.locked = false; return { ok: true } }),
+    getSalesSnapshot: jest.fn(async () => options.snapshot ?? built.snapshot),
+    getCheckoutPricingInput: jest.fn(async () => options.pricingInput ?? built.pricingInput),
+  }
+}
+
+export async function quoteFor(container: Parameters<typeof priceDelivery>[0], db: DbState) {
+  const stored = readStoredShippingMethod(db.session.shippingMethod)!
+  const cartService = container.resolve('cartService') as { getCheckoutPricingInput: () => Promise<unknown> }
+  const price = await priceDelivery(container, {
+    pricingInput: (await cartService.getCheckoutPricingInput()) as never,
+    option: toPricedOption(stored, EUR as never),
+    currency: EUR as never,
+    scope: { ...scope, sessionId: SESSION_ID },
+  })
+  return price.quotedTotals as unknown as Row
+}
+

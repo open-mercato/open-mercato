@@ -22,7 +22,7 @@
 | 2 | 2.2 | checkout.session.reserveStock: step 3 | inline | done | 29f09d7515 |
 | 2 | 2.3 | checkout.session.createDocument: step 5a–5e | inline | done | 5f790d5440 |
 | 2 | 2.4 | checkout.session.finalize: step 6a and 6c | inline | done | f59959d55d |
-| 2 | 2.5 | checkout.session.compensate / fail and the lib/submitSaga.ts orchestrator | inline | todo | — |
+| 2 | 2.5 | checkout.session.compensate / fail and the lib/submitSaga.ts orchestrator | inline | done | 8fd0d86b6a |
 | 3 | 3.1 | Real-Postgres suites: checkout submit saga and promotions outer transaction | inline | todo | — |
 | 3 | 3.2 | Guards, generate, upgrade-notes fragment | inline | todo | — |
 | 3 | 3.3 | Checkout spec §21 entry (CH4a implemented) | inline | todo | — |
