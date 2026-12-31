@@ -57,6 +57,7 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
   beforeEach(() => {
     jest.clearAllMocks()
     claimsClerkRoleCreated = false
+<<<<<<< HEAD
   })
 
   it('grants defaultRoleFeatures to a custom role a module creates in its own onTenantCreated hook', async () => {
@@ -74,6 +75,28 @@ describe('auth CLI setup seeds ACLs for roles created inside onTenantCreated', (
       return null
     })
     findOneOrFail.mockImplementation(async (_: any, where: any) => ({ id: 'role-' + where.name, name: where.name }))
+=======
+    findOne.mockImplementation(async (_Entity, where) => {
+      const roleKey = where?.seededKey ?? where?.name
+      if (roleKey === 'superadmin') return { id: 'r-superadmin', name: 'superadmin', seededKey: 'superadmin' }
+      if (roleKey === 'admin') return { id: 'r-admin', name: 'admin', seededKey: 'admin' }
+      if (roleKey === 'employee') return { id: 'r-employee', name: 'employee', seededKey: 'employee' }
+      if (roleKey === 'claims-clerk') {
+        return claimsClerkRoleCreated ? { id: 'r-claims-clerk', name: 'claims-clerk', seededKey: 'claims-clerk' } : null
+      }
+      return null
+    })
+    findOneOrFail.mockImplementation(async (_Entity, where) => {
+      const roleKey = where?.seededKey ?? where?.name
+      return { id: 'role-' + roleKey, name: roleKey, seededKey: roleKey }
+    })
+  })
+
+  afterEach(() => registerModules(testModules))
+
+  it('grants defaultRoleFeatures to a custom role a module creates inside its setup scope', async () => {
+    const setup = cli.find((entry) => entry.command === 'setup')!
+>>>>>>> 7d781c4ca5 (fix(auth): reserve module-declared role names and bind role sync to seeded roles (#13885) (#14187))
 
     await setup.run(['--orgName', 'Acme', '--email', 'root@acme.com', '--password', 'secret', '--skip-password-policy'])
 

@@ -35,9 +35,9 @@ describe('ensureRoles protected-role seeding', () => {
 
     expect(created).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ name: 'admin', tenantId, minActiveHolders: 1 }),
-        expect.objectContaining({ name: 'employee', tenantId, minActiveHolders: 0 }),
-        expect.objectContaining({ name: 'superadmin', tenantId, minActiveHolders: 0 }),
+        expect.objectContaining({ name: 'admin', tenantId, minActiveHolders: 1, seededKey: 'admin' }),
+        expect.objectContaining({ name: 'employee', tenantId, minActiveHolders: 0, seededKey: 'employee' }),
+        expect.objectContaining({ name: 'superadmin', tenantId, minActiveHolders: 0, seededKey: 'superadmin' }),
       ]),
     )
   })

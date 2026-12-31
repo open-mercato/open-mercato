@@ -72,6 +72,22 @@
           "enumItems": [],
           "mappedType": "integer"
         },
+        "seeded_key": {
+          "name": "seeded_key",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamptz",
@@ -142,6 +158,15 @@
           "constraint": true,
           "primary": true,
           "unique": true
+        },
+        {
+          "keyName": "roles_tenant_seeded_key_unique",
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "primary": false,
+          "unique": false,
+          "expression": "create unique index \"roles_tenant_seeded_key_unique\" on \"roles\" (\"tenant_id\", \"seeded_key\") where \"seeded_key\" is not null and \"deleted_at\" is null"
         }
       ],
       "checks": [],
