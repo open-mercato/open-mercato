@@ -4,10 +4,15 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+const mockCreateApiKey = jest.fn()
 const mockDeleteApiKey = jest.fn()
 const mockResolveIsSuperAdmin = jest.fn()
+const mockAssertActorCanGrantRoles = jest.fn()
+const mockFindWithDecryption = jest.fn()
+const mockIsSelectionRejectedByFeatureScope = jest.fn(() => false)
 
 jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
+  createApiKey: (...args: unknown[]) => mockCreateApiKey(...args),
   deleteApiKey: (...args: unknown[]) => mockDeleteApiKey(...args),
 }))
 
@@ -15,8 +20,20 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   resolveIsSuperAdmin: (...args: unknown[]) => mockResolveIsSuperAdmin(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
+  assertActorCanGrantRoles: (...args: unknown[]) => mockAssertActorCanGrantRoles(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => mockIsSelectionRejectedByFeatureScope(...args),
+}))
+
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { deleteApiKeyCommand } from '../keys'
+import { createApiKeyCommand, deleteApiKeyCommand } from '../keys'
 
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const allowedOrganizationId = '22222222-2222-4222-8222-222222222222'
@@ -91,5 +108,137 @@ describe('api_keys.keys.delete', () => {
       { id: 'key-3' },
       harness.ctx as never,
     )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 404 }))
+  })
+
+  it('fails closed when organizationScope is missing for a non-superadmin', async () => {
+    const harness = makeContext()
+    ;(harness.ctx as { organizationScope: unknown }).organizationScope = null
+    mockDeleteApiKey.mockImplementation(async (_em, _id, options) => {
+      await options.authorize({
+        tenantId,
+        organizationId: allowedOrganizationId,
+      })
+      return true
+    })
+
+    await expect(deleteApiKeyCommand.execute(
+      { id: 'key-4' },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 404 }))
+  })
+
+  it('blocks deletion of home-org and tenant-wide keys when actor only holds delete permission in another org', async () => {
+    const harness = makeContext([foreignOrganizationId])
+    mockDeleteApiKey.mockImplementation(async (_em, _id, options) => {
+      await options.authorize({
+        tenantId,
+        organizationId: allowedOrganizationId,
+      })
+      return true
+    })
+    await expect(deleteApiKeyCommand.execute(
+      { id: 'key-home' },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 404 }))
+
+    mockDeleteApiKey.mockImplementation(async (_em, _id, options) => {
+      await options.authorize({
+        tenantId,
+        organizationId: null,
+      })
+      return true
+    })
+    await expect(deleteApiKeyCommand.execute(
+      { id: 'key-tenant-wide' },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 404 }))
+  })
+
+  it('rejects delete with 422 on selectionRejected and 403 on feature-scope rejection', async () => {
+    const harness = makeContext([allowedOrganizationId])
+    ;(harness.ctx.organizationScope as { selectionRejected?: boolean }).selectionRejected = true
+
+    await expect(deleteApiKeyCommand.execute(
+      { id: 'key-5' },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 422 }))
+    expect(mockDeleteApiKey).not.toHaveBeenCalled()
+
+    mockIsSelectionRejectedByFeatureScope.mockReturnValueOnce(true)
+    await expect(deleteApiKeyCommand.execute(
+      { id: 'key-5' },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 403 }))
+    expect(mockDeleteApiKey).not.toHaveBeenCalled()
+  })
+})
+
+describe('api_keys.keys.create', () => {
+  beforeEach(() => {
+    jest.clearAllMocks()
+    mockResolveIsSuperAdmin.mockResolvedValue(false)
+    mockIsSelectionRejectedByFeatureScope.mockReturnValue(false)
+    mockAssertActorCanGrantRoles.mockResolvedValue(undefined)
+  })
+
+  it('passes target input.organizationId to assertActorCanGrantRoles instead of raw ctx.auth.orgId', async () => {
+    const harness = makeContext([allowedOrganizationId, foreignOrganizationId])
+    const roleId = '44444444-4444-4444-8444-444444444444'
+    mockFindWithDecryption.mockResolvedValueOnce([{ id: roleId, name: 'ScopedRole', tenantId }])
+    mockCreateApiKey.mockImplementation(async (_em, data, options) => {
+      await options.authorizeRoles([roleId])
+      return {
+        record: {
+          id: 'key-created',
+          name: data.name,
+          keyPrefix: 'omk_12345678',
+          tenantId: data.tenantId,
+          organizationId: data.organizationId,
+        },
+        secret: 'omk_12345678.secret',
+      }
+    })
+
+    await createApiKeyCommand.execute(
+      {
+        name: 'Org B key',
+        tenantId,
+        organizationId: foreignOrganizationId,
+        roleIds: [roleId],
+      },
+      harness.ctx as never,
+    )
+
+    expect(mockAssertActorCanGrantRoles).toHaveBeenCalledWith(expect.objectContaining({
+      actorUserId: 'user-1',
+      tenantId,
+      organizationId: foreignOrganizationId,
+    }))
+  })
+
+  it('fails closed with 403 when organizationScope is missing or target organization is outside allowedIds', async () => {
+    const harness = makeContext([foreignOrganizationId])
+    await expect(createApiKeyCommand.execute(
+      {
+        name: 'Out of scope',
+        tenantId,
+        organizationId: allowedOrganizationId,
+        roleIds: [],
+      },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 403 }))
+    expect(mockCreateApiKey).not.toHaveBeenCalled()
+
+    ;(harness.ctx as { organizationScope: unknown }).organizationScope = null
+    await expect(createApiKeyCommand.execute(
+      {
+        name: 'Missing scope',
+        tenantId,
+        organizationId: allowedOrganizationId,
+        roleIds: [],
+      },
+      harness.ctx as never,
+    )).rejects.toEqual(expect.objectContaining<Partial<CrudHttpError>>({ status: 403 }))
+    expect(mockCreateApiKey).not.toHaveBeenCalled()
   })
 })

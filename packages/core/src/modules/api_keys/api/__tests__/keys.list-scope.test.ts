@@ -1,6 +1,7 @@
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import { isSelectionRejectedByFeatureScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import '../keys/route'
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
@@ -10,6 +11,10 @@ jest.mock('@open-mercato/shared/lib/crud/factory', () => ({
 jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
   resolveIsSuperAdmin: jest.fn(),
   enforceTenantSelection: jest.fn(),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -43,6 +48,7 @@ function listFixture(organizationIds: string[] | null, allowedIds: string[] | nu
 describe('API-key list organization policy', () => {
   beforeEach(() => {
     jest.mocked(resolveIsSuperAdmin).mockResolvedValue(false)
+    jest.mocked(isSelectionRejectedByFeatureScope).mockReturnValue(false)
   })
 
   it.each([
@@ -104,6 +110,108 @@ describe('API-key list organization policy', () => {
 
     await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
 
+    expect(createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('constrains to organizationScope.allowedIds instead of raw auth.orgId when ctx.organizationIds is null', async () => {
+    const { queryBuilder, context } = listFixture(null, [alternateOrganization], selectedOrganization)
+
+    await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
+
+    expect(queryBuilder.andWhere.mock.calls).toEqual([
+      [{ tenantId }],
+      [{ organizationId: { $in: [alternateOrganization] } }],
+    ])
+  })
+
+  it('returns an empty collection without querying when allowedIds is empty and ctx.organizationIds is null', async () => {
+    const { createQueryBuilder, context } = listFixture(null, [], selectedOrganization)
+
+    await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
+
+    expect(createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('fails closed without querying when both organizationIds and organizationScope are absent for a non-superadmin', async () => {
+    const { createQueryBuilder, context } = listFixture(null, null, selectedOrganization)
+    context.organizationScope = null
+
+    await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
+
+    expect(createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('intersects ctx.organizationIds with organizationScope.allowedIds for restricted actors', async () => {
+    const { queryBuilder, context } = listFixture(
+      [selectedOrganization, alternateOrganization],
+      [alternateOrganization],
+      selectedOrganization,
+    )
+
+    await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
+
+    expect(queryBuilder.andWhere.mock.calls).toEqual([
+      [{ tenantId }],
+      [{ organizationId: { $in: [alternateOrganization] } }],
+    ])
+  })
+
+  it('returns an empty collection when ctx.organizationIds has no overlap with allowedIds', async () => {
+    const { createQueryBuilder, context } = listFixture(
+      [selectedOrganization],
+      [alternateOrganization],
+      selectedOrganization,
+    )
+
+    await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
+
+    expect(createQueryBuilder).not.toHaveBeenCalled()
+  })
+
+  it('does not narrow an explicit __all__ selection (selectedId: null) to raw auth.orgId', async () => {
+    const { queryBuilder, context } = listFixture(null, null, selectedOrganization)
+    context.organizationScope = { selectedId: null, filterIds: null, allowedIds: null, tenantId }
+
+    await expect(beforeList?.({}, context)).rejects.toBeInstanceOf(Response)
+
+    expect(queryBuilder.andWhere.mock.calls).toEqual([[{ tenantId }]])
+  })
+
+  it('rejects selectionRejected with 422 and clears cookie, or 403 without clearing cookie on feature-scope rejection', async () => {
+    const { createQueryBuilder, context } = listFixture(null, [alternateOrganization], selectedOrganization)
+    context.organizationScope = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [alternateOrganization],
+      tenantId,
+      selectionRejected: true,
+    }
+
+    let staleError: unknown
+    try {
+      await beforeList?.({}, context)
+    } catch (err) {
+      staleError = err
+    }
+    expect(staleError).toBeInstanceOf(Response)
+    const staleResponse = staleError as Response
+    expect(staleResponse.status).toBe(422)
+    await expect(staleResponse.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(staleResponse.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(staleResponse.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(createQueryBuilder).not.toHaveBeenCalled()
+
+    jest.mocked(isSelectionRejectedByFeatureScope).mockReturnValueOnce(true)
+    let featureError: unknown
+    try {
+      await beforeList?.({}, context)
+    } catch (err) {
+      featureError = err
+    }
+    expect(featureError).toBeInstanceOf(Response)
+    const featureResponse = featureError as Response
+    expect(featureResponse.status).toBe(403)
+    expect(featureResponse.headers.get('set-cookie')).toBeNull()
     expect(createQueryBuilder).not.toHaveBeenCalled()
   })
 })
