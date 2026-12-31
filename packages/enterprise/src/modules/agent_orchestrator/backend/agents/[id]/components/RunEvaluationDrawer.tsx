@@ -23,11 +23,11 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
-import { shortCaseId } from '../../../../components/subjectRef'
+import { EvalCaseLabel } from '../../../../components/EvalCaseLabel'
 
 type ApprovedCase = {
   id: string
-  processType: string | null
+  name: string | null
 }
 
 export type RunEvaluationDrawerProps = {
@@ -178,7 +178,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
           .map((item): ApprovedCase | null => {
             const id = readString(item, 'id')
             if (!id) return null
-            return { id, processType: readString(item, 'process_type', 'processType') || null }
+            return { id, name: readString(item, 'name') || null }
           })
           .filter((row): row is ApprovedCase => !!row),
       )
@@ -306,7 +306,7 @@ export function RunEvaluationDrawer({ open, onOpenChange, agentId, agentLabel, o
                     </SelectItem>
                     {hashPinned ? null : cases.map((row) => (
                       <SelectItem key={row.id} value={row.id}>
-                        {row.processType ? `${row.processType} · ${shortCaseId(row.id)}` : shortCaseId(row.id)}
+                        <EvalCaseLabel caseId={row.id} name={row.name} className="max-w-72 sm:max-w-md" />
                       </SelectItem>
                     ))}
                   </SelectContent>

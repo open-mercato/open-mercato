@@ -1070,6 +1070,7 @@
   "agent_orchestrator.evalCases.actions.save": "Guardar",
   "agent_orchestrator.evalCases.col.agent": "Agente",
   "agent_orchestrator.evalCases.col.created": "Creado",
+  "agent_orchestrator.evalCases.col.deleted": "Caso eliminado",
   "agent_orchestrator.evalCases.col.name": "Nombre",
   "agent_orchestrator.evalCases.col.sourceId": "ID de origen",
   "agent_orchestrator.evalCases.col.sourceType": "Origen",

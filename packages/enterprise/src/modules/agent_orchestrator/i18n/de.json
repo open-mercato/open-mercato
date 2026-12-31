@@ -1070,6 +1070,7 @@
   "agent_orchestrator.evalCases.actions.save": "Speichern",
   "agent_orchestrator.evalCases.col.agent": "Agent",
   "agent_orchestrator.evalCases.col.created": "Erstellt",
+  "agent_orchestrator.evalCases.col.deleted": "Gelöschter Fall",
   "agent_orchestrator.evalCases.col.name": "Name",
   "agent_orchestrator.evalCases.col.sourceId": "Quell-ID",
   "agent_orchestrator.evalCases.col.sourceType": "Quelle",

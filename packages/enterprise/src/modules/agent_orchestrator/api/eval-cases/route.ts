@@ -31,6 +31,7 @@ export const EVAL_CASE_LIST_FIELDS = [
   'source_id',
   'external_key',
   'agent_definition_id',
+  'process_type',
   'created_at',
   'updated_at',
 ] as const
@@ -173,6 +174,7 @@ const evalCaseListItemSchema = z.object({
   source_id: z.string().uuid().nullable().optional(),
   external_key: z.string().nullable().optional(),
   agent_definition_id: z.string(),
+  process_type: z.string().nullable().optional(),
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
 })
