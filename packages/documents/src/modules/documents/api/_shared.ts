@@ -267,6 +267,16 @@ function normalizeNonEmptyString(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null
 }
 
+function readRequestedOrganizationCookie(request: Request): string | null {
+  const cookieContainer = (request as { cookies?: { get?: (name: string) => { value?: string } | undefined } }).cookies
+  if (cookieContainer && typeof cookieContainer.get === 'function') {
+    const raw = cookieContainer.get(SELECTED_ORGANIZATION_COOKIE)?.value
+    return normalizeNonEmptyString(raw)
+  }
+  const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
+  return normalizeNonEmptyString(parseSelectedOrganizationCookie(cookieHeader))
+}
+
 function resolveSelectedOrganization(
   scopeAuth: NonNullable<AuthContext> & { isSuperAdmin: boolean },
   scope: { selectedId?: string | null; filterIds?: string[] | null; allowedIds?: string[] | null; tenantId?: string | null },
@@ -427,8 +437,7 @@ export async function resolveDocumentsContext(
   if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
     throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
   }
-  const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
-  const requestedOrganizationId = parseSelectedOrganizationCookie(cookieHeader)?.trim() || null
+  const requestedOrganizationId = readRequestedOrganizationCookie(request)
   const hasConcreteSelectionRequest = Boolean(
     requestedOrganizationId && !isAllOrganizationsSelection(requestedOrganizationId),
   )
@@ -438,7 +447,7 @@ export async function resolveDocumentsContext(
   // would silently read and write against an organization the caller never
   // chose. Fail loud on every documents operation instead — the same contract
   // `makeCrudRoute` enforces via `rejectInvalidOrgSelection` (#3936).
-  if (scope.selectionRejected || (hasConcreteSelectionRequest && requestedOrganizationId !== scope.selectedId)) {
+  if (scope.selectionRejected || (hasConcreteSelectionRequest && requestedOrganizationId !== normalizeNonEmptyString(scope.selectedId))) {
     const headers = request.method?.toUpperCase() === 'GET'
       ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
       : undefined

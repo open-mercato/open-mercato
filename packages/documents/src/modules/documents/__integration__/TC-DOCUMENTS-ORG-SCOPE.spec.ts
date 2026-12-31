@@ -407,20 +407,30 @@ test.describe('TC-DOCUMENTS-ORG-SCOPE: authorized organization scope in document
         code: 'organization_selection_invalid',
       })
       expect(superadminStalePost.headers()['set-cookie']).toBeUndefined()
+
+      // 5. Unauthenticated GET and POST must fail with 401.
+      await withCredentialIsolatedRequest(async (anonymous) => {
+        const anonGet = await anonymous.get(resolveUrl(DOCUMENTS_PATH))
+        expect(anonGet.status(), 'unauthenticated GET must return 401').toBe(401)
+        const anonPost = await anonymous.post(resolveUrl(DOCUMENTS_PATH), {
+          data: { title: `Anon ${stamp}`, folderId: null },
+        })
+        expect(anonPost.status(), 'unauthenticated POST must return 401').toBe(401)
+      })
     } finally {
-      for (const doc of cleanup.documents.reverse()) {
+      for (const doc of [...cleanup.documents].reverse()) {
         await deleteDocIfExists(request, cleanup.superadminToken, doc)
       }
-      for (const userId of cleanup.userIds.reverse()) {
+      for (const userId of [...cleanup.userIds].reverse()) {
         await deleteUserIfExists(request, cleanup.superadminToken, userId)
       }
-      for (const roleId of cleanup.roleIds.reverse()) {
+      for (const roleId of [...cleanup.roleIds].reverse()) {
         await deleteRoleIfExists(request, cleanup.superadminToken, roleId)
       }
-      for (const organizationId of cleanup.organizationIds.reverse()) {
+      for (const organizationId of [...cleanup.organizationIds].reverse()) {
         await deleteOrganizationIfExists(request, cleanup.superadminToken, organizationId)
       }
-      for (const tenantId of cleanup.tenantIds.reverse()) {
+      for (const tenantId of [...cleanup.tenantIds].reverse()) {
         await deleteGeneralEntityIfExists(request, cleanup.superadminToken, '/api/directory/tenants', tenantId)
       }
     }

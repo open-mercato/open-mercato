@@ -352,6 +352,36 @@ describe('documents API authorized organization scope enforcement', () => {
     })
   })
 
+  it('reads om_selected_org from a NextRequest-like cookies container when cookie header is absent', async () => {
+    const { handleDocumentsRouteError, ORGANIZATION_SELECTION_INVALID_ERROR_CODE } = await import('../_shared')
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: ALLOWED_ORG_ID,
+      filterIds: [ALLOWED_ORG_ID],
+      allowedIds: [ALLOWED_ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const nextLikeRequest = Object.assign(new Request('http://localhost/api/documents', { method: 'GET' }), {
+      cookies: {
+        get: (name: string) => (name === SELECTED_ORGANIZATION_COOKIE ? { value: OTHER_ORG_ID } : undefined),
+      },
+    })
+
+    let caught: unknown
+    try {
+      await resolveWith(nextLikeRequest)
+    } catch (error) {
+      caught = error
+    }
+
+    const response = await handleDocumentsRouteError(caught, 'documents.list')
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toContain(`${SELECTED_ORGANIZATION_COOKIE}=;`)
+    await expect(response.json()).resolves.toMatchObject({
+      code: ORGANIZATION_SELECTION_INVALID_ERROR_CODE,
+    })
+  })
+
   it('returns 400 organization_scope_required for superadmin All-Organizations with no actorOrgId', async () => {
     mockGetAuthFromRequest.mockResolvedValue(makeAuth({
       orgId: HOME_ORG_ID,
