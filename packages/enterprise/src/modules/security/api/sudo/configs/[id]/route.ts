@@ -5,7 +5,19 @@ import { sudoConfigUpdateSchema } from '../../../../data/validators'
 import { requireSudo } from '../../../../lib/sudo-middleware'
 import { buildSecurityOpenApi, securityErrorSchema } from '../../../openapi'
 import { securityApiError } from '../../../i18n'
+<<<<<<< HEAD
 import { mapSudoError, resolveSudoContext, toSudoConfigResponse } from '../../_shared'
+=======
+import {
+  executeSudoConfigMutation,
+  mapSudoError,
+  parseSudoConfigBody,
+  resolveSudoContext,
+  resolveSudoReadScope,
+  sudoConfigItemSchema,
+  toSudoConfigResponse,
+} from '../../_shared'
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
 
 const paramsSchema = z.object({
   id: z.string().uuid(),
@@ -56,11 +68,18 @@ export async function GET(req: Request, ctx?: RouteContext) {
     return securityApiError(400, 'Invalid route parameters', { issues: parsedParams.error.issues })
   }
 
+<<<<<<< HEAD
   try {
     const config = await context.sudoChallengeService.getConfigById(
       parsedParams.data.id,
       context.scope,
     )
+=======
+  const { id, context } = target
+  try {
+    const scope = await resolveSudoReadScope(context)
+    const config = await context.sudoChallengeService.getConfigById(id, scope)
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
     if (!config) {
       return securityApiError(404, 'Sudo config not found')
     }
