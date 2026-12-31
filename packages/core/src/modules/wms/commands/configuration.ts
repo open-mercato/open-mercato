@@ -107,6 +107,9 @@ import {
   warehouseZoneCrudIndexer,
 } from './shared'
 import { emitWmsEvent } from '../events'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { invalidateWmsInventoryEnricherCache } from '../lib/invalidateInventoryEnricherCache'
 
 const WAREHOUSE_FEATURES = [['wms.manage_warehouses']] as const
 const ZONE_FEATURES = [['wms.manage_zones']] as const
@@ -1927,6 +1930,33 @@ async function restoreLocationFromSnapshot(
   return record
 }
 
+const locationLogger = createLogger('wms').child({ component: 'location-commands' })
+
+// The inventory enrichers skip staging and dock balances, so a location type
+// change moves quantity in and out of the cached Stock column. Both the update
+// and its undo drop the tenant's inventory enrichment here, after the commit.
+async function afterWarehouseLocationUpdated(
+  ctx: CommandRuntimeContext,
+  location: Pick<WarehouseLocationSnapshot, 'id' | 'warehouseId' | 'tenantId' | 'organizationId'>,
+): Promise<void> {
+  await invalidateWmsInventoryEnricherCache(ctx.container, location.tenantId, 'inventory')
+  void emitWmsEvent('wms.location.updated', {
+    id: location.id,
+    locationId: location.id,
+    warehouseId: location.warehouseId,
+    tenantId: location.tenantId,
+    organizationId: location.organizationId,
+  }, organizationEventScope(location)).catch((err: unknown) => {
+    locationLogger.warn('wms.location.updated event delivery failed', {
+      locationId: location.id,
+      tenantId: location.tenantId,
+      organizationId: location.organizationId,
+      err,
+    })
+    reportTelemetryError(err, { module: 'wms', code: 'wms.location_updated_event_failed' })
+  })
+}
+
 const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInput, { locationId: string }> = {
   id: 'wms.locations.create',
   async execute(rawInput, ctx) {
@@ -2127,13 +2157,12 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       { transaction: true, label: 'wms.locations.update' },
     )
     await emitLocationCrudSideEffects(ctx, 'updated', updatedLocation)
-    void emitWmsEvent('wms.location.updated', {
+    await afterWarehouseLocationUpdated(ctx, {
       id: updatedLocation.id,
-      locationId: updatedLocation.id,
       warehouseId: getLocationWarehouseId(updatedLocation),
       tenantId: updatedLocation.tenantId,
       organizationId: updatedLocation.organizationId,
-    }, organizationEventScope(updatedLocation)).catch(() => undefined)
+    })
     return { locationId: updatedLocation.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -2162,6 +2191,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       { transaction: true, label: 'wms.locations.update.undo' },
     )
     await emitLocationCrudSideEffects(ctx, 'updated', restoredLocation, 'undo')
+    await afterWarehouseLocationUpdated(ctx, before)
   },
 }
 
