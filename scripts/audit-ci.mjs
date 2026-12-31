@@ -362,8 +362,8 @@ function parseComparatorTokens(group) {
   const trimmed = group.trim()
   if (!trimmed) return null
   if (trimmed === '*') return [{ op: '*', target: '*' }]
-  // Support hyphen range `A - B` (equivalent to `>= A, <= B`)
-  const hyphenMatch = trimmed.match(/^([^\s,<>=-]+)\s+-\s+([^\s,<>=-]+)$/)
+  // Support hyphen range `A - B` (including prereleases, equivalent to `>= A, <= B`)
+  const hyphenMatch = trimmed.match(/^([^\s,<>=]+)\s+-\s+([^\s,<>=]+)$/)
   if (hyphenMatch) {
     return [
       { op: '>=', target: hyphenMatch[1] },
@@ -374,15 +374,15 @@ function parseComparatorTokens(group) {
   const commaParts = trimmed.split(',').map((part) => part.trim()).filter(Boolean)
   const tokens = []
   for (const part of commaParts) {
-    if (part === '*') {
+    const normalizedPart = part.replace(/\s+/g, ' ').trim()
+    if (normalizedPart === '*') {
       tokens.push({ op: '*', target: '*' })
       continue
     }
-    // Split glued operator+version or space-separated comparators inside one comma part.
-    const matches = [...part.matchAll(/(<=|>=|<|>|=)?\s*([^\s,<>=]+)/g)]
+    // Run regex on whitespace-collapsed text to avoid O(N^2) backtracking on spaces.
+    const matches = [...normalizedPart.matchAll(/(<=|>=|<|>|=)? ?([^\s,<>=]+)/g)]
     if (matches.length === 0) return null
-    const reconstructed = matches.map((m) => m[0]).join(' ').replace(/\s+/g, ' ').trim()
-    const normalizedPart = part.replace(/\s+/g, ' ').trim()
+    const reconstructed = matches.map((m) => m[0]).join(' ').trim()
     if (reconstructed !== normalizedPart) return null
     for (const match of matches) {
       tokens.push({ op: match[1] || '=', target: match[2] })
@@ -477,7 +477,7 @@ function sanitizeAdvisoryUrl(rawUrl, fallbackUrl) {
   return fallbackUrl
 }
 
-const VALID_GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const VALID_GITHUB_REPO_RE = /^(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/
 
 function isAllowedRepoAdvisoryPathname(pathname, repo) {
   const normalized = pathname.replace(/\/+$/, '')
@@ -521,7 +521,7 @@ export async function fetchRepoAdvisories(repo, options = {}) {
   const timeoutMs = options.timeoutMs ?? 15_000
   const retryDelayMs = options.retryDelayMs ?? 250
   const maxPages = options.maxPages ?? MAX_REPO_ADVISORY_PAGES
-  const allowEnvToken = parsedBase.protocol === 'https:' && parsedBase.hostname === 'api.github.com'
+  const allowEnvToken = parsedBase.origin === 'https://api.github.com'
   const token = options.githubToken !== undefined
     ? options.githubToken
     : (allowEnvToken ? (process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? '') : '')

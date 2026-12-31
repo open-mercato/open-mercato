@@ -676,6 +676,8 @@ test('handles space-separated ranges, wildcards, hyphen ranges, partial versions
   assert.equal(matchesVersionRange('16.4.5', '*'), true)
   assert.equal(matchesVersionRange('16.4.5', '16.0.0 - 16.5.1'), true)
   assert.equal(matchesVersionRange('16.5.2', '16.0.0 - 16.5.1'), false)
+  assert.equal(matchesVersionRange('15.0.2-canary.1', '15.0.0-canary.0 - 15.0.4-canary.51'), true)
+  assert.equal(matchesVersionRange('15.0.5', '15.0.0-canary.0 - 15.0.4-canary.51'), false)
   assert.equal(matchesVersionRange('16.4.5', '< 16.5'), true)
   assert.equal(matchesVersionRange('16.5.0', '< 16.5'), false)
   assert.equal(matchesVersionRange('16.5.9', '<= 16.5'), true)
@@ -713,11 +715,36 @@ test('fetchRepoAdvisories enforces redirect:error, pathname/cycle/truncation/tim
   assert.equal(seenInit.redirect, 'error')
   assert.equal(seenInit.headers.authorization, 'Bearer test-token')
 
-  // Rejects invalid repo identifier
+  // Rejects invalid repo identifier (including dot segments)
   await assert.rejects(
-    fetchRepoAdvisories('../evil/repo', { fetchImpl: async () => { throw new Error('should not fetch') } }),
+    fetchRepoAdvisories('../evil', { fetchImpl: async () => { throw new Error('should not fetch') } }),
     /invalid GitHub repository identifier/,
   )
+  await assert.rejects(
+    fetchRepoAdvisories('vercel/..', { fetchImpl: async () => { throw new Error('should not fetch') } }),
+    /invalid GitHub repository identifier/,
+  )
+
+  // Aborts stalled requests via bounded AbortSignal.timeout
+  let stalledAttempts = 0
+  await assert.rejects(
+    fetchRepoAdvisories('vercel/next.js', {
+      retryDelayMs: 0,
+      timeoutMs: 10,
+      fetchImpl: (_url, init) => {
+        stalledAttempts += 1
+        return new Promise((_resolve, reject) => {
+          const fallback = setTimeout(() => reject(new Error('repo advisory request did not abort')), 1_000)
+          init.signal.addEventListener('abort', () => {
+            clearTimeout(fallback)
+            reject(init.signal.reason)
+          }, { once: true })
+        })
+      },
+    }),
+    (error) => error?.name === 'TimeoutError',
+  )
+  assert.equal(stalledAttempts, 3)
 
   // Rejects unexpected pagination pathname on same origin
   await assert.rejects(
