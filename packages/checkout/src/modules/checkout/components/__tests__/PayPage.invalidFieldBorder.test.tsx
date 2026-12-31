@@ -190,8 +190,45 @@ describe('PayPage invalid field single red border (issue #15152)', () => {
       expect(booleanLabel).not.toBeNull()
       expect(booleanLabel?.style.boxShadow).toBe('')
       expect(booleanLabel?.style.borderColor).not.toBe('')
+
+      const checkbox = screen.getByRole('checkbox')
+      expect(checkbox).toHaveAttribute('aria-invalid', 'true')
+      expect(checkbox).toHaveAttribute('aria-describedby', 'checkout-customer-consent-error')
     },
   )
+
+  it('omits aria-invalid on valid fields and preserves disabled state when inputsLocked is true', () => {
+    const payload = buildCustomerPayload('dark')
+    render(
+      <PayPageCustomerForm
+        payload={payload}
+        customerData={{}}
+        fieldErrors={{}}
+        inputsLocked={true}
+        onFieldChange={jest.fn()}
+        translateValidationMessage={(message) => message ?? ''}
+        themeTokens={buildThemeTokens('dark')}
+      />,
+    )
+
+    const firstName = document.getElementById('checkout-customer-firstName') as HTMLInputElement
+    expect(firstName).toBeDisabled()
+    expect(firstName).not.toHaveAttribute('aria-invalid')
+    expect(firstName.closest('[data-slot="input-wrapper"]')?.className).toContain('light')
+    expect(firstName.closest('[data-slot="input-wrapper"]')?.className).toContain('has-[input:disabled]:bg-bg-disabled')
+
+    const textarea = document.getElementById('checkout-customer-notes') as HTMLTextAreaElement
+    expect(textarea).toBeDisabled()
+    expect(textarea).not.toHaveAttribute('aria-invalid')
+
+    const selectTrigger = document.getElementById('checkout-customer-country') as HTMLButtonElement
+    expect(selectTrigger).toBeDisabled()
+    expect(selectTrigger).not.toHaveAttribute('aria-invalid')
+
+    const checkbox = screen.getByRole('checkbox')
+    expect(checkbox).toBeDisabled()
+    expect(checkbox).not.toHaveAttribute('aria-invalid')
+  })
 
   it('sets aria-invalid and omits inner box-shadow on invalid custom amount input', () => {
     const payload = buildCustomerPayload('light')
@@ -235,7 +272,8 @@ describe('PayPage invalid field single red border (issue #15152)', () => {
       />,
     )
 
-    const passwordInput = screen.getByPlaceholderText('Password') as HTMLInputElement
+    const passwordInput = screen.getByLabelText('Password') as HTMLInputElement
+    expect(passwordInput).toHaveAttribute('id', 'checkout-pay-password')
     expect(passwordInput).not.toHaveAttribute('aria-invalid')
 
     fireEvent.click(screen.getByRole('button', { name: 'Continue' }))

@@ -35,6 +35,12 @@ async function createPayLink(
         status: 'active',
         collectCustomerDetails: true,
       }),
+      customerFieldsSchema: [
+        { key: 'firstName', label: 'First name', kind: 'text', required: true, fixed: false, sortOrder: 0 },
+        { key: 'lastName', label: 'Last name', kind: 'text', required: true, fixed: false, sortOrder: 1 },
+        { key: 'email', label: 'Email', kind: 'text', required: true, fixed: false, sortOrder: 2 },
+        { key: 'address', label: 'Address', kind: 'multiline', required: true, fixed: false, sortOrder: 3 },
+      ],
       themeMode,
     },
   })
@@ -156,6 +162,40 @@ test.describe('TC-CHKT-15152: Public pay page invalid fields render one clean re
             expect(geometry.ariaDescribedBy).toBe(`${fieldId}-error`)
             expect(geometry.errorVisible).toBe(true)
           }
+
+          // Hovering an invalid field keeps its red border
+          await page.locator('#checkout-customer-email').hover()
+          const hovered = await inspectInputBorderGeometry(page, 'checkout-customer-email')
+          expect(isRedDominantRgb(hovered.wrapperBorderRgb)).toBe(true)
+          expect(hovered.inputBoxShadow).toBe('none')
+
+          // Invalid multiline Textarea also renders one clean red border and no box-shadow halo
+          const textareaState = await page.evaluate(() => {
+            const el = document.getElementById('checkout-customer-address') as HTMLTextAreaElement | null
+            if (!el) throw new Error('Textarea #checkout-customer-address not found')
+            const style = getComputedStyle(el)
+            const canvas = document.createElement('canvas')
+            canvas.width = 1
+            canvas.height = 1
+            const ctx = canvas.getContext('2d')
+            let rgb: [number, number, number] = [0, 0, 0]
+            if (ctx) {
+              ctx.fillStyle = style.borderTopColor
+              ctx.fillRect(0, 0, 1, 1)
+              const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data
+              rgb = [r, g, b]
+            }
+            return {
+              borderTopWidth: style.borderTopWidth,
+              borderTopStyle: style.borderTopStyle,
+              borderRgb: rgb,
+              ariaInvalid: el.getAttribute('aria-invalid'),
+            }
+          })
+          expect(textareaState.borderTopWidth).toBe('1px')
+          expect(textareaState.borderTopStyle).toBe('solid')
+          expect(isRedDominantRgb(textareaState.borderRgb)).toBe(true)
+          expect(textareaState.ariaInvalid).toBe('true')
 
           // Focus invalid field: focus ring appears on wrapper while inner input keeps no shadow/border
           await page.locator('#checkout-customer-firstName').focus()

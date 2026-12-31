@@ -320,7 +320,6 @@ const CHECKOUT_THEME_FALLBACKS = {
   darkShell: '#020617',
   lightShell: '#FFFDF8',
   darkBorder: '#E2E8F0',
-  inputBackground: 'rgba(255, 255, 255, 0.96)',
   inputText: '#0F172A',
 } as const
 
@@ -716,7 +715,7 @@ function buildButtonStyle(themeTokens: PayPageThemeTokens, variant: 'solid' | 'o
   }
 }
 
-const READABLE_INPUT_CLASSNAME = 'border bg-white/95 text-slate-900 placeholder:text-slate-400 disabled:cursor-not-allowed disabled:bg-bg-disabled disabled:border-border-disabled disabled:text-text-disabled'
+const READABLE_INPUT_CLASSNAME = 'light border bg-white/95 text-slate-900 placeholder:text-muted-foreground'
 
 export function PayPageSurface({
   previewBanner,
@@ -2278,14 +2277,20 @@ function PayPageContent({
                 </div>
                 <h1 className="text-2xl font-semibold">{payload.title ?? t('checkout.payPage.protectedTitle', 'Protected payment link')}</h1>
               </div>
-              <PasswordInput
-                className={READABLE_INPUT_CLASSNAME}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder={t('checkout.payPage.passwordPlaceholder', 'Password')}
-                aria-invalid={passwordError ? true : undefined}
-                aria-describedby={passwordError ? 'checkout-pay-password-error' : undefined}
-              />
+              <div className="space-y-2">
+                <label htmlFor="checkout-pay-password" className="text-sm font-medium">
+                  {t('checkout.payPage.passwordPlaceholder', 'Password')}
+                </label>
+                <PasswordInput
+                  id="checkout-pay-password"
+                  className={READABLE_INPUT_CLASSNAME}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder={t('checkout.payPage.passwordPlaceholder', 'Password')}
+                  aria-invalid={passwordError ? true : undefined}
+                  aria-describedby={passwordError ? 'checkout-pay-password-error' : undefined}
+                />
+              </div>
               {passwordError ? (
                 <p id="checkout-pay-password-error" className="text-sm" style={buildValidationMessageStyle(themeTokens)}>
                   {passwordError}
