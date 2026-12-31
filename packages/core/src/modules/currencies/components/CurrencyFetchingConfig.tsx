@@ -33,10 +33,10 @@ interface FetchConfig {
   updatedAt?: string | null
 }
 
-const STATUS_BADGE_VARIANT: Record<string, StatusBadgeVariant> = {
-  success: 'success',
-  error: 'error',
-  partial: 'warning',
+const STATUS_BADGE_CONFIG: Record<string, { variant: StatusBadgeVariant; labelKey: string }> = {
+  success: { variant: 'success', labelKey: 'currencies.fetch.status.success' },
+  error: { variant: 'error', labelKey: 'currencies.fetch.status.error' },
+  partial: { variant: 'warning', labelKey: 'currencies.fetch.status.partial' },
 }
 
 type FetchConfigPatch = {
@@ -389,11 +389,17 @@ function ScopedCurrencyFetchingConfig({ canManage, scopeVersion }: { canManage: 
   }
 
   function getStatusBadge(status: string | null) {
-    if (!status) return null
+    const trimmed = status?.trim()
+    if (!trimmed) return null
+
+    const normalized = trimmed.toLowerCase()
+    const badge = Object.hasOwn(STATUS_BADGE_CONFIG, normalized)
+      ? STATUS_BADGE_CONFIG[normalized]
+      : undefined
 
     return (
-      <StatusBadge variant={STATUS_BADGE_VARIANT[status] ?? 'neutral'}>
-        {status}
+      <StatusBadge variant={badge?.variant ?? 'neutral'}>
+        {badge ? t(badge.labelKey) : trimmed}
       </StatusBadge>
     )
   }
