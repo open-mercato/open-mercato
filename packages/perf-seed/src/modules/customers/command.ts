@@ -14,8 +14,12 @@ const customersSeeder: ModuleCli = {
         await em.flush()
       },
       ensureCustomFieldDefinitions: (em, tenantId) => ensureCustomerCustomFieldDefinitions(em, tenantId),
-      writeLine: (line) => console.log(line),
-      writeError: (line) => console.error(line),
+      writeLine: (line) => {
+        process.stdout.write(`${line}\n`)
+      },
+      writeError: (line) => {
+        process.stderr.write(`${line}\n`)
+      },
     })
   },
 }

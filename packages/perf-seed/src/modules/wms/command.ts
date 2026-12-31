@@ -8,8 +8,12 @@ const wmsSeeder: ModuleCli = {
     const { runWmsPerfSeed } = await import('./lib/run')
     process.exitCode = await runWmsPerfSeed(argv, {
       createContainer: () => createRequestContainer(),
-      writeLine: (line) => console.log(line),
-      writeError: (line) => console.error(line),
+      writeLine: (line) => {
+        process.stdout.write(`${line}\n`)
+      },
+      writeError: (line) => {
+        process.stderr.write(`${line}\n`)
+      },
     })
   },
 }

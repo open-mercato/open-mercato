@@ -12,8 +12,12 @@ const catalogSeeder: ModuleCli = {
       seedUnits: async (em, scope) => {
         await seedCatalogUnits(em, scope)
       },
-      writeLine: (line) => console.log(line),
-      writeError: (line) => console.error(line),
+      writeLine: (line) => {
+        process.stdout.write(`${line}\n`)
+      },
+      writeError: (line) => {
+        process.stderr.write(`${line}\n`)
+      },
     })
   },
 }

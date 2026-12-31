@@ -8,8 +8,12 @@ const salesSeeder: ModuleCli = {
     const { runPerfSeed } = await import('./lib/run')
     process.exitCode = await runPerfSeed(argv, {
       createContainer: () => createRequestContainer(),
-      writeLine: (line) => console.log(line),
-      writeError: (line) => console.error(line),
+      writeLine: (line) => {
+        process.stdout.write(`${line}\n`)
+      },
+      writeError: (line) => {
+        process.stderr.write(`${line}\n`)
+      },
     })
   },
 }
