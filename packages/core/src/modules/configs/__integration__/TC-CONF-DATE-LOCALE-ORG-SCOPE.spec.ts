@@ -97,22 +97,24 @@ async function findLatestDateLocaleActionLog(
   excludeIds: readonly string[] = [],
 ) {
   return withClient(async (client) => {
+    // Filter by unencrypted index columns (`command_id` is encrypted at rest via `audit_logs:action_log`).
     const result = await client.query<{
       id: string
       organization_id: string | null
       actor_user_id: string | null
-      command_id: string
+      resource_kind: string | null
     }>(
-      `select id, organization_id, actor_user_id, command_id
+      `select id, organization_id, actor_user_id, resource_kind
          from action_logs
         where tenant_id = $1
-          and command_id = 'configs.date_locale.update'
-          and actor_user_id = $2
-          and created_at >= $3
-          and not (id = any($4::uuid[]))
+          and resource_kind = 'configs.date_locale'
+          and resource_id = $2
+          and actor_user_id = $3
+          and created_at >= $4
+          and not (id = any($5::uuid[]))
         order by created_at desc
         limit 1`,
-      [tenantId, actorUserId, since.toISOString(), [...excludeIds]],
+      [tenantId, tenantId, actorUserId, since.toISOString(), [...excludeIds]],
     )
     return result.rows[0] ?? null
   })
