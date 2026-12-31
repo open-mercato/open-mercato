@@ -9,9 +9,8 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { MAX_AUTHORING_SKILLS } from '../slotCounts'
 import type { AgentDefinitionFormState, CatalogSkillItem } from '../types'
-
-const MAX_SKILLS = 20
 
 type SkillsInspectorProps = {
   form: AgentDefinitionFormState
@@ -51,7 +50,7 @@ export function SkillsInspector({
     const exists = form.skills.includes(skillId)
     const next = exists
       ? form.skills.filter((s) => s !== skillId)
-      : form.skills.length < MAX_SKILLS
+      : form.skills.length < MAX_AUTHORING_SKILLS
         ? [...form.skills, skillId]
         : form.skills
     onChange('skills', next)
@@ -62,11 +61,11 @@ export function SkillsInspector({
       <div className="flex flex-wrap items-center justify-between gap-2">
         {catalogSkills.length > 0 ? (
           <span className="text-xs text-muted-foreground" data-testid="skills-selected-count">
-            {catalogSkills.length > MAX_SKILLS
+            {catalogSkills.length > MAX_AUTHORING_SKILLS
               ? t(
                   'agent_orchestrator.authoring.skills.selectedCountCapped',
                   '{count} of {available} selected (max {max})',
-                  { count: availableSelectedCount, available: catalogSkills.length, max: MAX_SKILLS },
+                  { count: availableSelectedCount, available: catalogSkills.length, max: MAX_AUTHORING_SKILLS },
                 )
               : t('agent_orchestrator.authoring.skills.selectedCount', '{count} of {available} selected', {
                   count: availableSelectedCount,
@@ -141,7 +140,7 @@ export function SkillsInspector({
               >
                 <Checkbox
                   checked={checked}
-                  disabled={disabled || (!checked && form.skills.length >= MAX_SKILLS)}
+                  disabled={disabled || (!checked && form.skills.length >= MAX_AUTHORING_SKILLS)}
                   onCheckedChange={() => toggleSkill(skill.id)}
                   className="mt-0.5"
                 />
