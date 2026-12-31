@@ -60,6 +60,7 @@ import {
 import {
   canReuseCustomFieldDefinitions,
   resolveCfDefIndexOrgCandidates,
+  stripCustomFieldKeysInvisibleToRecord,
   type CustomFieldDefinitionIndex,
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
@@ -1910,9 +1911,16 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           organizationId: organizationId ?? null,
           tenantId: tenantId ?? null,
         })
-        return applyCustomFieldsNormalization(item, decorated, {
+        const normalized = applyCustomFieldsNormalization(item, decorated, {
           stripPrefixedKeys: listCustomFieldDecorator.stripPrefixedKeys === true,
         })
+        stripCustomFieldKeysInvisibleToRecord(
+          normalized,
+          definitionIndex,
+          organizationId ?? null,
+          tenantId ?? null,
+        )
+        return normalized
       })
       cfProfiler.mark('decorate_complete', { itemCount: decoratedItems.length })
       endProfile({
