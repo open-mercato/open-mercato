@@ -27,6 +27,7 @@ import type {
 } from '../../progress/lib/progressService'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveChannelCredentials } from '../lib/channel-credentials'
+import { isChannelOwnerActive } from '../lib/owner-active'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
@@ -299,6 +300,20 @@ export default async function handle(
       await progressService.failJob(
         progressJobId,
         { errorMessage: `Channel is not connected (status=${channel.status})` },
+        progressContext,
+      )
+      return
+    }
+    if (
+      channel.userId &&
+      !(await isChannelOwnerActive(em, channel.userId, {
+        tenantId: channel.tenantId,
+        organizationId: channel.organizationId ?? scope.organizationId ?? null,
+      }))
+    ) {
+      await progressService.failJob(
+        progressJobId,
+        { errorMessage: await fenceStopMessage('channel_removed', importedCount, payload.locale) },
         progressContext,
       )
       return
