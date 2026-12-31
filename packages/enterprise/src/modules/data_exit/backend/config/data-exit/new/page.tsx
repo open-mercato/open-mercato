@@ -363,6 +363,7 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
               passwordError={password || confirmPassword ? validation.passwordError : null}
               confirmError={confirmPassword ? validation.confirmError : null}
               disabled={disabled}
+              required={requiredForPlain}
               onEnabledChange={(next) => {
                 if (requiredForPlain && !next) return
                 setValue(next)

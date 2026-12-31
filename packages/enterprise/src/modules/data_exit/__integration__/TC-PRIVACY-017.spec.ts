@@ -403,7 +403,8 @@ test('TC-PRIVACY-017: GDPR tenant return enforces plain auth, scope isolation, a
       expect(download.headers()['content-type']).toContain('application/zip')
       const zipPath = join(archiveDir, `part-${part.seq}.zip`)
       await writeFile(zipPath, await download.body())
-      for (const entry of readZip(zipPath)) {
+      const archivePassword = getRunArchivePassword(runId)
+      for (const entry of readZip(zipPath, archivePassword ? { password: archivePassword } : undefined)) {
         if (entry.name === 'README.txt') continue
         entries.set(entry.name, entry.data)
       }
