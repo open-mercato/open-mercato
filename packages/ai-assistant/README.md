@@ -172,7 +172,7 @@ OpenAI-compatible presets (all share one protocol adapter with different
 
 | Provider id | Base URL | Default model | Context |
 |-------------|----------|---------------|---------|
-| `openai` | `api.openai.com` | `gpt-5-mini` | 128K |
+| `openai` | `api.openai.com` | `gpt-5.4-mini` | 400K |
 | `deepinfra` | `api.deepinfra.com/v1/openai` | `zai-org/GLM-5.1` | 202K |
 | `atlas-cloud` | `api.atlascloud.ai/v1` | `qwen/qwen3.7-plus` | 1M |
 | `groq` | `api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | 131K |

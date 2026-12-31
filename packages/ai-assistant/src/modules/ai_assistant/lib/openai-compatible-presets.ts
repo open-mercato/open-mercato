@@ -29,12 +29,12 @@ const OPENAI_PRESET: OpenAICompatiblePreset = {
   apiMode: 'responses',
   supportsInputModeration: true,
   supportsEndUserSafetyIdentifier: true,
-  defaultModel: 'gpt-5-mini',
+  defaultModel: 'gpt-5.4-mini',
   defaultModels: [
     {
-      id: 'gpt-5-mini',
-      name: 'GPT-5 Mini',
-      contextWindow: 128000,
+      id: 'gpt-5.4-mini',
+      name: 'GPT-5.4 Mini',
+      contextWindow: 400000,
       tags: ['budget'],
     },
     {
