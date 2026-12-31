@@ -35,7 +35,7 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatLocaleNumberInput, parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { buildInventoryMutationReferenceId } from '../../lib/inventoryMutationUi'
+import { useInventoryMutationReference } from './useInventoryMutationReference'
 import {
   BalanceLookupError,
   ensureLotIdForInventoryMutation,
@@ -111,6 +111,7 @@ export function AdjustInventoryDialog({
   const locale = useLocale()
   const queryClient = useQueryClient()
   const formRef = React.useRef<HTMLFormElement>(null)
+  const { referenceFor, clearRejected } = useInventoryMutationReference(open)
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     retryLastMutation: () => Promise<boolean>
   }>({
@@ -442,7 +443,6 @@ export function AdjustInventoryDialog({
         reason,
         reasonCode: parsed.data.reasonCode,
         referenceType: 'manual',
-        referenceId: buildInventoryMutationReferenceId(),
         performedBy: access.userId,
       }
         if (lotId) payload.lotId = lotId
@@ -450,6 +450,8 @@ export function AdjustInventoryDialog({
         if (serial) payload.serialNumber = serial
         if (notes) payload.metadata = { notes }
 
+        const referenceId = referenceFor(payload)
+        payload.referenceId = referenceId
         await runMutation({
           operation: async () => {
             const call = await apiCall<{ ok?: boolean; movementId?: string }>(
@@ -461,6 +463,7 @@ export function AdjustInventoryDialog({
               },
             )
             if (!call.ok) {
+              clearRejected(referenceId, call.status)
               const errorBody = await readJsonSafe<{ error?: string }>(call.response.clone(), null)
               if (errorBody?.error === 'insufficient_stock') {
                 throw new Error(
@@ -508,6 +511,8 @@ export function AdjustInventoryDialog({
       form,
       mutationContext,
       queryClient,
+      referenceFor,
+      clearRejected,
       runMutation,
       t,
     ],

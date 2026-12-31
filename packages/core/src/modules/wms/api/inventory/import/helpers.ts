@@ -17,13 +17,14 @@ import { applyInventoryImport, validateInventoryImport } from '../../../lib/inve
 import { enqueueInventoryImport, getInventoryImportJob } from '../../../lib/inventoryImportJobs'
 import {
   inventoryImportApplySchema,
+  inventoryImportWriteRowSchema,
   inventoryImportValidateSchema,
 } from '../../../data/validators'
 
 const logger = createLogger('wms')
 
 const inventoryImportApplyRequestSchema = inventoryImportApplySchema.extend({
-  rows: inventoryImportApplySchema.shape.rows.superRefine((rows, context) => {
+  rows: z.array(inventoryImportWriteRowSchema).min(1).max(5000).superRefine((rows, context) => {
     const seenRowNumbers = new Set<number>()
     for (const [index, row] of rows.entries()) {
       if (seenRowNumbers.has(row.rowNumber)) {

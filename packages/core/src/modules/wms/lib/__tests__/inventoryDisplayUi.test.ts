@@ -23,6 +23,16 @@ describe('inventoryDisplayUi', () => {
     expect(formatInventoryQuantity('5.25', formatter)).toBe('5.25')
   })
 
+  it.each([
+    ['en-US', '0.0001', '1.2346'],
+    ['pl-PL', '0,0001', '1,2346'],
+  ])('preserves the ledger scale in %s quantity displays', (locale, smallest, receipt) => {
+    const formatter = createInventoryQuantityFormatter(locale)
+    expect(formatInventoryQuantity('0.0001', formatter)).toBe(smallest)
+    expect(formatInventoryQuantity('1.2346', formatter)).toBe(receipt)
+    expect(formatInventoryQuantity('5.0000', formatter)).toBe('5')
+  })
+
   it('formats inventory date-times and rejects invalid values', () => {
     const formatter = new Intl.DateTimeFormat('en-US', {
       month: '2-digit',

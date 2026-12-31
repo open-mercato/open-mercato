@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { inventoryMoveSchema } from '../../../data/validators'
+import { inventoryMoveSchema, inventoryMoveWriteSchema } from '../../../data/validators'
 import { executeWmsCustomPostRoute } from '../helpers'
 
 export const metadata = {
@@ -11,7 +11,12 @@ export async function POST(request: Request) {
   return executeWmsCustomPostRoute({
     request,
     routePath: 'wms/inventory/move',
+<<<<<<< HEAD
     inputSchema: inventoryMoveSchema,
+=======
+    inputSchema: inventoryMoveWriteSchema,
+    stampAuthenticatedActor: true,
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
     commandId: 'wms.inventory.move',
     describeResource: (input) => ({
       resourceKind: 'wms.inventory',
@@ -36,7 +41,11 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     POST: {
       summary: 'Move inventory',
+<<<<<<< HEAD
       description: 'Moves stock from one location to another within a warehouse and appends a transfer movement.',
+=======
+      description: 'Moves stock from one location to another within a warehouse and appends a transfer movement. Set requireDistinctLocations to reject same-bin transfers. Legacy same-bin transfers record a movement without changing stock. Audit attribution uses the authenticated staff user or API key. The request still requires `performedBy` for compatibility.',
+>>>>>>> 839a6eb8a5 (fix(wms): preserve stock counts, serial identity and sales order reservations (#14378) (#14380))
       requestBody: { contentType: 'application/json', schema: inventoryMoveSchema },
       responses: [{ status: 200, description: 'Inventory moved', schema: successSchema }],
       errors: [

@@ -48,7 +48,13 @@ import { AdjustInventoryDialog } from './AdjustInventoryDialog'
 import { CycleCountWizardDialog } from './CycleCountWizardDialog'
 import { LocationEditDialog } from './LocationEditDialog'
 import { useWmsInventoryMutationAccess } from './useWmsInventoryMutationAccess'
-import { loadAllInventoryBalances } from './inventoryBalancesLoader'
+import { loadAllInventoryBalances, loadDetailBalances } from './inventoryBalancesLoader'
+import {
+  isDetailBalanceReservable,
+  UNAVAILABLE_BALANCE_STATUS,
+  useDetailWarehouses,
+  useDetailLots,
+} from './inventoryDetailAvailability'
 
 const locationIdSchema = z.string().uuid()
 
@@ -84,6 +90,7 @@ type InventoryBalanceRow = {
   warehouse_code?: string | null
   location_id?: string | null
   location_code?: string | null
+  location_type?: string | null
   catalog_variant_id?: string | null
   variant_name?: string | null
   variant_sku?: string | null
@@ -193,6 +200,7 @@ function resolveItemStatus(
   lot: InventoryLotRow | undefined,
   reorderPoint: number,
   nowMs: number,
+  activeWarehouseIds: ReadonlySet<string>,
 ): { variant: StatusBadgeVariant; labelKey: string; labelFallback: string } {
   if (lot?.status === 'expired' || isExpired(lot?.expires_at, nowMs)) {
     return {
@@ -201,6 +209,7 @@ function resolveItemStatus(
       labelFallback: 'Expired',
     }
   }
+  if (!isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)) return UNAVAILABLE_BALANCE_STATUS
   if (isNearExpiry(lot?.expires_at, nowMs)) {
     return {
       variant: 'warning',
@@ -225,6 +234,7 @@ function resolveItemStatus(
       labelFallback: 'Reserved',
     }
   }
+  if (available <= 0) return UNAVAILABLE_BALANCE_STATUS
   return {
     variant: 'success',
     labelKey: 'wms.backend.location.items.status.available',
@@ -237,12 +247,13 @@ function matchesItemFilter(
   lot: InventoryLotRow | undefined,
   filter: ItemFilter,
   nowMs: number,
+  activeWarehouseIds: ReadonlySet<string>,
 ): boolean {
   switch (filter) {
     case 'all':
       return true
     case 'sellable':
-      return (row.quantity_available ?? 0) > 0 && !isExpired(lot?.expires_at, nowMs) && lot?.status !== 'expired'
+      return (row.quantity_available ?? 0) > 0 && isDetailBalanceReservable(row, lot, nowMs, activeWarehouseIds)
     case 'picking':
       return toNumber(row.quantity_reserved) > 0 || toNumber(row.quantity_allocated) > 0
     case 'nearExpiry':
@@ -500,22 +511,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
   const balancesQuery = useQuery({
     queryKey: ['wms-location-detail', 'balances', scopedLocationId],
     enabled: Boolean(scopedLocationId),
-    queryFn: async () => {
-      const params = new URLSearchParams({
-        locationId: scopedLocationId!,
-        page: '1',
-        pageSize: '100',
-        sortField: 'updatedAt',
-        sortDir: 'desc',
-      })
-      const call = await apiCall<PagedResponse<InventoryBalanceRow>>(
-        `/api/wms/inventory/balances?${params.toString()}`,
-      )
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.location.errors.balances', 'Failed to load items in location.'))
-      }
-      return call.result ?? { items: [], total: 0, totalPages: 1 }
-    },
+    queryFn: ({ signal }) => loadDetailBalances<InventoryBalanceRow>({ locationId: scopedLocationId! }, signal),
   })
 
   const variantIds = React.useMemo(() => {
@@ -540,20 +536,9 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     },
   })
 
-  const lotsQuery = useQuery({
-    queryKey: ['wms-location-detail', 'lots', variantIds],
-    enabled: variantIds.length > 0,
-    queryFn: async () => {
-      const params = new URLSearchParams({ page: '1', pageSize: '100' })
-      const call = await apiCall<PagedResponse<InventoryLotRow>>(`/api/wms/lots?${params.toString()}`)
-      if (!call.ok) {
-        await raiseCrudError(call.response, t('wms.backend.location.errors.lots', 'Failed to load lots.'))
-      }
-      return call.result?.items ?? []
-    },
-  })
-
+  const lotsQuery = useDetailLots('wms-location-detail', balancesQuery.data?.items)
   const warehouseId = locationQuery.data?.warehouse_id?.trim() ?? ''
+  const { warehousesQuery, activeWarehouseIds } = useDetailWarehouses('wms-location-detail', warehouseId)
 
   const movementsQuery = useQuery({
     queryKey: ['wms-location-detail', 'movements', scopedLocationId, warehouseId],
@@ -604,7 +589,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     return t(`wms.backend.location.types.${type}`, type)
   }, [locationQuery.data?.type, t])
 
-  const nowMs = React.useMemo(() => Date.now(), [])
+  const nowMs = Math.max(balancesQuery.dataUpdatedAt, warehousesQuery.dataUpdatedAt, lotsQuery.dataUpdatedAt)
 
   const totals = React.useMemo(() => {
     const items = balancesQuery.data?.items ?? []
@@ -652,9 +637,9 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
   const filteredBalances = React.useMemo(() => {
     const items = balancesQuery.data?.items ?? []
     return items.filter((row) =>
-      matchesItemFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, itemFilter, nowMs),
+      matchesItemFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, itemFilter, nowMs, activeWarehouseIds),
     )
-  }, [balancesQuery.data?.items, itemFilter, lotById, nowMs])
+  }, [activeWarehouseIds, balancesQuery.data?.items, itemFilter, lotById, nowMs])
 
   const itemsTotal = filteredBalances.length
   const itemsTotalPages = Math.max(1, Math.ceil(itemsTotal / itemsPageSize))
@@ -766,7 +751,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
       return
     }
     const exportedBalances = loaded.items.filter((row) =>
-      matchesItemFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, itemFilter, nowMs),
+      matchesItemFilter(row, row.lot_id ? lotById.get(row.lot_id) : undefined, itemFilter, nowMs, activeWarehouseIds),
     )
     const headers = [
       t('wms.backend.location.items.columns.sku', 'SKU'),
@@ -779,7 +764,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     const rows = exportedBalances.map((row) => {
       const lot = row.lot_id ? lotById.get(row.lot_id) : undefined
       const reorderPoint = reorderPointByVariant.get(row.catalog_variant_id?.trim() ?? '') ?? 0
-      const status = resolveItemStatus(row, lot, reorderPoint, nowMs)
+      const status = resolveItemStatus(row, lot, reorderPoint, nowMs, activeWarehouseIds)
       return [
         formatSkuLabel(row),
         formatVariantName(row),
@@ -791,7 +776,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     })
     const safeCode = pageTitle.replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'location'
     downloadInventoryCsv(`${safeCode}-items.csv`, [headers, ...rows])
-  }, [itemFilter, locale, lotById, nowMs, pageTitle, reorderPointByVariant, scopedLocationId, t])
+  }, [activeWarehouseIds, itemFilter, locale, lotById, nowMs, pageTitle, reorderPointByVariant, scopedLocationId, t])
 
   const warehouseLabel = formatWarehouseLabel(locationQuery.data ?? {})
 
@@ -884,7 +869,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
         cell: ({ row }) => {
           const lot = row.original.lot_id ? lotById.get(row.original.lot_id) : undefined
           const reorderPoint = reorderPointByVariant.get(row.original.catalog_variant_id?.trim() ?? '') ?? 0
-          const status = resolveItemStatus(row.original, lot, reorderPoint, nowMs)
+          const status = resolveItemStatus(row.original, lot, reorderPoint, nowMs, activeWarehouseIds)
           return (
             <StatusBadge variant={status.variant} dot>
               {t(status.labelKey, status.labelFallback)}
@@ -896,6 +881,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     [
       locale,
       lotById,
+      activeWarehouseIds,
       nowMs,
       pageSelectionState.checked,
       pageSelectionState.indeterminate,
@@ -972,6 +958,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
   ]
 
   const isLoading =
+    warehousesQuery.isLoading ||
     locationQuery.isLoading ||
     balancesQuery.isLoading ||
     lotsQuery.isLoading ||
@@ -979,6 +966,7 @@ export default function WmsLocationDetailPage({ locationId }: WmsLocationDetailP
     parentLocationQuery.isLoading
 
   const hasError =
+    warehousesQuery.isError ||
     locationQuery.isError ||
     balancesQuery.isError ||
     lotsQuery.isError ||
