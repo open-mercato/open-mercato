@@ -248,9 +248,24 @@ export class SearchService {
       return []
     }
 
+    const allowedFields = options.fields !== undefined
+      ? Array.from(new Set(
+          options.fields
+            .map((value) => (typeof value === 'string' ? value.trim() : ''))
+            .filter((value) => value.length > 0),
+        ))
+      : undefined
+    if (allowedFields !== undefined && allowedFields.length === 0) {
+      return []
+    }
+    if (allowedFields !== undefined) {
+      options = { ...options, fields: allowedFields }
+    }
+
     const strategyIds = options.strategies ?? this.defaultStrategies
     const honorsFilter = (strategy: SearchStrategy) =>
-      !options.indexDocFilter || strategy.supportsIndexDocFilter === true
+      (!options.indexDocFilter || strategy.supportsIndexDocFilter === true)
+      && (options.fields === undefined || strategy.supportsFieldFilter === true)
     const activeStrategies = (await this.getAvailableStrategies(strategyIds)).filter(honorsFilter)
 
     if (activeStrategies.length === 0) {

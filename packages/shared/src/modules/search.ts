@@ -122,6 +122,43 @@ export type SearchOptions = {
    * hook ignore it.
    */
   viewer?: SearchViewer
+<<<<<<< HEAD
+=======
+  /**
+   * Subject the record access hook decides for (additive, 2026-12-10). When absent and
+   * `viewer` is set, `SearchService` derives it from `viewer.auth`. Without a subject, entity
+   * types governed by a registered `accessScopeQueryHook` return no results.
+   */
+  accessSubject?: AccessSubject
+  /**
+   * Row access restrictions per entity type, set by `SearchService` only for strategies that
+   * declare `supportsAccessTerms` (additive, 2026-12-10). A strategy applies them inside its
+   * ranking query, before `LIMIT/OFFSET`.
+   */
+  accessRestrictions?: SearchAccessRestriction[]
+  /**
+   * Optional allowlist of field names to match against (additive, 2026-12-27).
+   * When provided, only strategies that declare `supportsFieldFilter: true` execute the search
+   * and match tokens/attributes belonging to one of these fields. An empty list (or a list with
+   * no non-empty field names) fails closed and returns no results. Omit (`undefined`) to search
+   * all indexed fields (the default, preserving staff search).
+   */
+  fields?: readonly string[]
+}
+
+/**
+ * One entity type's row access outcome for a search: `deny` removes the type, `terms` keeps only
+ * records whose base-table row (`table`, joined on `id` to the indexed record id) matches `terms`.
+ */
+export type SearchAccessRestriction =
+  | { kind: 'deny'; entityId: EntityId }
+  | { kind: 'terms'; entityId: EntityId; table: string; terms: RowAccessTerm[]; fingerprint: string }
+
+/** Record access hooks the search service consults; either may be absent. */
+export type SearchAccessHooks = {
+  queryHook: AccessScopeQueryHook | null
+  fieldHook: AccessScopeFieldHook | null
+>>>>>>> a349b496d8 (fix(ecommerce): restrict anonymous storefront search to public product fields (#14501))
 }
 
 /**
@@ -228,6 +265,23 @@ export interface SearchStrategy {
    */
   readonly supportsIndexDocFilter?: boolean
 
+<<<<<<< HEAD
+=======
+  /**
+   * Whether `search()` applies `SearchOptions.accessRestrictions` inside its ranking query
+   * (additive, 2026-12-10). Absent or `false` means `SearchService` removes every restricted
+   * entity type from this strategy's request.
+   */
+  readonly supportsAccessTerms?: boolean
+
+  /**
+   * Whether `search()` enforces `SearchOptions.fields` inside its ranking query
+   * (additive, 2026-12-27). Absent or `false` means the strategy is skipped when `options.fields`
+   * is supplied (fail closed).
+   */
+  readonly supportsFieldFilter?: boolean
+
+>>>>>>> a349b496d8 (fix(ecommerce): restrict anonymous storefront search to public product fields (#14501))
   /** Check if strategy is available and configured */
   isAvailable(): Promise<boolean>
 

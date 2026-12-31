@@ -99,6 +99,13 @@ export class VectorSearchStrategy implements SearchStrategy {
     const organizationIds = normalizeOrganizationIds(options)
     if (organizationIds && organizationIds.length === 0) return []
     if (options.indexDocFilter && !this.supportsIndexDocFilter) return []
+<<<<<<< HEAD
+=======
+    if (options.accessRestrictions?.length && !this.supportsAccessTerms) return []
+    // Document embeddings fold all indexed text into one vector and cannot restrict matching
+    // to a field allowlist at query time; fail closed when a caller asks for specific fields.
+    if (options.fields !== undefined) return []
+>>>>>>> a349b496d8 (fix(ecommerce): restrict anonymous storefront search to public product fields (#14501))
 
     await this.ensureReady()
     const embedding = await this.embeddingService.createEmbedding(query, { purpose: 'query' })
