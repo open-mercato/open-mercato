@@ -5,8 +5,12 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { loginSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
+<<<<<<< HEAD
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { CustomerRbacService } from '@open-mercato/core/modules/customer_accounts/services/customerRbacService'
+=======
+import { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -29,10 +33,24 @@ import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
 
 export const metadata: { path?: string; requireAuth?: boolean } = { requireAuth: false }
 
+<<<<<<< HEAD
 // Precomputed bcrypt cost-10 hash of an unknowable random 32-byte input; used to equalize
 // response latency between the real-account and unknown/inactive/locked/no-hash login branches
 // so account existence cannot be inferred from a timing side channel. Mirrors signup.ts.
 const TIMING_EQUALIZATION_HASH = '$2b$10$.F2A6UHFzk.d8trNdfqt4OLz05Nf3IOuMmN6VJKflhD4.rz.prR8i'
+=======
+const TIMING_EQUALIZATION_CUSTOMER_USER_ID = '00000000-0000-0000-0000-000000000000'
+
+async function equalizeFailedAttemptWrite(customerUserService: CustomerUserService): Promise<void> {
+  const sentinelUser = new CustomerUser()
+  sentinelUser.id = TIMING_EQUALIZATION_CUSTOMER_USER_ID
+  await customerUserService.incrementFailedAttempts(sentinelUser)
+}
+
+function reportLoginEventError(error: unknown): void {
+  getTelemetryRuntime()?.reportError(error, { module: 'customer_accounts', code: 'customer_accounts.login_event_failed' })
+}
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
 
 export async function POST(req: Request) {
   if (isCrossSiteBrowserRequest(req)) {
@@ -80,7 +98,9 @@ export async function POST(req: Request) {
   const customerRbacService = container.resolve('customerRbacService') as CustomerRbacService
 
   const user = await customerUserService.findByEmail(email, tenantId)
+  const tenantActive = await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId)
 
+<<<<<<< HEAD
   // Equalize response timing and error responses across every failed-login branch so an
   // attacker cannot enumerate which emails have an account in this tenant. Unknown,
   // password-less, inactive, locked, wrong-password, and unverified accounts all run a
@@ -89,18 +109,44 @@ export async function POST(req: Request) {
   if (!user || !user.passwordHash || !(await isCustomerTenantActive(container.resolve('em') as EntityManager, tenantId))) {
     await bcryptCompare(password, TIMING_EQUALIZATION_HASH)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }).catch(() => undefined)
+=======
+  // Equalize response timing, DB queries/writes, and error responses across every
+  // failed-login branch so an attacker cannot enumerate which emails have an account in
+  // this tenant. Unknown, password-less, inactive-tenant, inactive, locked, wrong-password,
+  // and unverified accounts all execute the tenant lookup, a password-hash verification
+  // (`equalizeTiming` on branches without a usable hash, with the configured OM_PASSWORD_HASH
+  // algorithm), and a failed-attempt write (against a nil-UUID sentinel when no real user
+  // counter should be incremented), and return the same generic 401 — lockout/deactivation
+  // guidance is conveyed out-of-band (e.g. email), never in the synchronous response.
+  if (!user || !user.passwordHash || !tenantActive) {
+    await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'invalid_credentials', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (!user.isActive) {
+<<<<<<< HEAD
     await bcryptCompare(password, TIMING_EQUALIZATION_HASH)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }).catch(() => undefined)
+=======
+    await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'inactive', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
   if (customerUserService.checkLockout(user)) {
+<<<<<<< HEAD
     await bcryptCompare(password, TIMING_EQUALIZATION_HASH)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }).catch(() => undefined)
+=======
+    await getPasswordHasher().equalizeTiming(password)
+    await equalizeFailedAttemptWrite(customerUserService)
+    void emitCustomerAccountsEvent('customer_accounts.login.failed', { email, reason: 'locked', tenantId }, organizationEventScope(user)).catch(reportLoginEventError)
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
     return NextResponse.json({ ok: false, error: 'Invalid email or password' }, { status: 401 })
   }
 
@@ -112,6 +158,7 @@ export async function POST(req: Request) {
   }
 
   if (!user.emailVerifiedAt) {
+    await equalizeFailedAttemptWrite(customerUserService)
     void emitCustomerAccountsEvent('customer_accounts.login.failed', {
       email,
       reason: 'email_not_verified',

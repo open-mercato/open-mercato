@@ -25,6 +25,14 @@ const loginRateLimitConfig = readEndpointRateLimitConfig('LOGIN', {
 const loginIpRateLimitConfig = readEndpointRateLimitConfig('LOGIN_IP', {
   points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
 })
+<<<<<<< HEAD
+=======
+const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT', {
+  points: 15, duration: 300, keyPrefix: 'login-account',
+})
+const LOGIN_BODY_MAX_BYTES = 16 * 1024
+const TIMING_EQUALIZATION_TENANT_ID = '00000000-0000-0000-0000-000000000000'
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
 
 export const metadata = { requireAuth: false }
 
@@ -143,6 +151,7 @@ async function handleLoginRequest(req: Request) {
     // guidance is delivered out-of-band via the activation/login link.
     user = users.length === 1 ? users[0] : null
   }
+<<<<<<< HEAD
   // Always verify the password — verifyPassword runs a constant-time bcrypt
   // comparison even when the user is missing or has no hash — so unknown-email,
   // wrong-password, and multi-tenant cases return an identical 401 with
@@ -150,6 +159,56 @@ async function handleLoginRequest(req: Request) {
   const ok = await auth.verifyPassword(user, parsed.data.password)
   const tenantActive = user ? await isStaffTenantActive(container.resolve('em'), user.tenantId) : false
   if (!user || !ok || user.isConfirmed === false || !tenantActive) {
+=======
+  const signInEventsEnabled = parseBooleanToken(process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS) === true
+  const loginEventScope = {
+    tenantId: user?.tenantId ? String(user.tenantId) : null,
+    organizationId: user?.organizationId ? String(user.organizationId) : null,
+  }
+  const loginEventOptions = {
+    ...loginEventScope,
+    persistent: true,
+    skipPersistentSubscribersInline: true,
+  }
+  async function emitLoginEvent(
+    event: 'auth.login.success' | 'auth.login.failed',
+    payload: { email: string; id?: string; userId?: string | null; reason?: string; deviceId?: string | null; mfaPending?: boolean },
+    attemptId: string,
+  ): Promise<void> {
+    try {
+      await emitAuthEvent(event, {
+        ...payload,
+        ...loginEventScope,
+        ...resolveLoginClientMeta(req, container),
+        attemptId,
+      }, loginEventOptions)
+    } catch {
+      const message = 'Failed to enqueue login event'
+      reportLoginFailure(new Error(message), 'auth.login_event_enqueue_failed', message)
+    }
+  }
+  const loginEmail = parsed.data.email
+  const loginUserId = user ? String(user.id) : null
+  function emitLoginFailure(reason: string): void {
+    if (signInEventsEnabled) {
+      void emitLoginEvent('auth.login.failed', { email: loginEmail, userId: loginUserId, reason }, randomUUID())
+    } else if (reason !== 'role_denied') {
+      void emitAuthEvent('auth.login.failed', { email: loginEmail, reason }).catch(() => undefined)
+    }
+  }
+  // Always verify the password and check tenant eligibility — verifyPassword runs a
+  // password-hash verification even when the user is missing or has no hash, and
+  // isStaffTenantActive always executes a tenant lookup (falling back to the request
+  // tenantId or a nil-UUID sentinel when no user tenant is resolved) — so unknown-email,
+  // wrong-password, deactivated, inactive-tenant, and multi-tenant cases execute the
+  // same DB queries and return an identical 401 with uniform latency.
+  const proof = user ? capturePasswordSessionProof(user) : null
+  const ok = await auth.verifyPassword(user, parsed.data.password)
+  const tenantLookupId = user?.tenantId ?? tenantId ?? TIMING_EQUALIZATION_TENANT_ID
+  const tenantLookupActive = await isStaffTenantActive(container.resolve('em'), tenantLookupId)
+  const tenantActive = user ? (user.tenantId == null ? true : tenantLookupActive) : false
+  if (!user || !proof || !ok || user.isConfirmed === false || !tenantActive) {
+>>>>>>> d407e911e9 (fix(auth, customer_accounts): equalize failed sign-in DB work across unknown and existing accounts (#13969) (#14529))
     // The 401 body stays identical for every branch so the response never reveals
     // which one fired. `reason` goes to the audit stream instead, where separating a
     // deactivated account from a mistyped password is the whole point — otherwise
