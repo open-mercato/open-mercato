@@ -225,13 +225,10 @@ Spot IDs are the addresses where external modules inject UI. Renaming or removin
 
 ### 7. API Route URLs (STABLE)
 
-- Built-in Documents link owner list routes (Customers people/companies/deals, Catalog products/offers, Sales quotes/orders, and Documents) accept optional UUID query parameters `exactOrganizationId` and `exactTenantId` (#7780). They narrow the existing authenticated scope; they never grant access to another scope. Omitting them preserves ordinary list behavior.
-- MUST NOT rename or remove an existing API route URL
-- MUST NOT change the HTTP method for an existing operation
-- MUST NOT remove fields from existing response schemas
-- MAY add new optional fields to request/response schemas
-- MAY add new API routes freely
-- To retire a route: deprecate with `deprecated: true` in `openApi`, keep it functional for at least one minor version, then remove
+- Built-in Documents link owner list routes (Customers people/companies/deals, Catalog products/offers, Sales quotes/orders, Documents) accept optional UUID params `exactOrganizationId`/`exactTenantId` (#7780), narrowing scope only; omission preserves list behavior.
+- `PUT /api/auth/profile` keeps current `email` pending `POST /api/auth/profile/email-change/confirm` and fails closed (503) without mail; admin `auth.users.update` stays immediate.
+- MUST NOT rename/remove existing API route URLs, change HTTP methods, or remove response fields; MAY add optional request/response fields and new routes.
+- Retire routes via `deprecated: true` in `openApi` for ≥1 minor version before removal.
 - Keep `POST /api/extensions/crud-form-sections/resolve`, strict ready/failed envelopes, `crud_form_section_policy_invalid`, and `resolveCrudFormSectionsRequestSchema` / `resolveCrudFormSectionsResponseSchema` in `@open-mercato/shared/lib/crud/form-sections/protocol`.
 - Opt-in `/api/<route>/section-policy` keeps declared methods and legacy routes. Keep `crudFormSectionPolicyHeaderNames` bindings in `@open-mercato/shared/lib/crud/form-sections/policy-headers`. Host and target IDs differ. Lock on the target version.
 - Request `extensions` and response `_extensions` / `extensionWarnings` are additive. Preserve `409 extension_policy_mismatch`, `422 mutation_guard_rejected` with `details.fieldErrors`, and `crud_form_section_hidden_field_invalid`, `crud_form_section_external_unavailable`, and `validation_failed` envelopes. [API contracts](.ai/specs/2026-10-22-crudform-section-overrides-framework.md#api-contracts).

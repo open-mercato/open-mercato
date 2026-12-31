@@ -9,6 +9,12 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     ],
   },
   {
+    entityId: 'auth:email_change_request',
+    fields: [
+      { field: 'new_email', hashField: 'new_email_hash' },
+    ],
+  },
+  {
     entityId: 'auth:user_consent',
     fields: [
       { field: 'ip_address' },

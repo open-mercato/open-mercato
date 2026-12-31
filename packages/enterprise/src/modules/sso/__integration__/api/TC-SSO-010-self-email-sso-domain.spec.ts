@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { expect, test } from '@playwright/test'
 import {
   createOrganizationFixture,
@@ -12,6 +14,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { activateConfigFixture, addDomainFixture, createSsoConfigFixture } from '../helpers/ssoFixtures'
 
 type RejectionBody = { error?: unknown; issues?: unknown }
+const EMAIL_CAPTURE_PATH = process.env.OM_TEST_EMAIL_CAPTURE_PATH?.trim() || path.join(process.cwd(), '.ai', 'qa', 'email-capture.jsonl')
 
 async function changeOwnEmail(token: string, email: string, currentPassword: string) {
   return withCredentialIsolatedRequest(async (isolated) => {
@@ -19,7 +22,52 @@ async function changeOwnEmail(token: string, email: string, currentPassword: str
       token,
       data: { email, currentPassword },
     })
-    return { status: response.status(), body: await readJsonSafe<RejectionBody & { email?: unknown }>(response) }
+    return {
+      status: response.status(),
+      body: await readJsonSafe<RejectionBody & { email?: unknown; pendingEmail?: unknown; emailChangePending?: unknown }>(response),
+    }
+  })
+}
+
+async function waitForConfirmToken(recipient: string): Promise<string> {
+  let token: string | null = null
+  await expect.poll(async () => {
+    let raw: string
+    try {
+      raw = await readFile(EMAIL_CAPTURE_PATH, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    for (const line of raw.trim().split('\n')) {
+      if (!line) continue
+      let message: { to?: string; links?: unknown }
+      try {
+        message = JSON.parse(line) as { to?: string; links?: unknown }
+      } catch {
+        continue
+      }
+      if (message.to?.toLowerCase() !== recipient.toLowerCase() || !Array.isArray(message.links)) continue
+      for (const link of message.links) {
+        if (typeof link !== 'string') continue
+        const match = /^\/confirm-email-change\/([0-9a-f]{64})$/.exec(new URL(link).pathname)
+        if (match) token = match[1]
+      }
+    }
+    return token
+  }, { timeout: 20_000, message: `Expected confirmation email for ${recipient}` }).toBeTruthy()
+  return token!
+}
+
+async function confirmEmailChange(token: string) {
+  return withCredentialIsolatedRequest(async (isolated) => {
+    const response = await isolated.post('/api/auth/profile/email-change/confirm', {
+      data: { token },
+    })
+    return {
+      status: response.status(),
+      body: await readJsonSafe<RejectionBody & { ok?: unknown; email?: unknown }>(response),
+    }
   })
 }
 
@@ -31,8 +79,8 @@ async function readOwnEmail(token: string): Promise<unknown> {
   })
 }
 
-test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (#12017)', () => {
-  test('blocks self-service email changes to a verified domain and allows pending and unclaimed domains', async ({ request }) => {
+test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (#12017, #14981)', () => {
+  test('blocks self-service email changes to a verified domain and requires confirmation for pending and unclaimed domains', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     const { tenantId } = getTokenScope(adminToken)
     expect(tenantId).toBeTruthy()
@@ -81,12 +129,28 @@ test.describe('TC-SSO-010: self-service email changes into SSO-claimed domains (
 
       const pending = await changeOwnEmail(userToken, pendingEmail, password)
       expect(pending.status).toBe(200)
-      expect(pending.body?.email).toBe(pendingEmail)
+      expect(pending.body).toMatchObject({
+        email: originalEmail,
+        pendingEmail,
+        emailChangePending: true,
+      })
+      expect(await readOwnEmail(userToken)).toBe(originalEmail)
+
+      const pendingConfirm = await confirmEmailChange(await waitForConfirmToken(pendingEmail))
+      expect(pendingConfirm.status).toBe(200)
+      expect(pendingConfirm.body?.email).toBe(pendingEmail)
 
       const updatedToken = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, pendingEmail, password))
       const allowed = await changeOwnEmail(updatedToken, unclaimedEmail, password)
       expect(allowed.status).toBe(200)
-      expect(allowed.body?.email).toBe(unclaimedEmail)
+      expect(allowed.body).toMatchObject({
+        email: pendingEmail,
+        pendingEmail: unclaimedEmail,
+        emailChangePending: true,
+      })
+      const allowedConfirm = await confirmEmailChange(await waitForConfirmToken(unclaimedEmail))
+      expect(allowedConfirm.status).toBe(200)
+      expect(allowedConfirm.body?.email).toBe(unclaimedEmail)
     } finally {
       try {
         if (config) {

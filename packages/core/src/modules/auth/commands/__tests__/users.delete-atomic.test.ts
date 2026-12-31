@@ -41,6 +41,7 @@ import {
   Session,
   PasswordReset,
   LoginToken,
+  EmailChangeRequest,
   UserSidebarPreference,
   SidebarVariant,
   UserConsent,
@@ -150,6 +151,7 @@ describe('auth.users.delete atomic cascade (issue #2339)', () => {
       [Session, { user: id }],
       [PasswordReset, { user: id }],
       [LoginToken, { user: id }],
+      [EmailChangeRequest, { user: id }],
       [UserSidebarPreference, { user: id }],
       [SidebarVariant, { user: id }],
     ]
@@ -170,7 +172,7 @@ describe('auth.users.delete atomic cascade (issue #2339)', () => {
     expect(calls.begin).toBe(1)
     expect(calls.commit).toBe(1)
     expect(calls.rollback).toBe(0)
-    expect(calls.nativeDelete).toBe(7)
+    expect(calls.nativeDelete).toBe(8)
     expect(calls.nativeDeleteArgs).toEqual(expectedCascade(userId))
     expect(calls.nativeDeleteArgs.map(([entity]) => entity)).not.toContain(UserConsent)
     expect(dataEngine.deleteOrmEntity).toHaveBeenCalledTimes(1)
@@ -235,6 +237,6 @@ describe('auth.users.delete atomic cascade (issue #2339)', () => {
     expect(calls.rollback).toBe(1)
     // All seven dependent-row deletes were attempted inside the transaction
     // before the failing user delete, and are rolled back together.
-    expect(calls.nativeDelete).toBe(7)
+    expect(calls.nativeDelete).toBe(8)
   })
 })

@@ -3,7 +3,7 @@ import { hash as bcryptHash } from 'bcryptjs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MikroORM, PostgreSqlDriver, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
-import { User, Session, PasswordReset, LoginToken } from '@open-mercato/core/modules/auth/data/entities'
+import { User, Session, PasswordReset, LoginToken, EmailChangeRequest } from '@open-mercato/core/modules/auth/data/entities'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { generateAuthToken, hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import {
@@ -38,7 +38,7 @@ describeWithPostgres('password writes against PostgreSQL', () => {
       dbName: 'password_rehash_test',
       user: 'password_rehash_test',
       password: 'password_rehash_test',
-      entities: [User, Session, PasswordReset, LoginToken, CustomerUser, CustomerUserSession],
+      entities: [User, Session, PasswordReset, LoginToken, EmailChangeRequest, CustomerUser, CustomerUserSession],
     })
     await orm.schema.create()
   }, 120_000)

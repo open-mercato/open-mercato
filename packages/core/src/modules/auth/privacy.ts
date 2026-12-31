@@ -6,12 +6,13 @@ export const privacy: PrivacyModuleDeclaration = {
       key: 'auth:retention-prune',
       name: 'Auth credential retention prune',
       description:
-        'Prunes expired or revoked sessions, used/expired/deleted password resets, and used or expired login tokens on an installation-wide daily schedule.',
-      tables: ['sessions', 'password_resets', 'login_tokens'],
+        'Prunes expired or revoked sessions, used/expired/deleted password resets, used or expired login tokens, and used or expired email change requests on an installation-wide daily schedule.',
+      tables: ['sessions', 'password_resets', 'login_tokens', 'email_change_requests'],
       envVars: [
         'OM_AUTH_SESSIONS_RETENTION_DAYS',
         'OM_AUTH_PASSWORD_RESETS_RETENTION_DAYS',
         'OM_AUTH_LOGIN_TOKENS_RETENTION_DAYS',
+        'OM_AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_DAYS',
       ],
     },
   ],
@@ -27,7 +28,7 @@ export const privacy: PrivacyModuleDeclaration = {
       retentionPolicy: {
         mode: 'operational',
         scheduleKeys: ['auth:retention-prune'],
-        reason: 'Account identity and access records follow the controller lifecycle. Expired sessions and password resets are pruned on schedule.',
+        reason: 'Account identity and access records follow the controller lifecycle. Expired sessions, password resets, login tokens, and email change requests are pruned on schedule.',
       },
       subjectKinds: ['auth:user'],
       tables: [
@@ -37,6 +38,7 @@ export const privacy: PrivacyModuleDeclaration = {
         'sessions',
         'password_resets',
         'login_tokens',
+        'email_change_requests',
         'user_sidebar_preferences',
         'sidebar_variants',
         'user_consents',

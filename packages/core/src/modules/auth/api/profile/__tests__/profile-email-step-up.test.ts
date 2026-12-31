@@ -6,6 +6,7 @@ import { PUT } from '../route'
 const USER_ID = '123e4567-e89b-12d3-a456-426614174010'
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
 const ORG_ID = '123e4567-e89b-12d3-a456-426614174002'
+const EXPIRES_AT = new Date('2026-12-31T10:00:00.000Z')
 const mockGetAuth = jest.fn()
 const mockFindUser = jest.fn()
 const mockVerifyPassword = jest.fn()
@@ -13,6 +14,11 @@ const mockConsume = jest.fn()
 const mockReset = jest.fn()
 const mockExecute = jest.fn()
 const mockSendNotice = jest.fn()
+const mockSendWithResult = jest.fn()
+const mockIsEmailDeliveryDisabled = jest.fn()
+const mockCreatePending = jest.fn()
+const mockRevokePending = jest.fn()
+const mockGetAllInterceptors = jest.fn()
 const mockReportError = jest.fn()
 const mockLoggerError = jest.fn()
 const mockEm = {}
@@ -31,9 +37,24 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContain
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: (...args: unknown[]) => mockFindUser(...args) }))
 jest.mock('@open-mercato/shared/lib/encryption/subscriber', () => ({ decryptEntitiesWithFallbackScope: jest.fn(async () => undefined) }))
 jest.mock('@open-mercato/shared/lib/logger', () => ({ createLogger: () => ({ child: () => ({ error: (...args: unknown[]) => mockLoggerError(...args) }) }) }))
+jest.mock('@open-mercato/shared/lib/email/config', () => ({
+  isEmailDeliveryDisabled: () => mockIsEmailDeliveryDisabled(),
+}))
+jest.mock('@open-mercato/shared/lib/commands/command-interceptor-store', () => ({
+  getAllCommandInterceptorInstances: () => mockGetAllInterceptors(),
+}))
 jest.mock('@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail', () => ({
   sendStaffCredentialEmail: (...args: unknown[]) => mockSendNotice(...args),
+  sendStaffCredentialEmailWithResult: (...args: unknown[]) => mockSendWithResult(...args),
 }))
+jest.mock('@open-mercato/core/modules/auth/lib/profileEmailChange', () => {
+  const actual = jest.requireActual('@open-mercato/core/modules/auth/lib/profileEmailChange')
+  return {
+    ...actual,
+    createPendingEmailChangeRequest: (...args: unknown[]) => mockCreatePending(...args),
+    revokeEmailChangeRequest: (...args: unknown[]) => mockRevokePending(...args),
+  }
+})
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportError(...args),
 }))
@@ -62,24 +83,36 @@ beforeEach(() => {
   mockVerifyPassword.mockResolvedValue(true)
   mockConsume.mockResolvedValue({ allowed: true })
   mockReset.mockResolvedValue(undefined)
+  mockIsEmailDeliveryDisabled.mockReturnValue(false)
+  mockGetAllInterceptors.mockReturnValue([])
   mockSendNotice.mockResolvedValue(undefined)
-  mockExecute.mockResolvedValue({ result: { id: USER_ID, email: 'after@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } })
+  mockSendWithResult.mockResolvedValue({ accepted: ['after@example.test'], rejected: [], status: 'sent' })
+  mockCreatePending.mockResolvedValue({
+    rawToken: 'a'.repeat(64),
+    record: { id: 'req-1', expiresAt: EXPIRES_AT },
+  })
+  mockRevokePending.mockResolvedValue(undefined)
+  mockExecute.mockResolvedValue({ result: { id: USER_ID, email: 'before@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } })
 })
 
-describe('profile email step-up (#8678)', () => {
-  it('rejects an email-only change without a current password before mutation or notice', async () => {
+describe('profile email step-up & confirmation (#8678, #14981)', () => {
+  it('rejects an email-only change without a current password before mutation or email', async () => {
     const response = await update({ email: 'after@example.test' })
     expect(response.status).toBe(400)
     expect(await response.json()).toMatchObject({ issues: [{ path: ['currentPassword'] }] })
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
+    expect(mockSendWithResult).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
   })
 
-  it('rejects an incorrect current password before mutation or notice', async () => {
+  it('rejects an incorrect current password before mutation or email', async () => {
     mockVerifyPassword.mockResolvedValue(false)
     const response = await update({ email: 'after@example.test', currentPassword: 'incorrect' })
     expect(response.status).toBe(400)
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
+    expect(mockSendWithResult).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
     expect(mockReset).not.toHaveBeenCalled()
   })
@@ -100,6 +133,7 @@ describe('profile email step-up (#8678)', () => {
     )
     expect(mockVerifyPassword).not.toHaveBeenCalled()
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
     expect(mockReset).not.toHaveBeenCalled()
   })
 
@@ -122,24 +156,105 @@ describe('profile email step-up (#8678)', () => {
     expect(mockSendNotice).not.toHaveBeenCalled()
   })
 
-  it('notifies the previous address after the committed email-only change', async () => {
+  it('keeps current email unchanged, stores pending request, emails confirmation to new address and notice to old address', async () => {
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
-    expect(await response.json()).toEqual({ ok: true, email: 'after@example.test', updatedAt: null })
+    expect(await response.json()).toEqual({
+      ok: true,
+      email: 'before@example.test',
+      pendingEmail: 'after@example.test',
+      emailChangePending: true,
+      emailChangeExpiresAt: EXPIRES_AT.toISOString(),
+      updatedAt: null,
+    })
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).toHaveBeenCalledWith(mockEm, expect.objectContaining({
+      newEmail: 'after@example.test',
+    }))
+    expect(mockSendWithResult).toHaveBeenCalledTimes(1)
+    expect(mockSendWithResult).toHaveBeenCalledWith(mockEm, USER_ID, expect.objectContaining({
+      to: 'after@example.test',
+      subject: 'Confirm your new email address',
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      delivery: 'sync',
+    }))
     expect(mockReset).toHaveBeenCalledWith(...mockConsume.mock.calls[0])
-    expect(mockReset.mock.invocationCallOrder[0]).toBeGreaterThan(mockExecute.mock.invocationCallOrder[0])
     expect(mockSendNotice).toHaveBeenCalledTimes(1)
     expect(mockSendNotice).toHaveBeenCalledWith(mockEm, USER_ID, expect.objectContaining({
       to: 'before@example.test',
-      subject: 'Your account email was changed',
+      subject: 'Email address change requested',
       tenantId: TENANT_ID,
       organizationId: ORG_ID,
     }))
-    expect(mockExecute.mock.invocationCallOrder[0]).toBeLessThan(mockSendNotice.mock.invocationCallOrder[0])
-    expect(response.headers.getSetCookie()).toEqual([
-      expect.stringMatching(/^auth_token=;.*Max-Age=0/),
-      expect.stringMatching(/^session_token=;.*Max-Age=0/),
-    ])
+    // Email-only request keeps sessions active until confirmation
+    expect(response.headers.getSetCookie()).toEqual([])
+  })
+
+  it('fails closed with 503 when outbound email delivery is disabled', async () => {
+    mockIsEmailDeliveryDisabled.mockReturnValue(true)
+    const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
+    expect(response.status).toBe(503)
+    expect(await response.json()).toMatchObject({
+      error: expect.stringContaining('Email delivery is unavailable'),
+    })
+    expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
+    expect(mockSendWithResult).not.toHaveBeenCalled()
+    expect(mockSendNotice).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 503, revokes the pending request, and reports sanitized telemetry when sending confirmation fails', async () => {
+    const failure = new Error('SMTP refused after@example.test with secret=provider-token')
+    mockSendWithResult.mockRejectedValueOnce(failure)
+    const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
+    expect(response.status).toBe(503)
+    expect(mockRevokePending).toHaveBeenCalledWith(mockEm, 'req-1')
+    expect(mockSendNotice).not.toHaveBeenCalled()
+    expect(mockReset).not.toHaveBeenCalled()
+    expect(mockLoggerError).toHaveBeenCalledWith('Profile email change confirmation send failed', { code: 'auth.profile_email_confirm_send_failed' })
+    expect(mockReportError).toHaveBeenCalledWith(
+      new Error('[internal] Profile email change confirmation send failed'),
+      { module: 'auth', code: 'auth.profile_email_confirm_send_failed' },
+    )
+    const captured = JSON.stringify(
+      [mockLoggerError.mock.calls, mockReportError.mock.calls],
+      (_key, value) => value instanceof Error ? { message: value.message, cause: value.cause } : value,
+    )
+    expect(captured).not.toContain('after@example.test')
+    expect(captured).not.toContain('provider-token')
+  })
+
+  it('fails closed with 503 and revokes the pending request when confirmation delivery returns skipped', async () => {
+    mockSendWithResult.mockResolvedValueOnce({ accepted: ['after@example.test'], rejected: [], status: 'skipped' })
+    const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
+    expect(response.status).toBe(503)
+    expect(mockRevokePending).toHaveBeenCalledWith(mockEm, 'req-1')
+    expect(mockSendNotice).not.toHaveBeenCalled()
+  })
+
+  it('rejects duplicate per-tenant email before creating a pending request', async () => {
+    mockFindUser
+      .mockResolvedValueOnce({
+        id: USER_ID,
+        email: 'before@example.test',
+        passwordHash: 'stored-hash',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      })
+      .mockResolvedValueOnce({
+        id: '99999999-e89b-12d3-a456-426614174099',
+        email: 'after@example.test',
+        tenantId: TENANT_ID,
+      })
+    const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({
+      fieldErrors: { email: 'Email already in use' },
+      issues: [{ path: ['email'], message: 'Email already in use' }],
+    })
+    expect(mockCreatePending).not.toHaveBeenCalled()
+    expect(mockSendWithResult).not.toHaveBeenCalled()
   })
 
   it('treats an unchanged email as a no-op without credentials, mutation, or notice', async () => {
@@ -148,6 +263,7 @@ describe('profile email step-up (#8678)', () => {
     expect(await response.json()).toEqual({ ok: true, email: 'before@example.test', updatedAt: null })
     expect(mockVerifyPassword).not.toHaveBeenCalled()
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
     expect(response.headers.getSetCookie()).toEqual([])
   })
@@ -163,44 +279,93 @@ describe('profile email step-up (#8678)', () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('identity provider or administrator') })
     expect(mockVerifyPassword).not.toHaveBeenCalled()
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
     expect(response.headers.getSetCookie()).toEqual([])
   })
 
-  it('does not send an address notice for a password-only change', async () => {
+  it('does not send an address notice for a password-only change and clears session cookies', async () => {
     mockExecute.mockResolvedValue({ result: { id: USER_ID, email: 'before@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } })
     const response = await update({ password: 'New-Password-123!', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
     expect(mockSendNotice).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
+    expect(response.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^auth_token=;.*Max-Age=0/),
+      expect.stringMatching(/^session_token=;.*Max-Age=0/),
+    ])
   })
 
-  it('keeps the enterprise command-interceptor denial without notice or cookie changes', async () => {
-    mockExecute.mockRejectedValueOnce(new CommandInterceptorError('Use Security & MFA', { status: 400, body: { error: 'Use Security & MFA', redirectTo: '/backend/profile/security' } }))
+  it('applies password change, clears cookies, and sends pending email confirmation when both password and email change', async () => {
+    const response = await update({
+      email: 'after@example.test',
+      password: 'New-Password-123!',
+      currentPassword: 'Current-Password-123!',
+    })
+    expect(response.status).toBe(200)
+    expect(mockExecute).toHaveBeenCalledWith(
+      'auth.users.update',
+      expect.objectContaining({
+        input: { id: USER_ID, email: undefined, password: 'New-Password-123!' },
+      }),
+    )
+    expect(await response.json()).toMatchObject({
+      ok: true,
+      email: 'before@example.test',
+      pendingEmail: 'after@example.test',
+      emailChangePending: true,
+    })
+    expect(response.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^auth_token=;.*Max-Age=0/),
+      expect.stringMatching(/^session_token=;.*Max-Age=0/),
+    ])
+  })
+
+  it('keeps the enterprise command-interceptor denial without pending request, notice, or cookie changes', async () => {
+    mockGetAllInterceptors.mockReturnValue([
+      {
+        id: 'sso.block-self-email-change-into-sso-domain',
+        targetCommand: 'auth.users.update',
+        priority: 20,
+        beforeExecute: async () => ({
+          ok: false,
+          status: 403,
+          message: 'Managed by SSO',
+          body: { error: 'Managed by SSO', issues: [{ path: ['email'], message: 'Managed by SSO' }] },
+        }),
+      },
+    ])
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
-    expect(response.status).toBe(400)
-    expect(await response.json()).toMatchObject({ redirectTo: '/backend/profile/security' })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({
+      error: 'Managed by SSO',
+      issues: [{ path: ['email'], message: 'Managed by SSO' }],
+    })
+    expect(mockCreatePending).not.toHaveBeenCalled()
+    expect(mockSendWithResult).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
     expect(response.headers.getSetCookie()).toEqual([])
   })
 
-  it('does not send a notice when the command fails', async () => {
-    mockExecute.mockRejectedValueOnce(new Error('database unavailable'))
-    const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
+  it('does not send a confirmation or notice when the password command fails', async () => {
+    mockExecute.mockRejectedValueOnce(new CommandInterceptorError('Use Security & MFA', { status: 400, body: { error: 'Use Security & MFA', redirectTo: '/backend/profile/security' } }))
+    const response = await update({ password: 'New-Password-123!', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ redirectTo: '/backend/profile/security' })
     expect(mockSendNotice).not.toHaveBeenCalled()
     expect(mockReset).not.toHaveBeenCalled()
     expect(response.headers.getSetCookie()).toEqual([])
   })
 
-  it('reports a sanitized notice failure without presenting the committed change as failed', async () => {
+  it('reports a sanitized previous-address notice failure without presenting the pending email request as failed', async () => {
     const failure = new Error('Provider rejected before@example.test with token=private-provider-token')
     mockSendNotice.mockRejectedValueOnce(failure)
     const response = await update({ email: 'after@example.test', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
-    expect(mockLoggerError).toHaveBeenCalledWith('Profile email change notice failed', { code: 'auth.profile_email_notice_failed' })
+    expect(mockLoggerError).toHaveBeenCalledWith('Profile email change request notice failed', { code: 'auth.profile_email_request_notice_failed' })
     expect(mockReportError).toHaveBeenCalledWith(
-      new Error('[internal] Profile email change notice failed'),
-      { module: 'auth', code: 'auth.profile_email_notice_failed' },
+      new Error('[internal] Profile email change request notice failed'),
+      { module: 'auth', code: 'auth.profile_email_request_notice_failed' },
     )
     expect(mockReportError.mock.calls[0][0]).not.toBe(failure)
     const captured = JSON.stringify(
@@ -225,6 +390,7 @@ describe('profile email step-up (#8678)', () => {
       issues: [{ path: ['email'] }],
     })
     expect(mockExecute).not.toHaveBeenCalled()
+    expect(mockCreatePending).not.toHaveBeenCalled()
     expect(mockSendNotice).not.toHaveBeenCalled()
   })
 })

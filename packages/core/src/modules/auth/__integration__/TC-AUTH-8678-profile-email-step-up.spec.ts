@@ -1,10 +1,13 @@
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { createRoleFixture, createUserFixture, deleteRoleIfExists, deleteUserIfExists } from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { deleteChannelIfExists, isChannelSeedingAvailable, seedSystemEmailChannel, waitForCapturedSystemEmail } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
+const EMAIL_CAPTURE_PATH = process.env.OM_TEST_EMAIL_CAPTURE_PATH?.trim() || path.join(process.cwd(), '.ai', 'qa', 'email-capture.jsonl')
 const PASSWORD = `Profile-Step-Up-123!${randomUUID()}`
 
 type LoginResult = { token: string; refreshToken: string }
@@ -27,6 +30,36 @@ async function profileStatus(token: string): Promise<number> {
   return withCredentialIsolatedRequest(async (isolated) => (await apiRequest(isolated, 'GET', '/api/auth/profile', { token })).status())
 }
 
+async function waitForConfirmToken(recipient: string): Promise<string> {
+  let token: string | null = null
+  await expect.poll(async () => {
+    let raw: string
+    try {
+      raw = await readFile(EMAIL_CAPTURE_PATH, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    for (const line of raw.trim().split('\n')) {
+      if (!line) continue
+      let message: { to?: string; links?: unknown }
+      try {
+        message = JSON.parse(line) as { to?: string; links?: unknown }
+      } catch {
+        continue
+      }
+      if (message.to?.toLowerCase() !== recipient.toLowerCase() || !Array.isArray(message.links)) continue
+      for (const link of message.links) {
+        if (typeof link !== 'string') continue
+        const match = /^\/confirm-email-change\/([0-9a-f]{64})$/.exec(new URL(link).pathname)
+        if (match) token = match[1]
+      }
+    }
+    return token
+  }, { timeout: 20_000, message: `Expected confirmation email for ${recipient}` }).toBeTruthy()
+  return token!
+}
+
 async function createFixture(request: APIRequestContext, adminToken: string, suffix: string) {
   const { organizationId } = getTokenContext(adminToken)
   const roleId = await createRoleFixture(request, adminToken, { name: `qa-profile-step-up-${suffix}` })
@@ -40,8 +73,8 @@ async function createFixture(request: APIRequestContext, adminToken: string, suf
   }
 }
 
-test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke prior sessions', () => {
-  test('denies missing/wrong credentials, preserves a no-op, and revokes every access and refresh session on change', async ({ request }) => {
+test.describe('TC-AUTH-8678: email changes require fresh credentials, confirmation, and revoke prior sessions', () => {
+  test('denies missing/wrong credentials, preserves a no-op, keeps email pending until confirm, and revokes every access and refresh session on confirm', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
     const fixture = await createFixture(request, adminToken, randomUUID().slice(0, 8))
     try {
@@ -61,13 +94,30 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
         expect(await profileStatus(first.token)).toBe(200)
         expect(await profileStatus(second.token)).toBe(200)
 
-        const changed = await apiRequest(isolated, 'PUT', '/api/auth/profile', {
+        const pending = await apiRequest(isolated, 'PUT', '/api/auth/profile', {
           token: first.token,
           data: { email: fixture.changedEmail, currentPassword: PASSWORD },
         })
-        expect(changed.status()).toBe(200)
-        expect(await readJsonSafe(changed)).toEqual({ ok: true, email: fixture.changedEmail, updatedAt: expect.any(String) })
-        const clearedCookies = changed.headersArray().filter((header) => header.name.toLowerCase() === 'set-cookie').map((header) => header.value).join('\n')
+        expect(pending.status()).toBe(200)
+        expect(await readJsonSafe(pending)).toMatchObject({
+          ok: true,
+          email: fixture.email,
+          pendingEmail: fixture.changedEmail,
+          emailChangePending: true,
+        })
+      })
+      // Sessions stay valid until the new address is confirmed
+      expect(await profileStatus(first.token)).toBe(200)
+      expect(await profileStatus(second.token)).toBe(200)
+
+      const confirmToken = await waitForConfirmToken(fixture.changedEmail)
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const confirmed = await isolated.post('/api/auth/profile/email-change/confirm', {
+          data: { token: confirmToken },
+        })
+        expect(confirmed.status()).toBe(200)
+        expect(await readJsonSafe(confirmed)).toMatchObject({ ok: true, email: fixture.changedEmail })
+        const clearedCookies = confirmed.headersArray().filter((header) => header.name.toLowerCase() === 'set-cookie').map((header) => header.value).join('\n')
         expect(clearedCookies).toMatch(/auth_token=;.*Max-Age=0/i)
         expect(clearedCookies).toMatch(/session_token=;.*Max-Age=0/i)
       })
@@ -93,7 +143,7 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
     }
   })
 
-  test('notifies the previous address and delivers password recovery to the new address', async ({ request }) => {
+  test('notifies the previous address, confirms the new address, and delivers password recovery to the new address', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'superadmin')
     test.skip(!(await isChannelSeedingAvailable(request, adminToken)), 'The network-free email test transport is not enabled.')
     const suffix = randomUUID().slice(0, 8)
@@ -103,13 +153,28 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
       channelId = await seedSystemEmailChannel(request, adminToken, { displayName: `QA profile ${suffix}`, externalIdentifier: `profile-${suffix}@example.test` })
       const session = await login(fixture.email)
       await withCredentialIsolatedRequest(async (isolated) => {
-        const changed = await apiRequest(isolated, 'PUT', '/api/auth/profile', {
+        const pending = await apiRequest(isolated, 'PUT', '/api/auth/profile', {
           token: session.token, data: { email: fixture.changedEmail, currentPassword: PASSWORD },
         })
-        expect(changed.status()).toBe(200)
+        expect(pending.status()).toBe(200)
       })
-      const notice = await waitForCapturedSystemEmail(request, adminToken, (email) => email.metadata?.to === fixture.email && email.metadata?.subject === 'Your account email was changed')
-      expect(notice.content.text).toContain('existing sessions were signed out')
+      const requestNotice = await waitForCapturedSystemEmail(request, adminToken, (email) => email.metadata?.to === fixture.email && email.metadata?.subject === 'Email address change requested')
+      expect(requestNotice.content.text).toContain('remains active until the new address is confirmed')
+
+      const confirmEmail = await waitForCapturedSystemEmail(request, adminToken, (email) => email.metadata?.to === fixture.changedEmail && email.metadata?.subject === 'Confirm your new email address')
+      const bodyCombined = `${confirmEmail.content.text ?? ''}\n${confirmEmail.content.html ?? ''}`
+      const tokenMatch = /\/confirm-email-change\/([0-9a-f]{64})/.exec(bodyCombined)
+      expect(tokenMatch?.[1]).toBeTruthy()
+
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const confirmed = await isolated.post('/api/auth/profile/email-change/confirm', {
+          data: { token: tokenMatch![1] },
+        })
+        expect(confirmed.status()).toBe(200)
+      })
+      const changedNotice = await waitForCapturedSystemEmail(request, adminToken, (email) => email.metadata?.to === fixture.email && email.metadata?.subject === 'Your account email was changed')
+      expect(changedNotice.content.text).toContain('existing sessions were signed out')
+
       await withCredentialIsolatedRequest(async (isolated) => {
         const response = await isolated.post('/api/auth/reset', {
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -127,7 +192,7 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
   })
 
   for (const profilePath of ['/backend/profile/change-password', '/backend/auth/profile']) {
-    test(`the OSS form ${profilePath} accepts email-only confirmation and sends the user to login`, async ({ request, page, baseURL }) => {
+    test(`the OSS form ${profilePath} accepts email-only confirmation and shows pending notice until confirmed`, async ({ request, page, baseURL }) => {
       const adminToken = await getAuthToken(request, 'admin')
       const fixture = await createFixture(request, adminToken, randomUUID().slice(0, 8))
       try {
@@ -140,8 +205,8 @@ test.describe('TC-AUTH-8678: email changes require fresh credentials and revoke 
         const saved = page.waitForResponse((response) => response.url().endsWith('/api/auth/profile') && response.request().method() === 'PUT')
         await page.getByRole('button', { name: /save changes/i }).click()
         expect((await saved).status()).toBe(200)
-        await expect(page).toHaveURL(/\/login(?:[?#]|$)/)
-        expect(await profileStatus(session.token)).toBe(401)
+        await expect(page.getByTestId('pending-email-change-banner')).toContainText(fixture.changedEmail)
+        expect(await profileStatus(session.token)).toBe(200)
       } finally {
         await deleteUserIfExists(request, adminToken, fixture.userId)
         await deleteRoleIfExists(request, adminToken, fixture.roleId)

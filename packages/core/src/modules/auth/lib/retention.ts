@@ -30,6 +30,7 @@ export const AUTH_MODULE_ID = 'auth'
 export const AUTH_SESSIONS_TABLE = 'sessions'
 export const AUTH_PASSWORD_RESETS_TABLE = 'password_resets'
 export const AUTH_LOGIN_TOKENS_TABLE = 'login_tokens'
+export const AUTH_EMAIL_CHANGE_REQUESTS_TABLE = 'email_change_requests'
 export const AUTH_RETENTION_WORKER_ID = 'auth:retention-prune'
 export const AUTH_RETENTION_SCHEDULE_KEY = 'auth:retention-prune'
 
@@ -41,6 +42,9 @@ export const DEFAULT_AUTH_PASSWORD_RESETS_RETENTION_DAYS = 1
 
 export const AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR = 'OM_AUTH_LOGIN_TOKENS_RETENTION_DAYS'
 export const DEFAULT_AUTH_LOGIN_TOKENS_RETENTION_DAYS = 1
+
+export const AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR = 'OM_AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_DAYS'
+export const DEFAULT_AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_DAYS = 1
 
 const logger = createLogger(AUTH_MODULE_ID).child({ component: 'retention' })
 
@@ -76,6 +80,19 @@ export function readAuthLoginTokensRetentionDays(
   return readRetentionDays(
     AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR,
     DEFAULT_AUTH_LOGIN_TOKENS_RETENTION_DAYS,
+    {
+      logger,
+      ...options,
+    },
+  )
+}
+
+export function readAuthEmailChangeRequestsRetentionDays(
+  options?: ReadRetentionWindowOptions,
+): number | null {
+  return readRetentionDays(
+    AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_ENV_VAR,
+    DEFAULT_AUTH_EMAIL_CHANGE_REQUESTS_RETENTION_DAYS,
     {
       logger,
       ...options,
@@ -202,6 +219,39 @@ export async function deleteStaleLoginTokensBatch(
   return extractAffectedRowCount(result as RetentionMutationResult)
 }
 
+/**
+ * Deletes one bounded batch of used or expired staff email-change requests whose
+ * age anchor (`used_at` when used/superseded, else `expires_at`) is strictly older
+ * than `cutoff`.
+ */
+export async function deleteStaleEmailChangeRequestsBatch(
+  em: EntityManager,
+  options: {
+    cutoff: Date
+    batchSize: number
+  },
+): Promise<number> {
+  const { cutoff, batchSize } = options
+  const result = await em.execute(
+    `delete from email_change_requests
+     where id in (
+       select id from email_change_requests
+       where (
+         (used_at is not null and used_at < ?)
+         or (used_at is null and expires_at < ?)
+       )
+       limit ?
+     )
+       and (
+         (used_at is not null and used_at < ?)
+         or (used_at is null and expires_at < ?)
+       )`,
+    [cutoff, cutoff, batchSize, cutoff, cutoff],
+    'run',
+  )
+  return extractAffectedRowCount(result as RetentionMutationResult)
+}
+
 export interface PruneAuthOperationalDataOptions {
   em: EntityManager
   now?: Date
@@ -231,6 +281,10 @@ export async function pruneAuthOperationalData(
     logger: activeLogger,
   })
   const loginTokensWindowDays = readAuthLoginTokensRetentionDays({
+    env: options.env,
+    logger: activeLogger,
+  })
+  const emailChangeRequestsWindowDays = readAuthEmailChangeRequestsRetentionDays({
     env: options.env,
     logger: activeLogger,
   })
@@ -284,6 +338,17 @@ export async function pruneAuthOperationalData(
         runBatch: async ({ em: txEm, batchSize: limit, cutoff }) => {
           if (!cutoff) return 0
           return deleteStaleLoginTokensBatch(txEm, { cutoff, batchSize: limit })
+        },
+      },
+      {
+        table: AUTH_EMAIL_CHANGE_REQUESTS_TABLE,
+        action: 'delete',
+        windowDays: emailChangeRequestsWindowDays,
+        batchSize,
+        maxBatches: options.maxBatches,
+        runBatch: async ({ em: txEm, batchSize: limit, cutoff }) => {
+          if (!cutoff) return 0
+          return deleteStaleEmailChangeRequestsBatch(txEm, { cutoff, batchSize: limit })
         },
       },
     ],

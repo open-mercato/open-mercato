@@ -29,6 +29,7 @@ import {
   Session,
   PasswordReset,
   LoginToken,
+  EmailChangeRequest,
   UserSidebarPreference,
   SidebarVariant,
 } from '@open-mercato/core/modules/auth/data/entities'
@@ -95,6 +96,12 @@ import {
 import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
 import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
+import {
+  EMAIL_CHANGE_TOKEN_PROOF,
+  doesPreviousEmailMatch,
+  type EmailChangeTokenProof,
+} from '@open-mercato/core/modules/auth/lib/profileEmailChange'
+import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 
 const logger = createLogger('auth').child({ component: 'users-commands' })
 const USER_REDO_LOG = Symbol('auth.users.redoLog')
@@ -615,6 +622,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
         await em.nativeDelete(Session, { user: userId })
         await em.nativeDelete(PasswordReset, { user: userId })
         await em.nativeDelete(LoginToken, { user: userId })
+        await em.nativeDelete(EmailChangeRequest, { user: userId })
         await em.nativeDelete(UserSidebarPreference, { user: userId })
         await em.nativeDelete(SidebarVariant, { user: userId })
 
@@ -913,6 +921,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     const profileProof = (ctx as CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof })[PROFILE_PASSWORD_PROOF]
+    const emailChangeProof = (ctx as CommandRuntimeContext & { [EMAIL_CHANGE_TOKEN_PROOF]?: EmailChangeTokenProof })[EMAIL_CHANGE_TOKEN_PROOF]
     let user!: User
 
     await withAtomicFlush(em, [
@@ -964,7 +973,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           protectedRoleIds,
         )
 
-        const current = profileProof || parsed.email !== undefined
+        const current = profileProof || emailChangeProof || parsed.email !== undefined
           ? await findOneWithDecryption(
             em, User, updateWhere as FilterQuery<User>,
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
@@ -978,6 +987,47 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
             error: message,
             issues: [{ path: ['currentPassword'], message }],
           })
+        }
+        if (emailChangeProof) {
+          const currentTenantId = current?.tenantId ? String(current.tenantId) : null
+          const currentOrganizationId = current?.organizationId ? String(current.organizationId) : null
+          const validProofTarget = Boolean(
+            current
+            && !current.deletedAt
+            && current.isConfirmed === true
+            && (!current.kind || current.kind === 'human')
+            && current.passwordHash
+            && emailChangeProof.userId === parsed.id
+            && parsed.email === emailChangeProof.newEmail
+            && currentTenantId === emailChangeProof.tenantId
+            && currentOrganizationId === emailChangeProof.organizationId
+            && doesPreviousEmailMatch(current, emailChangeProof.previousEmailHash)
+            && await isStaffTenantActive(em, currentTenantId),
+          )
+          if (!validProofTarget) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(400, {
+              error: translate('auth.confirmEmailChange.errors.invalidOrExpired', 'Invalid or expired confirmation link.'),
+            })
+          }
+          const now = new Date()
+          const consumed = await em.nativeUpdate(
+            EmailChangeRequest,
+            {
+              id: emailChangeProof.requestId,
+              user: parsed.id,
+              token: emailChangeProof.tokenHash,
+              usedAt: null,
+              expiresAt: { $gt: now },
+            },
+            { usedAt: now },
+          )
+          if (consumed !== 1) {
+            const { translate } = await resolveTranslations()
+            throw new CrudHttpError(400, {
+              error: translate('auth.confirmEmailChange.errors.invalidOrExpired', 'Invalid or expired confirmation link.'),
+            })
+          }
         }
 
         // Email is unique per-tenant, not globally (see Migration20260610120000:
@@ -1041,6 +1091,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         }
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
+          await em.nativeDelete(EmailChangeRequest, { user: String(user.id), usedAt: null })
         }
 
         if (Array.isArray(parsed.roles)) {
@@ -1261,8 +1312,10 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           await em.nativeDelete(Session, { user: userId })
           await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })
           await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
+          await em.nativeDelete(EmailChangeRequest, { user: userId, usedAt: null })
         } else if (updated && 'isConfirmed' in replayInput && before.isConfirmed === false) {
           await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
+          await em.nativeDelete(EmailChangeRequest, { user: userId, usedAt: null })
         }
 
         if (updated && Array.isArray(replayInput.roles)) {
@@ -1386,6 +1439,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         await em.nativeDelete(Session, { user: id })
         await em.nativeDelete(PasswordReset, { user: id })
         await em.nativeDelete(LoginToken, { user: id })
+        await em.nativeDelete(EmailChangeRequest, { user: id })
         await em.nativeDelete(UserSidebarPreference, { user: id })
         await em.nativeDelete(SidebarVariant, { user: id })
         const removed = await de.deleteOrmEntity({

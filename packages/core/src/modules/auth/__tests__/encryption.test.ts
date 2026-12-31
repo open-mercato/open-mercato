@@ -37,4 +37,10 @@ describe('auth defaultEncryptionMaps', () => {
     expect(entry).toBeDefined()
     expect(entry!.fields).toEqual([{ field: 'subject_salt' }])
   })
+
+  it('encrypts email_change_request new_email with deterministic new_email_hash', () => {
+    const entry = defaultEncryptionMaps.find((m) => m.entityId === 'auth:email_change_request')
+    expect(entry).toBeDefined()
+    expect(entry!.fields).toEqual([{ field: 'new_email', hashField: 'new_email_hash' }])
+  })
 })

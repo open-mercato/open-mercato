@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
-import { LoginToken, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
+import { EmailChangeRequest, LoginToken, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
 import { createAuthPrivacyHandler } from '../privacy'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -31,7 +31,7 @@ describeWithPostgres('privacy root locking against PostgreSQL', () => {
       dbName: 'privacy_erase_test',
       user: 'privacy_erase_test',
       password: 'privacy_erase_test',
-      entities: [ApiKey, LoginToken, Role, RoleAcl, Session, User, UserAcl, UserRole],
+      entities: [ApiKey, EmailChangeRequest, LoginToken, Role, RoleAcl, Session, User, UserAcl, UserRole],
     })
     await orm.schema.create()
   }, 120_000)

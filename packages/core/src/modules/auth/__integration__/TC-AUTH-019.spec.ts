@@ -1,6 +1,40 @@
+import { readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { test, expect, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, postForm, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import { getTokenContext } from '@open-mercato/core/helpers/integration/generalFixtures'
+
+const EMAIL_CAPTURE_PATH = process.env.OM_TEST_EMAIL_CAPTURE_PATH?.trim() || path.join(process.cwd(), '.ai', 'qa', 'email-capture.jsonl')
+
+async function waitForConfirmToken(recipient: string): Promise<string> {
+  let token: string | null = null
+  await expect.poll(async () => {
+    let raw: string
+    try {
+      raw = await readFile(EMAIL_CAPTURE_PATH, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    for (const line of raw.trim().split('\n')) {
+      if (!line) continue
+      let message: { to?: string; links?: unknown }
+      try {
+        message = JSON.parse(line) as { to?: string; links?: unknown }
+      } catch {
+        continue
+      }
+      if (message.to?.toLowerCase() !== recipient.toLowerCase() || !Array.isArray(message.links)) continue
+      for (const link of message.links) {
+        if (typeof link !== 'string') continue
+        const match = /^\/confirm-email-change\/([0-9a-f]{64})$/.exec(new URL(link).pathname)
+        if (match) token = match[1]
+      }
+    }
+    return token
+  }, { timeout: 20_000, message: `Expected confirmation email for ${recipient}` }).toBeTruthy()
+  return token!
+}
 
 export const integrationMeta = { optionalModules: ['security'] }
 
@@ -100,12 +134,30 @@ test.describe('TC-AUTH-019: Self-service password change requires current passwo
         return {
           status: response.status(),
           body: await response.json(),
-          cookies: response.headersArray().filter((header) => header.name.toLowerCase() === 'set-cookie'),
         }
       })
       expect(changeResponse.status).toBe(200)
-      expect(changeResponse.body).toEqual({ ok: true, email: nextEmail, updatedAt: expect.any(String) })
-      expect(changeResponse.cookies).toEqual(expect.arrayContaining([
+      expect(changeResponse.body).toMatchObject({
+        ok: true,
+        email,
+        pendingEmail: nextEmail,
+        emailChangePending: true,
+      })
+
+      const confirmToken = await waitForConfirmToken(nextEmail)
+      const confirmResponse = await withCredentialIsolatedRequest(async (isolated) => {
+        const response = await isolated.post('/api/auth/profile/email-change/confirm', {
+          data: { token: confirmToken },
+        })
+        return {
+          status: response.status(),
+          body: await response.json(),
+          cookies: response.headersArray().filter((header) => header.name.toLowerCase() === 'set-cookie'),
+        }
+      })
+      expect(confirmResponse.status).toBe(200)
+      expect(confirmResponse.body).toMatchObject({ ok: true, email: nextEmail })
+      expect(confirmResponse.cookies).toEqual(expect.arrayContaining([
         expect.objectContaining({ value: expect.stringMatching(/^auth_token=;.*Max-Age=0/i) }),
         expect.objectContaining({ value: expect.stringMatching(/^session_token=;.*Max-Age=0/i) }),
       ]))

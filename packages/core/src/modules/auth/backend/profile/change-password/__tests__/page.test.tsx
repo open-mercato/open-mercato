@@ -78,7 +78,12 @@ describe('ProfileChangePasswordPage save bar', () => {
       status: 200,
       result: { email: SAVED_EMAIL, name: 'Ada' },
     } as Awaited<ReturnType<typeof apiCall>>)
-    readApiResultOrThrowMock.mockResolvedValue({ ok: true, email: EDITED_EMAIL })
+    readApiResultOrThrowMock.mockResolvedValue({
+      ok: true,
+      email: SAVED_EMAIL,
+      pendingEmail: EDITED_EMAIL,
+      emailChangePending: true,
+    })
   })
 
   afterEach(() => {
@@ -102,7 +107,7 @@ describe('ProfileChangePasswordPage save bar', () => {
     expect(saveButton()).toHaveAttribute('form', emailInput.closest('form')?.id)
   })
 
-  it('submits the form from the bar, hides it and sends the user to sign in again', async () => {
+  it('submits the form from the bar, hides it, shows pending confirmation banner, and keeps the session open', async () => {
     const emailInput = await renderLoadedPage()
     await editEmailWithCurrentPassword(emailInput, EDITED_EMAIL)
     await act(async () => {
@@ -114,13 +119,17 @@ describe('ProfileChangePasswordPage save bar', () => {
     expect(init?.method).toBe('PUT')
     expect(JSON.parse(String(init?.body))).toEqual({ currentPassword: CURRENT_PASSWORD, email: EDITED_EMAIL })
     await waitFor(() => expect(saveBar()).toBeNull())
-    expect(flashMock).toHaveBeenCalledWith('Profile updated.', 'success')
+    expect(flashMock).toHaveBeenCalledWith(
+      `Confirmation link sent to ${EDITED_EMAIL}. Your current email remains active until confirmed.`,
+      'success',
+    )
     expect(flashMock).toHaveBeenCalledTimes(1)
-    expect(routerReplaceMock).toHaveBeenCalledWith('/login')
+    expect(screen.getByTestId('pending-email-change-banner')).toHaveTextContent(EDITED_EMAIL)
+    expect(routerReplaceMock).not.toHaveBeenCalled()
   })
 
   it('reports saving while the request is pending', async () => {
-    let finishSave: (value: { ok: boolean; email: string }) => void = () => undefined
+    let finishSave: (value: { ok: boolean; email: string; pendingEmail?: string; emailChangePending?: boolean }) => void = () => undefined
     readApiResultOrThrowMock.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -135,7 +144,7 @@ describe('ProfileChangePasswordPage save bar', () => {
     await waitFor(() => expect(saveBar()).toHaveAttribute('data-state', 'saving'))
     expect(document.querySelector('[data-slot="form-save-bar-save"]')).toBeDisabled()
     await act(async () => {
-      finishSave({ ok: true, email: EDITED_EMAIL })
+      finishSave({ ok: true, email: SAVED_EMAIL, pendingEmail: EDITED_EMAIL, emailChangePending: true })
     })
     await waitFor(() => expect(saveBar()).toBeNull())
   })
@@ -165,7 +174,12 @@ describe('ProfileChangePasswordPage save bar', () => {
     expect(flashMock).toHaveBeenCalledWith('Failed to update profile.', 'error')
     expect(flashMock).not.toHaveBeenCalledWith('Profile updated.', 'success')
 
-    readApiResultOrThrowMock.mockResolvedValue({ ok: true, email: EDITED_EMAIL })
+    readApiResultOrThrowMock.mockResolvedValue({
+      ok: true,
+      email: SAVED_EMAIL,
+      pendingEmail: EDITED_EMAIL,
+      emailChangePending: true,
+    })
     await act(async () => {
       fireEvent.click(saveButton())
     })

@@ -352,6 +352,50 @@ export class LoginToken {
   createdAt: Date = new Date()
 }
 
+@Entity({ tableName: 'email_change_requests' })
+@Index({ name: 'email_change_requests_expires_at_idx', properties: ['expiresAt'] })
+@Index({ name: 'email_change_requests_tenant_id_idx', properties: ['tenantId'] })
+@Index({ name: 'email_change_requests_user_id_idx', properties: ['user'] })
+@Index({
+  name: 'email_change_requests_used_at_idx',
+  expression:
+    'create index "email_change_requests_used_at_idx" on "email_change_requests" ("used_at") where "used_at" is not null',
+})
+export class EmailChangeRequest {
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @ManyToOne(() => User, { deleteRule: 'cascade' })
+  user!: User
+
+  @Property({ name: 'tenant_id', type: 'uuid', nullable: true })
+  tenantId?: string | null
+
+  @Property({ name: 'organization_id', type: 'uuid', nullable: true })
+  organizationId?: string | null
+
+  @Property({ name: 'new_email', type: 'text' })
+  newEmail!: string
+
+  @Property({ name: 'new_email_hash', type: 'text' })
+  newEmailHash!: string
+
+  @Property({ name: 'previous_email_hash', type: 'text', nullable: true })
+  previousEmailHash?: string | null
+
+  @Property({ type: 'text', unique: true })
+  token!: string
+
+  @Property({ name: 'expires_at', type: Date })
+  expiresAt!: Date
+
+  @Property({ name: 'used_at', type: Date, nullable: true })
+  usedAt?: Date | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+}
+
 // RBAC: Role-level ACL
 @Entity({ tableName: 'role_acls' })
 // Uniqueness is enforced by a partial unique index (`role_acls_active_unique_idx`)
