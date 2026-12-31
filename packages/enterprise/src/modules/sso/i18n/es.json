@@ -146,6 +146,7 @@
   "sso.errors.oidc_url.missing_host": "La URL del punto de conexión OIDC debe incluir un host",
   "sso.errors.oidc_url.private_ip_literal": "El punto de conexión OIDC debe usar una dirección IP pública",
   "sso.errors.oidc_url.private_ip_resolved": "El punto de conexión OIDC debe resolverse solo a direcciones IP públicas",
+  "sso.errors.profileEmailDomainManaged": "Las direcciones de correo electrónico de este dominio se gestionan mediante el inicio de sesión único (SSO) de tu organización. Pide a un administrador que cambie tu dirección de correo electrónico.",
   "sso.login.continueWithSso": "Continuar con SSO",
   "sso.login.errors.emailNotVerified": "Su dirección de correo electrónico no está verificada por el proveedor de identidad. Por favor verifique su correo electrónico e intente de nuevo.",
   "sso.login.errors.failed": "El inicio de sesión SSO falló. Por favor intente de nuevo.",
