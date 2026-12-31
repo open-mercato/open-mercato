@@ -213,6 +213,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { schema: legalDocumentCreateSchema },
       responses: [
         { status: 201, description: 'Draft created', schema: z.object({ id: z.string().uuid(), version: z.number().int().nullable() }) },
+        { status: 403, description: 'Forbidden (requires tenant-wide manage access or operator instance scope)', schema: contentErrorSchema },
         { status: 409, description: 'Version conflict', schema: contentErrorSchema },
         { status: 422, description: 'Validation failed', schema: contentErrorSchema },
       ],
@@ -222,6 +223,7 @@ export const openApi: OpenApiRouteDoc = {
       requestBody: { schema: legalDocumentUpdateSchema },
       responses: [
         { status: 200, description: 'Draft updated', schema: contentOkSchema },
+        { status: 403, description: 'Forbidden (requires tenant-wide manage access or operator instance scope)', schema: contentErrorSchema },
         { status: 404, description: 'Not found', schema: contentErrorSchema },
         { status: 409, description: 'Published document immutable or optimistic lock conflict', schema: contentErrorSchema },
       ],
@@ -230,6 +232,7 @@ export const openApi: OpenApiRouteDoc = {
       summary: 'Soft-delete a draft legal document',
       responses: [
         { status: 200, description: 'Draft deleted', schema: contentOkSchema },
+        { status: 403, description: 'Forbidden (requires tenant-wide manage access or operator instance scope)', schema: contentErrorSchema },
         { status: 404, description: 'Not found', schema: contentErrorSchema },
         { status: 409, description: 'Published document immutable', schema: contentErrorSchema },
       ],

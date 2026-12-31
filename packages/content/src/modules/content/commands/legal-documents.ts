@@ -12,7 +12,7 @@ import {
   type LegalDocumentUpdateInput,
 } from '../data/validators'
 import { invalidateLegalDocumentCache, type ContentCacheServiceLike } from '../lib/cache'
-import { resolveContentActorScope } from '../lib/scope'
+import { requireTenantWideLegalDocumentWriteAccess, resolveContentActorScope } from '../lib/scope'
 import { tryResolve } from '../lib/tryResolve'
 
 type LegalDocumentSnapshot = {
@@ -86,9 +86,134 @@ async function resolveScopeForCommand(
     return { tenantId: null }
   }
   const resolved = await resolveContentActorScope(ctx.container, ctx.auth, { requestedScope })
+  await requireTenantWideLegalDocumentWriteAccess(ctx.container, ctx.auth, resolved, {
+    systemActor: ctx.systemActor === true,
+  })
   return { tenantId: resolved.tenantId }
 }
 
+<<<<<<< HEAD
+=======
+type LegalDocumentReplayCommandKind = 'create' | 'update' | 'delete'
+
+function isLegalDocumentSnapshot(value: unknown): value is LegalDocumentSnapshot {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && 'tenantId' in (value as Record<string, unknown>)
+}
+
+async function authorizeLegalDocumentReplay(
+  commandKind: LegalDocumentReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  if (!ctx.auth && ctx.systemActor === true) return
+  const actorScope = await resolveContentActorScope(ctx.container, ctx.auth)
+
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null
+  const requestedScope = operation === 'redo'
+    ? ((inputRecord?.scope
+      ?? (inputRecord?.query as Record<string, unknown> | undefined)?.scope
+      ?? (inputRecord?.body as Record<string, unknown> | undefined)?.scope
+      ?? null) as 'tenant' | 'instance' | null)
+    : null
+
+  if (requestedScope === 'instance') {
+    if (!actorScope.isSuperAdmin) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+    return
+  }
+
+  const undoPayload = extractUndoPayload(logEntry)
+  const snapshotBefore = undoPayload?.before
+    ?? (isLegalDocumentSnapshot(logEntry?.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const snapshotAfter = undoPayload?.after
+    ?? (isLegalDocumentSnapshot(logEntry?.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const primarySnapshot = commandKind === 'create' ? snapshotAfter : snapshotBefore
+  const candidateSnapshots = [primarySnapshot, snapshotBefore, snapshotAfter].filter(
+    (snap): snap is LegalDocumentSnapshot => Boolean(snap),
+  )
+
+  const inputId = typeof inputRecord?.id === 'string' && inputRecord.id.trim().length > 0 ? inputRecord.id : null
+  const docId = primarySnapshot?.id ?? snapshotBefore?.id ?? snapshotAfter?.id ?? inputId ?? logEntry?.resourceId ?? null
+  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+  const existing = docId ? await em.findOne(LegalDocument, { id: docId }) : null
+
+  // Derive target tenant scope from live row and snapshots, never from logEntry.tenantId,
+  // because CommandBus backfills null tenantId from the operator's selected tenant/org.
+  const observedTenantIds: Array<string | null> = []
+  if (existing) observedTenantIds.push(existing.tenantId ?? null)
+  for (const snap of candidateSnapshots) {
+    observedTenantIds.push(snap.tenantId ?? null)
+  }
+
+  if (observedTenantIds.length === 0 || observedTenantIds.some((tid) => tid === null)) {
+    if (!actorScope.isSuperAdmin) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+    return
+  }
+
+  for (const targetTenantId of new Set(observedTenantIds)) {
+    if (targetTenantId === null) continue
+    if (!actorScope.isSuperAdmin) {
+      if (actorScope.tenantId !== targetTenantId) {
+        throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+      }
+    } else if (actorScope.tenantId !== null && actorScope.tenantId !== targetTenantId) {
+      throw forbidden('content.legalDocuments.errors.instanceScopeForbidden')
+    }
+    await requireTenantWideLegalDocumentWriteAccess(
+      ctx.container,
+      ctx.auth,
+      { ...actorScope, tenantId: targetTenantId, isInstanceScope: false },
+      { systemActor: ctx.systemActor === true },
+    )
+  }
+}
+
+function createLegalDocumentReplayScopeResolver(
+  commandKind: 'create' | 'update' | 'delete',
+): CommandReplayScopeResolver {
+  return async ({ ctx, logEntry, em }): Promise<CommandReplayScope> => {
+    const undoPayload = extractUndoPayload(logEntry)
+    const snapshotBefore = undoPayload?.before
+      ?? (isLegalDocumentSnapshot(logEntry?.snapshotBefore) ? logEntry.snapshotBefore : null)
+    const snapshotAfter = undoPayload?.after
+      ?? (isLegalDocumentSnapshot(logEntry?.snapshotAfter) ? logEntry.snapshotAfter : null)
+    const primarySnapshot = commandKind === 'create' ? snapshotAfter : snapshotBefore
+    const candidateSnapshots = [primarySnapshot, snapshotBefore, snapshotAfter].filter(
+      (snap): snap is LegalDocumentSnapshot => Boolean(snap),
+    )
+
+    const docId = primarySnapshot?.id ?? snapshotBefore?.id ?? snapshotAfter?.id ?? logEntry?.resourceId ?? null
+    const resolvedEm = (em && typeof (em as Partial<EntityManager>).findOne === 'function')
+      ? (em as EntityManager)
+      : (ctx.transactionalEm ?? (() => {
+          const base = tryResolve<EntityManager>(ctx.container, 'em')
+          return base && typeof base.fork === 'function' ? base.fork() : base
+        })())
+    const existing = docId && resolvedEm ? await resolvedEm.findOne(LegalDocument, { id: docId }) : null
+
+    const observedTenantIds: Array<string | null> = []
+    if (existing) observedTenantIds.push(existing.tenantId ?? null)
+    for (const snap of candidateSnapshots) {
+      observedTenantIds.push(snap.tenantId ?? null)
+    }
+
+    if (observedTenantIds.length === 0 || observedTenantIds.some((tid) => tid === null)) {
+      return { tenantId: null, organizationId: null, tenantWide: true }
+    }
+    const uniqueTenants = Array.from(new Set(observedTenantIds))
+    return {
+      tenantId: uniqueTenants.length === 1 ? uniqueTenants[0] : null,
+      organizationId: null,
+      tenantWide: true,
+    }
+  }
+}
+
+>>>>>>> e1f55bad35 (fix(content): require tenant-wide write access for legal documents (#14639) (#14679))
 const createLegalDocumentCommand: CommandHandler<
   LegalDocumentCreateInput & { tenantId?: string | null },
   { id: string; version: number }
