@@ -77,18 +77,42 @@ export async function POST(req: Request) {
     for (const issue of parsed.error.issues) {
       const path = issue.path[0]
       if (!path) continue
+      const isInvalidText = issue.code === 'custom' || issue.code === 'too_big'
       switch (path) {
         case 'email':
-          fieldErrors.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+          if (!fieldErrors.email) {
+            fieldErrors.email = translate('onboarding.errors.emailInvalid', 'Enter a valid work email.')
+          }
           break
         case 'firstName':
-          fieldErrors.firstName = translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          if (!fieldErrors.firstName) {
+            fieldErrors.firstName = isInvalidText
+              ? translate(
+                  'onboarding.errors.firstNameInvalid',
+                  'Enter a valid first name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.firstNameRequired', 'First name is required.')
+          }
           break
         case 'lastName':
-          fieldErrors.lastName = translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          if (!fieldErrors.lastName) {
+            fieldErrors.lastName = isInvalidText
+              ? translate(
+                  'onboarding.errors.lastNameInvalid',
+                  'Enter a valid last name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.lastNameRequired', 'Last name is required.')
+          }
           break
         case 'organizationName':
-          fieldErrors.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+          if (!fieldErrors.organizationName) {
+            fieldErrors.organizationName = isInvalidText
+              ? translate(
+                  'onboarding.errors.organizationNameInvalid',
+                  'Enter a valid organization name without links, domains, email addresses, or control characters.',
+                )
+              : translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
+          }
           break
         case 'password':
           fieldErrors.password = translate(
@@ -101,7 +125,9 @@ export async function POST(req: Request) {
           fieldErrors.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
           break
         case 'termsAccepted':
-          fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+          if (!fieldErrors.termsAccepted) {
+            fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
+          }
           break
         default:
           break
