@@ -2,7 +2,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek, hashForLookup } from '../aes'
-import { containsEncryptedPayloadShape } from '../inputGuard'
+import {
+  containsEmbeddedEncryptedPayloadShape,
+  containsEncryptedPayloadShape,
+} from '../inputGuard'
 import { clearSecretEnvCacheForTests, preloadSecretEnvFiles, readSecretEnv } from '../../env/secretEnv'
 import { deriveStaffSignInAttemptId } from '../../events/staff-sign-in'
 import { LOG_REDACT_CENSOR, redactLogData, redactLogString } from '../../logger/redact'
@@ -200,6 +203,23 @@ describe('security hardening regressions', () => {
           Authorization: 'Bearer {{secret.my_int.token}}',
         }),
       ).toEqual(['X-Api-Key'])
+    })
+
+    it('detects embedded ciphertext envelopes across >1 MiB padded JSON/form bodies and URL-encoded strings', () => {
+      const dek = generateDek()
+      const env = encryptWithAesGcm('secret-payload', dek).raw
+      const padding = 'a'.repeat(1024 * 1024 + 4096)
+      const largeJson = JSON.stringify({ pad: padding, field: env })
+      expect(largeJson.length).toBeGreaterThan(1024 * 1024)
+      expect(containsEmbeddedEncryptedPayloadShape(largeJson)).toBe(true)
+
+      const urlEncoded = `pad=${padding}&field=${encodeURIComponent(env)}`
+      expect(containsEmbeddedEncryptedPayloadShape(urlEncoded)).toBe(true)
+
+      const jsonEscaped = JSON.stringify({ field: env }).replace(/\//g, '\\/')
+      expect(containsEmbeddedEncryptedPayloadShape(jsonEscaped)).toBe(true)
+
+      expect(containsEmbeddedEncryptedPayloadShape(JSON.stringify({ pad: 'hello:world:test:v1' }))).toBe(false)
     })
   })
 })

@@ -213,14 +213,12 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
     if (usePlainAllowlist) {
       if (!table.entityId) {
         skipped.push({ ...base, reason: 'unmapped_table_missing_projection' })
-        if (profile === 'gdpr_return') {
-          unresolvedSources.push({
-            kind: 'entity_projection',
-            moduleId: table.moduleId,
-            target: table.tableName,
-            reason: 'unmapped_table_missing_projection',
-          })
-        }
+        unresolvedSources.push({
+          kind: 'entity_projection',
+          moduleId: table.moduleId,
+          target: table.tableName,
+          reason: 'unmapped_table_missing_projection',
+        })
         continue
       }
 
@@ -244,14 +242,12 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
       const declaredPolicy = declaration?.gdprReturn?.entities?.[table.entityId]
       if (!declaredPolicy) {
         skipped.push({ ...base, reason: 'missing_projection' })
-        if (profile === 'gdpr_return') {
-          unresolvedSources.push({
-            kind: 'entity_projection',
-            moduleId: table.moduleId,
-            target: table.entityId,
-            reason: 'missing_projection',
-          })
-        }
+        unresolvedSources.push({
+          kind: 'entity_projection',
+          moduleId: table.moduleId,
+          target: table.entityId,
+          reason: 'missing_projection',
+        })
         continue
       }
 

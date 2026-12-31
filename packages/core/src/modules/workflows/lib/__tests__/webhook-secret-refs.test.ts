@@ -4,7 +4,7 @@ import {
   findHandTypedSecretHeaders,
   resolveWebhookSecretHeaderRefs,
 } from '../webhook-secret-refs'
-import { callWebhookConfigSchema } from '../../data/activity-config-schemas'
+import { callWebhookConfigSchema, callWebhookRuntimeConfigSchema } from '../../data/activity-config-schemas'
 
 describe('workflow webhook secret references', () => {
   it('flags hand-typed secret headers and mixed literal+template headers while allowing pure {{secret.*}} references', () => {
@@ -37,9 +37,35 @@ describe('workflow webhook secret references', () => {
     const good = callWebhookConfigSchema.safeParse({
       url: 'https://hooks.example.com/notify',
       method: 'POST',
-      headers: { Authorization: 'Bearer {{secret.my_crm.apiToken}}' },
+      headers: {
+        Authorization: 'Bearer {{secret.my_crm.apiToken}}',
+        'Idempotency-Key': 'evt-12345',
+      },
     })
     expect(good.success).toBe(true)
+
+    // Stored legacy definitions using {{env.*}} / {{context.*}} templates remain executable
+    // at runtime while literal hardcoded secrets stay rejected everywhere.
+    const legacyAuthoring = callWebhookConfigSchema.safeParse({
+      url: 'https://hooks.example.com/notify',
+      method: 'POST',
+      headers: { Authorization: 'Bearer {{context.legacyToken}}' },
+    })
+    expect(legacyAuthoring.success).toBe(false)
+
+    const legacyRuntime = callWebhookRuntimeConfigSchema.safeParse({
+      url: 'https://hooks.example.com/notify',
+      method: 'POST',
+      headers: { Authorization: 'Bearer {{context.legacyToken}}' },
+    })
+    expect(legacyRuntime.success).toBe(true)
+
+    const literalRuntime = callWebhookRuntimeConfigSchema.safeParse({
+      url: 'https://hooks.example.com/notify',
+      method: 'POST',
+      headers: { Authorization: 'Bearer hardcoded-secret' },
+    })
+    expect(literalRuntime.success).toBe(false)
   })
 
   it('resolves {{secret.<integrationId>.<field>}} placeholders when destination matches targetUrl', async () => {

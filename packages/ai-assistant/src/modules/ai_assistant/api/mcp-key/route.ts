@@ -5,6 +5,14 @@ import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getPasswordHasher, PasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
+import { SUDO_CHALLENGE_ENDPOINT } from '@open-mercato/shared/lib/auth/sudo'
+import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
+import {
+  RATE_LIMIT_ERROR_FALLBACK,
+  RATE_LIMIT_ERROR_KEY,
+  shouldBypassRateLimitInTestMode,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
+import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -15,6 +23,11 @@ import { getUserRoleIds } from '../../lib/user-role-ids'
 const logger = createLogger('ai_assistant')
 const DEFAULT_MCP_KEY_TTL_DAYS = 90
 const MAX_MCP_KEY_TTL_DAYS = 365
+const MCP_KEY_PASSWORD_FAILURE_RATE_LIMIT_DEFAULTS = {
+  points: 5,
+  duration: 900,
+  keyPrefix: 'mcp_key_password_fail',
+} as const
 
 export const metadata = {
   POST: { requireAuth: true, requireFeatures: ['api_keys.create'] },
@@ -62,6 +75,31 @@ export async function POST(req: NextRequest) {
     if (typeof em?.findOne === 'function') {
       const user = await em.findOne(User, { id: auth.sub, tenantId: auth.tenantId, deletedAt: null })
       if (user?.passwordHash) {
+        const rateLimiterService = !shouldBypassRateLimitInTestMode(req, process.env, 'OM_TEST_AUTH_RATE_LIMIT_MODE')
+          ? tryResolve<RateLimiterService>(container, 'rateLimiterService')
+          : null
+        const pwRateLimitConfig = readEndpointRateLimitConfig(
+          'MCP_KEY_PASSWORD',
+          MCP_KEY_PASSWORD_FAILURE_RATE_LIMIT_DEFAULTS,
+        )
+        const pwRateLimitKey = `${auth.sub}:${auth.tenantId}`
+
+        if (rateLimiterService && typeof rateLimiterService.get === 'function') {
+          try {
+            const currentLimit = await rateLimiterService.get(pwRateLimitKey, pwRateLimitConfig)
+            if (currentLimit && !currentLimit.allowed) {
+              const { translate } = await resolveTranslations()
+              const retryAfter = Math.max(1, Math.ceil((currentLimit.resetAt - Date.now()) / 1000))
+              return NextResponse.json(
+                { error: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK) },
+                { status: 429, headers: { 'Retry-After': String(retryAfter) } },
+              )
+            }
+          } catch {
+            // Fail open if rate-limit read fails.
+          }
+        }
+
         if (!body.password) {
           const { t } = await resolveTranslations()
           return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
@@ -80,8 +118,30 @@ export async function POST(req: NextRequest) {
           throw verifyErr
         }
         if (!verified) {
+          if (rateLimiterService && typeof rateLimiterService.consume === 'function') {
+            try {
+              const consumed = await rateLimiterService.consume(pwRateLimitKey, pwRateLimitConfig)
+              if (consumed && !consumed.allowed) {
+                const { translate } = await resolveTranslations()
+                const retryAfter = Math.max(1, Math.ceil((consumed.resetAt - Date.now()) / 1000))
+                return NextResponse.json(
+                  { error: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK) },
+                  { status: 429, headers: { 'Retry-After': String(retryAfter) } },
+                )
+              }
+            } catch {
+              // Fail open on rate-limit consume failure and still return 403.
+            }
+          }
           const { t } = await resolveTranslations()
           return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+        }
+        if (rateLimiterService && typeof rateLimiterService.delete === 'function') {
+          try {
+            await rateLimiterService.delete(pwRateLimitKey, pwRateLimitConfig)
+          } catch {
+            // Best-effort reset on successful password verification.
+          }
         }
       } else if (user && body.password !== undefined) {
         const { t } = await resolveTranslations()
@@ -101,7 +161,18 @@ export async function POST(req: NextRequest) {
             : false
           if (!sudoValid) {
             const { t } = await resolveTranslations()
-            return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+            return NextResponse.json(
+              {
+                error: 'sudo_required',
+                targetIdentifier: 'api_keys.create',
+                challengeUrl: SUDO_CHALLENGE_ENDPOINT,
+                message: t(
+                  'ai_assistant.mcp.error.sudoRequired',
+                  'Additional verification is required to create an MCP API key.',
+                ),
+              },
+              { status: 403 },
+            )
           }
         }
       }

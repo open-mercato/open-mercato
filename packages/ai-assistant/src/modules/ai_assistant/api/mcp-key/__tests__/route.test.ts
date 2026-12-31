@@ -200,4 +200,79 @@ describe('POST /api/ai_assistant/mcp-key', () => {
 
     verifySpy.mockRestore()
   })
+
+  it('rate limits repeated failed password confirmations and resets counter on valid recovery', async () => {
+    const bcrypt = await import('bcryptjs')
+    const passwordHash = await bcrypt.hash('RecoverableSecret!', 4)
+    let failures = 0
+    const rateLimiterService = {
+      get: jest.fn(async () => ({
+        allowed: failures < 5,
+        remainingPoints: Math.max(0, 5 - failures),
+        resetAt: Date.now() + 60_000,
+      })),
+      consume: jest.fn(async () => {
+        failures += 1
+        return {
+          allowed: failures < 5,
+          remainingPoints: Math.max(0, 5 - failures),
+          resetAt: Date.now() + 60_000,
+        }
+      }),
+      delete: jest.fn(async () => {
+        failures = 0
+      }),
+    }
+    createRequestContainerMock.mockResolvedValue({
+      hasRegistration: (name: string) => name === 'em' || name === 'rateLimiterService',
+      resolve: (name: string) => {
+        if (name === 'em') return { findOne: jest.fn(async () => ({ id: 'user-1', tenantId: 'tenant-1', passwordHash })) }
+        if (name === 'rateLimiterService') return rateLimiterService
+        return null
+      },
+    })
+
+    for (let i = 0; i < 4; i += 1) {
+      const res = await POST(buildRequest({ name: 'Key', password: 'wrong' }) as any)
+      expect(res.status).toBe(403)
+    }
+    const fifth = await POST(buildRequest({ name: 'Key', password: 'wrong' }) as any)
+    expect(fifth.status).toBe(429)
+    const blocked = await POST(buildRequest({ name: 'Key', password: 'RecoverableSecret!' }) as any)
+    expect(blocked.status).toBe(429)
+
+    // After window reset, a valid password succeeds and clears the failure counter.
+    failures = 1
+    const recovered = await POST(buildRequest({ name: 'Key', password: 'RecoverableSecret!' }) as any)
+    expect(recovered.status).toBe(200)
+    expect(rateLimiterService.delete).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns structured sudo_required error for passwordless accounts when sudoChallengeService is active', async () => {
+    const validateToken = jest.fn(async (token: string) => token === 'valid-sudo')
+    createRequestContainerMock.mockResolvedValue({
+      hasRegistration: (name: string) => name === 'em' || name === 'sudoChallengeService',
+      resolve: (name: string) => {
+        if (name === 'em') return { findOne: jest.fn(async () => ({ id: 'user-1', tenantId: 'tenant-1', passwordHash: null })) }
+        if (name === 'sudoChallengeService') return { validateToken }
+        return null
+      },
+    })
+
+    const missingSudo = await POST(buildRequest({ name: 'Key' }) as any)
+    expect(missingSudo.status).toBe(403)
+    expect(await missingSudo.json()).toMatchObject({
+      error: 'sudo_required',
+      targetIdentifier: 'api_keys.create',
+      challengeUrl: '/api/security/sudo',
+    })
+
+    const reqWithSudo = {
+      json: async () => ({ name: 'Key' }),
+      headers: new Headers({ 'x-sudo-token': 'valid-sudo' }),
+    }
+    const ok = await POST(reqWithSudo as any)
+    expect(ok.status).toBe(200)
+    expect(validateToken).toHaveBeenCalledWith('valid-sudo', 'api_keys.create', expect.objectContaining({ expectedUserId: 'user-1' }))
+  })
 })

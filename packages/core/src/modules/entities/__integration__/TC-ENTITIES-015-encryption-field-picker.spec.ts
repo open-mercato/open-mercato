@@ -144,25 +144,35 @@ test.describe('TC-ENTITIES-015: encryption settings Add field picker offers enti
       const scopedToken = await getAuthToken(request, email, password)
       expect(getTokenContext(scopedToken).organizationId).toBe(organizationId)
       const initialMap = await readOrgMap(request, scopedToken, CUSTOMER_ENTITY_ID)
-      expect(initialMap.fields).toEqual([{ field: 'display_name', hashField: null }])
+      // Mandatory module-declared fields are merged onto GET even when the DB row had a subset.
+      expect(initialMap.fields).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ field: 'display_name' }),
+          expect.objectContaining({ field: 'primary_phone' }),
+        ]),
+      )
+      const initialFieldCount = initialMap.fields?.length ?? 0
 
       await setAuthSessionCookies(page, scopedToken, { locale: 'en' })
       await page.goto('/backend/config/encryption', { waitUntil: 'load' })
 
       await selectEntity(page, CUSTOMER_ENTITY_ID)
       await expect(page.getByRole('table')).toContainText('Display Name', { timeout: 15_000 })
+      // Mandatory entity toggle and required fields are locked by module policy.
+      await expect(page.getByRole('checkbox').first()).toBeDisabled()
 
-      await page.getByRole('button', { name: 'Add field' }).click()
       const rows = page.locator('tbody tr')
-      await expect(rows).toHaveCount(2)
-      await rows.nth(1).getByRole('combobox').first().click()
+      await expect(rows).toHaveCount(initialFieldCount)
+      await page.getByRole('button', { name: 'Add field' }).click()
+      await expect(rows).toHaveCount(initialFieldCount + 1)
+      await rows.last().getByRole('combobox').first().click()
 
-      for (const columnLabel of ['Primary Phone', 'Status', 'Source', 'Lifecycle Stage']) {
+      for (const columnLabel of ['Status', 'Source', 'Lifecycle Stage']) {
         await expect(page.getByRole('option', { name: columnLabel, exact: true })).toBeVisible()
       }
 
-      await page.getByRole('option', { name: 'Primary Phone', exact: true }).click()
-      await expect(rows.nth(1).getByRole('combobox').first()).toContainText('Primary Phone')
+      await page.getByRole('option', { name: 'Status', exact: true }).click()
+      await expect(rows.last().getByRole('combobox').first()).toContainText('Status')
 
       const saveResponse = page.waitForResponse(
         (response) => response.request().method() === 'POST' && new URL(response.url()).pathname === ENCRYPTION_API,
@@ -172,11 +182,12 @@ test.describe('TC-ENTITIES-015: encryption settings Add field picker offers enti
       await expect(page.getByText('Encryption map saved')).toBeVisible()
 
       const savedMap = await readOrgMap(request, scopedToken, CUSTOMER_ENTITY_ID)
-      expect(savedMap.fields).toHaveLength(2)
+      expect(savedMap.fields).toHaveLength(initialFieldCount + 1)
       expect(savedMap.fields).toEqual(
         expect.arrayContaining([
-          { field: 'display_name', hashField: null },
-          { field: 'primary_phone', hashField: null },
+          expect.objectContaining({ field: 'display_name' }),
+          expect.objectContaining({ field: 'primary_phone' }),
+          expect.objectContaining({ field: 'status', hashField: null }),
         ]),
       )
 

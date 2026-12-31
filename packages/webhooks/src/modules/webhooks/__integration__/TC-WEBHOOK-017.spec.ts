@@ -120,8 +120,8 @@ test('TC-WEBHOOK-017: both webhook routes apply the secrets grant to each record
       const byUrl = await list(`${endpoint}?search=${encodeURIComponent(pathMarker)}`);
       expect(byUrl.status()).toBe(200);
       expect(await readJsonSafe(byUrl)).toMatchObject({
-        total: 1,
-        items: [expect.objectContaining({ id: visible.id, url: visible.url })],
+        total: 0,
+        items: [],
       });
       const visibleDetail = await list(`${endpoint}/${visible.id}`);
       expect(visibleDetail.status()).toBe(200);
@@ -129,7 +129,7 @@ test('TC-WEBHOOK-017: both webhook routes apply the secrets grant to each record
         id: visible.id,
         url: visible.url,
         strategyConfig: { fixtureMode: 'standard' },
-        customHeaders: { Authorization: 'Bearer fixture-only', 'x-fixture-source': 'integration' },
+        customHeaders: { Authorization: '••••••••', 'x-fixture-source': '••••••••' },
       });
       const restrictedDetail = await list(`${endpoint}/${restricted.id}`);
       expect(restrictedDetail.status()).toBe(200);

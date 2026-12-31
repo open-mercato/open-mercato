@@ -1,6 +1,6 @@
 import type { EntityMetadata } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { decryptWithAesGcm, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, isEncryptedPayloadShape, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { listEntityMetadata } from '@open-mercato/shared/lib/db/entityMetadata'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
@@ -51,13 +51,14 @@ async function readLookupSource(
   encryption: EncryptionReader,
   keyId: string | null,
   location: string,
+  aad?: string,
 ): Promise<string | undefined> {
   if (typeof stored !== 'string') return JSON.stringify(stored)
-  if (!stored.endsWith(':v1') || stored.split(':').length !== 4) return stored
+  if (!isEncryptedPayloadShape(stored)) return stored
   const deks = await resolveServiceReadDeks(encryption, keyId)
   if (!deks.length) throw new Error(`[internal] No data-encryption key is available for ${location}. Restore key access and retry.`)
   for (const dek of deks) {
-    const plaintext = decryptWithAesGcm(stored, dek.key)
+    const plaintext = decryptWithAesGcm(stored, dek.key, aad ? { aad } : undefined)
     if (plaintext !== null) return plaintext
   }
   throw new Error(`[internal] Cannot decrypt ${location} during lookup rehashing. Restore the correct data-encryption key and retry.`)
@@ -123,7 +124,8 @@ async function rehashEntity(
         let matched = false
         for (const source of sources) {
           if (row[source] == null) continue
-          const plaintext = await readLookupSource(row[source], encryption, keyId, `${entityId}.${source}`)
+          const sourceAad = keyId ? buildEncryptionAad({ keyId, entityId, field: source }) : undefined
+          const plaintext = await readLookupSource(row[source], encryption, keyId, `${entityId}.${source}`, sourceAad)
           if (plaintext === undefined) continue
           const candidates = lookupHashCandidates(plaintext)
           if (typeof previous !== 'string' || !candidates.includes(previous)) continue

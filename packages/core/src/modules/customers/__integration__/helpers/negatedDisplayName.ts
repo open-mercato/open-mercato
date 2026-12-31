@@ -3,10 +3,20 @@ import { expect, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { createOrganizationInDb, withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { serializeTree } from '@open-mercato/shared/lib/query/advanced-filter'
 
 const customerEntity = 'customers:customer_entity'
+const encryptionEnabled = parseBooleanWithDefault(process.env.TENANT_DATA_ENCRYPTION, true)
+const mandatoryCustomerFields = [
+  { field: 'display_name' },
+  { field: 'primary_email', hashField: 'primary_email_hash' },
+  { field: 'primary_phone' },
+  { field: 'relationship_health', hashField: 'relationship_health_hash' },
+  { field: 'next_interaction_name' },
+  { field: 'description' },
+]
 
 export async function expectNegatedDisplayNameFilter(
   request: APIRequestContext,
@@ -33,11 +43,21 @@ export async function expectNegatedDisplayNameFilter(
       )
     })
     organizationId = await createOrganizationInDb({ name: fixtureName, tenantId })
+    // Module-declared fields on customers:customer_entity are mandatory and cannot be omitted.
+    if (!encrypted) {
+      const stripped = await scopedRequest('POST', '/api/entities/encryption', {
+        entityId: customerEntity,
+        fields: [{ field: 'primary_email' }],
+      })
+      expect(stripped.status()).toBe(400)
+    }
     const map = await scopedRequest('POST', '/api/entities/encryption', {
       entityId: customerEntity,
-      fields: [{ field: encrypted ? 'display_name' : 'primary_email' }],
+      fields: mandatoryCustomerFields,
+      isActive: true,
     })
     await expect(map).toBeOK()
+    const effectiveEncrypted = encryptionEnabled
 
     const listIds = async (query = '') => {
       const response = await scopedRequest('GET', `${path}${query}`)
@@ -63,8 +83,8 @@ export async function expectNegatedDisplayNameFilter(
         return result.rows[0]?.display_name
       })
       expect(storedName).toBeDefined()
-      expect(looksLikeEncryptedPayload(storedName)).toBe(encrypted)
-      if (!encrypted) expect(storedName).toBe(displayName)
+      expect(looksLikeEncryptedPayload(storedName)).toBe(effectiveEncrypted)
+      if (!effectiveEncrypted) expect(storedName).toBe(displayName)
       return id
     }
 
@@ -72,7 +92,7 @@ export async function expectNegatedDisplayNameFilter(
     const nonmatchingId = await createCustomer('Brightside')
     expect((await listIds()).sort()).toEqual([matchingId, nonmatchingId].sort())
 
-    const matchTerm = encrypted ? 'copperleaf' : 'leaf'
+    const matchTerm = effectiveEncrypted ? 'copperleaf' : 'leaf'
     const query = new URLSearchParams(serializeTree({
       root: {
         id: 'root',

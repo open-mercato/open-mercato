@@ -62,3 +62,103 @@ it.each([{ ctrlKey: true }, { metaKey: true }])('generates one password-confirme
   }))
   expect((screen.getByLabelText(dict['ai_assistant.mcp.passwordLabel']) as HTMLInputElement).value).toBe('')
 })
+
+it('completes passwordless Enterprise sudo challenge flow and retries with x-sudo-token', async () => {
+  const apiCallMock = jest.mocked(apiCall)
+  apiCallMock
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      result: { error: 'sudo_required', targetIdentifier: 'api_keys.create' },
+    } as never)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: {
+        required: true,
+        sessionId: 'sudo-sess-1',
+        method: 'mfa',
+        availableMfaMethods: [{ providerName: 'totp', label: 'Authenticator App' }],
+      },
+    } as never)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { sudoToken: 'sudo_tok_verified' },
+    } as never)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { secret: 'omk_passwordless_sudo_key' },
+    } as never)
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.generateApiKey'] }))
+  })
+  expect(screen.getByText(dict['ai_assistant.mcp.sudoTitle'])).toBeTruthy()
+
+  fireEvent.change(screen.getByLabelText(dict['ai_assistant.mcp.sudoCodeLabel']), {
+    target: { value: '123456' },
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.sudoVerify'] }))
+  })
+
+  expect(apiCallMock).toHaveBeenNthCalledWith(
+    2,
+    '/api/security/sudo',
+    expect.objectContaining({ method: 'POST', body: JSON.stringify({ targetIdentifier: 'api_keys.create' }) }),
+  )
+  expect(apiCallMock).toHaveBeenNthCalledWith(
+    3,
+    '/api/security/sudo/verify',
+    expect.objectContaining({ method: 'POST', body: expect.stringContaining('"code":"123456"') }),
+  )
+  expect(apiCallMock).toHaveBeenNthCalledWith(
+    4,
+    '/api/ai_assistant/mcp-key',
+    expect.objectContaining({
+      method: 'POST',
+      headers: expect.objectContaining({ 'x-sudo-token': 'sudo_tok_verified' }),
+    }),
+  )
+  expect(screen.getAllByText(/omk_passwordless/).length).toBeGreaterThanOrEqual(1)
+})
+
+it('handles sudo challenge refusal and cancellation without issuing a key', async () => {
+  const apiCallMock = jest.mocked(apiCall)
+  apiCallMock
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      result: { error: 'sudo_required', targetIdentifier: 'api_keys.create' },
+    } as never)
+    .mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      result: { required: true, sessionId: 'sudo-sess-2', method: 'mfa', availableMfaMethods: [] },
+    } as never)
+    .mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      result: { error: 'Invalid code' },
+    } as never)
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.generateApiKey'] }))
+  })
+  fireEvent.change(screen.getByLabelText(dict['ai_assistant.mcp.sudoCodeLabel']), {
+    target: { value: '000000' },
+  })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.sudoVerify'] }))
+  })
+  expect(screen.getByText(dict['ai_assistant.mcp.error.sudoFailed'])).toBeTruthy()
+  expect(apiCallMock).toHaveBeenCalledTimes(3)
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: dict['ai_assistant.mcp.sudoCancel'] }))
+  })
+  expect(screen.queryByText(dict['ai_assistant.mcp.sudoTitle'])).toBeNull()
+  expect(apiCallMock).toHaveBeenCalledTimes(3)
+})

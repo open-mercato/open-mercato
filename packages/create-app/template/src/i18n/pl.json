@@ -20,6 +20,7 @@
   "api.errors.organizationRequired": "Wymagany jest kontekst organizacji",
   "api.errors.organizationSelectionAdjusted": "Wybór organizacji został dostosowany. Sprawdź stronę i spróbuj ponownie.",
   "api.errors.organizationSelectionInvalid": "Wybrana organizacja jest niedostępna. Wybierz inną organizację i spróbuj ponownie.",
+  "api.errors.payloadTooLarge": "Ładunek jest zbyt duży.",
   "api.errors.rateLimit": "Zbyt wiele zapytań. Spróbuj ponownie później.",
   "api.errors.rateLimitUnavailable": "Usługa jest chwilowo niedostępna. Spróbuj ponownie później.",
   "api.errors.serviceUnavailable": "Usługa chwilowo niedostępna. Spróbuj ponownie za chwilę.",

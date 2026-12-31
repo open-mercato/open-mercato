@@ -125,7 +125,10 @@ test.describe('TC-INT-002: Integrations foundation APIs', () => {
       expect(verifyCredentialsResponse.status()).toBe(200)
       const verifyCredentialsBody = await readJson(verifyCredentialsResponse)
       const credentials = verifyCredentialsBody.credentials as JsonRecord
-      expect(credentials.testKey).toBe('integration-test-value')
+      const secretFieldsConfigured = (verifyCredentialsBody.secretFieldsConfigured ?? {}) as Record<string, boolean>
+      // Unknown keys not declared in the integration's credential schema are masked write-only.
+      expect(credentials.testKey).toBe('__om_secret_unchanged__')
+      expect(secretFieldsConfigured.testKey).toBe(true)
 
       // Disable integration
       const disableResponse = await apiRequest(

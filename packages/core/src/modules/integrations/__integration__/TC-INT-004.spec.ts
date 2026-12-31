@@ -124,11 +124,18 @@ test.describe('TC-INT-004: Integration credentials payload validation', () => {
 
       const verifyResponse = await apiRequest(request, 'GET', path, { token })
       expect(verifyResponse.status()).toBe(200)
-      const credentials = ((await readJson(verifyResponse)).credentials ?? {}) as JsonRecord
-      expect(credentials.stringField).toBe('integration-test-value')
-      expect(credentials.numberField).toBe(42)
-      expect(credentials.booleanField).toBe(true)
-      expect(credentials.nullField).toBeNull()
+      const verifyBody = await readJson(verifyResponse)
+      const credentials = (verifyBody.credentials ?? {}) as JsonRecord
+      const configured = (verifyBody.secretFieldsConfigured ?? {}) as Record<string, boolean>
+      // Unknown keys not declared in the provider's schema are masked write-only on read.
+      expect(credentials.stringField).toBe('__om_secret_unchanged__')
+      expect(configured.stringField).toBe(true)
+      expect(credentials.numberField).toBe('__om_secret_unchanged__')
+      expect(configured.numberField).toBe(true)
+      expect(credentials.booleanField).toBe('__om_secret_unchanged__')
+      expect(configured.booleanField).toBe(true)
+      expect(credentials.nullField).toBeUndefined()
+      expect(configured.nullField).toBe(false)
 
       // A plain empty object keeps the full-replacement clear-all contract.
       const clearResponse = await apiRequest(request, 'PUT', path, { token, data: { credentials: {} } })

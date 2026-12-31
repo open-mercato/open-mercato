@@ -53,7 +53,7 @@ for (const { keyKind, floating } of [
       if (floating) await clearUserHomeOrganization(userId)
       const ownerToken = await getAuthToken(request, email, password)
       const issued = await apiRequest(request, 'POST', `/api/ai_assistant/${keyKind}-key`, {
-        token: ownerToken, data: {},
+        token: ownerToken, data: keyKind === 'mcp' ? { password } : {},
       })
       expect(issued.status()).toBe(200)
       const body = await readJsonSafe<{ secret?: string; sessionToken?: string; organizationId?: string | null }>(issued)

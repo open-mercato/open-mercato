@@ -1,11 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { defineUpgradeAction } from '@open-mercato/shared/modules/upgrade-actions'
+import { getDefaultEncryptionMaps } from '@open-mercato/shared/modules/registry'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
-import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { buildEncryptionAad, decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { resolveServiceReadDeks } from '@open-mercato/shared/lib/encryption/serviceKeys'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
-import { upsertEncryptionMaps, invalidateEncryptionMapScopes } from '../lib/encryption-maps'
+import { ensureEncryptionMapFields, invalidateEncryptionMapScopes } from '../lib/encryption-maps'
 import {
   filterIndexDocumentForStorage,
   rebuildAggregateSearchField,
@@ -16,6 +18,10 @@ import {
   resolveEncryptedFieldsForTokenPolicy,
 } from '@open-mercato/core/modules/query_index/lib/search-tokens'
 import { purgeSearchTokens } from '@open-mercato/core/modules/query_index/lib/search-tokens-backfill'
+
+const BACKFILL_BATCH_SIZE = 200
+const MAX_CAS_RETRIES = 3
+const MAX_NESTED_UNWRAP_DEPTH = 5
 
 const SECRET_BACKFILL_TABLES: ReadonlyArray<{
   entityId: string
@@ -42,6 +48,45 @@ function isPlaintextValue(value: unknown): boolean {
   return true
 }
 
+function decryptOneLayer(
+  ciphertext: string,
+  deks: ReadonlyArray<{ key: string }>,
+  aad?: string,
+): string | null {
+  for (const dek of deks) {
+    const plain = decryptWithAesGcm(ciphertext, dek.key, aad ? { aad } : undefined)
+    if (plain !== null) return plain
+    if (aad) {
+      const legacyPlain = decryptWithAesGcm(ciphertext, dek.key)
+      if (legacyPlain !== null) return legacyPlain
+    }
+  }
+  return null
+}
+
+function unwrapNestedCiphertext(
+  value: unknown,
+  deks: ReadonlyArray<{ key: string }>,
+  aad?: string,
+): { repaired: boolean; plaintext: string } {
+  if (typeof value !== 'string' || !isEncryptedPayloadShape(value)) {
+    return { repaired: false, plaintext: '' }
+  }
+  const first = decryptOneLayer(value, deks, aad)
+  if (first === null || !isEncryptedPayloadShape(first)) {
+    return { repaired: false, plaintext: '' }
+  }
+  let current = first
+  let depth = 1
+  while (depth < MAX_NESTED_UNWRAP_DEPTH && isEncryptedPayloadShape(current)) {
+    const next = decryptOneLayer(current, deks, aad)
+    if (next === null) break
+    current = next
+    depth += 1
+  }
+  return depth >= 2 ? { repaired: true, plaintext: current } : { repaired: false, plaintext: '' }
+}
+
 async function tableExists(em: EntityManager, table: string): Promise<boolean> {
   const conn = em.getConnection()
   const rows = await conn.execute<Array<{ exists: boolean }>>(
@@ -64,11 +109,26 @@ function isJsonColumnType(dataType: string | undefined): boolean {
   return dataType === 'json' || dataType === 'jsonb'
 }
 
+function serializeCompareValue(value: unknown, colType: string | undefined): unknown {
+  if (value === null || value === undefined) return null
+  if (isJsonColumnType(colType)) {
+    return typeof value === 'string' ? value : JSON.stringify(value)
+  }
+  return value
+}
+
+function compareClause(field: string, colType: string | undefined): string {
+  if (colType === 'jsonb') return `"${field}" is not distinct from ?::jsonb`
+  if (colType === 'json') return `"${field}" is not distinct from ?::json`
+  return `"${field}" is not distinct from ?`
+}
+
 async function encryptLegacyRowsForTable(
   em: EntityManager,
   encryptionService: TenantDataEncryptionService,
   tenantId: string,
   spec: (typeof SECRET_BACKFILL_TABLES)[number],
+  readDeks: ReadonlyArray<{ key: string }>,
 ): Promise<void> {
   if (!(await tableExists(em, spec.table))) return
   const columnTypes = await getColumnTypes(em, spec.table)
@@ -76,49 +136,113 @@ async function encryptLegacyRowsForTable(
   const targetFields = spec.fields.filter((field) => columnTypes.has(field))
   if (!targetFields.length) return
   const hasOrg = columnTypes.has('organization_id')
-  const selectCols = ['id', ...(hasOrg ? ['organization_id'] : []), ...targetFields]
+  const hasUpdatedAt = columnTypes.has('updated_at')
+  const selectCols = [
+    'id',
+    ...(hasOrg ? ['organization_id'] : []),
+    ...(hasUpdatedAt ? ['updated_at'] : []),
+    ...targetFields,
+  ]
     .map((col) => `"${col}"`)
     .join(', ')
   const conn = em.getConnection()
-  const rows = await conn.execute<Array<Record<string, unknown>>>(
-    `select ${selectCols} from "${spec.table}" where tenant_id = ?`,
-    [tenantId],
-  )
-  for (const row of rows ?? []) {
-    const needsSeal = targetFields.some((field) => isPlaintextValue(row[field]))
-    if (!needsSeal) continue
-    const orgId = hasOrg && typeof row.organization_id === 'string' ? row.organization_id : null
-    const sealed = await encryptionService.encryptEntityPayload(
-      spec.entityId,
-      row,
-      tenantId,
-      orgId,
-      { em },
-    )
-    const setClauses = targetFields
-      .map((field) => {
-        const colType = columnTypes.get(field)
-        if (colType === 'jsonb') return `"${field}" = ?::jsonb`
-        if (colType === 'json') return `"${field}" = ?::json`
-        return `"${field}" = ?`
-      })
-      .join(', ')
-    const params = [
-      ...targetFields.map((field) => {
+
+  const processRow = async (initialRow: Record<string, unknown>): Promise<void> => {
+    let row: Record<string, unknown> | undefined = initialRow
+    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
+      if (!row) return
+      const payloadToSeal: Record<string, unknown> = { ...row }
+      let needsUpdate = false
+      for (const field of targetFields) {
+        const currentVal = row[field]
+        if (isPlaintextValue(currentVal)) {
+          needsUpdate = true
+          continue
+        }
+        const aad = buildEncryptionAad({ keyId: tenantId, entityId: spec.entityId, field })
+        const nested = unwrapNestedCiphertext(currentVal, readDeks, aad)
+        if (nested.repaired) {
+          needsUpdate = true
+          if (isJsonColumnType(columnTypes.get(field))) {
+            try {
+              payloadToSeal[field] = JSON.parse(nested.plaintext)
+            } catch {
+              payloadToSeal[field] = nested.plaintext
+            }
+          } else {
+            payloadToSeal[field] = nested.plaintext
+          }
+        }
+      }
+      if (!needsUpdate) return
+
+      const orgId = hasOrg && typeof row.organization_id === 'string' ? row.organization_id : null
+      const sealed = await encryptionService.encryptEntityPayload(
+        spec.entityId,
+        payloadToSeal,
+        tenantId,
+        orgId,
+        { em },
+      )
+      const setClauses = [
+        ...targetFields.map((field) => {
+          const colType = columnTypes.get(field)
+          if (colType === 'jsonb') return `"${field}" = ?::jsonb`
+          if (colType === 'json') return `"${field}" = ?::json`
+          return `"${field}" = ?`
+        }),
+        ...(hasUpdatedAt ? [`"updated_at" = now()`] : []),
+      ].join(', ')
+      const setParams = targetFields.map((field) => {
         const value = sealed[field] ?? null
         if (value === null) return null
         if (isJsonColumnType(columnTypes.get(field))) {
           return JSON.stringify(value)
         }
         return value
-      }),
-      row.id,
-      tenantId,
-    ]
-    await conn.execute(
-      `update "${spec.table}" set ${setClauses} where id = ? and tenant_id = ?`,
-      params,
+      })
+      const casClauses = targetFields.map((field) => compareClause(field, columnTypes.get(field)))
+      const casParams = targetFields.map((field) => serializeCompareValue(row![field], columnTypes.get(field)))
+      if (hasUpdatedAt) {
+        casClauses.push(`"updated_at" is not distinct from ?`)
+        casParams.push(row.updated_at ?? null)
+      }
+      const updated = await conn.execute<Array<{ id: string }>>(
+        `update "${spec.table}" set ${setClauses} where id = ? and tenant_id = ? and ${casClauses.join(' and ')} returning id`,
+        [...setParams, row.id, tenantId, ...casParams],
+      )
+      if (Array.isArray(updated) && updated.length === 1) {
+        return
+      }
+      const refreshed: Array<Record<string, unknown>> = await conn.execute<Array<Record<string, unknown>>>(
+        `select ${selectCols} from "${spec.table}" where id = ? and tenant_id = ?`,
+        [row.id, tenantId],
+      )
+      row = refreshed?.[0]
+    }
+    throw new Error(
+      `[internal] Concurrent write conflict while encrypting ${spec.table} row ${String(initialRow.id)}; retry the upgrade action.`,
     )
+  }
+
+  let lastId: unknown = null
+  for (;;) {
+    const batch = lastId === null
+      ? await conn.execute<Array<Record<string, unknown>>>(
+          `select ${selectCols} from "${spec.table}" where tenant_id = ? order by id asc limit ?`,
+          [tenantId, BACKFILL_BATCH_SIZE],
+        )
+      : await conn.execute<Array<Record<string, unknown>>>(
+          `select ${selectCols} from "${spec.table}" where tenant_id = ? and id > ? order by id asc limit ?`,
+          [tenantId, lastId, BACKFILL_BATCH_SIZE],
+        )
+    if (!Array.isArray(batch) || batch.length === 0) break
+    for (const row of batch) {
+      await processRow(row)
+    }
+    if (batch.length < BACKFILL_BATCH_SIZE) break
+    lastId = batch[batch.length - 1]?.id ?? null
+    if (lastId === null) break
   }
 }
 
@@ -205,16 +329,46 @@ export default defineUpgradeAction({
   successKey: 'entities.upgradeActions.legacySecretEncryption.success',
   loadingKey: 'entities.upgradeActions.legacySecretEncryption.loading',
   async run({ em, container, tenantId }) {
+    if (!isTenantDataEncryptionEnabled()) {
+      throw new Error(
+        '[internal] Cannot run entities.encrypt-legacy-secrets-and-reindex while TENANT_DATA_ENCRYPTION is disabled.',
+      )
+    }
     const encryptionService = tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService')
-    await upsertEncryptionMaps(em, tenantId, null, getModules(), () => {}, async (scope) => {
-      if (encryptionService) {
-        await invalidateEncryptionMapScopes(encryptionService, [scope])
-      }
-    })
-    if (encryptionService && isTenantDataEncryptionEnabled()) {
-      for (const spec of SECRET_BACKFILL_TABLES) {
-        await encryptLegacyRowsForTable(em, encryptionService, tenantId, spec)
-      }
+    if (!encryptionService || !encryptionService.isEnabled()) {
+      throw new Error(
+        '[internal] Cannot run entities.encrypt-legacy-secrets-and-reindex because tenantEncryptionService is unavailable.',
+      )
+    }
+    const writeDek = typeof encryptionService.getWriteDek === 'function'
+      ? await encryptionService.getWriteDek(tenantId)
+      : await encryptionService.getDek(tenantId)
+    if (!writeDek?.key) {
+      throw new Error(
+        '[internal] Cannot run entities.encrypt-legacy-secrets-and-reindex without an active write DEK for this tenant.',
+      )
+    }
+    const readDeks = await resolveServiceReadDeks(encryptionService, tenantId)
+    const effectiveReadDeks = readDeks.length > 0 ? readDeks : [writeDek]
+
+    const declaredMaps = getDefaultEncryptionMaps(getModules())
+    const touchedScopes: Array<{ entityId: string; tenantId: string | null; organizationId: string | null }> = []
+    for (const spec of declaredMaps) {
+      if (spec.keyScope === 'system') continue
+      const scopes = await ensureEncryptionMapFields(em, {
+        entityId: spec.entityId,
+        tenantId,
+        organizationId: null,
+        fields: spec.fields,
+      })
+      touchedScopes.push(...scopes)
+    }
+    if (touchedScopes.length > 0) {
+      await invalidateEncryptionMapScopes(encryptionService, touchedScopes)
+    }
+
+    for (const spec of SECRET_BACKFILL_TABLES) {
+      await encryptLegacyRowsForTable(em, encryptionService, tenantId, spec, effectiveReadDeks)
     }
     await scrubSearchIndexSecrets(em, tenantId, encryptionService)
   },

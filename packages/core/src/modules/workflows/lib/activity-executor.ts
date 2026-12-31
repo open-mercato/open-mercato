@@ -47,11 +47,13 @@ import { reportErrorSafely } from './report-error-safely'
 import { isUnattendedWorkflowInitiator, normalizeWorkflowUserId } from './unattended-initiator'
 import {
   callWebhookConfigSchema,
+  callWebhookRuntimeConfigSchema,
   invokeAgentConfigSchema,
   setVariableConfigSchema,
 } from '../data/activity-config-schemas'
 import {
   containsSecretRefTemplate,
+  findLegacyTemplatedSecretHeaders,
   resolveWebhookSecretHeaderRefs,
   type CredentialsResolverLike,
 } from './webhook-secret-refs'
@@ -1687,7 +1689,7 @@ export async function executeCallWebhook(
   context: ActivityContext,
   deps: CallWebhookDeps = {}
 ): Promise<any> {
-  const parsed = callWebhookConfigSchema.safeParse(config)
+  const parsed = callWebhookRuntimeConfigSchema.safeParse(config)
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((issue) => `${issue.path.join('.') || 'config'}: ${issue.message}`)
@@ -1695,6 +1697,13 @@ export async function executeCallWebhook(
     throw new Error(`CALL_WEBHOOK config invalid: ${issues}`)
   }
   const { url, method, headers: rawHeaders, body } = parsed.data
+  const legacyTemplatedHeaders = findLegacyTemplatedSecretHeaders(rawHeaders)
+  if (legacyTemplatedHeaders.length > 0) {
+    logger.warn('CALL_WEBHOOK uses deprecated non-secret template in sensitive header; migrate to {{secret.<integrationId>.<field>}}', {
+      workflowInstanceId: context.workflowInstance.id,
+      headers: legacyTemplatedHeaders,
+    })
+  }
   const hasSecretRef = Object.values(rawHeaders ?? {}).some(
     (value) => typeof value === 'string' && containsSecretRefTemplate(value),
   )

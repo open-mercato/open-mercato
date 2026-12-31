@@ -3,6 +3,7 @@ import {
   WORKFLOW_SECRET_REF_PATTERN,
   containsSecretRefTemplate,
   findHandTypedSecretHeaders,
+  findLegacyTemplatedSecretHeaders,
   isSecretRefTemplate,
   isSensitiveWebhookHeaderName,
 } from '@open-mercato/shared/lib/webhooks/secret-headers'
@@ -11,6 +12,7 @@ export {
   WORKFLOW_SECRET_REF_PATTERN,
   containsSecretRefTemplate,
   findHandTypedSecretHeaders,
+  findLegacyTemplatedSecretHeaders,
   isSecretRefTemplate,
   isSensitiveWebhookHeaderName,
 }

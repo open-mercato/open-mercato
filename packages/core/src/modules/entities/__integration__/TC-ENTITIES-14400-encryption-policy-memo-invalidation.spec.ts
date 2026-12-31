@@ -49,7 +49,18 @@ type StoredCustomerColumns = {
   display_name: string | null
   primary_phone: string | null
   description: string | null
+  status: string | null
+  source: string | null
 }
+
+const MANDATORY_CUSTOMER_FIELDS: EncryptionFieldRule[] = [
+  { field: 'display_name' },
+  { field: 'primary_email', hashField: 'primary_email_hash' },
+  { field: 'primary_phone' },
+  { field: 'relationship_health', hashField: 'relationship_health_hash' },
+  { field: 'next_interaction_name' },
+  { field: 'description' },
+]
 
 async function saveOrgEncryptionMap(
   request: APIRequestContext,
@@ -91,7 +102,7 @@ async function readStoredCustomerColumns(
 ): Promise<StoredCustomerColumns> {
   return withClient(async (client) => {
     const result = await client.query<StoredCustomerColumns>(
-      `select display_name, primary_phone, description
+      `select display_name, primary_phone, description, status, source
          from customer_entities
         where id = $1
           and tenant_id = $2
@@ -167,6 +178,13 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
     const round2Phone = '+1-555-0143'
     const round2Description = `Updated policy note round 2 ${stamp}`
 
+    const initialStatus = `initial_status_${stamp}`
+    const initialSource = `initial_source_${stamp}`
+    const round1Status = `round1_status_${stamp}`
+    const round1Source = `round1_source_${stamp}`
+    const round2Status = `round2_status_${stamp}`
+    const round2Source = `round2_source_${stamp}`
+
     let personId: string | null = null
     const consoleErrors: string[] = []
     const pageErrors: string[] = []
@@ -181,11 +199,8 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
       // Pin the ciphertext detector so negative assertions cannot pass vacuously.
       expect(encryptWithAesGcm(displayName, generateDek()).raw).toMatch(CIPHERTEXT_ENVELOPE)
 
-      // 1. Seed a minimal org-scoped policy (encrypting display_name + primary_email only).
-      await saveOrgEncryptionMap(request, actor, [
-        { field: 'display_name' },
-        { field: 'primary_email', hashField: 'primary_email_hash' },
-      ])
+      // 1. Seed the org-scoped policy with mandatory fields only (status + source start unencrypted).
+      await saveOrgEncryptionMap(request, actor, MANDATORY_CUSTOMER_FIELDS)
 
       // 2. Create a disposable person in the disposable organization.
       const createRes = await apiRequest(request, 'POST', PEOPLE_API, {
@@ -198,6 +213,8 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
           primaryEmail,
           primaryPhone: initialPhone,
           description: initialDescription,
+          status: initialStatus,
+          source: initialSource,
         },
       })
       expect(createRes.ok(), `POST ${PEOPLE_API} failed: ${createRes.status()} ${await createRes.text()}`).toBeTruthy()
@@ -216,20 +233,21 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
       expect(warmedDetail.primaryEmail).toBe(primaryEmail)
       expect(warmedDetail.primaryPhone).toBe(initialPhone)
       expect(warmedDetail.description).toBe(initialDescription)
+      expect(warmedDetail.status).toBe(initialStatus)
+      expect(warmedDetail.source).toBe(initialSource)
 
       const storedBefore = await readStoredCustomerColumns(personId!, actor.tenantId, targetOrgId)
       if (ENCRYPTION_ENABLED) {
         expect(looksLikeEncryptedPayload(storedBefore.display_name), 'display_name should be encrypted under initial org policy').toBe(true)
       }
-      expect(storedBefore.primary_phone, 'primary_phone should start unencrypted before policy update').toBe(initialPhone)
-      expect(storedBefore.description, 'description should start unencrypted before policy update').toBe(initialDescription)
+      expect(storedBefore.status, 'status should start unencrypted before policy update').toBe(initialStatus)
+      expect(storedBefore.source, 'source should start unencrypted before policy update').toBe(initialSource)
 
-      // 4. Update the org-scoped encryption policy to add primary_phone + description.
+      // 4. Update the org-scoped encryption policy to add optional status + source.
       await saveOrgEncryptionMap(request, actor, [
-        { field: 'display_name' },
-        { field: 'primary_email', hashField: 'primary_email_hash' },
-        { field: 'primary_phone' },
-        { field: 'description' },
+        ...MANDATORY_CUSTOMER_FIELDS,
+        { field: 'status' },
+        { field: 'source' },
       ])
 
       // 5. Round 1: immediately update and read back through the customer API.
@@ -240,17 +258,19 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
           id: personId,
           primaryPhone: round1Phone,
           description: round1Description,
+          status: round1Status,
+          source: round1Source,
         },
       })
       expect(putRound1.ok(), `Round 1 PUT ${PEOPLE_API} failed: ${putRound1.status()}`).toBeTruthy()
 
       const storedAfterRound1 = await readStoredCustomerColumns(personId!, actor.tenantId, targetOrgId)
       if (ENCRYPTION_ENABLED) {
-        expect(looksLikeEncryptedPayload(storedAfterRound1.primary_phone), 'primary_phone must be encrypted immediately after policy update').toBe(true)
-        expect(looksLikeEncryptedPayload(storedAfterRound1.description), 'description must be encrypted immediately after policy update').toBe(true)
+        expect(looksLikeEncryptedPayload(storedAfterRound1.status), 'status must be encrypted immediately after policy update').toBe(true)
+        expect(looksLikeEncryptedPayload(storedAfterRound1.source), 'source must be encrypted immediately after policy update').toBe(true)
       } else {
-        expect(storedAfterRound1.primary_phone).toBe(round1Phone)
-        expect(storedAfterRound1.description).toBe(round1Description)
+        expect(storedAfterRound1.status).toBe(round1Status)
+        expect(storedAfterRound1.source).toBe(round1Source)
       }
 
       const listAfterRound1 = await readPersonListRecord(request, actor, `id=${encodeURIComponent(personId!)}`, personId!)
@@ -264,14 +284,15 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
       expect(detailAfterRound1.primaryEmail).toBe(primaryEmail)
       expect(detailAfterRound1.primaryPhone).toBe(round1Phone)
       expect(detailAfterRound1.description).toBe(round1Description)
+      expect(detailAfterRound1.status).toBe(round1Status)
+      expect(detailAfterRound1.source).toBe(round1Source)
 
       // 6. Round 2: interleave another org-scoped policy save with customer PUT + GET.
       await saveOrgEncryptionMap(request, actor, [
-        { field: 'display_name' },
-        { field: 'primary_email', hashField: 'primary_email_hash' },
-        { field: 'primary_phone' },
-        { field: 'description' },
-        { field: 'next_interaction_name' },
+        ...MANDATORY_CUSTOMER_FIELDS,
+        { field: 'status' },
+        { field: 'source' },
+        { field: 'lifecycle_stage' },
       ])
 
       const putRound2 = await apiRequest(request, 'PUT', PEOPLE_API, {
@@ -281,14 +302,16 @@ test.describe('TC-ENTITIES-14400: encryption policy memo invalidation across con
           id: personId,
           primaryPhone: round2Phone,
           description: round2Description,
+          status: round2Status,
+          source: round2Source,
         },
       })
       expect(putRound2.ok(), `Round 2 PUT ${PEOPLE_API} failed: ${putRound2.status()}`).toBeTruthy()
 
       const storedAfterRound2 = await readStoredCustomerColumns(personId!, actor.tenantId, targetOrgId)
       if (ENCRYPTION_ENABLED) {
-        expect(looksLikeEncryptedPayload(storedAfterRound2.primary_phone), 'primary_phone must remain encrypted on interleaved round 2').toBe(true)
-        expect(looksLikeEncryptedPayload(storedAfterRound2.description), 'description must remain encrypted on interleaved round 2').toBe(true)
+        expect(looksLikeEncryptedPayload(storedAfterRound2.status), 'status must remain encrypted on interleaved round 2').toBe(true)
+        expect(looksLikeEncryptedPayload(storedAfterRound2.source), 'source must remain encrypted on interleaved round 2').toBe(true)
       }
 
       const listAfterRound2 = await readPersonListRecord(

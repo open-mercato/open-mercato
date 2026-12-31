@@ -17,7 +17,7 @@ import { parseExportArgs } from '../lib/cliArgs'
 import { estimatePlan } from '../lib/estimator'
 import { buildGdprReturnSummary, runProfile, sanitizeDynamicGdprNestedPaths, sanitizeGdprReturnPolicy, projectGdprReturnRow } from '../lib/gdprReturn'
 import { moveIntoOutputDir, prepareFreshOutputDir } from '../lib/localOutput'
-import type { DataExitManifest } from '../lib/manifest'
+import { buildManifest, type DataExitManifest } from '../lib/manifest'
 import {
   DERIVED_UNMAPPED_TABLES,
   getDerivedUnmappedTableReason,
@@ -588,6 +588,44 @@ describe('GDPR tenant return — planner default-deny, policy exemptions & unres
       'upgrade_action_runs',
       'vector_search',
     ])
+  })
+
+  it('surfaces unresolvedSources and incomplete manifest status for standard plain exports missing gdprReturn projections', () => {
+    const plan = buildDataExitPlan({
+      tables: [sampleTables[0]],
+      declarations: [],
+      scope: { tenantId: TENANT, organizationId: ORG_A },
+      profile: 'standard',
+      mode: 'plain',
+    })
+    expect(plan.items).toEqual([])
+    expect(plan.unresolvedSources).toEqual([
+      {
+        kind: 'entity_projection',
+        moduleId: 'customers',
+        target: 'customers:customer_person',
+        reason: 'missing_projection',
+      },
+    ])
+    const manifest = buildManifest({
+      profile: 'standard',
+      runId: 'run-plain-missing',
+      scope: { tenantId: TENANT, organizationId: ORG_A },
+      mode: 'plain',
+      includeFiles: false,
+      generatedAt: { startedAt: '2026-12-31T00:00:00Z', finishedAt: '2026-12-31T00:00:01Z' },
+      modules: [],
+      omittedColumns: {},
+      excludedTables: plan.skipped,
+      unresolvedSources: plan.unresolvedSources,
+      excludedTenantShared: {},
+      files: { ok: 0, failed: [] },
+      oversizeParts: [],
+      restartedItems: [],
+      parts: [],
+    })
+    expect(manifest.status).toBe('incomplete')
+    expect(manifest.unresolvedSources).toEqual(plan.unresolvedSources)
   })
 })
 

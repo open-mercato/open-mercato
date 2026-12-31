@@ -889,7 +889,22 @@ test('TC-PRIVACY-017: verifies decrypted projections, safe attachment bytes/path
     }
 
     // CLI args & destination safety protections: linked & pre-existing destinations refused, outside files untouched
-    expect(parseExportArgs(['--tenant', ownOrg.tenantId, '--organization', ownOrg.id, '--profile', 'gdpr_return', '--store'])).toMatchObject({
+    expect(() =>
+      parseExportArgs(['--tenant', ownOrg.tenantId, '--organization', ownOrg.id, '--profile', 'gdpr_return', '--store']),
+    ).toThrow('archive-password')
+    expect(
+      parseExportArgs([
+        '--tenant',
+        ownOrg.tenantId,
+        '--organization',
+        ownOrg.id,
+        '--profile',
+        'gdpr_return',
+        '--store',
+        '--archive-password',
+        DEFAULT_PLAIN_ARCHIVE_PASSWORD,
+      ]),
+    ).toMatchObject({
       profile: 'gdpr_return',
       mode: 'plain',
     })

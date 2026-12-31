@@ -2,6 +2,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Migration } from '@mikro-orm/migrations'
+import { MikroORM } from '@mikro-orm/postgresql'
 import { Client } from 'pg'
 import type { StartedTestContainer } from 'testcontainers'
 import { Migration20251102070555 as CreateRules } from '../modules/business_rules/migrations/Migration20251102070555'
@@ -13,8 +14,14 @@ import { Migration20261226164500_business_rules_log_encryption as LogMaps } from
 import { Migration20261226050000_ai_assistant_execution_result_encryption as ActionMaps } from '@open-mercato/ai-assistant/modules/ai_assistant/migrations/Migration20261226050000_ai_assistant_execution_result_encryption'
 import { Migration20261226164600_webhooks_delivery_encryption as WebhookMaps } from '@open-mercato/webhooks/modules/webhooks/migrations/Migration20261226164600_webhooks_delivery_encryption'
 import { Migration20261231120000_backfill_declared_encryption_maps as DeclaredBackfillMaps } from '../modules/entities/migrations/Migration20261231120000_backfill_declared_encryption_maps'
-import { buildEncryptionAad, decryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { Migration20251030150038 as CreateQueryIndex } from '../modules/query_index/migrations/Migration20251030150038'
+import { Migration20261208000000_query_index_compact_search_tokens as CompactSearchTokens } from '../modules/query_index/migrations/Migration20261208000000_query_index_compact_search_tokens'
+import { EncryptionMap } from '../modules/entities/data/entities'
+import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import { invalidateSearchTokenStorageModeCache } from '@open-mercato/shared/lib/search/storageMode'
+import { clearSearchTokenDictionaryCache } from '@open-mercato/shared/lib/search/dictionary'
 import encryptLegacySecretsAndReindex from '../modules/entities/upgrades/0.12.0-encrypt-legacy-secrets-and-reindex'
 
 const describePostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -23,6 +30,7 @@ type MigrationClass = { prototype: Migration }
 describePostgres('rule identifiers and encryption map upgrades against PostgreSQL', () => {
   let postgres: StartedTestContainer | undefined
   let client: Client
+  let connectionUrl = ''
 
   beforeAll(async () => {
     const { GenericContainer, Wait } = await import('testcontainers')
@@ -33,6 +41,7 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
       .withExposedPorts(5432)
       .withWaitStrategy(Wait.forLogMessage('database system is ready to accept connections', 2))
       .start()
+    connectionUrl = `postgresql://${database}:${password}@${postgres.getHost()}:${postgres.getMappedPort(5432)}/${database}`
     client = new Client({
       host: postgres.getHost(), port: postgres.getMappedPort(5432), database, user: database, password,
     })
@@ -238,118 +247,189 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
     await migrate(DeclaredBackfillMaps, 'down')
     const afterDown = (await client.query('select * from encryption_maps order by id')).rows
     expect(afterDown).toEqual(afterFirst)
+  })
 
-    // Verify persisted legacy-secret upgrade action encrypts plaintext rows in PostgreSQL and decrypts cleanly.
+  it('runs entities.encrypt-legacy-secrets-and-reindex through a real MikroORM EntityManager on compact search_tokens while preserving custom policies and repairing nested ciphertext', async () => {
+    // End the outer client transaction so the real MikroORM EntityManager sees committed DDL/rows.
+    await client.query('rollback')
     const prevEnc = process.env.TENANT_DATA_ENCRYPTION
     process.env.TENANT_DATA_ENCRYPTION = 'true'
+    invalidateSearchTokenStorageModeCache()
+    clearSearchTokenDictionaryCache()
+
+    const orm = await MikroORM.init({
+      clientUrl: connectionUrl,
+      entities: [EncryptionMap],
+    })
+    const tenant = randomUUID()
+    const org = randomUUID()
     try {
+      await migrate(CreateMaps)
+      await migrate(UniqueMaps)
+      await migrate(CreateQueryIndex)
+      await migrate(CompactSearchTokens)
       await client.query(`
         create table if not exists inbox_settings (
           id uuid primary key,
           tenant_id uuid not null,
           organization_id uuid not null,
-          webhook_secret text
+          webhook_secret text,
+          updated_at timestamptz default now()
         )
       `)
-      await client.query(`
-        create table if not exists entity_indexes (
-          id uuid primary key default gen_random_uuid(),
-          entity_type text not null,
-          entity_id uuid not null,
-          tenant_id uuid not null,
-          organization_id uuid,
-          doc jsonb not null,
-          deleted_at timestamptz
-        )
-      `)
-      await client.query(`
-        create table if not exists search_tokens (
-          id uuid primary key default gen_random_uuid(),
-          entity_type text not null,
-          entity_id uuid not null,
-          tenant_id uuid not null,
-          organization_id uuid,
-          token text not null
-        )
-      `)
-      const rowId = randomUUID()
-      const plaintextSecret = 'whsec_legacy_pg_plaintext_secret_98765'
+
+      // Seed an existing custom org map + tenant map to prove non-destructive merge preserves custom rules.
       await client.query(
-        'insert into inbox_settings (id, tenant_id, organization_id, webhook_secret) values ($1, $2, $3, $4)',
-        [rowId, tenant, org, plaintextSecret],
+        `insert into encryption_maps (tenant_id, organization_id, entity_id, fields_json, is_active, created_at, updated_at)
+         values ($1, null, 'inbox_ops:inbox_settings', $2::jsonb, true, now(), now())`,
+        [tenant, JSON.stringify([{ field: 'custom_tenant_field', hashField: 'custom_tenant_hash' }])],
       )
       await client.query(
-        `insert into entity_indexes (entity_type, entity_id, tenant_id, organization_id, doc) values ('webhooks:webhook_entity', $1, $2, $3, '{"secret":"leak"}'::jsonb)`,
-        [rowId, tenant, org],
-      )
-      await client.query(
-        `insert into search_tokens (entity_type, entity_id, tenant_id, organization_id, token) values ('webhooks:webhook_entity', $1, $2, $3, 'leak')`,
-        [rowId, tenant, org],
+        `insert into encryption_maps (tenant_id, organization_id, entity_id, fields_json, is_active, created_at, updated_at)
+         values ($1, $2, 'inbox_ops:inbox_settings', $3::jsonb, true, now(), now())`,
+        [tenant, org, JSON.stringify([{ field: 'custom_org_field' }])],
       )
 
       const dekKey = generateDek()
-      const pgEm = {
-        getConnection: () => ({
-          execute: async (sql: string, params: unknown[] = []) => {
-            let idx = 0
-            const pgSql = sql.replace(/\?/g, () => `$${++idx}`)
-            const res = await client.query(pgSql, params)
-            return res.rows
-          },
-        }),
-      }
-      const fakeEncryptionService = {
-        isEnabled: () => true,
-        encryptEntityPayload: async (entityId: string, payload: Record<string, unknown>, tenantId: string) => {
-          const { encryptWithAesGcm } = await import('@open-mercato/shared/lib/encryption/aes')
-          const out: Record<string, unknown> = { ...payload }
-          for (const [k, v] of Object.entries(payload)) {
-            if (typeof v === 'string' && v.length > 0 && !isEncryptedPayloadShape(v)) {
-              const aad = buildEncryptionAad({ keyId: tenantId, entityId, field: k })
-              out[k] = encryptWithAesGcm(v, dekKey, { aad }).value
-            }
-          }
-          return out
-        },
-      }
-      const fakeContainer = {
+      const plainRowId = randomUUID()
+      const nestedRowId = randomUUID()
+      const plaintextSecret = 'whsec_legacy_pg_plaintext_secret_98765'
+      const nestedPlaintext = 'whsec_nested_double_encrypted_secret_42'
+      const innerCipher = encryptWithAesGcm(nestedPlaintext, dekKey).raw
+      const doubleCipher = encryptWithAesGcm(innerCipher, dekKey).raw
+
+      await client.query(
+        'insert into inbox_settings (id, tenant_id, organization_id, webhook_secret) values ($1, $2, $3, $4), ($5, $2, $3, $6)',
+        [plainRowId, tenant, org, plaintextSecret, nestedRowId, doubleCipher],
+      )
+
+      // Seed excluded entity in entity_indexes + compact smallint search_tokens.
+      await client.query(
+        `insert into entity_indexes (id, entity_type, entity_id, tenant_id, organization_id, doc, created_at, updated_at) values (gen_random_uuid(), 'webhooks:webhook_entity', $1, $2, $3, '{"secret":"leak"}'::jsonb, now(), now())`,
+        [plainRowId, tenant, org],
+      )
+      const entityTypeRow = (await client.query<{ id: number }>(
+        `insert into search_token_entity_types (name) values ('webhooks:webhook_entity') on conflict (name) do update set name = excluded.name returning id`,
+      )).rows[0]
+      const fieldRow = (await client.query<{ id: number }>(
+        `insert into search_token_fields (name) values ('secret') on conflict (name) do update set name = excluded.name returning id`,
+      )).rows[0]
+      await client.query(
+        `insert into search_tokens (entity_type, entity_id, field, token_hash, tenant_id, organization_id) values ($1, $2, $3, 12345, $4, $5)`,
+        [entityTypeRow.id, plainRowId, fieldRow.id, tenant, org],
+      )
+
+      // Seed a non-excluded entity_indexes row containing a nested secretKey to verify scrub + token rebuild.
+      const scrubbedRecordId = randomUUID()
+      await client.query(
+        `insert into entity_indexes (id, entity_type, entity_id, tenant_id, organization_id, doc, created_at, updated_at)
+         values (gen_random_uuid(), 'sales:payment_method', $1, $2, $3, '{"name":"Stripe Checkout","providerSettings":{"secretKey":"sk_live_must_strip","publicMode":"live"}}'::jsonb, now(), now())`,
+        [scrubbedRecordId, tenant, org],
+      )
+
+      const prevEnvelope = process.env.OM_ENCRYPTION_ENVELOPE_VERSION
+      process.env.OM_ENCRYPTION_ENVELOPE_VERSION = 'v2'
+      const em = orm.em.fork()
+      const realEncryptionService = new TenantDataEncryptionService(em as never, {
+        isolatedKeyCache: true,
+        kms: {
+          isHealthy: () => true,
+          getTenantDek: async (tid: string) => ({ tenantId: tid, key: dekKey, fetchedAt: Date.now() }),
+          createTenantDek: async (tid: string) => ({ tenantId: tid, key: dekKey, fetchedAt: Date.now() }),
+        } as never,
+      })
+      const realContainer = {
         hasRegistration: (key: string) => key === 'tenantEncryptionService',
-        resolve: (key: string) => (key === 'tenantEncryptionService' ? fakeEncryptionService : undefined),
+        resolve: (key: string) => (key === 'tenantEncryptionService' ? realEncryptionService : undefined),
       }
 
-      registerModules([])
-      const result = await encryptLegacySecretsAndReindex.run({
-        em: pgEm as never,
-        container: fakeContainer as never,
-        tenantId: tenant,
-        organizationId: org,
-        version: '0.12.0',
-        logger: { info: () => {}, warn: () => {}, error: () => {} },
-      } as never)
-      expect(result?.counts?.encryptedRows ?? 1).toBeGreaterThanOrEqual(1)
+      registerModules([
+        {
+          id: 'inbox_ops',
+          defaultEncryptionMaps: [{ entityId: 'inbox_ops:inbox_settings', fields: [{ field: 'webhook_secret' }] }],
+        } as never,
+      ])
 
-      const persisted = (await client.query<{ webhook_secret: string }>(
-        'select webhook_secret from inbox_settings where id = $1',
-        [rowId],
-      )).rows[0].webhook_secret
-      expect(persisted).not.toContain(plaintextSecret)
-      expect(isEncryptedPayloadShape(persisted)).toBe(true)
+      try {
+        await encryptLegacySecretsAndReindex.run({
+          em,
+          container: realContainer as never,
+          tenantId: tenant,
+          organizationId: null,
+          version: '0.12.0',
+          logger: { info: () => {}, warn: () => {}, error: () => {} },
+        } as never)
+      } finally {
+        if (prevEnvelope === undefined) delete process.env.OM_ENCRYPTION_ENVELOPE_VERSION
+        else process.env.OM_ENCRYPTION_ENVELOPE_VERSION = prevEnvelope
+      }
+
+      // 1. Custom fields on both tenant and org encryption maps survived non-destructive merge.
+      const mergedMaps = (await client.query<{ organization_id: string | null; fields_json: Array<{ field: string; hashField?: string | null }> }>(
+        `select organization_id, fields_json from encryption_maps where tenant_id = $1 and entity_id = 'inbox_ops:inbox_settings'`,
+        [tenant],
+      )).rows
+      const tenantMap = mergedMaps.find((row) => row.organization_id === null)
+      const orgMap = mergedMaps.find((row) => row.organization_id === org)
+      expect(tenantMap?.fields_json).toEqual(expect.arrayContaining([
+        { field: 'custom_tenant_field', hashField: 'custom_tenant_hash' },
+        { field: 'webhook_secret' },
+      ]))
+      expect(orgMap?.fields_json).toEqual(expect.arrayContaining([
+        { field: 'custom_org_field' },
+        { field: 'webhook_secret' },
+      ]))
+
+      // 2. Legacy plaintext row encrypted with v2 AAD and decrypts cleanly.
       const aad = buildEncryptionAad({ keyId: tenant, entityId: 'inbox_ops:inbox_settings', field: 'webhook_secret' })
-      expect(decryptWithAesGcm(persisted, dekKey, { aad })).toBe(plaintextSecret)
+      const persistedPlain = (await client.query<{ webhook_secret: string }>(
+        'select webhook_secret from inbox_settings where id = $1',
+        [plainRowId],
+      )).rows[0].webhook_secret
+      expect(persistedPlain).not.toContain(plaintextSecret)
+      expect(isEncryptedPayloadShape(persistedPlain)).toBe(true)
+      expect(decryptWithAesGcm(persistedPlain, dekKey, { aad })).toBe(plaintextSecret)
 
+      // 3. Double-encrypted row unwrapped and re-sealed once.
+      const persistedNested = (await client.query<{ webhook_secret: string }>(
+        'select webhook_secret from inbox_settings where id = $1',
+        [nestedRowId],
+      )).rows[0].webhook_secret
+      expect(isEncryptedPayloadShape(persistedNested)).toBe(true)
+      expect(decryptWithAesGcm(persistedNested, dekKey, { aad })).toBe(nestedPlaintext)
+
+      // 4. Excluded entity rows purged from BOTH entity_indexes AND compact smallint search_tokens.
       const remainingIdx = (await client.query(
         `select count(*)::int as c from entity_indexes where entity_type = 'webhooks:webhook_entity' and tenant_id = $1`,
         [tenant],
       )).rows[0].c
       const remainingTokens = (await client.query(
-        `select count(*)::int as c from search_tokens where entity_type = 'webhooks:webhook_entity' and tenant_id = $1`,
-        [tenant],
+        `select count(*)::int as c from search_tokens where entity_type = $1 and tenant_id = $2`,
+        [entityTypeRow.id, tenant],
       )).rows[0].c
       expect(remainingIdx).toBe(0)
       expect(remainingTokens).toBe(0)
+
+      // 5. Scrubbed non-excluded document stripped secretKey and rebuilt search tokens.
+      const scrubbedDoc = (await client.query<{ doc: Record<string, unknown> }>(
+        `select doc from entity_indexes where entity_type = 'sales:payment_method' and entity_id = $1`,
+        [scrubbedRecordId],
+      )).rows[0].doc
+      expect(JSON.stringify(scrubbedDoc)).not.toContain('sk_live_must_strip')
+      expect(JSON.stringify(scrubbedDoc)).toContain('Stripe Checkout')
+      const rebuiltTokens = (await client.query(
+        `select count(*)::int as c from search_tokens where entity_id = $1 and tenant_id = $2`,
+        [scrubbedRecordId, tenant],
+      )).rows[0].c
+      expect(rebuiltTokens).toBeGreaterThan(0)
     } finally {
+      await orm.close(true)
+      await client.query('drop table if exists inbox_settings, entity_indexes, search_tokens, search_tokens_v2, search_token_entity_types, search_token_fields, search_token_backfill_state, encryption_maps cascade')
+      await client.query('begin')
       if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+      invalidateSearchTokenStorageModeCache()
+      clearSearchTokenDictionaryCache()
     }
   })
 })

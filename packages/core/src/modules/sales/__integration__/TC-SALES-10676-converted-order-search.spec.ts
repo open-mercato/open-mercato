@@ -231,9 +231,19 @@ test('TC-SALES-10676: search and backfill keep encrypted order numbers in scope'
     const foreign = await createActor('foreign', { tenantId: foreignTenantId, organizationId: foreignOrganizationId }, readOrderFeatures)
     const denied = await createActor('denied', scope, [])
 
+    const currentMapRes = await apiRequest(request, 'GET', `/api/entities/encryption?entityId=${encodeURIComponent(orderEntityType)}`, {
+      token: owner,
+    })
+    expect(currentMapRes.status()).toBe(200)
+    const currentMap = await readJsonSafe<{ fields?: Array<{ field: string; hashField?: string | null }> }>(currentMapRes)
+    const existingFields = Array.isArray(currentMap?.fields) ? currentMap.fields : []
+    const mergedOrderFields = existingFields.some((entry) => entry.field === 'order_number')
+      ? existingFields
+      : [...existingFields, { field: 'order_number' }]
+
     const map = await apiRequest(request, 'POST', '/api/entities/encryption', {
       token: owner,
-      data: { entityId: orderEntityType, fields: [{ field: 'order_number' }], isActive: true },
+      data: { entityId: orderEntityType, fields: mergedOrderFields, isActive: true },
     })
     expect(map.status(), 'Enable order-number encryption in the fixture organization').toBe(200)
     cleanup.push(() => withClient((client) => client.query(

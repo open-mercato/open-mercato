@@ -22,4 +22,4 @@ Affected contract surfaces and migration guidance:
 - **Queue payload encryption**: `QUEUE_PAYLOAD_ENCRYPTION_MODE` defaults to `write` when `QUEUE_PAYLOAD_ENCRYPTION_KEY` is configured; explicitly set `read-only` during rolling rollouts.
 - **Production startup checks**: Published repo dev/CI JWT/AUTH secrets and weak `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` values fail closed in `NODE_ENV=production`.
 
-A named core team member's dated waiver of steps 1–3 remains pending in PR #15124. See the [upgrade notes](../unreleased/secret-protection-hardening.md) and [spec migration details](../../.ai/specs/2026-12-31-secret-protection-hardening.md#migration--backward-compatibility).
+A named core team member's dated waiver of steps 1–3 remains pending in PR #15124. See the [upgrade notes](../unreleased/2026-12-31-secret-protection-hardening.md) and [spec migration details](../../.ai/specs/2026-12-31-secret-protection-hardening.md#migration--backward-compatibility).

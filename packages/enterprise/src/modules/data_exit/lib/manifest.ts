@@ -92,13 +92,14 @@ export function buildManifest(
   },
 ): DataExitManifest {
   const profile: DataExitProfile = input.profile ?? 'standard'
+  const usesPlainAllowlist = profile === 'gdpr_return' || input.mode === 'plain'
   const failedItems = input.modules.some((item) => item.status === 'failed')
   const unresolvedCount = input.unresolvedSources?.length ?? 0
   const failedExternalObjects = (input.externalObjects ?? []).some((entry) => entry.failed.length > 0)
   const incomplete =
     failedItems ||
     input.files.failed.length > 0 ||
-    (profile === 'gdpr_return' && (unresolvedCount > 0 || failedExternalObjects))
+    (usesPlainAllowlist && (unresolvedCount > 0 || failedExternalObjects))
 
   return {
     schemaVersion: DATA_EXIT_MANIFEST_SCHEMA_VERSION,

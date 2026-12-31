@@ -21,6 +21,7 @@ import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
   ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+  containsEmbeddedEncryptedPayloadShape,
   containsEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/inputGuard'
 import {
@@ -1238,60 +1239,139 @@ async function routeAdmittedRequest(
           }
         }
 
-        const MAX_CIPHERTEXT_INSPECT_BYTES = 1024 * 1024
+        const MAX_TEXT_INSPECT_BYTES = 16 * 1024 * 1024
+        const MAX_MULTIPART_FULL_INSPECT_BYTES = 1024 * 1024
+        const MAX_MULTIPART_STREAM_PREFIX_BYTES = 64 * 1024
+        const OVERLAP_CHARS = 512
+
+        const scanBodyStreamForCiphertext = async (
+          clonedReq: Request,
+          maxBytes: number,
+          rejectOnLimit: boolean,
+        ): Promise<'ok' | 'ciphertext' | 'too_large'> => {
+          const stream = clonedReq.body
+          if (!stream) {
+            const textBody = await clonedReq.text()
+            if (Buffer.byteLength(textBody, 'utf8') > maxBytes) {
+              return rejectOnLimit ? 'too_large' : 'ok'
+            }
+            return containsEmbeddedEncryptedPayloadShape(textBody) ? 'ciphertext' : 'ok'
+          }
+          const reader = stream.getReader()
+          const decoder = new TextDecoder('utf-8', { fatal: false })
+          let totalBytes = 0
+          let tail = ''
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              if (!value || value.byteLength === 0) continue
+              totalBytes += value.byteLength
+              if (totalBytes > maxBytes) {
+                if (rejectOnLimit) return 'too_large'
+                const remaining = maxBytes - (totalBytes - value.byteLength)
+                const slice = remaining > 0 ? value.subarray(0, remaining) : new Uint8Array(0)
+                if (slice.byteLength > 0) {
+                  const windowText = tail + decoder.decode(slice, { stream: false })
+                  if (containsEmbeddedEncryptedPayloadShape(windowText)) return 'ciphertext'
+                }
+                return 'ok'
+              }
+              const chunkText = decoder.decode(value, { stream: true })
+              const windowText = tail + chunkText
+              if (containsEmbeddedEncryptedPayloadShape(windowText)) {
+                return 'ciphertext'
+              }
+              tail = windowText.length > OVERLAP_CHARS ? windowText.slice(-OVERLAP_CHARS) : windowText
+            }
+            const finalText = tail + decoder.decode()
+            if (containsEmbeddedEncryptedPayloadShape(finalText)) {
+              return 'ciphertext'
+            }
+            return 'ok'
+          } finally {
+            await reader.cancel().catch(() => undefined)
+            try {
+              reader.releaseLock()
+            } catch {
+              // ignore lock release errors
+            }
+          }
+        }
+
         const contentLengthHeader = req.headers.get('content-length')
         const contentLength = contentLengthHeader ? Number(contentLengthHeader) : Number.NaN
-        const withinInspectLimit = !Number.isFinite(contentLength) || contentLength <= MAX_CIPHERTEXT_INSPECT_BYTES
-        if (withinInspectLimit) {
-          const contentType = (req.headers.get('content-type') ?? '').toLowerCase()
-          if (contentType.includes('multipart/form-data')) {
+        const contentType = (req.headers.get('content-type') ?? '').toLowerCase()
+        if (contentType.includes('multipart/form-data')) {
+          if (Number.isFinite(contentLength) && contentLength >= 0 && contentLength <= MAX_MULTIPART_FULL_INSPECT_BYTES) {
             try {
               const formData = await req.clone().formData()
               for (const entry of formData.values()) {
-                if (typeof entry === 'string' && containsEncryptedPayloadShape(entry)) {
+                if (typeof entry === 'string' && (containsEncryptedPayloadShape(entry) || containsEmbeddedEncryptedPayloadShape(entry))) {
                   return await rejectCiphertextInput()
                 }
               }
             } catch {
               // Unreadable multipart bodies are handled by the route handler itself.
             }
-          } else if (contentType.includes('application/x-www-form-urlencoded')) {
-            try {
-              const textBody = await req.clone().text()
-              if (textBody.length <= MAX_CIPHERTEXT_INSPECT_BYTES) {
-                const params = new URLSearchParams(textBody)
-                for (const value of params.values()) {
-                  if (containsEncryptedPayloadShape(value)) {
-                    return await rejectCiphertextInput()
-                  }
-                }
-              }
-            } catch {
-              // Ignore unreadable form bodies and let the route handler respond.
-            }
           } else {
+            // Chunked or large multipart uploads (e.g., streaming file uploads): inspect a
+            // bounded prefix and immediately cancel the cloned reader so the route handler's
+            // own streaming upload limits can run without buffering the entire upload.
             try {
-              const textBody = await req.clone().text()
-              if (textBody.length > 0 && textBody.length <= MAX_CIPHERTEXT_INSPECT_BYTES) {
-                const trimmed = textBody.trim()
-                if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) {
-                  try {
-                    const parsedBody = JSON.parse(trimmed)
-                    if (containsEncryptedPayloadShape(parsedBody)) {
-                      return await rejectCiphertextInput()
-                    }
-                  } catch {
-                    if (containsEncryptedPayloadShape(trimmed)) {
-                      return await rejectCiphertextInput()
-                    }
-                  }
-                } else if (containsEncryptedPayloadShape(trimmed)) {
-                  return await rejectCiphertextInput()
-                }
+              const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_MULTIPART_STREAM_PREFIX_BYTES, false)
+              if (outcome === 'ciphertext') {
+                return await rejectCiphertextInput()
               }
             } catch {
-              // Invalid or unreadable body is handled by the route handler itself.
+              // Let the route handler report unreadable multipart streams.
             }
+          }
+        } else if (contentType.includes('application/x-www-form-urlencoded')) {
+          if (Number.isFinite(contentLength) && contentLength > MAX_TEXT_INSPECT_BYTES) {
+            const { t } = await resolveTranslations()
+            return NextResponse.json(
+              { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
+              { status: 413 },
+            )
+          }
+          try {
+            const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_TEXT_INSPECT_BYTES, true)
+            if (outcome === 'ciphertext') return await rejectCiphertextInput()
+            if (outcome === 'too_large') {
+              const { t } = await resolveTranslations()
+              return NextResponse.json(
+                { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
+                { status: 413 },
+              )
+            }
+          } catch {
+            // Ignore unreadable form bodies and let the route handler respond.
+          }
+        } else if (
+          !contentType ||
+          contentType.includes('json') ||
+          contentType.startsWith('text/')
+        ) {
+          if (Number.isFinite(contentLength) && contentLength > MAX_TEXT_INSPECT_BYTES) {
+            const { t } = await resolveTranslations()
+            return NextResponse.json(
+              { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
+              { status: 413 },
+            )
+          }
+          try {
+            const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_TEXT_INSPECT_BYTES, true)
+            if (outcome === 'ciphertext') return await rejectCiphertextInput()
+            if (outcome === 'too_large') {
+              const { t } = await resolveTranslations()
+              return NextResponse.json(
+                { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
+                { status: 413 },
+              )
+            }
+          } catch {
+            // Invalid or unreadable body is handled by the route handler itself.
           }
         }
       }

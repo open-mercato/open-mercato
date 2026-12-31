@@ -66,6 +66,8 @@ export function isRestrictedCallApiEndpoint(pathname: string): boolean {
   )
 }
 
+const LEGACY_TEMPLATE_VALUE_RE = /\{\{[^}]+\}\}/
+
 /**
  * Returns header names that carry a hand-typed literal credential instead of a
  * pure `{{secret.<integrationId>.<field>}}` reference (optionally preceded by an
@@ -73,6 +75,7 @@ export function isRestrictedCallApiEndpoint(pathname: string): boolean {
  */
 export function findHandTypedSecretHeaders(
   headers: Record<string, string> | null | undefined,
+  options?: { allowLegacyTemplates?: boolean },
 ): string[] {
   if (!headers) return []
   const violations: string[] = []
@@ -80,7 +83,29 @@ export function findHandTypedSecretHeaders(
     if (!isSensitiveWebhookHeaderName(name)) continue
     if (typeof value !== 'string' || !value.trim()) continue
     if (isSecretRefTemplate(value)) continue
+    if (options?.allowLegacyTemplates && LEGACY_TEMPLATE_VALUE_RE.test(value)) continue
     violations.push(name)
   }
   return violations
+}
+
+/**
+ * Returns sensitive header names on a stored workflow definition that still use
+ * legacy non-`{{secret.*}}` template expressions (e.g. `{{env.*}}`, `{{context.*}}`)
+ * so runtime execution can emit a deprecation warning guiding migration.
+ */
+export function findLegacyTemplatedSecretHeaders(
+  headers: Record<string, string> | null | undefined,
+): string[] {
+  if (!headers) return []
+  const legacy: string[] = []
+  for (const [name, value] of Object.entries(headers)) {
+    if (!isSensitiveWebhookHeaderName(name)) continue
+    if (typeof value !== 'string' || !value.trim()) continue
+    if (isSecretRefTemplate(value)) continue
+    if (LEGACY_TEMPLATE_VALUE_RE.test(value)) {
+      legacy.push(name)
+    }
+  }
+  return legacy
 }

@@ -58,7 +58,7 @@ test.describe('TC-WEBHOOK-001: Webhook configuration CRUD', () => {
       expect(updateResponse.status()).toBe(200);
       const updated = await readJsonSafe<Awaited<ReturnType<typeof getWebhookDetail>>>(updateResponse);
       expect(updated?.isActive).toBe(false);
-      expect(updated?.customHeaders).toEqual({ 'x-test-suite': 'webhooks' });
+      expect(updated?.customHeaders).toEqual({ 'x-test-suite': '••••••••' });
 
       const deleteResponse = await apiRequest(request, 'DELETE', `/api/webhooks/${created.id}`, { token });
       expect(deleteResponse.status()).toBe(200);
