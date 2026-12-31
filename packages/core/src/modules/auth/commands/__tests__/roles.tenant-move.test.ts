@@ -318,6 +318,8 @@ function makeCtx(
   const container = {
     resolve: (token: string) => {
       switch (token) {
+        case 'rbacService':
+          return { loadAcl: async () => ({ isSuperAdmin }) }
         case 'dataEngine':
           return dataEngine
         case 'em':
