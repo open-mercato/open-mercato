@@ -393,6 +393,9 @@ describe('external warranty claim intake helpers', () => {
     expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), null, now)).toBe('unknown')
     expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), -3, now)).toBe('unknown')
     expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 1.5, now)).toBe('unknown')
+    expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 0, now)).toBe('out_of_warranty')
+    expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 100_000_000, now)).toBe('unknown')
+    expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 12, new Date('invalid'))).toBe('unknown')
     expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 12, now)).toBe('in_warranty')
     expect(computeWarrantyEntitlementPreview(new Date('2024-01-01T00:00:00.000Z'), 12, now)).toBe('out_of_warranty')
     expect(computeWarrantyEntitlementPreview(new Date('2025-07-05T00:00:00.000Z'), 12, now)).toBe('in_warranty')
@@ -410,7 +413,7 @@ describe('external warranty claim intake helpers', () => {
         new Date('2024-01-01T00:00:00.000Z'),
         12,
         now,
-        new Date('2027-03-01T00:00:00.000Z'),
+        new Date('2026-10-01T00:00:00.000Z'),
       ),
     ).toBe('in_warranty')
     expect(computeWarrantyEntitlementPreview(null, null, now, new Date('2026-07-05T00:00:00.000Z'))).toBe('in_warranty')

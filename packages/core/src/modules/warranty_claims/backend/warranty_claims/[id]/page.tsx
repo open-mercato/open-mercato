@@ -65,8 +65,12 @@ import {
   ClaimLineProductPicker,
   EntitlementChip,
   computeEntitlementPreview,
+  formatDatePickerValue,
+  parseDatePickerValue,
+  toDateOnlyInput,
   type ClaimProductPick,
 } from '../../components/productLookup'
+import { computeWarrantySnapshot } from '../../../lib/coverage'
 import {
   AiAssessButtons,
   hasSavedLineAssessment,
@@ -336,43 +340,6 @@ type ClaimWarrantyStatus = 'in_warranty' | 'out_of_warranty' | 'unknown'
 
 function isWarrantyStatusValue(value: string | null | undefined): value is ClaimWarrantyStatus {
   return value === 'in_warranty' || value === 'out_of_warranty' || value === 'unknown'
-}
-
-function toDateOnlyInput(value: unknown): string {
-  if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? '' : value.toISOString().slice(0, 10)
-  }
-  if (typeof value !== 'string') return ''
-  const trimmed = value.trim()
-  return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed
-}
-
-function parseDatePickerValue(value: unknown): Date | null {
-  const dateOnly = toDateOnlyInput(value)
-  if (!dateOnly) return null
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateOnly)
-  if (!match) return null
-  const year = Number(match[1])
-  const month = Number(match[2])
-  const day = Number(match[3])
-  const date = new Date(year, month - 1, day)
-  if (
-    Number.isNaN(date.getTime())
-    || date.getFullYear() !== year
-    || date.getMonth() !== month - 1
-    || date.getDate() !== day
-  ) {
-    return null
-  }
-  return date
-}
-
-function formatDatePickerValue(date: Date | null): string {
-  if (!date || Number.isNaN(date.getTime())) return ''
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
 }
 
 function parseWarrantyMonthsInput(value: unknown): number | null {
@@ -1858,13 +1825,13 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       label: t('warranty_claims.form.warrantyExpiresAt'),
       type: 'custom',
       layout: 'half',
-      component: ({ value, setValue, disabled }) => (
+      component: ({ id: fieldId, value, setValue, disabled }) => (
         <DatePicker
-          id="warranty-claim-line-warranty-expires-at"
+          id={fieldId}
           value={parseDatePickerValue(value)}
           onChange={(date) => setValue(formatDatePickerValue(date))}
-          aria-label={t('warranty_claims.form.warrantyExpiresAt')}
           footer="today-clear"
+          showTodayButton={false}
           disabled={disabled}
         />
       ),
@@ -1881,25 +1848,29 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
         const currentPurchaseDate = toDateOnlyInput(values?.purchaseDate)
         const currentWarrantyExpiresAt = toDateOnlyInput(values?.warrantyExpiresAt)
         const months = parseWarrantyMonthsInput(values?.warrantyMonths)
+        const expiryUntouched = Boolean(editingLine && currentWarrantyExpiresAt === initialWarrantyExpiresAt)
+        const termChanged = Boolean(
+          editingLine && (currentPurchaseDate !== initialPurchaseDate || months !== initialWarrantyMonths),
+        )
+        const prevDerivedExpiry = editingLine
+          ? computeWarrantySnapshot({
+              purchaseDate: editingLine.purchaseDate,
+              warrantyMonths: initialWarrantyMonths,
+            }).warrantyExpiresAt
+          : null
+        const prevExpiresAtDate = editingLine?.warrantyExpiresAt ? new Date(editingLine.warrantyExpiresAt) : null
+        const prevExpiresAtWasDerived = !prevExpiresAtDate
+          || Number.isNaN(prevExpiresAtDate.getTime())
+          || (prevDerivedExpiry !== null && prevExpiresAtDate.getTime() === prevDerivedExpiry.getTime())
         const effectivePurchaseDate = editingLine && currentPurchaseDate === initialPurchaseDate
           ? editingLine.purchaseDate
           : (currentPurchaseDate || null)
-        const effectiveWarrantyExpiresAt = editingLine && currentWarrantyExpiresAt === initialWarrantyExpiresAt
-          ? editingLine.warrantyExpiresAt
+        const effectiveWarrantyExpiresAt = editingLine && expiryUntouched
+          ? (termChanged && prevExpiresAtWasDerived ? null : editingLine.warrantyExpiresAt)
           : (currentWarrantyExpiresAt || null)
-        const datesUnchanged = Boolean(
-          editingLine
-          && currentPurchaseDate === initialPurchaseDate
-          && currentWarrantyExpiresAt === initialWarrantyExpiresAt
-          && months === initialWarrantyMonths,
-        )
-        const manualStatusOnly = Boolean(
-          editingLine
-          && !initialPurchaseDate
-          && !initialWarrantyExpiresAt
-          && initialWarrantyMonths === null,
-        )
-        const fallbackStatus = (datesUnchanged || manualStatusOnly) && isWarrantyStatusValue(editingLine?.warrantyStatus)
+        const datesUnchanged = Boolean(editingLine && !termChanged && expiryUntouched)
+        const fallbackStatus = (datesUnchanged || (expiryUntouched && !editingLine?.warrantyExpiresAt))
+          && isWarrantyStatusValue(editingLine?.warrantyStatus)
           ? editingLine.warrantyStatus
           : null
         return (
@@ -2805,6 +2776,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
           </DialogHeader>
           <CrudForm<ClaimLineFormValues>
             embedded
+            optimisticLockUpdatedAt={lineDialog?.mode === 'edit' ? lineDialog.line.updatedAt : claim.updatedAt}
             title={lineDialog?.mode === 'edit' ? t('warranty_claims.detail.lines.edit') : t('warranty_claims.detail.lines.add')}
             fields={lineDialog?.mode === 'edit' ? lineFields : lineFields.filter((field) => field.id !== 'lineStatus')}
             groups={lineDialog?.mode === 'edit'

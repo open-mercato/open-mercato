@@ -14,6 +14,7 @@ import { apiCall, readApiResultOrThrow } from '@open-mercato/ui/backend/utils/ap
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
+import { DatePicker } from '@open-mercato/ui/primitives/date-picker'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Input } from '@open-mercato/ui/primitives/input'
@@ -33,6 +34,9 @@ import {
   ClaimLineProductPicker,
   EntitlementChip,
   computeEntitlementPreview,
+  formatDatePickerValue,
+  parseDatePickerValue,
+  toDateOnlyInput,
   type ClaimProductPick,
 } from '../../components/productLookup'
 import { CustomerOrderPicker } from '../../components/CustomerOrderPicker'
@@ -296,9 +300,7 @@ function stringifyFieldValue(value: unknown): string {
 }
 
 function dateInputValue(value: unknown): string {
-  if (typeof value !== 'string') return ''
-  const trimmed = value.trim()
-  return trimmed.length >= 10 ? trimmed.slice(0, 10) : trimmed
+  return toDateOnlyInput(value)
 }
 
 function dateFromInputValue(value: unknown): Date | null {
@@ -989,11 +991,11 @@ export function LineItemsEditor({
             </div>
             <div className="space-y-2">
               <Label htmlFor={`${draftDialogId}-purchaseDate`}>{t('warranty_claims.form.purchaseDate')}</Label>
-              <Input
+              <DatePicker
                 id={`${draftDialogId}-purchaseDate`}
-                type="date"
-                value={dateInputValue(lineDraft.purchaseDate)}
-                onChange={(event) => updateDraftPurchaseDate(event.target.value)}
+                value={parseDatePickerValue(lineDraft.purchaseDate)}
+                onChange={(date) => updateDraftPurchaseDate(formatDatePickerValue(date))}
+                footer="today-clear"
               />
             </div>
             <div className="space-y-2">
@@ -1010,13 +1012,15 @@ export function LineItemsEditor({
             <div className="space-y-2 md:col-span-2">
               <Label htmlFor={`${draftDialogId}-warrantyExpiresAt`}>{t('warranty_claims.form.warrantyExpiresAt')}</Label>
               <div className="flex flex-wrap items-center gap-2">
-                <Input
-                  id={`${draftDialogId}-warrantyExpiresAt`}
-                  type="date"
-                  value={dateInputValue(lineDraft.warrantyExpiresAt)}
-                  onChange={(event) => updateDraft({ warrantyExpiresAt: event.target.value })}
-                  className="min-w-40 flex-1"
-                />
+                <div className="min-w-44 flex-1">
+                  <DatePicker
+                    id={`${draftDialogId}-warrantyExpiresAt`}
+                    value={parseDatePickerValue(lineDraft.warrantyExpiresAt)}
+                    onChange={(date) => updateDraft({ warrantyExpiresAt: formatDatePickerValue(date) })}
+                    footer="today-clear"
+                    showTodayButton={false}
+                  />
+                </div>
                 <EntitlementChip status={draftWarrantyStatus} t={t} />
                 <EntitlementLookupBadge
                   claim={{ orderId }}

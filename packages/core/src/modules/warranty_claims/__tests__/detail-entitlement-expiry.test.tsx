@@ -4,6 +4,7 @@
 import * as React from 'react'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { addWarrantyMonths } from '../lib/warrantyPreview'
 import enDict from '../i18n/en.json'
 
 jest.mock('next/navigation', () => ({
@@ -19,26 +20,25 @@ jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
     id,
     value,
     onChange,
-    'aria-label': ariaLabel,
     footer,
+    showTodayButton,
     disabled,
   }: {
     id?: string
     value?: Date | null
     onChange: (value: Date | null) => void
-    'aria-label'?: string
     footer?: string
+    showTodayButton?: boolean
     disabled?: boolean
   }) => {
     const formatted = value instanceof Date && !Number.isNaN(value.getTime())
       ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
       : ''
     return (
-      <div>
+      <div data-testid={`datepicker-${id ?? 'unknown'}`} data-show-today={String(showTodayButton ?? true)}>
         <input
           id={id}
           type="date"
-          aria-label={ariaLabel}
           value={formatted}
           disabled={disabled}
           onChange={(event) => {
@@ -55,7 +55,7 @@ jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
           <button
             type="button"
             disabled={disabled}
-            aria-label={ariaLabel ? `Clear ${ariaLabel}` : 'Clear date'}
+            data-testid={`datepicker-clear-${id ?? 'unknown'}`}
             onClick={() => onChange(null)}
           >
             Clear
@@ -125,6 +125,7 @@ import WarrantyClaimDetailPage from '../backend/warranty_claims/[id]/page'
 const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
 const CLAIM_ID = '11111111-1111-4111-8111-111111111111'
 const DAY_MS = 86_400_000
+const LOCK_HEADER = 'x-om-ext-optimistic-lock-expected-updated-at'
 
 function isoDay(offsetDays: number): string {
   return `${new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10)}T00:00:00.000Z`
@@ -137,8 +138,11 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
+const CLAIM_UPDATED_AT = '2026-03-01T10:00:00.000Z'
+const LINE_UPDATED_AT = '2026-03-02T10:00:00.000Z'
+
 let mockLines: Array<Record<string, unknown>>
-let lastPutBody: Record<string, unknown> | null
+let lastLineMutation: { method: string; body: Record<string, unknown>; lockHeader: string | null } | null
 
 function setupFetch() {
   fetchMock.mockImplementation(async (input, init) => {
@@ -162,16 +166,23 @@ function setupFetch() {
           status: 'submitted',
           customerName: 'Test Customer',
           currencyCode: 'USD',
-          updatedAt: '2026-12-30T10:00:00.000Z',
+          updatedAt: CLAIM_UPDATED_AT,
         }],
       })
     }
     if (url.startsWith('/api/warranty_claims/lines') && method === 'GET') {
       return jsonResponse({ items: mockLines })
     }
-    if (url === '/api/warranty_claims/lines' && method === 'PUT') {
-      lastPutBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-      return jsonResponse({ ok: true, id: lastPutBody.id, claimId: CLAIM_ID })
+    if (url === '/api/warranty_claims/lines' && (method === 'PUT' || method === 'POST')) {
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      const headers = new Headers(init?.headers)
+      lastLineMutation = { method, body, lockHeader: headers.get(LOCK_HEADER) }
+      return jsonResponse(
+        method === 'POST'
+          ? { id: 'created-line-1', claimId: CLAIM_ID }
+          : { ok: true, id: body.id, claimId: CLAIM_ID },
+        method === 'POST' ? 201 : 200,
+      )
     }
     if (url.startsWith('/api/warranty_claims/events?')) {
       return jsonResponse({ items: [] })
@@ -183,10 +194,24 @@ function setupFetch() {
   })
 }
 
+function getFieldInput(dialog: HTMLElement, fieldId: string): HTMLInputElement {
+  const field = dialog.querySelector(`[data-crud-field-id="${fieldId}"]`) as HTMLElement | null
+  if (!field) throw new Error(`Field ${fieldId} not found`)
+  const input = field.querySelector('input') as HTMLInputElement | null
+  if (!input) throw new Error(`Input inside ${fieldId} not found`)
+  return input
+}
+
+function getPreviewContainer(dialog: HTMLElement): HTMLElement {
+  const field = dialog.querySelector('[data-crud-field-id="entitlementPreview"]') as HTMLElement | null
+  if (!field) throw new Error('entitlementPreview field not found')
+  return field
+}
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockLines = []
-  lastPutBody = null
+  lastLineMutation = null
   window.history.pushState({}, '', `/backend/warranty_claims/${CLAIM_ID}`)
   ;(window as unknown as { __omOriginalFetch?: typeof fetch }).__omOriginalFetch = fetchMock
   setupFetch()
@@ -210,7 +235,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
         warrantyStatus: 'in_warranty',
         qtyClaimed: '1',
         lineStatus: 'pending',
-        updatedAt: '2026-12-30T10:00:00.000Z',
+        updatedAt: LINE_UPDATED_AT,
       },
       {
         id: 'line-extended-override',
@@ -223,7 +248,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
         warrantyStatus: 'out_of_warranty',
         qtyClaimed: '1',
         lineStatus: 'pending',
-        updatedAt: '2026-12-30T10:00:00.000Z',
+        updatedAt: LINE_UPDATED_AT,
       },
       {
         id: 'line-derived-fallback',
@@ -236,7 +261,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
         warrantyStatus: 'unknown',
         qtyClaimed: '1',
         lineStatus: 'pending',
-        updatedAt: '2026-12-30T10:00:00.000Z',
+        updatedAt: LINE_UPDATED_AT,
       },
       {
         id: 'line-manual-status',
@@ -249,7 +274,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
         warrantyStatus: 'in_warranty',
         qtyClaimed: '1',
         lineStatus: 'pending',
-        updatedAt: '2026-12-30T10:00:00.000Z',
+        updatedAt: LINE_UPDATED_AT,
       },
     ]
 
@@ -266,7 +291,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
     expect(within(manualRow).getByText('In warranty')).toBeInTheDocument()
   })
 
-  it('exposes warrantyExpiresAt in the line edit form, updates preview live, and sends null when cleared', async () => {
+  it('exposes clearable warrantyExpiresAt without Today button, updates preview live, and sends null with line lock header when cleared', async () => {
     const expiredDate = isoDay(-2)
     mockLines = [
       {
@@ -280,7 +305,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
         warrantyStatus: 'out_of_warranty',
         qtyClaimed: '1',
         lineStatus: 'pending',
-        updatedAt: '2026-12-30T10:00:00.000Z',
+        updatedAt: LINE_UPDATED_AT,
       },
     ]
 
@@ -292,70 +317,150 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
     fireEvent.click(within(row).getByRole('button', { name: 'Edit line' }))
     const dialog = await screen.findByRole('dialog')
 
-    const expiryInput = within(dialog).getByLabelText('Warranty expires at', { selector: 'input' }) as HTMLInputElement
+    const expiryPicker = within(dialog).getByTestId('datepicker-warrantyExpiresAt')
+    expect(expiryPicker).toHaveAttribute('data-show-today', 'false')
+    const expiryInput = getFieldInput(dialog, 'warrantyExpiresAt')
     expect(expiryInput.value).toBe(expiredDate.slice(0, 10))
-    expect(within(dialog).getByText('Out of warranty')).toBeInTheDocument()
+    expect(within(getPreviewContainer(dialog)).getByText('Out of warranty')).toBeInTheDocument()
 
     // Clear explicit expiry -> preview falls back to purchaseDate + 12 months => In warranty
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Clear Warranty expires at' }))
+    fireEvent.click(within(dialog).getByTestId('datepicker-clear-warrantyExpiresAt'))
     expect(expiryInput.value).toBe('')
-    expect(within(dialog).getByText('In warranty')).toBeInTheDocument()
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
 
-    // Submit -> PUT sends warrantyExpiresAt: null
+    // Submit -> PUT sends warrantyExpiresAt: null with line's optimistic-lock header
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(lastPutBody).not.toBeNull())
-    expect(lastPutBody).toMatchObject({
+    await waitFor(() => expect(lastLineMutation).not.toBeNull())
+    expect(lastLineMutation?.method).toBe('PUT')
+    expect(lastLineMutation?.lockHeader).toBe(LINE_UPDATED_AT)
+    expect(lastLineMutation?.body).toMatchObject({
       id: 'line-1',
       claimId: CLAIM_ID,
       warrantyExpiresAt: null,
     })
   })
 
-  it('sends edited warrantyExpiresAt when changed and omits it when untouched on unrelated edits', async () => {
-    const futureDate = isoDay(60)
-    const pastDate = isoDay(-5)
+  it('updates live preview on derived-expiry term edits while preserving explicit overrides on term edits', async () => {
+    const oldPurchase = isoDay(-800)
+    const derivedExpired = addWarrantyMonths(new Date(oldPurchase), 12).toISOString()
+    const explicitFuture = isoDay(60)
     mockLines = [
       {
-        id: 'line-2',
+        id: 'line-derived',
         claimId: CLAIM_ID,
         lineNo: 1,
-        productName: 'Extended Warranty Part',
-        purchaseDate: isoDay(-800),
+        productName: 'Derived Expiry Part',
+        purchaseDate: oldPurchase,
         warrantyMonths: 12,
-        warrantyExpiresAt: futureDate,
+        warrantyExpiresAt: derivedExpired,
+        warrantyStatus: 'out_of_warranty',
+        qtyClaimed: '1',
+        lineStatus: 'pending',
+        updatedAt: LINE_UPDATED_AT,
+      },
+      {
+        id: 'line-explicit',
+        claimId: CLAIM_ID,
+        lineNo: 2,
+        productName: 'Explicit Override Part',
+        purchaseDate: oldPurchase,
+        warrantyMonths: 12,
+        warrantyExpiresAt: explicitFuture,
         warrantyStatus: 'in_warranty',
         qtyClaimed: '1',
         lineStatus: 'pending',
-        updatedAt: '2026-12-30T10:00:00.000Z',
+        updatedAt: LINE_UPDATED_AT,
       },
     ]
 
     renderWithProviders(<WarrantyClaimDetailPage params={{ id: CLAIM_ID }} />, { dict: enDict })
 
-    // First edit: leave warrantyExpiresAt untouched -> PUT must omit warrantyExpiresAt
-    const row = await screen.findByTestId('line-row-line-2')
-    fireEvent.click(within(row).getByRole('button', { name: 'Edit line' }))
+    // Derived line: extending warrantyMonths 12 -> 48 without touching warrantyExpiresAt flips preview live
+    const derivedRow = await screen.findByTestId('line-row-line-derived')
+    fireEvent.click(within(derivedRow).getByRole('button', { name: 'Edit line' }))
     let dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('In warranty')).toBeInTheDocument()
-
+    expect(within(getPreviewContainer(dialog)).getByText('Out of warranty')).toBeInTheDocument()
+    fireEvent.change(getFieldInput(dialog, 'warrantyMonths'), { target: { value: '48' } })
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(lastPutBody).not.toBeNull())
-    expect(Object.prototype.hasOwnProperty.call(lastPutBody, 'warrantyExpiresAt')).toBe(false)
+    await waitFor(() => expect(lastLineMutation).not.toBeNull())
+    expect(Object.prototype.hasOwnProperty.call(lastLineMutation?.body, 'warrantyExpiresAt')).toBe(false)
 
-    // Second edit: set warrantyExpiresAt to a past date -> preview flips and PUT sends the new date
-    lastPutBody = null
-    fireEvent.click(within(await screen.findByTestId('line-row-line-2')).getByRole('button', { name: 'Edit line' }))
+    // Explicit override line: editing warrantyMonths 12 -> 6 without touching warrantyExpiresAt keeps In warranty
+    lastLineMutation = null
+    const explicitRow = await screen.findByTestId('line-row-line-explicit')
+    fireEvent.click(within(explicitRow).getByRole('button', { name: 'Edit line' }))
     dialog = await screen.findByRole('dialog')
-    const expiryInput = within(dialog).getByLabelText('Warranty expires at', { selector: 'input' }) as HTMLInputElement
-    fireEvent.change(expiryInput, { target: { value: pastDate.slice(0, 10) } })
-    expect(within(dialog).getByText('Out of warranty')).toBeInTheDocument()
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
+    fireEvent.change(getFieldInput(dialog, 'warrantyMonths'), { target: { value: '6' } })
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(lastLineMutation).not.toBeNull())
+    expect(Object.prototype.hasOwnProperty.call(lastLineMutation?.body, 'warrantyExpiresAt')).toBe(false)
+  })
+
+  it('preserves manual warrantyStatus when editing purchaseDate alone and sends edited warrantyExpiresAt on change', async () => {
+    const pastDate = isoDay(-5)
+    mockLines = [
+      {
+        id: 'line-manual-partial',
+        claimId: CLAIM_ID,
+        lineNo: 1,
+        productName: 'Manual Partial Part',
+        purchaseDate: isoDay(-40),
+        warrantyMonths: null,
+        warrantyExpiresAt: null,
+        warrantyStatus: 'in_warranty',
+        qtyClaimed: '1',
+        lineStatus: 'pending',
+        updatedAt: LINE_UPDATED_AT,
+      },
+    ]
+
+    renderWithProviders(<WarrantyClaimDetailPage params={{ id: CLAIM_ID }} />, { dict: enDict })
+
+    const row = await screen.findByTestId('line-row-line-manual-partial')
+    fireEvent.click(within(row).getByRole('button', { name: 'Edit line' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
+
+    // Editing purchaseDate alone (warrantyMonths stays null, warrantyExpiresAt stays null) preserves manual status
+    fireEvent.change(getFieldInput(dialog, 'purchaseDate'), { target: { value: isoDay(-20).slice(0, 10) } })
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
+
+    // Setting an explicit past expiry overrides manual status and is sent on Save
+    fireEvent.change(getFieldInput(dialog, 'warrantyExpiresAt'), { target: { value: pastDate.slice(0, 10) } })
+    expect(within(getPreviewContainer(dialog)).getByText('Out of warranty')).toBeInTheDocument()
 
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
-    await waitFor(() => expect(lastPutBody).not.toBeNull())
-    expect(lastPutBody).toMatchObject({
-      id: 'line-2',
+    await waitFor(() => expect(lastLineMutation).not.toBeNull())
+    expect(lastLineMutation?.body).toMatchObject({
+      id: 'line-manual-partial',
       claimId: CLAIM_ID,
       warrantyExpiresAt: pastDate.slice(0, 10),
+    })
+  })
+
+  it('sends explicit warrantyExpiresAt and parent claim optimistic-lock header on Add line (POST)', async () => {
+    const futureDate = isoDay(90)
+    mockLines = []
+
+    renderWithProviders(<WarrantyClaimDetailPage params={{ id: CLAIM_ID }} />, { dict: enDict })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add line' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.change(getFieldInput(dialog, 'productName'), { target: { value: 'New Explicit Expiry Part' } })
+    fireEvent.change(getFieldInput(dialog, 'warrantyExpiresAt'), { target: { value: futureDate.slice(0, 10) } })
+    expect(within(getPreviewContainer(dialog)).getByText('In warranty')).toBeInTheDocument()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(lastLineMutation).not.toBeNull())
+    expect(lastLineMutation?.method).toBe('POST')
+    expect(lastLineMutation?.lockHeader).toBe(CLAIM_UPDATED_AT)
+    expect(lastLineMutation?.body).toMatchObject({
+      claimId: CLAIM_ID,
+      productName: 'New Explicit Expiry Part',
+      warrantyExpiresAt: futureDate.slice(0, 10),
     })
   })
 })

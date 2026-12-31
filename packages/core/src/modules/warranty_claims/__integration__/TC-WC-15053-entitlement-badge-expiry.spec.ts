@@ -5,6 +5,7 @@ import {
   cancelThenDeleteClaimIfPossible,
   createClaimFixture,
   listClaimLines,
+  readClaim,
   submitClaim,
   uniqueLabel,
   updateClaimLine,
@@ -14,6 +15,15 @@ export const integrationMeta = { dependsOnModules: ['warranty_claims'] }
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const LINES_API_PATH = '/api/warranty_claims/lines'
+
+type SuggestResponse = {
+  lines?: Array<{
+    eligibility?: {
+      status?: string
+      warrantyExpiresAt?: string | null
+    }
+  }>
+}
 
 function isoDateOffset(offsetDays: number): string {
   return `${new Date(Date.now() + offsetDays * DAY_MS).toISOString().slice(0, 10)}T00:00:00.000Z`
@@ -29,7 +39,7 @@ async function openEditLineDialog(page: Page, productName: string): Promise<Loca
   return dialog
 }
 
-async function runSuggestTriage(page: Page): Promise<void> {
+async function runSuggestTriage(page: Page): Promise<SuggestResponse> {
   await page.getByRole('tab', { name: /^AI assist/i }).click()
   const suggestResponsePromise = page.waitForResponse(
     (response) =>
@@ -39,10 +49,11 @@ async function runSuggestTriage(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Suggest triage', exact: true }).click()
   const response = await suggestResponsePromise
   expect(response.status(), 'GET /api/warranty_claims/ai/suggest should return 200').toBe(200)
+  return ((await response.json().catch(() => null)) as SuggestResponse | null) ?? {}
 }
 
 test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expiry and matches Suggest triage', () => {
-  test('matches Suggest triage in both override directions and allows viewing/clearing warrantyExpiresAt in the edit form', async ({
+  test('matches Suggest triage in both override directions and allows viewing/editing/clearing warrantyExpiresAt in the line forms', async ({
     page,
     request,
   }) => {
@@ -58,6 +69,8 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
     const oldPurchase = isoDateOffset(-800)
     const expiredExplicit = isoDateOffset(-2)
     const futureExplicit = isoDateOffset(60)
+    const expiredDayRegex = new RegExp(`\\b${Number(expiredExplicit.slice(8, 10))}\\b`)
+    const futureDayRegex = new RegExp(`\\b${Number(futureExplicit.slice(8, 10))}\\b`)
 
     const expiredOverrideProduct = `QA Shortened Expiry ${stamp}`
     const extendedOverrideProduct = `QA Extended Expiry ${stamp}`
@@ -93,7 +106,8 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
         expiredLine.updatedAt,
       )
       expect(setExpiredRes.status(), 'setting explicit expired warrantyExpiresAt should return 200').toBe(200)
-      const submitExpiredRes = await submitClaim(request, adminToken, expiredOverrideClaim.id!, expiredOverrideClaim.updatedAt)
+      const expiredClaimAfterLine = await readClaim(request, adminToken, expiredOverrideClaim.id!)
+      const submitExpiredRes = await submitClaim(request, adminToken, expiredOverrideClaim.id!, expiredClaimAfterLine.updatedAt)
       expect(submitExpiredRes.status(), 'submitting expired-override claim should return 200').toBe(200)
 
       // Direction 2: old purchase + 12 months (expired derived) overridden by a future explicit warrantyExpiresAt
@@ -117,6 +131,7 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       expect(submitExtendedRes.status(), 'submitting extended-override claim should return 200').toBe(200)
 
       await login(page, 'admin')
+      await page.context().addCookies([{ name: 'locale', value: 'en', url: new URL(page.url()).origin }])
 
       // --- Verify Direction 1: expired explicit expiry -> Out of warranty on Lines tab, Edit dialog, and Suggest triage ---
       await page.goto(`/backend/warranty_claims/${expiredOverrideClaim.id}`, { waitUntil: 'domcontentloaded' })
@@ -125,16 +140,18 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       await expect(expiredRow.getByText('Out of warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(expiredRow.getByText('In warranty', { exact: true })).toHaveCount(0)
 
-      await runSuggestTriage(page)
-      const aiPanel1 = page.getByRole('tabpanel')
-      await expect(aiPanel1.getByText('Out of warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
+      const suggest1 = await runSuggestTriage(page)
+      expect(suggest1.lines?.[0]?.eligibility?.status).toBe('out_of_warranty')
+      expect(suggest1.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(expiredExplicit.slice(0, 10))
+      await expect(page.getByRole('tabpanel').getByText('Out of warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
 
       // Switch back to Lines tab, inspect Edit line form, clear warrantyExpiresAt -> falls back to In warranty
       await page.getByRole('tab', { name: /^Lines/i }).click()
       const editDialog1 = await openEditLineDialog(page, expiredOverrideProduct)
       const expiryTrigger1 = editDialog1.locator('[data-crud-field-id="warrantyExpiresAt"] [data-slot="date-picker-trigger"]')
       await expect(expiryTrigger1).toBeVisible({ timeout: 10_000 })
-      await expect(expiryTrigger1).not.toHaveText(/Pick a date/i)
+      await expect(expiryTrigger1).toContainText(expiredExplicit.slice(0, 4))
+      await expect(expiryTrigger1).toContainText(expiredDayRegex)
       const previewField1 = editDialog1.locator('[data-crud-field-id="entitlementPreview"]')
       await expect(previewField1.getByText('Out of warranty', { exact: true })).toBeVisible()
 
@@ -152,9 +169,13 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       expect(clearPutPayload.warrantyExpiresAt).toBeNull()
       await expect(editDialog1).toBeHidden({ timeout: 10_000 })
 
+      const reloadedLines1 = await listClaimLines(request, adminToken, expiredOverrideClaim.id!)
+      expect(reloadedLines1[0]?.warrantyExpiresAt).toBeNull()
+
       // After clearing explicit expiry, Lines tab badge and Suggest triage both agree on In warranty
       await expect(expiredRow.getByText('In warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
-      await runSuggestTriage(page)
+      const suggest1AfterClear = await runSuggestTriage(page)
+      expect(suggest1AfterClear.lines?.[0]?.eligibility?.status).toBe('in_warranty')
       await expect(page.getByRole('tabpanel').getByText('In warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
 
       // --- Verify Direction 2: future explicit expiry -> In warranty on Lines tab, Edit dialog, and Suggest triage ---
@@ -164,7 +185,9 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       await expect(extendedRow.getByText('In warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
       await expect(extendedRow.getByText('Out of warranty', { exact: true })).toHaveCount(0)
 
-      await runSuggestTriage(page)
+      const suggest2 = await runSuggestTriage(page)
+      expect(suggest2.lines?.[0]?.eligibility?.status).toBe('in_warranty')
+      expect(suggest2.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(futureExplicit.slice(0, 10))
       await expect(page.getByRole('tabpanel').getByText('In warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
 
       // Switch back to Lines tab, inspect Edit line form, clear warrantyExpiresAt -> falls back to Out of warranty
@@ -172,7 +195,8 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       const editDialog2 = await openEditLineDialog(page, extendedOverrideProduct)
       const expiryTrigger2 = editDialog2.locator('[data-crud-field-id="warrantyExpiresAt"] [data-slot="date-picker-trigger"]')
       await expect(expiryTrigger2).toBeVisible({ timeout: 10_000 })
-      await expect(expiryTrigger2).not.toHaveText(/Pick a date/i)
+      await expect(expiryTrigger2).toContainText(futureExplicit.slice(0, 4))
+      await expect(expiryTrigger2).toContainText(futureDayRegex)
       const previewField2 = editDialog2.locator('[data-crud-field-id="entitlementPreview"]')
       await expect(previewField2.getByText('In warranty', { exact: true })).toBeVisible()
 
@@ -186,10 +210,13 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       await editDialog2.getByRole('button', { name: /^Save/i }).first().click()
       const clearPut2Response = await clearPut2Promise
       expect(clearPut2Response.status(), 'clearing extended warrantyExpiresAt should return 200').toBe(200)
+      const clearPut2Payload = clearPut2Response.request().postDataJSON() as { warrantyExpiresAt?: unknown }
+      expect(clearPut2Payload.warrantyExpiresAt).toBeNull()
       await expect(editDialog2).toBeHidden({ timeout: 10_000 })
 
       await expect(extendedRow.getByText('Out of warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
-      await runSuggestTriage(page)
+      const suggest2AfterClear = await runSuggestTriage(page)
+      expect(suggest2AfterClear.lines?.[0]?.eligibility?.status).toBe('out_of_warranty')
       await expect(page.getByRole('tabpanel').getByText('Out of warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
 
       // Set a future explicit warrantyExpiresAt directly in the Edit line form -> flips back to In warranty everywhere
@@ -211,11 +238,17 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
       const setFuturePutResponse = await setFuturePutPromise
       expect(setFuturePutResponse.status(), 'setting future warrantyExpiresAt via edit dialog should return 200').toBe(200)
       const setFuturePutPayload = setFuturePutResponse.request().postDataJSON() as { warrantyExpiresAt?: unknown }
-      expect(typeof setFuturePutPayload.warrantyExpiresAt).toBe('string')
+      expect(setFuturePutPayload.warrantyExpiresAt).toMatch(/^\d{4}-\d{2}-15$/)
       await expect(editDialog3).toBeHidden({ timeout: 10_000 })
 
+      const persistedDate = String(setFuturePutPayload.warrantyExpiresAt)
+      const reloadedLines2 = await listClaimLines(request, adminToken, extendedOverrideClaim.id!)
+      expect(reloadedLines2[0]?.warrantyExpiresAt?.slice(0, 10)).toBe(persistedDate)
+
       await expect(extendedRow.getByText('In warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
-      await runSuggestTriage(page)
+      const suggest2AfterSet = await runSuggestTriage(page)
+      expect(suggest2AfterSet.lines?.[0]?.eligibility?.status).toBe('in_warranty')
+      expect(suggest2AfterSet.lines?.[0]?.eligibility?.warrantyExpiresAt).toBe(persistedDate)
       await expect(page.getByRole('tabpanel').getByText('In warranty', { exact: true })).toBeVisible({ timeout: 15_000 })
     } finally {
       for (const claimId of createdClaimIds.reverse()) {
