@@ -1043,6 +1043,7 @@
   "customers.deals.create.fields.datePlaceholder": "Elegir una fecha",
   "customers.deals.create.fields.expectedCloseAt": "Fecha de cierre prevista",
   "customers.deals.create.fields.probability": "Probabilidad",
+  "customers.deals.create.fields.required": "Obligatorio",
   "customers.deals.create.fields.title": "Título de la oportunidad",
   "customers.deals.create.fields.valueAmount": "Valor de la oportunidad",
   "customers.deals.create.sections.associations.title": "Asociaciones",
