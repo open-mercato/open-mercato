@@ -26,7 +26,7 @@ type ActionState = {
 function buildMessageView(state: ActionState) {
   return {
     id: MESSAGE_ID,
-    type: 'default',
+    type: 'messages.test.concurrency',
     sourceEntityId: '22222222-2222-4222-8222-222222222222',
     tenantId: TENANT_ID,
     organizationId: ORG_ID,
@@ -36,16 +36,7 @@ function buildMessageView(state: ActionState) {
     deletedAt: null,
     actionTaken: state.actionTaken,
     actionTakenByUserId: state.actionTakenByUserId,
-    actionData: {
-      actions: [
-        {
-          id: ACTION_ID,
-          label: 'Do it',
-          commandId: TARGET_COMMAND_ID,
-          isTerminal: true,
-        },
-      ],
-    },
+    actionData: null,
   }
 }
 
