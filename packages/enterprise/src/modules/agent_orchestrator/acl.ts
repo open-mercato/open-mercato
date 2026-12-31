@@ -20,6 +20,16 @@ export const features = [
     dependsOn: ['agent_orchestrator.agents.view'],
   },
   {
+    // Separate from `agents.manage` (tags/icons) so presentation editors cannot
+    // author or publish executable UI-defined agents. Default-OFF for narrow
+    // roles (`employee`, `operator`, `engineer`); held by `admin`/`superadmin`
+    // via `agent_orchestrator.*` or granted explicitly.
+    id: 'agent_orchestrator.agents.author',
+    title: 'Author and publish UI-defined agents',
+    module: 'agent_orchestrator',
+    dependsOn: ['agent_orchestrator.agents.view'],
+  },
+  {
     // Tenant price overrides decide what every run and process is reported to
     // cost, so editing them is separate from managing agent presentation.
     id: 'agent_orchestrator.pricing.manage',

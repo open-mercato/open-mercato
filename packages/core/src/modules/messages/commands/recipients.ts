@@ -1,11 +1,33 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { ensureChannelInboxRecipient, isChannelInboxRecipientEligible } from '../lib/channelInboxRecipient'
 import { Message, MessageChannelInboxState, MessageRecipient } from '../data/entities'
 import { emitMessagesEvent, type MessagesEventId } from '../events'
-import { assertOrganizationAccess, type MessageRecipientSnapshot, type MessageScopeInput } from './shared'
+import {
+  asMessageRecord,
+  assertOrganizationAccess,
+  ensureMessageReplayScope,
+  messageReplayForbidden,
+  normalizeMessageOwnerId,
+  readNullableOrgField,
+  readOptionalString,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
+  type MessageRecipientSnapshot,
+  type MessageScopeInput,
+} from './shared'
 
 const recipientMutationSchema = z.object({
   messageId: z.string().uuid(),
@@ -131,8 +153,142 @@ async function emitRecipientMutationEvent(
   )
 }
 
+function parseInboxSnapshot(value: unknown): InboxSnapshot | null {
+  const rec = asMessageRecord(value)
+  if (!rec) return null
+  const id = readOptionalString(rec.id)
+  const messageId = readOptionalString(rec.messageId)
+  const recipientUserId = readOptionalString(rec.recipientUserId)
+  if (!id || !messageId || !recipientUserId) return null
+  return rec as unknown as InboxSnapshot
+}
+
+async function evaluateRecipientReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const undoPayload = extractUndoPayload<RecipientUndoPayload>(logEntry)
+  const before = parseInboxSnapshot(undoPayload?.before ?? logEntry.snapshotBefore)
+  const after = parseInboxSnapshot(undoPayload?.after ?? logEntry.snapshotAfter)
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    before?.messageId,
+    after?.messageId,
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+  const messageId = messageIdRes.value
+
+  const beforeTenantId = before && 'channelState' in before ? before.tenantId : undefined
+  const afterTenantId = after && 'channelState' in after ? after.tenantId : undefined
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    beforeTenantId,
+    afterTenantId,
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const message = await em.findOne(Message, {
+    id: messageId,
+    tenantId: initialTenantRes.value,
+  })
+  if (!message || message.deletedAt != null || message.isDraft) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
+  const beforeOrgId = before && 'channelState' in before ? before.organizationId : undefined
+  const afterOrgId = after && 'channelState' in after ? after.organizationId : undefined
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    beforeOrgId,
+    afterOrgId,
+    logEntry.organizationId,
+    message.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  if (!ensureMessageReplayScope(ctx, tenantRes.value, orgRes.value)) return false
+
+  const snapshot = before ?? after
+  const isChannelState = Boolean((before && 'channelState' in before) || (after && 'channelState' in after))
+  let liveRecipientUserId: string | null = null
+  if (isChannelState) {
+    const state = await em.findOne(MessageChannelInboxState, {
+      ...(snapshot?.id ? { id: snapshot.id } : { recipientUserId: actorUserId }),
+      tenantId: tenantRes.value,
+      organizationId: orgRes.value,
+      messageId,
+      deletedAt: null,
+    })
+    if (state) {
+      const eligible = await isChannelInboxRecipientEligible(
+        ctx.container,
+        em,
+        { tenantId: tenantRes.value, organizationId: orgRes.value, userId: actorUserId },
+        messageId,
+      )
+      if (!eligible) return false
+      liveRecipientUserId = state.recipientUserId
+    }
+  } else {
+    const recipient = await em.findOne(MessageRecipient, {
+      ...(snapshot?.id ? { id: snapshot.id } : { recipientUserId: actorUserId }),
+      messageId,
+      deletedAt: null,
+    })
+    if (recipient) liveRecipientUserId = recipient.recipientUserId
+  }
+
+  const candidateUserIds = [
+    before?.recipientUserId,
+    after?.recipientUserId,
+    liveRecipientUserId,
+    operation === 'redo' ? readOptionalString(redoInput?.userId) : null,
+  ]
+    .map((value) => normalizeMessageOwnerId(value))
+    .filter((value): value is string => value !== null)
+
+  if (!liveRecipientUserId || candidateUserIds.length === 0) return false
+  return candidateUserIds.every((candidate) => candidate === normalizedActorUserId)
+}
+
+const authorizeRecipientReplay = async (args: CommandReplayAuthorizationArgs<unknown>): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
+  const allowed = await evaluateRecipientReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
+const recipientReplayAuthorization = {
+  features: ['messages.view'] as const,
+} as const
+
 const markReadCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.mark_read',
+  replayAuthorization: recipientReplayAuthorization,
+  authorizeReplay: authorizeRecipientReplay,
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -169,6 +325,8 @@ const markReadCommand: CommandHandler<unknown, { ok: true }> = {
 
 const markUnreadCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.mark_unread',
+  replayAuthorization: recipientReplayAuthorization,
+  authorizeReplay: authorizeRecipientReplay,
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -205,6 +363,8 @@ const markUnreadCommand: CommandHandler<unknown, { ok: true }> = {
 
 const archiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.archive',
+  replayAuthorization: recipientReplayAuthorization,
+  authorizeReplay: authorizeRecipientReplay,
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -241,6 +401,8 @@ const archiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
 
 const unarchiveRecipientCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.recipients.unarchive',
+  replayAuthorization: recipientReplayAuthorization,
+  authorizeReplay: authorizeRecipientReplay,
   async prepare(rawInput, ctx) {
     const input = recipientMutationSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

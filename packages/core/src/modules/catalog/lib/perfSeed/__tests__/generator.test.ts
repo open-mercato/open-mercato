@@ -8,7 +8,7 @@ import {
   resolveProductCount,
   resolveServiceCount,
 } from '../generator'
-import { PERF_V1 } from '../profile'
+import { PERF_V2 } from '../profile'
 import { buildTestContext } from './fixtures'
 
 describe('catalog perf seed generator determinism', () => {
@@ -36,13 +36,13 @@ describe('catalog perf seed generator determinism', () => {
   })
 
   it('resolves tier volumes and scales proportionally', () => {
-    expect(resolveProductCount(PERF_V1, 'XS', 1)).toBe(500)
-    expect(resolveProductCount(PERF_V1, 'S', 1)).toBe(10_000)
-    expect(resolveProductCount(PERF_V1, 'M', 1)).toBe(50_000)
-    expect(resolveProductCount(PERF_V1, 'L', 1)).toBe(250_000)
-    expect(resolveProductCount(PERF_V1, 'L', 0.04)).toBe(10_000)
-    expect(resolveServiceCount(PERF_V1, 500)).toBe(25)
-    expect(resolveServiceCount(PERF_V1, 10_000)).toBe(500)
+    expect(resolveProductCount(PERF_V2, 'XS', 1)).toBe(500)
+    expect(resolveProductCount(PERF_V2, 'S', 1)).toBe(10_000)
+    expect(resolveProductCount(PERF_V2, 'M', 1)).toBe(50_000)
+    expect(resolveProductCount(PERF_V2, 'L', 1)).toBe(250_000)
+    expect(resolveProductCount(PERF_V2, 'L', 0.04)).toBe(10_000)
+    expect(resolveServiceCount(PERF_V2, 500)).toBe(25)
+    expect(resolveServiceCount(PERF_V2, 10_000)).toBe(500)
   })
 })
 
@@ -205,7 +205,7 @@ describe('catalog perf seed generator integrity and distributions', () => {
       kindsByVariant.set(variantId, seen)
     }
 
-    const expectedCodes = PERF_V1.priceKinds.map((kind) => kind.code).sort()
+    const expectedCodes = PERF_V2.priceKinds.map((kind) => kind.code).sort()
     expect(Array.from(observedCodes).sort()).toEqual(expectedCodes)
   })
 

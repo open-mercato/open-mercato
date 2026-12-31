@@ -33,14 +33,21 @@ const ASSET_OLD_EXPIRED = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const ASSET_OLD_PROFILE_REF = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
 describe.each([saveBrandingProfileCommand, resetBrandingProfileCommand])('$id replay authorization', (command) => {
-  it.each(['undo', 'redo'] as const)('checks current branding permission before %s', async (operation) => {
+  it('declares tenant-wide replayAuthorization policy', () => {
+    expect(command.replayAuthorization).toEqual({
+      features: ['branding_profiles.manage'],
+      tenantWide: true,
+    })
+  })
+
+  it.each(['undo', 'redo'] as const)('checks tenant-wide unrestricted branding permission before %s', async (operation) => {
     const em = {}
-    const userHasAllFeaturesWithEntityManager = jest.fn()
-      .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false)
+    const resolveFeatureOrganizationAccessWithEntityManager = jest.fn()
+      .mockResolvedValueOnce({ unrestricted: true })
+      .mockResolvedValueOnce({ unrestricted: false })
     const ctx: CommandRuntimeContext = {
       container: {
-        resolve: (key: string) => key === 'em' ? em : { userHasAllFeaturesWithEntityManager },
+        resolve: (key: string) => key === 'em' ? em : { resolveFeatureOrganizationAccessWithEntityManager },
       } as unknown as AppContainer,
       auth: { sub: 'branding-manager', tenantId: TENANT_A, orgId: null },
       organizationScope: null,
@@ -63,12 +70,12 @@ describe.each([saveBrandingProfileCommand, resetBrandingProfileCommand])('$id re
       ...replay,
       logEntry: { tenantId: TENANT_B },
     })).rejects.toMatchObject({ status: 403 })
-    expect(userHasAllFeaturesWithEntityManager).toHaveBeenCalledTimes(2)
-    expect(userHasAllFeaturesWithEntityManager).toHaveBeenLastCalledWith(
+    expect(resolveFeatureOrganizationAccessWithEntityManager).toHaveBeenCalledTimes(2)
+    expect(resolveFeatureOrganizationAccessWithEntityManager).toHaveBeenLastCalledWith(
       em,
       'branding-manager',
       ['branding_profiles.manage'],
-      { tenantId: TENANT_A, organizationId: null },
+      { tenantId: TENANT_A },
     )
   })
 })
@@ -141,12 +148,16 @@ describe('branding_profiles/commands/profile', () => {
       })),
     }
 
+    const rbacService = {
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+    }
     const container = {
-      hasRegistration: (key: string) => ['em', 'cache', 'tenantBrandingProvider'].includes(key),
+      hasRegistration: (key: string) => ['em', 'cache', 'tenantBrandingProvider', 'rbacService'].includes(key),
       resolve: (key: string) => {
         if (key === 'em') return em
         if (key === 'cache') return cache
         if (key === 'tenantBrandingProvider') return provider
+        if (key === 'rbacService') return rbacService
         return null
       },
     } as unknown as AppContainer
@@ -243,11 +254,48 @@ describe('branding_profiles/commands/profile', () => {
     expect(redone.profile.logoLight?.url).toContain(`/api/branding_profiles/logo/${TENANT_A}/light?v=`)
   })
 
+  it('rejects org-restricted callers in execute with 403', async () => {
+    const em = createInMemoryEm()
+    const rbacService = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false, filterOrganizationIds: () => [] })),
+    }
+    const container = {
+      hasRegistration: (key: string) => ['em', 'rbacService'].includes(key),
+      resolve: (key: string) => (key === 'em' ? em : key === 'rbacService' ? rbacService : null),
+    } as unknown as AppContainer
+    const ctx = {
+      container,
+      auth: { sub: 'org-limited-admin', tenantId: TENANT_A, orgId: 'org-1', roles: ['admin'] },
+      organizationScope: null,
+      selectedOrganizationId: 'org-1',
+      organizationIds: ['org-1'],
+    }
+
+    await expect(
+      saveBrandingProfileCommand.execute(
+        {
+          tenantId: TENANT_A,
+          productName: 'Blocked',
+          primaryColor: '#0C71C6',
+          accentColor: null,
+          applyToLogin: true,
+          applyToPortal: true,
+        },
+        ctx,
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(resetBrandingProfileCommand.execute({ tenantId: TENANT_A }, ctx)).rejects.toMatchObject({ status: 403 })
+    expect(em.profiles).toHaveLength(0)
+  })
+
   it('rejects failing WCAG contrast with 422 fieldErrors and contrast[]', async () => {
     const em = createInMemoryEm()
+    const rbacService = {
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+    }
     const container = {
-      hasRegistration: (key: string) => key === 'em',
-      resolve: (key: string) => (key === 'em' ? em : null),
+      hasRegistration: (key: string) => ['em', 'rbacService'].includes(key),
+      resolve: (key: string) => (key === 'em' ? em : key === 'rbacService' ? rbacService : null),
     } as unknown as AppContainer
 
     const ctx = {
@@ -286,9 +334,12 @@ describe('branding_profiles/commands/profile', () => {
   it('resets and undoes profile while invalidating caches each time', async () => {
     const em = createInMemoryEm()
     const cache = createCacheService({ strategy: 'memory' })
+    const rbacService = {
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+    }
     const container = {
-      hasRegistration: (key: string) => ['em', 'cache'].includes(key),
-      resolve: (key: string) => (key === 'em' ? em : key === 'cache' ? cache : null),
+      hasRegistration: (key: string) => ['em', 'cache', 'rbacService'].includes(key),
+      resolve: (key: string) => (key === 'em' ? em : key === 'cache' ? cache : key === 'rbacService' ? rbacService : null),
     } as unknown as AppContainer
     const ctx = {
       container,
@@ -341,6 +392,43 @@ describe('branding_profiles/commands/profile', () => {
     expect(em.profiles[0].deletedAt).toBeNull()
     expect(em.profiles[0].productName).toBe('Acme Reset Test')
     expect(await runWithCacheTenant(TENANT_A, () => cache.get('nav:a'))).toBeNull()
+  })
+
+  it('does not bypass tenant-wide write access when systemActor: true is combined with ctx.auth', async () => {
+    const em = createInMemoryEm()
+    const restrictedRbac = {
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false, filterOrganizationIds: () => ['org-1'] })),
+    }
+    const container = {
+      hasRegistration: (key: string) => ['em', 'rbacService'].includes(key),
+      resolve: (key: string) => (key === 'em' ? em : key === 'rbacService' ? restrictedRbac : null),
+    } as unknown as AppContainer
+    const mixedCtx = {
+      container,
+      auth: { sub: 'org-limited-user', tenantId: TENANT_A, orgId: 'org-1', roles: ['admin'] },
+      systemActor: true,
+      organizationScope: null,
+      selectedOrganizationId: 'org-1',
+      organizationIds: ['org-1'],
+    }
+
+    await expect(
+      saveBrandingProfileCommand.execute(
+        {
+          tenantId: TENANT_A,
+          productName: 'Blocked',
+          primaryColor: '#0C71C6',
+          accentColor: null,
+          applyToLogin: true,
+          applyToPortal: true,
+        },
+        mixedCtx,
+      ),
+    ).rejects.toMatchObject({ status: 403 })
+    await expect(
+      resetBrandingProfileCommand.execute({ tenantId: TENANT_A }, mixedCtx),
+    ).rejects.toMatchObject({ status: 403 })
+    expect(restrictedRbac.resolveFeatureOrganizationAccess).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -591,7 +679,10 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     em.persist(orphanAsset)
 
     const history = new ActionLogService(em as unknown as Parameters<typeof cleanupOrphanedBrandingAssets>[0]['em'])
-    const registrations = { em, actionLogService: history }
+    const rbacService = {
+      resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+    }
+    const registrations = { em, actionLogService: history, rbacService }
     const container = {
       hasRegistration: (key: string) => Object.hasOwn(registrations, key),
       resolve: (key: keyof typeof registrations) => registrations[key],
@@ -728,5 +819,47 @@ describe('branding_profiles/lib/assets — replay-safe cleanup retention (TC-BRA
     })
     expect(encCmdRes).toEqual({ deletedIds: [], retainedIds: [ASSET_OLD_EXPIRED], uncertain: true })
     expect(encryptedCmdIdEm.nativeDelete).not.toHaveBeenCalled()
+  })
+
+  it('rejects cross-tenant save and reset commands before checking tenant-wide access', async () => {
+    const saveHandler = saveBrandingProfileCommand
+    const resetHandler = resetBrandingProfileCommand
+    const resolveFeatureOrganizationAccess = jest.fn().mockResolvedValue({
+      unrestricted: false,
+      filterOrganizationIds: () => [],
+    })
+    const resolve = jest.fn((token: string) => {
+      if (token === 'em') return { findOne: jest.fn().mockResolvedValue(null) }
+      if (token === 'rbacService') {
+        return { resolveFeatureOrganizationAccess }
+      }
+      throw new Error(`Unexpected token: ${token}`)
+    })
+    const crossTenantCtx = {
+      container: { resolve },
+      auth: { sub: 'user-1', tenantId: TENANT_A, orgId: null, isSuperAdmin: false },
+      organizationScope: { tenantId: TENANT_A, selectedId: null, filterIds: null, allowedIds: null },
+      selectedOrganizationId: null,
+      organizationIds: null,
+    } as unknown as CommandRuntimeContext
+
+    await expect(
+      saveHandler.execute(
+        {
+          tenantId: TENANT_B,
+          productName: null,
+          primaryColor: '#112233',
+          accentColor: null,
+          applyToLogin: true,
+          applyToPortal: true,
+        },
+        crossTenantCtx,
+      ),
+    ).rejects.toMatchObject({ status: 404 })
+    await expect(
+      resetHandler.execute({ tenantId: TENANT_B }, crossTenantCtx),
+    ).rejects.toMatchObject({ status: 404 })
+    expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
   })
 })
