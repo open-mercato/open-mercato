@@ -1,5 +1,7 @@
 # SPEC-ENT-006: QA Deployment on Dokploy via GitHub Actions
 
+> **Status: removed on 2026-12-29.** The Dokploy workflows, QA slots and their credentials no longer exist. The preview image and `starters/docker/compose.preview.yml` stay for local use. This document is kept as history; see [`.github/QA-DEPLOYMENT.md`](../../../../.github/QA-DEPLOYMENT.md) for the current options.
+
 ## TLDR
 
 **Key Points:**
@@ -480,6 +482,9 @@ The QA environment is fully ephemeral and self-contained. No production data is 
 ---
 
 ## Changelog
+
+### 2026-12-29
+- Removed `qa-deploy.yml`, `qa-stop-on-merge.yml` and `dev-deploy.yml`, with the `dokploy-qa` and `dokploy-dev` environments. QA uses the sandbox preview or the local preview image.
 
 ### 2026-12-27
 - `qa-stop-on-merge.yml` runs on `pull_request_target` from the default branch, split into a secretless `detect-slot` job and a `stop-qa` job.

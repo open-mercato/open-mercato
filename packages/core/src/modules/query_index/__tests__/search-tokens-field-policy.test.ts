@@ -473,4 +473,124 @@ describe('search_tokens fieldPolicy, JSON, and decimal guards', () => {
       }
     },
   )
+
+  it('skips raw UUID values in non-hashOnly columns while keeping non-UUID text and hashOnly UUID lookups (#14331)', () => {
+    const actorUuid = '11111111-1111-4111-8111-111111111111'
+    const assigneeUuid = '22222222-2222-4222-8222-222222222222'
+    const paddedUuid = '  33333333-3333-4333-8333-333333333333  '
+
+    const uuidTokens = collectNormalizedSearchTokens({
+      entityType: 'wms:inventory_movement',
+      recordId: 'mov-1',
+      doc: {
+        performed_by: actorUuid,
+        assigned_by: assigneeUuid,
+        assigned_to: paddedUuid,
+        mixed_refs: [actorUuid, 'Dock-Alpha'],
+        notes: 'Received pallet',
+      },
+      guardCiphertext: false,
+      encryptedFields: new Set(),
+    })
+
+    const uuidFields = new Set(uuidTokens.map((entry) => entry.field))
+    expect(uuidFields.has('performed_by')).toBe(false)
+    expect(uuidFields.has('assigned_by')).toBe(false)
+    expect(uuidFields.has('assigned_to')).toBe(false)
+    expect(uuidFields).toEqual(new Set(['mixed_refs', 'notes']))
+    expect(uuidTokens.some((entry) => entry.field === 'mixed_refs' && entry.token === 'dock')).toBe(true)
+    expect(uuidTokens.some((entry) => entry.field === 'mixed_refs' && entry.token === 'alpha')).toBe(true)
+    expect(uuidTokens.some((entry) => entry.token === '11111111')).toBe(false)
+
+    // Non-UUID text in the same columns still tokenizes normally
+    const textTokens = collectNormalizedSearchTokens({
+      entityType: 'wms:inventory_movement',
+      recordId: 'mov-2',
+      doc: {
+        performed_by: 'warehouse-clerk',
+        assigned_by: 'supervisor-jan',
+        assigned_to: 'picker-team',
+      },
+      guardCiphertext: false,
+      encryptedFields: new Set(),
+    })
+
+    const textFields = new Set(textTokens.map((entry) => entry.field))
+    expect(textFields).toEqual(new Set(['performed_by', 'assigned_by', 'assigned_to']))
+    expect(textTokens.some((entry) => entry.field === 'performed_by' && entry.token === 'warehouse')).toBe(true)
+    expect(textTokens.some((entry) => entry.field === 'assigned_by' && entry.token === 'supervisor')).toBe(true)
+    expect(textTokens.some((entry) => entry.field === 'assigned_to' && entry.token === 'picker')).toBe(true)
+
+    // hashOnly UUID fields (e.g. warranty_claims:warranty_claim.customer_id) remain exempt and emit exact segment tokens without partials
+    const hashOnlyTokens = collectNormalizedSearchTokens({
+      entityType: 'warranty_claims:warranty_claim',
+      recordId: 'wc-uuid-1',
+      doc: {
+        customer_id: actorUuid,
+      },
+      guardCiphertext: false,
+      encryptedFields: new Set(),
+    })
+
+    expect(hashOnlyTokens.length).toBeGreaterThan(0)
+    expect(hashOnlyTokens.every((entry) => entry.field === 'customer_id')).toBe(true)
+    expect(hashOnlyTokens.map((entry) => entry.token)).toEqual(['11111111', '1111', '4111', '8111', '111111111111'])
+  })
+
+  it('retains UUID-valued non-_id fields in compactDeleteCandidateFields so updates purge stale UUID tokens (#14331)', async () => {
+    const provider = getActiveSearchTokenProvider()
+    const replaceSpy = jest.spyOn(provider, 'replaceForRecord').mockResolvedValueOnce(undefined)
+
+    try {
+      await replaceSearchTokensForRecord(
+        {} as never,
+        {
+          entityType: 'wms:inventory_movement',
+          recordId: '11111111-1111-4111-8111-111111111111',
+          tenantId: '22222222-2222-4222-8222-222222222222',
+          organizationId: '33333333-3333-4333-8333-333333333333',
+          doc: {
+            performed_by: '44444444-4444-4444-8444-444444444444',
+            assigned_by: '55555555-5555-4555-8555-555555555555',
+            assigned_to: '66666666-6666-4666-8666-666666666666',
+            notes: 'Cycle count adjustment',
+          },
+          guardCiphertext: false,
+          encryptedFields: new Set(),
+        },
+        { scopeDeleteToDocFields: true },
+      )
+
+      expect(replaceSpy).toHaveBeenCalledTimes(1)
+      const callInput = (replaceSpy.mock.calls as unknown as Array<[unknown, {
+        compactDeleteCandidateFields: readonly string[]
+        tokens: Array<{ field: string; token: string }>
+      }]>)[0][1]
+      expect(callInput.compactDeleteCandidateFields).toContain('performed_by')
+      expect(callInput.compactDeleteCandidateFields).toContain('assigned_by')
+      expect(callInput.compactDeleteCandidateFields).toContain('assigned_to')
+      expect(callInput.tokens.every((t) => t.field === 'notes')).toBe(true)
+    } finally {
+      replaceSpy.mockRestore()
+    }
+  })
+
+  it('produces zero tokens by default for technical deduplication keys (#14331)', () => {
+    const tokens = collectNormalizedSearchTokens({
+      entityType: 'wms:inventory_movement',
+      recordId: 'mov-dedup-1',
+      doc: {
+        idempotency_key: 'idem:recv-2026-00991',
+        putaway_key: 'putaway:bin-a1:0042',
+        source_key: 'erp-sync:batch-8812',
+        applied_receive_idempotency_keys: ['idem:line-1', 'idem:line-2'],
+        notes: 'Stock transfer',
+      },
+      guardCiphertext: false,
+      encryptedFields: new Set(),
+    })
+
+    const fields = new Set(tokens.map((entry) => entry.field))
+    expect(fields).toEqual(new Set(['notes']))
+  })
 })

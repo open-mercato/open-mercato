@@ -74,11 +74,13 @@ import {
 import { attachModelCallsToSteps, createNativeModelCallCollector } from './nativeModelCallRecorder'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import {
+  AgentAttachmentError,
   AgentGuardrailBlockedError,
   AgentOutputInvalidError,
   AgentPrincipalMissingError,
   AgentRunCancelledError,
   AgentRunTimeoutError,
+  isProviderAttachmentUnsupportedError,
 } from './errors'
 import {
   type AgentRunCtx,
@@ -110,7 +112,11 @@ import {
 import { resolveEffectiveToolAcl } from '../identity/resolveEffectiveToolAcl'
 import { resolvePrincipalToolAclRecord } from '../identity/principalDeniedTools'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { extractFileInput } from './fileInput'
+import { parseFileInputStrict } from './fileInput'
+import {
+  resolveNativeAttachments,
+  type ResolvedNativeAttachments,
+} from './nativeAttachmentResolver'
 import { resolveNativeRunTimeoutMs } from './runTimeouts'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'native-agent-runner' })
@@ -175,13 +181,41 @@ export class NativeAgentRunner {
     ctx: AgentRunCtx,
   ): Promise<AgentResult> {
     const baseCommandCtx = buildCommandContext(this.container, ctx)
-    // The reserved `__files` envelope is dropped before the input is persisted
-    // or prompted because the native file plane is not yet supported.
-    const { input, files: droppedFiles } = extractFileInput(rawInput)
-    if (droppedFiles) {
-      logger.warn('native run ignores the attachment envelope; file plane is not yet supported on native', { agentId })
+    const { input, files } = parseFileInputStrict(rawInput)
+    const hasAttachments = Boolean(files && files.attachments.length > 0)
+
+    const runTimeoutMs = resolveNativeRunTimeoutMs(ctx.runTimeoutMs)
+    let preResolvedAcl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>> | null = null
+    let earlyRunAbort: RunAbortControl | null = null
+    let earlyDeadlineAtMs: number | null = null
+    let resolvedAttachments: ResolvedNativeAttachments | null = null
+
+    if (hasAttachments && files) {
+      preResolvedAcl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+      earlyRunAbort = createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
+      earlyDeadlineAtMs = Date.now() + runTimeoutMs
+      try {
+        resolvedAttachments = await resolveNativeAttachments({
+          container: this.container,
+          agentId,
+          entry,
+          files,
+          ctx,
+          effectiveAcl: preResolvedAcl,
+          signal: earlyRunAbort.signal,
+        })
+      } catch (attachmentErr) {
+        const cancelled = earlyRunAbort.isCancelledByCaller()
+        const timedOut = earlyRunAbort.isTimedOut()
+        earlyRunAbort.cleanup()
+        if (cancelled) throw new AgentRunCancelledError(agentId, ctx.abortSignal?.reason)
+        if (timedOut) throw new AgentRunTimeoutError(agentId, runTimeoutMs)
+        throw attachmentErr
+      }
     }
 
+    let earlyRunAbortCleanup: RunAbortControl | null = earlyRunAbort
+    try {
     const definitionHash = resolveAgentDefinitionHash(entry)
     const auditAgent = { agentId, agentVersion: resolveRunAgentVersion({ definitionHash }) }
     const traceEnabled = isNativeTraceCaptureEnabled()
@@ -194,6 +228,7 @@ export class NativeAgentRunner {
       organizationId: ctx.organizationId,
       agentId,
       input,
+      inputAttachments: resolvedAttachments?.persistedAttachments ?? null,
       parentRunId: ctx.parentRunId ?? null,
       // `(runtime='native', externalRunId=runId)` is the trace-ingestion
       // idempotency key: the post-run span ingest upserts onto THIS row instead
@@ -229,13 +264,17 @@ export class NativeAgentRunner {
     // it further. Defensive: if the RBAC service is unavailable, fall back to
     // no features (tool calls and visibility-filtered retrieval fail closed).
     let acl: Awaited<ReturnType<typeof resolveEffectiveToolAcl>>
-    try {
-      acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
-    } catch (aclError) {
-      if (aclError instanceof AgentPrincipalMissingError) {
-        await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+    if (preResolvedAcl) {
+      acl = preResolvedAcl
+    } else {
+      try {
+        acl = await resolveEffectiveToolAcl(this.container, agentId, entry, ctx)
+      } catch (aclError) {
+        if (aclError instanceof AgentPrincipalMissingError) {
+          await failRun(this.commandBus, commandCtx, { runId, errorMessage: aclError.message })
+        }
+        throw aclError
       }
-      throw aclError
     }
 
     // Context overlay (Phase 1): assemble + persist one append-only
@@ -294,10 +333,11 @@ export class NativeAgentRunner {
       await ensureRunIntegritySetSynced(this.container, ctx, entry)
       integritySetSynced = true
     }
+    const attachmentTextSpans = resolvedAttachments?.textSpans ?? []
     const inputGuardrail = new GuardrailService(this.container)
     const inputVerdict = await inputGuardrail.checkInput({
       capability: agentId,
-      untrustedSpans: [...untrustedSpans, ...untrustedInputSpans],
+      untrustedSpans: [...untrustedSpans, ...untrustedInputSpans, ...attachmentTextSpans],
       ...(integritySet && untrustedInputSpans.length > 0 ? { untrustedInputSetVersion: integritySet.version } : {}),
     })
     if (inputVerdict.checks.length > 0) {
@@ -336,9 +376,9 @@ export class NativeAgentRunner {
     // delegate_agent) and falls back to `OM_AGENT_RUN_TIMEOUT_MS`. Combined
     // with `ctx.abortSignal` into one AbortController so cancellation or
     // deadline expiry cooperatively aborts in-flight AI SDK and budget calls.
-    const runTimeoutMs = resolveNativeRunTimeoutMs(ctx.runTimeoutMs)
-    const runAbort = createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
-    const deadlineAtMs = Date.now() + runTimeoutMs
+    const runAbort = earlyRunAbort ?? createRunAbortControl(runTimeoutMs, ctx.abortSignal, agentId)
+    earlyRunAbortCleanup = runAbort
+    const deadlineAtMs = earlyDeadlineAtMs ?? (Date.now() + runTimeoutMs)
 
     // Per-step trace recording (Phase 1): the object-mode `loop.onStepFinish`
     // hook (forwarded by the additive ai-assistant change) records one entry per
@@ -542,6 +582,22 @@ export class NativeAgentRunner {
           : {}),
       }
     }
+    const persistedAttachments = resolvedAttachments?.persistedAttachments ?? null
+    const attachmentManifestSummary =
+      persistedAttachments && persistedAttachments.length > 0
+        ? {
+            count: persistedAttachments.length,
+            totalBytes: persistedAttachments.reduce((sum, item) => sum + item.fileSize, 0),
+            mediaTypes: persistedAttachments.map((item) => item.mimeType),
+          }
+        : null
+    const attachmentTraceSummary =
+      attachmentManifestSummary && persistedAttachments
+        ? {
+            ...attachmentManifestSummary,
+            digests: persistedAttachments.map((item) => item.sha256),
+          }
+        : null
     const buildManifest = (): RunManifestInput | null => {
       try {
         return buildAgentRunManifestInput({
@@ -552,6 +608,7 @@ export class NativeAgentRunner {
           traceparent,
           capture: runCapture,
           toolAcl: toolAclRecord,
+          ...(attachmentManifestSummary ? { inputAttachments: attachmentManifestSummary } : {}),
         })
       } catch (err) {
         logger.warn('native run manifest build failed', {
@@ -595,6 +652,7 @@ export class NativeAgentRunner {
           ...(fallbackIgnoredSettings.length > 0 ? { fallbackIgnoredSettings } : {}),
           manifest: buildManifest(),
           priceSchedule: runPriceSchedule,
+          ...(attachmentTraceSummary ? { inputAttachments: attachmentTraceSummary } : {}),
           ...(runCapture ? { captureLevel: runCapture.level, redactPii: runCapture.redactPii } : {}),
         },
       ).catch((err: unknown) => {
@@ -697,6 +755,9 @@ export class NativeAgentRunner {
                     // Writes never execute directly (read-only policy + proposal → effector).
                     enableTools: true,
                     trace: { persist: false },
+                    ...(resolvedAttachments && resolvedAttachments.preResolvedParts.length > 0
+                      ? { preResolvedAttachments: resolvedAttachments.preResolvedParts }
+                      : {}),
                     abortSignal: runAbort.signal,
                     ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
                     ...(traceEnabled ? { observe: runObserver } : {}),
@@ -762,6 +823,24 @@ export class NativeAgentRunner {
         }
         if (runAbort.isTimedOut()) {
           await settleTimedOut()
+        }
+        if (
+          resolvedAttachments &&
+          resolvedAttachments.preResolvedParts.length > 0 &&
+          isProviderAttachmentUnsupportedError(err)
+        ) {
+          const unsupportedErr = new AgentAttachmentError(
+            'agent_attachment_model_unsupported',
+            'Target model rejected input attachment content',
+            { cause: err },
+          )
+          await failRun(this.commandBus, commandCtx, {
+            runId,
+            errorMessage: unsupportedErr.message,
+            ...(await buildUsageStamp()),
+          })
+          await captureTrace()
+          throw unsupportedErr
         }
         // When provider-native structured output fails (`AI_NoObjectGeneratedError`
         // or `AI_NoOutputGeneratedError`), recover any parseable JSON and judge it
@@ -898,6 +977,9 @@ export class NativeAgentRunner {
                       // Repair turn MUST never invoke tools.
                       enableTools: false,
                       trace: { persist: false },
+                      ...(resolvedAttachments && resolvedAttachments.preResolvedParts.length > 0
+                        ? { preResolvedAttachments: resolvedAttachments.preResolvedParts }
+                        : {}),
                       abortSignal: runAbort.signal,
                       ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
                       ...(traceEnabled && repairObserver ? { observe: repairObserver } : {}),
@@ -1211,6 +1293,9 @@ export class NativeAgentRunner {
     await captureTrace()
 
     return result
+    } finally {
+      earlyRunAbortCleanup?.cleanup()
+    }
   }
 
   /**
