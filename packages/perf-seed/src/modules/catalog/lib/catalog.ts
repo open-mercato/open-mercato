@@ -7,7 +7,7 @@ import {
   type PerfManifestBase,
   type PerfTier,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   offerIdsForProduct,
   planProduct,

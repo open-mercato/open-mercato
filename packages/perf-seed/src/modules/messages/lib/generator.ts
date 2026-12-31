@@ -5,7 +5,7 @@ import {
   hashSeed,
   parseAnchorDate,
   seedRecordId,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,

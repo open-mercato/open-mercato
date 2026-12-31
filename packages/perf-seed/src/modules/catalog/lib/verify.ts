@@ -15,7 +15,7 @@ import {
   selectRowsByIds,
   type PerfSeedDb,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { buildProductBundle, buildServiceRow, ENCRYPTION_ENTITY_BY_TABLE } from './generator'
 import { perfCategorySlugs, perfOptionSchemaCodes, perfPriceKindCodes, perfTagSlugs } from './setup'
 import {

@@ -10,7 +10,7 @@ Example seeds are too small and unstable for repeatable load measurements. The f
 
 ## Proposed Solution and Architecture
 
-The module-local CLI delegates to `packages/perf-seed/src/modules/staff/lib/`, reusing `@open-mercato/shared/lib/perfSeed` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: standalone synthetic customer/portal identifiers; `--link-existing` is rejected.
+The module-local CLI delegates to `packages/perf-seed/src/modules/staff/lib/`, reusing `packages/perf-seed/src/kit` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: standalone synthetic customer/portal identifiers; `--link-existing` is rejected.
 
 Task assignees and time-entry members come from the project membership cohort. Support subjects cover the full five-subject pool. Draft reports have null monetary totals and no report-entry locks.
 

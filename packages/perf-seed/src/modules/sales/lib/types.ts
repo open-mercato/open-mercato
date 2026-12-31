@@ -9,7 +9,7 @@ import type {
   SqlRow,
   SqlValue,
   TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { PerfProfile, PerfTier } from './profile'
 
 export type {

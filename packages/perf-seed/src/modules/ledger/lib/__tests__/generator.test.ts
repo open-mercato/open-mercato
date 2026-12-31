@@ -1,7 +1,7 @@
 /** @jest-environment node */
 import { createMoney, moneyEquals, sumMoney } from '@open-mercato/shared/lib/money'
 import { projectGdprReturnRecord } from '@open-mercato/shared/modules/data-exit'
-import { parseAnchorDate } from '@open-mercato/shared/lib/perfSeed'
+import { parseAnchorDate } from '../../../../kit'
 import ledgerDataExit from '@open-mercato/ledger/modules/ledger/data-exit'
 import type { JournalEntryType } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { postJournalEntrySchema } from '@open-mercato/ledger/modules/ledger/data/validators'

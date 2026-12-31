@@ -7,7 +7,7 @@ import {
   parseAnchorDate,
   type PerfSeedDb,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import {
   FiscalPeriod,
   JournalEntry,

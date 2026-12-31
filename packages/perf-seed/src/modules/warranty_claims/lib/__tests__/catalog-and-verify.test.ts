@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { countScopedRows, selectRowsByIds, type PerfSeedDb } from '@open-mercato/shared/lib/perfSeed'
+import { countScopedRows, selectRowsByIds, type PerfSeedDb } from '../../../../kit'
 import {
   WarrantyClaim,
   WarrantyClaimEvent,
@@ -31,8 +31,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     countScopedRows: jest.fn(),

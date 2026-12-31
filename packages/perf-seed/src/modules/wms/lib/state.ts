@@ -19,7 +19,7 @@ import {
   writeSeedState,
   type LinkedReferencePool,
   type ResumeDecision,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   emptyWmsManifestCounts,
   emptyWmsSeedProgress,

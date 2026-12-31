@@ -17,7 +17,7 @@ import {
   type CustomFieldDefIndex,
   type PerfSeedDatabase,
   type PerfSeedDb,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {

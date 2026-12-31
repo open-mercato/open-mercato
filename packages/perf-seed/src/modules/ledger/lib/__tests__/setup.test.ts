@@ -15,7 +15,7 @@ import {
   type PerfSeedDatabase,
   type PerfSeedDb,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import { ledgerNamespace } from '../generator'
 import { LEDGER_PERF_PROFILES } from '../profile'
 import { ensureLedgerPerfSetup } from '../setup'

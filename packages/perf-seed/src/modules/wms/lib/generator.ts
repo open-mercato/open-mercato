@@ -4,7 +4,7 @@ import {
   seedRecordId,
   zipfWeights,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type {
   AsnStatus,
   InventoryLotStatus,

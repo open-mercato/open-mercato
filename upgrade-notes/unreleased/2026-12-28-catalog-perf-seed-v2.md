@@ -12,3 +12,6 @@ No database migration.
   1. Discard any interrupted pre-migration `perf-v1` output directory (`seed-state.json`) and target a fresh test tenant/organization (or clean up partially seeded `catalog_*` rows).
   2. Re-run `yarn mercato catalog seed-perf --tenant <tenantId> --org <orgId> --tier <XS|S|M|L> --profile perf-v2 --out-dir <freshDir>` (or omit `--profile`, which now defaults to `perf-v2`).
   3. Re-capture k6 performance baselines against the new `perf-v2` `manifest.json` and `catalog.json` artifacts.
+
+Update: before any release, the seeder moved to the private `@open-mercato/perf-seed` package and is run with
+`yarn perf:seed catalog`. `mercato catalog seed-perf` no longer exists.

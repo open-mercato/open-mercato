@@ -12,7 +12,7 @@ import {
   type SeedScope,
   type SqlRow,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { Message, MessageExternalParticipant } from '@open-mercato/core/modules/messages/data/entities'
 import { buildThreadBundle } from './generator'
 import {

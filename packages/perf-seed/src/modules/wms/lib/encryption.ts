@@ -7,7 +7,7 @@ import {
   type RowEncryptor,
   type SeedScope,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { WMS_ENTITY_ID_BY_TABLE, WMS_STATIC_JSONB_COLUMNS, type SqlRow, type WmsSeedTable } from './types'
 
 export { resolvePerfEncryptionService, type RowEncryptor }

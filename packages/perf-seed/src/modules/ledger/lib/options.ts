@@ -7,7 +7,7 @@ import {
   type ParseOptionsResult,
   type ParseSeedPerfContext,
   type SeedPerfOptionsConfig,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { LEDGER_PROFILE_IDS, LEDGER_SUITE, type LedgerProfileId } from './types'
 
 const ledgerExtraSchema = z.object({

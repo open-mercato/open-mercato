@@ -4,7 +4,7 @@ Internal developer tool that generates deterministic performance datasets. It is
 not part of the create-app template, and excluded from the production image. Commands, options and output carry no
 backward-compatibility guarantee.
 
-Each seeder lives in `src/modules/<module>/` and builds on `@open-mercato/shared/lib/perfSeed`. The package depends on
+Each seeder lives in `src/modules/<module>/` and builds on the shared kit in `src/kit/`. The package depends on
 `core`; `core` never depends on this package.
 
 ## Prerequisites
@@ -35,15 +35,15 @@ yarn mercato query_index reindex --tenant <tenant-uuid> --force
 
 ## catalog
 
-- `yarn perf:seed catalog` — deterministic performance-test dataset seeder (`lib/`), built on `@open-mercato/shared/lib/perfSeed` with profile `perf-v2` and checkpoint format `version: 2` (`sha256` + `mulberry32` PRNG/UUIDv5, PostgreSQL session advisory locks via `withPerfSeedLock`, active tenant/org scope validation, `inspectTableSchemas`-aware Kysely chunked inserts, and `inputsChecksum` + saved-anchor resume). Legacy `perf-v1` profiles and v1 checkpoints are retired and rejected with re-seed guidance. Intended for dedicated test tenants (refuses non-empty tenants unless `--allow-non-empty` or `--resume`, and blocks fresh `id`/`SKU-000001` collisions including soft-deleted rows and across seeds). Bulk-inserts rows honoring fail-closed `TenantDataEncryptionService` (including `jsonb` ciphertext encoding via schema inspection + `CATALOG_FALLBACK_JSONB_COLUMNS`), writes `manifest.json` + `catalog.json`, and verifies counts + decrypted reads + ciphertext at rest; run `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards.
+- `yarn perf:seed catalog` — deterministic performance-test dataset seeder (`lib/`), built on `packages/perf-seed/src/kit` with profile `perf-v2` and checkpoint format `version: 2` (`sha256` + `mulberry32` PRNG/UUIDv5, PostgreSQL session advisory locks via `withPerfSeedLock`, active tenant/org scope validation, `inspectTableSchemas`-aware Kysely chunked inserts, and `inputsChecksum` + saved-anchor resume). Legacy `perf-v1` profiles and v1 checkpoints are retired and rejected with re-seed guidance. Intended for dedicated test tenants (refuses non-empty tenants unless `--allow-non-empty` or `--resume`, and blocks fresh `id`/`SKU-000001` collisions including soft-deleted rows and across seeds). Bulk-inserts rows honoring fail-closed `TenantDataEncryptionService` (including `jsonb` ciphertext encoding via schema inspection + `CATALOG_FALLBACK_JSONB_COLUMNS`), writes `manifest.json` + `catalog.json`, and verifies counts + decrypted reads + ciphertext at rest; run `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` afterwards.
 
 ## customers
 
-- `yarn perf:seed customers` generates deterministic CRM fixtures for dedicated test tenants using `@open-mercato/shared/lib/perfSeed` (`sha256` + `mulberry32` PRNG, shared CLI options/checkpoints/locks/fail-closed encryption) with Customers-specific custom-field definition loading (`loadScopedCustomFieldDefs`) and profile generation (`perf-v1`/`perf-v2`). Supply a tenant, an organization within it, and an owners file containing users from that tenant (`--owners-file` is required unless `--dry-run` is set). Use a distinct output directory per dataset and keep it for `--resume`. Reusing an output directory requires the same generation inputs. An existing, unrelated dataset requires explicit `--allow-non-empty`. After seeding, run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` to populate search and query indexes.
+- `yarn perf:seed customers` generates deterministic CRM fixtures for dedicated test tenants using `packages/perf-seed/src/kit` (`sha256` + `mulberry32` PRNG, shared CLI options/checkpoints/locks/fail-closed encryption) with Customers-specific custom-field definition loading (`loadScopedCustomFieldDefs`) and profile generation (`perf-v1`/`perf-v2`). Supply a tenant, an organization within it, and an owners file containing users from that tenant (`--owners-file` is required unless `--dry-run` is set). Use a distinct output directory per dataset and keep it for `--resume`. Reusing an output directory requires the same generation inputs. An existing, unrelated dataset requires explicit `--allow-non-empty`. After seeding, run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` to populate search and query indexes.
 
 ## sales
 
-- `yarn perf:seed sales` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `@open-mercato/shared/lib/perfSeed`, optional `--link-existing` with `--customers-catalog` / `--catalog-catalog`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).
+- `yarn perf:seed sales` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `packages/perf-seed/src/kit`, optional `--link-existing` with `--customers-catalog` / `--catalog-catalog`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).
 
 ## staff
 
@@ -64,7 +64,7 @@ yarn mercato query_index reindex --tenant <tenantId> --force
 
 ## warranty_claims
 
-Deterministic `perf-v1` dataset seeding (`XS`/`S`/`M`/`L`) via `@open-mercato/shared/lib/perfSeed` lives in `lib/` and `command.ts`:
+Deterministic `perf-v1` dataset seeding (`XS`/`S`/`M`/`L`) via `packages/perf-seed/src/kit` lives in `lib/` and `command.ts`:
 
 ```bash
 # Dry-run counts (no DB writes)
@@ -84,7 +84,7 @@ yarn mercato query_index reindex --tenant <tenantId> --force
 
 ## ledger
 
-Deterministic performance datasets (`perf-v1` tiers `XS`, `S`, `M`, `L`) are seeded via `@open-mercato/shared/lib/perfSeed`:
+Deterministic performance datasets (`perf-v1` tiers `XS`, `S`, `M`, `L`) are seeded via `packages/perf-seed/src/kit`:
 
 ```bash
 # Preview projected row counts without touching the database

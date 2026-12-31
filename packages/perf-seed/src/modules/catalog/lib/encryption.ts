@@ -3,7 +3,7 @@ import {
   resolvePerfEncryptionService,
   type RowEncryptor,
   type RowEncryptorOptions,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 
 export const CATALOG_FALLBACK_JSONB_COLUMNS: Record<string, ReadonlySet<string>> = {
   catalog_product_option_schemas: new Set(['schema', 'metadata']),

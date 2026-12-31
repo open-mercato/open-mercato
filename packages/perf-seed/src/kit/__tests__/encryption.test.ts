@@ -1,14 +1,14 @@
 const encryptCustomFieldValueMock = jest.fn(async (value: unknown) => `cf-enc:${String(value)}`)
 const resolveTenantEncryptionServiceMock = jest.fn()
 
-jest.mock('../../encryption/customFieldValues', () => ({
+jest.mock('@open-mercato/shared/lib/encryption/customFieldValues', () => ({
   encryptCustomFieldValue: (...args: unknown[]) => encryptCustomFieldValueMock(args[0]),
   resolveTenantEncryptionService: (...args: unknown[]) => resolveTenantEncryptionServiceMock(...args),
 }))
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { TenantDataEncryptionService } from '../../encryption/tenantDataEncryptionService'
-import { registerTelemetryErrorReporter } from '../../telemetry/runtime'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   createRowEncryptor,
   customFieldColumnForKind,

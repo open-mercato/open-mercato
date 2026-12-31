@@ -11,7 +11,7 @@ import {
   parseAnchorDate,
   type PerfSeedDb,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 
 const mockValidateScope = jest.fn()
 const mockEnsureSetup = jest.fn()
@@ -29,8 +29,8 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     withPerfSeedLock: (...args: unknown[]) => mockWithPerfSeedLock(...args),

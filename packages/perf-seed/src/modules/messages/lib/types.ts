@@ -12,8 +12,8 @@ import type {
   SqlRow,
   SqlValue,
   TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
-import { PERF_TIERS, SEED_PERF_EXIT } from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
+import { PERF_TIERS, SEED_PERF_EXIT } from '../../../kit'
 import type {
   EmailDeliveryRoute,
   ExternalParticipantDeliveryStatus,

@@ -21,7 +21,7 @@ import {
   writeManifest,
   writeSeedState as writeSharedSeedState,
   type ResumeDecision,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   emptyManifestCounts,
   MANIFEST_COUNT_KEYS,

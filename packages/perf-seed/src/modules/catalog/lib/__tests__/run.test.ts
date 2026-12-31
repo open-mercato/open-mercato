@@ -14,8 +14,8 @@ const ensurePerfTagsMock = jest.fn()
 const ensurePerfPriceKindsMock = jest.fn()
 const validatePerfSeedScopeMock = jest.fn()
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     insertRows: (...args: unknown[]) => insertRowsMock(...args),
@@ -46,7 +46,7 @@ jest.mock('../setup', () => {
   }
 })
 
-import type { TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
+import type { TableSchemaInfo } from '../../../../kit'
 import catalogCli from '../../command'
 import { idNamespace } from '../generator'
 import { parseSeedPerfOptions } from '../options'

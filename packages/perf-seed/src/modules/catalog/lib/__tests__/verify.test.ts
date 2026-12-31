@@ -7,8 +7,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     countScopedRows: (...args: unknown[]) => countScopedRowsMock(...args),
@@ -19,7 +19,7 @@ jest.mock('@open-mercato/shared/lib/perfSeed', () => {
 
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import type { PerfSeedDb, TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
+import type { PerfSeedDb, TableSchemaInfo } from '../../../../kit'
 import {
   CatalogOffer,
   CatalogProduct,

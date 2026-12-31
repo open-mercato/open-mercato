@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { seedRecordId } from '@open-mercato/shared/lib/perfSeed'
+import { seedRecordId } from '../../../kit'
 import type { SeedScope } from './types'
 
 export const DEFAULT_TENANT_OWNERS_LIMIT = 200

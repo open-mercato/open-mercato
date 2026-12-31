@@ -5,7 +5,7 @@ import {
   type LinkedReferenceSummary,
   type PerfManifestBase,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { JournalEntryType } from '@open-mercato/ledger/modules/ledger/data/entities'
 import {
   buildAccountIndex,

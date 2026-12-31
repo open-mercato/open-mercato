@@ -19,7 +19,7 @@ import {
   parseAnchorDate as parseSharedAnchorDate,
   uuidV5,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { ShipmentItemSnapshot } from '@open-mercato/core/modules/sales/lib/shipments/types'
 import {
   CARRIER_NAMES,

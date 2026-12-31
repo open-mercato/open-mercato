@@ -5,7 +5,7 @@ import {
   type ParseOptionsResult,
   type ParseSeedPerfContext,
   type SeedPerfOptionsConfig,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { STAFF_PERF_PROFILES, STAFF_PERF_SUITE, type StaffPerfProfileId } from './profile'
 
 export type StaffSeedPerfOptions = BaseSeedPerfOptions<StaffPerfProfileId>

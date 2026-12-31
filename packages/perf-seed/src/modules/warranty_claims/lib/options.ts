@@ -6,7 +6,7 @@ import {
   readOwnersFile,
   type BaseSeedPerfOptions,
   type ParseOptionsResult,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   WARRANTY_CLAIMS_PERF_PROFILES,
   WARRANTY_CLAIMS_PERF_SUITE,

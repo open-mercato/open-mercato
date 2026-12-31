@@ -1,4 +1,4 @@
-import { createSeedNamespace, parseAnchorDate } from '@open-mercato/shared/lib/perfSeed'
+import { createSeedNamespace, parseAnchorDate } from '../../../../kit'
 import { entryAmountExact, sumAmountsExact } from '@open-mercato/core/modules/staff/lib/time-tracking/cost'
 import {
   buildEntryBatch,

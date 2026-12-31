@@ -14,7 +14,7 @@ import {
   type SeedScope,
   type SqlRow,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import {
   StaffLeaveRequest,

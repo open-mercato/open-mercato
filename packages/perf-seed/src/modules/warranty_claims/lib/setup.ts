@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
-import { seedRecordId } from '@open-mercato/shared/lib/perfSeed'
+import { seedRecordId } from '../../../kit'
 import { DEFAULT_SLA_HOURS } from '@open-mercato/core/modules/warranty_claims/data/constants'
 import { WarrantyClaimSequence, WarrantyClaimSettings } from '@open-mercato/core/modules/warranty_claims/data/entities'
 import { CLAIM_TYPES, type WarrantyClaimType } from '@open-mercato/core/modules/warranty_claims/data/validators'

@@ -10,7 +10,7 @@ import {
   type PerfSeedDatabase,
   type PerfSeedDb,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { buildCatalog, buildManifest } from './catalog'
 import { createRowEncryptor, resolvePerfEncryptionService, type RowEncryptor } from './encryption'
 import {

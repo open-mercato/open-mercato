@@ -1,1 +1,1 @@
-export { createRng, hashSeed, uuidV5, zipfWeights, type Rng } from '@open-mercato/shared/lib/perfSeed'
+export { createRng, hashSeed, uuidV5, zipfWeights, type Rng } from '../../../kit'

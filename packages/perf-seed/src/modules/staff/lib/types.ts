@@ -16,7 +16,7 @@ import {
   type SqlRow,
   type SqlValue,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { StaffPerfProfile, StaffPerfProfileId } from './profile'
 
 export {

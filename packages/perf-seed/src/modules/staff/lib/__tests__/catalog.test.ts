@@ -1,4 +1,4 @@
-import { createSeedNamespace, parseAnchorDate } from '@open-mercato/shared/lib/perfSeed'
+import { createSeedNamespace, parseAnchorDate } from '../../../../kit'
 import { buildStaffCatalog, buildStaffManifest } from '../catalog'
 import { planTeamMember } from '../generator'
 import { resolveScaledCounts, STAFF_PERF_PROFILE_V1, STAFF_PERF_SUITE } from '../profile'

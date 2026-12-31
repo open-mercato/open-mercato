@@ -1,4 +1,4 @@
-import { PERF_TIERS, type PerfTier } from '@open-mercato/shared/lib/perfSeed'
+import { PERF_TIERS, type PerfTier } from '../../../kit'
 
 export { PERF_TIERS, type PerfTier }
 

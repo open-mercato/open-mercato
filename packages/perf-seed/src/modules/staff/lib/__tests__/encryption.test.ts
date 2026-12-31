@@ -4,7 +4,7 @@ import {
   parseAnchorDate,
   type CustomFieldDefIndex,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import { buildMemberBatch, buildTaskBatch, customFieldRowId } from '../generator'

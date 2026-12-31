@@ -1,12 +1,12 @@
 # Deterministic WMS performance fixtures
 
-> **Status:** Ready for implementation (blocked on PR #14210 — `@open-mercato/shared/lib/perfSeed`)
+> **Status:** Ready for implementation (blocked on PR #14210 — `packages/perf-seed/src/kit`)
 
 ## TLDR
 
 **Key Points:**
 - `yarn perf:seed wms` generates deterministic, reconciliation-clean Warehouse Management System (WMS) datasets across all 12 `wms_*` tables in dedicated performance-test organizations for `open-mercato/performance-testing`.
-- Built on `@open-mercato/shared/lib/perfSeed`, supporting standalone synthetic seeding by default and optional `--link-existing` integration with real Catalog, Sales, and Customers records, emitting `seed-state.json`, `manifest.json`, and `catalog.json`.
+- Built on `packages/perf-seed/src/kit`, supporting standalone synthetic seeding by default and optional `--link-existing` integration with real Catalog, Sales, and Customers records, emitting `seed-state.json`, `manifest.json`, and `catalog.json`.
 
 **Scope:**
 - Additive CLI command `seed-perf` in `packages/core/src/modules/wms/cli.ts` delegating to `packages/perf-seed/src/modules/wms/lib/`.
@@ -14,7 +14,7 @@
 - Zero database migrations, zero HTTP API/UI/ACL/event changes, and zero static imports from `catalog`, `sales`, `customers`, `wms_sales`, or `wms_customers`.
 
 **Concerns:**
-- Implementation depends on the shared `@open-mercato/shared/lib/perfSeed` kit landing first (PR #14210, Phase 0).
+- Implementation depends on the shared `packages/perf-seed/src/kit` kit landing first (PR #14210, Phase 0).
 - Direct bulk inserts intentionally bypass the WMS command bus (documented Command-Pattern Exception below).
 
 ---
@@ -29,7 +29,7 @@ WMS queries — inventory balance lookups, availability aggregation (`availabili
 
 ## Proposed Solution
 
-Implement `yarn perf:seed wms` in `packages/perf-seed/src/modules/wms/lib/` on top of `@open-mercato/shared/lib/perfSeed`, reusing its PRNG/UUIDv5 helpers, PostgreSQL session advisory locks, chunked Kysely inserter, atomic `seed-state.json` checkpointing, `PerfManifestBase`, and fail-closed `RowEncryptor`.
+Implement `yarn perf:seed wms` in `packages/perf-seed/src/modules/wms/lib/` on top of `packages/perf-seed/src/kit`, reusing its PRNG/UUIDv5 helpers, PostgreSQL session advisory locks, chunked Kysely inserter, atomic `seed-state.json` checkpointing, `PerfManifestBase`, and fail-closed `RowEncryptor`.
 
 Two reference modes are supported:
 1. **Standalone mode (default):** generates deterministic UUIDv5 cross-module IDs (`catalog_product_id`, `catalog_variant_id`, `sales_order_id`, `vendor_id`) with zero cross-module DB prerequisites.
@@ -41,12 +41,12 @@ Two reference modes are supported:
 
 ### Shared `perfSeed` Kit Integration
 
-- **PRNG & IDs:** use `createSeedNamespace`, `createRng`, `seedRecordId`, `uuidV5`, and `zipfWeights` from `@open-mercato/shared/lib/perfSeed`.
+- **PRNG & IDs:** use `createSeedNamespace`, `createRng`, `seedRecordId`, `uuidV5`, and `zipfWeights` from `packages/perf-seed/src/kit`.
 - **Advisory locks:** wrap live runs in `withPerfSeedLock` (`wms.seed-perf:scope:<tenantId>:<orgId>` and `wms.seed-perf:output:<outDir>`, setting `idle_session_timeout = '0'` and restoring it in `finally`). Lock contention exits with code `4`.
 - **Chunked inserts (explicit conflict target):** call `insertRows(db, table, rows, { onConflict: { columns: ['id'] } })` on **every** bulk insert (<= 30,000 parameters/statement). Never rely on the kit's bare `ON CONFLICT DO NOTHING` default, so PK replay during `--resume` stays idempotent while any secondary unique-index violation fails immediately instead of silently dropping rows.
 - **Checkpointing & resume:** write `seed-state.json` atomically after each batch commit with phase cursors (`topology`, `profiles`, `lots`, `asns`, `putaway`, `movements`, `balances`, `reservations`, `assignments`), baseline/seeded counts, run identity, and `inputsChecksum` (`computeInputsChecksum`). On `--resume`, mismatch in identity or `inputsChecksum` fails closed with exit code `2`.
 - **Fail-closed encryption at rest (`jsonb` included):** when `isTenantDataEncryptionEnabled()` is true, pass every row of all 12 WMS entities through `RowEncryptor` backed by `TenantDataEncryptionService`. Refuse unsealed mapped non-empty values before insert, and JSON-encode ciphertext strings for `jsonb` columns (`metadata` on all 12 tables, `wms_warehouse_locations.constraints`, `wms_receiving_lines.serial_numbers`, `wms_receiving_lines.applied_receive_idempotency_keys`) discovered via `inspectTableSchemas` (`information_schema.columns`) with a static WMS fallback map.
-- **No cross-module runtime coupling:** never statically import `wms_sales`, `wms_customers`, `catalog`, `sales`, or `customers` modules. Linked-mode reads use scoped SQL via `@open-mercato/shared/lib/perfSeed` helpers.
+- **No cross-module runtime coupling:** never statically import `wms_sales`, `wms_customers`, `catalog`, `sales`, or `customers` modules. Linked-mode reads use scoped SQL via `packages/perf-seed/src/kit` helpers.
 
 ### Command-Pattern Exception
 
@@ -194,7 +194,7 @@ Each phase leaves the repository compiling and passing its scoped tests.
 
 | Phase | Depends on | Deliverables | Exit gate |
 |---|---|---|---|
-| **0. Shared kit landed** | PR #14210 merged | `@open-mercato/shared/lib/perfSeed` exports available in workspace | `import { ... } from '@open-mercato/shared/lib/perfSeed'` resolves cleanly from `packages/core` |
+| **0. Shared kit landed** | PR #14210 merged | `packages/perf-seed/src/kit` exports available in workspace | `import { ... } from 'packages/perf-seed/src/kit'` resolves cleanly from `packages/core` |
 | **1. Options, profile, pure generator & dry-run** | Phase 0 | `types.ts`, `options.ts`, `profile.ts`, `generator.ts`, `catalog.ts`, `cli.ts` registration (`--dry-run` path), unit tests | `options.test.ts`, `generator.test.ts`, `catalog.test.ts` pass; `--dry-run` outputs all 12 counts across `XS`–`L` and `--scale 0.05` |
 | **2. Live DB run, guards, encryption, checkpoint & verify** | Phase 1 | `setup.ts` (scope/owners/UoM/collision guards), `insert.ts` (`onConflict: { columns: ['id'] }`), `encryption.ts`, `state.ts`, `verify.ts` (bidirectional SQL + `verifyBalances`), `run.ts`, unit + standalone integration test | `state.test.ts`, `encryption.test.ts`, `run.test.ts`, `verify.test.ts` pass; standalone `TC-WMS-SEED-PERF-001.spec.ts` passes (`--scale 0.05`, `--resume` adds 0 rows, encryption round-trip passes) |
 | **3. Linked mode (`--link-existing`)** | Phase 2 | `links.ts` (catalog candidate ID extraction + scoped DB re-read + `linkedReferences` + collision pre-check), linked-mode tests in `TC-WMS-SEED-PERF-001.spec.ts` | Linked-mode integration tests pass (real IDs matched, `linkedReferences` verified, empty-pool/collision/pool-drift refusals exit `2`) |
@@ -205,7 +205,7 @@ Each phase leaves the repository compiling and passing its scoped tests.
 | File | Action | Purpose |
 |---|---|---|
 | `packages/core/src/modules/wms/cli.ts` | Modify | Register `seed-perf` (`databaseAccess: 'tenant-or-maintenance'`) |
-| `packages/perf-seed/src/modules/wms/lib/{types,options,profile,setup,links,generator,insert,encryption,state,catalog,verify,run}.ts` | Create | Modular perfSeed implementation reusing `@open-mercato/shared/lib/perfSeed` |
+| `packages/perf-seed/src/modules/wms/lib/{types,options,profile,setup,links,generator,insert,encryption,state,catalog,verify,run}.ts` | Create | Modular perfSeed implementation reusing `packages/perf-seed/src/kit` |
 | `packages/perf-seed/src/modules/wms/lib/__tests__/{options,generator,setup,state,encryption,catalog,run,verify}.test.ts` | Create | Unit coverage for all invariants, guards, and error codes |
 | `packages/core/src/modules/wms/__integration__/TC-WMS-SEED-PERF-001.spec.ts` | Create | Self-contained PostgreSQL + CLI + KMS + API read-back integration suite |
 
@@ -235,7 +235,7 @@ Following `.ai/qa/AGENTS.md` and `packages/core/src/modules/customers/__integrat
 |---|---|---|---|---|
 | Explicit insert into `wms_inventory_balances.quantity_available` fails on PostgreSQL `GENERATED ALWAYS` column | High | `wms_inventory_balances` bulk insert | Omit `quantity_available` from generated rows and verify columns via `inspectTableSchemas`; covered in `generator.test.ts` and `TC-WMS-SEED-PERF-001.spec.ts`. | Low — static omission + schema check. |
 | Linked mode collides with pre-existing WMS profiles or sales-order warehouse assignments (`--allow-non-empty --link-existing`) | High | `wms_product_inventory_profiles`, `wms_sales_order_warehouse_assignments` | Pre-check selected linked product/variant/order IDs on fresh runs and refuse with exit code `2` before any write; use `onConflict: { columns: ['id'] }` so secondary collisions never fail silently. | Low — fail-closed pre-write guard. |
-| Shared kit (`@open-mercato/shared/lib/perfSeed`, PR #14210) not yet merged and API could shift | High | Entire `wms/lib/perfSeed/` module | Gate Phase 1 on Phase 0 (PR #14210 merge) and re-verify imports/types against merged `main` before opening implementation PR. | Low — explicit phase dependency. |
+| Shared kit (`packages/perf-seed/src/kit`, PR #14210) not yet merged and API could shift | High | Entire `wms/lib/perfSeed/` module | Gate Phase 1 on Phase 0 (PR #14210 merge) and re-verify imports/types against merged `main` before opening implementation PR. | Low — explicit phase dependency. |
 | Movement ledger or reservation metadata drifts from balances, or orphan buckets escape `verifyBalances` / OOM on `L` | High | `wms_inventory_balances`, `wms_inventory_movements`, `wms_inventory_reservations`, `verify.ts` | Derive balances directly from emitted movements/reservations; run bidirectional SQL aggregation in `verify.ts` (detecting orphan buckets in bounded memory) plus `verifyBalances` on `XS`/`S` and sampled variants on `M`/`L`. | Low — full-outer SQL + reconciler verification. |
 | Cross-tenant organization, owner, or upstream `catalog.json` leakage / suite mismatch | High | Tenant isolation (`setup.ts`, `links.ts`) | Validate active org-in-tenant and tenant users before writes; validate upstream catalog scope (`tenantId`/`organizationId`), omit `expectedSuite` for `customers` catalogs, and re-read authoritative rows strictly scoped by `(tenant_id, organization_id)`. | Low — fail-fast scoped guards. |
 | Encrypted `jsonb` columns fail inserts or KMS errors leak plaintext | High | Tenant encryption (`RowEncryptor`, `jsonb` columns) | Reuse fail-closed `RowEncryptor` with `information_schema.columns` `jsonb` detection + static WMS fallback; verify ciphertext shape and `findWithDecryption` round-trip in `encryption.test.ts` and `TC-WMS-SEED-PERF-001.spec.ts`. | Low — fail-closed before insert. |
@@ -291,7 +291,7 @@ Following `.ai/qa/AGENTS.md` and `packages/core/src/modules/customers/__integrat
 
 - **2026-12-28**: Keep full movement, reservation, available-quantity and orphan reconciliation for encrypted serial numbers through scoped decrypted keyset pages; cover encrypted serial fixture round-trips and bounded reconciliation regressions.
 
-- **2026-12-23**: Authored specification for `yarn perf:seed wms` deterministic performance fixtures (spec-only), aligned with `@open-mercato/shared/lib/perfSeed` (PR #14210), `unitResolution.ts` UoM dictionary resolution, full 9-type movement/ASN parity, bidirectional SQL reconciliation, and phased implementation plan.
+- **2026-12-23**: Authored specification for `yarn perf:seed wms` deterministic performance fixtures (spec-only), aligned with `packages/perf-seed/src/kit` (PR #14210), `unitResolution.ts` UoM dictionary resolution, full 9-type movement/ASN parity, bidirectional SQL reconciliation, and phased implementation plan.
 
 ## Migration & Backward Compatibility (move to perf-seed)
 

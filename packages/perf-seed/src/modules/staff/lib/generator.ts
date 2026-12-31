@@ -3,7 +3,7 @@ import {
   seedRecordId,
   type CustomFieldDraft,
   type SqlRow,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   divideMoney,
   multiplyMoney,

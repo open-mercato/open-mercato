@@ -5,7 +5,7 @@ import {
   type BaseSeedPerfOptions,
   type ParseOptionsResult,
   type SeedPerfOptionsConfig,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { PERF_PROFILE_IDS, type PerfProfileId } from './profile'
 
 export const MESSAGES_SEED_PERF_OPTIONS_CONFIG: SeedPerfOptionsConfig<PerfProfileId> = {

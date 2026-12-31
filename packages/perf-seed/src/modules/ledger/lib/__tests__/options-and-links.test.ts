@@ -8,7 +8,7 @@ import {
   summarizeLinkedPools,
   type PerfSeedDb,
   type SeedScope,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import { loadLedgerLinkedRefs } from '../links'
 import { LEDGER_SEED_PERF_USAGE, parseLedgerSeedPerfOptions } from '../options'
 

@@ -10,7 +10,7 @@ Example seeds are too small and unstable for repeatable load measurements. The f
 
 ## Proposed Solution and Architecture
 
-The module-local CLI delegates to `packages/perf-seed/src/modules/messages/lib/`, reusing `@open-mercato/shared/lib/perfSeed` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: standalone tenant users, optionally selected with `--owners-file`; `--link-existing` is rejected.
+The module-local CLI delegates to `packages/perf-seed/src/modules/messages/lib/`, reusing `packages/perf-seed/src/kit` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: standalone tenant users, optionally selected with `--owners-file`; `--link-existing` is rejected.
 
 Children scope through their parent message; email counters/windows are tenant-scoped and protected by a tenant-level advisory lock. Replies have monotonic sent times. Catalog search counts include prefix terms, and the manifest retains the requested scale even when row counts are rounded.
 

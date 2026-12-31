@@ -18,7 +18,7 @@ import {
   type PerfSeedDatabase,
   type PerfSeedDb,
   type SqlRow,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runStaffPerfSeed, type StaffPerfSeedDeps } from '../run'
 import { defaultStaffSeedDictionaries } from '../setup'

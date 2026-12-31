@@ -9,7 +9,7 @@ import {
   type BaseSeedPerfOptions,
   type ParseOptionsResult,
   type SeedPerfOptionsConfig,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 
 export { formatAnchorDate, parseAnchorDate, readOwnersFile }
 

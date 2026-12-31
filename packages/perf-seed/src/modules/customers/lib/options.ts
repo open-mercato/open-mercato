@@ -6,7 +6,7 @@ import {
   type BaseSeedPerfOptions,
   type ParseOptionsResult as SharedParseOptionsResult,
   type SeedPerfOptionsConfig,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { PERF_PROFILE_IDS, type PerfProfileId } from './profile'
 
 export { readOwnersFile }

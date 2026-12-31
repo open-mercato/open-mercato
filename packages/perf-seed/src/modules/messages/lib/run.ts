@@ -31,7 +31,7 @@ import {
   type PerfSeedDatabase,
   type PerfSeedDb,
   type RowEncryptor,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildCatalog, buildManifest } from './catalog'
 import {

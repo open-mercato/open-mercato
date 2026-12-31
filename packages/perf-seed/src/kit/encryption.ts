@@ -1,9 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { AppContainer } from '../di/container'
-import { encryptCustomFieldValue, resolveTenantEncryptionService } from '../encryption/customFieldValues'
-import type { TenantDataEncryptionService } from '../encryption/tenantDataEncryptionService'
-import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
-import { reportTelemetryError } from '../telemetry/runtime'
+import type { AppContainer } from '@open-mercato/shared/lib/di/container'
+import { encryptCustomFieldValue, resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type {
   CustomFieldDefIndex,
   CustomFieldDefInfo,

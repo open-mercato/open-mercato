@@ -30,8 +30,8 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => reportErrorMock(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     withPerfSeedLock: (...args: unknown[]) => withPerfSeedLockMock(...args),
@@ -46,7 +46,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import { SEED_PERF_EXIT, type TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
+import { SEED_PERF_EXIT, type TableSchemaInfo } from '../../../../kit'
 import { runPerfSeed, type PerfSeedDeps } from '../run'
 import { emptyManifestCounts, MESSAGES_JSONB_COLUMNS } from '../types'
 

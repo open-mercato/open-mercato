@@ -5,7 +5,7 @@ import {
   summarizeLinkedPools,
   type LinkedReferencePool,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { WmsDatasetPlan } from './generator'
 import { NO_MATCH_TERMS, WAREHOUSE_CITIES } from './profile'
 import { WMS_SEED_SUITE, type WmsManifestCounts, type WmsPerfManifest, type WmsReferenceMode } from './types'

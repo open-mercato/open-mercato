@@ -1,6 +1,6 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
-import type { PerfSeedDatabase } from '@open-mercato/shared/lib/perfSeed'
+import type { PerfSeedDatabase } from '../../../../kit'
 import { runWmsPerfSeed, SEED_PERF_EXIT } from '../run'
 import { WMS_SEED_TABLES } from '../types'
 

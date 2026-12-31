@@ -20,7 +20,7 @@ import {
   type PerfTier,
   type SeedScope,
   type SqlRow,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { CLAIM_NUMBER_PREFIXES } from '@open-mercato/core/modules/warranty_claims/data/constants'
 import type {
   WarrantyClaimChannel,

@@ -15,7 +15,7 @@ import {
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
-import { createSeedNamespace, seedRecordId } from '@open-mercato/shared/lib/perfSeed'
+import { createSeedNamespace, seedRecordId } from '../../../kit'
 import { PERF_PROFILES } from '../lib/profile'
 import { resolveThreadCount, rootMessageIdForThread } from '../lib/generator'
 import { MESSAGE_SEED_SUITE } from '../lib/types'

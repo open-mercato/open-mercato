@@ -26,7 +26,7 @@ import {
   type LinkedReferenceSummary,
   type PerfSeedDb,
   type SeedScope,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { CurrencySpec } from './profile'
 import type {
   LinkedCustomerAddress,

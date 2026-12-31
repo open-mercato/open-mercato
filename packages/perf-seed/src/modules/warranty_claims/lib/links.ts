@@ -14,7 +14,7 @@ import {
   type LinkedReferencePool,
   type PerfSeedDb,
   type SeedScope,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type {
   LinkedCustomerRecord,
   LinkedOrderLineRecord,

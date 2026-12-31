@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
-import { SEED_PERF_EXIT, type PerfSeedDatabase, type PerfSeedDb, type SeedScope } from '@open-mercato/shared/lib/perfSeed'
+import { SEED_PERF_EXIT, type PerfSeedDatabase, type PerfSeedDb, type SeedScope } from '../../../kit'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { buildWmsCatalog, buildWmsManifest } from './catalog'
 import { createWmsRowEncryptor, resolveWmsEncryptionService, type WmsRowEncryptor } from './encryption'

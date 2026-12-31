@@ -14,7 +14,7 @@ import {
   type SeedScope,
   type SqlRow,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   WarrantyClaim,
   WarrantyClaimEvent,

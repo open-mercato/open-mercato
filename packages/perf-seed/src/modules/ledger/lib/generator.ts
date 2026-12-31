@@ -22,7 +22,7 @@ import {
   type Rng,
   type SeedScope,
   type SqlRow,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { JournalEntryType } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { canonicalRequestDigest, hashIdempotencyKey, type IdempotentOperation } from '@open-mercato/ledger/modules/ledger/lib/idempotency'
 import {

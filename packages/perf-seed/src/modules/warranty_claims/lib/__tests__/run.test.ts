@@ -10,7 +10,7 @@ import {
   selectRowsByIds,
   withPerfSeedLock,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../../kit'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runPerfSeed, type PerfSeedDeps } from '../run'
 import warrantyClaimsCliCommands from '../../command'
@@ -23,8 +23,8 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: jest.fn(),
 }))
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     withPerfSeedLock: jest.fn(),

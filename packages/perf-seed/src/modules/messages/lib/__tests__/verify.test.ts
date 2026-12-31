@@ -6,8 +6,8 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (...args: unknown[]) => findWithDecryptionMock(...args),
 }))
 
-jest.mock('@open-mercato/shared/lib/perfSeed', () => {
-  const actual = jest.requireActual('@open-mercato/shared/lib/perfSeed')
+jest.mock('../../../../kit', () => {
+  const actual = jest.requireActual('../../../../kit')
   return {
     ...actual,
     countScopedRows: (...args: unknown[]) => countScopedRowsMock(...args),
@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import type { PerfSeedDb } from '@open-mercato/shared/lib/perfSeed'
+import type { PerfSeedDb } from '../../../../kit'
 import { Message, MessageExternalParticipant } from '@open-mercato/core/modules/messages/data/entities'
 import { buildBatch, parseAnchorDate, planThread } from '../generator'
 import { PERF_PROFILES } from '../profile'

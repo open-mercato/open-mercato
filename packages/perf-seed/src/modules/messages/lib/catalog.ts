@@ -4,7 +4,7 @@ import {
   formatAnchorDate,
   type PerfManifestBase,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { heavyOwnerCount, planThread } from './generator'
 import {
   NO_MATCH_TERMS,

@@ -1,4 +1,4 @@
-import { PERF_TIERS, type PerfTier } from '@open-mercato/shared/lib/perfSeed'
+import { PERF_TIERS, type PerfTier } from '../../../kit'
 import type { CatalogPriceDisplayMode, CatalogProductOptionSchema } from '@open-mercato/core/modules/catalog/data/types'
 
 export { PERF_TIERS, type PerfTier }

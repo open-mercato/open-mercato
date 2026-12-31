@@ -10,7 +10,7 @@ import {
   type SeedScope,
   type SqlRow,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { WMS_SEED_TABLES, type WmsSeedTable } from './types'
 
 export {

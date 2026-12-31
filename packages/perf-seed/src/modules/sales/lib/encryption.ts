@@ -7,7 +7,7 @@ import {
   type RowEncryptor,
   type SeedScope,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 
 export { resolvePerfEncryptionService, type RowEncryptor }
 

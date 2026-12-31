@@ -6,7 +6,7 @@ import {
   seedRecordId as sharedSeedRecordId,
   zipfWeights,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
 import type { CatalogProductType } from '@open-mercato/core/modules/catalog/data/types'
 import {

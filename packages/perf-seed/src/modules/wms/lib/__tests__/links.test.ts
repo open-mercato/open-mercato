@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
-import type { PerfSeedDatabase } from '@open-mercato/shared/lib/perfSeed'
+import type { PerfSeedDatabase } from '../../../../kit'
 import { checkLinkedSecondaryCollisions, loadWmsLinkedPools } from '../links'
 
 const SCOPE = {

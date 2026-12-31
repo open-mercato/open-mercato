@@ -7,7 +7,7 @@ import type {
   SeedStateFile,
   SqlRow,
   SqlValue,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type {
   AsnStatus,
   InventoryLotStatus,

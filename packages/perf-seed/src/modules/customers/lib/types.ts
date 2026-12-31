@@ -6,7 +6,7 @@ import type {
   SeedScope,
   SqlRow,
   SqlValue,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { InteractionBucket, PerfProfile } from './profile'
 
 export type { CustomFieldDraft, PerfSeedDatabase, PerfSeedDb, PerfTier, SeedScope, SqlRow, SqlValue }

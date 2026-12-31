@@ -18,7 +18,7 @@ import {
   seedRecordId as sharedSeedRecordId,
   zipfWeights,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { CUSTOMERS_SUITE } from './state'
 import {
   ACTION_WORDS,

@@ -7,7 +7,7 @@ import {
   isEncryptedPayloadShape,
 } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { createRowEncryptor, type TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
+import { createRowEncryptor, type TableSchemaInfo } from '../../../../kit'
 import { buildBatch, parseAnchorDate } from '../generator'
 import { PERF_PROFILES } from '../profile'
 import { ENCRYPTION_ENTITY_BY_TABLE, MESSAGES_JSONB_COLUMNS, type GeneratorContext } from '../types'

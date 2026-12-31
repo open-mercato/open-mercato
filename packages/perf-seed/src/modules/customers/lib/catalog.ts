@@ -7,7 +7,7 @@ import {
   type PerfManifestBase,
   type PerfTier,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { heavyOwnerCount, planDeal, planEntity } from './generator'
 import { CUSTOMERS_SUITE } from './state'
 import {

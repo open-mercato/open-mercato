@@ -9,7 +9,7 @@ import {
   type PerfSeedDb,
   type SeedScope,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { FIRST_WAREHOUSE_CODE, firstWarehouseId } from './generator'
 import { WMS_UOM_ENTRIES, type WmsPerfProfile } from './profile'
 import { WMS_SEED_TABLES, type WmsManifestCounts } from './types'

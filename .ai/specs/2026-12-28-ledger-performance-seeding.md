@@ -10,7 +10,7 @@ Example seeds are too small and unstable for repeatable load measurements. The f
 
 ## Proposed Solution and Architecture
 
-The module-local CLI delegates to `packages/perf-seed/src/modules/ledger/lib/`, reusing `@open-mercato/shared/lib/perfSeed` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: optional `--link-existing` with `--sales-catalog`; missing usable scoped invoice/order pools fail closed.
+The module-local CLI delegates to `packages/perf-seed/src/modules/ledger/lib/`, reusing `packages/perf-seed/src/kit` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: optional `--link-existing` with `--sales-catalog`; missing usable scoped invoice/order pools fail closed.
 
 Entries balance debit and credit through Money arithmetic. Posting contractor IDs equal the corresponding journal-line snapshot IDs. Existing fiscal-period overlap and base-currency fences remain constraints; this command is for dedicated performance-test scopes.
 

@@ -18,7 +18,7 @@ import {
   writeJsonAtomic,
   writeManifest,
   type SeedStateFile,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { PERF_PROFILE_IDS } from './profile'
 import { emptyManifestCounts, MANIFEST_COUNT_KEYS, type ManifestCounts } from './types'
 

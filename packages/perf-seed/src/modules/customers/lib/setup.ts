@@ -11,7 +11,7 @@ import {
   ENTITY_STATUS_DEFAULTS,
   TEMPERATURE_DEFAULTS,
 } from '@open-mercato/core/modules/customers/lib/dictionaryDefaults'
-import { seedRecordId as sharedSeedRecordId } from '@open-mercato/shared/lib/perfSeed'
+import { seedRecordId as sharedSeedRecordId } from '../../../kit'
 import { TAG_COLORS, TAG_KINDS, TAG_WORDS, type PerfProfile } from './profile'
 import type { AppearanceRef, PipelineRef, SeedDictionaries, SeedScope } from './types'
 

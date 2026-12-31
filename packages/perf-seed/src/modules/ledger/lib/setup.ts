@@ -10,7 +10,7 @@ import {
   type SeedScope,
   type SqlRow,
   type TableSchemaInfo,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type { LedgerNormalBalance } from '@open-mercato/ledger/modules/ledger/data/entities'
 import { DEFAULT_CHART_OF_ACCOUNTS_PL } from '@open-mercato/ledger/modules/ledger/lib/defaultChartOfAccounts'
 import { monthRanges } from '@open-mercato/ledger/modules/ledger/lib/fiscalPeriodRanges'

@@ -1,8 +1,8 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
-import { parseBooleanToken } from '../boolean'
-import { parseModuleCliOptions } from '../cli/parseModuleCliOptions'
+import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleCliOptions'
 import { PERF_TIERS, type PerfTier } from './types'
 
 export const DEFAULT_PERF_SEED = 42

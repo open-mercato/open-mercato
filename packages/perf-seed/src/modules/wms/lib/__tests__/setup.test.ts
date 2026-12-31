@@ -1,5 +1,5 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
-import type { PerfSeedDatabase } from '@open-mercato/shared/lib/perfSeed'
+import type { PerfSeedDatabase } from '../../../../kit'
 import { WMS_PERF_PROFILE_DEFS } from '../profile'
 import {
   checkWmsScopeAndCollisionGuards,

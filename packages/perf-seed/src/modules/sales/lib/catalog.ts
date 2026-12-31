@@ -4,7 +4,7 @@ import {
   computeManifestChecksum,
   createRng,
   type Rng,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import {
   buildOrderBatch,
   formatAnchorDate,

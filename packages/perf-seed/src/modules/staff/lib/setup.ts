@@ -6,7 +6,7 @@ import { CustomFieldEntityConfig } from '@open-mercato/core/modules/entities/dat
 import { ensureCustomFieldDefinitions } from '@open-mercato/core/modules/entities/lib/field-definitions'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { multiplyMoney, restoreMoney, serializeMoney } from '@open-mercato/shared/lib/money'
-import { seedRecordId, type SeedScope, type SqlRow } from '@open-mercato/shared/lib/perfSeed'
+import { seedRecordId, type SeedScope, type SqlRow } from '../../../kit'
 import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import { StaffSupportRoutingRule } from '@open-mercato/core/modules/staff/data/entities'
 import {

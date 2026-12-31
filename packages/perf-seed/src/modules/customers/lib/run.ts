@@ -6,7 +6,7 @@ import {
   SEED_PERF_EXIT,
   parseAnchorDate,
   resolvePerfEncryptionService,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
 import { buildCatalog, buildManifest } from './catalog'

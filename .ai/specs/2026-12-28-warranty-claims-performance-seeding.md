@@ -10,7 +10,7 @@ Example seeds are too small and unstable for repeatable load measurements. The f
 
 ## Proposed Solution and Architecture
 
-The module-local CLI delegates to `packages/perf-seed/src/modules/warranty_claims/lib/`, reusing `@open-mercato/shared/lib/perfSeed` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: optional `--link-existing`, `--sales-catalog` and `--customers-catalog`; upstream rows remain scoped and read-only.
+The module-local CLI delegates to `packages/perf-seed/src/modules/warranty_claims/lib/`, reusing `packages/perf-seed/src/kit` for seeded PRNG/UUIDv5, scope validation, advisory locks, row encryption, insert batches, checkpoints and artifacts. No application request, worker or business-command path is replaced. Linking mode: optional `--link-existing`, `--sales-catalog` and `--customers-catalog`; upstream rows remain scoped and read-only.
 
 Linked orders retain their owning customer. Each usable real order line binds at most once and only when its available quantity permits an integer claim. Every currency used by a database-writing run resolves through scoped resolveCurrency before setup; precision enters the resume checksum. Zero- and three-decimal currencies retain their actual rounding rules.
 

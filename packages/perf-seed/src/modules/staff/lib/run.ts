@@ -38,7 +38,7 @@ import {
   type SeedPerfExitCode,
   type SeedScope,
   type SqlRow,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { E } from '@open-mercato/core/generated/entities.ids.generated'
 import { buildStaffCatalog, buildStaffManifest } from './catalog'
 import {

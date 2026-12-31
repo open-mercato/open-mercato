@@ -4,7 +4,7 @@ import {
   type ParseOptionsResult as SharedParseOptionsResult,
   type SeedPerfOptions as SharedSeedPerfOptions,
   type SeedPerfOptionsConfig,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import { PERF_PROFILE_IDS, RETIRED_PERF_PROFILE_IDS, type PerfProfileId } from './profile'
 
 export const CATALOG_PERF_OPTIONS_CONFIG: SeedPerfOptionsConfig<PerfProfileId> = {

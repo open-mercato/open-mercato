@@ -2,7 +2,7 @@ import {
   buildManifestBase,
   formatAnchorDate,
   seedRecordId,
-} from '@open-mercato/shared/lib/perfSeed'
+} from '../../../kit'
 import type {
   StaffLeaveRequestStatus,
   StaffTimeProjectStatus,
