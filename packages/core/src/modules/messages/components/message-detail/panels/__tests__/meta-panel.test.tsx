@@ -112,7 +112,9 @@ describe('MessageDetailMetaSection failed delivery pluralization', () => {
     [4, 'Nie dostarczono na 4 adresy', 'Wysłać ponownie na 4 adresy?'],
     [5, 'Nie dostarczono na 5 adresów', 'Wysłać ponownie na 5 adresów?'],
     [12, 'Nie dostarczono na 12 adresów', 'Wysłać ponownie na 12 adresów?'],
+    [21, 'Nie dostarczono na 21 adresów', 'Wysłać ponownie na 21 adresów?'],
     [22, 'Nie dostarczono na 22 adresy', 'Wysłać ponownie na 22 adresy?'],
+    [24, 'Nie dostarczono na 24 adresy', 'Wysłać ponownie na 24 adresy?'],
   ])('uses Polish plural forms for %d failed recipient(s)', async (count, expectedAlert, expectedConfirmTitle) => {
     renderMetaSection('pl', count)
 
@@ -151,15 +153,35 @@ describe('MessageDetailMetaSection failed delivery pluralization', () => {
     },
   )
 
-  it('falls back to English singular/plural when dictionary keys are absent', async () => {
-    renderMetaSection('en', 1, {})
+  it.each([
+    [1, 'Not delivered to 1 address', 'Resend to 1 address?'],
+    [2, 'Not delivered to 2 addresses', 'Resend to 2 addresses?'],
+  ])('falls back to English singular/plural when dictionary keys are absent (%d)', async (count, expectedAlert, expectedConfirmTitle) => {
+    renderMetaSection('en', count, {})
 
-    expect(screen.getByText('Not delivered to 1 address')).toBeInTheDocument()
+    expect(screen.getByText(expectedAlert)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Resend to failed' }))
 
     await waitFor(() => {
       expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({
-        title: 'Resend to 1 address?',
+        title: expectedConfirmTitle,
+      }))
+    })
+  })
+
+  it('falls back to .other when a locale dictionary omits .few', async () => {
+    renderMetaSection('pl', 2, {
+      'messages.actions.resendFailed': 'Wyślij ponownie do nieudanych',
+      'messages.detail.failedAddresses.other': 'Nie dostarczono na {count} adresów (fallback)',
+      'messages.detail.resendFailed.confirmTitle.other': 'Wysłać ponownie na {count} adresów? (fallback)',
+    })
+
+    expect(screen.getByText('Nie dostarczono na 2 adresów (fallback)')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Wyślij ponownie do nieudanych' }))
+
+    await waitFor(() => {
+      expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Wysłać ponownie na 2 adresów? (fallback)',
       }))
     })
   })
