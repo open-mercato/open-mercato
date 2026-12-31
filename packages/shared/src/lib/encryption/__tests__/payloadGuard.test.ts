@@ -454,6 +454,34 @@ describe('Encrypted payload request guard (#14953)', () => {
         body: epilogueMultipart,
       })
       await expect(inspectRequestForEncryptedPayload(epilogueReq, 'POST')).resolves.toBe(true)
+
+      // 7. Boundary followed by streamed spaces must not stall or buffer O(N^2)
+      let chunksSent = 0
+      const lwspStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (chunksSent === 0) {
+            chunksSent += 1
+            controller.enqueue(new TextEncoder().encode('--x' + ' '.repeat(16_384)))
+            return
+          }
+          if (chunksSent < 16) {
+            chunksSent += 1
+            controller.enqueue(new TextEncoder().encode(' '.repeat(16_384)))
+            return
+          }
+          controller.enqueue(new TextEncoder().encode(v1Envelope))
+          controller.close()
+        },
+      })
+      const lwspReq = new Request('http://localhost/api/attachments', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=x' },
+        body: lwspStream,
+        duplex: 'half',
+      } as RequestInit)
+      const t0 = Date.now()
+      await expect(inspectRequestForEncryptedPayload(lwspReq, 'POST')).resolves.toBe(true)
+      expect(Date.now() - t0).toBeLessThan(1000)
     })
   })
 })

@@ -639,17 +639,6 @@ function findMultipartBoundary(
       searchFrom = idx + 1
       continue
     }
-    // Optional linear whitespace (SP/HTAB) before CRLF per RFC 2046 §5.1.1
-    if (ch0 === ' ' || ch0 === '\t') {
-      let wsEnd = afterIdx
-      while (wsEnd < buf.length && (buf[wsEnd] === ' ' || buf[wsEnd] === '\t')) wsEnd += 1
-      if (wsEnd >= buf.length) return finalChunk ? { index: idx, endIndex: wsEnd, isClosing: false } : 'need-more'
-      if (buf[wsEnd] === '\n') return { index: idx, endIndex: wsEnd + 1, isClosing: false }
-      if (buf[wsEnd] === '\r') {
-        if (wsEnd + 1 >= buf.length) return finalChunk ? { index: idx, endIndex: wsEnd + 1, isClosing: false } : 'need-more'
-        if (buf[wsEnd + 1] === '\n') return { index: idx, endIndex: wsEnd + 2, isClosing: false }
-      }
-    }
     searchFrom = idx + 1
   }
   return null
