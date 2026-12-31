@@ -144,8 +144,8 @@ describe('relationship terms', () => {
 
   it('compile own + team through the owner team membership in staff', () => {
     expect(render(decideRelationship(DEAL, access({ team: true })))).toEqual({
-      sql: '("root"."owner_user_id" = $1 or exists (select 1 from "staff_team_members" as "__ra_0" where "__ra_0"."user_id" = "root"."owner_user_id" and "__ra_0"."tenant_id" = $2 and "__ra_0"."deleted_at" is null and "__ra_0"."team_id" is not null and exists (select 1 from "staff_team_members" as "__ra_1" where "__ra_1"."team_id" = "__ra_0"."team_id" and "__ra_1"."user_id" = $3 and "__ra_1"."tenant_id" = $4 and "__ra_1"."deleted_at" is null)))',
-      params: [ME, TENANT, ME, TENANT],
+      sql: '("root"."owner_user_id" = $1 or exists (select 1 from "staff_team_members" as "__ra_0" where "__ra_0"."user_id" = "root"."owner_user_id" and "__ra_0"."tenant_id" = $2 and "__ra_0"."deleted_at" is null and "__ra_0"."is_active" = $3 and "__ra_0"."team_id" is not null and exists (select 1 from "staff_team_members" as "__ra_1" where "__ra_1"."team_id" = "__ra_0"."team_id" and "__ra_1"."user_id" = $4 and "__ra_1"."tenant_id" = $5 and "__ra_1"."deleted_at" is null and "__ra_1"."is_active" = $6)))',
+      params: [ME, TENANT, true, ME, TENANT, true],
     })
   })
 
@@ -183,8 +183,8 @@ describe('relationship terms', () => {
       team: { kind: 'record_team', column: 'team_id' },
     }))
     expect(render(decideRelationship(DEAL, access({ team: true }), { registry }))).toEqual({
-      sql: '("root"."assignee_user_id" = $1 or exists (select 1 from "staff_team_members" as "__ra_0" where "__ra_0"."team_id" = "root"."team_id" and "__ra_0"."user_id" = $2 and "__ra_0"."tenant_id" = $3 and "__ra_0"."deleted_at" is null))',
-      params: [ME, ME, TENANT],
+      sql: '("root"."assignee_user_id" = $1 or exists (select 1 from "staff_team_members" as "__ra_0" where "__ra_0"."team_id" = "root"."team_id" and "__ra_0"."user_id" = $2 and "__ra_0"."tenant_id" = $3 and "__ra_0"."deleted_at" is null and "__ra_0"."is_active" = $4))',
+      params: [ME, ME, TENANT, true],
     })
   })
 

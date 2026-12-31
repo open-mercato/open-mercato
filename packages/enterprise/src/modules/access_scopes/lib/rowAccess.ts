@@ -123,13 +123,17 @@ function liveTenantRows(tenantId: string): RowAccessTerm[] {
   return [{ op: 'eq', column: 'tenant_id', value: tenantId }, { op: 'isNull', column: 'deleted_at' }]
 }
 
+function activeStaffRows(tenantId: string): RowAccessTerm[] {
+  return [...liveTenantRows(tenantId), { op: 'eq', column: 'is_active', value: true }]
+}
+
 function principalTeamMembership(staffTable: string, userId: string, tenantId: string, teamColumn: string): RowAccessTerm {
   return {
     op: 'exists',
     table: staffTable,
     joinColumn: 'team_id',
     parentColumn: assertAccessIdentifier(teamColumn),
-    where: [{ op: 'eq', column: 'user_id', value: userId }, ...liveTenantRows(tenantId)],
+    where: [{ op: 'eq', column: 'user_id', value: userId }, ...activeStaffRows(tenantId)],
   }
 }
 
@@ -226,7 +230,7 @@ export function buildTeamTerms(
       joinColumn: 'user_id',
       parentColumn: column,
       where: [
-        ...liveTenantRows(access.tenantId),
+        ...activeStaffRows(access.tenantId),
         { op: 'isNull', column: 'team_id', negate: true },
         principalTeamMembership(staffTable, userId, access.tenantId, 'team_id'),
       ],

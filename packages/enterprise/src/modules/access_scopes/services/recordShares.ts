@@ -148,6 +148,7 @@ export function createRecordShareEnvironment(container: AwilixContainer, auth: A
           .where('user_id', '=', userId)
           .where('tenant_id', '=', tenantId)
           .where('deleted_at', 'is', null)
+          .where('is_active', '=', true)
           .where('team_id', 'is not', null)
           .execute()
         for (const teamId of readIdColumn(rows, 'team_id')) grantees.push({ granteeKind: 'team', granteeId: teamId })
