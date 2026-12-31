@@ -24,7 +24,7 @@ test('failed and cancelled operation summaries stay distinct from success on nar
   await login(page, 'admin')
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/backend/customers/deals')
-  const failedSummary = page.getByRole('button', { name: '1 operations failed', exact: true })
+  const failedSummary = page.getByRole('button', { name: '1 operation failed', exact: true })
   await expect(failedSummary).toBeVisible()
   await failedSummary.click()
   await expect(page.getByText('The operation was refused', { exact: true })).toBeVisible()

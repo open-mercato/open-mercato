@@ -1,7 +1,11 @@
 /** @jest-environment jsdom */
 
+import * as fs from 'node:fs'
+import * as path from 'node:path'
 import * as React from 'react'
 import { fireEvent, render, waitFor, within } from '@testing-library/react'
+import { I18nProvider, useT, type Dict } from '@open-mercato/shared/lib/i18n/context'
+import type { Locale } from '@open-mercato/shared/lib/i18n/config'
 
 import type { ProgressJobDto, UseProgressPollResult } from '../useProgressPoll'
 
@@ -113,7 +117,7 @@ describe('ProgressTopBar progress.view gating', () => {
       recentlyCompleted: [{ ...activeJob, status: 'failed', errorMessage: 'Operation refused' }],
     }))
     const { getByRole, queryByRole } = render(<ProgressTopBar t={translate} />)
-    expect(getByRole('button', { name: '{count} operations failed' })).toBeVisible()
+    expect(getByRole('button', { name: '{count} operation failed' })).toBeVisible()
     expect(queryByRole('button', { name: '{count} operations completed' })).toBeNull()
   })
 
@@ -169,5 +173,102 @@ describe('ProgressTopBar cancellation', () => {
     fireEvent.click(cancel)
     await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
     expect(mockApiCall).toHaveBeenCalledWith('/api/progress/jobs/job-1', { method: 'DELETE' })
+  })
+})
+
+function loadProgressDict(locale: Locale): Dict {
+  const filePath = path.resolve(
+    __dirname,
+    `../../../../../core/src/modules/progress/i18n/${locale}.json`,
+  )
+  return JSON.parse(fs.readFileSync(filePath, 'utf8')) as Dict
+}
+
+function makeFailedJobs(count: number): ProgressJobDto[] {
+  return Array.from({ length: count }, (_, index) => ({
+    ...activeJob,
+    id: `failed-job-${index + 1}`,
+    name: `Failed operation ${index + 1}`,
+    status: 'failed',
+    errorMessage: 'Operation refused',
+  }))
+}
+
+function ProgressTopBarWithI18n({ locale }: { locale?: string }) {
+  const t = useT()
+  return <ProgressTopBar t={t} locale={locale} />
+}
+
+describe('ProgressTopBar failed operation pluralization', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    mockUseProgress.mockReset()
+    mockUseBackendChrome.mockReset()
+    mockUseBackendChrome.mockReturnValue({ payload: { grantedFeatures: ['progress.view'] } })
+  })
+
+  afterEach(() => {
+    localStorage.clear()
+  })
+
+  it.each([
+    [1, '1 operacja zakończona niepowodzeniem'],
+    [2, '2 operacje zakończone niepowodzeniem'],
+    [3, '3 operacje zakończone niepowodzeniem'],
+    [4, '4 operacje zakończone niepowodzeniem'],
+    [5, '5 operacji zakończonych niepowodzeniem'],
+    [12, '12 operacji zakończonych niepowodzeniem'],
+    [13, '13 operacji zakończonych niepowodzeniem'],
+    [14, '14 operacji zakończonych niepowodzeniem'],
+    [22, '22 operacje zakończone niepowodzeniem'],
+  ])('renders Polish plural form for %i failed operations', (count, expectedLabel) => {
+    const dict = loadProgressDict('pl')
+    mockUseProgress.mockReturnValue(progressResult({
+      activeJobs: [],
+      recentlyCompleted: makeFailedJobs(count),
+    }))
+    const { getByRole } = render(
+      <I18nProvider locale="pl" dict={dict}>
+        <ProgressTopBarWithI18n />
+      </I18nProvider>,
+    )
+    expect(getByRole('button', { name: expectedLabel })).toBeVisible()
+  })
+
+  it.each([
+    ['en' as Locale, 1, '1 operation failed'],
+    ['en' as Locale, 2, '2 operations failed'],
+    ['de' as Locale, 1, '1 Vorgang fehlgeschlagen'],
+    ['de' as Locale, 2, '2 Vorgänge fehlgeschlagen'],
+    ['es' as Locale, 1, '1 operación fallida'],
+    ['es' as Locale, 2, '2 operaciones fallidas'],
+    ['ko' as Locale, 1, '작업 1개 실패'],
+    ['ko' as Locale, 2, '작업 2개 실패'],
+  ])('renders %s plural form for %i failed operations', (locale, count, expectedLabel) => {
+    const dict = loadProgressDict(locale)
+    mockUseProgress.mockReturnValue(progressResult({
+      activeJobs: [],
+      recentlyCompleted: makeFailedJobs(count),
+    }))
+    const { getByRole } = render(
+      <I18nProvider locale={locale} dict={dict}>
+        <ProgressTopBarWithI18n />
+      </I18nProvider>,
+    )
+    expect(getByRole('button', { name: expectedLabel })).toBeVisible()
+  })
+
+  it('falls back safely when given an invalid locale tag', () => {
+    const dict = loadProgressDict('en')
+    mockUseProgress.mockReturnValue(progressResult({
+      activeJobs: [],
+      recentlyCompleted: makeFailedJobs(1),
+    }))
+    const { getByRole } = render(
+      <I18nProvider locale="en" dict={dict}>
+        <ProgressTopBarWithI18n locale="invalid_locale_tag!!!" />
+      </I18nProvider>,
+    )
+    expect(getByRole('button', { name: '1 operation failed' })).toBeVisible()
   })
 })
