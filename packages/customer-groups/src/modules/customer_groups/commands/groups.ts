@@ -300,11 +300,15 @@ function changedGroup(translate: Translate) {
   return conflict(translate('customer_groups.errors.groupUndoConflict', 'This customer group changed after the recorded action.'))
 }
 
-function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, unknown>, GroupWriteResult>, 'id'> {
+function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, unknown>, GroupWriteResult>, 'id' | 'replayAuthorization'> {
   return {
     atomicWrite: true,
     atomicReplay: true,
-    authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage'),
+    authorizeReplay: ({ ctx, logEntry }) => assertCustomerGroupReplayFeature(ctx, 'customer_groups.groups.manage', {
+      tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: logEntry.organizationId ?? null,
+      tenantWide: !logEntry.organizationId,
+    }),
     async execute(raw, ctx) {
       const em = writeManager(ctx)
       const { tenantId } = scopeFromContext(ctx)
@@ -491,9 +495,21 @@ function groupCommand(operation: Operation): Omit<CommandHandler<Record<string, 
   }
 }
 
-export const createCustomerGroup = { id: 'customer_groups.groups.create', ...groupCommand('create') }
-export const updateCustomerGroup = { id: 'customer_groups.groups.update', ...groupCommand('update') }
-export const deleteCustomerGroup = { id: 'customer_groups.groups.delete', ...groupCommand('delete') }
+export const createCustomerGroup: CommandHandler<Record<string, unknown>, GroupWriteResult> = {
+  id: 'customer_groups.groups.create',
+  replayAuthorization: { features: ['customer_groups.groups.manage'] },
+  ...groupCommand('create'),
+}
+export const updateCustomerGroup: CommandHandler<Record<string, unknown>, GroupWriteResult> = {
+  id: 'customer_groups.groups.update',
+  replayAuthorization: { features: ['customer_groups.groups.manage'] },
+  ...groupCommand('update'),
+}
+export const deleteCustomerGroup: CommandHandler<Record<string, unknown>, GroupWriteResult> = {
+  id: 'customer_groups.groups.delete',
+  replayAuthorization: { features: ['customer_groups.groups.manage'] },
+  ...groupCommand('delete'),
+}
 
 registerCommand(createCustomerGroup)
 registerCommand(updateCustomerGroup)

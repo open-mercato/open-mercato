@@ -5,7 +5,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { assertDatabaseWriteAllowed, resolveDatabaseWriteTarget, collectRemoteDatabaseFlags } from '../database-write-guard.mjs'
+import { assertDatabaseWriteAllowed, resolveDatabaseWriteTarget, collectRemoteDatabaseFlags, resolveComposeDatabaseAllowArg } from '../database-write-guard.mjs'
 const pg = createRequire(import.meta.url)('pg')
 const options = (url) => ({ projectDir: '/missing-fixture', env: { DATABASE_URL: url }, loadModule: () => pg })
 
@@ -141,4 +141,35 @@ test('the starter fills a fresh-install key after its preflight and hands it to 
     assert.ok(commands.length >= 2)
     assert.ok(commands.every(key => key === 'filled-key'))
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('resolveComposeDatabaseAllowArg authorizes only the exact bundled Compose host and port', async () => {
+  const bundled = options('postgres://postgres:postgres@mercato-postgres-local:5432/open-mercato')
+  const allowArg = resolveComposeDatabaseAllowArg({ ...bundled, expectedHost: 'mercato-postgres-local' })
+  assert.equal(allowArg, '--allow-remote-database=mercato-postgres-local:5432/open-mercato')
+  const accepted = await assertDatabaseWriteAllowed({ ...bundled, argv: [allowArg], input: {}, output: {} })
+  assert.equal(accepted.target, 'mercato-postgres-local:5432/open-mercato')
+
+  const customEnv = options('postgres://postgres:postgres@MERCATO-POSTGRES-DEV2:5432/my%20db')
+  assert.equal(
+    resolveComposeDatabaseAllowArg({ ...customEnv, expectedHost: 'mercato-postgres-dev2' }),
+    '--allow-remote-database=mercato-postgres-dev2:5432/my%20db',
+  )
+
+  const standalone = options('postgres://postgres:postgres@postgres:5432/open-mercato')
+  assert.equal(
+    resolveComposeDatabaseAllowArg({ ...standalone, expectedHost: 'postgres' }),
+    '--allow-remote-database=postgres:5432/open-mercato',
+  )
+
+  // External host, wrong port, query/env host override, loopback, and invalid host inputs must fail closed (null).
+  assert.equal(resolveComposeDatabaseAllowArg({ ...options('postgres://u:p@rds.example.com:5432/open-mercato'), expectedHost: 'mercato-postgres-local' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ ...options('postgres://u:p@mercato-postgres-local:5433/open-mercato'), expectedHost: 'mercato-postgres-local' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ ...options('postgres://u:p@mercato-postgres-local:5432/open-mercato?host=evil.example'), expectedHost: 'mercato-postgres-local' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ projectDir: '/missing-fixture', env: { DATABASE_URL: 'postgres:///open-mercato', PGHOST: 'evil.example' }, loadModule: () => pg, expectedHost: 'mercato-postgres-local' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ ...options('postgres://u:p@localhost:5432/open-mercato'), expectedHost: 'localhost' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ ...bundled, expectedHost: '' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ ...bundled, expectedHost: 'mercato-postgres-local;echo' }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ ...bundled, expectedHost: 'mercato-postgres-local', expectedPort: 0 }), null)
+  assert.equal(resolveComposeDatabaseAllowArg({ projectDir: '/missing-fixture', env: {}, loadModule: () => pg, expectedHost: 'mercato-postgres-local' }), null)
 })

@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
-import { Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
+import { LoginToken, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
 import { createAuthPrivacyHandler } from '../privacy'
 
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
@@ -31,7 +31,7 @@ describeWithPostgres('privacy root locking against PostgreSQL', () => {
       dbName: 'privacy_erase_test',
       user: 'privacy_erase_test',
       password: 'privacy_erase_test',
-      entities: [ApiKey, Role, RoleAcl, Session, User, UserAcl, UserRole],
+      entities: [ApiKey, LoginToken, Role, RoleAcl, Session, User, UserAcl, UserRole],
     })
     await orm.schema.create()
   }, 120_000)
@@ -48,7 +48,19 @@ describeWithPostgres('privacy root locking against PostgreSQL', () => {
     const owners = ['first', 'second'].map((name) =>
       setup.create(User, { ...scope, email: `${name}@example.test` }),
     )
-    for (const owner of owners) setup.create(UserRole, { role, user: owner })
+    for (const owner of owners) {
+      setup.create(UserRole, { role, user: owner })
+      setup.create(LoginToken, {
+        user: owner,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        token: randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, ''),
+        expiresAt: new Date(Date.now() + 60_000),
+        usedAt: null,
+        embedded: false,
+        createdAt: new Date(),
+      })
+    }
     await setup.flush()
 
     const gate = orm.em.fork()
@@ -84,6 +96,7 @@ describeWithPostgres('privacy root locking against PostgreSQL', () => {
         expect.objectContaining({ reason: 'protected_role_floor' }),
       ])
       expect(await observer.count(User, { tenantId: scope.tenantId, isConfirmed: true })).toBe(1)
+      expect(await observer.count(LoginToken, { tenantId: scope.tenantId })).toBe(1)
     } finally {
       if (gate.isInTransaction()) await gate.rollback()
       await Promise.allSettled(contenders)

@@ -19,7 +19,7 @@ import { RowActions } from '@open-mercato/ui/backend/RowActions'
 import { JsonDisplay } from '@open-mercato/ui/backend/JsonDisplay'
 import { LoadingMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
-import { updateCrud } from '@open-mercato/ui/backend/utils/crud'
+import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -72,6 +72,8 @@ export type AssertionRow = {
   enabled: boolean
   /** True when the row was inherited from a wildcard (`appliesTo = *`) query. */
   wildcard: boolean
+  /** True when an active tenant-wide (`appliesTo = *`) `gate` assertion with the same key prevents disabling this rule. */
+  protectedByWildcardGate?: boolean
   updatedAt: string | null
 }
 
@@ -104,7 +106,11 @@ function readString(record: Record<string, unknown>, ...keys: string[]): string 
   return ''
 }
 
-function mapAssertion(item: Record<string, unknown>, wildcard: boolean): AssertionRow | null {
+function mapAssertion(
+  item: Record<string, unknown>,
+  wildcard: boolean,
+  fallbackAppliesTo: string = '*',
+): AssertionRow | null {
   const id = readString(item, 'id')
   if (!id) return null
   const type = readString(item, 'type') === 'llm_judge' ? 'llm_judge' : 'deterministic'
@@ -123,12 +129,127 @@ function mapAssertion(item: Record<string, unknown>, wildcard: boolean): Asserti
     config,
     title: readString(item, 'title'),
     description: typeof descriptionRaw === 'string' ? descriptionRaw : null,
-    appliesTo: readString(item, 'applies_to', 'appliesTo') || '*',
+    appliesTo: readString(item, 'applies_to', 'appliesTo') || (wildcard ? '*' : fallbackAppliesTo),
     type,
     severity,
     enabled: enabledRaw === undefined ? true : Boolean(enabledRaw),
     wildcard,
+    protectedByWildcardGate: false,
     updatedAt: readString(item, 'updated_at', 'updatedAt') || null,
+  }
+}
+
+/**
+ * Merges agent-scoped assertions (`appliesTo = agentId`) with inherited
+ * wildcard assertions (`appliesTo = *`). An agent-scoped shadow override wins
+ * over a wildcard row sharing the same `key` so duplicate rows are never
+ * rendered, while `protectedByWildcardGate` preserves the backend invariant
+ * from `resolveEffectiveAssertions`: an active `'*'` `gate` cannot be disabled
+ * by an agent-scoped shadow.
+ */
+export function mergeAgentAssertions(
+  ownRows: ReadonlyArray<AssertionRow>,
+  wildcardRows: ReadonlyArray<AssertionRow>,
+): AssertionRow[] {
+  const activeWildcardGates = new Map<string, AssertionRow>()
+  for (const row of wildcardRows) {
+    if (row.enabled && row.severity === 'gate' && row.key) {
+      activeWildcardGates.set(row.key, row)
+    }
+  }
+
+  const byKey = new Map<string, AssertionRow>()
+  for (const row of ownRows) {
+    const dedupeKey = row.key || row.id
+    if (byKey.has(dedupeKey)) continue
+    const activeWildcardGate = row.key ? activeWildcardGates.get(row.key) : undefined
+    // Mirror `resolveEffectiveAssertions`: an agent-scoped shadow cannot disable
+    // or weaken an active wildcard `gate`, so display the enforced wildcard gate
+    // rather than an inactive/weakened shadow row.
+    if (activeWildcardGate && (!row.enabled || row.severity !== 'gate')) {
+      byKey.set(dedupeKey, {
+        ...activeWildcardGate,
+        wildcard: true,
+        protectedByWildcardGate: true,
+      })
+      continue
+    }
+    byKey.set(dedupeKey, {
+      ...row,
+      wildcard: false,
+      protectedByWildcardGate: Boolean(activeWildcardGate),
+    })
+  }
+  for (const row of wildcardRows) {
+    const dedupeKey = row.key || row.id
+    if (byKey.has(dedupeKey)) continue
+    byKey.set(dedupeKey, {
+      ...row,
+      wildcard: true,
+      protectedByWildcardGate: Boolean(row.key && activeWildcardGates.has(row.key)),
+    })
+  }
+  return Array.from(byKey.values())
+}
+
+export function isAssertionProtectedFromDisable(row: AssertionRow): boolean {
+  return Boolean(
+    row.enabled &&
+    (row.protectedByWildcardGate || (row.wildcard && row.severity === 'gate')),
+  )
+}
+
+export function canToggleAssertion(row: AssertionRow, next: boolean): boolean {
+  if (!next && isAssertionProtectedFromDisable(row)) return false
+  return true
+}
+
+export type AssertionToggleAction =
+  | { kind: 'blocked' }
+  | { kind: 'create_shadow'; body: Record<string, unknown> }
+  | { kind: 'update'; id: string; updatedAt: string | null; body: Record<string, unknown> }
+
+export function buildAssertionToggleAction(
+  row: AssertionRow,
+  next: boolean,
+  agentId: string,
+): AssertionToggleAction {
+  if (!canToggleAssertion(row, next)) {
+    return { kind: 'blocked' }
+  }
+  const config = Object.keys(row.config).length ? row.config : undefined
+  if (row.wildcard || row.appliesTo === '*') {
+    return {
+      kind: 'create_shadow',
+      body: {
+        key: row.key,
+        scorerKey: row.scorerKey,
+        title: row.title || row.key,
+        description: row.description ?? undefined,
+        appliesTo: agentId,
+        type: row.type,
+        severity: row.severity,
+        enabled: next,
+        config,
+      },
+    }
+  }
+  return {
+    kind: 'update',
+    id: row.id,
+    updatedAt: row.updatedAt,
+    body: {
+      id: row.id,
+      key: row.key,
+      scorerKey: row.scorerKey,
+      title: row.title || row.key,
+      description: row.description ?? undefined,
+      appliesTo: row.appliesTo,
+      type: row.type,
+      severity: row.severity,
+      enabled: next,
+      config,
+    },
   }
 }
 
@@ -205,17 +326,13 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       ),
     ])
     if (own.status === 403 || wild.status === 403) return { forbidden: true, rows: [] as AssertionRow[] }
-    const byId = new Map<string, AssertionRow>()
-    for (const item of Array.isArray(own.result?.items) ? own.result.items : []) {
-      const row = mapAssertion(item, false)
-      if (row) byId.set(row.id, row)
-    }
-    for (const item of Array.isArray(wild.result?.items) ? wild.result.items : []) {
-      const row = mapAssertion(item, true)
-      // A row already present from the agent-scoped query wins (it is not wildcard).
-      if (row && !byId.has(row.id)) byId.set(row.id, row)
-    }
-    return { forbidden: false, rows: Array.from(byId.values()) }
+    const ownRows = (Array.isArray(own.result?.items) ? own.result.items : [])
+      .map((item) => mapAssertion(item, false, agentId))
+      .filter((row): row is AssertionRow => row !== null)
+    const wildcardRows = (Array.isArray(wild.result?.items) ? wild.result.items : [])
+      .map((item) => mapAssertion(item, true, '*'))
+      .filter((row): row is AssertionRow => row !== null)
+    return { forbidden: false, rows: mergeAgentAssertions(ownRows, wildcardRows) }
   }, [agentId])
 
   const loadCases = React.useCallback(async () => {
@@ -333,25 +450,27 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
   })
 
   const toggleAssertion = React.useCallback(async (row: AssertionRow, next: boolean) => {
+    const action = buildAssertionToggleAction(row, next, agentId)
+    if (action.kind === 'blocked') {
+      flash(
+        t(
+          'agent_orchestrator.evalAssertions.flash.wildcardGateProtected',
+          'Global gate assertions cannot be disabled for a single agent.',
+        ),
+        'warning',
+      )
+      return
+    }
     setAssertions((prev) => prev.map((item) => (item.id === row.id ? { ...item, enabled: next } : item)))
     try {
       await runMutation({
         operation: () =>
-          withScopedApiRequestHeaders(
-            buildOptimisticLockHeader(row.updatedAt),
-            () => updateCrud('agent_orchestrator/eval-assertions', {
-              id: row.id,
-              key: row.key,
-              scorerKey: row.scorerKey,
-              title: row.title,
-              description: row.description ?? undefined,
-              appliesTo: row.appliesTo,
-              type: row.type,
-              severity: row.severity,
-              enabled: next,
-              config: Object.keys(row.config).length ? row.config : undefined,
-            }),
-          ),
+          action.kind === 'create_shadow'
+            ? createCrud('agent_orchestrator/eval-assertions', action.body)
+            : withScopedApiRequestHeaders(
+                buildOptimisticLockHeader(action.updatedAt),
+                () => updateCrud('agent_orchestrator/eval-assertions', action.body),
+              ),
         context: { retryLastMutation },
       })
       const result = await loadAssertions()
@@ -361,7 +480,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       if (surfaceRecordConflict(err, t)) return
       flash(t('agent_orchestrator.evalAssertions.flash.toggleError', 'Could not update the assertion'), 'error')
     }
-  }, [runMutation, retryLastMutation, loadAssertions, t])
+  }, [agentId, runMutation, retryLastMutation, loadAssertions, t])
 
   const changeCaseStatus = React.useCallback(async (row: EvalCaseRow, action: 'approve' | 'archive') => {
     try {
@@ -589,6 +708,7 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
             <Accordion type="multiple" className="space-y-2">
               {assertions.map((row) => {
                 const TypeIcon = TYPE_ICON[row.type]
+                const protectedDisable = isAssertionProtectedFromDisable(row)
                 return (
                   <AccordionItem key={row.id} value={row.id}>
                     <div className="flex items-center gap-2 pr-3.5">
@@ -611,6 +731,15 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
                       </AccordionTrigger>
                       <Switch
                         checked={row.enabled}
+                        disabled={protectedDisable}
+                        title={
+                          protectedDisable
+                            ? t(
+                                'agent_orchestrator.evalAssertions.flash.wildcardGateProtected',
+                                'Global gate assertions cannot be disabled for a single agent.',
+                              )
+                            : undefined
+                        }
                         onCheckedChange={(next) => { void toggleAssertion(row, next) }}
                         aria-label={t('agent_orchestrator.evalAssertions.form.enabled')}
                       />

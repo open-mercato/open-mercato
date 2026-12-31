@@ -87,6 +87,11 @@ export const OM_LLM_ATTRIBUTES = {
   inputAttachmentsDigests: 'om.input.attachments.digests',
 } as const
 
+export const OM_EVAL_ATTRIBUTES = {
+  assertionKey: 'om.eval.assertion_key',
+  samples: 'om.eval.samples',
+} as const
+
 /** Call settings a provider can drop with an `unsupported` warning; names match the AI SDK `feature` values. */
 export const IGNORABLE_CALL_SETTINGS = [
   'temperature',

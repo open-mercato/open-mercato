@@ -1,7 +1,8 @@
 /** @jest-environment node */
 import { GET } from '../api/eval-runs/[id]/route'
-import { AgentEvalCase } from '../data/entities'
+import { AgentEvalCase, AgentEvalSetSnapshot } from '../data/entities'
 import { mapEvalCaseRun } from '../components/evalRunTypes'
+import { resetEvalSetSnapshotCaseNameCache } from '../lib/eval/manifest'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -37,6 +38,7 @@ const snapshotFindOne = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
+  resetEvalSetSnapshotCaseNameCache()
   getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: TENANT, orgId: ORG })
   const em = { fork: () => em, findOne: snapshotFindOne }
   createRequestContainer.mockResolvedValue({
@@ -61,6 +63,7 @@ beforeEach(() => {
     caseCount: 2,
     errorCount: 0,
     evalSetVersion: 'release-1',
+    minPassScore: 0.9,
     evalSetSnapshotId: SNAPSHOT_ID,
     manifestHash: 'sha256:abc',
     agentVersion: 'v7',
@@ -82,6 +85,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     expect(response.status).toBe(200)
     const payload = (await response.json()) as { run: Record<string, unknown> }
     expect(payload.run).toMatchObject({
+      min_pass_score: 0.9,
       eval_set_snapshot_id: SNAPSHOT_ID,
       manifest_hash: 'sha256:abc',
       agent_version: 'v7',
@@ -111,6 +115,7 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     })
     const payload = (await response.json()) as { run: Record<string, unknown> }
     expect(payload.run.eval_set).toBeNull()
+    expect(payload.run.min_pass_score).toBeNull()
     expect(payload.run.summary).toEqual({ passed: 1 })
     expect(snapshotFindOne).not.toHaveBeenCalled()
   })
@@ -197,8 +202,180 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     ])
   })
 
-  it('returns eval_case_name null without querying AgentEvalCase for file-backed eval sets (G25)', async () => {
+  it('resolves eval_case_name from frozen snapshot manifest for file-backed eval sets without leaking manifest body (G25)', async () => {
+    const FILE_CASE_NAMED = '66666666-6666-4666-8666-666666666661'
+    const FILE_CASE_BY_KEY = 'case-by-key-slug'
+    const FILE_CASE_UNNAMED = '66666666-6666-4666-8666-666666666662'
+    const FILE_CASE_MISSING = '66666666-6666-4666-8666-666666666663'
+
+    const suiteRunRow = {
+      id: SUITE_RUN_ID,
+      agentDefinitionId: 'deals.health_check',
+      trigger: 'manual',
+      status: 'completed',
+      judgeMayGate: true,
+      repeatCount: 1,
+      caseCount: 4,
+      errorCount: 0,
+      evalSetVersion: 'release-1',
+      minPassScore: 0.9,
+      evalSetSnapshotId: SNAPSHOT_ID,
+      manifestHash: 'sha256:abc',
+      summary: { no_pii: { passed: 4, total: 4 } },
+      createdAt: new Date('2026-10-26T10:00:00.000Z'),
+      updatedAt: new Date('2026-10-26T10:05:00.000Z'),
+    }
+
+    findOneWithDecryption
+      .mockResolvedValueOnce(suiteRunRow)
+      .mockResolvedValueOnce({
+        id: SNAPSHOT_ID,
+        manifest: {
+          format: 'open-mercato.agent-eval-set',
+          formatVersion: 1,
+          agentId: 'deals.health_check',
+          label: 'release-1',
+          source: 'file',
+          assertions: [],
+          cases: [
+            {
+              id: FILE_CASE_NAMED,
+              key: 'refund_window',
+              name: 'Refund within 30 days (file)',
+              input: { secretPrompt: 'DO_NOT_LEAK_MANIFEST_SECRET' },
+              expected: null,
+              assertions: null,
+            },
+            {
+              id: '66666666-6666-4666-8666-666666666699',
+              key: FILE_CASE_BY_KEY,
+              name: 'Matched by key slug',
+              input: {},
+              expected: null,
+              assertions: null,
+            },
+            {
+              id: FILE_CASE_UNNAMED,
+              key: 'unnamed_case',
+              name: '   ',
+              input: {},
+              expected: null,
+              assertions: null,
+            },
+          ],
+        },
+      })
+
+    findWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'cr-file-1',
+        evalCaseId: FILE_CASE_NAMED,
+        agentRunId: 'run-file-1',
+        trialIndex: 0,
+        status: 'passed',
+        passed: true,
+        score: 1,
+        createdAt: new Date('2026-10-26T10:01:00.000Z'),
+      },
+      {
+        id: 'cr-file-2',
+        evalCaseId: FILE_CASE_BY_KEY,
+        agentRunId: 'run-file-2',
+        trialIndex: 0,
+        status: 'passed',
+        passed: true,
+        score: 1,
+        createdAt: new Date('2026-10-26T10:02:00.000Z'),
+      },
+      {
+        id: 'cr-file-3',
+        evalCaseId: FILE_CASE_UNNAMED,
+        agentRunId: 'run-file-3',
+        trialIndex: 0,
+        status: 'passed',
+        passed: true,
+        score: 1,
+        createdAt: new Date('2026-10-26T10:03:00.000Z'),
+      },
+      {
+        id: 'cr-file-4',
+        evalCaseId: FILE_CASE_MISSING,
+        agentRunId: 'run-file-4',
+        trialIndex: 0,
+        status: 'failed',
+        passed: false,
+        score: 0,
+        createdAt: new Date('2026-10-26T10:04:00.000Z'),
+      },
+    ])
+
+    const response = await GET(new Request(`http://localhost/api/agent_orchestrator/eval-runs/${SUITE_RUN_ID}`), {
+      params: Promise.resolve({ id: SUITE_RUN_ID }),
+    })
+    expect(response.status).toBe(200)
+    const payload = (await response.json()) as {
+      run: Record<string, unknown>
+      caseRuns: Array<Record<string, unknown>>
+    }
+    expect(payload.caseRuns.map((row) => ({ id: row.id, eval_case_name: row.eval_case_name }))).toEqual([
+      { id: 'cr-file-1', eval_case_name: 'Refund within 30 days (file)' },
+      { id: 'cr-file-2', eval_case_name: 'Matched by key slug' },
+      { id: 'cr-file-3', eval_case_name: null },
+      { id: 'cr-file-4', eval_case_name: null },
+    ])
+
+    // Must never query AgentEvalCase for file-backed runs, and must load the
+    // frozen snapshot through scoped decryption without leaking the manifest.
+    expect(findWithDecryption).toHaveBeenCalledTimes(1)
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(2)
+    expect(findOneWithDecryption.mock.calls[1]).toEqual([
+      expect.anything(),
+      AgentEvalSetSnapshot,
+      { id: SNAPSHOT_ID, tenantId: TENANT, organizationId: ORG },
+      { fields: ['id', 'manifest'] },
+      { tenantId: TENANT, organizationId: ORG },
+    ])
+    expect(payload.run).not.toHaveProperty('manifest')
+    expect(payload.run.eval_set).not.toHaveProperty('manifest')
+    expect(JSON.stringify(payload)).not.toContain('DO_NOT_LEAK_MANIFEST_SECRET')
+
+    // Subsequent poll of the same immutable file snapshot hits the compact case-name
+    // cache without querying or decrypting AgentEvalSetSnapshot a second time.
+    findOneWithDecryption.mockResolvedValueOnce(suiteRunRow)
+    findWithDecryption.mockResolvedValueOnce([
+      {
+        id: 'cr-file-1',
+        evalCaseId: FILE_CASE_NAMED,
+        agentRunId: 'run-file-1',
+        trialIndex: 0,
+        status: 'passed',
+        passed: true,
+        score: 1,
+        createdAt: new Date('2026-10-26T10:01:00.000Z'),
+      },
+    ])
+    const pollResponse = await GET(new Request(`http://localhost/api/agent_orchestrator/eval-runs/${SUITE_RUN_ID}`), {
+      params: Promise.resolve({ id: SUITE_RUN_ID }),
+    })
+    expect(pollResponse.status).toBe(200)
+    const pollPayload = (await pollResponse.json()) as { caseRuns: Array<Record<string, unknown>> }
+    expect(pollPayload.caseRuns[0].eval_case_name).toBe('Refund within 30 days (file)')
+    expect(findOneWithDecryption).toHaveBeenCalledTimes(3)
+  })
+
+  it('falls back to eval_case_name null when file-backed snapshot row has no manifest (G25)', async () => {
     const FILE_CASE_ID = '66666666-6666-4666-8666-666666666661'
+    findOneWithDecryption
+      .mockResolvedValueOnce({
+        id: SUITE_RUN_ID,
+        agentDefinitionId: 'deals.health_check',
+        trigger: 'manual',
+        status: 'completed',
+        evalSetSnapshotId: SNAPSHOT_ID,
+        summary: {},
+        createdAt: new Date('2026-10-26T10:00:00.000Z'),
+      })
+      .mockResolvedValueOnce(null)
     findWithDecryption.mockResolvedValueOnce([
       {
         id: 'cr-file-1',

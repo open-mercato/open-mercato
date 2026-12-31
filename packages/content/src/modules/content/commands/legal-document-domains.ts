@@ -77,6 +77,11 @@ async function authorizeLegalDocumentDomainReplay({ ctx }: CommandReplayAuthoriz
 
 const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreateInput, { id: string; hostname: string }> = {
   id: 'content.legal_document_domains.create',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: authorizeLegalDocumentDomainReplay,
   async execute(rawInput, ctx) {
     await requirePublicAccessOperator(ctx.container, ctx.auth)
@@ -176,6 +181,11 @@ const createLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainCreate
 
 const updateLegalDocumentDomainCommand: CommandHandler<LegalDocumentDomainUpdateInput, { id: string }> = {
   id: 'content.legal_document_domains.update',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: authorizeLegalDocumentDomainReplay,
   async prepare(rawInput, ctx) {
     await requirePublicAccessOperator(ctx.container, ctx.auth)
@@ -323,6 +333,11 @@ const deleteLegalDocumentDomainCommand: CommandHandler<
   { id: string }
 > = {
   id: 'content.legal_document_domains.delete',
+  replayAuthorization: {
+    requireSuperAdmin: true,
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+  },
   authorizeReplay: authorizeLegalDocumentDomainReplay,
   async prepare(input, ctx) {
     await requirePublicAccessOperator(ctx.container, ctx.auth)

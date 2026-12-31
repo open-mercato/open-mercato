@@ -376,6 +376,77 @@ export async function loadEvalSetSnapshotRef(
   return findSnapshotRef(em, { ...scope, id: snapshotId })
 }
 
+const SNAPSHOT_FILE_CASE_NAMES_CACHE_MAX_ENTRIES = 256
+const snapshotFileCaseNameCache = new Map<string, ReadonlyMap<string, string>>()
+
+function snapshotCaseNameCacheKey(scope: ManifestScope, snapshotId: string): string {
+  return `${scope.tenantId}:${scope.organizationId}:${snapshotId}`
+}
+
+function extractManifestCaseNames(manifest: unknown): Map<string, string> {
+  const caseNameById = new Map<string, string>()
+  const manifestCases =
+    manifest && typeof manifest === 'object' && !Array.isArray(manifest) && Array.isArray((manifest as { cases?: unknown }).cases)
+      ? (manifest as { cases: unknown[] }).cases
+      : []
+  for (const entry of manifestCases) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const record = entry as { id?: unknown; key?: unknown; name?: unknown }
+    if (typeof record.name !== 'string' || !record.name.trim()) continue
+    if (typeof record.key === 'string' && record.key) caseNameById.set(record.key, record.name)
+    if (typeof record.id === 'string' && record.id) caseNameById.set(record.id, record.name)
+  }
+  return caseNameById
+}
+
+export function resetEvalSetSnapshotCaseNameCache(): void {
+  snapshotFileCaseNameCache.clear()
+}
+
+export function evictEvalSetSnapshotCaseNames(
+  snapshots: ReadonlyArray<{ id: string; tenantId: string; organizationId: string }>,
+): void {
+  for (const snapshot of snapshots) {
+    snapshotFileCaseNameCache.delete(snapshotCaseNameCacheKey(snapshot, snapshot.id))
+  }
+}
+
+/**
+ * Loads the immutable `id/key -> name` lookup for a file-backed snapshot manifest,
+ * caching the compact name map (never the full manifest body) per `(tenant, org, snapshot)`
+ * so live-progress polling of `GET /eval-runs/[id]` does not re-query and re-decrypt
+ * the manifest on every request.
+ */
+export async function loadEvalSetSnapshotFileCaseNames(
+  em: EntityManager,
+  scope: ManifestScope,
+  snapshotId: string,
+): Promise<ReadonlyMap<string, string>> {
+  const key = snapshotCaseNameCacheKey(scope, snapshotId)
+  const cached = snapshotFileCaseNameCache.get(key)
+  if (cached) {
+    snapshotFileCaseNameCache.delete(key)
+    snapshotFileCaseNameCache.set(key, cached)
+    return cached
+  }
+  const snapshot = await findOneWithDecryption(
+    em,
+    AgentEvalSetSnapshot,
+    { id: snapshotId, ...scope },
+    { fields: ['id', 'manifest'] },
+    scope,
+  )
+  const names = extractManifestCaseNames(snapshot?.manifest)
+  if (snapshot) {
+    if (snapshotFileCaseNameCache.size >= SNAPSHOT_FILE_CASE_NAMES_CACHE_MAX_ENTRIES) {
+      const oldest = snapshotFileCaseNameCache.keys().next()
+      if (!oldest.done) snapshotFileCaseNameCache.delete(oldest.value)
+    }
+    snapshotFileCaseNameCache.set(key, names)
+  }
+  return names
+}
+
 async function verifiedSnapshotManifest(
   em: EntityManager,
   scope: ManifestScope,
