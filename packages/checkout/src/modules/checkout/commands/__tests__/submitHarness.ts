@@ -254,8 +254,9 @@ function route(state: DbState, rawSql: string, params: unknown[]): unknown[] {
     return [{ active_reservation_count: link.activeReservationCount }]
   }
   if (sql.startsWith('UPDATE checkout_sessions SET link_slot_attempt = ? ')) {
+    if (session.linkSlotAttempt != null) return []
     session.linkSlotAttempt = params[0] as number
-    return []
+    return [{ id: session.id }]
   }
   if (sql.startsWith('UPDATE checkout_sessions SET link_slot_attempt = NULL')) {
     if (session.linkSlotAttempt !== params[3]) return []

@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCancelledOrderStatus } from '@open-mercato/shared/lib/sales/orderStatus'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -254,7 +255,8 @@ function readConflictStatus(error: unknown): string | null {
 
 /**
  * §7.3 transition fencing: `canceled` only from `draft`, retried in-process. `409` with `canceled`
- * is the same transition twice (done); `409` with `confirmed` means a confirm won; `503
+ * (or the `cancelled` spelling) is the same transition twice (done); `409` with `confirmed` means a
+ * confirm won; `409` with any other status lost to another transition and is not retried; `503
  * order_event_not_enqueued` and other errors are retried.
  */
 async function cancelOrder(container: AwilixContainer, input: SubmitCompensateInput, salesOrderId: string): Promise<CancelOutcome> {
@@ -281,8 +283,9 @@ async function cancelOrder(container: AwilixContainer, input: SubmitCompensateIn
       return { kind: 'canceled' }
     } catch (error) {
       const current = readConflictStatus(error)
-      if (current === 'canceled') return { kind: 'canceled' }
+      if (isCancelledOrderStatus(current)) return { kind: 'canceled' }
       if (current === 'confirmed') return { kind: 'confirmed' }
+      if (current !== null && current !== 'draft') return { kind: 'failed', error, retryCount: attempt }
       lastError = error
       logger.warn('the order cancel failed; retrying', { sessionId: input.sessionId, attempt: input.attempt, try: attempt, code: readErrorCode(error) })
     }

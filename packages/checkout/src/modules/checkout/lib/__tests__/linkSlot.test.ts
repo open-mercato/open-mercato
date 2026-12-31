@@ -18,8 +18,9 @@ function makeDb(row: LinkRow, slotAttempt: number | null = null) {
         return [{ active_reservation_count: current.activeReservationCount }]
       }
       if (text.includes('SET link_slot_attempt = ? ')) {
+        if (state.slotAttempt !== null) return []
         state.slotAttempt = params[0] as number
-        return []
+        return [{ id: params[1] }]
       }
       if (text.includes('SET link_slot_attempt = NULL')) {
         if (state.slotAttempt !== params[3]) return []
@@ -57,6 +58,16 @@ describe('pay-link slot hold (§4.3)', () => {
     )
     expect(state.slotAttempt).toBeNull()
     expect(em.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses to pin a second slot on a session that still holds one', async () => {
+    const { state, em } = makeDb({ activeReservationCount: 1, completionCount: 0, isLocked: true, maxCompletions: null }, 1)
+    await expect(reserveCheckoutLinkSlot(em as never, { link, sessionId: 'session-1', attempt: 2 })).rejects.toEqual(
+      expect.objectContaining({ status: 500, body: expect.objectContaining({ code: 'link_slot_already_held' }) }),
+    )
+    expect(state.slotAttempt).toBe(1)
+    const pinSql = String(em.execute.mock.calls[1][0])
+    expect(pinSql).toMatch(/link_slot_attempt IS NULL/)
   })
 
   it('the last release clears is_locked, and a second release of the same slot decrements nothing', async () => {

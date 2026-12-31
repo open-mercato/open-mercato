@@ -61,7 +61,8 @@ function responseError(error: unknown, failure: SubmitFailureInput): unknown {
  * The B.4 submit saga I (§7.2 steps 0–6, §7.3, D-CH4-2): `checkout.session.lock` → `reserveStock`
  * → `createDocument` → `finalize`, each a §11 command run through the command bus. A failure a
  * step marks for compensation runs `checkout.session.compensate`; a failure before step 0
- * committed, or a write lost to recovery, is answered as is. Only `lock` sees the request.
+ * committed, or a write lost to recovery, is answered as is. Only `lock` sees the request. An
+ * order found under the creation key after the one resume is cancelled like any other order.
  */
 export async function submitCheckoutSession(ctx: CommandRuntimeContext, input: CheckoutSessionSubmitInput): Promise<CheckoutSubmitResult> {
   let lock: SubmitLockResult
@@ -108,16 +109,18 @@ async function compensate(
 ): Promise<unknown> {
   const failure = failureOf(error, fallback)
   if (!failure) return error
-  const result = await run<SubmitCompensateInput, SubmitCompensateResult>(ctx, 'checkout.session.compensate', {
-    sessionId: identity.sessionId,
-    tenantId: identity.tenantId,
-    organizationId: identity.organizationId,
-    attempt,
-    failure,
-  })
+  const compensateWith = (recorded: SubmitFailureInput) =>
+    run<SubmitCompensateInput, SubmitCompensateResult>(ctx, 'checkout.session.compensate', {
+      sessionId: identity.sessionId,
+      tenantId: identity.tenantId,
+      organizationId: identity.organizationId,
+      attempt,
+      failure: recorded,
+    })
+  let result = await compensateWith(failure)
   if (result.outcome === 'resume_at_5c') {
     if (allowResume) return RESUME_AT_5C
-    return responseError(error, failure)
+    result = await compensateWith({ ...failure, salesOrderId: result.salesOrderId })
   }
   if (result.outcome === 'interrupted') return submitInterruptedError(failure.atStep)
   return responseError(error, failure)

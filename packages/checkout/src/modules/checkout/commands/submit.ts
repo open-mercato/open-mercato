@@ -908,12 +908,31 @@ function withCartLineId(line: { cartLineId: string; snapshot: SalesLineSnapshot 
   return { ...line.snapshot, metadata: { ...metadata, cartLineId: line.cartLineId } }
 }
 
+const EXACT_SUFFIX = 'Exact'
+
+/**
+ * `sales.orders.create` reads an omitted key where it reads no value: its header and adjustment
+ * schemas refuse `null`, and its line schema coerces a `null` amount to `0`. It keeps the exact
+ * digits of an amount only next to a number copy of the same field (`withExactAmounts`), so an
+ * exact-only amount (the delivery drafts) gains its number copy here.
+ */
+export function toSalesCreatePayload(item: object): Record<string, unknown> {
+  const present = Object.entries(item).filter(([, value]) => value !== null && value !== undefined)
+  const payload: Record<string, unknown> = Object.fromEntries(present)
+  for (const [key, value] of present) {
+    if (!key.endsWith(EXACT_SUFFIX) || typeof value !== 'string') continue
+    const field = key.slice(0, -EXACT_SUFFIX.length)
+    if (payload[field] === undefined) payload[field] = Number(value)
+  }
+  return payload
+}
+
 /** §7.2 step 5b: the `sales.orders.create` input for this attempt. */
 export function buildOrderCreateInput(lock: SubmitLockResult, session: SessionDocumentFields): Record<string, unknown> {
   const adjustments = [...lock.snapshot.adjustments, lock.pricing.shippingAdjustment]
   if (lock.pricing.deliveryDiscountAdjustment) adjustments.push(lock.pricing.deliveryDiscountAdjustment)
   const stored = readStoredShippingMethod(session.shippingMethod)
-  return {
+  return toSalesCreatePayload({
     tenantId: lock.tenantId,
     organizationId: lock.organizationId,
     creationKey: lock.documentRef,
@@ -922,18 +941,18 @@ export function buildOrderCreateInput(lock: SubmitLockResult, session: SessionDo
     statusEntryId: lock.statusEntries.draft,
     channelId: lock.channelId,
     currencyCode: session.currencyCode,
-    customerEntityId: lock.cart.companyId ?? lock.cart.customerId ?? null,
+    customerEntityId: lock.cart.companyId ?? lock.cart.customerId,
     customerSnapshot: buildCustomerSnapshot(session, lock.sessionId),
-    billingAddressSnapshot: (session.billingSameAsShipping ? session.shippingAddress : session.billingAddress) ?? null,
-    shippingAddressSnapshot: session.shippingAddress ?? null,
-    shippingMethodCode: stored?.deliveryMethodCode ?? null,
-    shippingMethodSnapshot: session.shippingMethod ?? null,
-    paymentMethodCode: session.paymentMethodCode ?? null,
+    billingAddressSnapshot: session.billingSameAsShipping ? session.shippingAddress : session.billingAddress,
+    shippingAddressSnapshot: session.shippingAddress,
+    shippingMethodCode: stored?.deliveryMethodCode,
+    shippingMethodSnapshot: session.shippingMethod,
+    paymentMethodCode: session.paymentMethodCode,
     paymentMethodSnapshot: lock.paymentMethod,
     metadata: { sourceModule: 'checkout', checkoutSessionId: lock.sessionId, checkoutAttempt: lock.attempt },
-    lines: lock.snapshot.lines.map(withCartLineId),
-    adjustments,
-  }
+    lines: lock.snapshot.lines.map((line) => toSalesCreatePayload(withCartLineId(line))),
+    adjustments: adjustments.map(toSalesCreatePayload),
+  })
 }
 
 function resolveDocumentLookup(container: AwilixContainer): SalesDocumentLookup {

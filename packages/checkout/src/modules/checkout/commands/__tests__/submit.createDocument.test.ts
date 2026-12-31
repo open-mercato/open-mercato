@@ -43,6 +43,10 @@ afterAll(stopReporting)
 
 const DOCUMENT_REF = `checkout:${SESSION_ID}:1`
 
+function withoutNullKeys(item: object): Row {
+  return Object.fromEntries(Object.entries(item).filter(([, value]) => value !== null))
+}
+
 function totals(grandTotalGross = '36.90'): Record<string, string> {
   const result: Record<string, string> = {}
   for (const field of SUBMIT_AMOUNT_FIELDS) result[field] = '0'
@@ -127,8 +131,8 @@ describe('checkout.session.createDocument (§7.2 step 5)', () => {
       paymentMethodCode: 'stripe',
       paymentMethodSnapshot: { kind: 'gateway', providerKey: 'stripe', label: 'Stripe' },
       metadata: { sourceModule: 'checkout', checkoutSessionId: SESSION_ID, checkoutAttempt: 1 },
-      lines: [{ ...snapshotLine, metadata: { gift: false, cartLineId: 'line-1' } }],
-      adjustments: [discount, (lockResult().pricing as Row).shippingAdjustment],
+      lines: [{ ...withoutNullKeys(snapshotLine), metadata: { gift: false, cartLineId: 'line-1' } }],
+      adjustments: [discount, { ...((lockResult().pricing as Row).shippingAdjustment as Row), amountNet: 10 }],
     })
     expect(create.input).not.toHaveProperty('customerReference')
     expect(calls.some((call) => call.id.startsWith('sales.quotes.'))).toBe(false)
@@ -141,7 +145,7 @@ describe('checkout.session.createDocument (§7.2 step 5)', () => {
     await run()
     const create = calls.find((call) => call.id === 'sales.orders.create')!
     expect(create.input.customerSnapshot).toEqual({ customer: { displayName: 'Ada Buyer', primaryEmail: 'buyer@example.com' } })
-    expect(create.input.customerEntityId).toBeNull()
+    expect(create.input).not.toHaveProperty('customerEntityId')
   })
 
   it('appends the delivery-discount draft after the shipping adjustment', async () => {
@@ -150,7 +154,10 @@ describe('checkout.session.createDocument (§7.2 step 5)', () => {
     const { calls, run } = setup({ lock: { pricing: { ...base, documentTotals: totals(), deliveryDiscountAdjustment: deliveryDiscount } } })
     await run()
     const create = calls.find((call) => call.id === 'sales.orders.create')!
-    expect(create.input.adjustments).toEqual([base.shippingAdjustment, deliveryDiscount])
+    expect(create.input.adjustments).toEqual([
+      { ...(base.shippingAdjustment as Row), amountNet: 10 },
+      { ...deliveryDiscount, amountGross: 2 },
+    ])
   })
 
   it('takes over the order another caller of the attempt created (duplicate)', async () => {

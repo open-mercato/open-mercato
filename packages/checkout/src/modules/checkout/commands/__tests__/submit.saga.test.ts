@@ -314,6 +314,21 @@ describe('submitCheckoutSession — the B.4 saga I', () => {
     expect(setup.db.session.submitProgress).toBe('finalized')
   })
 
+  it('step 5b: an order found under the key after the one resume is cancelled, not left holding the attempt', async () => {
+    const setup = await scenario()
+    const realCreate = setup.sales.create.getMockImplementation()!
+    setup.sales.create.mockImplementationOnce(async (input: Row) => {
+      await realCreate(input)
+      setup.sales.lookup.findDocumentByCreationKey.mockRejectedValueOnce(new Error('sales read failed'))
+      throw new Error('socket hang up after commit')
+    })
+    const outcome = await failure(setup.submit())
+    expect(outcome.status).toBe(500)
+    expect(setup.sales.retire).toHaveBeenCalledTimes(2)
+    expectCompensated(setup, 'submit_failed')
+    expect(setup.availability.release).toHaveBeenCalled()
+  })
+
   it('step 5c: a persisted totals mismatch cancels the order and fails the session compensated', async () => {
     const setup = await scenario({ sales: { tamperTotals: true } })
     const outcome = await failure(setup.submit())
@@ -379,6 +394,24 @@ describe('checkout.session.compensate — resume and concurrency', () => {
     setup.sales.orders.get(ORDER_ID)!.statusEntryId = CANCELED_ENTRY
     await expect(setup.compensate({ code: 'submit_recovery_failed', httpStatus: 500, atStep: '5c' })).resolves.toEqual({ outcome: 'compensated', salesOrderId: ORDER_ID })
     expect(setup.db.session).toMatchObject({ status: 'failed', submitProgress: 'compensated', failureCode: 'totals_mismatch' })
+  })
+
+  it('treats the cancelled spelling as done and stops retrying a conflict with any other status', async () => {
+    const conflict = (currentStatus: string) => async () => {
+      throw new CrudHttpError(409, { error: 'conflict', code: 'order_status_conflict', currentStatus })
+    }
+    const cancelled = await stalled()
+    cancelled.sales.update.mockClear()
+    cancelled.sales.update.mockImplementation(conflict('cancelled'))
+    await expect(cancelled.compensate({ code: 'submit_recovery_failed', httpStatus: 500, atStep: '5c' })).resolves.toEqual({ outcome: 'compensated', salesOrderId: ORDER_ID })
+    expect(cancelled.sales.update).toHaveBeenCalledTimes(1)
+
+    const moved = await stalled()
+    moved.sales.update.mockClear()
+    moved.sales.update.mockImplementation(conflict('in_fulfillment'))
+    await moved.compensate({ code: 'submit_recovery_failed', httpStatus: 500, atStep: '5c' })
+    expect(moved.sales.update).toHaveBeenCalledTimes(1)
+    expect(moved.db.session).toMatchObject({ status: 'failed', submitProgress: 'compensating' })
   })
 
   it('resumes a compensation that crashed after its compensating checkpoint', async () => {

@@ -93,10 +93,15 @@ export async function reserveCheckoutLinkSlot(
     [link.id, link.organizationId, link.tenantId],
   )
   if (!Array.isArray(reserved) || reserved.length === 0) throw checkoutLinkUsageLimitReachedError()
-  await em.execute(
-    `UPDATE checkout_sessions SET link_slot_attempt = ? WHERE id = ? AND tenant_id = ? AND organization_id = ?`,
+  const held = await em.execute<Array<{ id: string }>>(
+    `UPDATE checkout_sessions SET link_slot_attempt = ?
+      WHERE id = ? AND tenant_id = ? AND organization_id = ? AND link_slot_attempt IS NULL
+      RETURNING id`,
     [input.attempt, input.sessionId, link.tenantId, link.organizationId],
   )
+  if (!Array.isArray(held) || held.length === 0) {
+    throw new CrudHttpError(500, { error: '[internal] the session already holds a link slot', code: 'link_slot_already_held' })
+  }
 }
 
 /**
