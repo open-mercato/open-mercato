@@ -105,7 +105,7 @@ describe('CustomerMfaPrincipalResolver', () => {
       services.em,
       CustomerUser,
       { id: USER_ID, deletedAt: null, tenantId: TENANT_ID },
-      undefined,
+      { refresh: true },
       { tenantId: TENANT_ID },
     )
   })
@@ -117,7 +117,7 @@ describe('CustomerMfaPrincipalResolver', () => {
 
     await resolver.resolve(USER_ID)
 
-    expect(findOneMock).toHaveBeenCalledWith(services.em, CustomerUser, { id: USER_ID, deletedAt: null }, undefined, undefined)
+    expect(findOneMock).toHaveBeenCalledWith(services.em, CustomerUser, { id: USER_ID, deletedAt: null }, { refresh: true }, undefined)
   })
 
   it('returns null for a deleted (not found) or inactive customer user', async () => {
@@ -142,7 +142,7 @@ describe('CustomerMfaPrincipalResolver', () => {
         services.em,
         CustomerUser,
         { id: USER_ID, deletedAt: null, tenantId: TENANT_ID },
-        undefined,
+        { refresh: true },
         { tenantId: TENANT_ID },
       )
       expect(tenantActiveMock).toHaveBeenCalledWith(services.em, TENANT_ID)
