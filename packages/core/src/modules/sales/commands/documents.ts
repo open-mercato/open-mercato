@@ -6939,6 +6939,23 @@ async function captureLockedQuoteGraphAfter(
   return loadQuoteSnapshot(em, quoteId, recurrence);
 }
 
+async function invalidateSentQuoteAcceptance(
+  em: EntityManager,
+  quote: SalesQuote,
+  wasSent = (quote.status ?? null) === "sent",
+): Promise<boolean> {
+  if (!wasSent) return false;
+  quote.acceptanceToken = null;
+  quote.sentAt = null;
+  quote.status = "draft";
+  quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
+    tenantId: quote.tenantId,
+    organizationId: quote.organizationId,
+    value: "draft",
+  });
+  return true;
+}
+
 type UpdateQuoteResult = { quote: SalesQuote; recurrence: QuoteRecurrenceSnapshot | null };
 
 const updateQuoteCommand = {
@@ -7015,16 +7032,7 @@ const updateQuoteCommand = {
           // After applyDocumentUpdate, not before it: the reset must not happen
           // for an update that turns out to be invalid, or a rejected payload
           // still strips a sent quote of its acceptance link.
-          if (shouldInvalidateSentToken) {
-            quote.acceptanceToken = null;
-            quote.sentAt = null;
-            quote.status = "draft";
-            quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
-              tenantId: quote.tenantId,
-              organizationId: quote.organizationId,
-              value: "draft",
-            });
-          }
+          await invalidateSentQuoteAcceptance(em, quote, shouldInvalidateSentToken);
         },
         async () => {
           const writtenRecurrence = await writeQuoteRecurrence(em, quote, parsed.recurrence);
@@ -10786,6 +10794,8 @@ const quoteLineUpsertCommand: CommandHandler<
         replaySnapshots: readOmnibusReplaySnapshots(ctx),
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, lineId }, calculation };
     });
   },
@@ -10908,6 +10918,8 @@ const quoteLineDeleteCommand: CommandHandler<
         existingLines,
       });
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, lineId: parsed.id }, calculation };
     });
   },
@@ -11575,6 +11587,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       }));
       await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
       quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, adjustmentId }, calculation };
     });
@@ -11690,6 +11703,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
       }));
       await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
       applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
       quote.updatedAt = new Date();
       return { result: { quoteId: quote.id, adjustmentId: parsed.id }, calculation };
     });
