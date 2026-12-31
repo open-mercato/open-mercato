@@ -27,8 +27,10 @@ jest.mock('@open-mercato/core/modules/attachments/lib/security', () => ({
   canRenderInlineAttachment: jest.fn(() => true),
 }))
 
+const ATT_ID = '11111111-1111-4111-8111-111111111111'
+
 const mockAttachment = {
-  id: 'att-1',
+  id: ATT_ID,
   mimeType: 'text/plain',
   partitionCode: 'privateAttachments',
   storagePath: 'stored/file.txt',
@@ -48,7 +50,7 @@ const mockResolveForPartition = jest.fn(async () => ({ read: mockStorageRead }))
 
 const mockEm = {
   findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
-    if (where.id === 'att-1') return mockAttachment
+    if (where.id === ATT_ID) return mockAttachment
     if (where.code === 'privateAttachments') return mockPartition
     return null
   }),
@@ -115,13 +117,25 @@ describe('attachments file route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe(isPublic ? expected : 'private, no-store')
     expect(await response.text()).toBe('data')
+  })
+
+  it.each(['not-a-uuid', '\0', '12345'])('returns 400 without querying the database for invalid attachment id %j (#13973)', async (invalidId) => {
+    const response = await GET(
+      new Request(`http://localhost/api/attachments/file/${encodeURIComponent(invalidId)}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: invalidId }) },
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Invalid attachment id' })
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockStorageRead).not.toHaveBeenCalled()
   })
 
   it('keeps same-scope public bytes private', async () => {
@@ -130,8 +144,8 @@ describe('attachments file route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic: true })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
@@ -152,8 +166,8 @@ describe('attachments file route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(status)
@@ -164,13 +178,13 @@ describe('attachments file route', () => {
 
   it('serves a same-scope private attachment', async () => {
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'tenant-1', organizationId: 'org-1' },
         { tenantId: null, organizationId: null },
@@ -200,15 +214,15 @@ describe('attachments file route', () => {
       .mockResolvedValueOnce({ code: 'formLogos', isPublic: true })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=86400')
     expect(await response.text()).toBe('data')
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'tenant-1', organizationId: 'org-1' },
         { tenantId: null, organizationId: null },
@@ -236,8 +250,8 @@ describe('attachments file route', () => {
     )
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(404)
@@ -262,8 +276,8 @@ describe('attachments file route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic: false })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(403)
@@ -282,13 +296,13 @@ describe('attachments file route', () => {
     }))
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'tenant-1', organizationId: 'selected-org' },
         { tenantId: null, organizationId: null },
@@ -305,8 +319,8 @@ describe('attachments file route', () => {
     mockResolveAttachmentRequestScope.mockResolvedValueOnce({ denied: true, organizationId: null })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(404)
@@ -330,14 +344,14 @@ describe('attachments file route', () => {
     )
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(404)
     // Verify em.findOne was called WITH the caller's tenant scope — this is the defence-in-depth assertion
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'other-tenant', organizationId: 'other-org' },
         { tenantId: null, organizationId: null },
@@ -361,14 +375,135 @@ describe('attachments file route', () => {
     })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/file/att-1') as Parameters<FileRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
-    expect(mockEm.findOne.mock.calls[0][1]).toEqual({ id: 'att-1' })
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({ id: ATT_ID })
     expect(mockStorageRead).toHaveBeenCalledWith('privateAttachments', 'stored/file.txt')
   })
+<<<<<<< HEAD
+=======
+  describe('storage read failures (#6994)', () => {
+    const requestFile = () =>
+      GET(
+        new Request(`http://localhost/api/attachments/file/${ATT_ID}`) as Parameters<FileRoute['GET']>[0],
+        { params: Promise.resolve({ id: ATT_ID }) },
+      )
+
+    it('returns 404 STORAGE_FILE_MISSING and logs the cause when the local file is gone', async () => {
+      const missing = Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' })
+      mockStorageRead.mockRejectedValueOnce(missing)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: ATT_ID,
+          partitionCode: 'privateAttachments',
+          storagePath: 'stored/file.txt',
+          storageDriver: 'local',
+          errorCode: 'ENOENT',
+        }),
+      )
+      expect(mockReportError).toHaveBeenCalledWith(
+        missing,
+        expect.objectContaining({ module: 'attachments', code: 'attachments.storage_file_missing' }),
+      )
+    })
+
+    it('treats an S3 NoSuchKey error as a missing file', async () => {
+      mockStorageRead.mockRejectedValueOnce(Object.assign(new Error('The specified key does not exist.'), { name: 'NoSuchKey' }))
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toMatchObject({ code: 'STORAGE_FILE_MISSING' })
+    })
+
+    it('treats StorageDriverError("object_not_found") as a 404 STORAGE_FILE_MISSING', async () => {
+      const { StorageDriverError } = await import('@open-mercato/shared/lib/storage/storage-driver')
+      const missing = new StorageDriverError('object_not_found', 'Object not found in provider')
+      mockStorageRead.mockRejectedValueOnce(missing)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: ATT_ID,
+          errorCode: 'object_not_found',
+        }),
+      )
+      expect(mockReportError).toHaveBeenCalledWith(
+        missing,
+        expect.objectContaining({ module: 'attachments', code: 'attachments.storage_file_missing' }),
+      )
+    })
+
+    it.each([
+      ['code', Object.assign(new Error('Blob does not exist'), { code: 'BlobNotFound' })],
+      ['details.errorCode', Object.assign(new Error('Blob does not exist'), { details: { errorCode: 'BlobNotFound' } })],
+    ])('treats Azure BlobNotFound (%s) as a 404 STORAGE_FILE_MISSING', async (_shape, error) => {
+      mockStorageRead.mockRejectedValueOnce(error)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        'Attachment file missing from storage',
+        expect.objectContaining({
+          attachmentId: ATT_ID,
+          errorCode: 'BlobNotFound',
+        }),
+      )
+    })
+
+    it('routes reads through resolveForAttachmentRecord when available on the factory (partition switch)', async () => {
+      enableResolveForAttachmentRecord = true
+      const historicalLocalRead = jest.fn(async () => ({ buffer: Buffer.from('historical-local-data') }))
+      mockResolveForAttachmentRecord.mockResolvedValueOnce({ key: 'local', read: historicalLocalRead })
+      mockEm.findOne
+        .mockResolvedValueOnce({ ...mockAttachment, storageDriver: 'local' })
+        .mockResolvedValueOnce({ ...mockPartition, storageDriver: 'gcs' })
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(200)
+      expect(await response.text()).toBe('historical-local-data')
+      expect(mockResolveForAttachmentRecord).toHaveBeenCalledWith(
+        { partitionCode: 'privateAttachments', storageDriver: 'local' },
+        { tenantId: 'tenant-1', organizationId: 'org-1' },
+      )
+      expect(mockResolveForPartition).not.toHaveBeenCalled()
+    })
+
+    it('returns 500 STORAGE_READ_FAILED, logs and reports any other read error', async () => {
+      const failure = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+      mockStorageRead.mockRejectedValueOnce(failure)
+
+      const response = await requestFile()
+
+      expect(response.status).toBe(500)
+      expect(await response.json()).toEqual({ error: 'File not available', code: 'STORAGE_READ_FAILED' })
+      expect(mockLogger.error).toHaveBeenCalledWith(
+        'Attachment storage read failed',
+        expect.objectContaining({ attachmentId: ATT_ID, storageDriver: 'local', errorCode: 'EACCES', err: failure }),
+      )
+      expect(mockReportError).toHaveBeenCalledWith(
+        failure,
+        expect.objectContaining({ module: 'attachments', code: 'attachments.storage_read_failed' }),
+      )
+    })
+  })
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
 })
 
 function matchesWhere(where: Record<string, unknown>, record: Record<string, unknown>): boolean {

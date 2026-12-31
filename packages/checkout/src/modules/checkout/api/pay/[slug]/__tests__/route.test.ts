@@ -163,6 +163,47 @@ describe('GET /api/checkout/pay/[slug] public response', () => {
     else process.env.AUTH_SECRET = originalAuthSecret
   })
 
+<<<<<<< HEAD
+=======
+  it.each([
+    { locale: 'pl', dict: polishCheckout, expected: 'Nie znaleziono linku płatności' },
+    { locale: 'en', dict: {}, expected: 'Payment link not found' },
+  ] as const)('returns a readable $locale error for a missing payment link', async ({ locale, dict, expected }) => {
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce(null)
+    jest.mocked(resolveTranslations).mockResolvedValueOnce({
+      locale,
+      dict,
+      t: createTranslator(dict),
+      translate: createFallbackTranslator(dict),
+    })
+
+    const response = await readPayPage()
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: expected })
+  })
+
+  it.each(['\0', 'bad\0slug', 'invalid slug', 'a'.repeat(256)])(
+    'returns 404 without querying the database for malformed slug %j (#13973)',
+    async (slug) => {
+      jest.mocked(resolveTranslations).mockResolvedValueOnce({
+        locale: 'en',
+        dict: {},
+        t: createTranslator({}),
+        translate: createFallbackTranslator({}),
+      })
+
+      const response = await GET(new Request('https://merchant.example/api/checkout/pay/%00'), {
+        params: Promise.resolve({ slug }),
+      })
+
+      expect(response.status).toBe(404)
+      expect(await response.json()).toEqual({ error: 'Payment link not found' })
+      expect(findOneWithDecryption).not.toHaveBeenCalled()
+    },
+  )
+
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
   it('returns only the public allowlist for an unauthenticated payer', async () => {
     const response = await readPayPage()
 
