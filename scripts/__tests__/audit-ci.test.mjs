@@ -682,6 +682,19 @@ test('handles space-separated ranges, wildcards, hyphen ranges, partial versions
   assert.equal(matchesVersionRange('16.5.0', '< 16.5'), false)
   assert.equal(matchesVersionRange('16.5.9', '<= 16.5'), true)
   assert.equal(matchesVersionRange('16.6.0', '<= 16.5'), false)
+  assert.equal(matchesVersionRange('10.2.3', '10.x'), true)
+  assert.equal(matchesVersionRange('11.0.0', '10.x'), false)
+  assert.equal(matchesVersionRange('14.2.20', '=>14.0 <14.2.25'), true)
+
+  // Comma-separated multi-branch ranges and repeated lower bounds
+  assert.equal(matchesVersionRange('15.5.14', '>=13.0.0 < 15.5.15, >= 16.0 < 16.2.3'), true)
+  assert.equal(matchesVersionRange('16.1.0', '>=13.0.0 < 15.5.15, >= 16.0 < 16.2.3'), true)
+  assert.equal(matchesVersionRange('16.2.3', '>=13.0.0 < 15.5.15, >= 16.0 < 16.2.3'), false)
+  assert.equal(matchesVersionRange('15.2.0', '< 14.2.31, 15.0.0 - 15.4.4'), true)
+  assert.equal(matchesVersionRange('15.4.5', '< 14.2.31, 15.0.0 - 15.4.4'), false)
+  assert.equal(matchesVersionRange('15.1.10', '>= 13.3, >= 14, >=15, >=16', '14.2.35, 15.0.7, 15.1.11, 15.5.9, 16.0.10, 16.1.0-canary.19'), true)
+  assert.equal(matchesVersionRange('15.1.11', '>= 13.3, >= 14, >=15, >=16', '14.2.35, 15.0.7, 15.1.11, 15.5.9, 16.0.10, 16.1.0-canary.19'), false)
+  assert.equal(matchesVersionRange('16.4.5', '>= 16.0.0, invalid-range'), false)
 
   // Multi-minor backports within one major (e.g. 15.1.11 and 15.2.8)
   assert.equal(matchesVersionRange('15.1.11', '>= 15.0.0', '15.1.11, 15.2.8'), false)
@@ -888,6 +901,50 @@ test('sanitizes untrusted advisory fields, handles withdrawn_at, null severity w
   } finally {
     fs.rmSync(directory, { recursive: true, force: true })
   }
+})
+
+test('mergeAdvisories preserves multiple npm version-line advisories sharing a GHSA id and logs parse warnings to stdout', async () => {
+  const merged = mergeAdvisories(
+    [
+      { name: 'ws', severity: 'high', range: '>=8.0.0 <8.23.4', title: 'ws 8', url: 'https://github.com/advisories/GHSA-8862-65x6-997w' },
+      { name: 'ws', severity: 'high', range: '>=7.0.0 <7.5.16', title: 'ws 7', url: 'https://github.com/advisories/GHSA-8862-65x6-997w' },
+    ],
+    [],
+  )
+  assert.deepEqual(merged.map((item) => item.range), ['>=8.0.0 <8.23.4', '>=7.0.0 <7.5.16'])
+
+  const stdoutLines = []
+  const stderrLines = []
+  const originalLog = console.log
+  const originalError = console.error
+  console.log = (...args) => stdoutLines.push(args.join(' '))
+  console.error = (...args) => stderrLines.push(args.join(' '))
+  try {
+    const flagged = await collectRepoFlaggedAdvisories(
+      new Map([['next', new Set(['16.4.5'])]]),
+      'high',
+      {
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          arrayBuffer: async () => Buffer.from(JSON.stringify([{
+            ghsa_id: 'GHSA-cjq9-62q9-8jv4',
+            state: 'published',
+            severity: 'high',
+            summary: 'Unparseable placeholder range',
+            vulnerabilities: [{ package: { ecosystem: 'npm', name: 'next' }, vulnerable_version_range: '>= 16.0.0 < 16.3.?' }],
+          }])),
+        }),
+      },
+    )
+    assert.deepEqual(flagged, [])
+  } finally {
+    console.log = originalLog
+    console.error = originalError
+  }
+  assert.equal(stderrLines.length, 0)
+  assert.ok(stdoutLines.some((line) => line.includes('could not parse version range')))
 })
 
 test('main caches GitHub repo advisories across head and --baseline lockfiles (#14971)', async () => {

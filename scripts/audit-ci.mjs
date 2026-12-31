@@ -226,12 +226,12 @@ export function parseSemver(raw) {
   return { major, minor, patch, prerelease }
 }
 
-function parsePartialSemver(raw) {
+function parsePartialSemver(raw, allowWildcard = false) {
   const full = parseSemver(raw)
   if (full) return { ...full, precision: 3 }
   if (typeof raw !== 'string') return null
   const trimmed = raw.trim().replace(/^v/i, '')
-  const minorMatch = trimmed.match(/^(\d+)\.(\d+)$/)
+  const minorMatch = trimmed.match(allowWildcard ? /^(\d+)\.(\d+)(?:\.[xX*])?$/ : /^(\d+)\.(\d+)$/)
   if (minorMatch) {
     const major = Number(minorMatch[1])
     const minor = Number(minorMatch[2])
@@ -239,7 +239,7 @@ function parsePartialSemver(raw) {
       return { major, minor, patch: 0, prerelease: [], precision: 2 }
     }
   }
-  const majorMatch = trimmed.match(/^(\d+)$/)
+  const majorMatch = trimmed.match(allowWildcard ? /^(\d+)(?:\.[xX*]){0,2}$/ : /^(\d+)$/)
   if (majorMatch) {
     const major = Number(majorMatch[1])
     if (Number.isSafeInteger(major)) {
@@ -332,7 +332,7 @@ function upperBoundExclusiveForPartial(target) {
 }
 
 function evaluateSingleComparator(version, op, rawTarget) {
-  const target = parsePartialSemver(rawTarget)
+  const target = parsePartialSemver(rawTarget, op === '=')
   if (!target) return { valid: false, matched: false, hasUpperBound: false }
   const isUpper = op === '<' || op === '<=' || op === '='
   if (target.precision === 3) {
@@ -358,37 +358,48 @@ function evaluateSingleComparator(version, op, rawTarget) {
   return { valid: false, matched: false, hasUpperBound: isUpper }
 }
 
-function parseComparatorTokens(group) {
-  const trimmed = group.trim()
-  if (!trimmed) return null
-  if (trimmed === '*') return [{ op: '*', target: '*' }]
+function parsePartTokens(part) {
+  const normalizedPart = part.replace(/\s+/g, ' ').trim()
+  if (!normalizedPart) return null
+  if (normalizedPart === '*') return [{ op: '*', target: '*' }]
   // Support hyphen range `A - B` (including prereleases, equivalent to `>= A, <= B`)
-  const hyphenMatch = trimmed.match(/^([^\s,<>=]+)\s+-\s+([^\s,<>=]+)$/)
+  const hyphenMatch = normalizedPart.match(/^([^\s,<>=]+) - ([^\s,<>=]+)$/)
   if (hyphenMatch) {
     return [
       { op: '>=', target: hyphenMatch[1] },
       { op: '<=', target: hyphenMatch[2] },
     ]
   }
-  // Support both comma-separated (`>= 16.0.0, <= 16.5.1`) and space-separated (`>=16.0.0 <=16.5.1`) comparators.
+  // Run regex on whitespace-collapsed text to avoid O(N^2) backtracking on spaces.
+  const matches = [...normalizedPart.matchAll(/(<=|>=|=>|<|>|=)? ?([^\s,<>=]+)/g)]
+  if (matches.length === 0) return null
+  const reconstructed = matches.map((m) => m[0]).join(' ').trim()
+  if (reconstructed !== normalizedPart) return null
+  return matches.map((match) => ({
+    op: match[1] === '=>' ? '>=' : (match[1] || '='),
+    target: match[2],
+  }))
+}
+
+function parseGroupBranches(group) {
+  const trimmed = group.trim()
+  if (!trimmed) return null
   const commaParts = trimmed.split(',').map((part) => part.trim()).filter(Boolean)
-  const tokens = []
-  for (const part of commaParts) {
-    const normalizedPart = part.replace(/\s+/g, ' ').trim()
-    if (normalizedPart === '*') {
-      tokens.push({ op: '*', target: '*' })
-      continue
-    }
-    // Run regex on whitespace-collapsed text to avoid O(N^2) backtracking on spaces.
-    const matches = [...normalizedPart.matchAll(/(<=|>=|<|>|=)? ?([^\s,<>=]+)/g)]
-    if (matches.length === 0) return null
-    const reconstructed = matches.map((m) => m[0]).join(' ').trim()
-    if (reconstructed !== normalizedPart) return null
-    for (const match of matches) {
-      tokens.push({ op: match[1] || '=', target: match[2] })
-    }
-  }
-  return tokens.length > 0 ? tokens : null
+  if (commaParts.length === 0) return null
+  const parsedParts = commaParts.map(parsePartTokens)
+  if (parsedParts.some((part) => !part)) return null
+
+  // Treat comma-separated parts as one ANDed interval only when they form a single
+  // lower/upper bound pair (e.g. `>= 16.0.0, <= 16.5.1`). Disjoint compound ranges
+  // (`>=13.0.0 < 15.5.15, >= 16.0 < 16.2.3`) or repeated lower/upper bounds
+  // (`>= 13.3, >= 14, >=15, >=16`) are OR branches.
+  const isSingleInterval =
+    parsedParts.length > 1
+    && parsedParts.every((part) => part.length === 1 && part[0].op !== '=' && part[0].op !== '*')
+    && parsedParts.filter((part) => part[0].op === '>' || part[0].op === '>=').length <= 1
+    && parsedParts.filter((part) => part[0].op === '<' || part[0].op === '<=').length <= 1
+
+  return isSingleInterval ? [parsedParts.flat()] : parsedParts
 }
 
 export function evaluateVersionRange(versionRaw, rangeRaw, patchedVersionsRaw) {
@@ -400,35 +411,34 @@ export function evaluateVersionRange(versionRaw, rangeRaw, patchedVersionsRaw) {
   const orGroups = trimmedRange.split('||').map((group) => group.trim()).filter(Boolean)
   if (orGroups.length === 0) return { valid: false, matched: false }
 
-  let anyValidGroup = false
+  const allBranches = []
   for (const group of orGroups) {
-    const tokens = parseComparatorTokens(group)
-    if (!tokens) return { valid: false, matched: false }
-    let groupValid = true
-    let groupMatched = true
+    const branches = parseGroupBranches(group)
+    if (!branches) return { valid: false, matched: false }
+    allBranches.push(...branches)
+  }
+
+  let matchedAny = false
+  for (const tokens of allBranches) {
+    let branchMatched = true
     let hasUpperBound = false
     for (const token of tokens) {
       if (token.op === '*') continue
       const res = evaluateSingleComparator(version, token.op, token.target)
-      if (!res.valid) {
-        groupValid = false
-        break
-      }
+      if (!res.valid) return { valid: false, matched: false }
       if (res.hasUpperBound) hasUpperBound = true
-      if (!res.matched) groupMatched = false
+      if (!res.matched) branchMatched = false
     }
-    if (!groupValid) return { valid: false, matched: false }
-    anyValidGroup = true
-    if (groupMatched) {
+    if (branchMatched) {
       // GitHub repository advisories sometimes record an open-ended lower bound
       // (e.g. `>=10.0.0`) alongside concrete `patched_versions` (`15.5.14, 16.1.7`).
       if (!hasUpperBound && isPatchedByConcreteVersions(version, patchedVersions)) {
         continue
       }
-      return { valid: true, matched: true }
+      matchedAny = true
     }
   }
-  return { valid: anyValidGroup, matched: false }
+  return { valid: true, matched: matchedAny }
 }
 
 export function matchesVersionRange(versionRaw, rangeRaw, patchedVersionsRaw) {
@@ -634,7 +644,9 @@ export async function collectRepoFlaggedAdvisories(packages, threshold, options 
           }
         }
         if (invalidRange) {
-          console.error(`audit-ci: warning: could not parse version range "${sanitizeDisplayText(rawRange)}" for ${pkg.name} (${ghsaId ?? sourceConfig.repo})`)
+          // Log to stdout (audit-report.log) rather than stderr (audit-blockers.log) so
+          // unparseable historical advisory ranges do not pollute the tracking issue body.
+          console.log(`audit-ci: warning: could not parse version range "${sanitizeDisplayText(rawRange)}" for ${pkg.name} (${ghsaId ?? sourceConfig.repo})`)
           continue
         }
         if (!matched) continue
@@ -662,23 +674,45 @@ export async function collectRepoFlaggedAdvisories(packages, threshold, options 
 }
 
 export function mergeAdvisories(npmFlagged, repoFlagged) {
-  const byKey = new Map()
-  for (const advisory of npmFlagged) {
-    const key = advisoryKey(advisory)
-    const existing = byKey.get(key)
-    if (!existing || SEVERITY_ORDER.indexOf(advisory.severity) > SEVERITY_ORDER.indexOf(existing.severity)) {
-      byKey.set(key, advisory)
-    }
+  // Preserve every npm entry — the same (package, GHSA) can legitimately appear
+  // multiple times when multiple major lines are locked (e.g. ws@7 and ws@8).
+  const merged = [...npmFlagged]
+  const npmIndexesByKey = new Map()
+  for (let index = 0; index < merged.length; index += 1) {
+    const key = advisoryKey(merged[index])
+    if (!npmIndexesByKey.has(key)) npmIndexesByKey.set(key, [])
+    npmIndexesByKey.get(key).push(index)
   }
+  const repoIndexByKey = new Map()
   for (const advisory of repoFlagged) {
     const key = advisoryKey(advisory)
-    const existing = byKey.get(key)
-    // Prefer npm entry on equal severity; upgrade to repo entry if upstream severity is strictly higher.
-    if (!existing || SEVERITY_ORDER.indexOf(advisory.severity) > SEVERITY_ORDER.indexOf(existing.severity)) {
-      byKey.set(key, advisory)
+    const npmIndexes = npmIndexesByKey.get(key)
+    if (npmIndexes) {
+      // Prefer npm entries on equal/higher severity; upgrade lower-severity npm entries
+      // when the upstream repository advisory reports a strictly higher severity.
+      const repoRank = SEVERITY_ORDER.indexOf(advisory.severity)
+      if (npmIndexes.length === 1) {
+        const idx = npmIndexes[0]
+        if (repoRank > SEVERITY_ORDER.indexOf(merged[idx].severity)) {
+          merged[idx] = advisory
+        }
+      } else {
+        for (const idx of npmIndexes) {
+          if (repoRank > SEVERITY_ORDER.indexOf(merged[idx].severity)) {
+            merged[idx] = { ...merged[idx], severity: advisory.severity, source: advisory.source }
+          }
+        }
+      }
+      continue
+    }
+    const existingRepoIndex = repoIndexByKey.get(key)
+    if (existingRepoIndex === undefined) {
+      repoIndexByKey.set(key, merged.length)
+      merged.push(advisory)
+    } else if (SEVERITY_ORDER.indexOf(advisory.severity) > SEVERITY_ORDER.indexOf(merged[existingRepoIndex].severity)) {
+      merged[existingRepoIndex] = advisory
     }
   }
-  const merged = [...byKey.values()]
   merged.sort((left, right) => SEVERITY_ORDER.indexOf(right.severity) - SEVERITY_ORDER.indexOf(left.severity))
   return merged
 }
