@@ -1,0 +1,73 @@
+# Execution Plan — r5-ch4a-submit-saga-order-creation
+
+**Date:** 2026-12-31
+**Slug:** r5-ch4a-submit-saga-order-creation
+**Branch:** feat/r5-ch4a-submit-saga-order-creation
+**Base:** `origin/main` at `4d77d77764` (CH3 #14193 merged as `b399284cd4`, AS3 #14570 `4d77d77764`; CH2b #14020, CH1a #12586, CH1b #13102, CA3 #12950, CA7 #13852, SA4a–SA4d, AV2a/AV2b/AV3, PR1a/PR1b on main)
+**Source spec:** .ai/specs/2026-03-19-checkout-simple-checkout.md (v2.4.21) — §3.3, §3.4, §4.1, §4.3, §4.5, §6, §7.1–§7.5, §9.2, §10, §10.1, §11, §12.1 (slot / reopen paragraphs), §14a, §15 R40, §16, §17 CH4, §21; cart spec §3.1a and §9.1; SPEC-055 Release 5 C5; availability contract
+**Re-landing plan:** step CH4a of `.ai/plans/2026-11-19-ecommerce-release-5-relanding-plan.md` (untracked, primary checkout; R1–R14; §7.3 RL-80…RL-83, RL-86; §7.8); wave-9 pack part `.ai/plans/wave9-parts/CH4.md` (primary checkout)
+**Reference implementation:** closed PR #8268 at `bdb747c36a`, diff base `b7b5309ccc` (`commands/submit.ts`, `lib/payLinkCartSeed.ts`, `commands/__tests__/submit.test.ts`)
+**Tracking issue:** #14189 (wave 9)
+
+## Tasks
+
+> Authoritative status table. `Status` is one of `todo` or `done`. On landing a Step, flip `Status` to `done` and fill the `Commit` column with the short SHA. The first row whose `Status` is not `done` is the resume point for `om-auto-continue-pr-loop`. Step ids and `Exec` cells are immutable once the plan is committed — per-Step commits touch only `Status` and `Commit`.
+
+| Phase | Step | Title | Exec | Status | Commit |
+|-------|------|-------|------|--------|--------|
+| 1 | 1.1 | Spec text: wave-9 pack CH4 docs prerequisites 1–8 | inline | todo | — |
+| 1 | 1.2 | Schema and plumbing: attempt entity + migration, privacy/data-exit, table inventory, submit input schema, session-event allowlist, §3.4 sales gate | inline | todo | — |
+| 1 | 1.3 | Libraries: checkpoints, pending-event delivery, pay-link slot + RL-86 recount, stale-holder release, ops notification | inline | todo | — |
+| 2 | 2.1 | checkout.session.lock: preconditions, step 0, step 1, step 2 with the D-CH4-3 evaluation | inline | todo | — |
+| 2 | 2.2 | checkout.session.reserveStock: step 3 | inline | todo | — |
+| 2 | 2.3 | checkout.session.createDocument: step 5a–5e | inline | todo | — |
+| 2 | 2.4 | checkout.session.finalize: step 6a and 6c | inline | todo | — |
+| 2 | 2.5 | checkout.session.compensate / fail and the lib/submitSaga.ts orchestrator | inline | todo | — |
+| 3 | 3.1 | Real-Postgres suites: checkout submit saga and promotions outer transaction | inline | todo | — |
+| 3 | 3.2 | Guards, generate, upgrade-notes fragment | inline | todo | — |
+| 3 | 3.3 | Checkout spec §21 entry (CH4a implemented) | inline | todo | — |
+
+Prompt Step N maps to row N in table order (prompt Step 1 = 1.1 … Step 11 = 3.3).
+
+## Goal
+
+The B.4 submit saga up to the `finalized` checkpoint as the §11 step commands plus one orchestrator: lock the cart, check the snapshot and the sales-computed payable, reserve stock, create the order directly with `sales.orders.create` under the attempt's creation key, check the persisted totals, commit the stock, register promotion usage and consume codes in one transaction, and compensate every failure through §7.3. Inert until the CH5a route.
+
+## Scope
+
+Package `checkout` (new entity + migration, validators, step commands, `lib/submitSaga.ts`, checkpoint/pending-event/slot/stale-holder/ops-notification libs, the RL-86 recount in `commands/links.ts`, the §3.4 sales gate, notification type + renderer + i18n ×5), a test-only real-Postgres suite in `packages/promotions` (D-CH4-4 = A), the shared table inventory row, the notification docs page, the checkout spec, one upgrade-notes fragment, R8 guard rows only if they fail.
+
+## Non-goals
+
+Step 7 (payment session, lock extension, `awaiting_payment`), the lost-lock reversal, the §4.4 `checkout_transactions` columns, link-less `transactions.ts`, #8821 (CH4b); the submit route, replay, return URLs, payment dispatch and recording (CH5a); recovery workers and the pending-events sweep (CH5b); checks 8–10, credit, quote and on-account step 8 (CH6a); approvals (CH6b); any source change in `packages/cart`, `packages/core/src/modules/sales`, `packages/availability` or `packages/promotions` (only the D-CH4-4 test file).
+
+## Owner decisions
+
+- **D-CH4-1 = A (RL-80):** CH4a only; step 7 and the §4.4 columns are CH4b.
+- **D-CH4-2 = A (RL-81):** the §11 step commands (`checkout.session.lock`, `.reserveStock`, `.createDocument`, `.finalize`, `.compensate`, `.fail`), `isUndoable: false`, run by one orchestrator in `lib/submitSaga.ts`.
+- **D-CH4-3 = A (RL-82):** `appliedPromotions` for usage registration come from the submit-time `promotionsService.evaluate` (the step 2b delivery evaluation).
+- **D-CH4-4 = A (RL-83):** the real promotions boundary proof is a test-only real-Postgres suite in `packages/promotions`.
+- **RL-86 = A (2026-12-28):** `checkout.link.releaseReservations` recounts the session slot holds instead of zeroing the counter.
+
+## Differences from the card / reference (R4, logged)
+
+1. Direct order with `sales.orders.create` under the SA4b creation key; no quote, no `convert_to_order` (D-R5-CH1, #9390, #8413).
+2. `customerSnapshot` uses the sales shape `{ customer: { displayName, primaryEmail, primaryPhone } }` (Docs prerequisite 2, #8413).
+3. Totals compared as exact Money; no float, no epsilon; the reference helpers are not ported (D-R5-CH6, #9389).
+4. No raw peer reads: cart, sales and promotions through their services (D-R5-CH5).
+5. Per-step §11 commands + an orchestrator instead of one `checkout.session.submit` (D-CH4-2).
+6. Attempt row `checkout_session_attempts` (§4.5).
+7. Live-path refusals before an order exists end in `open` through the reopen claim, not in `failed` (Docs prerequisite 3).
+8. Expired session → `409 session_not_open`; empty cart → `422 steps_incomplete` with `details.steps ['cart']` (Docs prerequisite 4).
+
+(More are appended as the Steps land.)
+
+## Risks
+
+- Size: card estimate ~1,750 code / ~2,450 tests; the prompt's R2 stop line is ~1,900 code lines after Step 8 (2.5).
+- Real-Postgres suites need a throwaway database (testcontainers); if Docker is unavailable locally, CI is their first run.
+- Shared files with open checkout PRs #14504 / #14575 (`data/validators.ts`): rebase-level only.
+
+## External References
+
+None (`--skill-url` not passed).
