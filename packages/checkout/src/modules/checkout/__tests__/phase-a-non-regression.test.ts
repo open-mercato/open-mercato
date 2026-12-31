@@ -21,7 +21,7 @@ function sourceFiles(directory: string): string[] {
 describe('checkout Phase A non-regression (C10, D-R5-18)', () => {
   it('declares no hard requires, so pay links boot without any commerce peer', () => {
     expect((metadata as Record<string, unknown>).requires).toBeUndefined()
-    expect(metadata.optionalRequires).toEqual(['customer_accounts'])
+    expect(metadata.optionalRequires).toEqual(['customer_accounts', 'catalog', 'sales', 'audit_logs'])
   })
 
   it('reaches cart, ecommerce, customer_groups, availability, promotions and shipping_carriers only through DI', () => {
