@@ -32,8 +32,15 @@ export type AgentAccessRequirement = {
   requiredFeatures: string[]
 }
 
+export type AgentInvokeGrantScope = {
+  tenantId?: string | null
+  organizationId?: string | null
+}
+
 type AgentAccessBridgeLike = {
-  listAgentAccessRequirements?: () =>
+  listAgentAccessRequirements?: (
+    scope?: AgentInvokeGrantScope | null,
+  ) =>
     | Promise<Array<{ agentId?: unknown; requiredFeatures?: unknown }>>
     | Array<{ agentId?: unknown; requiredFeatures?: unknown }>
 }
@@ -98,7 +105,10 @@ export function findAgentInvokeGrantWarnings(
   return warnings
 }
 
-async function loadAgentAccessRequirements(container: ServiceContainer): Promise<AgentAccessRequirement[]> {
+async function loadAgentAccessRequirements(
+  container: ServiceContainer,
+  scope?: AgentInvokeGrantScope | null,
+): Promise<AgentAccessRequirement[]> {
   let bridge: AgentAccessBridgeLike | undefined
   try {
     bridge = container.resolve<AgentAccessBridgeLike>('agentWorkflowBridge')
@@ -106,8 +116,14 @@ async function loadAgentAccessRequirements(container: ServiceContainer): Promise
     return []
   }
   if (!bridge || typeof bridge.listAgentAccessRequirements !== 'function') return []
+  const effectiveScope =
+    scope?.tenantId && scope?.organizationId
+      ? { tenantId: scope.tenantId, organizationId: scope.organizationId }
+      : undefined
   try {
-    const snapshots = await bridge.listAgentAccessRequirements()
+    const snapshots = effectiveScope
+      ? await bridge.listAgentAccessRequirements(effectiveScope)
+      : await bridge.listAgentAccessRequirements()
     if (!Array.isArray(snapshots)) return []
     const requirements: AgentAccessRequirement[] = []
     for (const snapshot of snapshots) {
@@ -125,11 +141,15 @@ async function loadAgentAccessRequirements(container: ServiceContainer): Promise
 
 export async function collectAgentInvokeGrantWarnings(
   container: ServiceContainer,
-  params: { definition: unknown; grantedFeatures: string[] | null | undefined },
+  params: {
+    definition: unknown
+    grantedFeatures: string[] | null | undefined
+    scope?: AgentInvokeGrantScope | null
+  },
 ): Promise<AgentInvokeGrantWarning[]> {
   if (!normalizeGrantedFeatures(params.grantedFeatures).length) return []
   if (!collectInvokeAgentReferences(params.definition).length) return []
-  const requirements = await loadAgentAccessRequirements(container)
+  const requirements = await loadAgentAccessRequirements(container, params.scope)
   if (!requirements.length) return []
   return findAgentInvokeGrantWarnings(params.definition, params.grantedFeatures, requirements)
 }

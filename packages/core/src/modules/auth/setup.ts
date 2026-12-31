@@ -3,6 +3,7 @@ import { registerAuthRetentionSchedule } from './lib/retention'
 
 export const setup: ModuleSetupConfig = {
   defaultRoleFeatures: {
+    superadmin: ['auth.login_tokens.issue'],
     admin: ['auth.*'],
   },
 

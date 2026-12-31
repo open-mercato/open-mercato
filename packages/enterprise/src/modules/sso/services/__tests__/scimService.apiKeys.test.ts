@@ -1,7 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
-import { Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { LoginToken, Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { getSharedApiKeyAuthCache, resetSharedApiKeyAuthCacheForTests } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
 import {
@@ -188,6 +188,7 @@ describe('SCIM deactivation session API key cleanup', () => {
     }
 
     expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: USER_ID })
+    expect(em.nativeDelete).toHaveBeenCalledWith(LoginToken, { user: USER_ID, usedAt: null })
     expect(findWithDecryption).toHaveBeenCalledWith(
       em,
       ApiKey,
@@ -253,6 +254,7 @@ describe('SCIM deactivation session API key cleanup', () => {
     await service.deleteUser(IDENTITY_ID, scope)
 
     expect(em.nativeDelete).toHaveBeenCalledWith(Session, { user: USER_ID })
+    expect(em.nativeDelete).toHaveBeenCalledWith(LoginToken, { user: USER_ID, usedAt: null })
     expect(em.nativeDelete).not.toHaveBeenCalledWith(ApiKey, expect.anything())
     expect(findWithDecryption).not.toHaveBeenCalled()
   })

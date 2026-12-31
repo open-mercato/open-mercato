@@ -785,6 +785,7 @@ async function restoreTaxRateFromSnapshot(
 
 const createChannelCommand: CommandHandler<ChannelCreateInput, { channelId: string }> = {
   id: 'sales.channels.create',
+  replayAuthorization: { features: ['sales.channels.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(channelCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -930,6 +931,7 @@ const createChannelCommand: CommandHandler<ChannelCreateInput, { channelId: stri
 
 const updateChannelCommand: CommandHandler<ChannelUpdateInput, { channelId: string }> = {
   id: 'sales.channels.update',
+  replayAuthorization: { features: ['sales.channels.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Channel id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1079,6 +1081,7 @@ const deleteChannelCommand: CommandHandler<
   { channelId: string }
 > = {
   id: 'sales.channels.delete',
+  replayAuthorization: { features: ['sales.channels.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Channel id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1177,6 +1180,7 @@ const createDeliveryWindowCommand: CommandHandler<
   { deliveryWindowId: string }
 > = {
   id: 'sales.delivery-windows.create',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(deliveryWindowCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1278,6 +1282,7 @@ const updateDeliveryWindowCommand: CommandHandler<
   { deliveryWindowId: string }
 > = {
   id: 'sales.delivery-windows.update',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Delivery window id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1383,6 +1388,7 @@ const deleteDeliveryWindowCommand: CommandHandler<
   { deliveryWindowId: string }
 > = {
   id: 'sales.delivery-windows.delete',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Delivery window id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1455,6 +1461,7 @@ const createShippingMethodCommand: CommandHandler<
   { shippingMethodId: string }
 > = {
   id: 'sales.shipping-methods.create',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(shippingMethodCreateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, SHIPPING_METHOD_EXACT_AMOUNT_FIELDS)
@@ -1562,6 +1569,7 @@ const updateShippingMethodCommand: CommandHandler<
   { shippingMethodId: string }
 > = {
   id: 'sales.shipping-methods.update',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Shipping method id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1698,6 +1706,7 @@ const deleteShippingMethodCommand: CommandHandler<
   { shippingMethodId: string }
 > = {
   id: 'sales.shipping-methods.delete',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Shipping method id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1770,6 +1779,7 @@ const createPaymentMethodCommand: CommandHandler<
   { paymentMethodId: string }
 > = {
   id: 'sales.payment-methods.create',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(paymentMethodCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1871,6 +1881,7 @@ const updatePaymentMethodCommand: CommandHandler<
   { paymentMethodId: string }
 > = {
   id: 'sales.payment-methods.update',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Payment method id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1995,6 +2006,7 @@ const deletePaymentMethodCommand: CommandHandler<
   { paymentMethodId: string }
 > = {
   id: 'sales.payment-methods.delete',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Payment method id is required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -2064,6 +2076,7 @@ const deletePaymentMethodCommand: CommandHandler<
 
 const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: string }> = {
   id: 'sales.tax-rates.create',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   atomicWrite: true,
   atomicReplay: true,
   async execute(rawInput, ctx) {
@@ -2197,6 +2210,7 @@ const createTaxRateCommand: CommandHandler<TaxRateCreateInput, { taxRateId: stri
 
 const updateTaxRateCommand = {
   id: 'sales.tax-rates.update',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   atomicWrite: true,
   atomicReplay: true,
   prepareSnapshotInsideTransaction: true,
@@ -2333,6 +2347,7 @@ type TaxRateDeleteInput = { body?: Record<string, unknown>; query?: Record<strin
 
 const deleteTaxRateCommand = {
   id: 'sales.tax-rates.delete',
+  replayAuthorization: { features: ['sales.settings.manage'] },
   atomicWrite: true,
   atomicReplay: true,
   prepareSnapshotInsideTransaction: true,

@@ -25,6 +25,7 @@ import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
+import { isChannelOwnerActive } from '../../../../lib/owner-active'
 import { emitCommunicationChannelsEvent } from '../../../../events'
 
 const DELIVERY_STATUS_REASON_MAX_LENGTH = 500
@@ -185,6 +186,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
     ) => Promise<Record<string, unknown> | null>
   }
 
+  let em: EntityManager | null = null
   let matchedChannel: CommunicationChannel | null = null
   let matchedScope: { tenantId: string; organizationId: string } | null = null
   let event: InboundMessage | null = null
@@ -193,7 +195,7 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
 
   try {
     // Forked EntityManager isolates cross-tenant candidate lookup from request-level identity map state.
-    const em = (container.resolve('em') as EntityManager).fork()
+    em = (container.resolve('em') as EntityManager).fork()
 
     let credentialsService: CredentialsServiceLike | null = null
     const integrationsAvailable = !hasEnabledModulesRegistry() || isModuleEnabled('integrations')
@@ -338,6 +340,17 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
   if (verifiedRateLimitResponse) return verifiedRateLimitResponse
 
   try {
+    if (
+      matchedChannel.userId &&
+      em &&
+      !(await isChannelOwnerActive(em, matchedChannel.userId, {
+        tenantId: matchedScope.tenantId,
+        organizationId: matchedChannel.organizationId ?? null,
+      }))
+    ) {
+      return NextResponse.json({ received: true, queued: false }, { status: 202 })
+    }
+
     // Dispatch by event type:
     //   - 'message' (default) → inbound-processor (slice 2b)
     //   - 'reaction'           → reaction-processor (slice 2d)
