@@ -2,16 +2,47 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerDeal, CustomerEntity, CustomerTag, CustomerTagAssignment, CustomerDictionaryEntry, type CustomerEntityKind } from '../data/entities'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+<<<<<<< HEAD
 import { ensureOrganizationScope, ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+=======
+import {
+  ensureOrganizationBelongsToTenant as ensureOrganizationBelongsToTenantShared,
+  ensureOrganizationScope,
+  ensureSameScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
+import { loadEntityRecordScope } from '@open-mercato/shared/lib/db/recordScope'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import type { EventBus } from '@open-mercato/events'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import type { CacheStrategy } from '@open-mercato/cache'
+import { invalidateDictionaryCache } from '../api/dictionaries/cache'
+import { z } from 'zod'
+import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('customers')
-export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+export {
+  ensureOrganizationScope,
+  ensureSameScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
 export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 
+<<<<<<< HEAD
+=======
+export async function ensureOrganizationBelongsToTenant(
+  em: EntityManager,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  return ensureOrganizationBelongsToTenantShared(em, scope)
+}
+
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {
   datePaths: ['before.entity.nextInteractionAt'],
 } as const
