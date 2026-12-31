@@ -8,6 +8,8 @@ import type { EventBus } from '@open-mercato/events'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { createGenericOptimisticLockReader, type OptimisticLockCurrentReader } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { registerOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optimistic-lock-store'
+import { registerActionLogRedactor } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
+import { salesProviderSecretActionLogRedactor } from './lib/providers/sanitization'
 import { DefaultSalesCalculationService } from './services/salesCalculationService'
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import { DefaultTaxCalculationService } from './services/taxCalculationService'
@@ -155,6 +157,7 @@ registerOptimisticLockReaders({
 
 export function register(container: AppContainer) {
   registerCatalogCommerceLookup(container, salesCatalogCommerceLookup)
+  registerActionLogRedactor(container, salesProviderSecretActionLogRedactor)
   container.register({
     'attachmentParentFeature.sales': asValue(readAttachmentParentFeature),
     salesCalculationService: asFunction((cradle: AppCradle) => {
