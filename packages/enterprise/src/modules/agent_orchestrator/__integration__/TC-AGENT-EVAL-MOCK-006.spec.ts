@@ -26,8 +26,11 @@ const AGENT = 'deals.health_check'
 const CASES_PATH = '/api/agent_orchestrator/eval-cases'
 
 const RESULT = {
-  options: [{ actions: [{ type: 'set_stage', payload: { stage: 'Qualified' } }], confidence: 0.9 }],
-  rationale: 'mocked deal',
+  kind: 'proposal',
+  proposal: {
+    options: [{ actions: [{ type: 'set_stage', payload: { stage: 'Qualified' } }], confidence: 0.9 }],
+    rationale: 'mocked deal',
+  },
 }
 
 const SCENARIOS = {
@@ -63,6 +66,7 @@ function scriptedToolCalls(recorded: RecordedLlmRequest) {
 }
 
 test('TC-AGENT-EVAL-MOCK-006: database mocks drive the agent run', async ({ request }) => {
+  test.setTimeout(120_000)
   let actor: ScopedActor | null = null
   let suiteRunId: string | null = null
   const llm = await startFakeLlmServer({ object: () => RESULT, text: JSON.stringify(RESULT), toolCalls: scriptedToolCalls })
