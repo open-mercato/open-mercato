@@ -164,6 +164,28 @@ test('partitionAllowlisted suppresses only advisories matched by GHSA id and pac
   assert.equal(suppressed[0].reason, 'archived, unpatched, build-time only')
 })
 
+test('partitionAllowlisted preserves legacy omitted-package entries and fails closed on malformed package fields', () => {
+  const advisory = {
+    name: 'image-size',
+    severity: 'high',
+    range: '<=2.0.2',
+    title: 'ICNS DoS',
+    url: 'https://github.com/advisories/GHSA-w3rx-r6r6-pgpr',
+  }
+
+  const legacyAllowlist = new Map([['GHSA-W3RX-R6R6-PGPR', { reason: 'legacy entry without package field' }]])
+  const legacyResult = partitionAllowlisted([advisory], legacyAllowlist)
+  assert.equal(legacyResult.blocking.length, 0)
+  assert.equal(legacyResult.suppressed.length, 1)
+
+  for (const invalidPackage of ['', null, 123, ['image-size']]) {
+    const malformedAllowlist = new Map([['GHSA-W3RX-R6R6-PGPR', { package: invalidPackage, reason: 'invalid package metadata' }]])
+    const result = partitionAllowlisted([advisory], malformedAllowlist)
+    assert.equal(result.suppressed.length, 0, `expected invalid package ${JSON.stringify(invalidPackage)} not to suppress`)
+    assert.equal(result.blocking.length, 1)
+  }
+})
+
 test('parses the baseline lockfile without mistaking it for the audited lockfile', () => {
   assert.equal(parseArgs(['--severity', 'high']).baselinePath, null)
   const separate = parseArgs(['--severity', 'high', '--baseline', '/tmp/base/yarn.lock'])

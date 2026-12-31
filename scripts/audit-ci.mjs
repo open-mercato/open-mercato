@@ -21,7 +21,7 @@
 //
 // A flagged advisory with no upstream fix would otherwise block the gate
 // forever; audit-ci-allowlist.json holds narrowly-scoped, justified
-// exceptions (matched by GHSA id) for exactly that case.
+// exceptions (matched by GHSA id and package) for exactly that case.
 //
 // `--baseline <lockfile>` turns the gate into a "new advisories only" check:
 // an advisory also flagged against the baseline lockfile (the PR base / the

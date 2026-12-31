@@ -45,19 +45,19 @@ function isWorkspaceResolution(resolution) {
   return resolution.slice(packageNameFromResolution(resolution).length).startsWith('@workspace:')
 }
 
-function canonicalDepPackageName(depName, depRange, byPackageName, targetPackageName) {
+function candidateDepPackageNames(depName, depRange, byPackageName, targetPackageName) {
   const patchMatch = depRange.match(/^patch:(@[^@/]+\/[^@#]+|[^@/#]+)(?:@|#|$)/)
-  if (patchMatch) return patchMatch[1]
+  if (patchMatch) return [patchMatch[1]]
 
   const npmVersionedAliasMatch = depRange.match(/^npm:(@[^@/]+\/[^@]+|[^@]+)@/)
-  if (npmVersionedAliasMatch) return npmVersionedAliasMatch[1]
+  if (npmVersionedAliasMatch) return [npmVersionedAliasMatch[1]]
 
   const npmBareMatch = depRange.match(/^npm:(@[^@/]+\/[^@]+|[a-z0-9._-]+)$/i)
   if (npmBareMatch && (byPackageName.has(npmBareMatch[1]) || npmBareMatch[1] === targetPackageName)) {
-    return npmBareMatch[1]
+    return npmBareMatch[1] === depName ? [depName] : [depName, npmBareMatch[1]]
   }
 
-  return depName
+  return [depName]
 }
 
 export function parseYarnLockGraph(lockContent) {
@@ -145,14 +145,16 @@ export function tracePackageReachability(lockContent, targetPackageName) {
       }
       // Unresolved descriptor (root resolutions override, patch:, peerDependencies,
       // or npm/patch alias): conservatively link to every resolved entry of the
-      // canonical package name so no transitive path can be silently dropped.
-      const resolvedName = canonicalDepPackageName(dep.name, dep.range, byPackageName, targetPackageName)
-      const candidates = byPackageName.get(resolvedName) ?? []
-      if (resolvedName === targetPackageName && candidates.length > 0) {
-        directImporters.add(entry.packageName)
-      }
-      for (const candidate of candidates) {
-        addEdge(entry.resolution, candidate.resolution)
+      // candidate package names so no transitive path can be silently dropped.
+      const resolvedNames = candidateDepPackageNames(dep.name, dep.range, byPackageName, targetPackageName)
+      for (const resolvedName of resolvedNames) {
+        const candidates = byPackageName.get(resolvedName) ?? []
+        if (resolvedName === targetPackageName && candidates.length > 0) {
+          directImporters.add(entry.packageName)
+        }
+        for (const candidate of candidates) {
+          addEdge(entry.resolution, candidate.resolution)
+        }
       }
     }
   }
