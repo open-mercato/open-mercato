@@ -1,8 +1,8 @@
 ---
-pr: 0
+pr: 15149
 ---
 
-## Built-in OpenAI default model is `gpt-5.4-mini`
+## Built-in OpenAI default model is `gpt-5.4-mini` (#15149)
 
 OpenAI has deprecated `gpt-5-mini` and rejects calls to it. The default used when `OM_AI_MODEL` is not set is now `gpt-5.4-mini` in the OpenAI provider, the full-app Docker Compose files and `mercato deploy railway`. The model picker lists it instead of `gpt-5-mini`. Azure is unchanged, because its ids are your own deployment names.
 
