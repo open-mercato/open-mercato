@@ -11,6 +11,8 @@ import {
 } from '@open-mercato/shared/lib/branding/tenantBranding'
 import { TenantBrandStyle } from '@open-mercato/ui/theme/TenantBrandStyle'
 import { AppShell } from '@open-mercato/ui/backend/AppShell'
+import { AuthSessionGuard } from '@open-mercato/ui/backend/AuthSessionGuard'
+import { EMBEDDED_MODE_COOKIE, isEmbeddedModeCookieValue } from '@open-mercato/shared/lib/embedded/mode'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveSupportedLocalesForServerRender } from '@open-mercato/shared/lib/i18n/server-render'
 import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
@@ -124,6 +126,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
 
   const collapsedCookie = cookieStore.get('om_sidebar_collapsed')?.value
   const initialCollapsed = collapsedCookie === '1'
+  const embedded = isEmbeddedModeCookieValue(cookieStore.get(EMBEDDED_MODE_COOKIE)?.value)
   const demoModeEnabled = parseBooleanWithDefault(process.env.DEMO_MODE, true)
   const hideBackendFooter = parseBooleanWithDefault(process.env.OM_HIDE_BACKEND_FOOTER, false)
   const deployEnv = process.env.DEPLOY_ENV
@@ -159,7 +162,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
           currentTitle={currentTitle}
           breadcrumb={breadcrumb}
           sidebarCollapsedDefault={initialCollapsed}
-          rightHeaderSlot={(
+          rightHeaderSlot={embedded ? undefined : (
             <BackendHeaderChrome
               email={auth?.email}
               userId={auth?.sub ?? null}
@@ -172,6 +175,7 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
           adminNavApi="/api/auth/admin/nav"
           version={APP_VERSION}
           hideFooter={hideBackendFooter}
+          embedded={embedded}
           settingsPathPrefixes={collectStaticSettingsPathPrefixes()}
           settingsSections={[]}
           settingsSectionTitle={translate('backend.nav.settings', 'Settings')}
@@ -179,10 +183,11 @@ async function renderBackendLayout({ children, params }: BackendLayoutProps) {
           profileSectionTitle={translate('profile.page.title', 'Profile')}
           profilePathPrefixes={profilePathPrefixes}
         >
+          {embedded ? <AuthSessionGuard serverUserId={auth?.sub ?? null} /> : null}
           <PageInjectionBoundary path={path} context={injectionContext}>
             {children}
           </PageInjectionBoundary>
-          {demoModeEnabled ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
+          {demoModeEnabled && !embedded ? <DemoFeedbackWidget demoModeEnabled={demoModeEnabled} /> : null}
           {showEnterpriseGdprNotice ? <EnterpriseGdprNotice /> : null}
           <BrowserTelemetry config={browserTelemetryConfig} />
         </AppShell>

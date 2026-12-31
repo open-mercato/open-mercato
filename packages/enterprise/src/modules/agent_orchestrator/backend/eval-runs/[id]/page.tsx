@@ -66,6 +66,8 @@ import {
   mapEvalRunDetail,
   parseCaseRunStatus,
   readEvidenceMismatches,
+  readJudgeTelemetry,
+  formatJudgeCost,
   residualEvidence,
   type EvalAssertionResultRow,
   type EvalCaseRunRow,
@@ -378,6 +380,55 @@ function GoldenCase({ state, evalCaseId }: { state: EvalCaseState; evalCaseId: s
   )
 }
 
+function JudgeTelemetryRow({ evidence }: { evidence: unknown }) {
+  const t = useT()
+  const locale = useLocale()
+  const telemetry = readJudgeTelemetry(evidence)
+  if (!telemetry) return null
+  const costLabel = formatJudgeCost(telemetry.cost, locale)
+  const durationLabel = formatDurationMs(telemetry.durationMs)
+  const hasTokens = telemetry.inputTokens != null || telemetry.outputTokens != null
+  const hasReasoning = telemetry.reasoningTokens != null && telemetry.reasoningTokens > 0
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+      {telemetry.model ? (
+        <span className="font-mono">
+          {t('agent_orchestrator.evalRuns.detail.judgeModel', undefined, { model: telemetry.model })}
+        </span>
+      ) : null}
+      {telemetry.samples != null && telemetry.samples > 1 ? (
+        <span>
+          {t('agent_orchestrator.evalRuns.detail.judgeSamples', undefined, { count: telemetry.samples })}
+        </span>
+      ) : null}
+      {hasTokens ? (
+        <span>
+          {hasReasoning
+            ? t('agent_orchestrator.evalRuns.detail.judgeTokensWithReasoning', undefined, {
+                input: telemetry.inputTokens ?? 0,
+                output: telemetry.outputTokens ?? 0,
+                reasoning: telemetry.reasoningTokens ?? 0,
+              })
+            : t('agent_orchestrator.evalRuns.detail.judgeTokens', undefined, {
+                input: telemetry.inputTokens ?? 0,
+                output: telemetry.outputTokens ?? 0,
+              })}
+        </span>
+      ) : null}
+      {durationLabel ? (
+        <span>
+          {t('agent_orchestrator.evalRuns.detail.judgeDuration', undefined, { value: durationLabel })}
+        </span>
+      ) : null}
+      {costLabel ? (
+        <span>
+          {t('agent_orchestrator.evalRuns.detail.judgeCost', undefined, { value: costLabel })}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
 function AssertionResults({ state }: { state: ResultsState }) {
   const t = useT()
   const locale = useLocale()
@@ -417,6 +468,7 @@ function AssertionResults({ state }: { state: ResultsState }) {
                 {formatDateTime(result.evaluatedAt, locale, dateLocaleSettings) ?? '—'}
               </span>
             </div>
+            <JudgeTelemetryRow evidence={result.evidence} />
             <MismatchTable evidence={result.evidence} />
             {residual != null ? (
               <div className="mt-2">
@@ -739,6 +791,13 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                   {run.evalSetVersion ? (
                     <span className="rounded-md border border-border bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                       {run.evalSetVersion}
+                    </span>
+                  ) : null}
+                  {run.minPassScore != null ? (
+                    <span className="rounded-md border border-border bg-muted px-2 py-1 text-xs tabular-nums text-muted-foreground">
+                      {t('agent_orchestrator.evalRuns.detail.minPassScore', undefined, {
+                        value: formatPassScore(run.minPassScore) ?? '—',
+                      })}
                     </span>
                   ) : null}
                 </div>

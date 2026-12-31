@@ -1035,6 +1035,8 @@ describe('scoped extension sinks', () => {
     registerCommand<OfferCommandInput, Result>({
       id: selected.delegatedTarget.id,
       atomicReplay: true,
+      replayAuthorization: { custom: true },
+      authorizeReplay: async () => {},
       buildLog: () => ({ resourceKind: 'example.product', resourceId: 'product-1' }),
       async execute(input, context) {
         if (!context.transactionalEm) throw new Error('[internal] Expected a transaction')
