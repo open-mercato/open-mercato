@@ -145,14 +145,40 @@
   "inbox_ops.placeholder.comma_separated": "Comma-separated",
   "inbox_ops.placeholder.one_note_per_line": "One note per line",
   "inbox_ops.possibly_incomplete": "This thread appears to be a partial forward",
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/i18n/en.json
+=======
+  "inbox_ops.preview.billing": "Billing address",
+  "inbox_ops.preview.catalog_price": "Catalog price",
+  "inbox_ops.preview.changes_to_apply": "Changes to apply",
+  "inbox_ops.preview.channel": "Channel",
+  "inbox_ops.preview.context": "Context",
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/i18n/en.json
   "inbox_ops.preview.customer": "Customer",
+  "inbox_ops.preview.delivered_at": "Delivered at",
   "inbox_ops.preview.delivery": "Delivery",
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/i18n/en.json
+=======
+  "inbox_ops.preview.description": "Description",
+  "inbox_ops.preview.line_kind.product": "Product",
+  "inbox_ops.preview.line_kind.service": "Service",
+  "inbox_ops.preview.matched_customer": "Matched customer",
+  "inbox_ops.preview.model_summary": "Model summary",
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/i18n/en.json
   "inbox_ops.preview.notes": "Notes",
   "inbox_ops.preview.price": "Price",
   "inbox_ops.preview.product": "Product",
   "inbox_ops.preview.product_title": "Title",
   "inbox_ops.preview.qty": "Qty",
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/i18n/en.json
+=======
+  "inbox_ops.preview.reply_to": "Reply-To",
+  "inbox_ops.preview.same_as_billing": "Same as billing address",
+  "inbox_ops.preview.same_as_shipping": "Same as shipping address",
+  "inbox_ops.preview.shipping": "Shipping address",
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/i18n/en.json
   "inbox_ops.preview.sku": "SKU",
+  "inbox_ops.preview.tax_rate": "Tax rate",
+  "inbox_ops.preview.variant_id": "Variant ID",
   "inbox_ops.processing_log": "Processing Log",
   "inbox_ops.proposal": "Proposal",
   "inbox_ops.proposal.backToList": "Back to inbox",
@@ -187,6 +213,9 @@
   "inbox_ops.status.processing": "Processing",
   "inbox_ops.status.rejected": "Rejected",
   "inbox_ops.summary": "Summary",
+  "inbox_ops.thread.cc": "CC",
+  "inbox_ops.thread.subject": "Subject",
+  "inbox_ops.thread.to": "To",
   "inbox_ops.title": "AI Inbox Actions",
   "inbox_ops.translate.failed": "Translation failed",
   "inbox_ops.translate.show_original": "Show original",
