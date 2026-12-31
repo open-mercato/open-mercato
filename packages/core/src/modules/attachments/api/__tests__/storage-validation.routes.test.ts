@@ -35,7 +35,7 @@ jest.mock('../../lib/documentStructure/purge', () => ({
 }))
 
 const attachment = {
-  id: 'attachment-test', entityId: 'attachments:library', recordId: 'library-test',
+  id: '11111111-1111-4111-8111-111111111111', entityId: 'attachments:library', recordId: 'library-test',
   tenantId: 'tenant-test', organizationId: 'org-test',
   partitionCode: 'privateAttachments', storageDriver: 'consumer-proof', storagePath: 'provider/file',
   fileName: 'image.png', mimeType: 'image/png', fileSize: 0,
@@ -126,9 +126,9 @@ afterEach(() => {
 afterAll(() => unregister())
 
 const httpPaths = [
-  ['file', () => readFile(new Request('http://x/api/attachments/file/attachment-test') as NextRequest, context)],
-  ['image', () => readImage(new Request('http://x/api/attachments/image/attachment-test') as NextRequest, context)],
-  ['library deletion', () => deleteLibraryFile(new Request('http://x/api/attachments/library/attachment-test', { method: 'DELETE' }) as NextRequest, context)],
+  ['file', () => readFile(new Request(`http://x/api/attachments/file/${attachment.id}`) as NextRequest, context)],
+  ['image', () => readImage(new Request(`http://x/api/attachments/image/${attachment.id}`) as NextRequest, context)],
+  ['library deletion', () => deleteLibraryFile(new Request(`http://x/api/attachments/library/${attachment.id}`, { method: 'DELETE' }) as NextRequest, context)],
 ] as const
 
 describe.each(httpPaths)('%s storage configuration', (_path, request) => {
@@ -204,7 +204,7 @@ it('deletes through the registered provider from the CLI', async () => {
 describe.each(['library', 'CLI'] as const)('%s reference-counted strict deletion', (entryPoint) => {
   const remove = async () => entryPoint === 'CLI'
     ? commands[0].run(['--id', attachment.id])
-    : deleteLibraryFile(new Request('http://x/api/attachments/library/attachment-test', { method: 'DELETE' }) as NextRequest, context)
+    : deleteLibraryFile(new Request(`http://x/api/attachments/library/${attachment.id}`, { method: 'DELETE' }) as NextRequest, context)
 
   it('retains the row and shared bytes when validation rejects the partition', async () => {
     mockStorageReferenceIds = [attachment.id, 'attachment-copy']

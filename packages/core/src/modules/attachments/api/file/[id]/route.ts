@@ -24,6 +24,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger';
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime';
 
 const logger = createLogger('attachments').child({ component: 'file' });
+const attachmentIdSchema = z.string().uuid();
 
 const MISSING_STORAGE_OBJECT_CODES = new Set(['ENOENT', 'NoSuchKey', 'NotFound']);
 
@@ -51,6 +52,13 @@ async function readAttachmentFile(
       { status: 400 },
     );
   }
+  const parsedId = attachmentIdSchema.safeParse(id);
+  if (!parsedId.success) {
+    return NextResponse.json(
+      { error: "Invalid attachment id" },
+      { status: 400 },
+    );
+  }
   const auth = await getAuthFromRequest(req);
   const container = await createRequestContainer();
   const em = container.resolve("em") as EntityManager;
@@ -66,7 +74,7 @@ async function readAttachmentFile(
     );
   }
   const scopedAuth = auth ? { ...auth, orgId: requestScope.organizationId } : auth;
-  const findFilter: Record<string, unknown> = { id };
+  const findFilter: Record<string, unknown> = { id: parsedId.data };
   if (scopedAuth && !isSuperAdminAuth(scopedAuth)) {
     const scopedBranch: Record<string, unknown> = {};
     if (scopedAuth.tenantId) scopedBranch.tenantId = scopedAuth.tenantId;
@@ -179,7 +187,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 503, description: 'Attachment storage configuration rejected by policy', schema: attachmentErrorSchema },
         {
           status: 400,
-          description: "Missing attachment ID",
+          description: "Missing or invalid attachment ID",
           schema: attachmentErrorSchema,
         },
         {

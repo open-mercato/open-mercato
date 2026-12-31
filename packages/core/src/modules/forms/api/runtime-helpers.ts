@@ -18,17 +18,64 @@ import type {
 } from '../data/entities'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+
+const logger = createLogger('forms').child({ component: 'runtime-api' })
+const INTERNAL_ERROR_FALLBACK = 'Something went wrong. Please try again.'
+
+async function resolveInternalErrorMessage(): Promise<string> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate('forms.errors.internal', INTERNAL_ERROR_FALLBACK)
+  } catch (translationError) {
+    logger.warn('Forms internal error translation failed', { err: translationError })
+    return INTERNAL_ERROR_FALLBACK
+  }
+}
+
+function reportRuntimeError(
+  error: unknown,
+  code: 'forms.runtime_error' | 'forms.command_runtime_error',
+): void {
+  logger.error('Forms runtime request failed', { err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, { module: 'forms', code })
+  } catch (telemetryError) {
+    logger.warn('Forms runtime telemetry reporting failed', { err: telemetryError })
+  }
+}
 
 export async function mapSubmissionError(error: unknown): Promise<NextResponse> {
   if (isCrudHttpError(error)) return crudHttpErrorResponse(error)
+<<<<<<< HEAD
+=======
+  const rejection = getCommandInterceptorHttpRejection(error)
+  if (rejection) return NextResponse.json(rejection.body, { status: rejection.status })
+  if (isCommandWriteRecoveryError(error) || isCommandInterceptorError(error)) {
+    reportRuntimeError(error, 'forms.command_runtime_error')
+    return NextResponse.json({ error: 'INTERNAL_ERROR', message: await resolveInternalErrorMessage() }, { status: 500 })
+  }
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
   if (isSubmissionServiceError(error)) {
     return NextResponse.json(
       { error: error.code, message: error.message, details: error.details ?? null },
       { status: error.httpStatus },
     )
   }
+<<<<<<< HEAD
   const message = error instanceof Error ? error.message : 'Unknown error'
   return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
+=======
+  if (isFormCompilationError(error)) {
+    return NextResponse.json(
+      { error: 'INVALID_FORM_SCHEMA', code: error.code, message: error.message },
+      { status: 422 },
+    )
+  }
+  reportRuntimeError(error, 'forms.runtime_error')
+  return NextResponse.json({ error: 'INTERNAL_ERROR', message: await resolveInternalErrorMessage() }, { status: 500 })
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
 }
 
 export function isPortalSubjectForbiddenError(error: unknown): boolean {

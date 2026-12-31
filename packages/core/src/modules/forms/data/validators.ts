@@ -470,13 +470,24 @@ export const invitationRevokeCommandSchema = z.object({
 export type FormInvitationRevokeCommandInput = z.infer<typeof invitationRevokeCommandSchema>
 
 /**
+ * Public open-link distribution slug (`generatePublicSlug` mints base64url
+ * tokens). Validated before hitting the database so malformed path input
+ * (such as NUL bytes) never triggers a driver error.
+ */
+export const publicDistributionSlugSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9_-]+$/)
+
+/**
  * Body for the public anonymous start endpoint. Exactly one of `slug`
  * (open-mode public link) or `token` (personal-mode invitation) MUST be
  * present; the refine below enforces the disjunction.
  */
 export const publicStartInputSchema = z
   .object({
-    slug: z.string().min(1).max(200).optional(),
+    slug: publicDistributionSlugSchema.optional(),
     token: z.string().min(1).max(512).optional(),
     locale: localeSchema.optional(),
     captchaToken: z.string().min(1).max(4000).optional(),

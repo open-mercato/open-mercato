@@ -28,7 +28,7 @@ jest.mock('@open-mercato/core/modules/attachments/lib/thumbnailCache', () => ({
 
 const mockAuth = { sub: 'reader', tenantId: 'tenant', orgId: 'org', roles: [] }
 const mockAttachment = {
-  id: 'synthetic-file', entityId: 'attachments:library', recordId: 'synthetic-owner',
+  id: '11111111-1111-4111-8111-111111111111', entityId: 'attachments:library', recordId: 'synthetic-owner',
   partitionCode: 'private', storagePath: 'synthetic.png', fileName: 'synthetic.png',
   mimeType: 'image/png', fileSize: 20, tenantId: 'tenant' as string | null, organizationId: 'org' as string | null,
 }
@@ -65,7 +65,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 const paths = ['file', 'download', 'image'] as const
 function readBytes(path: typeof paths[number]) {
-  const url = path === 'image' ? 'image/synthetic-file?width=20' : `file/synthetic-file${path === 'download' ? '?download=1' : ''}`
+  const url = path === 'image' ? `image/${mockAttachment.id}?width=20` : `file/${mockAttachment.id}${path === 'download' ? '?download=1' : ''}`
   const handler = path === 'image' ? getImage : getFile
   return handler(new Request(`http://localhost/api/attachments/${url}`) as Parameters<typeof handler>[0], {
     params: Promise.resolve({ id: mockAttachment.id }),
