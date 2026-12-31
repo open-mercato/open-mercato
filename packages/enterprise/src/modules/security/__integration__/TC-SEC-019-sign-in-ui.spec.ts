@@ -131,19 +131,27 @@ test('TC-SEC-019: shows localized durable-events hint when durable sign-in event
     await expect(page.getByTestId('sign-ins-durable-events-hint')).toBeVisible()
   }
 
-  await page.route('**/api/security/sign-ins?*', async (route) => {
+  const handleSignInsRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+    if (new URL(route.request().url()).pathname !== '/api/security/sign-ins') {
+      await route.continue()
+      return
+    }
     const upstream = await route.fetch()
     const body = await upstream.json() as Record<string, unknown>
     await route.fulfill({
       response: upstream,
       json: { ...body, items: [], total: 0, totalPages: 0, durableEventsEnabled: false },
     })
-  })
-  await page.goto(`/backend/security/sign-ins?userId=${actor.userId}`)
-  const hint = page.getByTestId('sign-ins-durable-events-hint')
-  await expect(hint).toBeVisible()
-  await expect(hint).toContainText('Sign-in event recording is disabled')
-  await expect(hint).toContainText('OM_AUTH_SIGN_IN_DURABLE_EVENTS=true')
-  await expect(page.getByText('No sign-ins recorded', { exact: true })).toBeVisible()
-  await page.unroute('**/api/security/sign-ins?*')
+  }
+  await page.route('**/api/security/sign-ins*', handleSignInsRoute)
+  try {
+    await page.goto(`/backend/security/sign-ins?userId=${actor.userId}`)
+    const hint = page.getByTestId('sign-ins-durable-events-hint')
+    await expect(hint).toBeVisible()
+    await expect(hint).toContainText('Sign-in event recording is disabled')
+    await expect(hint).toContainText('OM_AUTH_SIGN_IN_DURABLE_EVENTS=true')
+    await expect(page.getByText('No sign-ins recorded', { exact: true })).toBeVisible()
+  } finally {
+    await page.unroute('**/api/security/sign-ins*', handleSignInsRoute)
+  }
 })

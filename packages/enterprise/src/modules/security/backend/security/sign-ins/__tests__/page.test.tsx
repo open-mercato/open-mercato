@@ -84,6 +84,16 @@ describe('SignInActivityPage durable events hint', () => {
     expect(alert).toHaveAttribute('data-style', 'lighter')
     expect(alert).toHaveTextContent('security.signIns.durableEventsDisabled.title')
     expect(alert).toHaveTextContent('security.signIns.durableEventsDisabled.description')
+    expect(screen.queryByRole('heading', { level: 5 })).not.toBeInTheDocument()
+  })
+
+  test('does not show the hint while the initial request is still loading', () => {
+    mockApiCall.mockReturnValue(new Promise(() => {}))
+
+    render(<SignInActivityPage />)
+
+    expect(screen.getByTestId('sign-ins-table')).toHaveAttribute('data-loading', 'true')
+    expect(screen.queryByTestId('sign-ins-durable-events-hint')).not.toBeInTheDocument()
   })
 
   test('shows the hint even when historical sign-in rows already exist', async () => {

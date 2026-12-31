@@ -10,7 +10,7 @@ import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives/alert'
+import { Alert, AlertDescription } from '@open-mercato/ui/primitives/alert'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { extensionPoints } from '../../../extension-points'
@@ -234,7 +234,9 @@ export default function SignInActivityPage() {
             size="default"
             data-testid="sign-ins-durable-events-hint"
           >
-            <AlertTitle>{t('security.signIns.durableEventsDisabled.title')}</AlertTitle>
+            <p className="mb-1 text-sm font-medium leading-5">
+              {t('security.signIns.durableEventsDisabled.title')}
+            </p>
             <AlertDescription>{t('security.signIns.durableEventsDisabled.description')}</AlertDescription>
           </Alert>
         ) : null}
