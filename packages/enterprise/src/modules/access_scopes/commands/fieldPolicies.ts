@@ -13,7 +13,7 @@ import {
   readOptimisticLockExpected,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
-import { concurrentCreateConflict } from '../lib/uniqueConflicts'
+import { concurrentCreateConflict, withUniqueViolationAs } from '../lib/uniqueConflicts'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -242,6 +242,12 @@ async function undoFieldPolicy(ctx: CommandRuntimeContext, payload: FieldPolicyU
       })
     }
   }
+  if (payload?.after?.deleted && policy.deletedAt === null) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(409, {
+      error: translate('access_scopes.errors.fieldPolicyRestoreConflict', 'A newer policy for this field exists. Edit that policy instead.'),
+    })
+  }
   const before = payload?.before ?? null
   const wasLive = policy.deletedAt === null
   const restores = !!before && before.id === policy.id && !before.deleted
@@ -254,7 +260,7 @@ async function undoFieldPolicy(ctx: CommandRuntimeContext, payload: FieldPolicyU
       })
     }
   }
-  await withAtomicFlush(em, [
+  await withUniqueViolationAs(() => withAtomicFlush(em, [
     () => {
       if (before && before.id === policy.id && !before.deleted) {
         applyValues(policy, before)
@@ -263,7 +269,7 @@ async function undoFieldPolicy(ctx: CommandRuntimeContext, payload: FieldPolicyU
         policy.deletedAt = new Date()
       }
     },
-  ], { transaction: true })
+  ], { transaction: true }), concurrentCreateConflict)
   const isLive = policy.deletedAt === null
   await afterPolicyChange(ctx, policy, { exclusionChanged: wasLive !== isLive, undo: true })
 }
@@ -392,7 +398,9 @@ const deleteFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyDeleteInput
   },
   undo: async ({ ctx, logEntry }) => {
     const payload = extractUndoPayload<FieldPolicyUndoPayload>(logEntry)
-    await undoFieldPolicy(ctx, payload?.before ? { before: payload.before } : null)
+    await undoFieldPolicy(ctx, payload?.before
+      ? { before: payload.before, after: { ...payload.before, deleted: true } }
+      : null)
   },
 }
 

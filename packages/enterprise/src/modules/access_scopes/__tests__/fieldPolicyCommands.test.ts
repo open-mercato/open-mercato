@@ -283,6 +283,32 @@ describe('field policy delete undo conflicts', () => {
   })
 })
 
+describe('field policy delete undo races', () => {
+  const undoDelete = (ctx: CommandRuntimeContext) => rejection(Promise.resolve(deleteFieldPolicyCommand.undo?.({
+    input: {},
+    ctx,
+    logEntry: { commandPayload: { undo: { before: storedPolicySnapshot() } } },
+  } as never)))
+
+  it('answers 409 instead of overwriting a policy that is live again with newer values', async () => {
+    const live = storedPolicy({ defaultAccess: 'hidden', maskRule: null, updatedAt: new Date('2026-12-20T00:00:00.000Z') })
+    const conflict = await undoDelete(createContext(live).ctx)
+    expect(conflict.status).toBe(409)
+    expect(live).toMatchObject({ defaultAccess: 'hidden', maskRule: null })
+  })
+
+  it('answers 409 when a concurrent create wins the unique index', async () => {
+    const { ctx, em } = createContext(storedPolicy({ deletedAt: new Date() }))
+    em.findOne.mockImplementation(async (_entity: unknown, where: unknown) => (
+      (where as Record<string, unknown>).id ? storedPolicy({ deletedAt: new Date() }) : null
+    ))
+    em.flush.mockImplementation(async () => {
+      throw Object.assign(new Error('duplicate key value violates unique constraint "access_scope_field_policies_tenant_entity_field_uidx"'), { code: '23505' })
+    })
+    expect((await undoDelete(ctx)).status).toBe(409)
+  })
+})
+
 describe('field policy validation and listing', () => {
   it('rejects a mask rule on a non-masked mode, an unsafe regex and a bad field name', () => {
     expect(accessScopeFieldPolicyUpdateSchema.safeParse({
