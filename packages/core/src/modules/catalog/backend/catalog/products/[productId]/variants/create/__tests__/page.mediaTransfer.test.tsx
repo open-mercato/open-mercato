@@ -49,11 +49,16 @@ describe('CreateVariantPage media transfer failures', () => {
     jest.clearAllMocks()
     mockForm = null
     createCrudMock.mockResolvedValue({ result: { id: 'variant-1' } } as never)
-    readApiResultMock.mockImplementation(async (url) => ({
-      items: String(url).includes('/price-kinds')
-        ? [{ id: 'price-kind-1', code: 'regular', title: 'Regular', display_mode: 'including-tax', currency_code: 'USD' }]
-        : [],
-    }) as never)
+    readApiResultMock.mockImplementation(async (url) => {
+      if (String(url) === '/api/auth/feature-check') {
+        return { ok: true, granted: ['catalog.pricing.manage'] } as never
+      }
+      return {
+        items: String(url).includes('/price-kinds')
+          ? [{ id: 'price-kind-1', code: 'regular', title: 'Regular', display_mode: 'including-tax', currency_code: 'USD' }]
+          : [],
+      } as never
+    })
   })
 
   it.each(['network rejection', 'short acknowledgement'] as const)(
