@@ -26,6 +26,7 @@ import {
   type AccessScopeDeclarations,
 } from '../lib/declarations'
 import type { AccessScopeEntityBindings } from '../lib/registry'
+import { accessScopes as builtInDeclarations } from '../data/access-scopes'
 import { validateAccessScopeDeclarations } from '../lib/validation'
 import type { RowAccessScope } from '../lib/rowAccess'
 import {
@@ -40,6 +41,7 @@ import {
   resolveManifestRouteFeatures,
   type DeclaredCommandGuardDeps,
   type DeclaredRouteGuardDeps,
+  type SnapshotAccessInput,
 } from '../lib/recordInterceptors'
 import { createAccessScopeQueryHook } from '../services/accessScopeQueryHook'
 import { assertOwnerChangeAllowed } from '../services/ownerChange'
@@ -618,8 +620,13 @@ describe('undo of a record without a company', () => {
     expect(result).toBeUndefined()
   })
 
-  it('allows undoing a physically deleted colleague deal without requiring reassign permission', async () => {
+  it.each([
+    { read: false, write: true, expected: { ok: false, status: 404 } },
+    { read: true, write: false, expected: { ok: false, status: 403 } },
+    { read: true, write: true, expected: undefined },
+  ])('checks the snapshot of a physically deleted colleague deal against the caller rules (read: $read, write: $write)', async ({ read, write, expected }) => {
     const colleague = '00000000-0000-4000-8000-000000000099'
+    const snapshotAccessible = jest.fn(async (_container: unknown, input: SnapshotAccessInput) => (input.mode === 'read' ? read : write))
     const relationship = owned(defineRelationshipBinding({
       entityId: DEAL,
       owner: ['owner_user_id'],
@@ -639,6 +646,7 @@ describe('undo of a record without a company', () => {
       createWriteGuard: () => guard,
       resolveScope: async () => ({ organizations: ['org-a'], restrictions: {} }),
       recordExists: async () => false,
+      snapshotAccessible,
       checkOwnerChange: async (_container, query) => assertOwnerChangeAllowed({
         loadPolicy: async () => ({ read: { restricted: true, own: true, team: true, subordinates: false, shared: false }, write: { restricted: true, own: true, team: true, subordinates: false, shared: false } }),
         resolveCallerUserId: async () => USER,
@@ -659,6 +667,39 @@ describe('undo of a record without a company', () => {
       },
       { commandId: COMMAND, auth, selectedOrganizationId: 'org-a', container: scoped },
     )
-    expect(result).toBeUndefined()
+    if (expected) expect(result).toMatchObject(expected)
+    else expect(result).toBeUndefined()
+    expect(snapshotAccessible).toHaveBeenCalledWith(scoped, expect.objectContaining({
+      entityId: DEAL,
+      recordId: DEAL_A,
+      mode: 'read',
+      snapshot: expect.objectContaining({ ownerUserId: colleague }),
+    }))
+  })
+})
+
+describe('customers.todos.unlink', () => {
+  const declaration = (builtInDeclarations.commands ?? []).find((command) => command.commandIds.includes('customers.todos.unlink'))
+
+  it('is guarded as a delete of the linked interaction, on execute and on undo', async () => {
+    expect(declaration).toMatchObject({ entityId: 'customers:customer_interaction', action: 'delete' })
+    const canRead = jest.fn(async () => false)
+    const guard = { isActive: true, canRead, filterIds: async () => [] } as unknown as RecordReadGuard
+    const deps: DeclaredCommandGuardDeps = {
+      commands: () => new Map([['customers.todos.unlink', owned(declaration!)]]),
+      bindingsOf: () => null,
+      createGuard: () => guard,
+      createWriteGuard: () => guard,
+      resolveScope: async () => ({ organizations: null, restrictions: {} }),
+    }
+    const context = { commandId: 'customers.todos.unlink', auth, selectedOrganizationId: null, container: createContainer() as AwilixContainer }
+
+    await expect(createDeclaredCommandBefore(deps)({ linkId: DEAL_A, tenantId: TENANT, organizationId: 'org-a' }, context)).rejects.toMatchObject({ status: 404 })
+    await expect(createDeclaredCommandBeforeUndo(deps)(
+      { input: {}, logEntry: { resourceId: DEAL_A, snapshotBefore: { interaction: { id: DEAL_A, tenantId: TENANT, organizationId: 'org-a', dealId: DEAL_B } } }, undoToken: 'undo-unlink' },
+      context,
+    )).resolves.toMatchObject({ ok: false, status: 404 })
+    expect(canRead).toHaveBeenCalledTimes(2)
+    expect(canRead).toHaveBeenCalledWith('customers:customer_interaction', DEAL_A)
   })
 })

@@ -18,6 +18,11 @@ const DEAL_CHILDREN = [
   'customers:customer_deal_line_item',
 ] as const
 
+function readTodoLinkId(input: unknown): string | null {
+  if (!input || typeof input !== 'object' || !('linkId' in input)) return null
+  return typeof input.linkId === 'string' ? input.linkId : null
+}
+
 export const accessScopes: AccessScopeDeclarations = {
   requiredModules: ['customers'],
   dimensions: [
@@ -71,6 +76,12 @@ export const accessScopes: AccessScopeDeclarations = {
         'customers.interactions.complete',
         'customers.interactions.cancel',
       ],
+    }),
+    defineCommandBinding({
+      entityId: 'customers:customer_interaction',
+      commandIds: ['customers.todos.unlink'],
+      action: 'delete',
+      recordId: readTodoLinkId,
     }),
     defineCommandBinding({
       entityId: 'customers:customer_deal_line_item',

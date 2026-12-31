@@ -1,9 +1,10 @@
 import type { AwilixContainer } from 'awilix'
-import type { Kysely } from 'kysely'
+import { sql, type Kysely } from 'kysely'
 import {
   ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
   AccessSubjectRequiredError,
   assertAccessIdentifier,
+  compileRowAccessTermsSql,
   buildAccessSubject,
   createKyselyIdQueryRunner,
   createRecordAccess,
@@ -112,6 +113,16 @@ export type RecordExistsChecker = (
   input: RecordExistsCheckInput,
 ) => Promise<boolean>
 
+export type SnapshotAccessInput = {
+  entityId: string
+  recordId: string
+  mode: 'read' | 'write'
+  subject: AccessSubject | null
+  snapshot: Record<string, unknown>
+}
+
+export type SnapshotAccessChecker = (container: AwilixContainer, input: SnapshotAccessInput) => Promise<boolean>
+
 export type DeclaredCommandGuardDeps = {
   commands: () => ReadonlyMap<string, DeclaredCommand>
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
@@ -124,6 +135,7 @@ export type DeclaredCommandGuardDeps = {
   planShareCleanup?: ShareCleanupPlanner
   verifyRecordReadable?: RecordReadableVerifier
   recordExists?: RecordExistsChecker
+  snapshotAccessible?: SnapshotAccessChecker
 }
 
 export const SHARE_CLEANUP_METADATA_KEY = 'accessScopeShareCleanup'
@@ -258,6 +270,47 @@ function createChangeGuard(container: AwilixContainer, subject: AccessSubject | 
 export const defaultCreateWriteGuard: RecordGuardFactory = (container, subject) => createChangeGuard(container, subject, 'write')
 
 export const defaultCreateDeleteGuard: RecordGuardFactory = (container, subject) => createChangeGuard(container, subject, 'delete')
+
+function toSnakeCase(key: string): string {
+  return key.replace(/[A-Z]/g, (character) => `_${character.toLowerCase()}`)
+}
+
+/**
+ * Evaluates the caller's row access rules against an undo snapshot of a physically deleted record. The
+ * snapshot is presented to PostgreSQL as one row of the record's table, so owner, team, reporting line,
+ * share and broad-grant rules are the same predicates that guard the stored row.
+ */
+export const defaultSnapshotAccessible: SnapshotAccessChecker = async (container, input) => {
+  const hook = tryResolve<unknown>(container, ACCESS_SCOPE_QUERY_HOOK_DI_KEY)
+  if (!isAccessScopeRecordQueryHook(hook)) return true
+  const access = createRecordAccess({
+    queryHook: {
+      governs: (entityId) => hook.governs(entityId),
+      decide: (entityId, subject) => (input.mode === 'write' ? hook.decideWrite(entityId, subject) : hook.decide(entityId, subject)),
+    },
+    runIdQuery: async ({ entityId, ids, decision }) => {
+      const em = tryResolve<EntityManager>(container, 'em')
+      if (!em || typeof em.getKysely !== 'function') {
+        throw new Error('[internal] access_scopes snapshot checks require an EntityManager exposing getKysely()')
+      }
+      const table = resolveRegisteredEntityTableName(em, entityId)
+      if (!table) throw new Error(`[internal] access_scopes cannot resolve the table of ${entityId}`)
+      const row: Record<string, unknown> = {}
+      for (const [key, value] of Object.entries(input.snapshot)) {
+        if (value !== null && typeof value === 'object') continue
+        const column = toSnakeCase(key)
+        if (tableHasColumn(em, table, column)) row[column] = value
+      }
+      row.id = input.recordId
+      const alias = 'undo_snapshot'
+      const predicate = compileRowAccessTermsSql(decision.terms, { alias })
+      const result = await sql<{ matched: number }>`select 1 as matched from jsonb_populate_record(null::${sql.table(table)}, ${JSON.stringify(row)}::jsonb) as ${sql.id(alias)} where ${predicate}`
+        .execute(em.getKysely())
+      return result.rows.length > 0 ? ids : []
+    },
+  })
+  return access.assertReadable(input.entityId, input.subject, input.recordId)
+}
 
 export const defaultLookupRestrictionValue: RestrictionLookup = async (container, query) => {
   const em = tryResolve<EntityManager>(container, 'em')
@@ -690,6 +743,7 @@ function defaultDeclaredCommandGuardDeps(): DeclaredCommandGuardDeps {
     planShareCleanup: defaultPlanShareCleanup,
     verifyRecordReadable: defaultVerifyRecordReadable,
     recordExists: defaultRecordExists,
+    snapshotAccessible: defaultSnapshotAccessible,
   }
 }
 
@@ -922,7 +976,8 @@ function rejectionFromCrudError(error: CrudHttpError): CommandInterceptorBeforeR
  * - Undoing `update` requires read + write scope on the target record plus
  *   restriction/parent/owner-change checks on the restored `snapshotBefore`.
  * - Undoing `delete` requires read + write scope on the soft-deleted record
- *   plus restriction/parent checks on the restored `snapshotBefore`.
+ *   (or on `snapshotBefore` when the row was physically deleted) plus
+ *   restriction/parent checks on the restored `snapshotBefore`.
  */
 export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps = defaultDeclaredCommandGuardDeps()) {
   return async (
@@ -988,6 +1043,15 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
             }
             const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
             if (!isOrganizationAllowed(writeOrgs, snapshotOrgId)) {
+              throw await writeDenied()
+            }
+          }
+          if (deps.snapshotAccessible && deps.bindingsOf(entityId)?.relationship) {
+            const snapshotInput = { entityId, recordId: targetId, snapshot: beforeSnapshot }
+            if (!(await deps.snapshotAccessible(context.container, { ...snapshotInput, mode: 'read', subject: readSubject }))) {
+              throw await recordNotFound()
+            }
+            if (!(await deps.snapshotAccessible(context.container, { ...snapshotInput, mode: 'write', subject: writeSubject }))) {
               throw await writeDenied()
             }
           }
