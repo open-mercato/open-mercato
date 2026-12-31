@@ -53,6 +53,17 @@ export function omitCustomerLookupHashes(
   return filtered
 }
 
+export function filterIndexDocumentForStorage(
+  doc: Record<string, unknown>,
+  config: SearchConfig = resolveSearchConfig(),
+): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(doc).filter(([field]) => (
+    field.startsWith('cf:')
+    || field.startsWith('l10n:')
+    || !isSearchFieldBlocklisted(field, null, config)
+  )))
+}
+
 /**
  * Controls which fields may contribute text to the `search_text` aggregate.
  *

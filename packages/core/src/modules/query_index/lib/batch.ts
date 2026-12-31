@@ -7,7 +7,7 @@ import {
   selectDefinitionForRecord,
   type CustomFieldDefinitionRow,
 } from '@open-mercato/shared/lib/crud/custom-field-definition-index'
-import { buildIndexDocument, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
+import { buildIndexDocument, filterIndexDocumentForStorage, omitCustomerLookupHashes, rebuildAggregateSearchField, type IndexCustomFieldValue } from './document'
 import {
   replaceSearchTokensForBatch,
   deleteSearchTokensForRecord,
@@ -490,7 +490,7 @@ export async function upsertIndexBatch(
       entity_id: recordId,
       organization_id: scopeOrg ?? null,
       tenant_id: scopeTenant ?? null,
-      doc,
+      doc: filterIndexDocumentForStorage(doc, searchConfig),
       tokenDoc,
       ...(guardCiphertext === undefined ? {} : { guardCiphertext }),
       index_version: 1,
