@@ -18,16 +18,18 @@ import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 export const ADMIN_FEATURE = 'communication_channels.admin'
 
 /**
- * Org-scoping fragment for reading/managing channels.
+ * Org-scoping fragment for reading channels.
  *
  * Tenant-wide channels are stored with `organization_id IS NULL` (the
  * tenant-scoped push providers FCM/APNs/Expo do this deliberately — see
- * `connect-credential-channel.ts`). They are visible and manageable from ANY
- * org in the tenant, so a read scoped to the caller's selected org must also
- * match the NULL rows; otherwise a channel connected while an admin had a
- * non-null org would be invisible to every listing/detail query (and vice
- * versa). Org-scoped channels (`organization_id = <org>`) stay scoped to their
- * org.
+ * `connect-credential-channel.ts`). They are visible from ANY org in the
+ * tenant, so a read scoped to the caller's selected org must also match the
+ * NULL rows; otherwise a channel connected while an admin had a non-null org
+ * would be invisible to every listing/detail query (and vice versa).
+ * Mutating or deleting an org-less tenant-wide channel (`organization_id IS
+ * NULL`) requires unrestricted access to all organizations in the tenant (an
+ * all-org admin keeps that access regardless of which org is selected).
+ * Org-scoped channels (`organization_id = <org>`) stay scoped to their org.
  *
  * Spread the result into a MikroORM `where` object alongside `tenantId` etc.
  */

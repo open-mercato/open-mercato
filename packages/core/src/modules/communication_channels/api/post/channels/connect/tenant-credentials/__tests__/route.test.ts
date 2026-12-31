@@ -5,6 +5,9 @@ const mockCreateRequestContainer = jest.fn()
 const mockValidateRouteMutationGuard = jest.fn()
 const mockExecute = jest.fn()
 const mockRegistryGet = jest.fn()
+const mockLoadAcl = jest.fn()
+const mockResolveFeatureOrganizationAccess = jest.fn()
+const mockEmFind = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuthFromRequest(...args),
@@ -43,8 +46,22 @@ describe('POST /api/communication_channels/channels/connect/tenant-credentials (
   beforeEach(() => {
     jest.clearAllMocks()
     mockGetAuthFromRequest.mockResolvedValue(AUTH)
+    mockLoadAcl.mockResolvedValue({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_tenant_channel'],
+      organizations: null,
+    })
+    mockResolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: true })
+    mockEmFind.mockResolvedValue([{ id: AUTH.orgId, descendantIds: [] }])
     mockCreateRequestContainer.mockResolvedValue({
       resolve: (token: string) => {
+        if (token === 'em') return { find: mockEmFind }
+        if (token === 'rbacService') {
+          return {
+            loadAcl: mockLoadAcl,
+            resolveFeatureOrganizationAccess: mockResolveFeatureOrganizationAccess,
+          }
+        }
         if (token === 'channelAdapterRegistry') return { get: mockRegistryGet }
         if (token === 'commandBus') return { execute: mockExecute }
         throw new Error(`[internal] unexpected resolve(${token})`)
@@ -55,6 +72,35 @@ describe('POST /api/communication_channels/channels/connect/tenant-credentials (
     mockExecute.mockResolvedValue({
       result: { status: 'connected', channelId: 'ch-1', externalIdentifier: null },
     })
+  })
+
+  it('rejects an org-limited admin with 403 before adapter lookup or command dispatch', async () => {
+    mockLoadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['communication_channels.connect_tenant_channel'],
+      organizations: [AUTH.orgId],
+    })
+
+    const response = await POST(
+      connectRequest({ providerKey: 'fcm', displayName: 'FCM', credentials: { serviceAccountJson: '{}' } }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(mockRegistryGet).not.toHaveBeenCalled()
+    expect(mockValidateRouteMutationGuard).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
+
+  it('rejects a caller whose connect_tenant_channel feature is not unrestricted across organizations', async () => {
+    mockResolveFeatureOrganizationAccess.mockResolvedValueOnce({ unrestricted: false })
+
+    const response = await POST(
+      connectRequest({ providerKey: 'fcm', displayName: 'FCM', credentials: { serviceAccountJson: '{}' } }),
+    )
+
+    expect(response.status).toBe(403)
+    expect(mockRegistryGet).not.toHaveBeenCalled()
+    expect(mockExecute).not.toHaveBeenCalled()
   })
 
   it('rejects a per-user provider with 400 before dispatching the command', async () => {

@@ -10,6 +10,16 @@ import {
   type ConnectCredentialChannelResult,
 } from '../../../../../commands/connect-credential-channel'
 import type { ChannelAdapterRegistry } from '../../../../../lib/registry'
+<<<<<<< HEAD
+=======
+import {
+  buildChannelCommandOrgContext,
+  hasTenantWideChannelWriteAccess,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
 
 export const metadata = {
@@ -45,6 +55,21 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
+=======
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.connect_tenant_channel'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
+  }
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 
   // Reject providers that are NOT tenant-scoped so an admin can't force a
   // per-user provider (Gmail/IMAP) into a shared tenant-wide channel. Push

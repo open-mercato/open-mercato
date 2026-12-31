@@ -23,6 +23,17 @@ import {
   assertCanManageChannel,
   channelOrgScopeWhere,
 } from '../../../../../lib/access-control'
+<<<<<<< HEAD
+=======
+import {
+  channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
+  isOutOfScopeOrglessPersonalChannel,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 import { refreshCredentialsIfNeeded } from '../../../../../lib/credential-refresh'
 import {
   MAX_OUTBOUND_RECIPIENT_LENGTH,
@@ -212,6 +223,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { error: err instanceof Error ? err.message : 'Access denied' },
       { status },
     )
+  }
+  if (
+    channel.userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.manage'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
   }
   if (!channel.isActive || channel.status !== 'connected') {
     return NextResponse.json(
