@@ -20,6 +20,10 @@ jobs:
     name: Backport
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release-automation
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password
     if: >-
       github.event.pull_request.merged == true &&
       github.event.pull_request.head.repo.full_name == github.repository &&
@@ -27,12 +31,22 @@ jobs:
        (github.event.action == 'labeled' && startsWith(github.event.label.name, 'backport ')))
 
     steps:
+      - name: Load the release app key
+        id: release_app
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+        env:
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
+
       - name: Mint the release token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          client-id: ${{ steps.release_app.outputs.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Checkout code
         uses: actions/checkout@v7

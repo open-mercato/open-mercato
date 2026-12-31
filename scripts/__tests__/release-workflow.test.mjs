@@ -39,7 +39,7 @@ test('release runs only from a release line, by hand, and publishes nothing itse
 
   assert.deepEqual(Object.keys(parsed.on), ['workflow_dispatch'], 'Release must have exactly one trigger: a human')
   assert.equal(parsed.jobs.release.if, "startsWith(github.ref, 'refs/heads/release/v')")
-  assert.doesNotMatch(source, /publish-packages|npm publish|id-token/, 'Publishing happens only in release-publish.yml, at the tag')
+  assert.doesNotMatch(source, /publish-packages|npm publish/, 'Publishing happens only in release-publish.yml, at the tag')
   assert.match(source, /node scripts\/release-line\.mts prepare/)
   assert.doesNotMatch(source, /git push/, 'Release writes to GitHub only through scripts/release-line.mts')
 })
@@ -75,7 +75,8 @@ test('release publish runs at the tag, so npm provenance attests the commit it s
   assert.ok('workflow_dispatch' in parsed.on, 'A failed publish is resumable by dispatching from the same tag')
   assert.equal(job.if, "startsWith(github.ref, 'refs/tags/v')")
   assert.equal(checkout.with?.ref, undefined, 'Checking out anything but the run commit would make provenance attest other code')
-  assert.equal(parsed.permissions['id-token'], 'write')
+  assert.equal(job.permissions['id-token'], 'write')
+  assert.equal(parsed.permissions['id-token'], undefined, 'id-token: write stays scoped to the production publish job')
   assert.equal(job.environment, 'production', 'Publishing stays behind the production environment')
   assert.match(source, /--sha "\$GITHUB_SHA"/, 'The GitHub Release targets the commit this run built')
 })
@@ -96,6 +97,22 @@ test('release publish verifies the tag before building and resolves the dist-tag
     stepIndex(source, 'Publish packages to npm') < stepIndex(source, 'Changelog PR and GitHub Release'),
     'The GitHub Release marks a version done, so it comes only after every package is published',
   )
+})
+
+test('stable releases use environment-bound npm Trusted Publishing', () => {
+  const { parsed, source } = readWorkflow(publishPath)
+  const setupNode = parsed.jobs.publish.steps.find((step) => step.uses?.startsWith('actions/setup-node@'))
+
+  assert.equal(setupNode.with['registry-url'], 'https://registry.npmjs.org')
+  assert.equal(setupNode.with['package-manager-cache'], false)
+  assert.doesNotMatch(source, /\b(?:NPM_TOKEN|YARN_NPM_AUTH_TOKEN|NODE_AUTH_TOKEN)\b|_authToken/)
+})
+
+test('resumed stable releases use an npm CLI that can reconcile dist-tags over OIDC', () => {
+  const { source } = readWorkflow(publishPath)
+
+  assert.match(source, /npm install --global npm@11\.21\.0\b/)
+  assert.ok(stepIndex(source, 'Install npm with OIDC dist-tag support') < stepIndex(source, 'Publish packages to npm'))
 })
 
 test('release publish runs one version at a time so `latest` never moves backwards', () => {
@@ -135,13 +152,36 @@ test('release cut runs only from main and only by hand', () => {
   assert.doesNotMatch(source, /publish-packages|npm publish/, 'Cutting a line never releases anything')
 })
 
-test('workflows that open PRs use a release app token so CI runs on them', () => {
-  for (const file of [releasePath, publishPath, cutPath, backportPath]) {
-    const { source } = readWorkflow(file)
+test('workflows that mint a release app token run inside a protected environment', () => {
+  const releaseJobs = [
+    { file: releasePath, jobId: 'release', environment: 'release-automation' },
+    { file: publishPath, jobId: 'publish', environment: 'production' },
+    { file: cutPath, jobId: 'cut', environment: 'release-automation' },
+    { file: backportPath, jobId: 'backport', environment: 'release-automation' },
+  ]
+
+  for (const { file, jobId, environment } of releaseJobs) {
+    const { parsed, source } = readWorkflow(file)
+    assert.equal(parsed.jobs[jobId].environment, environment)
     assert.match(source, /uses: actions\/create-github-app-token@[0-9a-f]{40} /, `${path.basename(file)} must mint an app token from a SHA-pinned action`)
-    assert.match(source, /client-id: \$\{\{ vars\.RELEASE_APP_CLIENT_ID \}\}/)
-    assert.match(source, /private-key: \$\{\{ secrets\.RELEASE_APP_PRIVATE_KEY \}\}/)
-    assert.doesNotMatch(source, /secrets\.RELEASE_TOKEN|github\.token/, `${path.basename(file)} must not fall back to a PAT or GITHUB_TOKEN`)
+    assert.doesNotMatch(source, /vars\.RELEASE_APP_CLIENT_ID/, `${path.basename(file)} must load the client ID from 1Password`)
+    const appTokenSteps = parsed.jobs[jobId].steps.filter((step) => step.uses?.startsWith('actions/create-github-app-token@'))
+    assert.ok(appTokenSteps.length > 0, `${path.basename(file)} must mint a release app token`)
+    const keyStep = parsed.jobs[jobId].steps.find((step) => step.id === 'release_app')
+    assert.match(keyStep.uses, /^1password\/load-secrets-action@[0-9a-f]{40}$/)
+    assert.deepEqual(keyStep.with, { 'export-env': false })
+    assert.deepEqual(keyStep.env, {
+      OP_WORKLOAD_ID: '${{ vars.OP_WORKLOAD_ID }}',
+      OP_ENVIRONMENT_ID: '${{ vars.OP_ENVIRONMENT_ID }}',
+      OP_INTEGRATION_KEY: '${{ secrets.OP_INTEGRATION_KEY }}',
+    })
+    assert.equal(parsed.jobs[jobId].permissions['id-token'], 'write')
+    for (const step of appTokenSteps) {
+      if (keyStep.if !== undefined) assert.equal(step.if, keyStep.if)
+      assert.equal(step.with['client-id'], '${{ steps.release_app.outputs.RELEASE_APP_CLIENT_ID }}')
+      assert.equal(step.with['private-key'], '${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}')
+    }
+    assert.doesNotMatch(source, /secrets\.RELEASE_\w+|github\.token/, `${path.basename(file)} must load the app key from 1Password`)
   }
 })
 
