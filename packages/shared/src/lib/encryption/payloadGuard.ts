@@ -14,7 +14,7 @@ const DEFAULT_MAX_DEPTH = 32
 const DEFAULT_MAX_NODES = 20_000
 const MAX_NESTED_JSON_PARSE_DEPTH = 4
 
-const ESCAPED_MARKER_REGEX = /\\u00(?:3a|3d|76)|%(?:3a|3d|76)/i
+const ESCAPED_SEQUENCE_REGEX = /\\u[0-9a-f]{4}|\\\/|%[0-9a-f]{2}/i
 
 function isBase64CharCode(code: number): boolean {
   return (
@@ -139,6 +139,9 @@ function containsRawEnvelopeSubstring(text: string): boolean {
 
 function decodeCommonEscapesForScan(windowText: string): string {
   let decoded = windowText
+  if (decoded.includes('\\/')) {
+    decoded = decoded.replace(/\\\//g, '/')
+  }
   if (decoded.includes('\\u') || decoded.includes('\\U')) {
     decoded = decoded.replace(/\\u([0-9a-fA-F]{4})/gi, (_, hex: string) =>
       String.fromCharCode(Number.parseInt(hex, 16)),
@@ -154,7 +157,7 @@ function decodeCommonEscapesForScan(windowText: string): string {
 
 function containsRawOrEscapedEnvelope(text: string): boolean {
   if (containsRawEnvelopeSubstring(text)) return true
-  if (ESCAPED_MARKER_REGEX.test(text)) {
+  if (ESCAPED_SEQUENCE_REGEX.test(text)) {
     return containsRawEnvelopeSubstring(decodeCommonEscapesForScan(text))
   }
   return false
@@ -289,9 +292,13 @@ function looksLikeBinaryPrefix(bytes: Uint8Array): boolean {
     return true // MP4/MOV ftyp
   }
   if (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return true // ID3 MP3
+  if (bytes.length >= 14
+    && bytes[0] === 0x42 && bytes[1] === 0x4d
+    && bytes[6] === 0x00 && bytes[7] === 0x00 && bytes[8] === 0x00 && bytes[9] === 0x00) {
+    return true // BMP (magic + 4 reserved zero bytes)
+  }
   if (bytes.length >= 2) {
     if (bytes[0] === 0x1f && bytes[1] === 0x8b) return true // GZIP
-    if (bytes[0] === 0x42 && bytes[1] === 0x4d) return true // BMP
     if (bytes[0] === 0xff && (bytes[1] === 0xfb || bytes[1] === 0xf3 || bytes[1] === 0xf2)) return true // MP3 frame sync
   }
   const checkLen = Math.min(bytes.length, 64)
@@ -417,8 +424,64 @@ function inspectStringField(value: string): boolean {
 
 function extractMultipartBoundary(contentTypeHeader: string | null): string | null {
   if (!contentTypeHeader) return null
-  const match = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentTypeHeader)
-  return (match?.[1] ?? match?.[2] ?? '').trim() || null
+  const match = /(?:^|;\s*)boundary=(?:"([^"]*)"|([^;\s]+))/i.exec(contentTypeHeader)
+  if (!match) return null
+  const raw = match[1] !== undefined ? match[1] : match[2]
+  const trimmed = raw?.trim() ?? ''
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function isMultipartFilePart(headerBlock: string): boolean {
+  const lines = headerBlock.split(/\r?\n/)
+  const unfolded: string[] = []
+  for (const line of lines) {
+    if ((line.startsWith(' ') || line.startsWith('\t')) && unfolded.length > 0) {
+      unfolded[unfolded.length - 1] += ` ${line.trim()}`
+    } else {
+      unfolded.push(line)
+    }
+  }
+  for (const line of unfolded) {
+    const colonIdx = line.indexOf(':')
+    if (colonIdx === -1) continue
+    if (line.slice(0, colonIdx).trim().toLowerCase() !== 'content-disposition') continue
+    const value = line.slice(colonIdx + 1)
+    // Split parameters on top-level ';' outside quoted strings
+    let inQuotes = false
+    let escaped = false
+    let segmentStart = 0
+    const segments: string[] = []
+    for (let i = 0; i < value.length; i += 1) {
+      const ch = value[i]
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (inQuotes && ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (ch === '"') {
+        inQuotes = !inQuotes
+        continue
+      }
+      if (!inQuotes && ch === ';') {
+        segments.push(value.slice(segmentStart, i))
+        segmentStart = i + 1
+      }
+    }
+    segments.push(value.slice(segmentStart))
+    for (let i = 1; i < segments.length; i += 1) {
+      const param = segments[i]!.trim()
+      const eqIdx = param.indexOf('=')
+      if (eqIdx === -1) continue
+      const paramName = param.slice(0, eqIdx).trim().toLowerCase()
+      if (paramName === 'filename' || paramName === 'filename*') {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 /**
@@ -467,8 +530,8 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
         const sepIdx = crlfIdx !== -1 && (lfIdx === -1 || crlfIdx < lfIdx) ? crlfIdx : lfIdx
         if (sepIdx === -1) {
           if (buffer.length > 64 * 1024) {
-            // Excessively long header block; skip until next boundary
-            state = 'file-body'
+            // Fail closed on oversized part header: scan remaining bytes as text rather than skipping
+            state = 'text-body'
           }
           return false
         }
@@ -476,7 +539,7 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
         const headerBlock = buffer.slice(0, sepIdx)
         buffer = buffer.slice(sepIdx + sepLen)
         textOverlap = ''
-        state = /;\s*filename\s*=/i.test(headerBlock) ? 'file-body' : 'text-body'
+        state = isMultipartFilePart(headerBlock) ? 'file-body' : 'text-body'
         continue
       }
 
@@ -600,8 +663,7 @@ export async function inspectRequestForEncryptedPayload(
   const knownTextOrJson =
     contentType === ''
     || contentType === 'application/json'
-    || contentType === 'text/json'
-    || contentType === 'text/plain'
+    || contentType.startsWith('text/')
     || contentType.endsWith('+json')
 
   try {

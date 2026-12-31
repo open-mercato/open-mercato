@@ -220,5 +220,89 @@ describe('Encrypted payload request guard (#14953)', () => {
       await expect(inspectRequestForEncryptedPayload(advReq, 'POST')).resolves.toBe(false)
       expect(performance.now() - t0).toBeLessThan(150)
     })
+
+    it('blocks Round 3 edge cases: \\u0031 / \\/ / %31 streaming escapes, spoofed multipart boundary/filename headers, and text/csv BM prefix', async () => {
+      // >2MB JSON with \u0031 version escape and \/ slash escape
+      const escapedDigitV1 = v1Envelope.replace(':v1', ':v\\u0031')
+      const reqDigit = new Request('http://localhost/api/customers/companies', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: `{"pad":"${'a'.repeat(2_100_000)}","email":"${escapedDigitV1}"}`,
+      })
+      await expect(inspectRequestForEncryptedPayload(reqDigit, 'POST')).resolves.toBe(true)
+
+      // Envelope guaranteed to contain '/' escaped as '\/' in >2MB JSON
+      let slashEnvelope = v1Envelope
+      for (let i = 0; i < 64 && !slashEnvelope.includes('/'); i += 1) {
+        slashEnvelope = encryptWithAesGcm(`slash-probe-${i}`, key).raw
+      }
+      if (slashEnvelope.includes('/')) {
+        const escapedSlash = slashEnvelope.replaceAll('/', '\\/')
+        const reqSlash = new Request('http://localhost/api/customers/companies', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: `{"pad":"${'a'.repeat(2_100_000)}","email":"${escapedSlash}"}`,
+        })
+        await expect(inspectRequestForEncryptedPayload(reqSlash, 'POST')).resolves.toBe(true)
+      }
+
+      // >2MB urlencoded with %31 escape
+      const reqPct = new Request('http://localhost/api/form', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: `pad=${'a'.repeat(2_100_000)}&email=${v1Envelope.replace(':v1', ':v%31')}`,
+      })
+      await expect(inspectRequestForEncryptedPayload(reqPct, 'POST')).resolves.toBe(true)
+
+      // Multipart with decoy x-boundary parameter before real boundary
+      const realBoundary = 'real-boundary-14953'
+      const decoyBoundaryBody =
+        `--${realBoundary}\r\n` +
+        `Content-Disposition: form-data; name="email"\r\n\r\n` +
+        `${v1Envelope}\r\n` +
+        `--${realBoundary}--\r\n`
+      const decoyBoundaryReq = new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; x-boundary=fake; boundary=${realBoundary}` },
+        body: decoyBoundaryBody,
+      })
+      await expect(inspectRequestForEncryptedPayload(decoyBoundaryReq, 'POST')).resolves.toBe(true)
+
+      // Multipart with fake filename= inside an unrelated header or quoted parameter value
+      const fakeFilenameBody =
+        `--${realBoundary}\r\n` +
+        `Content-Disposition: form-data; name="email"; x-note="; filename=x"\r\n` +
+        `X-Bypass: a; filename=x\r\n\r\n` +
+        `${v1Envelope}\r\n` +
+        `--${realBoundary}--\r\n`
+      const fakeFilenameReq = new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${realBoundary}` },
+        body: fakeFilenameBody,
+      })
+      await expect(inspectRequestForEncryptedPayload(fakeFilenameReq, 'POST')).resolves.toBe(true)
+
+      // Multipart with >64KB X-Pad header fails closed
+      const hugeHeaderBody =
+        `--${realBoundary}\r\n` +
+        `Content-Disposition: form-data; name="email"\r\n` +
+        `X-Pad: ${'P'.repeat(70_000)}\r\n\r\n` +
+        `${v1Envelope}\r\n` +
+        `--${realBoundary}--\r\n`
+      const hugeHeaderReq = new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${realBoundary}` },
+        body: hugeHeaderBody,
+      })
+      await expect(inspectRequestForEncryptedPayload(hugeHeaderReq, 'POST')).resolves.toBe(true)
+
+      // text/csv starting with "BM" must not be misclassified as a binary BMP
+      const bmCsvReq = new Request('http://localhost/api/import', {
+        method: 'POST',
+        headers: { 'content-type': 'text/csv' },
+        body: `BM,col2\n1,${v1Envelope}\n`,
+      })
+      await expect(inspectRequestForEncryptedPayload(bmCsvReq, 'POST')).resolves.toBe(true)
+    })
   })
 })
