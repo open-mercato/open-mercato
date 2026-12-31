@@ -30,9 +30,10 @@ import {
   type GrantAssemblyInput,
 } from '../lib/grantAssembly'
 import {
-  patternsCoverFeature,
-  resolveFeatureScope,
-  resolveRestrictionsForFeature,
+  collectNarrowerGrantPatterns,
+  compareCodeUnits,
+  resolveBaseOrganizationsForFeature,
+  resolveBaseRestrictionsForFeature,
   type RestrictionScope,
 } from '../lib/resolution'
 
@@ -465,7 +466,19 @@ export async function assertGrantWithinReach(input: {
     if (escalation) await throwEscalation(escalation)
   }
 
-  if (reach.isSuperAdmin || !input.subject.userId || !input.transition) return
+  if (reach.isSuperAdmin) return
+  if (input.subject.kind === 'role') {
+    const companyLimitedFeature = baseFeatures.find((feature) => reach.forFeature(feature).organizations !== null)
+    if (companyLimitedFeature !== undefined) {
+      await throwEscalation({
+        reason: 'organization',
+        feature: companyLimitedFeature,
+        organizationId: ACCESS_SCOPE_ALL,
+      })
+    }
+    return
+  }
+  if (!input.subject.userId || !input.transition) return
   const hasCompanyLimitedFeature = baseFeatures.some((feature) => reach.forFeature(feature).organizations !== null)
   if (!hasCompanyLimitedFeature) return
 
@@ -474,12 +487,11 @@ export async function assertGrantWithinReach(input: {
   const { beforeRows, afterRows } = applyGrantTransition(assemblyBase.grantRows, input.transition)
   const beforeGrants = assembleResolvedGrants({ ...assemblyBase, grantRows: beforeRows })
   const afterGrants = assembleResolvedGrants({ ...assemblyBase, grantRows: afterRows })
-  const coveredExistingPatterns = Array.from(new Set(
-    beforeRows
-      .flatMap((row) => row.featurePatterns ?? [])
-      .filter((pattern) => patternsCoverFeature(pattern, baseFeatures)),
-  ))
-  const checkFeatures = Array.from(new Set([...baseFeatures, ...coveredExistingPatterns]))
+  const combinedGrants = [...beforeGrants, ...afterGrants]
+  const narrowerFeatures = Array.from(new Set(
+    baseFeatures.flatMap((feature) => collectNarrowerGrantPatterns(combinedGrants, feature)),
+  )).sort(compareCodeUnits)
+  const checkFeatures = Array.from(new Set([...baseFeatures, ...narrowerFeatures]))
   const checkReach = checkFeatures.length === baseFeatures.length
     ? reach
     : await buildGrantorReach({
@@ -489,20 +501,17 @@ export async function assertGrantWithinReach(input: {
       features: checkFeatures,
       organizations,
     })
-  const resolutionOptions = {
-    organizationOrder: organizations.map((organization) => organization.id),
-    expandDescendants,
-  }
+  const resolutionOptions = { expandDescendants }
   const widening = findCrossCompanyRestrictionWidening({
     features: checkFeatures,
     reach: checkReach,
     beforeForFeature: (feature) => ({
-      organizations: resolveFeatureScope(beforeGrants, [feature], resolutionOptions).intersection,
-      restrictions: resolveRestrictionsForFeature(beforeGrants, feature),
+      organizations: resolveBaseOrganizationsForFeature(beforeGrants, feature, resolutionOptions),
+      restrictions: resolveBaseRestrictionsForFeature(beforeGrants, feature),
     }),
     afterForFeature: (feature) => ({
-      organizations: resolveFeatureScope(afterGrants, [feature], resolutionOptions).intersection,
-      restrictions: resolveRestrictionsForFeature(afterGrants, feature),
+      organizations: resolveBaseOrganizationsForFeature(afterGrants, feature, resolutionOptions),
+      restrictions: resolveBaseRestrictionsForFeature(afterGrants, feature),
     }),
   })
   if (widening) await throwEscalation(widening)

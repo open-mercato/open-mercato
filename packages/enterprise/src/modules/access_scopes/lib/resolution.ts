@@ -354,6 +354,14 @@ export function resolveRestrictionsForFeature(
   return restrictionScopeFromExplanation(explainRestrictionsForFeature(grants, feature))
 }
 
+export function resolveBaseRestrictionsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+): RestrictionScope {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return {}
+  return restrictionScopeFromExplanation(explainRestrictionsForFeatureSingle(grants, feature))
+}
+
 export function intersectRestrictionScopes(scopes: readonly RestrictionScope[]): RestrictionScope {
   const result: RestrictionScope = {}
   for (const scope of scopes) {

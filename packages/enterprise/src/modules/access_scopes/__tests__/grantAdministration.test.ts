@@ -37,14 +37,34 @@ const subject: GrantSubject = {
   roleFeatures: ['transport.orders.view'],
 }
 
-function rbacFor(input: { features: string[]; organizations: string[] | null; isSuperAdmin?: boolean }) {
+function rbacFor(input: {
+  features: string[]
+  organizations: string[] | null
+  isSuperAdmin?: boolean
+  organizationsByFeature?: Record<string, string[] | null>
+}) {
   return {
     loadAcl: jest.fn(async () => ({ isSuperAdmin: input.isSuperAdmin === true, features: input.features, organizations: input.organizations })),
-    resolveFeatureOrganizationAccess: jest.fn(async () => ({
-      unrestricted: input.organizations === null,
-      filterOrganizationIds: (candidates: readonly { id: string }[]) =>
-        candidates.map((candidate) => candidate.id).filter((id) => input.organizations?.includes(id)),
-    })),
+    resolveFeatureOrganizationAccess: jest.fn(async (_userId: string, required: readonly string[]) => {
+      const featureOrgs = required.map((feature) => (
+        input.organizationsByFeature && Object.prototype.hasOwnProperty.call(input.organizationsByFeature, feature)
+          ? input.organizationsByFeature[feature]
+          : input.organizations
+      ))
+      const scoped = featureOrgs.filter((entry): entry is string[] => entry !== null)
+      if (scoped.length === 0) {
+        return {
+          unrestricted: true,
+          filterOrganizationIds: (candidates: readonly { id: string }[]) => candidates.map((candidate) => candidate.id),
+        }
+      }
+      const intersection = scoped.reduce((acc, list) => acc.filter((id) => list.includes(id)))
+      return {
+        unrestricted: false,
+        filterOrganizationIds: (candidates: readonly { id: string }[]) =>
+          candidates.map((candidate) => candidate.id).filter((id) => intersection.includes(id)),
+      }
+    }),
     resolveFeatureRestrictionScope: jest.fn(async () => ({})),
     invalidateUserCache: jest.fn(async () => undefined),
     invalidateTenantCache: jest.fn(async () => undefined),
@@ -214,6 +234,226 @@ describe('assertGrantWithinReach', () => {
       mockFindOneWithDecryption.mockImplementation(async () => null)
       mockFindWithDecryption.mockImplementation(async () => organizations)
     }
+  })
+
+  it('rejects a company-limited administrator lifting a restriction via wildcard patterns when existing grant uses null or same wildcard', async () => {
+    const rbacService = rbacFor({
+      features: ['access_scopes.grants.manage', 'auth.users.edit', 'customers.*'],
+      organizations: ['org-a'],
+    })
+    const targetUser = { id: 'user-target', tenantId: 'tenant-1', organizationId: 'org-a' }
+    const userSubject: GrantSubject = { kind: 'user', id: 'user-target', tenantId: 'tenant-1', userId: 'user-target', roleIds: [], roleFeatures: [] }
+    const dealFeatures = ['customers.deals.view', 'customers.deals.manage']
+    const makeWildcardLift = (featurePatterns: string[]) => ({
+      id: '',
+      subjectKind: 'user' as const,
+      subjectId: 'user-target',
+      roleId: null,
+      featurePatterns,
+      organizationIds: ['org-a'],
+      includeDescendants: false,
+      replacesGeneral: false,
+      restrictions: { sales_pipeline: ['__all__'] },
+    })
+
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return targetUser
+      if (entity === UserAcl) return null
+      return null
+    })
+    try {
+      // Case 1: restricting role_assignment grant has featurePatterns: null; grantor posts customers.deals.* and customers.*
+      const nullPatternGrant = {
+        id: 'grant-null-pattern',
+        subjectKind: 'role_assignment' as const,
+        subjectId: 'user-target',
+        roleId: 'role-1',
+        featurePatterns: null,
+        organizationIds: ['org-a', 'org-b'],
+        includeDescendants: false,
+        replacesGeneral: false,
+        restrictions: { sales_pipeline: ['p1'] },
+      }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === Organization) return organizations
+        if (entity === UserRole) return [{ role: { id: 'role-1' } }]
+        if (entity === RoleAcl) return [{ role: 'role-1', isSuperAdmin: false, featuresJson: dealFeatures, organizationsJson: ['org-a', 'org-b'] }]
+        if (entity === AccessScopeGrant) return [nullPatternGrant]
+        return []
+      })
+      for (const patterns of [['customers.deals.*'], ['customers.*']]) {
+        const nextRow = makeWildcardLift(patterns)
+        const failure = await assertGrantWithinReach({
+          em,
+          rbacService,
+          actorUserId: 'grantor',
+          subject: userSubject,
+          shapes: [{ featurePatterns: patterns, organizationIds: ['org-a'], includeDescendants: false, restrictions: { sales_pipeline: ['__all__'] } }],
+          transition: { before: null, next: nextRow },
+        }).catch((error) => error)
+        expect(failure).toBeInstanceOf(CrudHttpError)
+        expect((failure as CrudHttpError).body).toMatchObject({
+          code: 'ACCESS_SCOPE_ESCALATION',
+          reason: 'restriction',
+        })
+      }
+
+      // Case 2: both restricting grant and new user grant use the same wildcard customers.deals.*
+      const sameWildcardGrant = { ...nullPatternGrant, id: 'grant-same-wildcard', featurePatterns: ['customers.deals.*'] }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === Organization) return organizations
+        if (entity === UserRole) return [{ role: { id: 'role-1' } }]
+        if (entity === RoleAcl) return [{ role: 'role-1', isSuperAdmin: false, featuresJson: dealFeatures, organizationsJson: ['org-a', 'org-b'] }]
+        if (entity === AccessScopeGrant) return [sameWildcardGrant]
+        return []
+      })
+      const sameWildcardFailure = await assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: userSubject,
+        shapes: [{ featurePatterns: ['customers.deals.*'], organizationIds: ['org-a'], includeDescendants: false, restrictions: { sales_pipeline: ['__all__'] } }],
+        transition: { before: null, next: makeWildcardLift(['customers.deals.*']) },
+      }).catch((error) => error)
+      expect(sameWildcardFailure).toBeInstanceOf(CrudHttpError)
+      expect((sameWildcardFailure as CrudHttpError).body).toMatchObject({
+        code: 'ACCESS_SCOPE_ESCALATION',
+        reason: 'restriction',
+      })
+
+      // Case 3: carved narrower grant does not hide widening on uncarved wildcard features
+      const wildcardUserGrant = {
+        id: 'grant-wildcard-user',
+        subjectKind: 'user' as const,
+        subjectId: 'user-target',
+        roleId: null,
+        featurePatterns: ['customers.deals.*'],
+        organizationIds: ['org-a', 'org-b'],
+        includeDescendants: false,
+        replacesGeneral: false,
+        restrictions: { sales_pipeline: ['p1'] },
+      }
+      const carvedNarrowGrant = {
+        id: 'grant-carved-narrow',
+        subjectKind: 'user' as const,
+        subjectId: 'user-target',
+        roleId: null,
+        featurePatterns: ['customers.deals.view'],
+        organizationIds: ['org-a'],
+        includeDescendants: false,
+        replacesGeneral: true,
+        restrictions: { sales_pipeline: ['p1'] },
+      }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === Organization) return organizations
+        if (entity === UserRole) return []
+        if (entity === RoleAcl) return []
+        if (entity === AccessScopeGrant) return [wildcardUserGrant, carvedNarrowGrant]
+        return []
+      })
+      const carvedFailure = await assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: userSubject,
+        shapes: [{ featurePatterns: ['customers.deals.*'], organizationIds: ['org-a'], includeDescendants: false, restrictions: { sales_pipeline: ['__all__'] } }],
+        transition: { before: null, next: makeWildcardLift(['customers.deals.*']) },
+      }).catch((error) => error)
+      expect(carvedFailure).toBeInstanceOf(CrudHttpError)
+      expect((carvedFailure as CrudHttpError).body).toMatchObject({
+        code: 'ACCESS_SCOPE_ESCALATION',
+        reason: 'restriction',
+        feature: 'customers.deals.*',
+      })
+
+      // Control: wildcard lift succeeds when target user only reaches org-a
+      const orgAOnlyGrant = { ...nullPatternGrant, organizationIds: ['org-a'] }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === Organization) return organizations
+        if (entity === UserRole) return [{ role: { id: 'role-1' } }]
+        if (entity === RoleAcl) return [{ role: 'role-1', isSuperAdmin: false, featuresJson: dealFeatures, organizationsJson: ['org-a'] }]
+        if (entity === AccessScopeGrant) return [orgAOnlyGrant]
+        return []
+      })
+      await expect(assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: userSubject,
+        shapes: [{ featurePatterns: ['customers.deals.*'], organizationIds: ['org-a'], includeDescendants: false, restrictions: { sales_pipeline: ['__all__'] } }],
+        transition: { before: null, next: makeWildcardLift(['customers.deals.*']) },
+      })).resolves.toBeUndefined()
+    } finally {
+      mockFindOneWithDecryption.mockImplementation(async () => null)
+      mockFindWithDecryption.mockImplementation(async () => organizations)
+    }
+  })
+
+  it('rejects a role grant when the grantor is tenant-wide on management but company-limited on the granted features', async () => {
+    const roleSubject: GrantSubject = {
+      kind: 'role',
+      id: 'role-1',
+      tenantId: 'tenant-1',
+      userId: null,
+      roleIds: ['role-1'],
+      roleFeatures: ['customers.deals.view', 'customers.deals.manage'],
+      roleOrganizations: ['org-a', 'org-b'],
+    }
+    const roleLiftShape = {
+      featurePatterns: null,
+      organizationIds: ['org-a'],
+      includeDescendants: false,
+      restrictions: { sales_pipeline: ['__all__'] },
+    }
+    const limitedDealsRbac = rbacFor({
+      features: ['access_scopes.grants.manage', 'auth.users.edit', 'customers.deals.view', 'customers.deals.manage'],
+      organizations: ['org-a'],
+      organizationsByFeature: {
+        'access_scopes.grants.manage': null,
+        'auth.users.edit': null,
+        'customers.deals.view': ['org-a'],
+        'customers.deals.manage': ['org-a'],
+      },
+    })
+    const failure = await assertGrantWithinReach({
+      em,
+      rbacService: limitedDealsRbac,
+      actorUserId: 'grantor',
+      subject: roleSubject,
+      shapes: [roleLiftShape],
+      transition: {
+        before: null,
+        next: {
+          id: '',
+          subjectKind: 'role',
+          subjectId: 'role-1',
+          roleId: null,
+          featurePatterns: null,
+          organizationIds: ['org-a'],
+          includeDescendants: false,
+          replacesGeneral: false,
+          restrictions: { sales_pipeline: ['__all__'] },
+        },
+      },
+    }).catch((error) => error)
+    expect(failure).toBeInstanceOf(CrudHttpError)
+    expect((failure as CrudHttpError).body).toMatchObject({
+      code: 'ACCESS_SCOPE_ESCALATION',
+      reason: 'organization',
+    })
+
+    // Control: tenant-wide reach on both management and covered features succeeds
+    const tenantWideRbac = rbacFor({
+      features: ['access_scopes.grants.manage', 'auth.users.edit', 'customers.deals.view', 'customers.deals.manage'],
+      organizations: null,
+    })
+    await expect(assertGrantWithinReach({
+      em,
+      rbacService: tenantWideRbac,
+      actorUserId: 'grantor',
+      subject: roleSubject,
+      shapes: [roleLiftShape],
+    })).resolves.toBeUndefined()
   })
 })
 
