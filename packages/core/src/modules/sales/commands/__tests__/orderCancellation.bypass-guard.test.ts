@@ -97,12 +97,13 @@ function buildCtx() {
   const container = {
     resolve: jest.fn((name: string) => {
       if (name === 'em') return { fork: jest.fn().mockReturnValue(em) }
+      if (name === 'rbacService') return { userHasAllFeatures: jest.fn().mockResolvedValue(true) }
       return {}
     }),
   }
   return {
     container,
-    auth: { tenantId: TENANT_ID, orgId: ORG_ID },
+    auth: { sub: '11111111-1111-4111-8111-111111111111', tenantId: TENANT_ID, orgId: ORG_ID },
     selectedOrganizationId: ORG_ID,
     organizationIds: [ORG_ID],
     request: {} as Request,

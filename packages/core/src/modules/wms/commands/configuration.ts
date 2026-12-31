@@ -49,7 +49,8 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
-import { CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
+import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -102,6 +103,7 @@ import {
   translateWarehouseNotFound,
   translateWarehouseZoneNotFound,
   warehouseCrudIndexer,
+  warehouseLocationCrudIndexer,
   warehouseZoneCrudIndexer,
 } from './shared'
 import { emitWmsEvent } from '../events'
@@ -120,6 +122,25 @@ function resolveScope(ctx: CommandRuntimeContext, fallback?: { tenantId?: string
 
 function resolveEm(ctx: CommandRuntimeContext): EntityManager {
   return (ctx.container.resolve('em') as EntityManager).fork()
+}
+
+async function ensureOrganizationBelongsToTenant(
+  ctx: CommandRuntimeContext,
+  scope: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const organizationHierarchy = ctx.container.resolve<OrganizationHierarchyService>('organizationHierarchyService')
+  if (typeof organizationHierarchy?.resolveAncestorIds !== 'function') {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  }
+  const ancestorIds = await organizationHierarchy.resolveAncestorIds({
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  if (!Array.isArray(ancestorIds)) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  }
 }
 
 function toJsonValue(value: Record<string, unknown> | null | undefined): JsonValue | null | undefined {
@@ -165,14 +186,23 @@ async function loadWarehouse(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   id: string,
-  options?: { lock?: boolean; requiredFeatures?: CommandFeatureRequirement },
+  options?: {
+    lock?: boolean
+    requiredFeatures?: CommandFeatureRequirement
+    scope?: { tenantId: string; organizationId: string }
+  },
 ) {
+  const filters: Record<string, unknown> = { id, deletedAt: null }
+  if (options?.scope) {
+    filters.tenantId = options.scope.tenantId
+    filters.organizationId = options.scope.organizationId
+  }
   const warehouse = await findOneWithDecryption(
     em,
     Warehouse,
-    { id, deletedAt: null },
+    filters,
     options?.lock ? { lockMode: LockMode.PESSIMISTIC_WRITE } : undefined,
-    resolveScope(ctx),
+    resolveScope(ctx, options?.scope),
   )
   const notFoundMsg = await translateWarehouseNotFound()
   if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
@@ -497,6 +527,30 @@ async function emitZoneCrudSideEffects(
       tenantId: zone.tenantId,
     },
     indexer: warehouseZoneCrudIndexer,
+  }
+  if (origin === 'undo') {
+    await emitCrudUndoSideEffects(options)
+    return
+  }
+  await emitCrudSideEffects(options)
+}
+
+async function emitLocationCrudSideEffects(
+  ctx: CommandRuntimeContext,
+  action: 'created' | 'updated' | 'deleted',
+  location: WarehouseLocation,
+  origin: 'write' | 'undo' = 'write',
+): Promise<void> {
+  const options = {
+    dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+    action,
+    entity: location,
+    identifiers: {
+      id: location.id,
+      organizationId: location.organizationId,
+      tenantId: location.tenantId,
+    },
+    indexer: warehouseLocationCrudIndexer,
   }
   if (origin === 'undo') {
     await emitCrudUndoSideEffects(options)
@@ -1186,6 +1240,7 @@ const createWarehouseCommand: CommandHandler<
     const { parsed, custom } = parseWithCustomFields(warehouseCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     await ensureWarehouseCodeUnique(em, parsed.tenantId, parsed.organizationId, parsed.code)
     const isActive = parsed.isActive ?? true
@@ -1630,8 +1685,12 @@ const createWarehouseZoneCommand: CommandHandler<WarehouseZoneCreateInput, { zon
     const { parsed, custom } = parseWithCustomFields(warehouseZoneCreateSchema, rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
-    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
+    const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
+      requiredFeatures: ZONE_FEATURES,
+      scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
+    })
     await ensureZoneCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
     const zone = em.create(WarehouseZone, {
       organizationId: parsed.organizationId,
@@ -1699,7 +1758,10 @@ const updateWarehouseZoneCommand: CommandHandler<WarehouseZoneUpdateInput, { zon
     const zone = await loadZone(em, ctx, parsed.id)
     const currentWarehouseId = typeof zone.warehouse === 'string' ? zone.warehouse : zone.warehouse.id
     const warehouse = parsed.warehouseId !== undefined
-      ? await loadWarehouse(em, ctx, parsed.warehouseId, { requiredFeatures: ZONE_FEATURES })
+      ? await loadWarehouse(em, ctx, parsed.warehouseId, {
+          requiredFeatures: ZONE_FEATURES,
+          scope: { tenantId: zone.tenantId, organizationId: zone.organizationId },
+        })
       : null
     const warehouseId = warehouse ? warehouse.id : currentWarehouseId
     const warehouseChanged = warehouseId !== currentWarehouseId
@@ -1790,7 +1852,7 @@ async function restoreLocationFromSnapshot(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   before: WarehouseLocationSnapshot,
-): Promise<void> {
+): Promise<WarehouseLocation> {
   const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
   const initialRecord = await findOneWithDecryption(em, WarehouseLocation, { id: before.id, ...scope }, undefined, scope)
   const currentWarehouseId = initialRecord ? getLocationWarehouseId(initialRecord) : null
@@ -1846,22 +1908,23 @@ async function restoreLocationFromSnapshot(
       updatedAt: new Date(before.updatedAt),
     })
     em.persist(created)
-  } else {
-    if (getLocationWarehouseId(record) !== before.warehouseId) {
-      await assertNoChildLocationsOutsideWarehouse(em, record, before.warehouseId)
-      await assertLocationHasNoStockOutsideWarehouse(em, record, before.warehouseId)
-    }
-    record.warehouse = warehouseRef
-    record.parent = parentRef
-    record.code = before.code
-    record.type = before.type
-    record.isActive = before.isActive
-    record.capacityUnits = before.capacityUnits
-    record.capacityWeight = before.capacityWeight
-    record.constraints = before.constraints
-    record.metadata = before.metadata
-    record.deletedAt = null
+    return created
   }
+  if (getLocationWarehouseId(record) !== before.warehouseId) {
+    await assertNoChildLocationsOutsideWarehouse(em, record, before.warehouseId)
+    await assertLocationHasNoStockOutsideWarehouse(em, record, before.warehouseId)
+  }
+  record.warehouse = warehouseRef
+  record.parent = parentRef
+  record.code = before.code
+  record.type = before.type
+  record.isActive = before.isActive
+  record.capacityUnits = before.capacityUnits
+  record.capacityWeight = before.capacityWeight
+  record.constraints = before.constraints
+  record.metadata = before.metadata
+  record.deletedAt = null
+  return record
 }
 
 const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInput, { locationId: string }> = {
@@ -1870,6 +1933,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
     const parsed = warehouseLocationCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     let location!: WarehouseLocation
     await withAtomicFlush(
@@ -1881,6 +1945,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           const warehouse = await loadWarehouse(em, ctx, parsed.warehouseId, {
             lock: true,
             requiredFeatures: LOCATION_FEATURES,
+            scope: { tenantId: parsed.tenantId, organizationId: parsed.organizationId },
           })
           await ensureLocationCodeUnique(em, warehouse.id, warehouse.tenantId, warehouse.organizationId, parsed.code)
           const parent = await resolveParentLocation(em, ctx, warehouse.id, parsed.parentId ?? null, { lock: true })
@@ -1902,6 +1967,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
       ],
       { transaction: true, label: 'wms.locations.create' },
     )
+    await emitLocationCrudSideEffects(ctx, 'created', location)
     void emitWmsEvent('wms.location.created', {
       id: location.id,
       locationId: location.id,
@@ -1926,6 +1992,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
     if (!after) return
     const em = resolveEm(ctx)
     const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+    let deletedLocation: WarehouseLocation | null = null
     await withAtomicFlush(
       em,
       [
@@ -1941,7 +2008,6 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
           if (record.deletedAt) {
-            record.deletedAt = new Date()
             return
           }
           const warehouseId = getLocationWarehouseId(record)
@@ -1954,10 +2020,13 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           await assertLocationHasNoLiveChildren(em, ctx, locked)
           await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
+          deletedLocation = locked
         },
       ],
       { transaction: true, label: 'wms.locations.create.undo' },
     )
+    if (!deletedLocation) return
+    await emitLocationCrudSideEffects(ctx, 'deleted', deletedLocation, 'undo')
   },
 }
 
@@ -2057,6 +2126,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       ],
       { transaction: true, label: 'wms.locations.update' },
     )
+    await emitLocationCrudSideEffects(ctx, 'updated', updatedLocation)
     void emitWmsEvent('wms.location.updated', {
       id: updatedLocation.id,
       locationId: updatedLocation.id,
@@ -2083,11 +2153,15 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    let restoredLocation!: WarehouseLocation
     await withAtomicFlush(
       em,
-      [() => restoreLocationFromSnapshot(em, ctx, before)],
+      [async () => {
+        restoredLocation = await restoreLocationFromSnapshot(em, ctx, before)
+      }],
       { transaction: true, label: 'wms.locations.update.undo' },
     )
+    await emitLocationCrudSideEffects(ctx, 'updated', restoredLocation, 'undo')
   },
 }
 
@@ -2102,6 +2176,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
   async execute(input, ctx) {
     const locationId = requireId(input?.id, 'Location')
     const em = resolveEm(ctx)
+    let deletedLocation: WarehouseLocation | null = null
     await withAtomicFlush(
       em,
       [
@@ -2118,10 +2193,14 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
           await assertLocationHasNoLiveChildren(em, ctx, locked)
           await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
+          deletedLocation = locked
         },
       ],
       { transaction: true, label: 'wms.locations.delete' },
     )
+    if (deletedLocation) {
+      await emitLocationCrudSideEffects(ctx, 'deleted', deletedLocation)
+    }
     return { locationId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
@@ -2136,11 +2215,15 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    let restoredLocation!: WarehouseLocation
     await withAtomicFlush(
       em,
-      [() => restoreLocationFromSnapshot(em, ctx, before)],
+      [async () => {
+        restoredLocation = await restoreLocationFromSnapshot(em, ctx, before)
+      }],
       { transaction: true, label: 'wms.locations.delete.undo' },
     )
+    await emitLocationCrudSideEffects(ctx, 'created', restoredLocation, 'undo')
   },
 }
 
@@ -2200,6 +2283,7 @@ const createProductInventoryProfileCommand: CommandHandler<ProductInventoryProfi
     const parsed = productInventoryProfileCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     if (!parsed.catalogVariantId) await ensureInventoryProfileProductExists(em, parsed)
     await ensureVariantBelongsToProduct(em, parsed)
@@ -2514,6 +2598,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     const parsed = inventoryLotCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
     ensureOrganizationScope(ctx, parsed.organizationId)
+    await ensureOrganizationBelongsToTenant(ctx, parsed)
     const em = resolveEm(ctx)
     await ensureLotUniqueness(em, parsed)
     const lot = em.create(InventoryLot, {

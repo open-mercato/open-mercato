@@ -3,7 +3,6 @@
 import * as React from 'react'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
-import { formatLocaleDecimalInput } from '@open-mercato/shared/lib/number'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import {
   CheckCircle,
@@ -23,10 +22,18 @@ import {
 import type { ActionDetail, DiscrepancyDetail } from './types'
 import { hasContactNameIssue } from '../../lib/contactValidation'
 import { SourceRefs } from './SourceRefs'
+import { ActionPayloadPreview } from './ActionPayloadPreview'
 import { getActionBlockReason } from '../../lib/actionEligibility'
 import { useExecutionMessage } from './useExecutionMessage'
 
 export { hasContactNameIssue }
+
+const AUTO_GENERATED_DESCRIPTION_KEYS = new Set([
+  'inbox_ops.action.desc.create_contact',
+  'inbox_ops.action.desc.link_contact',
+  'inbox_ops.action.desc.create_product',
+  'inbox_ops.action.desc.draft_reply',
+])
 
 /**
  * Resolves discrepancy description i18n keys stored in the database.
@@ -126,126 +133,6 @@ export function ConfidenceBadge({ value }: { value: string }) {
   )
 }
 
-function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
-  const t = useT()
-  const locale = useLocale()
-  const formatDecimal = (value: unknown) => {
-    const raw = String(value ?? '')
-    return /^\d+(\.\d+)?$/.test(raw) ? formatLocaleDecimalInput(raw, locale) : raw
-  }
-  const lineItems = (payload.lineItems as Record<string, unknown>[]) || []
-  const customerName = (payload.customerName as string) || ''
-  const address = payload.resolvedAddress as Record<string, unknown> | null
-  const addressText = [address?.addressLine1, address?.addressLine2, address?.city, address?.postalCode, address?.country]
-    .filter((part) => typeof part === 'string' && part).join(', ')
-  const currencyCode = (payload.currencyCode as string) || ''
-  const notes = (payload.notes as string) || ''
-  const deliveryDate = (payload.requestedDeliveryDate as string) || ''
-
-  return (
-    <div className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
-      {(customerName || typeof payload.customerEmail === 'string') && (
-        <div className="flex flex-wrap gap-1">
-          <span className="text-muted-foreground">{t('inbox_ops.preview.customer', 'Customer')}:</span>
-          <span>{customerName}</span>
-          {typeof payload.customerEmail === 'string' && <span className="text-muted-foreground">({payload.customerEmail})</span>}
-        </div>
-      )}
-      {typeof payload.customerEntityId === 'string' && (
-        <div className="break-words">
-          <span className="text-muted-foreground">{t('inbox_ops.preview.matched_customer', 'Matched customer')} </span>
-          {String(payload.resolvedCustomerName ?? '')} <span className="text-muted-foreground">{payload.customerEntityId}</span>
-          {addressText && <p>{addressText}</p>}
-          {typeof payload.billingAddressId === 'string' && <p>{t('inbox_ops.preview.billing', 'Billing address')} · {payload.billingAddressId}</p>}
-          {typeof payload.shippingAddressId === 'string' && <p>{t('inbox_ops.preview.shipping', 'Shipping address')} · {payload.shippingAddressId}</p>}
-        </div>
-      )}
-      {lineItems.length > 0 && (
-        <div className="border rounded overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead>
-              <tr className="bg-muted/50">
-                <th className="text-left px-2 py-1 font-medium">{t('inbox_ops.preview.product', 'Product')}</th>
-                <th className="text-right px-2 py-1 font-medium whitespace-nowrap">{t('inbox_ops.preview.qty', 'Qty')}</th>
-                <th className="text-right px-2 py-1 font-medium whitespace-nowrap">{t('inbox_ops.preview.price', 'Price')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lineItems.map((item, index) => (
-                <tr key={index} className="border-t">
-                  <td className="px-2 py-1 [overflow-wrap:anywhere]">
-                    {String(item.productName || item.name || '—')}
-                    {typeof item.sku === 'string' && <span> · {item.sku}</span>}
-                    {typeof item.productId === 'string' && (
-                      <div className="text-muted-foreground break-all">{String(item.resolvedProductName ?? '')} {item.productId}</div>
-                    )}
-                  </td>
-                  <td className="px-2 py-1 text-right whitespace-nowrap">{formatDecimal(item.quantity)}</td>
-                  <td className="px-2 py-1 text-right whitespace-nowrap">{item.unitPrice != null && item.unitPrice !== '' ? `${formatDecimal(item.unitPrice)} ${currencyCode}` : '—'}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      {(deliveryDate || notes) && (
-        <div className="flex flex-wrap gap-3">
-          {deliveryDate && (
-            <div className="flex gap-1">
-              <span className="text-muted-foreground">{t('inbox_ops.preview.delivery', 'Delivery')}:</span>
-              <span>{deliveryDate}</span>
-            </div>
-          )}
-          {notes && (
-            <div className="flex gap-1">
-              <span className="text-muted-foreground">{t('inbox_ops.preview.notes', 'Notes')}:</span>
-              <span className="truncate max-w-[200px]">{notes}</span>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ProductPreview({ payload }: { payload: Record<string, unknown> }) {
-  const t = useT()
-  const title = (payload.title as string) || ''
-  const sku = (payload.sku as string) || ''
-  const unitPrice = (payload.unitPrice as string) || ''
-  const currencyCode = (payload.currencyCode as string) || ''
-  const kind = (payload.kind as string) || 'product'
-
-  return (
-    <div className="mt-2 space-y-1 text-xs">
-      {title && (
-        <div className="flex gap-1">
-          <span className="text-muted-foreground">{t('inbox_ops.preview.product_title', 'Title')}:</span>
-          <span className="font-medium">{title}</span>
-        </div>
-      )}
-      <div className="flex flex-wrap gap-3">
-        {sku && (
-          <div className="flex gap-1">
-            <span className="text-muted-foreground">{t('inbox_ops.preview.sku', 'SKU')}:</span>
-            <span>{sku}</span>
-          </div>
-        )}
-        {unitPrice && (
-          <div className="flex gap-1">
-            <span className="text-muted-foreground">{t('inbox_ops.preview.price', 'Price')}:</span>
-            <span>{unitPrice}{currencyCode ? ` ${currencyCode}` : ''}</span>
-          </div>
-        )}
-        <div className="flex gap-1">
-          <span className="text-muted-foreground">{t('inbox_ops.edit_dialog.kind', 'Kind')}:</span>
-          <span>{kind}</span>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export function ActionCard({
   action,
   discrepancies,
@@ -277,9 +164,24 @@ export function ActionCard({
   const executionMessage = useExecutionMessage()
   const blocked = Boolean(getActionBlockReason(action, discrepancies))
 
-  const actionDiscrepancies = discrepancies.filter((d) => d.actionId === action.id && !d.resolved)
-  const hasBlockingDiscrepancies = actionDiscrepancies.some((d) => d.severity === 'error')
+  const actionDiscrepancies = discrepancies.filter((discrepancy) => discrepancy.actionId === action.id && !discrepancy.resolved)
+  const hasBlockingDiscrepancies = actionDiscrepancies.some((discrepancy) => discrepancy.severity === 'error')
   const displayDescription = translatedDescription || resolveActionDescription(action.description, action.payload)
+  const isModelSummary = Boolean(displayDescription) && !AUTO_GENERATED_DESCRIPTION_KEYS.has(action.description)
+
+  const renderDescription = (textClassName: string) => {
+    if (!displayDescription) return null
+    return (
+      <div className="mb-2 space-y-1">
+        {isModelSummary && (
+          <div className="text-xs text-muted-foreground">
+            {t('inbox_ops.preview.model_summary', 'Model summary')}
+          </div>
+        )}
+        <p className={`text-sm ${textClassName}`}>{displayDescription}</p>
+      </div>
+    )
+  }
 
   if (action.status === 'executed') {
     return (
@@ -288,7 +190,7 @@ export function ActionCard({
           <CheckCircle className="h-5 w-5 text-status-success-icon flex-shrink-0" />
           <span className="text-sm font-medium">{label}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
         {action.executionError && (
           <div className="mt-2 space-y-2">
             <p className="text-xs text-status-warning-text">{executionMessage(action.executionError)}</p>
@@ -316,7 +218,7 @@ export function ActionCard({
           <span className="text-sm font-medium line-through">{label}</span>
           <span className="text-xs text-muted-foreground">{t('inbox_ops.status.rejected', 'Rejected')}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
       </div>
     )
   }
@@ -329,11 +231,12 @@ export function ActionCard({
           <span className="text-sm font-medium">{label}</span>
           <span className="text-xs text-status-error-text">{t('inbox_ops.extraction_failed', 'Failed')}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
         {action.executionError && (
-          <p className="text-xs text-status-error-text mt-1">{executionMessage(action.executionError)}</p>
+          <p className="text-xs text-status-error-text mb-2">{executionMessage(action.executionError)}</p>
         )}
         <SourceRefs refs={action.sourceRefs} />
+        <ActionPayloadPreview actionType={action.actionType} payload={action.payload} />
         <div className="mt-3 flex items-center gap-2">
           <Button
             type="button"
@@ -391,7 +294,7 @@ export function ActionCard({
           <span className="text-sm font-medium">{label}</span>
           <span className="text-xs text-muted-foreground">{statusLabel}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
         {external && (
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEdit(action)}>
             {t('inbox_ops.action.resume', 'Resume review')}
@@ -409,22 +312,16 @@ export function ActionCard({
   const hasNameIssue = hasContactNameIssue(action)
 
   return (
-    <div className="border rounded-lg p-3 md:p-4">
+    <div className="border rounded-lg p-3 md:p-4 bg-card">
       <div className="flex items-center gap-2 mb-2">
         <Icon className="h-5 w-5 text-primary flex-shrink-0" />
         <span className="text-sm font-medium">{label}</span>
         <ConfidenceBadge value={action.confidence} />
       </div>
-      <p className="text-sm text-foreground/80 mb-2">{displayDescription}</p>
+      {renderDescription('text-foreground/80')}
       <SourceRefs refs={action.sourceRefs} />
 
-      {(action.actionType === 'create_order' || action.actionType === 'create_quote') && (
-        <OrderPreview payload={action.payload} />
-      )}
-
-      {action.actionType === 'create_product' && (
-        <ProductPreview payload={action.payload} />
-      )}
+      <ActionPayloadPreview actionType={action.actionType} payload={action.payload} />
 
       {actionDiscrepancies.length > 0 && (
         <div className="mb-3 space-y-1">

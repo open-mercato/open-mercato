@@ -14,6 +14,8 @@ import { Badge } from '@open-mercato/ui/primitives/badge'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Plus } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -21,9 +23,12 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useIsomorphicLayoutEffect } from '@open-mercato/ui/hooks/useIsomorphicLayoutEffect'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { formatRateForDisplay } from '../../lib/exchangeRateFormConfig'
+import { surfaceForbiddenMutationError } from '../../lib/mutationErrors'
 
 type ExchangeRateRow = {
   id: string
@@ -52,6 +57,9 @@ type ResponsePayload = {
 export default function ExchangeRatesPage() {
   const t = useT()
   const locale = useLocale()
+  const { state: policyState, features } = useBackendChromePolicy()
+  const canManage = policyState === 'ready' && hasFeature(features, 'currencies.rates.manage')
+  const canManageRef = React.useRef(canManage)
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<ExchangeRateRow[]>([])
   const [page, setPage] = React.useState(1)
@@ -63,6 +71,18 @@ export default function ExchangeRatesPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
+  const mountedRef = React.useRef(true)
+  const scopeVersionRef = React.useRef(scopeVersion)
+  useIsomorphicLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useIsomorphicLayoutEffect(() => {
+    canManageRef.current = canManage
+    scopeVersionRef.current = scopeVersion
+  }, [canManage, scopeVersion])
   const mutationContextId = 'currencies-exchange-rates-list:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -125,14 +145,24 @@ export default function ExchangeRatesPage() {
 
   const handleDelete = React.useCallback(
     async (row: ExchangeRateRow) => {
+      if (!mountedRef.current || !canManageRef.current) return
+      const requestScopeVersion = scopeVersion
+      const requestLiveScopeVersion = getCurrentOrganizationScopeVersion()
+      const isCurrent = () => (
+        mountedRef.current
+        && canManageRef.current
+        && scopeVersionRef.current === requestScopeVersion
+        && getCurrentOrganizationScopeVersion() === requestLiveScopeVersion
+      )
       const confirmed = await confirmDialog({
         title: t('exchangeRates.list.confirmDelete', { pair: `${row.fromCurrencyCode}/${row.toCurrencyCode}` }),
         variant: 'destructive',
       })
-      if (!confirmed) return
+      if (!confirmed || !isCurrent()) return
 
       try {
         await runMutation({
+          isCurrent,
           operation: async () => {
             const call = await withScopedApiRequestHeaders(
               buildOptimisticLockHeader(row.updatedAt),
@@ -159,14 +189,17 @@ export default function ExchangeRatesPage() {
           mutationPayload: { id: row.id },
         })
 
+        if (!isCurrent()) return
         flash(t('exchangeRates.flash.deleted'), 'success')
         setReloadToken((token) => token + 1)
       } catch (error) {
+        if (!isCurrent()) return
         if (surfaceRecordConflict(error, t, { onRefresh: () => setReloadToken((token) => token + 1) })) return
+        if (surfaceForbiddenMutationError(error, t)) return
         flash(t('exchangeRates.flash.deleteError'), 'error')
       }
     },
-    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation]
+    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, scopeVersion]
   )
 
   const columns = React.useMemo<ColumnDef<ExchangeRateRow>[]>(
@@ -309,35 +342,41 @@ export default function ExchangeRatesPage() {
             setPage(1)
           }}
           actions={
-            <Button asChild>
-              <Link href="/backend/exchange-rates/create">
-                <Plus className="mr-2 h-4 w-4" />
-                {t('exchangeRates.list.actions.create')}
-              </Link>
-            </Button>
+            canManage ? (
+              <Button asChild>
+                <Link href="/backend/exchange-rates/create">
+                  <Plus className="mr-2 h-4 w-4" />
+                  {t('exchangeRates.list.actions.create')}
+                </Link>
+              </Button>
+            ) : undefined
           }
-          rowActions={(row) => (
-            <RowActions
-              items={[
-                {
-                  id: 'edit',
-                  label: t('common.edit'),
-                  href: `/backend/exchange-rates/${row.id}`,
-                },
-                {
-                  id: 'delete',
-                  label: t('common.delete'),
-                  destructive: true,
-                  onSelect: () => handleDelete(row),
-                },
-              ]}
-            />
-          )}
+          rowActions={
+            canManage
+              ? (row) => (
+                  <RowActions
+                    items={[
+                      {
+                        id: 'edit',
+                        label: t('common.edit'),
+                        href: `/backend/exchange-rates/${row.id}`,
+                      },
+                      {
+                        id: 'delete',
+                        label: t('common.delete'),
+                        destructive: true,
+                        onSelect: () => handleDelete(row),
+                      },
+                    ]}
+                  />
+                )
+              : undefined
+          }
           emptyState={(
             <ListEmptyState
               entityName={t('exchangeRates.list.title')}
-              createHref="/backend/exchange-rates/create"
-              createLabel={t('exchangeRates.list.actions.create')}
+              createHref={canManage ? '/backend/exchange-rates/create' : undefined}
+              createLabel={canManage ? t('exchangeRates.list.actions.create') : undefined}
             />
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
