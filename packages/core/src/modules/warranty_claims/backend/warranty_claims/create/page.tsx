@@ -16,6 +16,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Checkbox } from '@open-mercato/ui/primitives/checkbox'
 import { DatePicker } from '@open-mercato/ui/primitives/date-picker'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@open-mercato/ui/primitives/dialog'
+import { useDialogKeyHandler } from '@open-mercato/ui/hooks/useDialogKeyHandler'
 import { EmptyState } from '@open-mercato/ui/primitives/empty-state'
 import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
@@ -702,6 +703,15 @@ export function LineItemsEditor({
     revealLastPage(nextLines.length)
   }, [lineDialog, lineDraft, lines, revealLastPage, setLines])
 
+  const closeLineDialog = React.useCallback(() => {
+    setLineDialog(null)
+  }, [])
+
+  const handleLineDialogKeyDown = useDialogKeyHandler({
+    onConfirm: submitLineDialog,
+    onCancel: closeLineDialog,
+  })
+
   const removeLine = React.useCallback((index: number) => {
     if (lines.length <= 1) return
     setLines(lines.filter((_, lineIndex) => lineIndex !== index))
@@ -919,15 +929,7 @@ export function LineItemsEditor({
       <Dialog open={lineDialog !== null} onOpenChange={(open) => { if (!open) setLineDialog(null) }}>
         <DialogContent
           className="sm:max-w-3xl"
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-              event.preventDefault()
-              submitLineDialog()
-            }
-            if (event.key === 'Escape') {
-              setLineDialog(null)
-            }
-          }}
+          onKeyDown={handleLineDialogKeyDown}
         >
           <DialogHeader>
             <DialogTitle>

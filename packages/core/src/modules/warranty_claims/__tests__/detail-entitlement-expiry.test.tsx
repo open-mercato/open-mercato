@@ -18,6 +18,7 @@ jest.mock('@open-mercato/ui/ai/AiChat', () => ({
 jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
   DatePicker: ({
     id,
+    'aria-label': ariaLabel,
     value,
     onChange,
     footer,
@@ -25,6 +26,7 @@ jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
     disabled,
   }: {
     id?: string
+    'aria-label'?: string
     value?: Date | null
     onChange: (value: Date | null) => void
     footer?: string
@@ -35,9 +37,14 @@ jest.mock('@open-mercato/ui/primitives/date-picker', () => ({
       ? `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
       : ''
     return (
-      <div data-testid={`datepicker-${id ?? 'unknown'}`} data-show-today={String(showTodayButton ?? true)}>
+      <div
+        data-testid={`datepicker-${id ?? 'unknown'}`}
+        data-show-today={String(showTodayButton ?? true)}
+        data-aria-label={ariaLabel ?? ''}
+      >
         <input
           id={id}
+          aria-label={ariaLabel}
           type="date"
           value={formatted}
           disabled={disabled}
@@ -319,6 +326,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
 
     const expiryPicker = within(dialog).getByTestId('datepicker-warrantyExpiresAt')
     expect(expiryPicker).toHaveAttribute('data-show-today', 'false')
+    expect(expiryPicker).toHaveAttribute('data-aria-label', 'Warranty expires at')
     const expiryInput = getFieldInput(dialog, 'warrantyExpiresAt')
     expect(expiryInput.value).toBe(expiredDate.slice(0, 10))
     expect(within(getPreviewContainer(dialog)).getByText('Out of warranty')).toBeInTheDocument()
@@ -385,6 +393,7 @@ describe('WarrantyClaimDetailPage line entitlement badge and warrantyExpiresAt e
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(lastLineMutation).not.toBeNull())
     expect(Object.prototype.hasOwnProperty.call(lastLineMutation?.body, 'warrantyExpiresAt')).toBe(false)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
 
     // Explicit override line: editing warrantyMonths 12 -> 6 without touching warrantyExpiresAt keeps In warranty
     lastLineMutation = null

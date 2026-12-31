@@ -1828,6 +1828,7 @@ export default function WarrantyClaimDetailPage({ params }: { params?: { id?: st
       component: ({ id: fieldId, value, setValue, disabled }) => (
         <DatePicker
           id={fieldId}
+          aria-label={t('warranty_claims.form.warrantyExpiresAt')}
           value={parseDatePickerValue(value)}
           onChange={(date) => setValue(formatDatePickerValue(date))}
           footer="today-clear"

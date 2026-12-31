@@ -284,5 +284,11 @@ describe('LineItemsEditor', () => {
     expect(reopenedExpires.value).toBe(futureDate)
     fireEvent.change(reopenedExpires, { target: { value: '' } })
     expect(within(reopenedDialog).getByText('warranty_claims.form.entitlement.outOfWarranty')).toBeInTheDocument()
+
+    // Escape already handled by a nested DatePicker popover (defaultPrevented) must not discard the line dialog
+    const nestedPopoverEscape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    nestedPopoverEscape.preventDefault()
+    fireEvent(reopenedExpires, nestedPopoverEscape)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 })

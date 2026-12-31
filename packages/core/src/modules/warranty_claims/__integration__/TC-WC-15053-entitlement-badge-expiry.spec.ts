@@ -69,8 +69,8 @@ test.describe('TC-WC-15053: line Entitlement badge honors explicit warranty expi
     const oldPurchase = isoDateOffset(-800)
     const expiredExplicit = isoDateOffset(-2)
     const futureExplicit = isoDateOffset(60)
-    const expiredDayRegex = new RegExp(`\\b${Number(expiredExplicit.slice(8, 10))}\\b`)
-    const futureDayRegex = new RegExp(`\\b${Number(futureExplicit.slice(8, 10))}\\b`)
+    const expiredDayRegex = new RegExp(`\\b0?${Number(expiredExplicit.slice(8, 10))}\\b`)
+    const futureDayRegex = new RegExp(`\\b0?${Number(futureExplicit.slice(8, 10))}\\b`)
 
     const expiredOverrideProduct = `QA Shortened Expiry ${stamp}`
     const extendedOverrideProduct = `QA Extended Expiry ${stamp}`
