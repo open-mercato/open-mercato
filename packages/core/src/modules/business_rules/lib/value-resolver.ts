@@ -62,12 +62,16 @@ export function resolveSpecialValue(template: string, context: EvaluationContext
 
   // Special date/time values
   if (path === 'today') {
-    const today = context?.today instanceof Date ? context.today : new Date()
+    const today = context?.today instanceof Date && !Number.isNaN(context.today.getTime())
+      ? context.today
+      : new Date()
     return today.toISOString().split('T')[0] // YYYY-MM-DD
   }
 
   if (path === 'now') {
-    const now = context?.now instanceof Date ? context.now : new Date()
+    const now = context?.now instanceof Date && !Number.isNaN(context.now.getTime())
+      ? context.now
+      : new Date()
     return now.toISOString()
   }
 

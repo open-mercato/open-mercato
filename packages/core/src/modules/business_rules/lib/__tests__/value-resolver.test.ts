@@ -202,5 +202,11 @@ describe('resolveSpecialValue', () => {
     expect(resolveSpecialValue('{{user.id}}', null as unknown as EvaluationContext)).toBeUndefined()
     expect(resolveSpecialValue('{{today}}', null as unknown as EvaluationContext)).toMatch(/^\d{4}-\d{2}-\d{2}$/)
     expect(resolveSpecialValue('{{now}}', null as unknown as EvaluationContext)).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(
+      resolveSpecialValue('{{today}}', { today: new Date('invalid') } as EvaluationContext),
+    ).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(
+      resolveSpecialValue('{{now}}', { now: new Date('invalid') } as EvaluationContext),
+    ).toMatch(/^\d{4}-\d{2}-\d{2}T/)
   })
 })

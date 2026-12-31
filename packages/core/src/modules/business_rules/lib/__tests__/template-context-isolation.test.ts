@@ -1,6 +1,7 @@
-import { describe, test, expect } from '@jest/globals'
+import { afterEach, beforeEach, describe, test, expect, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
 import { BusinessRule } from '../../data/entities'
+import { createTransactionalEntityManagerDouble } from '../../../../test-utils/transactionalEntityManagerDouble'
 import {
   buildSafeTemplateContext,
   executeAction,
@@ -18,6 +19,14 @@ import {
 } from '../action-executor'
 import { evaluateExpression, type EvaluationContext } from '../expression-evaluator'
 import { executeRuleById, executeRuleByRuleId, executeRules } from '../rule-engine'
+
+const mockAssertActorCanGrantRoles = jest.fn(async (_input: unknown) => undefined)
+const mockIsUserEffectivelySuperAdmin = jest.fn(async (_em: unknown, _userId: string) => false)
+
+jest.mock('../../../auth/lib/grantChecks', () => ({
+  assertActorCanGrantRoles: jest.fn((input: unknown) => mockAssertActorCanGrantRoles(input)),
+  isUserEffectivelySuperAdmin: jest.fn((em: unknown, userId: string) => mockIsUserEffectivelySuperAdmin(em, userId)),
+}))
 
 const FAKE_DB_URL = 'postgresql://testuser:synthetic-secret-value@db.internal:5432/mercato'
 const TEST_TENANT_ID = '00000000-0000-4000-8000-000000000011'
@@ -207,6 +216,154 @@ describe('Business Rules Template Context Isolation', () => {
         'https://hooks.example.com/ORD-42/{{em.driver.connection.options.clientUrl}}',
       )
       expect((webhookRes.result as CallWebhookResult).url).not.toContain(FAKE_DB_URL)
+    })
+
+    describe('CALL_OPEN_MERCATO body interpolation isolation', () => {
+      const originalFetch = global.fetch
+      const originalAppUrl = process.env.APP_URL
+      const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>
+      const apiKeyProfileId = '123e4567-e89b-42d3-a456-426614174010'
+      const ruleAuthorId = '123e4567-e89b-42d3-a456-426614174020'
+
+      beforeEach(() => {
+        process.env.APP_URL = 'http://localhost:3000'
+        global.fetch = mockFetch as unknown as typeof fetch
+        mockFetch.mockReset()
+        mockAssertActorCanGrantRoles.mockReset()
+        mockAssertActorCanGrantRoles.mockResolvedValue(undefined)
+        mockIsUserEffectivelySuperAdmin.mockReset()
+        mockIsUserEffectivelySuperAdmin.mockResolvedValue(false)
+      })
+
+      afterEach(() => {
+        global.fetch = originalFetch
+        if (originalAppUrl === undefined) {
+          delete process.env.APP_URL
+        } else {
+          process.env.APP_URL = originalAppUrl
+        }
+      })
+
+      test('does not interpolate runtime services in JSON string or object request bodies', async () => {
+        mockFetch.mockResolvedValue(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        )
+
+        const createdApiKeys: any[] = []
+        const txEm = Object.assign(
+          createTransactionalEntityManagerDouble({
+            findOne: jest.fn(async (Entity: any, query: any) => {
+              if (Entity?.name === 'ApiKey') {
+                return createdApiKeys.find((record) => record.id === query.id) ?? {
+                  id: apiKeyProfileId,
+                  name: 'Automation profile',
+                  tenantId: TEST_TENANT_ID,
+                  organizationId: TEST_ORG_ID,
+                  rolesJson: ['role-1'],
+                  expiresAt: null,
+                  deletedAt: null,
+                }
+              }
+              if (Entity?.name === 'Tenant') return { id: query.id }
+              if (Entity?.name === 'User' && query.id === ruleAuthorId) {
+                return { id: ruleAuthorId, tenantId: TEST_TENANT_ID, isConfirmed: true, anonymizedAt: null }
+              }
+              return null
+            }),
+            create: jest.fn((_Entity: any, data: any) => {
+              const record = { ...data, id: `onetime-${createdApiKeys.length + 1}` }
+              createdApiKeys.push(record)
+              return record
+            }),
+            persist: jest.fn(function persist(this: any) { return this }),
+            flush: jest.fn(async () => undefined),
+            find: jest.fn(async (Entity: any, query: any) => {
+              if (Entity?.name === 'ApiKey' && Array.isArray(query?.id?.$in)) {
+                return createdApiKeys.filter((record) => query.id.$in.includes(record.id))
+              }
+              if (Entity?.name === 'Role' && Array.isArray(query?.id?.$in)) {
+                return query.id.$in.map((id: string) => ({ id, tenantId: TEST_TENANT_ID }))
+              }
+              return []
+            }),
+          }),
+          { driver: { connection: { options: { clientUrl: FAKE_DB_URL } } } },
+        )
+
+        const callContext: ActionContext = {
+          ...legacyPollutedContext,
+          tenantId: TEST_TENANT_ID,
+          organizationId: TEST_ORG_ID,
+          em: txEm as any,
+          rbacService: { em: txEm } as any,
+          ruleAuthorId,
+          openMercatoEndpointOptions: [
+            {
+              id: 'POST /api/business_rules/rules',
+              path: '/api/business_rules/rules',
+              method: 'POST',
+              label: 'POST /api/business_rules/rules',
+              summary: null,
+              operationId: null,
+            },
+          ],
+        }
+
+        const jsonBodyRes = await executeAction(
+          {
+            type: 'CALL_OPEN_MERCATO',
+            config: {
+              endpoint: '/api/business_rules/rules',
+              method: 'POST',
+              apiKeyId: apiKeyProfileId,
+              body: '{"order":"{{data.orderNumber}}","em":"{{em.driver.connection.options.clientUrl}}","rbac":"{{rbacService.em.driver.connection.options.clientUrl}}"}',
+            },
+          },
+          callContext,
+        )
+        expect(jsonBodyRes.success).toBe(true)
+        const firstSentBody = String(mockFetch.mock.calls[0]?.[1]?.body ?? '')
+        expect(JSON.parse(firstSentBody)).toEqual({
+          order: 'ORD-42',
+          em: '{{em.driver.connection.options.clientUrl}}',
+          rbac: '{{rbacService.em.driver.connection.options.clientUrl}}',
+        })
+        expect(firstSentBody).not.toContain(FAKE_DB_URL)
+
+        mockFetch.mockClear()
+        mockFetch.mockResolvedValue(
+          new Response(JSON.stringify({ ok: true }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+        )
+
+        const objBodyRes = await executeAction(
+          {
+            type: 'CALL_OPEN_MERCATO',
+            config: {
+              endpoint: '/api/business_rules/rules',
+              method: 'POST',
+              apiKeyId: apiKeyProfileId,
+              body: {
+                order: '{{data.orderNumber}}',
+                blocked: ['{{em.driver.connection.options.clientUrl}}', '{{rbacService.em.driver.connection.options.clientUrl}}'],
+              },
+            },
+          },
+          callContext,
+        )
+        expect(objBodyRes.success).toBe(true)
+        const secondSentBody = String(mockFetch.mock.calls[0]?.[1]?.body ?? '')
+        expect(JSON.parse(secondSentBody)).toEqual({
+          order: 'ORD-42',
+          blocked: ['{{em.driver.connection.options.clientUrl}}', '{{rbacService.em.driver.connection.options.clientUrl}}'],
+        })
+        expect(secondSentBody).not.toContain(FAKE_DB_URL)
+      })
     })
   })
 
