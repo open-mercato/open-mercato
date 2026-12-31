@@ -39,6 +39,35 @@ function findHeader(rules: HeaderRule[], source: string, key: string): string | 
   return rule?.headers.find((header) => header.key === key)?.value
 }
 
+<<<<<<< HEAD
+=======
+function effectiveHeader(rules: HeaderRule[], pathname: string, key: string): string | undefined {
+  let value: string | undefined
+  for (const rule of rules) {
+    const matches = getPathMatch(rule.source, { strict: true, removeUnnamedParams: true })(pathname)
+    if (!matches) continue
+    const header = rule.headers.find((entry) => entry.key === key)
+    if (header) value = header.value
+  }
+  return value
+}
+
+const sandboxedFilePaths = [
+  '/api/attachments/file/11111111-1111-4111-8111-111111111111',
+  '/api/agent_orchestrator/artifacts/file/11111111-1111-4111-8111-111111111111',
+  '/api/branding_profiles/logo/11111111-1111-4111-8111-111111111111/light',
+  '/api/documents/11111111-1111-4111-8111-111111111111/attachments/22222222-2222-4222-8222-222222222222',
+  '/api/forms/submissions/11111111-1111-4111-8111-111111111111/attachments/22222222-2222-4222-8222-222222222222',
+  '/api/forms/public/submissions/11111111-1111-4111-8111-111111111111/attachments/22222222-2222-4222-8222-222222222222',
+  '/api/forms/public/submissions/11111111-1111-4111-8111-111111111111/pdf',
+  '/api/staff/portal/support-tickets/11111111-1111-4111-8111-111111111111/attachments',
+  '/api/warranty_claims/portal/attachments',
+  '/api/storage-providers/s3/download',
+  '/api/storage-providers/public/test-token/lib.mjs',
+  '/api/storage-providers/local/objects/download',
+]
+
+>>>>>>> 0a35947343 (fix(attachments): enforce octet-stream and sandbox CSP on storage-provider reads (#13959) (#14417))
 function frameAncestorsOf(rules: HeaderRule[]): string | undefined {
   const csp = findHeader(rules, '/:path*', 'Content-Security-Policy') ?? ''
   return csp

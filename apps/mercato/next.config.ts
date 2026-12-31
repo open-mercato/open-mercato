@@ -14,7 +14,32 @@ import { openMercatoServerExternalPackages } from '@open-mercato/shared/lib/next
 const isDevelopment = process.env.NODE_ENV !== 'production'
 const allowedDevOrigins = isDevelopment ? resolveAllowedDevOrigins() : []
 
+<<<<<<< HEAD
 function buildSecurityHeaders(allowLoopbackFraming: boolean) {
+=======
+const SANDBOXED_FILE_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox"
+const SANDBOXED_FILE_ROUTE_SOURCES = [
+  '/api/attachments/file/:path*',
+  '/api/agent_orchestrator/artifacts/file/:path*',
+  '/api/branding_profiles/logo/:path*',
+  '/api/documents/:documentId/attachments/:attachmentId',
+  '/api/forms/submissions/:submissionId/attachments/:attachmentId',
+  '/api/forms/public/submissions/:submissionId/attachments/:attachmentId',
+  '/api/forms/public/submissions/:submissionId/pdf',
+  '/api/staff/portal/support-tickets/:ticketId/attachments',
+  '/api/warranty_claims/portal/attachments',
+  '/api/storage-providers/s3/download',
+  '/api/storage-providers/public/:path*',
+  '/api/storage-providers/:provider/objects/download',
+]
+
+type SecurityHeadersOptions = {
+  allowLoopbackFraming: boolean
+  extraFrameAncestorOrigins: readonly string[]
+}
+
+function buildSecurityHeaders({ allowLoopbackFraming, extraFrameAncestorOrigins }: SecurityHeadersOptions) {
+>>>>>>> 0a35947343 (fix(attachments): enforce octet-stream and sandbox CSP on storage-provider reads (#13959) (#14417))
   const originHeaderName = (process.env.CUSTOMER_DOMAIN_ORIGIN_HEADER ?? 'X-Open-Mercato-Origin').trim()
   const contentSecurityPolicy = createContentSecurityPolicy({
     env: process.env,
