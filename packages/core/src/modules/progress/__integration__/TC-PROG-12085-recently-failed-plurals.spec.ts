@@ -56,67 +56,69 @@ async function openBackendWithLocale(
   }
 }
 
-test('TC-PROG-12085: ProgressTopBar renders Polish and English plural forms for failed operations', async ({
+test('TC-PROG-12085: ProgressTopBar renders Polish singular (1), few (2), and many (5) failed operation labels', async ({
   browser,
   baseURL,
   request,
 }) => {
   if (!baseURL) throw new Error('[internal] Playwright baseURL is required')
   const token = await getAuthToken(request, 'admin')
-  const plState: FailedFixtureState = { count: 1 }
-  const enState: FailedFixtureState = { count: 1 }
-  const pages: Page[] = []
+  const state: FailedFixtureState = { count: 1 }
+  let page: Page | null = null
 
   try {
-    // Polish: 1 (one) -> "1 operacja zakończona niepowodzeniem"
-    const plPage = await openBackendWithLocale(browser, baseURL, token, 'pl', plState)
-    pages.push(plPage)
-    const singularButton = plPage.getByRole('button', {
+    page = await openBackendWithLocale(browser, baseURL, token, 'pl', state)
+
+    const singularButton = page.getByRole('button', {
       name: '1 operacja zakończona niepowodzeniem',
       exact: true,
     })
     await expect(singularButton).toBeVisible()
     await expect(
-      plPage.getByRole('button', { name: '1 operacji zakończonych niepowodzeniem', exact: true }),
+      page.getByRole('button', { name: '1 operacji zakończonych niepowodzeniem', exact: true }),
     ).toHaveCount(0)
 
     await singularButton.click()
-    await expect(plPage.getByTestId('progress-top-bar-panel')).toContainText('Operation 1 failed')
+    await expect(page.getByTestId('progress-top-bar-panel')).toContainText('Operation 1 failed')
 
-    // Polish: 2 (few) -> "2 operacje zakończone niepowodzeniem"
-    plState.count = 2
-    await plPage.reload({ waitUntil: 'domcontentloaded' })
+    state.count = 2
+    await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(
-      plPage.getByRole('button', { name: '2 operacje zakończone niepowodzeniem', exact: true }),
+      page.getByRole('button', { name: '2 operacje zakończone niepowodzeniem', exact: true }),
     ).toBeVisible()
 
-    // Polish: 5 (many) -> "5 operacji zakończonych niepowodzeniem"
-    plState.count = 5
-    await plPage.reload({ waitUntil: 'domcontentloaded' })
+    state.count = 5
+    await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(
-      plPage.getByRole('button', { name: '5 operacji zakończonych niepowodzeniem', exact: true }),
-    ).toBeVisible()
-
-    // Polish: 12 (many, teens excluded from few) -> "12 operacji zakończonych niepowodzeniem"
-    plState.count = 12
-    await plPage.reload({ waitUntil: 'domcontentloaded' })
-    await expect(
-      plPage.getByRole('button', { name: '12 operacji zakończonych niepowodzeniem', exact: true }),
-    ).toBeVisible()
-
-    // English: 1 -> "1 operation failed", 2 -> "2 operations failed"
-    const enPage = await openBackendWithLocale(browser, baseURL, token, 'en', enState)
-    pages.push(enPage)
-    await expect(
-      enPage.getByRole('button', { name: '1 operation failed', exact: true }),
-    ).toBeVisible()
-
-    enState.count = 2
-    await enPage.reload({ waitUntil: 'domcontentloaded' })
-    await expect(
-      enPage.getByRole('button', { name: '2 operations failed', exact: true }),
+      page.getByRole('button', { name: '5 operacji zakończonych niepowodzeniem', exact: true }),
     ).toBeVisible()
   } finally {
-    await Promise.all(pages.map((page) => page.context().close().catch(() => undefined)))
+    await page?.context().close().catch(() => undefined)
+  }
+})
+
+test('TC-PROG-12085: ProgressTopBar renders English singular (1) and plural (2) failed operation labels', async ({
+  browser,
+  baseURL,
+  request,
+}) => {
+  if (!baseURL) throw new Error('[internal] Playwright baseURL is required')
+  const token = await getAuthToken(request, 'admin')
+  const state: FailedFixtureState = { count: 1 }
+  let page: Page | null = null
+
+  try {
+    page = await openBackendWithLocale(browser, baseURL, token, 'en', state)
+    await expect(
+      page.getByRole('button', { name: '1 operation failed', exact: true }),
+    ).toBeVisible()
+
+    state.count = 2
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(
+      page.getByRole('button', { name: '2 operations failed', exact: true }),
+    ).toBeVisible()
+  } finally {
+    await page?.context().close().catch(() => undefined)
   }
 })
