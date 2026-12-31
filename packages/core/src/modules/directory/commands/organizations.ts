@@ -1427,6 +1427,8 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
             if (parsed.logoPreserveAspectRatio !== undefined) entity.logoPreserveAspectRatio = parsed.logoPreserveAspectRatio
             if (parsed.isActive !== undefined) entity.isActive = parsed.isActive
             if (parentProvided) entity.parentId = parentId
+            // Custom fields live in another table, so an edit of only those must bump the lock version explicitly.
+            entity.updatedAt = new Date()
           },
         })
         if (!organization) throw new CrudHttpError(404, { error: 'Not found' })
@@ -1548,6 +1550,7 @@ const updateOrganizationCommand: CommandHandler<Record<string, unknown>, Organiz
             if (before.logoPreserveAspectRatio !== undefined) entity.logoPreserveAspectRatio = !!before.logoPreserveAspectRatio
             entity.isActive = before.isActive
             entity.parentId = before.parentId
+            entity.updatedAt = new Date()
           },
         })
         if (!updated) throw new CrudHttpError(404, { error: 'Not found' })
