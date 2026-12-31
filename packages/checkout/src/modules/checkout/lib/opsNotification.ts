@@ -3,6 +3,7 @@ import { resolveNotificationService } from '@open-mercato/core/modules/notificat
 import type { SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { notificationTypes } from '../notifications'
 
 const logger = createLogger('checkout').child({ component: 'ops-notification' })
@@ -20,6 +21,11 @@ export type CheckoutAttentionInput = {
   failureCode: string
   salesOrderId?: string | null
   orderNumber?: string | null
+}
+
+/** The order link only points at a page that exists: `sales` is an optional peer of checkout. */
+function salesPagesAvailable(): boolean {
+  return !hasEnabledModulesRegistry() || isModuleEnabled('sales')
 }
 
 /**
@@ -46,7 +52,7 @@ export async function notifyCheckoutAttentionRequired(
       },
       sourceEntityType: 'checkout:checkout_session',
       sourceEntityId: input.sessionId,
-      linkHref: input.salesOrderId ? `/backend/sales/orders/${input.salesOrderId}` : undefined,
+      linkHref: input.salesOrderId && salesPagesAvailable() ? `/backend/sales/orders/${input.salesOrderId}` : undefined,
       groupKey: `${input.sessionId}:${input.attempt}:${input.failureCode}`,
     })
     await notificationService.createForFeature(notification, {

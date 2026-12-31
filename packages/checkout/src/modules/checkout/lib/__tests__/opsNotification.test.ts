@@ -7,6 +7,12 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   reportTelemetryError: (...args: unknown[]) => mockReport(...args),
 }))
 
+const mockSalesEnabled = { registry: false, sales: true }
+jest.mock('@open-mercato/shared/security/enabledModulesRegistry', () => ({
+  hasEnabledModulesRegistry: () => mockSalesEnabled.registry,
+  isModuleEnabled: (moduleId: string) => moduleId !== 'sales' || mockSalesEnabled.sales,
+}))
+
 import { notifyCheckoutAttentionRequired } from '../opsNotification'
 
 const container = { resolve: jest.fn() }
@@ -39,6 +45,17 @@ describe('notifyCheckoutAttentionRequired (§10.1)', () => {
       sourceEntityId: 'session-1',
     }))
     expect(notification.bodyVariables).toEqual({ sessionId: 'session-1', attempt: '2', failureCode: 'totals_mismatch', orderNumber: 'SO-0001' })
+  })
+
+  it('has no order link when the sales module is disabled', async () => {
+    Object.assign(mockSalesEnabled, { registry: true, sales: false })
+    try {
+      await notifyCheckoutAttentionRequired(container, input)
+    } finally {
+      Object.assign(mockSalesEnabled, { registry: false, sales: true })
+    }
+    const [notification] = mockCreateForFeature.mock.calls[0]
+    expect(notification.linkHref).toBeUndefined()
   })
 
   it('has no link before an order exists', async () => {

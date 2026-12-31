@@ -23,6 +23,7 @@
 | 2 | 2.3 | checkout.session.createDocument: step 5a–5e | inline | done | 5f790d5440 |
 | 2 | 2.4 | checkout.session.finalize: step 6a and 6c | inline | done | f59959d55d |
 | 2 | 2.5 | checkout.session.compensate / fail and the lib/submitSaga.ts orchestrator | inline | done | 8fd0d86b6a |
+| 2 | 2.6 | Checkpoint 1 fix: `isModuleEnabled('sales')` guard on the ops-notification order link (coupling R2) | inline | done | 80b1a60082 |
 | 3 | 3.1 | Real-Postgres suites: checkout submit saga and promotions outer transaction | inline | todo | — |
 | 3 | 3.2 | Guards, generate, upgrade-notes fragment | inline | todo | — |
 | 3 | 3.3 | Checkout spec §21 entry (CH4a implemented) | inline | todo | — |
