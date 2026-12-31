@@ -177,7 +177,6 @@ export function AttachmentsInspector({
                 id="agent-att-max-count"
                 type="number"
                 min={1}
-                max={maxCount}
                 value={form.attachmentMaxCount}
                 disabled={disabled}
                 onChange={(e) => onChange('attachmentMaxCount', e.target.value)}
@@ -196,8 +195,7 @@ export function AttachmentsInspector({
                 id="agent-att-max-total"
                 type="number"
                 step="any"
-                min={0.1}
-                max={maxTotalMb}
+                min={0}
                 value={form.attachmentMaxTotalMb}
                 disabled={disabled}
                 onChange={(e) => onChange('attachmentMaxTotalMb', e.target.value)}
@@ -217,8 +215,7 @@ export function AttachmentsInspector({
                   id="agent-att-max-image"
                   type="number"
                   step="any"
-                  min={0.1}
-                  max={maxImageMb}
+                  min={0}
                   value={form.attachmentMaxImageMb}
                   disabled={disabled}
                   onChange={(e) => onChange('attachmentMaxImageMb', e.target.value)}
@@ -239,8 +236,7 @@ export function AttachmentsInspector({
                   id="agent-att-max-pdf"
                   type="number"
                   step="any"
-                  min={0.1}
-                  max={maxPdfMb}
+                  min={0}
                   value={form.attachmentMaxPdfMb}
                   disabled={disabled}
                   onChange={(e) => onChange('attachmentMaxPdfMb', e.target.value)}
@@ -262,8 +258,7 @@ export function AttachmentsInspector({
                     id="agent-att-max-text-kb"
                     type="number"
                     step="any"
-                    min={1}
-                    max={maxTextKb}
+                    min={0}
                     value={form.attachmentMaxTextKb}
                     disabled={disabled}
                     onChange={(e) => onChange('attachmentMaxTextKb', e.target.value)}
@@ -281,7 +276,6 @@ export function AttachmentsInspector({
                     id="agent-att-max-text-chars"
                     type="number"
                     min={1}
-                    max={maxTextChars}
                     value={form.attachmentMaxTextChars}
                     disabled={disabled}
                     onChange={(e) => onChange('attachmentMaxTextChars', e.target.value)}

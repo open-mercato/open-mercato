@@ -160,7 +160,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
   const identityOk = !labelMissing && !slugMissing && !slugInvalid
   const identityMissingParts: string[] = []
   if (labelMissing) identityMissingParts.push(t('agent_orchestrator.authoring.fields.label', 'Label').toLowerCase())
-  if (slugMissing) identityMissingParts.push('slug')
+  if (slugMissing) identityMissingParts.push(t('agent_orchestrator.authoring.fields.slugShort', 'slug'))
   const identitySub = slugInvalid
     ? t('agent_orchestrator.authoring.identity.invalidSlugShort', 'Invalid format')
     : identityMissingParts.length > 0
@@ -432,7 +432,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
   const needsSaveBeforeTest = effectiveMode === 'create' || editor.hasUnsavedChanges || !editor.detail?.draft
 
   return (
-    <form onSubmit={editor.handleSave} className="space-y-5" data-testid="agent-definition-editor">
+    <form noValidate onSubmit={editor.handleSave} className="space-y-5" data-testid="agent-definition-editor">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -494,13 +494,17 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
           </Button>
           {effectiveMode === 'edit' && editor.detail?.draft ? (
             <>
-              {editor.hasUnsavedChanges ? (
+              {editor.hasUnsavedChanges || !sampleOk ? (
                 <SimpleTooltip
                   side="bottom"
-                  content={t(
-                    'agent_orchestrator.authoring.errors.saveBeforePublish',
-                    'Save your draft changes before publishing.',
-                  )}
+                  content={
+                    editor.hasUnsavedChanges
+                      ? t(
+                          'agent_orchestrator.authoring.errors.saveBeforePublish',
+                          'Save your draft changes before publishing.',
+                        )
+                      : t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON')
+                  }
                 >
                   <span
                     className="inline-flex"

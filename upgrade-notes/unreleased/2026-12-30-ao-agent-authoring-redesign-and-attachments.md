@@ -1,8 +1,9 @@
 ---
 spec: .ai/specs/enterprise/agent-orchestrator/2026-12-24-ui-defined-agents.md
+pr: 15069
 ---
 
-## Agent Orchestrator: Orb-centric agent authoring workspace, UI-agent input attachments, and authoring catalog metadata
+## Agent Orchestrator: Orb-centric agent authoring workspace, UI-agent input attachments, and authoring catalog metadata (#15069)
 
 Database migration included (`Migration20261230180000_agent_definition_attachments.ts`).
 
@@ -15,6 +16,7 @@ Database migration included (`Migration20261230180000_agent_definition_attachmen
    - Provider models now include optional `tags`, `inputModalities`, and `pricing` (`{ inputPerMillionUsd, outputPerMillionUsd }`).
    - Adds optional top-level `availableFeatures` (caller-permitted ACL features for the Access picker) and `attachmentLimits` (`{ defaults, ceilings }`).
 3. **Redesigned cockpit authoring UI (`/backend/agents/new` and `/backend/agents/[id]/edit`):**
-   - Replaces the legacy stacked-cards editor (`IdentityAndToolsSection`, `SkillsActionsModelSection`) with the 10-slot orb-centric workspace (`AgentStageRing`, `AgentOrbCanvas`, and dedicated slot inspectors including `AttachmentsInspector`, `ModelInspector` with `reasoningEffort` and advanced parameters, `AccessInspector`, and inline `Save & Test` / `Test draft` runner).
+   - Replaces the legacy stacked-cards editor (`IdentityAndToolsSection`, `SkillsActionsModelSection`, and `ToolPickerDrawer`) with the 10-slot orb-centric workspace (`AgentStageRing`, `AgentOrbCanvas`, and dedicated slot inspectors including inline `ToolsInspector`, `AttachmentsInspector`, `ModelInspector` with `reasoningEffort` and advanced parameters, `AccessInspector`, and inline `Save & Test` / `Test draft` runner).
+   - Updates `OutcomeSchemaEditor` props: replaces `onVisualValidityChange` with controlled `pendingVisualFields` and `onPendingVisualFieldsChange` so invalid visual fields are preserved across slot switches.
 4. **Action required:**
    - Run database migrations (`yarn db:migrate`) in deployments using Enterprise `agent_orchestrator` so `agent_definitions.accepted_media_types` and `agent_definitions.attachment_limits` are added before creating or updating UI-defined agents.

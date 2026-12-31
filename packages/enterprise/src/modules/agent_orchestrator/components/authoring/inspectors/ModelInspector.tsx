@@ -191,23 +191,31 @@ export function ModelInspector({
                 })}
               />
               <div className="flex flex-wrap gap-1.5">
-                {(['all', 'image', 'pdf', 'reasoning'] as const).map((filter) => (
-                  <button
-                    key={filter}
-                    type="button"
-                    onClick={() => setModalityFilter(filter)}
-                    className={cn(
-                      'rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors',
-                      modalityFilter === filter
-                        ? 'border-accent-indigo bg-accent-indigo/10 text-accent-indigo'
-                        : 'border-border bg-muted text-muted-foreground hover:text-foreground',
-                    )}
-                  >
-                    {filter === 'all'
+                {(['all', 'image', 'pdf', 'reasoning'] as const).map((filter) => {
+                  const filterLabel =
+                    filter === 'all'
                       ? t('agent_orchestrator.authoring.model.filterAll', 'All')
-                      : filter.toUpperCase()}
-                  </button>
-                ))}
+                      : filter === 'image'
+                        ? t('agent_orchestrator.authoring.model.filterImage', 'Image')
+                        : filter === 'pdf'
+                          ? t('agent_orchestrator.authoring.model.filterPdf', 'PDF')
+                          : t('agent_orchestrator.authoring.model.filterReasoning', 'Reasoning')
+                  return (
+                    <button
+                      key={filter}
+                      type="button"
+                      onClick={() => setModalityFilter(filter)}
+                      className={cn(
+                        'rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
+                        modalityFilter === filter
+                          ? 'border-accent-indigo bg-accent-indigo/10 text-accent-indigo'
+                          : 'border-border bg-muted text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {filterLabel}
+                    </button>
+                  )
+                })}
               </div>
             </div>
           ) : null}
@@ -232,7 +240,7 @@ export function ModelInspector({
                   onClick={() => onChange('defaultModel', model.id)}
                   data-testid={`model-option-${model.id}`}
                   className={cn(
-                    'flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors',
+                    'flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                     selected
                       ? 'border-accent-indigo bg-accent-indigo/5'
                       : 'border-border bg-card hover:border-accent-indigo/50',
@@ -259,11 +267,21 @@ export function ModelInspector({
                     <span className="flex shrink-0 flex-wrap justify-end gap-1">
                       {model.inputModalities
                         .filter((mod) => mod !== 'text')
-                        .map((mod) => (
-                          <Tag key={mod} variant="success" className="px-1.5 py-0 text-xs uppercase">
-                            {mod}
-                          </Tag>
-                        ))}
+                        .map((mod) => {
+                          const modalityLabel =
+                            mod === 'image'
+                              ? t('agent_orchestrator.authoring.model.filterImage', 'Image')
+                              : mod === 'pdf'
+                                ? t('agent_orchestrator.authoring.model.filterPdf', 'PDF')
+                                : mod === 'file'
+                                  ? t('agent_orchestrator.authoring.model.modalityFile', 'File')
+                                  : mod
+                          return (
+                            <Tag key={mod} variant="success" className="px-1.5 py-0 text-xs">
+                              {modalityLabel}
+                            </Tag>
+                          )
+                        })}
                     </span>
                   ) : null}
                 </button>
@@ -297,7 +315,7 @@ export function ModelInspector({
                 onClick={() => onChange('reasoningEffort', opt.value)}
                 data-testid={`reasoning-effort-${opt.value || 'default'}`}
                 className={cn(
-                  'rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors',
+                  'rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                   selected
                     ? 'bg-card text-foreground shadow-xs'
                     : 'text-muted-foreground hover:text-foreground',
@@ -373,11 +391,13 @@ export function ModelInspector({
         {showAdvanced ? (
           <div className="mt-2 grid grid-cols-2 gap-2.5">
             <div className="space-y-1">
-              <Label htmlFor="agent-def-top-p" className="text-xs">topP (0–1)</Label>
+              <Label htmlFor="agent-def-top-p" className="text-xs">
+                {t('agent_orchestrator.authoring.fields.topP', 'Top P (0–1)')}
+              </Label>
               <Input
                 id="agent-def-top-p"
                 type="number"
-                step="0.05"
+                step="any"
                 min={0}
                 max={1}
                 value={form.topP}
@@ -386,7 +406,9 @@ export function ModelInspector({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="agent-def-top-k" className="text-xs">topK (1–1000)</Label>
+              <Label htmlFor="agent-def-top-k" className="text-xs">
+                {t('agent_orchestrator.authoring.fields.topK', 'Top K (1–1000)')}
+              </Label>
               <Input
                 id="agent-def-top-k"
                 type="number"
@@ -398,7 +420,9 @@ export function ModelInspector({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="agent-def-seed" className="text-xs">seed</Label>
+              <Label htmlFor="agent-def-seed" className="text-xs">
+                {t('agent_orchestrator.authoring.fields.seed', 'Seed')}
+              </Label>
               <Input
                 id="agent-def-seed"
                 type="number"
@@ -408,11 +432,13 @@ export function ModelInspector({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="agent-def-presence-penalty" className="text-xs">presencePenalty (-2–2)</Label>
+              <Label htmlFor="agent-def-presence-penalty" className="text-xs">
+                {t('agent_orchestrator.authoring.fields.presencePenalty', 'Presence penalty (-2–2)')}
+              </Label>
               <Input
                 id="agent-def-presence-penalty"
                 type="number"
-                step="0.1"
+                step="any"
                 min={-2}
                 max={2}
                 value={form.presencePenalty}
@@ -421,11 +447,13 @@ export function ModelInspector({
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="agent-def-frequency-penalty" className="text-xs">frequencyPenalty (-2–2)</Label>
+              <Label htmlFor="agent-def-frequency-penalty" className="text-xs">
+                {t('agent_orchestrator.authoring.fields.frequencyPenalty', 'Frequency penalty (-2–2)')}
+              </Label>
               <Input
                 id="agent-def-frequency-penalty"
                 type="number"
-                step="0.1"
+                step="any"
                 min={-2}
                 max={2}
                 value={form.frequencyPenalty}

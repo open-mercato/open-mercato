@@ -105,7 +105,7 @@ export function OutputAndActionsInspector({
               onClick={() => onActionScopeModeChange('all')}
               data-testid="action-scope-all"
               className={cn(
-                'rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
+                'rounded-md px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                 form.actionScopeMode === 'all'
                   ? 'bg-card text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',
@@ -121,7 +121,7 @@ export function OutputAndActionsInspector({
               onClick={() => onActionScopeModeChange('selected')}
               data-testid="action-scope-selected"
               className={cn(
-                'rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
+                'rounded-md px-2 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                 form.actionScopeMode === 'selected'
                   ? 'bg-card text-foreground shadow-xs'
                   : 'text-muted-foreground hover:text-foreground',

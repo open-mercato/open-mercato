@@ -11,9 +11,20 @@ import { SkillsInspector } from '../components/authoring/inspectors/SkillsInspec
 import { OutputAndActionsInspector } from '../components/authoring/inspectors/OutputAndActionsInspector'
 import { AttachmentsInspector } from '../components/authoring/inspectors/AttachmentsInspector'
 import { ToolsInspector } from '../components/authoring/inspectors/ToolsInspector'
+import { AccessInspector } from '../components/authoring/inspectors/AccessInspector'
 import { initialCreateForm, type AuthoringCatalogDto } from '../components/authoring/types'
 
 const dict = en as Record<string, string>
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+  }
+})
 
 const baseCatalog: AuthoringCatalogDto = {
   tools: [],
@@ -86,6 +97,37 @@ describe('ModelInspector provider/model defaults and reasoning effort', () => {
     expect(input.validity.stepMismatch).toBe(false)
     expect(input.checkValidity()).toBe(valid)
     expect((screen.getByTestId('model-settings-form') as HTMLFormElement).checkValidity()).toBe(valid)
+  })
+
+  it('allows API-valid fractional topP, presencePenalty, and frequencyPenalty values in Advanced model parameters', () => {
+    renderWithProviders(
+      <form data-testid="advanced-model-form">
+        <ModelInspector
+          form={{
+            ...initialCreateForm(),
+            topP: '0.92',
+            presencePenalty: '0.25',
+            frequencyPenalty: '-0.35',
+          }}
+          catalog={baseCatalog}
+          fieldErrors={{}}
+          disabled={false}
+          onChange={jest.fn()}
+        />
+      </form>,
+      { dict },
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: dict['agent_orchestrator.authoring.model.advancedToggle'] }))
+
+    const topP = screen.getByLabelText(dict['agent_orchestrator.authoring.fields.topP']) as HTMLInputElement
+    const presence = screen.getByLabelText(dict['agent_orchestrator.authoring.fields.presencePenalty']) as HTMLInputElement
+    const frequency = screen.getByLabelText(dict['agent_orchestrator.authoring.fields.frequencyPenalty']) as HTMLInputElement
+
+    expect(topP.validity.stepMismatch).toBe(false)
+    expect(presence.validity.stepMismatch).toBe(false)
+    expect(frequency.validity.stepMismatch).toBe(false)
+    expect((screen.getByTestId('advanced-model-form') as HTMLFormElement).checkValidity()).toBe(true)
   })
 
   it('uses neutral default labels and displays resolvedDefault when provider is unset', () => {
@@ -271,41 +313,46 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
     expect(screen.getByTestId('attachments-modality-warning').textContent).toContain('pdf')
   })
 
-  it('bounds attachment limits by the deployment limit and warns about saved values above it', () => {
+  it('warns about saved attachment limits above the deployment limit without blocking form submission for valid values', () => {
     const limits = baseCatalog.attachmentLimits!
     renderWithProviders(
-      <AttachmentsInspector
-        form={{
-          ...initialCreateForm(),
-          acceptedMediaTypes: ['image', 'file'],
-          attachmentMaxImageMb: '6',
-          attachmentMaxTextKb: '512',
-        }}
-        catalog={{
-          ...baseCatalog,
-          attachmentLimits: {
-            ...limits,
-            defaults: { ...limits.defaults, maxCount: 4, maxImageBytes: 5.5 * 1024 * 1024 },
-          },
-        }}
-        fieldErrors={{}}
-        disabled={false}
-        onChange={jest.fn()}
-      />,
+      <form data-testid="attachments-form">
+        <AttachmentsInspector
+          form={{
+            ...initialCreateForm(),
+            acceptedMediaTypes: ['image', 'pdf', 'file'],
+            attachmentMaxImageMb: '6',
+            attachmentMaxPdfMb: '0.0009766',
+            attachmentMaxTextKb: '0.5',
+          }}
+          catalog={{
+            ...baseCatalog,
+            attachmentLimits: {
+              ...limits,
+              defaults: { ...limits.defaults, maxCount: 4, maxImageBytes: 5.5 * 1024 * 1024 },
+            },
+          }}
+          fieldErrors={{}}
+          disabled={false}
+          onChange={jest.fn()}
+        />
+      </form>,
       { dict },
     )
 
-    expect((screen.getByLabelText('Max files (≤ 4)') as HTMLInputElement).max).toBe('4')
     const image = screen.getByLabelText('Max image MB (≤ 5.5)') as HTMLInputElement
-    expect(image.max).toBe('5.5')
-    expect(image.validity.rangeOverflow).toBe(true)
-    expect((screen.getByLabelText('Max text KB (≤ 512)') as HTMLInputElement).validity.valid).toBe(true)
+    const pdf = screen.getByLabelText('Max PDF MB (≤ 25)') as HTMLInputElement
+    const textKb = screen.getByLabelText('Max text KB (≤ 512)') as HTMLInputElement
+    expect(image.validity.valid).toBe(true)
+    expect(pdf.validity.valid).toBe(true)
+    expect(textKb.validity.valid).toBe(true)
+    expect((screen.getByTestId('attachments-form') as HTMLFormElement).checkValidity()).toBe(true)
     const warnings = screen.getAllByTestId('attachment-limit-warning')
     expect(warnings).toHaveLength(1)
     expect(warnings[0].textContent).toContain('(5.5)')
   })
 
-  it('filters read-only tools inline by search query, toggles manual tools, and keeps skill-inherited tools read-only', () => {
+  it('filters read-only tools inline by search query, toggles manual tools, allows removing overlapping manual tools, and keeps skill-inherited tools read-only', () => {
     const onChange = jest.fn()
     const catalogTools = [
       {
@@ -326,7 +373,7 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
       },
     ]
 
-    renderWithProviders(
+    const { rerender } = renderWithProviders(
       <ToolsInspector
         form={{ ...initialCreateForm(), tools: [] }}
         catalogTools={catalogTools}
@@ -339,6 +386,14 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
 
     expect(screen.queryByTestId('browse-tools-button')).toBeNull()
     expect(screen.getByTestId('selected-tools-list').textContent).toContain('sales.get_order')
+    expect(screen.queryByRole('button', { name: 'Remove tool sales.get_order' })).toBeNull()
+
+    const checkboxesBeforeFilter = screen.getByTestId('tools-catalog-list').querySelectorAll('[role="checkbox"]')
+    const inheritedCheckbox = checkboxesBeforeFilter[1] as HTMLElement
+    expect(inheritedCheckbox.getAttribute('aria-checked')).toBe('true')
+    expect(inheritedCheckbox.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(inheritedCheckbox)
+    expect(onChange).not.toHaveBeenCalled()
 
     fireEvent.change(screen.getByLabelText('Find a tool'), { target: { value: 'deal' } })
     const list = screen.getByTestId('tools-catalog-list')
@@ -347,6 +402,105 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
 
     fireEvent.click(list.querySelector('[role="checkbox"]') as HTMLElement)
     expect(onChange).toHaveBeenCalledWith('tools', ['customers.get_deal'])
+
+    // Manual tool overlapping with a skill-inherited tool must still be removable via its chip button
+    onChange.mockClear()
+    rerender(
+      <ToolsInspector
+        form={{ ...initialCreateForm(), tools: ['sales.get_order', 'customers.get_deal'] }}
+        catalogTools={catalogTools}
+        inheritedTools={new Set(['sales.get_order'])}
+        disabled={false}
+        onChange={onChange}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Remove tool sales.get_order' }))
+    expect(onChange).toHaveBeenCalledWith('tools', ['customers.get_deal'])
+  })
+
+  it('manages required permissions in AccessInspector with locked base permission, 20-permission cap, and deduplicated tool permissions', () => {
+    const onChange = jest.fn()
+    const availableFeatures = [
+      { id: 'agent_orchestrator.agents.run', title: 'Run agents', module: 'agent_orchestrator' },
+      { id: 'customers.deals.view', title: 'View deals', module: 'customers' },
+      { id: 'sales.orders.view', title: 'View orders', module: 'sales' },
+    ]
+    const catalogTools = [
+      {
+        id: 'customers.get_deal',
+        moduleId: 'customers',
+        label: 'Get Deal',
+        description: 'Reads a customer deal',
+        requiredFeatures: ['customers.deals.view', 'shared.read'],
+        estimatedTokens: 100,
+      },
+      {
+        id: 'sales.get_order',
+        moduleId: 'sales',
+        label: 'Get Order',
+        description: 'Reads a sales order',
+        requiredFeatures: ['sales.orders.view', 'shared.read'],
+        estimatedTokens: 90,
+      },
+    ]
+
+    const { rerender } = renderWithProviders(
+      <AccessInspector
+        form={{
+          ...initialCreateForm(),
+          tools: ['customers.get_deal'],
+          requiredFeaturesText: 'agent_orchestrator.agents.run, customers.deals.view',
+        }}
+        availableFeatures={availableFeatures}
+        catalogTools={catalogTools}
+        inheritedTools={new Set(['sales.get_order'])}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={onChange}
+      />,
+      { dict },
+    )
+
+    // Base permission is locked without a remove button; extra feature has one
+    expect(screen.getByTestId('selected-required-features').textContent).toContain('agent_orchestrator.agents.run')
+    expect(screen.queryByRole('button', { name: 'Remove permission agent_orchestrator.agents.run' })).toBeNull()
+
+    // Search by title and add a permission
+    fireEvent.change(screen.getByPlaceholderText('Search your permissions…'), { target: { value: 'orders' } })
+    fireEvent.click(screen.getByRole('button', { name: /sales\.orders\.view/i }))
+    expect(onChange).toHaveBeenCalledWith(
+      'requiredFeaturesText',
+      'agent_orchestrator.agents.run, customers.deals.view, sales.orders.view',
+    )
+
+    // Remove an extra permission
+    onChange.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Remove permission customers.deals.view' }))
+    expect(onChange).toHaveBeenCalledWith('requiredFeaturesText', 'agent_orchestrator.agents.run')
+
+    // Tool permissions are deduplicated and sorted across manual and inherited tools
+    const inspectorText = screen.getByTestId('inspector-access').textContent ?? ''
+    expect(inspectorText).toContain('customers.deals.view')
+    expect(inspectorText).toContain('sales.orders.view')
+    expect(inspectorText.match(/shared\.read/g)).toHaveLength(1)
+
+    // At 20 selected features, search and add buttons are disabled
+    const twentyExtras = Array.from({ length: 19 }, (_, idx) => `custom.perm.${idx}`).join(', ')
+    rerender(
+      <AccessInspector
+        form={{
+          ...initialCreateForm(),
+          requiredFeaturesText: `agent_orchestrator.agents.run, ${twentyExtras}`,
+        }}
+        availableFeatures={availableFeatures}
+        catalogTools={catalogTools}
+        inheritedTools={new Set()}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={onChange}
+      />,
+    )
+    expect((screen.getByPlaceholderText('Search your permissions…') as HTMLInputElement).disabled).toBe(true)
   })
 
   it('supports Action scope toggle (Only selected default with Select/Deselect all vs All workflow actions)', () => {

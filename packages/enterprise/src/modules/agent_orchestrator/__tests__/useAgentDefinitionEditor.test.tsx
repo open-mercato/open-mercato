@@ -863,6 +863,60 @@ describe('useAgentDefinitionEditor', () => {
     act(() => result.current.updateOutcomeSchema(DETAIL.draft!.outcomeSchema))
     expect(result.current.pendingVisualFields).toBeNull()
   })
+
+  it('rejects non-object JSON sampleInput on Save draft and clears inline test state on organization switch', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const { result, rerender } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    // Non-object JSON sampleInput is rejected consistently with SampleInputInspector
+    act(() => {
+      result.current.updateField('sampleInputText', '[1, 2, 3]')
+    })
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    expect(result.current.fieldErrors.sampleInput).toBeDefined()
+
+    // Fix sampleInput and run an inline draft test that remains in flight during an org switch
+    act(() => {
+      result.current.updateField('sampleInputText', '{"dealId":"d-1"}')
+    })
+    let capturedSignal: AbortSignal | undefined
+    let resolveRun!: (value: unknown) => void
+    apiCallOrThrowMock.mockResolvedValueOnce({ ok: true, status: 200, result: { item: DETAIL.draft } })
+    apiCallMock.mockImplementation((url: string, init?: { signal?: AbortSignal }) => {
+      if (url.includes('/run')) {
+        capturedSignal = init?.signal
+        return new Promise((resolve) => {
+          resolveRun = resolve
+        })
+      }
+      if (url.includes('/catalog')) return Promise.resolve(respond(CATALOG))
+      return Promise.resolve(respond(DETAIL))
+    })
+
+    let testPromise!: Promise<void>
+    act(() => {
+      testPromise = result.current.handleSaveAndTest()
+    })
+    await waitFor(() => expect(result.current.testState.phase).toBe('running'))
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // Switch organization -> in-flight test is aborted and testState resets to idle
+    useOrganizationScopeVersionMock.mockReturnValue(2)
+    setChrome({ id: 'org-2', name: 'Beta Corp' })
+    rerender()
+    await waitFor(() => expect(result.current.testState.phase).toBe('idle'))
+    expect(capturedSignal?.aborted).toBe(true)
+
+    resolveRun(respond({ runId: 'stale-run-org-1', kind: 'research', output: { summary: 'Org 1 leak' } }))
+    await act(async () => {
+      await testPromise
+    })
+    expect(result.current.testState.phase).toBe('idle')
+  })
 })
 
 describe('attachment form mapping', () => {

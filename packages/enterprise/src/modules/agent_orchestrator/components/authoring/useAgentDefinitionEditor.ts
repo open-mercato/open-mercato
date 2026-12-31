@@ -24,6 +24,7 @@ import {
   type VisualFieldRow,
 } from './types'
 import { extractProposalPayloadSchema, updateProposalAllowedActions, validateOutcomeSchemaClient } from './schemaValidation'
+import { parseSampleInputObject } from './orbTokenEstimate'
 import type { AuthoringConfirmKind } from './AuthoringConfirmDialog'
 import {
   translateAuthoringFieldErrors,
@@ -49,6 +50,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const currentOrgId = chromePayload?.currentOrganization?.id ?? null
   const errorBannerRef = React.useRef<HTMLDivElement | null>(null)
   const loadedScopeKeyRef = React.useRef<string | null>(null)
+  const scopeGenerationRef = React.useRef(0)
   const testAbortRef = React.useRef<AbortController | null>(null)
 
   const [createdAgentId, setCreatedAgentId] = React.useState<string | null>(null)
@@ -95,8 +97,15 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   React.useEffect(() => {
     const scopeKey = `${effectiveMode}:${effectiveAgentId ?? ''}:${scopeVersion}:${reloadKey}:${currentOrgId ?? ''}`
+    const resetInlineTest = () => {
+      scopeGenerationRef.current += 1
+      testAbortRef.current?.abort()
+      testAbortRef.current = null
+      setTestState({ phase: 'idle' })
+    }
     if (chromeReady && !chromeLoading && currentOrgId == null) {
       loadedScopeKeyRef.current = null
+      resetInlineTest()
       setDetail(null)
       setSavedFormSnapshot(null)
       setPendingVisualFields(null)
@@ -111,6 +120,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       return
     }
     if (chromeLoading) {
+      resetInlineTest()
       setDetail(null)
       setSavedFormSnapshot(null)
       setPendingVisualFields(null)
@@ -121,6 +131,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       setLoading(true)
       return
     }
+    resetInlineTest()
     setOrgScopeRequired(false)
     let cancelled = false
     async function load() {
@@ -260,7 +271,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       return {
         ...prev,
         resultKind: nextKind,
-        actionScopeMode: nextKind === 'proposal' ? (prev.allowedActions.length > 0 ? 'selected' : 'selected') : 'selected',
+        actionScopeMode: 'selected',
         allowedActions: nextKind === 'research' ? [] : prev.allowedActions,
         outcomeSchema: nextSchema,
         outcomeSchemaText: JSON.stringify(nextSchema, null, 2),
@@ -340,17 +351,14 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       showError(schemaErrors[0], { outcomeSchema: schemaErrors })
       return { ok: false }
     }
-    let parsedSample: unknown = null
-    if (form.sampleInputText.trim()) {
-      try {
-        parsedSample = JSON.parse(form.sampleInputText)
-      } catch {
-        showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
-          sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
-        })
-        return { ok: false }
-      }
+    const parsedSampleResult = parseSampleInputObject(form.sampleInputText)
+    if (parsedSampleResult.state === 'invalid') {
+      showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
+        sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
+      })
+      return { ok: false }
     }
+    const parsedSample: unknown = parsedSampleResult.value
     const payload = serializeEditorPayload(effectiveMode, { ...form, outcomeSchema }, parsedSample)
     setBusy(true)
     try {
@@ -489,24 +497,25 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
 
   const handleSaveAndTest = async () => {
     if (busy || loading || loadError || notFound || orgScopeRequired) return
-    let parsedInput: unknown = {}
-    if (form.sampleInputText.trim()) {
-      try {
-        parsedInput = JSON.parse(form.sampleInputText)
-      } catch {
-        showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
-          sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
-        })
-        return
-      }
+    const parsedSampleResult = parseSampleInputObject(form.sampleInputText)
+    if (parsedSampleResult.state === 'invalid') {
+      showError(t('agent_orchestrator.authoring.errors.invalidSampleJson', 'Sample input must be valid JSON'), {
+        sampleInput: [t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON')],
+      })
+      return
     }
+    const parsedInput: unknown = parsedSampleResult.value ?? {}
 
+    const startGeneration = scopeGenerationRef.current
     const needsSave = effectiveMode === 'create' || hasUnsavedChanges || !detail?.draft
     let targetAgentId = effectiveAgentId
     let savedFirst = false
     if (needsSave) {
       setTestState({ phase: 'saving' })
       const saved = await performSave()
+      if (scopeGenerationRef.current !== startGeneration) {
+        return
+      }
       if (!saved.ok || !saved.savedAgentId) {
         setTestState({ phase: 'idle' })
         return
@@ -514,7 +523,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       targetAgentId = saved.savedAgentId
       savedFirst = true
     }
-    if (!targetAgentId) {
+    if (!targetAgentId || scopeGenerationRef.current !== startGeneration) {
       setTestState({ phase: 'idle' })
       return
     }

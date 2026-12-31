@@ -142,8 +142,8 @@ export function parseSampleInputObject(raw: string): {
 }
 
 function schemaHasDotPath(schema: unknown, dotPath: string): boolean {
-  const segments = dotPath.split('.').map((s) => s.trim()).filter(Boolean)
-  if (segments.length === 0) return false
+  const segments = dotPath.split('.').map((s) => s.trim())
+  if (segments.length === 0 || segments.some((s) => !s)) return false
   let current: unknown = schema
   for (const segment of segments) {
     if (!current || typeof current !== 'object' || Array.isArray(current)) return false
@@ -154,7 +154,7 @@ function schemaHasDotPath(schema: unknown, dotPath: string): boolean {
     }
     const props = (current as Record<string, unknown>).properties
     if (!props || typeof props !== 'object' || Array.isArray(props)) return false
-    if (!(segment in (props as Record<string, unknown>))) return false
+    if (!Object.prototype.hasOwnProperty.call(props, segment)) return false
     current = (props as Record<string, unknown>)[segment]
   }
   return current !== undefined

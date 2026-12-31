@@ -168,7 +168,7 @@ export function IdentityInspector({
                 onClick={() => onChange('agentType', option.id)}
                 data-testid={`agent-type-option-${option.id}`}
                 className={cn(
-                  'flex w-full flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex w-full flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                   selected
                     ? 'border-accent-indigo bg-accent-indigo/5'
                     : 'border-border bg-card hover:border-accent-indigo/50',
@@ -197,7 +197,7 @@ export function IdentityInspector({
                 onClick={() => onResultKindChange(option.id)}
                 data-testid={`result-kind-option-${option.id}`}
                 className={cn(
-                  'flex w-full flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'flex w-full flex-col rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
                   selected
                     ? 'border-accent-indigo bg-accent-indigo/5'
                     : 'border-border bg-card hover:border-accent-indigo/50',

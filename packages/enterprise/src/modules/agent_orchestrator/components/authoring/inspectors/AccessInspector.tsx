@@ -148,7 +148,7 @@ export function AccessInspector({
                 type="button"
                 disabled={disabled || selectedFeatures.length >= MAX_REQUIRED_FEATURES}
                 onClick={() => addFeature(feat.id)}
-                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/60"
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:shadow-focus"
               >
                 <span className="min-w-0">
                   <span className="block truncate font-mono text-xs text-foreground">{feat.id}</span>

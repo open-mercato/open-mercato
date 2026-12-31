@@ -250,7 +250,7 @@ export function AgentStageRing({
         aria-pressed={isSelected}
         data-testid={`agent-slot-${slot.id}`}
         className={cn(
-          'relative flex min-h-[76px] w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          'relative flex min-h-[76px] w-full items-start gap-2.5 rounded-xl border p-3 text-left transition-colors focus-visible:outline-none focus-visible:shadow-focus',
           isSelected
             ? 'border-accent-indigo bg-accent-indigo/5 ring-1 ring-accent-indigo'
             : 'border-border bg-card hover:border-accent-indigo/50',

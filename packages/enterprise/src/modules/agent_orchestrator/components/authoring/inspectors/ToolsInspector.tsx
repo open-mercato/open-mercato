@@ -56,12 +56,12 @@ export function ToolsInspector({
   }, [catalogTools, query, moduleFilter])
 
   const toggleTool = (toolId: string) => {
-    if (inheritedTools.has(toolId)) return
     const exists = form.tools.includes(toolId)
     if (exists) {
       onChange('tools', form.tools.filter((id) => id !== toolId))
       return
     }
+    if (inheritedTools.has(toolId)) return
     if (form.tools.length + viaList.length >= MAX_TOOLS) return
     onChange('tools', [...form.tools, toolId])
   }

@@ -361,6 +361,8 @@ test.describe('TC-AGENT-UIDEF-001: UI-defined agent definitions API', () => {
       expect(clearRes.status(), await clearRes.text()).toBe(200)
       const clearedDetail = await readJsonSafe<{ draft: Definition }>(await apiRequest(request, 'GET', agentPath, { token: adminToken }))
       expect(clearedDetail?.draft).toMatchObject({ acceptedMediaTypes: null, attachmentLimits: null })
+      expect(await runWithFiles([randomUUID()], 'draft')).toEqual({ status: 422, code: 'agent_attachment_not_accepted' })
+      expect(await runWithFiles([randomUUID(), randomUUID()], 'draft')).toEqual({ status: 422, code: 'agent_attachment_not_accepted' })
       expect(await runWithFiles([textAttachmentId], 'draft')).toEqual({ status: 422, code: 'agent_attachment_not_accepted' })
     } finally {
       await cleanupAgentDefinition(request, adminToken, agentId)

@@ -3,6 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 import { countTokens } from '@open-mercato/shared/lib/ai/token-count'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadAllModuleTools } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-loader'
 import { getToolRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/tool-registry'
 import type { AiToolDefinition } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/types'
@@ -153,7 +154,16 @@ function resolveModelPricing(providerId: string, modelId: string): CatalogModelP
     const outputPerMillionUsd = Number(outputRule.usdPerMillion)
     if (!Number.isFinite(inputPerMillionUsd) || !Number.isFinite(outputPerMillionUsd)) return null
     return { inputPerMillionUsd, outputPerMillionUsd }
-  } catch {
+  } catch (err) {
+    try {
+      getTelemetryRuntime()?.reportError(err, {
+        module: 'agent_orchestrator',
+        code: 'agent_orchestrator.authoring_model_pricing_failed',
+        attributes: { providerId, modelId },
+      })
+    } catch {
+      // Telemetry reporting must not break authoring catalog reads.
+    }
     return null
   }
 }
