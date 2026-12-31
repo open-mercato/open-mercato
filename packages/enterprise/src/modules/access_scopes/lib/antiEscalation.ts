@@ -16,6 +16,11 @@ export type GrantProposal = {
 export type FeatureReach = {
   held: boolean
   organizations: OrganizationScope
+  /**
+   * Organizations where the grantor's own reach expands to future descendants (`null` = unrestricted).
+   * Omitting this field defaults to `organizations` for callers that do not distinguish exact vs expanding reach.
+   */
+  expandableOrganizations?: OrganizationScope
   restrictions: RestrictionScope
 }
 
@@ -56,6 +61,16 @@ function requestedOrganizations(proposal: GrantProposal, options: EscalationOpti
   return proposal.includeDescendants ? options.expandDescendants(organizationIds) : organizationIds
 }
 
+function findNonExpandableOrganization(
+  organizationIds: readonly string[],
+  reach: FeatureReach,
+): string | undefined {
+  const expandable = reach.expandableOrganizations === undefined ? reach.organizations : reach.expandableOrganizations
+  if (expandable === null) return undefined
+  const allowedExpandable = new Set(expandable)
+  return organizationIds.find((organizationId) => !allowedExpandable.has(organizationId))
+}
+
 function findOrganizationEscalation(
   proposal: GrantProposal,
   feature: string,
@@ -73,14 +88,21 @@ function findOrganizationEscalation(
     }
     const allowed = new Set(reach.organizations)
     const outside = options.expandDescendants([...inherited]).find((organizationId) => !allowed.has(organizationId))
-    return outside === undefined ? null : { reason: 'organization', feature, organizationId: outside }
+    if (outside !== undefined) return { reason: 'organization', feature, organizationId: outside }
+    const nonExpandable = findNonExpandableOrganization(inherited, reach)
+    return nonExpandable === undefined ? null : { reason: 'organization', feature, organizationId: nonExpandable }
   }
   if (proposal.organizationIds.includes(ACCESS_SCOPE_ALL)) {
     return { reason: 'organization', feature, organizationId: ACCESS_SCOPE_ALL }
   }
   const allowed = new Set(reach.organizations)
   const outside = requestedOrganizations(proposal, options).find((organizationId) => !allowed.has(organizationId))
-  return outside === undefined ? null : { reason: 'organization', feature, organizationId: outside }
+  if (outside !== undefined) return { reason: 'organization', feature, organizationId: outside }
+  if (proposal.includeDescendants) {
+    const nonExpandable = findNonExpandableOrganization(proposal.organizationIds, reach)
+    if (nonExpandable !== undefined) return { reason: 'organization', feature, organizationId: nonExpandable }
+  }
+  return null
 }
 
 function findRestrictionEscalation(

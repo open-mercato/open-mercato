@@ -38,6 +38,7 @@ import {
   patternsCoverFeature,
   pickAdjustedSelection,
   resolveBaseOrganizationsForFeature,
+  resolveExpandableOrganizationsForFeature,
   resolveFeatureRestrictions,
   resolveFeatureScope,
   resolveOrganizationsForFeature,
@@ -849,6 +850,57 @@ export class EnterpriseRbacService extends RbacService {
     return { subjectId: principal, organizations: access.filterOrganizationIds(candidates) }
   }
 
+  /**
+   * Organizations where the principal's own reach on `features` dynamically expands to future
+   * descendants (`null` = unrestricted). Used by grant anti-escalation checks.
+   */
+  async resolveFeatureExpandableOrganizationScope(
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ): Promise<RelationshipBroadScope> {
+    const tenantId = normalizeId(input.tenantId)
+    const principal = normalizeId(principalId)
+    if (!tenantId || !principal || !canResolveSubjectAcl(principal)) return { subjectId: null, organizations: [] }
+    const required = normalizeRequiredFeatures(features)
+    if (!required.length) return this.resolveFeatureOrganizationScope(principal, required, { tenantId })
+    if (principal.startsWith(API_KEY_PREFIX)) {
+      const keyCtx = await this.resolveApiKeyContext(principal, tenantId)
+      if (keyCtx.status === 'invalid') return { subjectId: null, organizations: [] }
+      const roleCtx = await this.loadApiKeyRoleGrantContext(keyCtx)
+      const scopes: OrganizationScope[] = []
+      if (roleCtx) {
+        const options = this.resolutionOptions(roleCtx)
+        scopes.push(intersectOrganizationScopes(
+          required.map((feature) => resolveExpandableOrganizationsForFeature(roleCtx.snapshot.grants ?? [], feature, options)),
+        ))
+      } else {
+        const keyAccess = await super.resolveFeatureOrganizationAccess(principal, required, { tenantId })
+        if (!keyAccess.unrestricted) {
+          const candidates = await this.loadTenantOrganizationCandidates(tenantId)
+          scopes.push(keyAccess.filterOrganizationIds(candidates))
+        }
+      }
+      if (keyCtx.keyOrganizationId) scopes.push([])
+      if (keyCtx.bound && keyCtx.ownerId) {
+        scopes.push((await this.resolveFeatureExpandableOrganizationScope(keyCtx.ownerId, required, { tenantId })).organizations)
+      }
+      return { subjectId: keyCtx.ownerId, organizations: intersectOrganizationScopes(scopes) }
+    }
+    const context = await this.loadGrantContext(principal, tenantId)
+    if (context) {
+      const options = this.resolutionOptions(context)
+      const organizations = intersectOrganizationScopes(
+        required.map((feature) => resolveExpandableOrganizationsForFeature(context.snapshot.grants ?? [], feature, options)),
+      )
+      return { subjectId: principal, organizations }
+    }
+    const access = await this.resolveFeatureOrganizationAccess(principal, required, { tenantId })
+    if (access.unrestricted) return { subjectId: principal, organizations: null }
+    const candidates = await this.loadTenantOrganizationCandidates(tenantId)
+    return { subjectId: principal, organizations: access.filterOrganizationIds(candidates) }
+  }
+
   private async resolveAllFeatureOrganizationScope(
     principal: string,
     tenantId: string,
@@ -1481,32 +1533,43 @@ export class EnterpriseRbacService extends RbacService {
   ): Promise<GrantContext | null> {
     if (!keyCtx.roleIds.length) return null
     const em = transactionEm ?? this.accessScopeEm.fork()
-    const grantRows = await em.find(AccessScopeGrant, {
-      tenantId: keyCtx.tenantId,
-      deletedAt: null,
-      subjectKind: 'role',
-      subjectId: { $in: keyCtx.roleIds },
-    })
-    if (!grantRows.length && !allowWithoutGrants) return null
+    const boundOwnerId = keyCtx.bound && keyCtx.ownerId ? keyCtx.ownerId : null
+    const grantWhere: FilterQuery<AccessScopeGrant> = boundOwnerId
+      ? {
+        tenantId: keyCtx.tenantId,
+        deletedAt: null,
+        $or: [
+          { subjectKind: 'role', subjectId: { $in: keyCtx.roleIds } },
+          { subjectKind: 'role_assignment', subjectId: boundOwnerId, roleId: { $in: keyCtx.roleIds } },
+          { subjectKind: 'user', subjectId: boundOwnerId, replacesGeneral: true },
+        ],
+      }
+      : {
+        tenantId: keyCtx.tenantId,
+        deletedAt: null,
+        subjectKind: 'role',
+        subjectId: { $in: keyCtx.roleIds },
+      }
+    const rawGrantRows = await em.find(AccessScopeGrant, grantWhere)
+    if (!rawGrantRows.length && !allowWithoutGrants) return null
 
     const roleAclRows = await em.find(
       RoleAcl,
       { tenantId: keyCtx.tenantId, deletedAt: null, role: { $in: keyCtx.roleIds, deletedAt: null } } as FilterQuery<RoleAcl>,
     )
-    const assemblyInput = {
-      isHomeTenant: true,
-      userId: '',
-      userAcl: null,
-      assignments: keyCtx.roleIds.map((roleId) => ({ roleId })),
-      roleAcls: roleAclRows
-        .map((acl) => ({
-          roleId: readAclRoleId(acl),
-          isSuperAdmin: acl.isSuperAdmin === true,
-          features: isStringList(acl.featuresJson) ? [...acl.featuresJson] : [],
-          organizations: readRoleOrganizations(acl.organizationsJson),
-        }))
-        .filter((acl): acl is { roleId: string; isSuperAdmin: boolean; features: string[]; organizations: string[] | null } => !!acl.roleId),
-      grantRows: grantRows.map((row) => ({
+    const normalizedRoleAcls = roleAclRows
+      .map((acl) => ({
+        roleId: readAclRoleId(acl),
+        isSuperAdmin: acl.isSuperAdmin === true,
+        features: isStringList(acl.featuresJson) ? [...acl.featuresJson] : [],
+        organizations: readRoleOrganizations(acl.organizationsJson),
+      }))
+      .filter((acl): acl is { roleId: string; isSuperAdmin: boolean; features: string[]; organizations: string[] | null } => !!acl.roleId)
+    const roleFeaturePool = Array.from(new Set(
+      normalizedRoleAcls.flatMap((acl) => (acl.isSuperAdmin ? ['*'] : acl.features)),
+    ))
+    const grantRows = rawGrantRows.flatMap((row) => {
+      const base = {
         id: row.id,
         subjectKind: row.subjectKind,
         subjectId: row.subjectId,
@@ -1516,7 +1579,26 @@ export class EnterpriseRbacService extends RbacService {
         includeDescendants: row.includeDescendants === true,
         replacesGeneral: row.replacesGeneral === true,
         restrictions: row.restrictions && typeof row.restrictions === 'object' ? { ...row.restrictions } : {},
-      })),
+      }
+      if (row.subjectKind !== 'user') return [base]
+      if (!boundOwnerId || !base.replacesGeneral || !base.featurePatterns?.length || roleFeaturePool.length === 0) {
+        return []
+      }
+      const matchedFromRoles = roleFeaturePool.filter((feature) => patternsCoverFeature(feature, base.featurePatterns!))
+      const matchedFromGrant = base.featurePatterns.filter((pattern) => patternsCoverFeature(pattern, roleFeaturePool))
+      const scopedPatterns = Array.from(new Set([...matchedFromRoles, ...matchedFromGrant]))
+      if (scopedPatterns.length === 0) return []
+      return [{ ...base, featurePatterns: scopedPatterns }]
+    })
+    if (!grantRows.length && !allowWithoutGrants) return null
+
+    const assemblyInput = {
+      isHomeTenant: true,
+      userId: boundOwnerId ?? '',
+      userAcl: null,
+      assignments: keyCtx.roleIds.map((roleId) => ({ roleId })),
+      roleAcls: normalizedRoleAcls,
+      grantRows,
     }
     if (!allowWithoutGrants && !hasApplicableGrantRows(assemblyInput)) return null
     const grants = assembleResolvedGrants(assemblyInput)

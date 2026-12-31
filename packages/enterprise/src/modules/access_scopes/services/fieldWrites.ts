@@ -8,6 +8,7 @@ import {
   assertAccessIdentifier,
   buildAccessSubject,
   getRouteFeatureContext,
+  readSystemAuthActorReason,
   type PrincipalAccessSubject,
 } from '@open-mercato/shared/lib/access'
 import type {
@@ -228,7 +229,7 @@ export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
 }) {
   return async (input: unknown, context: CommandInterceptorContext): Promise<CommandInterceptorBeforeResult | void> => {
     const declaration = deps.commands().get(context.commandId)
-    if (!declaration || !context.auth || !isRecord(input)) return
+    if (!declaration || !context.auth || readSystemAuthActorReason(context.auth) || !isRecord(input)) return
     const entityId = declaration.entityId
     if ((deps.bindingsOf(entityId)?.fields ?? []).length === 0) return
     const action = inferCommandAction(context.commandId, declaration.action)
@@ -283,10 +284,21 @@ export function createFieldWriteBefore(deps: FieldWriteGuardDeps = {
 
 function readUndoSnapshot(logEntry: unknown, key: 'before' | 'after'): Record<string, unknown> | null {
   const direct = isRecord(logEntry) ? logEntry[key === 'before' ? 'snapshotBefore' : 'snapshotAfter'] : null
-  if (isRecord(direct)) return normalizeUndoSnapshot(direct)
   const undo = extractUndoPayload<Record<string, unknown>>(logEntry as Parameters<typeof extractUndoPayload>[0])
-  const candidate = undo?.[key]
-  return isRecord(candidate) ? normalizeUndoSnapshot(candidate) : null
+  const candidate = isRecord(direct) ? direct : (isRecord(undo?.[key]) ? undo[key] : null)
+  const customKey = key === 'before' ? 'customBefore' : 'customAfter'
+  const customCandidate = undo?.[customKey]
+  const hasCustom = isRecord(customCandidate) || Array.isArray(customCandidate)
+  if (!candidate && !hasCustom) return null
+  const normalized = candidate ? normalizeUndoSnapshot(candidate) : {}
+  if (!hasCustom) return normalized
+  if (isRecord(customCandidate) && isRecord(normalized.customFields)) {
+    return { ...normalized, customFields: { ...normalized.customFields, ...customCandidate } }
+  }
+  if (isRecord(customCandidate) && isRecord(normalized.customValues)) {
+    return { ...normalized, customValues: { ...normalized.customValues, ...customCandidate } }
+  }
+  return { ...normalized, customFields: customCandidate }
 }
 
 function readGovernedCustomValues(
@@ -419,7 +431,7 @@ export function createFieldWriteBeforeUndo(deps: FieldWriteGuardDeps = {
     context: CommandInterceptorContext,
   ): Promise<CommandInterceptorBeforeResult | void> => {
     const declaration = deps.commands().get(context.commandId)
-    if (!declaration || !context.auth) return
+    if (!declaration || !context.auth || readSystemAuthActorReason(context.auth)) return
     const entityId = declaration.entityId
     if ((deps.bindingsOf(entityId)?.fields ?? []).length === 0) return
     const originalAction = inferCommandAction(context.commandId, declaration.action)

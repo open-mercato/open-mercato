@@ -56,6 +56,7 @@ export type AccessScopeParentBinding = {
   kind: 'parent'
   entityId: string
   parent: { entityId: string; column: string }
+  recordFeatures?: { read: string; write: string }
 }
 
 export type AccessScopeDerivedField = { derivedFrom: readonly string[] }

@@ -24,6 +24,7 @@ import {
   emptyScopeDraft,
   findIncompleteRestriction,
   grantsToScopeDraft,
+  hasOutdatedViewOnlyScope,
   isScopeDraftUnchanged,
   parseFeaturePatterns,
   planScopeGrantWrites,
@@ -68,6 +69,10 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
 
   const editableAsSingleDraft = React.useMemo(
     () => canEditAsSingleScopeDraft(manualGrants, viewFeatures),
+    [manualGrants, viewFeatures],
+  )
+  const outdatedViewOnlyScope = React.useMemo(
+    () => hasOutdatedViewOnlyScope(manualGrants, viewFeatures),
     [manualGrants, viewFeatures],
   )
 
@@ -184,6 +189,12 @@ export function LimitScopeEditor({ subjectKind, subjectId, roleId = null, title,
             <Alert status="warning" data-testid="access-scope-multi-grant-warning">
               <AlertDescription>
                 {t('access_scopes.limitScope.multiGrantWarning', 'This subject has multiple scope grants with different rules. Manage them via the API or reset all manual limits to edit as a single scope.')}
+              </AlertDescription>
+            </Alert>
+          ) : outdatedViewOnlyScope ? (
+            <Alert status="information" data-testid="access-scope-outdated-view-only-notice">
+              <AlertDescription>
+                {t('access_scopes.limitScope.outdatedViewOnlyNotice', "This role's view permissions changed since this scope was saved. Save to refresh View only rows to match the current view permissions.")}
               </AlertDescription>
             </Alert>
           ) : null}

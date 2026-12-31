@@ -341,6 +341,7 @@
   "access_scopes.limitScope.managed": "일부 제한은 SSO 또는 통합에서 오며 여기서 편집할 수 없습니다.",
   "access_scopes.limitScope.multiGrantWarning": "이 대상에는 서로 다른 규칙을 가진 여러 범위 권한이 있습니다. API로 관리하거나 모든 수동 제한을 초기화하여 단일 범위로 편집하세요.",
   "access_scopes.limitScope.noRoles": "이 사용자에게는 제한할 역할이 없습니다.",
+  "access_scopes.limitScope.outdatedViewOnlyNotice": "이 범위가 저장된 이후 역할의 보기 권한이 변경되었습니다. 저장하여 보기 전용 행을 현재 보기 권한에 맞게 새로 고치세요.",
   "access_scopes.limitScope.removeCompany": "회사 제거",
   "access_scopes.limitScope.replacesGeneral": "일반 범위 대체",
   "access_scopes.limitScope.replacesGeneralHint": "포함된 기능에 대해 이 회사들이 다른 역할의 회사를 대체합니다.",

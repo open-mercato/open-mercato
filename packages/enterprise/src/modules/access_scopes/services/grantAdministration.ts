@@ -75,6 +75,11 @@ type AccessScopeRbac = Pick<RbacService, 'loadAcl' | 'resolveFeatureOrganization
     required: readonly string[],
     input: { tenantId: string | null },
   ) => Promise<RestrictionScope>
+  resolveFeatureExpandableOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: string[] | null }>
   invalidateAccessScopeCache?: (input: { userId?: string | null; tenantId?: string | null }) => Promise<void>
 }
 
@@ -219,12 +224,19 @@ export async function buildGrantorReach(input: {
       continue
     }
     const access = await input.rbacService.resolveFeatureOrganizationAccess(input.actorUserId, [feature], { tenantId: input.tenantId })
+    const organizations = access.unrestricted ? null : access.filterOrganizationIds(input.organizations)
+    const expandableOrganizations = organizations === null
+      ? null
+      : typeof input.rbacService.resolveFeatureExpandableOrganizationScope === 'function'
+        ? (await input.rbacService.resolveFeatureExpandableOrganizationScope(input.actorUserId, [feature], { tenantId: input.tenantId })).organizations
+        : organizations
     const restrictions = typeof input.rbacService.resolveFeatureRestrictionScope === 'function'
       ? await input.rbacService.resolveFeatureRestrictionScope(input.actorUserId, [feature], { tenantId: input.tenantId })
       : {}
     byFeature.set(feature, {
       held: true,
-      organizations: access.unrestricted ? null : access.filterOrganizationIds(input.organizations),
+      organizations,
+      expandableOrganizations,
       restrictions,
     })
   }

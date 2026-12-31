@@ -341,6 +341,7 @@
   "access_scopes.limitScope.managed": "Część ograniczeń pochodzi z logowania jednokrotnego lub integracji i nie jest tu edytowana.",
   "access_scopes.limitScope.multiGrantWarning": "Ten podmiot ma wiele uprawnień zakresu o różnych regułach. Zarządzaj nimi przez API lub zresetuj wszystkie ręczne ograniczenia, aby edytować jako jeden zakres.",
   "access_scopes.limitScope.noRoles": "Ten użytkownik nie ma ról do ograniczenia.",
+  "access_scopes.limitScope.outdatedViewOnlyNotice": "Uprawnienia do podglądu tej roli zmieniły się od zapisania tego zakresu. Zapisz, aby odświeżyć wiersze Tylko podgląd do bieżących uprawnień.",
   "access_scopes.limitScope.removeCompany": "Usuń firmę",
   "access_scopes.limitScope.replacesGeneral": "Zastępuje zakres ogólny",
   "access_scopes.limitScope.replacesGeneralHint": "Dla objętych uprawnień te firmy zastępują firmy pozostałych ról.",

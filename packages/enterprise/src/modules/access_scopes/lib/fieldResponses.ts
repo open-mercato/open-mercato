@@ -108,7 +108,9 @@ export function maskChangeSet(
   for (const [key, child] of Object.entries(value)) {
     const field = governedFieldOfKey(key, access.governed, inCustomContainer)
     if (!field) {
-      const container = key === 'custom' || CUSTOM_FIELD_CONTAINERS.has(key)
+      const container = key === 'custom'
+        || CUSTOM_FIELD_CONTAINERS.has(key)
+        || (inCustomContainer && (key === 'from' || key === 'to'))
       masked[key] = maskChangeSet(child, access, organizationId, depth + 1, container)
       continue
     }
@@ -144,14 +146,18 @@ function readAccessMeta(record: Record<string, unknown>): RecordAccessMeta {
   return isRecord(meta) ? meta as RecordAccessMeta : {}
 }
 
+function sameRecordId(candidate: unknown, recordId: string): boolean {
+  return typeof candidate === 'string' && candidate.toLowerCase() === recordId.toLowerCase()
+}
+
 function findSiblingRecordKey(body: Record<string, unknown>, recordId: string | null): string | null {
   if (!recordId) return null
-  return Object.keys(body).find((key) => isRecord(body[key]) && (body[key] as Record<string, unknown>).id === recordId) ?? null
+  return Object.keys(body).find((key) => isRecord(body[key]) && sameRecordId((body[key] as Record<string, unknown>).id, recordId)) ?? null
 }
 
 /** True when the detail body is the record itself (`{ id: recordId, ... }`) rather than a wrapper with sibling keys. */
 export function isFlatRecordPayload(body: Record<string, unknown>, recordId: string | null): boolean {
-  return recordId !== null && body.id === recordId && findSiblingRecordKey(body, recordId) === null
+  return recordId !== null && sameRecordId(body.id, recordId) && findSiblingRecordKey(body, recordId) === null
 }
 
 /**

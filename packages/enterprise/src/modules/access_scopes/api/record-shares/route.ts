@@ -4,7 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { buildAccessSubject, createRecordReadGuard } from '@open-mercato/shared/lib/access'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
@@ -123,10 +126,13 @@ function readableRecordFilter(
 
 async function enrichShareGranteeLabels(
   container: RequestContainer,
-  tenantId: string,
+  auth: RouteAuth,
+  req: Request,
   items: readonly AccessScopeRecordShareItem[],
 ): Promise<AccessScopeRecordShareItem[]> {
   if (items.length === 0) return []
+  const tenantId = auth.tenantId
+  if (!tenantId) return items.map((item) => ({ ...item, granteeLabel: null }))
   const byKind: Record<'user' | 'team' | 'role', string[]> = { user: [], team: [], role: [] }
   for (const item of items) {
     const list = byKind[item.granteeKind]
@@ -134,17 +140,22 @@ async function enrichShareGranteeLabels(
   }
   const labels = new Map<string, string>()
   try {
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId })
+    if (scope.selectionRejected) {
+      return items.map((item) => ({ ...item, granteeLabel: null }))
+    }
+    const organizationIds = Array.isArray(scope.filterIds) ? scope.filterIds : null
     const deps = createGranteeDirectoryDeps(container)
     for (const kind of ['user', 'team', 'role'] as const) {
       const ids = byKind[kind]
       if (ids.length === 0) continue
       const resolved = await listShareGrantees(
         deps,
-        { tenantId, organizationIds: null, bypassScopeForLabelResolution: true },
+        { tenantId, organizationIds, omitEmailFallback: true },
         { kind, ids, pageSize: ids.length },
       )
       for (const entry of resolved) {
-        labels.set(`${kind}:${entry.id}`, entry.label)
+        if (entry.label) labels.set(`${kind}:${entry.id}`, entry.label)
       }
     }
   } catch {
@@ -242,7 +253,7 @@ export async function GET(req: Request) {
   const em = container.resolve<EntityManager>('em').fork()
   const filterReadable = filter.kind === 'record' ? undefined : readableRecordFilter(container, auth, listExtraFeatures)
   const { items, total } = await listRecordShares(em, auth.tenantId, filter, query.data, filterReadable)
-  const enrichedItems = await enrichShareGranteeLabels(container, auth.tenantId, items)
+  const enrichedItems = await enrichShareGranteeLabels(container, auth, req, items)
   return NextResponse.json({
     items: enrichedItems,
     total,

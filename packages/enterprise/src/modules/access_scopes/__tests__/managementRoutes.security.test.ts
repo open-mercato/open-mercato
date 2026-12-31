@@ -233,7 +233,9 @@ describe('H6 & H10c — record-shares and record-assignments route org scoping, 
         },
       ],
       users: [
-        { id: USER_ALICE, tenantId: TENANT_A, email: 'alice@example.test', name: 'Alice Smith', deletedAt: null },
+        { id: USER_ALICE, tenantId: TENANT_A, organizationId: ORG_A, email: 'alice@example.test', name: 'Alice Smith', deletedAt: null },
+        { id: USER_BOB, tenantId: TENANT_A, organizationId: ORG_B, email: 'bob@example.test', name: 'Bob Outside', deletedAt: null },
+        { id: '30000000-0000-4000-8000-000000000009', tenantId: TENANT_A, organizationId: ORG_A, email: 'noname@example.test', name: null, deletedAt: null },
       ],
     })
     const rbacService = {
@@ -269,6 +271,66 @@ describe('H6 & H10c — record-shares and record-assignments route org scoping, 
     expect(otherTenant.status).toBe(200)
     const otherBody = await otherTenant.json() as { items: Array<{ id: string }> }
     expect(otherBody.items.map((item) => item.id)).toEqual(['90000000-0000-4000-8000-000000000099'])
+  })
+
+  it('m4: GET /record-shares scopes granteeLabel to caller orgs and never falls back to email', async () => {
+    const NO_NAME_USER = '30000000-0000-4000-8000-000000000009'
+    const em = makeFakeEm({
+      shares: [
+        {
+          id: SHARE_A,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          entityId: DEAL_ENTITY,
+          recordId: DEAL_A,
+          granteeKind: 'user',
+          granteeId: USER_BOB,
+          access: 'read',
+          sharedByUserId: USER_ALICE,
+          createdAt: new Date('2026-12-01T00:00:00Z'),
+          updatedAt: new Date('2026-12-01T00:00:00Z'),
+          deletedAt: null,
+        },
+        {
+          id: SHARE_B,
+          tenantId: TENANT_A,
+          organizationId: ORG_A,
+          entityId: DEAL_ENTITY,
+          recordId: DEAL_A,
+          granteeKind: 'user',
+          granteeId: NO_NAME_USER,
+          access: 'read',
+          sharedByUserId: USER_ALICE,
+          createdAt: new Date('2026-12-01T00:00:01Z'),
+          updatedAt: new Date('2026-12-01T00:00:01Z'),
+          deletedAt: null,
+        },
+      ],
+      users: [
+        { id: USER_BOB, tenantId: TENANT_A, organizationId: ORG_B, email: 'bob@example.test', name: 'Bob Outside', deletedAt: null },
+        { id: NO_NAME_USER, tenantId: TENANT_A, organizationId: ORG_A, email: 'noname@example.test', name: null, deletedAt: null },
+      ],
+    })
+    const rbacService = {
+      userHasAllFeatures: jest.fn(async () => true),
+      resolveFeatureOrganizationScope: jest.fn(async () => ({ organizations: [ORG_A] })),
+    }
+    currentContainer = makeContainer({ em, rbacService })
+
+    // Record share listing for DEAL_A (mocking loadRecord via Kysely is covered in recordShares.test; here use grantee list with manage feature)
+    const outsideResp = await getRecordShares(
+      new Request(`http://localhost/api/access_scopes/record-shares?granteeKind=user&granteeId=${USER_BOB}`),
+    )
+    expect(outsideResp.status).toBe(200)
+    const outsideBody = await outsideResp.json() as { items: Array<{ granteeId: string; granteeLabel: string | null }> }
+    expect(outsideBody.items).toEqual([expect.objectContaining({ granteeId: USER_BOB, granteeLabel: null })])
+
+    const noNameResp = await getRecordShares(
+      new Request(`http://localhost/api/access_scopes/record-shares?granteeKind=user&granteeId=${NO_NAME_USER}`),
+    )
+    expect(noNameResp.status).toBe(200)
+    const noNameBody = await noNameResp.json() as { items: Array<{ granteeId: string; granteeLabel: string | null }> }
+    expect(noNameBody.items).toEqual([expect.objectContaining({ granteeId: NO_NAME_USER, granteeLabel: null })])
   })
 
   it('GET /record-assignments scopes listing by allowed orgs + binding read feature and enforces tenant isolation', async () => {

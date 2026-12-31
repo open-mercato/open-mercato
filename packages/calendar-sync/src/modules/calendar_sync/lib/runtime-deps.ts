@@ -1,4 +1,5 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { markSystemAuthContext } from '@open-mercato/shared/lib/access/subject'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -195,13 +196,13 @@ export function createRuntimeCommandRunner(resolver: ResolverLike): HubCommandRu
         ctx: {
           container: resolver.container ?? resolver,
           syncOrigin: options?.syncOrigin,
-          auth: {
+          auth: markSystemAuthContext({
             sub: 'system:calendar_sync',
-            tenantId: options?.tenantId,
-            orgId: options?.organizationId,
+            tenantId: options?.tenantId ?? null,
+            orgId: options?.organizationId ?? null,
             isSuperAdmin: true,
             roles: ['system'],
-          },
+          }, 'calendar_sync'),
           organizationScope: {
             tenantId: options?.tenantId,
             selectedId: options?.organizationId,

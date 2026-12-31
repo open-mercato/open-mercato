@@ -238,6 +238,42 @@ export function resolveBaseOrganizationsForFeature(
   return explainOrganizationsForFeatureSingle(grants, feature, options).organizations
 }
 
+function expandableOrganizationsForFeatureSingle(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  options: ResolutionOptions,
+): OrganizationScope {
+  const { surviving } = splitCoveringGrants(grants, feature)
+  if (surviving.length === 0) return []
+  if (surviving.some(grantOpensAllOrganizations)) return null
+  return uniqueInOrder(
+    surviving
+      .filter((grant) => grant.includeDescendants)
+      .flatMap((grant) => grantOrganizations(grant, options)),
+  )
+}
+
+/**
+ * Organizations for which the grantor's reach on `feature` dynamically expands to future
+ * descendants (`null` = unrestricted). Grants with `includeDescendants: false` do not contribute,
+ * so a company-limited admin cannot grant `includeDescendants: true` on a company they only hold
+ * as an exact ID.
+ */
+export function resolveExpandableOrganizationsForFeature(
+  grants: readonly ResolvedGrant[],
+  feature: string,
+  options: ResolutionOptions,
+): OrganizationScope {
+  if (hasUnrestrictedSuperAdminGrant(grants)) return null
+  const base = explainOrganizationsForFeatureSingle(grants, feature, options)
+  const baseExpandable = expandableOrganizationsForFeatureSingle(grants, feature, options)
+  if (!isWildcardFeature(feature) || base.covering.length === 0) return baseExpandable
+  const narrower = collectNarrowerGrantPatterns(grants, feature)
+  if (narrower.length === 0) return baseExpandable
+  const narrowerExpandable = narrower.map((pattern) => expandableOrganizationsForFeatureSingle(grants, pattern, options))
+  return intersectOrganizationScopes([baseExpandable, ...narrowerExpandable])
+}
+
 export function intersectOrganizationScopes(scopes: readonly OrganizationScope[]): OrganizationScope {
   return scopes.reduce<OrganizationScope>((accumulated, scope) => {
     if (scope === null) return accumulated

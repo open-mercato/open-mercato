@@ -6,7 +6,7 @@ import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
-import { Role } from '@open-mercato/core/modules/auth/data/entities'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   AccessScopeRecordShare,
   type AccessScopeRecordShareAccess,
@@ -15,17 +15,16 @@ import {
 import type { AccessScopeRecordShareItem } from '../data/validators'
 import type { AccessScopeRelationshipBinding } from '../lib/declarations'
 import { getAccessScopeEntityBindings } from '../lib/registry'
-import { compareCodeUnits } from '../lib/resolution'
+import { compareCodeUnits, type OrganizationScope } from '../lib/resolution'
 import { bindingUsesAssignments, STAFF_TEAM_MEMBER_ENTITY_ID, USER_ROLE_ENTITY_ID } from '../lib/rowAccess'
 import { createOwnerChangeEnvironment } from './ownerChange'
 import {
   createRecordAssignmentEnvironment,
   findLiveRecordAssignments,
-  liveTenantTeamExists,
   type RecordAssignmentEnvironment,
 } from './recordAssignments'
+import { createGranteeDirectoryDeps, listShareGrantees } from './recordShareGrantees'
 import { serializeRecordShare, type RecordShareGrantee } from './recordShareStore'
-import { findLiveTenantUserIds } from './reportingLines'
 import { createVisibilityPolicyLoader } from './visibilityPolicies'
 
 import {
@@ -96,7 +95,39 @@ function readIdColumn(rows: ReadonlyArray<Record<string, unknown>>, column: stri
   return rows.map((row) => row[column]).filter((value): value is string => typeof value === 'string')
 }
 
-export function createRecordShareEnvironment(container: AwilixContainer, auth: AuthContext | undefined): RecordShareEnvironment {
+type DirectoryScopeRbac = {
+  resolveFeatureOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: OrganizationScope }>
+}
+
+async function resolveGranteeDirectoryOrganizations(
+  container: AwilixContainer,
+  auth: AuthContext | undefined,
+  tenantId: string,
+  request?: Request,
+): Promise<{ rejected: boolean; organizationIds: readonly string[] | null }> {
+  if (!auth) return { rejected: false, organizationIds: null }
+  if (request) {
+    const scope = await resolveOrganizationScopeForRequest({ container, auth, request, tenantId })
+    if (scope.selectionRejected) return { rejected: true, organizationIds: [] }
+    return { rejected: false, organizationIds: Array.isArray(scope.filterIds) ? scope.filterIds : null }
+  }
+  const rbac = tryResolve<DirectoryScopeRbac>(container, 'rbacService')
+  if (typeof rbac?.resolveFeatureOrganizationScope === 'function') {
+    const resolved = await rbac.resolveFeatureOrganizationScope(auth.sub, [], { tenantId })
+    return { rejected: false, organizationIds: resolved.organizations }
+  }
+  return { rejected: false, organizationIds: null }
+}
+
+export function createRecordShareEnvironment(
+  container: AwilixContainer,
+  auth: AuthContext | undefined,
+  request?: Request,
+): RecordShareEnvironment {
   const base = createRecordAssignmentEnvironment(container, auth)
   const em = () => {
     const resolved = tryResolve<EntityManager>(container, 'em')
@@ -121,19 +152,14 @@ export function createRecordShareEnvironment(container: AwilixContainer, auth: A
       return assignments.some((row) => row.relation === 'owner' && row.userId === userId)
     },
     async granteeExists(grantee, tenantId) {
-      const manager = em().fork()
-      if (grantee.granteeKind === 'user') return (await findLiveTenantUserIds(manager, tenantId, [grantee.granteeId])).has(grantee.granteeId)
-      if (grantee.granteeKind === 'role') {
-        const roles = await findWithDecryption(
-          manager,
-          Role,
-          { id: grantee.granteeId, tenantId, deletedAt: null } as FilterQuery<Role>,
-          { fields: ['id'] },
-          { tenantId, organizationId: null },
-        )
-        return roles.length > 0
-      }
-      return liveTenantTeamExists(manager, tenantId, grantee.granteeId)
+      const directoryScope = await resolveGranteeDirectoryOrganizations(container, auth, tenantId, request)
+      if (directoryScope.rejected) return false
+      const matches = await listShareGrantees(
+        createGranteeDirectoryDeps(container),
+        { tenantId, organizationIds: directoryScope.organizationIds },
+        { kind: grantee.granteeKind, ids: [grantee.granteeId], pageSize: 1 },
+      )
+      return matches.some((entry) => entry.id === grantee.granteeId)
     },
     async isReadRestricted(tenantId, entityId) {
       const policy = await loadPolicy(tenantId, entityId)

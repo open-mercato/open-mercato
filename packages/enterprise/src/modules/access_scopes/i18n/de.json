@@ -341,6 +341,7 @@
   "access_scopes.limitScope.managed": "Einige Beschränkungen stammen aus Single Sign-On oder einer Integration und werden hier nicht bearbeitet.",
   "access_scopes.limitScope.multiGrantWarning": "Dieses Subjekt hat mehrere Bereichsfreigaben mit unterschiedlichen Regeln. Verwalten Sie sie über die API oder setzen Sie alle manuellen Einschränkungen zurück, um sie als einen Bereich zu bearbeiten.",
   "access_scopes.limitScope.noRoles": "Dieser Benutzer hat keine Rollen zum Beschränken.",
+  "access_scopes.limitScope.outdatedViewOnlyNotice": "Die Leseberechtigungen dieser Rolle haben sich seit dem Speichern dieses Bereichs geändert. Speichern Sie, um die Zeilen „Nur ansehen“ an die aktuellen Leseberechtigungen anzupassen.",
   "access_scopes.limitScope.removeCompany": "Unternehmen entfernen",
   "access_scopes.limitScope.replacesGeneral": "Ersetzt den allgemeinen Bereich",
   "access_scopes.limitScope.replacesGeneralHint": "Für die abgedeckten Funktionen ersetzen diese Unternehmen die Unternehmen der anderen Rollen.",

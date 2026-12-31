@@ -138,36 +138,36 @@ function pickDraftRestrictions(grants: readonly ScopeGrantRecord[]): ScopeRestri
   return preferred?.restrictions ?? {}
 }
 
-function sameSortedStrings(left: readonly string[], right: readonly string[]): boolean {
-  if (left.length !== right.length) return false
-  const a = [...left].sort(compareCodeUnits)
-  const b = [...right].sort(compareCodeUnits)
-  return a.every((value, index) => value === b[index])
-}
-
 export function grantsToScopeDraft(
   grants: readonly ScopeGrantRecord[],
   viewFeatures: readonly string[] = [],
 ): ScopeDraft {
   if (!grants.length) return emptyScopeDraft()
   const rows: ScopeCompanyRow[] = []
+  let hasEditGrant = false
   let editFeaturePatterns: string[] | null = null
   let viewOnlyFeaturePatterns: string[] | null = null
   for (const grant of grants) {
     const viewOnly = isViewOnlyGrant(grant)
     const isFeatureOnly = grant.organizationIds === null
     const level: ScopeAccessLevel = viewOnly && !isFeatureOnly ? 'view_only' : 'view_edit'
-    if (level === 'view_edit' && grant.featurePatterns) {
-      editFeaturePatterns = [...grant.featurePatterns]
-    } else if (level === 'view_only' && grant.featurePatterns) {
-      const coversAllViewFeatures = viewFeatures.length > 0 && sameSortedStrings(grant.featurePatterns, viewFeatures)
-      if (!coversAllViewFeatures) viewOnlyFeaturePatterns = [...grant.featurePatterns]
+    if (level === 'view_edit') {
+      hasEditGrant = true
+      if (grant.featurePatterns) editFeaturePatterns = [...grant.featurePatterns]
+    } else if (grant.featurePatterns) {
+      const coversAllViewFeatures = viewFeatures.length > 0
+        && viewFeatures.every((feature) => grant.featurePatterns!.includes(feature))
+      if (!coversAllViewFeatures) {
+        viewOnlyFeaturePatterns = viewFeatures.length > 0
+          ? grant.featurePatterns.filter((feature) => viewFeatures.includes(feature))
+          : [...grant.featurePatterns]
+      }
     }
     for (const organizationId of grant.organizationIds ?? []) rows.push(createScopeRow(organizationId, level))
   }
   return {
     rows,
-    featurePatterns: editFeaturePatterns ?? viewOnlyFeaturePatterns ?? [],
+    featurePatterns: hasEditGrant ? (editFeaturePatterns ?? []) : (viewOnlyFeaturePatterns ?? []),
     replacesGeneral: grants.some((grant) => grant.replacesGeneral),
     includeDescendants: grants.every((grant) => grant.includeDescendants),
     restrictions: restrictionsToRows(pickDraftRestrictions(grants)),
@@ -203,9 +203,64 @@ function sameGrantSet(
   return left.every((signature, index) => signature === right[index])
 }
 
+function sameGrantNonFeatureRule(
+  left: Pick<ScopeGrantPayload, 'organizationIds' | 'includeDescendants' | 'replacesGeneral' | 'restrictions'>,
+  right: Pick<ScopeGrantPayload, 'organizationIds' | 'includeDescendants' | 'replacesGeneral' | 'restrictions'>,
+): boolean {
+  return canonicalGrantSignature({ ...left, featurePatterns: null })
+    === canonicalGrantSignature({ ...right, featurePatterns: null })
+}
+
+function matchesWithStaleViewOnly(
+  existing: readonly ScopeGrantRecord[],
+  draft: ScopeDraft,
+  payloads: readonly ScopeGrantPayload[],
+): boolean {
+  const editGrants = existing.filter((grant) => !(isViewOnlyGrant(grant) && grant.organizationIds !== null))
+  const viewGrants = existing.filter((grant) => isViewOnlyGrant(grant) && grant.organizationIds !== null)
+  if (editGrants.length > 1 || viewGrants.length !== 1) return false
+
+  const editPayloads = payloads.filter((payload) => payload.level === 'view_edit')
+  const viewPayloads = payloads.filter((payload) => payload.level === 'view_only')
+  if (editGrants.length !== editPayloads.length) return false
+  if (editGrants.length === 1 && canonicalGrantSignature(editGrants[0]) !== canonicalGrantSignature(editPayloads[0])) {
+    return false
+  }
+
+  const existingView = viewGrants[0]
+  const expectedView: Pick<ScopeGrantPayload, 'organizationIds' | 'includeDescendants' | 'replacesGeneral' | 'restrictions'> = viewPayloads[0] ?? {
+    organizationIds: organizationsFor(draft, 'view_only'),
+    includeDescendants: draft.includeDescendants,
+    replacesGeneral: draft.replacesGeneral,
+    restrictions: rowsToRestrictions(draft.restrictions),
+  }
+  if (!sameGrantNonFeatureRule(existingView, expectedView)) return false
+  if (editGrants.length === 1 && draft.featurePatterns.length > 0) {
+    const patterns = existingView.featurePatterns ?? []
+    if (!patterns.every((pattern) => patternsCoverFeature(pattern, draft.featurePatterns))) return false
+  }
+  return true
+}
+
+/**
+ * True when `grants` still represent a single `LimitScopeEditor` draft, except that the role's
+ * `.view` features changed since a "View only" grant was saved.
+ */
+export function hasOutdatedViewOnlyScope(
+  grants: readonly ScopeGrantRecord[],
+  viewFeatures: readonly string[],
+): boolean {
+  if (grants.length === 0) return false
+  const draft = grantsToScopeDraft(grants, viewFeatures)
+  const payloads = scopeDraftToPayloads(draft, viewFeatures)
+  if (sameGrantSet(grants, payloads)) return false
+  return matchesWithStaleViewOnly(grants, draft, payloads)
+}
+
 /**
  * True when `grants` can be losslessly represented and saved by the single-draft `LimitScopeEditor`
- * without merging distinct grants or dropping per-grant rules.
+ * without merging distinct grants or dropping per-grant rules. Also allows editing when the only
+ * drift is an outdated "View only" feature snapshot after the role gained or lost `.view` features.
  */
 export function canEditAsSingleScopeDraft(
   grants: readonly ScopeGrantRecord[],
@@ -214,7 +269,8 @@ export function canEditAsSingleScopeDraft(
   if (grants.length === 0) return true
   const draft = grantsToScopeDraft(grants, viewFeatures)
   const payloads = scopeDraftToPayloads(draft, viewFeatures)
-  return sameGrantSet(grants, payloads)
+  if (sameGrantSet(grants, payloads)) return true
+  return matchesWithStaleViewOnly(grants, draft, payloads)
 }
 
 export function isScopeDraftUnchanged(

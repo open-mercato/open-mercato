@@ -341,6 +341,7 @@
   "access_scopes.limitScope.managed": "Algunos límites provienen del inicio de sesión único o de una integración y no se editan aquí.",
   "access_scopes.limitScope.multiGrantWarning": "Este sujeto tiene varios permisos de alcance con reglas diferentes. Gestiónalos mediante la API o restablece todos los límites manuales para editar como un único alcance.",
   "access_scopes.limitScope.noRoles": "Este usuario no tiene roles que limitar.",
+  "access_scopes.limitScope.outdatedViewOnlyNotice": "Los permisos de visualización de este rol cambiaron desde que se guardó este alcance. Guarda para actualizar las filas de Solo ver según los permisos actuales.",
   "access_scopes.limitScope.removeCompany": "Quitar empresa",
   "access_scopes.limitScope.replacesGeneral": "Reemplaza el alcance general",
   "access_scopes.limitScope.replacesGeneralHint": "Para las funciones cubiertas, estas empresas reemplazan las empresas de los demás roles.",

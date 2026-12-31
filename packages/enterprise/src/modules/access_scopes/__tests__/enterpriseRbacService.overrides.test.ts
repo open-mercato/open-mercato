@@ -377,7 +377,7 @@ describe('EnterpriseRbacService API keys whose roles and owner reach different c
     const find = jest.spyOn(em, 'find')
     expect(await buildService(data).service.userHasAllFeaturesWithEntityManager(em, 'api_key:key-1', [FEATURE], anyCompany)).toBe(true)
     expect(findOne.mock.calls.filter(([entity]) => entity === (ApiKey as never))).toHaveLength(1)
-    expect(find.mock.calls.filter(([entity, where]) => entity === (AccessScopeGrant as never) && (where as { subjectKind?: string }).subjectKind === 'role')).toHaveLength(1)
+    expect(find.mock.calls.filter(([entity, where]) => entity === (AccessScopeGrant as never) && JSON.stringify(where).includes('r-key'))).toHaveLength(1)
   })
 })
 

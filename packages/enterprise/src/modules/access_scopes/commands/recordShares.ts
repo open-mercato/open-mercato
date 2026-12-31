@@ -80,7 +80,7 @@ export type RecordShareChangeResult = {
 
 export type RecordShareEnvironmentFactory = (ctx: CommandRuntimeContext) => RecordShareEnvironment
 
-const defaultEnvironmentFactory: RecordShareEnvironmentFactory = (ctx) => createRecordShareEnvironment(ctx.container, ctx.auth ?? undefined)
+const defaultEnvironmentFactory: RecordShareEnvironmentFactory = (ctx) => createRecordShareEnvironment(ctx.container, ctx.auth ?? undefined, ctx.request)
 
 export function snapshotRecordShare(row: AccessScopeRecordShare): AccessScopeRecordShareSnapshot {
   return {

@@ -25,6 +25,8 @@ export type GranteeDirectoryScope = {
   organizationIds: readonly string[] | null
   /** Internal server-side label enrichment for already-verified shares only; never set on public HTTP requests. */
   bypassScopeForLabelResolution?: boolean
+  /** When true, never fall back to a user's email address as the label. */
+  omitEmailFallback?: boolean
 }
 
 export type GranteeTeamQuery = {
@@ -60,9 +62,15 @@ function and<T>(filters: FilterQuery<T>[]): FilterQuery<T> {
   return (filters.length === 1 ? filters[0] : { $and: filters }) as FilterQuery<T>
 }
 
-function userItem(user: Pick<User, 'id' | 'name' | 'email'>): AccessScopeShareGranteeItem {
+function userItem(
+  user: Pick<User, 'id' | 'name' | 'email'>,
+  omitEmailFallback = false,
+): AccessScopeShareGranteeItem {
   const name = text(user.name)
   const email = text(user.email)
+  if (omitEmailFallback) {
+    return { id: user.id, label: name, description: null }
+  }
   return { id: user.id, label: name || email || user.id, description: name && email ? email : null }
 }
 
@@ -91,7 +99,7 @@ async function listUserGrantees(
     }
   }
   const users = await deps.findUsers(and(filters), query.ids.length > 0 ? query.ids.length : query.pageSize, scope.tenantId)
-  return users.map(userItem).sort(byLabel)
+  return users.map((user) => userItem(user, scope.omitEmailFallback === true)).sort(byLabel)
 }
 
 async function listRoleGrantees(

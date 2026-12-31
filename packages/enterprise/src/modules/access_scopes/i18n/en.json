@@ -341,6 +341,7 @@
   "access_scopes.limitScope.managed": "Some limits come from single sign-on or an integration and are not edited here.",
   "access_scopes.limitScope.multiGrantWarning": "This subject has multiple scope grants with different rules. Manage them via the API or reset all manual limits to edit as a single scope.",
   "access_scopes.limitScope.noRoles": "This user has no roles to limit.",
+  "access_scopes.limitScope.outdatedViewOnlyNotice": "This role's view permissions changed since this scope was saved. Save to refresh View only rows to match the current view permissions.",
   "access_scopes.limitScope.removeCompany": "Remove company",
   "access_scopes.limitScope.replacesGeneral": "Replaces general scope",
   "access_scopes.limitScope.replacesGeneralHint": "For the covered features, these companies replace the companies of the other roles.",

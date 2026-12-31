@@ -11,12 +11,15 @@ import {
 export const SALES_PIPELINE_DIMENSION = 'sales_pipeline'
 
 const DEAL = 'customers:customer_deal'
-const DEAL_CHILDREN = [
-  'customers:customer_comment',
-  'customers:customer_activity',
-  'customers:customer_interaction',
-  'customers:customer_deal_line_item',
-] as const
+const DEAL_CHILDREN: ReadonlyArray<{
+  entityId: string
+  recordFeatures?: { read: string; write: string }
+}> = [
+  { entityId: 'customers:customer_comment', recordFeatures: { read: 'customers.activities.view', write: 'customers.activities.manage' } },
+  { entityId: 'customers:customer_activity', recordFeatures: { read: 'customers.activities.view', write: 'customers.activities.manage' } },
+  { entityId: 'customers:customer_interaction', recordFeatures: { read: 'customers.interactions.view', write: 'customers.interactions.manage' } },
+  { entityId: 'customers:customer_deal_line_item' },
+]
 
 function readTodoLinkId(input: unknown): string | null {
   if (!input || typeof input !== 'object' || !('linkId' in input)) return null
@@ -48,7 +51,11 @@ export const accessScopes: AccessScopeDeclarations = {
       broadGrant: { read: 'customers.deals.view_all', write: 'customers.deals.modify_all' },
       recordFeatures: { read: 'customers.deals.view', write: 'customers.deals.manage' },
     }),
-    ...DEAL_CHILDREN.map((entityId) => defineParentBinding({ entityId, parent: { entityId: DEAL, column: 'deal_id' } })),
+    ...DEAL_CHILDREN.map(({ entityId, recordFeatures }) => defineParentBinding({
+      entityId,
+      parent: { entityId: DEAL, column: 'deal_id' },
+      ...(recordFeatures ? { recordFeatures } : {}),
+    })),
   ],
   routes: [
     defineRoute({ entityId: DEAL, path: '/api/customers/deals/[id]', idParam: 'id' }),

@@ -23,6 +23,7 @@ import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 import {
   BULK_DEALS_ACCESS_DENIED_MESSAGE,
   bulkUpdateDealOwnerWithProgress,
+  bulkUpdateDealStageWithProgress,
   resolveBulkDealsAccessSubject,
 } from '../bulkDeals'
 
@@ -92,5 +93,76 @@ describe('bulk deal access subject', () => {
       failedCount: 1,
       failedItems: [{ id: 'deal-2', message: BULK_DEALS_ACCESS_DENIED_MESSAGE }],
     })
+  })
+
+  test('passes the carried principal as command ctx.auth so write, restriction, owner and field rules run', async () => {
+    const execute = jest.fn().mockResolvedValue({ result: { dealId: 'deal-1' } })
+    const stageExecute = jest.fn().mockResolvedValue([{ id: 'stage-1' }])
+    mockFilterIds.mockResolvedValue(['deal-1'])
+    const container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'commandBus') return { execute }
+        if (name === 'em') return { getConnection: () => ({ execute: stageExecute }) }
+        if (name === 'progressService') {
+          return {
+            startJob: jest.fn().mockResolvedValue(undefined),
+            updateProgress: jest.fn().mockResolvedValue(undefined),
+            completeJob: jest.fn().mockResolvedValue(undefined),
+          }
+        }
+        return undefined
+      }),
+    } as unknown as AwilixContainer
+
+    const carriedPrincipal: AccessSubject = {
+      kind: 'principal',
+      userId: 'user-1',
+      tenantId: 'tenant-1',
+      apiKeyId: 'key-1',
+      requiredFeatures: ['customers.deals.manage'],
+      effectiveOrganizationId: 'org-1',
+    }
+
+    await bulkUpdateDealStageWithProgress({
+      container,
+      progressJobId: 'job-stage',
+      ids: ['deal-1'],
+      pipelineStageId: 'stage-1',
+      scope,
+      accessSubject: carriedPrincipal,
+    })
+
+    expect(execute).toHaveBeenCalledWith('customers.deals.update', expect.objectContaining({
+      ctx: expect.objectContaining({
+        auth: {
+          sub: 'api_key:key-1',
+          tenantId: 'tenant-1',
+          orgId: 'org-1',
+          userId: 'user-1',
+          isApiKey: true,
+          keyId: 'key-1',
+        },
+      }),
+    }))
+
+    execute.mockClear()
+    await bulkUpdateDealOwnerWithProgress({
+      container,
+      progressJobId: 'job-owner',
+      ids: ['deal-1'],
+      ownerUserId: 'user-2',
+      scope,
+    })
+
+    expect(execute).toHaveBeenCalledWith('customers.deals.update', expect.objectContaining({
+      ctx: expect.objectContaining({
+        auth: {
+          sub: 'user-1',
+          tenantId: 'tenant-1',
+          orgId: 'org-1',
+          userId: 'user-1',
+        },
+      }),
+    }))
   })
 })
