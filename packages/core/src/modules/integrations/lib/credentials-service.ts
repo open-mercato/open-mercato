@@ -536,8 +536,9 @@ export function createCredentialsService(
   async function decryptCredentialsBlob(
     credentialsInput: unknown,
     scope: IntegrationScope,
+    recordId?: string | null,
   ): Promise<Record<string, unknown>> {
-    const outcome = await openStoredCredentials(credentialsInput, scope.tenantId, credentialsKms())
+    const outcome = await openStoredCredentials(credentialsInput, scope.tenantId, credentialsKms(), recordId ?? null)
     if (outcome.kind === 'not_record') return {}
     if (outcome.kind === 'unavailable') {
       throw new CredentialsEncryptionUnavailableError(scope.tenantId, outcome.reason)
@@ -587,7 +588,7 @@ export function createCredentialsService(
         row = await loadCredentialRow(integrationId, { ...scope, userId: null }, scope)
       }
       if (!row) return null
-      return decryptCredentialsBlob(row.credentials, scope)
+      return decryptCredentialsBlob(row.credentials, scope, row.id ?? null)
     },
 
     async getRowUpdatedAt(integrationId: string, scope: IntegrationScope): Promise<Date | null> {
@@ -680,7 +681,7 @@ export function createCredentialsService(
         scope,
       ))
       if (!row) return null
-      return decryptCredentialsBlob(row.credentials, scope)
+      return decryptCredentialsBlob(row.credentials, scope, row.id ?? null)
     },
 
     async hasInstance(

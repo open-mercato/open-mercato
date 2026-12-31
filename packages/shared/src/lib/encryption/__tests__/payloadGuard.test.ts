@@ -142,5 +142,83 @@ describe('Encrypted payload request guard (#14953)', () => {
       })
       await expect(inspectRequestForEncryptedPayload(urnReq, 'POST')).resolves.toBe(false)
     })
+
+    it('blocks spoofed binary Content-Types, >2MB multipart/escaped streams, and multi-KB chunk-spanning envelopes without ReDoS', async () => {
+      // Spoofed image/png carrying JSON with a copied v1 ciphertext
+      const spoofedImageReq = new Request('http://localhost/api/custom/route', {
+        method: 'POST',
+        headers: { 'content-type': 'image/png' },
+        body: JSON.stringify({ email: v1Envelope }),
+      })
+      await expect(inspectRequestForEncryptedPayload(spoofedImageReq, 'POST')).resolves.toBe(true)
+
+      // Real PNG binary payload is skipped quickly
+      const realPngReq = new Request('http://localhost/api/attachments', {
+        method: 'POST',
+        headers: { 'content-type': 'image/png' },
+        body: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]),
+      })
+      await expect(inspectRequestForEncryptedPayload(realPngReq, 'POST')).resolves.toBe(false)
+
+      // >2MB multipart body with a 2.1MB file part followed by a small text field carrying a v1 ciphertext
+      const boundary = '----om-test-boundary-14953'
+      const bigFileBytes = 'X'.repeat(2_100_000)
+      const multipartBody =
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="file"; filename="big.bin"\r\n` +
+        `Content-Type: application/octet-stream\r\n\r\n` +
+        `${bigFileBytes}\r\n` +
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="note"\r\n\r\n` +
+        `${v1Envelope}\r\n` +
+        `--${boundary}--\r\n`
+      const bigMultipartReq = new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+        body: multipartBody,
+      })
+      await expect(inspectRequestForEncryptedPayload(bigMultipartReq, 'POST')).resolves.toBe(true)
+
+      // >2MB JSON body with unicode-escaped v1 marker
+      const escapedV1 = v1Envelope.replace(':v1', '\\u003av1')
+      const bigEscapedJson = `{"pad":"${'a'.repeat(2_100_000)}","email":"${escapedV1}"}`
+      const bigEscapedReq = new Request('http://localhost/api/customers/companies', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: bigEscapedJson,
+      })
+      await expect(inspectRequestForEncryptedPayload(bigEscapedReq, 'POST')).resolves.toBe(true)
+
+      // >1KB envelope split across stream chunks
+      const longV1 = encryptWithAesGcm('S'.repeat(1200), key).raw
+      const encoder = new TextEncoder()
+      const fullPayload = `{"pad":"${'b'.repeat(2_100_000)}","secret":"${longV1}"}`
+      const splitPoint = fullPayload.length - 400
+      const chunkedStream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(fullPayload.slice(0, splitPoint)))
+          controller.enqueue(encoder.encode(fullPayload.slice(splitPoint)))
+          controller.close()
+        },
+      })
+      const chunkedReq = new Request('http://localhost/api/customers/companies', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: chunkedStream,
+        duplex: 'half',
+      } as RequestInit)
+      await expect(inspectRequestForEncryptedPayload(chunkedReq, 'POST')).resolves.toBe(true)
+
+      // Zero-backtracking linear time check on 2MB adversarial non-matching input
+      const adversarial = `${'A'.repeat(2_000_000)}==:v`
+      const t0 = performance.now()
+      const advReq = new Request('http://localhost/api/customers/companies', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain' },
+        body: adversarial,
+      })
+      await expect(inspectRequestForEncryptedPayload(advReq, 'POST')).resolves.toBe(false)
+      expect(performance.now() - t0).toBeLessThan(150)
+    })
   })
 })

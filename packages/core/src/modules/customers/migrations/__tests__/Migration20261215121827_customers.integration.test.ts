@@ -210,8 +210,8 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
       'select id, tax_id from customer_companies where entity_id = ?', [companyEntityId],
     )
     const mirror = await readMirror()
-    const readValue = (stored: string, recordId: string) => encrypted
-      ? decryptEntityFieldWithAesGcm(stored, dek, { tenantId: scope.tenantId, entityId: profileEntity, field: 'tax_id', recordId })
+    const readValue = (stored: string, recordId: string, entityId = profileEntity, field = 'tax_id') => encrypted
+      ? decryptEntityFieldWithAesGcm(stored, dek, { tenantId: scope.tenantId, entityId, field, recordId })
       : stored
     expect(readValue(mirror[0].tax_id, mirror[0].id)).toBe(taxId)
     await migrate('up')
@@ -231,8 +231,8 @@ describeWithPostgres('company identifier migration and encrypted VAT upgrade', (
     const stored = await readStored()
     expect(stored).toHaveLength(1)
     const [identifier] = stored
-    expect(readValue(identifier.value)).toBe(taxId)
-    expect(readValue(identifier.raw_value)).toBe(taxId)
+    expect(readValue(identifier.value, identifier.id, identifierEntity, 'value')).toBe(taxId)
+    expect(readValue(identifier.raw_value, identifier.id, identifierEntity, 'raw_value')).toBe(taxId)
     expect(identifier.value_hash).toBe(keyed ? hashCompanyIdentifier(taxId, scope.organizationId) : null)
     if (!keyed) process.env.LOOKUP_HASH_PEPPER = randomUUID()
     await backfill(scope)

@@ -1096,12 +1096,29 @@ const rotateEncryptionKey: ModuleCli = {
               }
               continue
             }
-            // The old key did not open it. If the current key does, the row was already
-            // rotated (a resumed run) — leave it in the payload, where the service's own
-            // already-encrypted check skips it. Otherwise no key we hold can open it, and
-            // handing it to the encrypt path would abort the whole batch (#5951). Drop the
-            // field so this row is reported and skipped instead.
-            if (currentDek && decryptWithEntityKey(value, currentDek, aadContext) !== null) continue
+            // The old key did not open it. If the current key opens it under exact AAD (or v1),
+            // the row was already rotated (a resumed run) — skip it cleanly. If it only opens under
+            // currentDek with recordId=null, decrypt it into payload so encryptEntityPayload upgrades
+            // it to recordId-bound v2 instead of throwing WRONG_KEY (#14953).
+            if (currentDek) {
+              const exactCurrent = value.endsWith(':v2')
+                ? decryptWithAesGcm(value, currentDek.key, { aad: aadContext })
+                : decryptWithAesGcm(value, currentDek.key)
+              if (exactCurrent !== null) continue
+              if (value.endsWith(':v2') && aadContext.recordId != null) {
+                const unboundCurrent = decryptWithAesGcm(value, currentDek.key, {
+                  aad: { ...aadContext, recordId: null },
+                })
+                if (unboundCurrent !== null) {
+                  payload[rule.field] = providers ? parseRotationFieldValue(unboundCurrent) : unboundCurrent
+                  if (providers && rule.hashField) {
+                    const lookupValue = parseDecryptedFieldValue(unboundCurrent)
+                    lookupOverrides.set(rule.hashField, hashForLookup(typeof lookupValue === 'string' ? lookupValue : JSON.stringify(lookupValue)))
+                  }
+                  continue
+                }
+              }
+            }
             delete payload[rule.field]
             if (rule.hashField) delete payload[rule.hashField]
             recordUnrecoverable(entityId, rule.field,

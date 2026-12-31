@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
-import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -196,10 +196,13 @@ describeWithPostgres('customer_groups approval encryption-map backfill against r
     const id = await writeDecidedApproval(encryptedOrganizationId)
     const stored = await readNotes(id)
 
-    for (const [value, plain] of [[stored.buyer, BUYER_NOTE], [stored.merchant, MERCHANT_NOTE]] as const) {
+    for (const [field, value, plain] of [
+      ['buyer_decision_note', stored.buyer, BUYER_NOTE],
+      ['merchant_decision_note', stored.merchant, MERCHANT_NOTE],
+    ] as const) {
       expect(isEncryptedPayloadShape(value)).toBe(true)
       expect(value).not.toContain('Jane Doe')
-      expect(decryptWithAesGcm(value, dek)).toBe(plain)
+      expect(decryptEntityFieldWithAesGcm(value, dek, { tenantId, entityId: APPROVAL_ENTITY, field, recordId: id })).toBe(plain)
     }
     expect(stored.amount).toBe('10.125')
   }, CASE_TIMEOUT_MS)

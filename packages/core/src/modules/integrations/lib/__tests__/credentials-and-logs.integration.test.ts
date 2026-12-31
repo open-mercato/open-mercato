@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { decryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 import { upsertCanonicalEncryptionMap } from '../../../entities/lib/encryption-maps'
@@ -226,7 +226,12 @@ describeWithPostgres('integrations credentials and logs against real PostgreSQL'
       expect(after?.id).toBe(before?.id)
       expect(after?.deleted_at).not.toBeNull()
       expect(isEncryptedPayloadShape(after?.credentials)).toBe(true)
-      expect(decryptWithAesGcm(String(after?.credentials), String(kms.deks.get(scope.tenantId)))).toBe('{}')
+      expect(decryptEntityFieldWithAesGcm(String(after?.credentials), String(kms.deks.get(scope.tenantId)), {
+        tenantId: scope.tenantId,
+        entityId: CREDENTIALS_ENTITY_ID,
+        field: 'credentials',
+        recordId: after?.id ?? null,
+      })).toBe('{}')
       await expect(createCredentialsService(fork()).getRaw(INTEGRATION_ID, sibling)).resolves.toEqual({ secret: 'sibling' })
       await expect(eraseIntegrationCredentials(fork(), INTEGRATION_ID, scope)).resolves.toBe(false)
     }, CASE_TIMEOUT_MS)

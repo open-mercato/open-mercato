@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { MikroORM, type EntityManager } from '@mikro-orm/postgresql'
 import type { StartedTestContainer } from 'testcontainers'
 import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
-import { decryptWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { registerEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
@@ -202,10 +202,10 @@ describeWithPostgres('customer_groups credit encryption-map backfills against re
 
     expect(isEncryptedPayloadShape(storedHoldReason)).toBe(true)
     expect(storedHoldReason).not.toContain('Jane Doe')
-    expect(decryptWithAesGcm(storedHoldReason, dek)).toBe(HOLD_REASON)
+    expect(decryptEntityFieldWithAesGcm(storedHoldReason, dek, { tenantId, entityId: ACCOUNT_ENTITY, field: 'hold_reason', recordId: accountId })).toBe(HOLD_REASON)
     expect(isEncryptedPayloadShape(storedNote)).toBe(true)
     expect(storedNote).not.toContain('Jane Doe')
-    expect(decryptWithAesGcm(storedNote, dek)).toBe(LEDGER_NOTE)
+    expect(decryptEntityFieldWithAesGcm(storedNote, dek, { tenantId, entityId: LEDGER_ENTITY, field: 'note', recordId: entryId })).toBe(LEDGER_NOTE)
   }, CASE_TIMEOUT_MS)
 
   it('leaves the encryption-disabled scope in plaintext', async () => {

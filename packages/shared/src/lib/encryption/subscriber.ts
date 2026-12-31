@@ -7,7 +7,7 @@ import { isEncryptedPayloadShape, TenantDataEncryptionError, TenantDataEncryptio
 import { resolveEntityIdFromMetadata } from './entityIds'
 import {
   TenantDataEncryptionService,
-  hasMatchingProcessSealReceipt,
+  consumeProcessSealReceipt,
   parseDecryptedFieldValue,
   resolveEncryptionKeyId,
   resetPlaintextWriteWarningsForTests,
@@ -462,7 +462,7 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
         : undefined
       if (originalValue === nextValue) continue
       const recordId = this.resolveSinglePrimaryKey(decided.meta, target)?.value ?? null
-      if (hasMatchingProcessSealReceipt(nextValue, {
+      if (consumeProcessSealReceipt(nextValue, {
         entityId: decided.entityId,
         field,
         keyId: decided.decision.keyId,

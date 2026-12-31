@@ -322,7 +322,7 @@ export function decryptWithAesGcm(
   const iv = Buffer.from(parsed.ivB64, 'base64')
   const ciphertext = Buffer.from(parsed.ciphertextB64, 'base64')
   const tag = Buffer.from(parsed.tagB64, 'base64')
-  if (iv.length !== AES_GCM_IV_BYTES || tag.length !== AES_GCM_TAG_BYTES) return null
+  if (iv.length !== AES_GCM_IV_BYTES || tag.length !== AES_GCM_TAG_BYTES || (ciphertext.length === 0 && parsed.ciphertextB64 !== '')) return null
   const aad = parsed.version === 'v2' ? resolveV2GcmAad(parsed.keyId, options?.aad) : undefined
   try {
     const result = runAesGcmDecrypt(dek, iv, ciphertext, tag, options?.requireValidUtf8, aad)

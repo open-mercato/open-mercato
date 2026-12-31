@@ -377,19 +377,28 @@ type ProcessSealReceipt = {
   field: string
   keyId: string
   recordId: string | null
+  expiresAt: number
 }
 
 const MAX_PROCESS_SEAL_RECEIPTS = 2048
+const PROCESS_SEAL_RECEIPT_TTL_MS = 60_000
 const recentProcessSeals = new Map<string, ProcessSealReceipt>()
 
-function recordProcessSealReceipt(ciphertext: string, receipt: ProcessSealReceipt): void {
+function recordProcessSealReceipt(ciphertext: string, receipt: Omit<ProcessSealReceipt, 'expiresAt'>): void {
+  const now = Date.now()
   if (recentProcessSeals.has(ciphertext)) {
     recentProcessSeals.delete(ciphertext)
   } else if (recentProcessSeals.size >= MAX_PROCESS_SEAL_RECEIPTS) {
-    const oldest = recentProcessSeals.keys().next().value
-    if (oldest !== undefined) recentProcessSeals.delete(oldest)
+    for (const [k, existing] of recentProcessSeals) {
+      if (existing.expiresAt <= now) recentProcessSeals.delete(k)
+      if (recentProcessSeals.size < MAX_PROCESS_SEAL_RECEIPTS) break
+    }
+    if (recentProcessSeals.size >= MAX_PROCESS_SEAL_RECEIPTS) {
+      const oldest = recentProcessSeals.keys().next().value
+      if (oldest !== undefined) recentProcessSeals.delete(oldest)
+    }
   }
-  recentProcessSeals.set(ciphertext, receipt)
+  recentProcessSeals.set(ciphertext, { ...receipt, expiresAt: now + PROCESS_SEAL_RECEIPT_TTL_MS })
 }
 
 /**
@@ -404,6 +413,10 @@ export function hasMatchingProcessSealReceipt(
   if (typeof ciphertext !== 'string') return false
   const receipt = recentProcessSeals.get(ciphertext)
   if (!receipt) return false
+  if (receipt.expiresAt <= Date.now()) {
+    recentProcessSeals.delete(ciphertext)
+    return false
+  }
   if (!expected.entityId || !expected.keyId) return false
   if (receipt.entityId !== expected.entityId) return false
   if (toSnakeCase(receipt.field) !== toSnakeCase(expected.field)) return false
@@ -412,7 +425,11 @@ export function hasMatchingProcessSealReceipt(
   return true
 }
 
-function consumeProcessSealReceipt(
+/**
+ * @internal Consumes (single-use) a matching in-process seal receipt so a pre-sealed
+ * ciphertext accepted on ORM update cannot be replayed into another record.
+ */
+export function consumeProcessSealReceipt(
   ciphertext: unknown,
   expected: { entityId?: string | null; field: string; keyId?: string | null; recordId?: string | null },
 ): ProcessSealReceipt | null {

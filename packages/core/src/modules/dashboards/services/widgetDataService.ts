@@ -4,7 +4,7 @@ import { hasRoutedReadsInScope } from '@open-mercato/shared/lib/db/read-routing'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { createHash } from 'node:crypto'
-import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
+import { decryptEntityFieldWithAesGcm, decryptWithAesGcm, isEncryptedPayloadShape, parseEncryptedPayload, type AesGcmAadContext } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
 import { resolveEntityIdFromMetadata } from '@open-mercato/shared/lib/encryption/entityIds'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -1233,7 +1233,7 @@ export class WidgetDataService {
 
     try {
       const labelRows = await this.em.getConnection('read').execute(sql, params)
-      const entityId = this.resolveEntityId(meta)
+      const entityId = this.resolveEncryptionEntityId(table)
       const encryptionService = resolveTenantEncryptionService(this.em as any)
       const organizationId = this.resolveOrganizationId(scope)
       const deks = isEncryptedReadEnabled(encryptionService) ? await encryptionService.getReadDeks(scope.tenantId) : []
@@ -1258,7 +1258,13 @@ export class WidgetDataService {
           }
         }
         if (value && deks.length && this.isEncryptedPayload(value)) {
-          const decrypted = this.decryptWithDeks(value, deks)
+          const decrypted = this.decryptWithDeks(
+            value,
+            deks,
+            entityId
+              ? { tenantId: scope.tenantId, entityId, field: column, recordId: rowId ?? null }
+              : undefined,
+          )
           if (decrypted !== null) value = decrypted
         }
         if (value && this.isEncryptedPayload(value)) return null
@@ -1349,17 +1355,19 @@ export class WidgetDataService {
     deks: readonly TenantDek[],
     aadContext?: AesGcmAadContext,
   ): string | null {
+    const outer = parseEncryptedPayload(value)
+    if (!outer) return null
     for (const dek of deks) {
       const first = aadContext
         ? decryptEntityFieldWithAesGcm(value, dek.key, aadContext)
         : decryptWithAesGcm(value, dek.key)
       if (first === null) continue
-      if (!this.isEncryptedPayload(first)) return first
-      return (
-        aadContext
-          ? decryptEntityFieldWithAesGcm(first, dek.key, aadContext)
-          : decryptWithAesGcm(first, dek.key)
-      ) ?? first
+      const inner = parseEncryptedPayload(first)
+      if (!inner || inner.version !== outer.version) return first
+      const second = inner.version === 'v2'
+        ? (aadContext ? decryptWithAesGcm(first, dek.key, { aad: aadContext }) : null)
+        : decryptWithAesGcm(first, dek.key)
+      return second ?? first
     }
     return null
   }

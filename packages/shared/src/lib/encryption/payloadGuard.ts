@@ -7,28 +7,43 @@ export const ENCRYPTED_PAYLOAD_INPUT_ERROR_FALLBACK = 'Encrypted payload values 
 const MUTATING_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH'])
 const MAX_BUFFER_BYTES = 2 * 1024 * 1024
 const MAX_SCAN_BYTES = 16 * 1024 * 1024
-const STREAM_OVERLAP_CHARS = 512
+const MIN_STREAM_OVERLAP_CHARS = 512
+const MAX_STREAM_OVERLAP_CHARS = 65_536
+const MAX_CIPHERTEXT_B64_SCAN_CHARS = 256 * 1024
 const DEFAULT_MAX_DEPTH = 32
 const DEFAULT_MAX_NODES = 20_000
 const MAX_NESTED_JSON_PARSE_DEPTH = 4
 
-// Canonical AES-GCM v1 (4-segment) and v2 (5-segment) envelope pattern used for linear
-// raw-text and streaming chunk scanning so padding/node-budget exhaustion or >2MB payloads
-// cannot smuggle a copied ciphertext past HTTP write boundaries (#14953).
-const ENVELOPE_SUBSTRING_REGEX =
-  /(?:[A-Za-z0-9._-]{1,32}:)?[A-Za-z0-9+/]{16}:[A-Za-z0-9+/]*={0,2}:[A-Za-z0-9+/]{22}==:v[12](?![A-Za-z0-9])/
+const ESCAPED_MARKER_REGEX = /\\u00(?:3a|3d|76)|%(?:3a|3d|76)/i
 
-const BINARY_CONTENT_TYPE_PREFIXES = ['image/', 'video/', 'audio/']
-const BINARY_CONTENT_TYPES = new Set([
-  'application/pdf',
-  'application/zip',
-  'application/gzip',
-  'application/x-gzip',
-  'application/x-tar',
-  'application/wasm',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-])
+function isBase64CharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) // A-Z
+    || (code >= 97 && code <= 122) // a-z
+    || (code >= 48 && code <= 57) // 0-9
+    || code === 43 // +
+    || code === 47 // /
+  )
+}
+
+function isKeyIdCharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57)
+    || code === 45 // -
+    || code === 46 // .
+    || code === 95 // _
+  )
+}
+
+function isAlphaNumCharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+    || (code >= 48 && code <= 57)
+  )
+}
 
 function isEncryptedEnvelopeString(value: unknown): boolean {
   if (typeof value !== 'string') return false
@@ -50,9 +65,117 @@ function mightContainEncryptedEnvelopeInRawText(raw: string, encoding: 'json' | 
   return false
 }
 
+/**
+ * Linear O(N) zero-backtracking scan for canonical `v1` (4-segment) and `v2` (5-segment)
+ * AES-GCM envelopes embedded anywhere in `text`. Anchors on `==:v` and walks backwards so
+ * adversarial 2–16 MB inputs cannot trigger regex backtracking.
+ */
 function containsRawEnvelopeSubstring(text: string): boolean {
-  if (!text.includes('==:v')) return false
-  return ENVELOPE_SUBSTRING_REGEX.test(text)
+  let searchFrom = 0
+  while (searchFrom < text.length) {
+    const markerIdx = text.indexOf('==:v', searchFrom)
+    if (markerIdx === -1) return false
+    searchFrom = markerIdx + 4
+
+    const versionCode = text.charCodeAt(markerIdx + 4)
+    if (versionCode !== 49 && versionCode !== 50) continue // '1' or '2'
+    if (markerIdx + 5 < text.length && isAlphaNumCharCode(text.charCodeAt(markerIdx + 5))) continue
+
+    // 22 base64 chars of the 16-byte GCM tag immediately preceding '==:v'
+    const tagStart = markerIdx - 22
+    if (tagStart < 1 || text.charCodeAt(tagStart - 1) !== 58) continue // ':'
+    let validTag = true
+    for (let i = tagStart; i < markerIdx; i += 1) {
+      if (!isBase64CharCode(text.charCodeAt(i))) {
+        validTag = false
+        break
+      }
+    }
+    if (!validTag) continue
+
+    // Optional base64 ciphertext before ':' (may be empty for empty plaintext, or end with '=' / '==')
+    let pos = tagStart - 2
+    let padCount = 0
+    while (pos >= 0 && text.charCodeAt(pos) === 61 && padCount < 2) {
+      pos -= 1
+      padCount += 1
+    }
+    let ctChars = 0
+    while (pos >= 0 && ctChars < MAX_CIPHERTEXT_B64_SCAN_CHARS && isBase64CharCode(text.charCodeAt(pos))) {
+      pos -= 1
+      ctChars += 1
+    }
+    if (pos < 16 || text.charCodeAt(pos) !== 58) continue // ':'
+
+    // 16 base64 chars of the 12-byte GCM IV immediately preceding ':'
+    const ivStart = pos - 16
+    let validIv = true
+    for (let i = ivStart; i < pos; i += 1) {
+      if (!isBase64CharCode(text.charCodeAt(i))) {
+        validIv = false
+        break
+      }
+    }
+    if (!validIv) continue
+
+    if (versionCode === 49) {
+      return true
+    }
+
+    // v2 requires '<keyId>:' immediately before the 16-char IV (1..32 keyId chars)
+    if (ivStart < 2 || text.charCodeAt(ivStart - 1) !== 58) continue
+    let keyLen = 0
+    let k = ivStart - 2
+    while (k >= 0 && keyLen <= 32 && isKeyIdCharCode(text.charCodeAt(k))) {
+      k -= 1
+      keyLen += 1
+    }
+    if (keyLen >= 1 && keyLen <= 32) {
+      return true
+    }
+  }
+  return false
+}
+
+function decodeCommonEscapesForScan(windowText: string): string {
+  let decoded = windowText
+  if (decoded.includes('\\u') || decoded.includes('\\U')) {
+    decoded = decoded.replace(/\\u([0-9a-fA-F]{4})/gi, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+  }
+  if (decoded.includes('%')) {
+    decoded = decoded.replace(/%([0-9a-fA-F]{2})/g, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    )
+  }
+  return decoded
+}
+
+function containsRawOrEscapedEnvelope(text: string): boolean {
+  if (containsRawEnvelopeSubstring(text)) return true
+  if (ESCAPED_MARKER_REGEX.test(text)) {
+    return containsRawEnvelopeSubstring(decodeCommonEscapesForScan(text))
+  }
+  return false
+}
+
+function computeNextOverlapTail(windowText: string): string {
+  if (windowText.length <= MIN_STREAM_OVERLAP_CHARS) return windowText
+  // Keep up to MAX_STREAM_OVERLAP_CHARS if we are currently inside an unbroken envelope-like token
+  // (e.g. a multi-KB ciphertext spanning chunk boundaries); otherwise keep MIN_STREAM_OVERLAP_CHARS.
+  const scanStart = Math.max(0, windowText.length - MAX_STREAM_OVERLAP_CHARS)
+  let delimiterIdx = -1
+  for (let i = windowText.length - 1; i >= scanStart; i -= 1) {
+    const c = windowText.charCodeAt(i)
+    if (c === 34 || c === 39 || c === 10 || c === 13 || c === 32 || c === 9 || c === 44 || c === 123 || c === 125 || c === 91 || c === 93 || c === 38) {
+      delimiterIdx = i
+      break
+    }
+  }
+  const tokenTailStart = delimiterIdx === -1 ? scanStart : delimiterIdx
+  const desiredStart = Math.min(tokenTailStart, windowText.length - MIN_STREAM_OVERLAP_CHARS)
+  return windowText.slice(Math.max(scanStart, desiredStart))
 }
 
 /**
@@ -133,7 +256,8 @@ export function containsEncryptedPayloadShape(
       const serialized = JSON.stringify(value)
       if (typeof serialized === 'string' && containsRawEnvelopeSubstring(serialized)) return true
     } catch {
-      // Unserializable object; fail closed only if raw-envelope scan above couldn't run.
+      // Fail closed if the object exceeded traversal budget and could not be serialized for raw scanning.
+      return true
     }
   }
   return false
@@ -145,15 +269,9 @@ function normalizeContentType(request: Request): string {
   return raw.split(';')[0]?.trim().toLowerCase() ?? ''
 }
 
-function isDefinitelyBinaryContentType(contentType: string): boolean {
-  if (!contentType) return false
-  if (BINARY_CONTENT_TYPES.has(contentType)) return true
-  return BINARY_CONTENT_TYPE_PREFIXES.some((prefix) => contentType.startsWith(prefix))
-}
-
 function looksLikeBinaryPrefix(bytes: Uint8Array): boolean {
   if (bytes.length === 0) return false
-  // PNG, JPEG, GIF, PDF, ZIP/DOCX/XLSX, GZIP, WASM
+  // PNG, JPEG, GIF, PDF, ZIP/DOCX/XLSX, GZIP, WASM, WebP/RIFF, MP4/ftyp, MP3/ID3, OGG, FLAC, BMP, TIFF
   if (bytes.length >= 4) {
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return true
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return true
@@ -161,13 +279,31 @@ function looksLikeBinaryPrefix(bytes: Uint8Array): boolean {
     if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) return true
     if (bytes[0] === 0x50 && bytes[1] === 0x4b && (bytes[2] === 0x03 || bytes[2] === 0x05)) return true
     if (bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d) return true
+    if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) return true // RIFF/WEBP/WAV
+    if (bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53) return true // OggS
+    if (bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43) return true // fLaC
+    if ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00)
+      || (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a)) return true // TIFF
   }
-  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return true
+  if (bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) {
+    return true // MP4/MOV ftyp
+  }
+  if (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) return true // ID3 MP3
+  if (bytes.length >= 2) {
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) return true // GZIP
+    if (bytes[0] === 0x42 && bytes[1] === 0x4d) return true // BMP
+    if (bytes[0] === 0xff && (bytes[1] === 0xfb || bytes[1] === 0xf3 || bytes[1] === 0xf2)) return true // MP3 frame sync
+  }
   const checkLen = Math.min(bytes.length, 64)
+  let nonTextControls = 0
   for (let i = 0; i < checkLen; i += 1) {
-    if (bytes[i] === 0x00) return true
+    const b = bytes[i]!
+    if (b === 0x00) return true
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0d) {
+      nonTextControls += 1
+    }
   }
-  return false
+  return checkLen >= 16 && nonTextControls / checkLen > 0.15
 }
 
 type BoundedReadResult = {
@@ -179,7 +315,7 @@ type BoundedReadResult = {
 
 async function readBoundedBodyAndScan(
   request: Request,
-  options: { allowBinarySniffSkip: boolean; scanMultipartSkippingFiles?: boolean },
+  options: { allowBinarySniffSkip: boolean },
 ): Promise<BoundedReadResult> {
   const clone = request.clone()
   const stream = clone.body
@@ -215,13 +351,11 @@ async function readBoundedBodyAndScan(
 
       const chunkText = decoder.decode(slice, { stream: true })
       const windowText = overlapTail + chunkText
-      if (!options.scanMultipartSkippingFiles && containsRawEnvelopeSubstring(windowText)) {
+      if (containsRawOrEscapedEnvelope(windowText)) {
         void reader.cancel().catch(() => {})
         return { matchedStreamingEnvelope: true, bufferedText: null, truncated: false, skippedBinary: false }
       }
-      overlapTail = windowText.length > STREAM_OVERLAP_CHARS
-        ? windowText.slice(windowText.length - STREAM_OVERLAP_CHARS)
-        : windowText
+      overlapTail = computeNextOverlapTail(windowText)
 
       if (!truncated) {
         if (bufferedBytes + slice.byteLength <= MAX_BUFFER_BYTES) {
@@ -236,7 +370,7 @@ async function readBoundedBodyAndScan(
 
     const tail = decoder.decode()
     if (tail) {
-      if (!options.scanMultipartSkippingFiles && containsRawEnvelopeSubstring(overlapTail + tail)) {
+      if (containsRawOrEscapedEnvelope(overlapTail + tail)) {
         return { matchedStreamingEnvelope: true, bufferedText: null, truncated: false, skippedBinary: false }
       }
       if (!truncated) bufferedChunks.push(tail)
@@ -273,7 +407,7 @@ function inspectTextAsJsonOrEnvelope(text: string): boolean {
 }
 
 function inspectStringField(value: string): boolean {
-  if (isEncryptedEnvelopeString(value) || containsRawEnvelopeSubstring(value)) return true
+  if (isEncryptedEnvelopeString(value) || containsRawOrEscapedEnvelope(value)) return true
   const trimmed = value.trim()
   if ((trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) && inspectTextAsJsonOrEnvelope(trimmed)) {
     return true
@@ -287,26 +421,133 @@ function extractMultipartBoundary(contentTypeHeader: string | null): string | nu
   return (match?.[1] ?? match?.[2] ?? '').trim() || null
 }
 
-function inspectMultipartRawText(raw: string, boundary: string): boolean {
+/**
+ * Streaming multipart/form-data scanner: parses MIME part boundaries incrementally across
+ * chunks, skips file upload bodies (`filename=...`) in O(1) memory, and inspects all non-file
+ * text form fields regardless of total upload size (up to MAX_SCAN_BYTES).
+ */
+async function scanMultipartStream(request: Request, boundary: string): Promise<boolean> {
+  const clone = request.clone()
+  const stream = clone.body
+  if (!stream) return false
+
   const delimiter = `--${boundary}`
-  const parts = raw.split(delimiter)
-  for (let i = 1; i < parts.length; i += 1) {
-    const part = parts[i]
-    if (!part || part.startsWith('--')) continue
-    const sepIndex = part.indexOf('\r\n\r\n')
-    const altSepIndex = sepIndex === -1 ? part.indexOf('\n\n') : -1
-    const headerEnd = sepIndex !== -1 ? sepIndex : altSepIndex
-    if (headerEnd === -1) continue
-    const sepLen = sepIndex !== -1 ? 4 : 2
-    const headerBlock = part.slice(0, headerEnd)
-    // Skip file uploads (parts declaring filename=); inspect only text form fields.
-    if (/;\s*filename\s*=/i.test(headerBlock)) continue
-    let body = part.slice(headerEnd + sepLen)
-    if (body.endsWith('\r\n')) body = body.slice(0, -2)
-    else if (body.endsWith('\n')) body = body.slice(0, -1)
-    if (inspectStringField(body)) return true
+  const reader = stream.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: false })
+  let scannedBytes = 0
+  let buffer = ''
+  let state: 'preamble' | 'headers' | 'text-body' | 'file-body' | 'done' = 'preamble'
+  const isDone = (): boolean => state === 'done'
+  let textOverlap = ''
+
+  const processBuffer = (finalChunk: boolean): boolean => {
+    while (state !== 'done') {
+      if (state === 'preamble') {
+        const idx = buffer.indexOf(delimiter)
+        if (idx === -1) {
+          if (!finalChunk && buffer.length > delimiter.length + 4) {
+            buffer = buffer.slice(buffer.length - (delimiter.length + 4))
+          }
+          return false
+        }
+        buffer = buffer.slice(idx + delimiter.length)
+        if (buffer.startsWith('--')) {
+          state = 'done'
+          return false
+        }
+        if (buffer.startsWith('\r\n')) buffer = buffer.slice(2)
+        else if (buffer.startsWith('\n')) buffer = buffer.slice(1)
+        state = 'headers'
+        continue
+      }
+
+      if (state === 'headers') {
+        const crlfIdx = buffer.indexOf('\r\n\r\n')
+        const lfIdx = buffer.indexOf('\n\n')
+        const sepIdx = crlfIdx !== -1 && (lfIdx === -1 || crlfIdx < lfIdx) ? crlfIdx : lfIdx
+        if (sepIdx === -1) {
+          if (buffer.length > 64 * 1024) {
+            // Excessively long header block; skip until next boundary
+            state = 'file-body'
+          }
+          return false
+        }
+        const sepLen = sepIdx === crlfIdx ? 4 : 2
+        const headerBlock = buffer.slice(0, sepIdx)
+        buffer = buffer.slice(sepIdx + sepLen)
+        textOverlap = ''
+        state = /;\s*filename\s*=/i.test(headerBlock) ? 'file-body' : 'text-body'
+        continue
+      }
+
+      // In 'text-body' or 'file-body': locate next boundary delimiter
+      const nextBoundaryIdx = buffer.indexOf(delimiter)
+      if (nextBoundaryIdx !== -1) {
+        if (state === 'text-body') {
+          let partChunk = buffer.slice(0, nextBoundaryIdx)
+          if (partChunk.endsWith('\r\n')) partChunk = partChunk.slice(0, -2)
+          else if (partChunk.endsWith('\n')) partChunk = partChunk.slice(0, -1)
+          const combined = textOverlap + partChunk
+          if (inspectStringField(combined)) return true
+        }
+        buffer = buffer.slice(nextBoundaryIdx + delimiter.length)
+        textOverlap = ''
+        if (buffer.startsWith('--')) {
+          state = 'done'
+          return false
+        }
+        if (buffer.startsWith('\r\n')) buffer = buffer.slice(2)
+        else if (buffer.startsWith('\n')) buffer = buffer.slice(1)
+        state = 'headers'
+        continue
+      }
+
+      // No boundary yet in current buffer
+      const keepLen = finalChunk ? 0 : delimiter.length + 4
+      if (buffer.length <= keepLen) return false
+      const safeSegment = keepLen > 0 ? buffer.slice(0, buffer.length - keepLen) : buffer
+      buffer = keepLen > 0 ? buffer.slice(buffer.length - keepLen) : ''
+      if (state === 'text-body') {
+        const windowText = textOverlap + safeSegment
+        if (containsRawOrEscapedEnvelope(windowText)) return true
+        textOverlap = computeNextOverlapTail(windowText)
+      }
+      if (finalChunk) {
+        state = 'done'
+      }
+      return false
+    }
+    return false
   }
-  return false
+
+  try {
+    while (scannedBytes < MAX_SCAN_BYTES && !isDone()) {
+      const { value, done } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+
+      const remaining = MAX_SCAN_BYTES - scannedBytes
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value
+      scannedBytes += slice.byteLength
+      buffer += decoder.decode(slice, { stream: true })
+      if (processBuffer(false)) {
+        void reader.cancel().catch(() => {})
+        return true
+      }
+    }
+    const tail = decoder.decode()
+    if (tail) buffer += tail
+    if (processBuffer(true)) {
+      void reader.cancel().catch(() => {})
+      return true
+    }
+    if (scannedBytes >= MAX_SCAN_BYTES) {
+      void reader.cancel().catch(() => {})
+    }
+    return false
+  } finally {
+    reader.releaseLock()
+  }
 }
 
 /**
@@ -314,7 +555,7 @@ function inspectMultipartRawText(raw: string, boundary: string): boolean {
  * reject attacker-supplied encrypted envelopes (`v1` or `v2`) before they reach route
  * handlers, commands, or ORM persistence (issue #14953).
  *
- * Non-mutating methods, empty bodies, and binary uploads are skipped without unbounded buffering.
+ * Non-mutating methods, empty bodies, and verified binary uploads are skipped without unbounded buffering.
  */
 export async function inspectRequestForEncryptedPayload(
   request: Request,
@@ -324,19 +565,16 @@ export async function inspectRequestForEncryptedPayload(
   if (request.body === null) return false
 
   const contentType = normalizeContentType(request)
-  if (isDefinitelyBinaryContentType(contentType)) return false
 
   if (contentType === 'multipart/form-data') {
     const boundary = extractMultipartBoundary(request.headers.get('content-type'))
     try {
-      const result = await readBoundedBodyAndScan(request, {
-        allowBinarySniffSkip: false,
-        scanMultipartSkippingFiles: true,
-      })
-      if (!result.bufferedText) return false
       if (boundary) {
-        return inspectMultipartRawText(result.bufferedText, boundary)
+        return await scanMultipartStream(request, boundary)
       }
+      const result = await readBoundedBodyAndScan(request, { allowBinarySniffSkip: true })
+      if (result.matchedStreamingEnvelope) return true
+      if (result.skippedBinary || !result.bufferedText) return false
       return inspectStringField(result.bufferedText)
     } catch {
       return false
