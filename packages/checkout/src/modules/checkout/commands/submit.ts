@@ -23,6 +23,7 @@ import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime
 import { CheckoutLink, CheckoutSession } from '../data/entities'
 import {
   checkoutSessionSubmitInputSchema,
+  checkoutSubmitStepInputSchema,
   type CheckoutSessionSubmitInput,
 } from '../data/validators'
 import { emitCheckoutEvent } from '../events'
@@ -37,16 +38,20 @@ import { writeSessionEvent } from '../lib/sessionEvents'
 import { CHECKOUT_SESSION_STEPS, isStepComplete } from '../lib/sessionSteps'
 import { readStoredQuotedTotals, readStoredShippingMethod, type ReadableQuotedTotals } from '../lib/sessionView'
 import { releaseStaleCartHolder } from '../lib/staleCartHolder'
-import { writeCheckpoint } from '../lib/submitCheckpoints'
+import { writeCheckpoint, type SubmitProgress } from '../lib/submitCheckpoints'
 import {
   documentRefFor,
+  executeCommand,
+  joinTransaction,
   markSubmitFailure,
   readErrorCode,
   stockReservationKeyFor,
   submitError,
   submitInterruptedError,
+  trustedSubmitContext,
   withSubmitTransaction,
   type SubmitScope,
+  type SubmitStep,
 } from '../lib/submitSupport'
 import { assertCartSessionsAllowSubmit, CHECKOUT_SESSION_RESOURCE_KIND } from './session'
 
@@ -676,4 +681,126 @@ const lockSessionCommand: CommandHandler<unknown, SubmitLockResult> = {
 
 registerCommand(lockSessionCommand)
 
-export { lockSessionCommand }
+export type SubmitStepInput = { lock: SubmitLockResult }
+
+/** The §11 step input: the attempt identity (validated) and the facts `checkout.session.lock` returned. */
+function readStepInput(rawInput: unknown): SubmitLockResult {
+  const lock = (rawInput as Partial<SubmitStepInput> | null)?.lock
+  if (!lock) throw new CrudHttpError(400, { error: '[internal] a submit step needs the lock result', code: 'invalid_request' })
+  checkoutSubmitStepInputSchema.parse({
+    sessionId: lock.sessionId,
+    tenantId: lock.tenantId,
+    organizationId: lock.organizationId,
+    attempt: lock.attempt,
+  })
+  return lock
+}
+
+function scopeOf(lock: SubmitLockResult): SubmitScope {
+  return { tenantId: lock.tenantId, organizationId: lock.organizationId }
+}
+
+export type ReservationItem = { catalogProductId: string; catalogVariantId: string | null; quantity: number }
+
+/** §7.2 step 3: one item per (product, variant); the quantities of repeated lines are summed. */
+export function buildReservationItems(lines: Array<{ snapshot: SalesLineSnapshot }>): ReservationItem[] {
+  const byKey = new Map<string, ReservationItem>()
+  for (const { snapshot } of lines) {
+    if (!snapshot.productId) continue
+    const key = `${snapshot.productId}:${snapshot.productVariantId ?? ''}`
+    const existing = byKey.get(key)
+    const quantity = Number(snapshot.quantity)
+    if (existing) existing.quantity = Number((existing.quantity + quantity).toFixed(4))
+    else byKey.set(key, { catalogProductId: snapshot.productId, catalogVariantId: snapshot.productVariantId ?? null, quantity })
+  }
+  return Array.from(byKey.values())
+}
+
+export const STOCK_RESERVATION_TTL_SECONDS = 900
+
+type ReserveResult = {
+  reserved: boolean
+  reservationId: string | null
+  status: string
+  lines: Array<{ catalogProductId: string; catalogVariantId: string | null; outcome: string }>
+  shortfall: Array<{ catalogProductId: string; catalogVariantId: string | null; requested: number; available: number }>
+}
+
+export type SubmitStockResult = { reservationId: string | null; status: string; skipped: boolean }
+
+async function writeStepCheckpoint(
+  em: EntityManager,
+  lock: SubmitLockResult,
+  atStep: SubmitStep,
+  expectedPrior: SubmitProgress,
+  set: Parameters<typeof writeCheckpoint>[2]['set'],
+): Promise<void> {
+  const won = await writeCheckpoint(em, scopeOf(lock), {
+    sessionId: lock.sessionId,
+    attempt: lock.attempt,
+    eligibleStatuses: ['submitting'],
+    expectedPrior: [expectedPrior],
+    set,
+  })
+  if (!won) throw submitInterruptedError(atStep)
+}
+
+/**
+ * `checkout.session.reserveStock` (§11, §7.2 step 3). The reserve and the `stock_reserved`
+ * checkpoint share one transaction: a shortfall, or a checkpoint lost to recovery, rolls the
+ * hold back with it. Without `availability` the step is skipped (every line `not_tracked`).
+ */
+const reserveStockCommand: CommandHandler<unknown, SubmitStockResult> = {
+  id: 'checkout.session.reserveStock',
+  isUndoable: false,
+  async execute(rawInput, ctx: CommandRuntimeContext) {
+    const lock = readStepInput(rawInput)
+    const scope = scopeOf(lock)
+    const container = ctx.container as AwilixContainer
+    const em = container.resolve('em') as EntityManager
+    const items = buildReservationItems(lock.snapshot.lines)
+    const availabilityPresent = Boolean(tryResolve(container, 'policyResolutionService'))
+    try {
+      return await withSubmitTransaction(em, async (trx, lifetime) => {
+        let outcome: SubmitStockResult = { reservationId: null, status: 'not_tracked', skipped: true }
+        if (availabilityPresent && items.length > 0) {
+          const reserved = await executeCommand<Record<string, unknown>, ReserveResult>(
+            container,
+            'availability.reserve',
+            {
+              ...scope,
+              storeId: lock.cart.storeId,
+              items,
+              sourceType: 'checkout',
+              sourceId: lock.sessionId,
+              idempotencyKey: lock.stockReservationKey,
+              ttlSeconds: STOCK_RESERVATION_TTL_SECONDS,
+            },
+            joinTransaction(trustedSubmitContext(container, scope, 'checkout.submit'), trx, lifetime),
+          )
+          if (reserved.shortfall.length > 0) {
+            throw submitError(409, 'stock_shortfall', 'some lines are short of stock', { atStep: '3', compensate: true }, {
+              lines: reserved.shortfall,
+            })
+          }
+          outcome = { reservationId: reserved.reservationId, status: reserved.status, skipped: false }
+        }
+        await writeStepCheckpoint(trx, lock, '3', 'locked', { submitProgress: 'stock_reserved' })
+        await writeSessionEvent(trx, {
+          ...scope,
+          sessionId: lock.sessionId,
+          kind: 'stock_reserved',
+          actor: 'system',
+          payload: { attempt: lock.attempt, ...outcome },
+        })
+        return outcome
+      })
+    } catch (error) {
+      throw markSubmitFailure(error, { atStep: '3', compensate: true })
+    }
+  },
+}
+
+registerCommand(reserveStockCommand)
+
+export { lockSessionCommand, reserveStockCommand }

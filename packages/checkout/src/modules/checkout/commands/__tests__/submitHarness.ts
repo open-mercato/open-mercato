@@ -408,3 +408,33 @@ export function cartView(overrides: Row = {}): Row {
 export function notFound(): CrudHttpError {
   return new CrudHttpError(404, { error: 'not found' })
 }
+
+export function lockResult(overrides: Row = {}): Row {
+  return {
+    ...scope,
+    sessionId: SESSION_ID,
+    attempt: 1,
+    cartId: CART_ID,
+    linkId: null,
+    currencyCode: 'EUR',
+    documentRef: `checkout:${SESSION_ID}:1`,
+    stockReservationKey: `checkout:${SESSION_ID}:1:stock`,
+    statusEntries: { draft: DRAFT_ENTRY, canceled: CANCELED_ENTRY },
+    channelId: CHANNEL_ID,
+    paymentMethod: { kind: 'gateway', providerKey: 'stripe', label: 'Stripe' },
+    cart: { storeId: null, customerId: null, companyId: null },
+    snapshot: { lines: [{ cartLineId: 'line-1', snapshot: line() }], adjustments: [], appliedCodes: [] },
+    pricing: {
+      shippingAdjustment: { scope: 'order', kind: 'shipping', code: 'courier', amountNetExact: '10', currencyCode: 'EUR', metadata: { taxRate: '23' }, position: 0 },
+      deliveryDiscountAdjustment: null,
+      documentTotals: {},
+      payableGross: eur('36.90'),
+    },
+    appliedPromotions: [],
+    ...overrides,
+  }
+}
+
+export function submittingSession(progress: string | null, overrides: Partial<SessionState> = {}): SessionState {
+  return makeSession({ status: 'submitting', submitAttempt: 1, submitProgress: progress, ...overrides })
+}
