@@ -42,7 +42,7 @@ async function loginUiWithCredentials(
   await page.context().addCookies([
     { name: 'locale', value: 'en', url: BASE_URL, sameSite: 'Lax' },
   ]);
-  await page.goto('/login', { waitUntil: 'domcontentloaded' });
+  await page.goto('/login', { waitUntil: 'networkidle' });
   await page.locator('input[type="email"], input[name="email"]').first().fill(email);
   await page.locator('input[type="password"], input[name="password"]').first().fill(password);
   await page.locator('button[type="submit"]').first().click();
@@ -196,13 +196,15 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
 
       const nameInput = page.getByPlaceholder('e.g., Blue / Small');
       await expect(nameInput).toHaveValue(`QA Variant ${fixture.stamp}`, { timeout: 15_000 });
-      await expect(page.getByRole('heading', { name: /^Prices$/ })).toHaveCount(0);
+      await expect(page.getByText(/^Prices$/)).toHaveCount(0);
+      await expect(page.getByText('Populate list prices per price kind.')).toHaveCount(0);
+      await expect(page.getByText('You can view prices, but you do not have permission to change them.')).toHaveCount(0);
       await expect(page.getByLabel(fixture.priceKindTitle)).toHaveCount(0);
       await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
 
       const renamed = `QA Variant Renamed ${fixture.stamp}`;
       await nameInput.fill(renamed);
-      await page.getByRole('button', { name: 'Save changes' }).click();
+      await page.getByRole('button', { name: 'Save changes' }).first().click();
       await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
         timeout: 15_000,
       });
@@ -237,9 +239,10 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       });
       const createNameInput = page.getByPlaceholder('e.g., Blue / Small');
       await expect(createNameInput).toBeVisible({ timeout: 15_000 });
-      await expect(page.getByRole('heading', { name: /^Prices$/ })).toHaveCount(0);
+      await expect(page.getByText(/^Prices$/)).toHaveCount(0);
+      await expect(page.getByText('Populate list prices per price kind.')).toHaveCount(0);
       await createNameInput.fill(`QA Variant Created ${fixture.stamp}`);
-      await page.getByRole('button', { name: 'Create variant' }).click();
+      await page.getByRole('button', { name: 'Create variant' }).first().click();
       await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
         timeout: 15_000,
       });
@@ -291,7 +294,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
 
       const renamed = `QA Variant Viewer Edit ${fixture.stamp}`;
       await nameInput.fill(renamed);
-      await page.getByRole('button', { name: 'Save changes' }).click();
+      await page.getByRole('button', { name: 'Save changes' }).first().click();
       await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
         timeout: 15_000,
       });
@@ -350,7 +353,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       await expect(priceInput).toBeEnabled();
 
       await priceInput.fill('199.50');
-      await page.getByRole('button', { name: 'Save changes' }).click();
+      await page.getByRole('button', { name: 'Save changes' }).first().click();
       await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}`), {
         timeout: 15_000,
       });
