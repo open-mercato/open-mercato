@@ -142,8 +142,7 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
     try {
       const superadminToken = await getAuthToken(request, 'superadmin')
       cleanup.superadminToken = superadminToken
-      const adminToken = await getAuthToken(request, 'admin')
-      const { tenantId } = getTokenContext(adminToken)
+      const { tenantId } = getTokenContext(superadminToken)
 
       const stamp = randomUUID().replaceAll('-', '').slice(0, 10)
       // Use two dedicated fixture organizations so parallel Playwright workers (e.g. TC-EXAMPLE-003
@@ -159,6 +158,22 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
         tenantId,
       })
       cleanup.organizationIds.push(orgB)
+
+      const fixtureRoleId = await createRoleFixture(request, superadminToken, {
+        name: `tc-example-fixtures-${stamp}`,
+        tenantId,
+      })
+      cleanup.roleIds.push(fixtureRoleId)
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: fixtureRoleId,
+        features: ['example.view', 'example.todos.view', 'example.todos.manage'],
+        organizations: [orgA, orgB],
+      })
+      const { token: adminToken } = await createUserWithRoles(request, superadminToken, cleanup, {
+        label: 'fixtures',
+        homeOrganizationId: orgA,
+        roleIds: [fixtureRoleId],
+      })
 
       const orgALabel = `orga-secret-${stamp}`
       const orgBLabel = `orgb-allowed-${stamp}`
