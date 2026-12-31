@@ -137,11 +137,20 @@ beforeEach(() => {
 })
 
 describe('GET /api/notifications/settings authorized organization scope', () => {
-  it('returns 401 when unauthenticated', async () => {
+  it('returns 401 when unauthenticated or auth.sub is whitespace-only', async () => {
     authState.auth = null
-    const response = await GET(getRequest())
-    expect(response.status).toBe(401)
+    expect((await GET(getRequest())).status).toBe(401)
+    authState.auth = { sub: '   ', tenantId: TENANT_A, orgId: HOME_ORG }
+    expect((await GET(getRequest())).status).toBe(401)
     expect(resolveOrganizationScopeMock).not.toHaveBeenCalled()
+  })
+
+  it('falls back to actorTenantId when auth.tenantId is null', async () => {
+    authState.auth = { sub: USER, tenantId: null, actorTenantId: TENANT_A, orgId: HOME_ORG }
+    const response = await GET(getRequest())
+    expect(response.status).toBe(200)
+    expect(resolveOrganizationScopeMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }))
+    expect(readSettingsMock).toHaveBeenCalledWith(container, TENANT_A)
   })
 
   it('returns 403 tenant_scope_required when tenant is missing', async () => {
@@ -223,6 +232,36 @@ describe('GET /api/notifications/settings authorized organization scope', () => 
     const emptyFilterResponse = await GET(getRequest())
     expect(emptyFilterResponse.status).toBe(403)
     expect(readSettingsMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 without clearing cookie when allowedIds is empty even if selectionRejected is true', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: TENANT_A,
+      selectionRejected: true,
+    })
+
+    const response = await GET(getRequest(`om_selected_org=${FORBIDDEN_ORG}`))
+    expect(response.status).toBe(403)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(readSettingsMock).not.toHaveBeenCalled()
+    expect(container.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails closed with 403 when derived selectedId is outside allowedIds or filterIds', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: FORBIDDEN_ORG,
+      filterIds: [SELECTED_ORG],
+      allowedIds: [SELECTED_ORG],
+      tenantId: TENANT_A,
+    })
+
+    const response = await GET(getRequest())
+    expect(response.status).toBe(403)
+    expect(readSettingsMock).not.toHaveBeenCalled()
+    expect(container.dispose).toHaveBeenCalledTimes(1)
   })
 
   it('fails closed with 403 when resolved organizationScope tenant does not match requested tenant', async () => {
@@ -347,6 +386,85 @@ describe('POST /api/notifications/settings authorized organization scope', () =>
     expect(runGuardedNotificationWriteMock).not.toHaveBeenCalled()
     expect(saveVersionedSettingsMock).not.toHaveBeenCalled()
     expect(container.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps organizationId null (never HOME_ORG or filterIds[0]) for multi-org scope without a single selectedId', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [SELECTED_ORG, HOME_ORG],
+      allowedIds: [SELECTED_ORG, HOME_ORG],
+      tenantId: TENANT_A,
+    })
+
+    const response = await POST(postRequest(validBody))
+    expect(response.status).toBe(200)
+    const [, guardScope] = runGuardedNotificationWriteMock.mock.calls[0] as unknown[] as [
+      unknown,
+      { tenantId: string; organizationId: string | null; organizationIds?: string[] | null; userId: string },
+    ]
+    expect(guardScope).toEqual({
+      tenantId: TENANT_A,
+      organizationId: null,
+      organizationIds: [SELECTED_ORG, HOME_ORG],
+      userId: USER,
+    })
+  })
+
+  it('fails closed with 403 without clearing cookie on POST feature-scope rejection', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [SELECTED_ORG],
+      tenantId: TENANT_A,
+      selectionRejected: true,
+    })
+    isSelectionRejectedByFeatureScopeMock.mockReturnValueOnce(true)
+
+    const response = await POST(postRequest(validBody, `om_selected_org=${HOME_ORG}`))
+    expect(response.status).toBe(403)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(requireTenantWideWriteAccessMock).not.toHaveBeenCalled()
+    expect(runGuardedNotificationWriteMock).not.toHaveBeenCalled()
+    expect(saveVersionedSettingsMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on POST when organizationScope tenant does not match requested tenant', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_B,
+    })
+
+    const response = await POST(postRequest(validBody))
+    expect(response.status).toBe(403)
+    expect(requireTenantWideWriteAccessMock).not.toHaveBeenCalled()
+    expect(runGuardedNotificationWriteMock).not.toHaveBeenCalled()
+    expect(saveVersionedSettingsMock).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 422 before parsing malformed JSON when organization selection is rejected', async () => {
+    resolveOrganizationScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [SELECTED_ORG],
+      tenantId: TENANT_A,
+      selectionRejected: true,
+    })
+    const malformedReq = new Request('https://example.test/api/notifications/settings', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: `om_selected_org=${FORBIDDEN_ORG}`,
+      },
+      body: '{not-valid-json',
+    })
+
+    const response = await POST(malformedReq)
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(requireTenantWideWriteAccessMock).not.toHaveBeenCalled()
+    expect(runGuardedNotificationWriteMock).not.toHaveBeenCalled()
   })
 
   it('rejects org-restricted writers via requireTenantWideWriteAccess and preserves CrudHttpError headers', async () => {

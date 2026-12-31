@@ -15,9 +15,11 @@ import {
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { notificationDeliveryConfigSchema } from '../../data/validators'
 import {
+  actionConflictResponseSchema,
   errorResponseSchema,
   notificationSettingsResponseSchema,
   notificationSettingsUpdateResponseSchema,
+  scopeErrorResponseSchema,
 } from '../openapi'
 import {
   resolveNotificationDeliveryConfig,
@@ -70,7 +72,6 @@ async function resolveValidatedOrganizationScope(
 ): Promise<{
   organizationId: string | null
   organizationIds: string[] | null
-  organizationScope: OrganizationScope
 }> {
   const organizationScope = await resolveOrganizationScopeForRequest({
     container,
@@ -131,7 +132,7 @@ async function resolveValidatedOrganizationScope(
       ? [organizationId]
       : null
 
-  return { organizationId, organizationIds, organizationScope }
+  return { organizationId, organizationIds }
 }
 
 export async function GET(req: Request) {
@@ -271,12 +272,12 @@ export const openApi = {
         },
       },
       403: {
-        description: 'Forbidden — missing tenant scope or empty organization scope',
-        content: { 'application/json': { schema: errorResponseSchema } },
+        description: 'Forbidden — missing notifications.manage access, tenant scope, or authorized organization scope',
+        content: { 'application/json': { schema: actionConflictResponseSchema } },
       },
       422: {
         description: 'Selected organization is no longer available',
-        content: { 'application/json': { schema: errorResponseSchema } },
+        content: { 'application/json': { schema: scopeErrorResponseSchema } },
       },
       500: {
         description: 'Internal error',
@@ -326,7 +327,7 @@ export const openApi = {
       },
       403: {
         description: 'Forbidden — missing tenant scope, empty organization scope, or missing tenant-wide manage access',
-        content: { 'application/json': { schema: errorResponseSchema } },
+        content: { 'application/json': { schema: actionConflictResponseSchema } },
       },
       409: {
         description: 'Settings changed since they were loaded',
@@ -334,7 +335,7 @@ export const openApi = {
       },
       422: {
         description: 'Selected organization is no longer available',
-        content: { 'application/json': { schema: errorResponseSchema } },
+        content: { 'application/json': { schema: scopeErrorResponseSchema } },
       },
       500: {
         description: 'Internal error',

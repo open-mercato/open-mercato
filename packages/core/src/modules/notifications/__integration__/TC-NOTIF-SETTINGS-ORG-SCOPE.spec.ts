@@ -53,6 +53,10 @@ type NotificationSettingsBody = {
   updatedAt?: string
 }
 
+type NotificationSettingsUpdateBody = NotificationSettingsBody & {
+  ok?: boolean
+}
+
 type ErrorBody = {
   error?: string
   code?: string
@@ -185,10 +189,27 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         organizations: null,
       })
 
+      // Role 4: Org A view-only role (paired with orgBRoleId to exercise 2-role feature-scope rejection).
+      const orgAViewRoleId = await createRoleFixture(request, superadminToken, {
+        name: `tc-notif-settings-orgaview-${stamp}`,
+        tenantId,
+      })
+      cleanup.roleIds.push(orgAViewRoleId)
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: orgAViewRoleId,
+        features: ['notifications.view'],
+        organizations: [orgA],
+      })
+
       const orgBUser = await createUserWithRoles(request, superadminToken, cleanup, {
         label: 'orgb',
         homeOrganizationId: orgA,
         roleIds: [orgBRoleId],
+      })
+      const splitFeatureUser = await createUserWithRoles(request, superadminToken, cleanup, {
+        label: 'split',
+        homeOrganizationId: orgA,
+        roleIds: [orgAViewRoleId, orgBRoleId],
       })
       const emptyScopeUser = await createUserWithRoles(request, superadminToken, cleanup, {
         label: 'empty',
@@ -201,14 +222,41 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         roleIds: [tenantWideRoleId],
       })
 
-      // 1. Explicitly empty organization scope fails closed with 403 on GET and POST.
+      // 1. Explicitly empty organization scope fails closed with 403 on GET and POST (even with an explicit org cookie).
       const emptyGet = await apiRequest(request, 'GET', PATH, { token: emptyScopeUser.token })
       expect(emptyGet.status(), 'empty org scope GET must return 403').toBe(403)
+      const emptyCookieGet = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
+        token: emptyScopeUser.token,
+        selectedOrgId: orgB,
+      })
+      expect(emptyCookieGet.status(), 'empty org scope GET with explicit cookie must return 403').toBe(403)
+      expect(emptyCookieGet.headers()['set-cookie']).toBeUndefined()
       const emptyPost = await apiRequest(request, 'POST', PATH, {
         token: emptyScopeUser.token,
         data: { panelPath: '/backend/notifications-empty' },
       })
       expect(emptyPost.status(), 'empty org scope POST must return 403').toBe(403)
+
+      // 1b. Split-feature user (notifications.view in Org A, notifications.manage in Org B):
+      //     selecting Org A hits feature-scope rejection (403, no stale-cookie clear).
+      const splitOrgAGet = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
+        token: splitFeatureUser.token,
+        selectedOrgId: orgA,
+      })
+      expect(splitOrgAGet.status(), 'split-feature GET in Org A without notifications.manage must return 403').toBe(403)
+      expect(splitOrgAGet.headers()['set-cookie']).toBeUndefined()
+      const splitOrgAPost = await apiRequestWithSelectedOrg(request, 'POST', PATH, {
+        token: splitFeatureUser.token,
+        selectedOrgId: orgA,
+        data: { panelPath: '/backend/notifications-split-denied' },
+      })
+      expect(splitOrgAPost.status(), 'split-feature POST in Org A without notifications.manage must return 403').toBe(403)
+      expect(splitOrgAPost.headers()['set-cookie']).toBeUndefined()
+      const splitOrgBGet = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
+        token: splitFeatureUser.token,
+        selectedOrgId: orgB,
+      })
+      expect(splitOrgBGet.status(), 'split-feature GET in authorized Org B must return 200').toBe(200)
 
       // 2. Org-restricted admin (authorized ONLY in Org B, home Org A):
       //    - GET under authorized Org B succeeds (200).
@@ -277,30 +325,35 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
       }
 
       // 3. Tenant-wide admin (home Org A, all orgs):
-      //    - Stale/nonexistent org selection fails closed with 422 on GET (clearing cookie) and POST (no cookie).
-      const twStaleGet = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
-        token: tenantWideUser.token,
-        selectedOrgId: nonexistentOrgId,
-      })
-      expect(twStaleGet.status(), 'tenant-wide GET with nonexistent org must return 422').toBe(422)
-      expect(await readJsonSafe<ErrorBody>(twStaleGet)).toMatchObject({
-        code: 'organization_selection_invalid',
-      })
-      expect(twStaleGet.headers()['set-cookie'] ?? '').toContain(`${SELECTED_ORGANIZATION_COOKIE}=;`)
+      //    - Stale/nonexistent or malformed org selection fails closed with 422 on GET (clearing cookie) and POST (no cookie).
+      for (const invalidSelection of [nonexistentOrgId, 'not-a-uuid']) {
+        const twStaleGet = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
+          token: tenantWideUser.token,
+          selectedOrgId: invalidSelection,
+        })
+        expect(twStaleGet.status(), `tenant-wide GET with invalid org ${invalidSelection} must return 422`).toBe(422)
+        expect(await readJsonSafe<ErrorBody>(twStaleGet)).toMatchObject({
+          code: 'organization_selection_invalid',
+        })
+        expect(twStaleGet.headers()['set-cookie'] ?? '').toContain(`${SELECTED_ORGANIZATION_COOKIE}=;`)
 
-      const twStalePost = await apiRequestWithSelectedOrg(request, 'POST', PATH, {
-        token: tenantWideUser.token,
-        selectedOrgId: nonexistentOrgId,
-        data: { panelPath: '/backend/notifications-stale-denied' },
-      })
-      expect(twStalePost.status(), 'tenant-wide POST with nonexistent org must return 422').toBe(422)
-      expect(await readJsonSafe<ErrorBody>(twStalePost)).toMatchObject({
-        code: 'organization_selection_invalid',
-      })
-      expect(twStalePost.headers()['set-cookie']).toBeUndefined()
+        const twStalePost = await apiRequestWithSelectedOrg(request, 'POST', PATH, {
+          token: tenantWideUser.token,
+          selectedOrgId: invalidSelection,
+          data: { panelPath: '/backend/notifications-stale-denied' },
+        })
+        expect(twStalePost.status(), `tenant-wide POST with invalid org ${invalidSelection} must return 422`).toBe(422)
+        expect(await readJsonSafe<ErrorBody>(twStalePost)).toMatchObject({
+          code: 'organization_selection_invalid',
+        })
+        expect(twStalePost.headers()['set-cookie']).toBeUndefined()
+      }
 
       //    - Verify no rejected write mutated stored settings.
-      const unchangedRes = await apiRequest(request, 'GET', PATH, { token: superadminToken })
+      const unchangedRes = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
+        token: superadminToken,
+        selectedOrgId: ALL_ORGANIZATIONS_COOKIE_VALUE,
+      })
       expect(unchangedRes.status()).toBe(200)
       expect((await readJsonSafe<NotificationSettingsBody>(unchangedRes))?.settings.panelPath).toBe(
         originalSettings.panelPath,
@@ -319,6 +372,10 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         data: { ...originalSettings, panelPath: '/backend/notifications-orgb-ok' },
       })
       expect(twOrgBPost.status(), 'tenant-wide POST under Org B must return 200').toBe(200)
+      expect(await readJsonSafe<NotificationSettingsUpdateBody>(twOrgBPost)).toMatchObject({
+        ok: true,
+        settings: { panelPath: '/backend/notifications-orgb-ok' },
+      })
 
       //    - All-organizations selection (`__all__`) succeeds on GET and POST.
       const twAllGet = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
@@ -333,6 +390,10 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         data: { ...originalSettings, panelPath: '/backend/notifications-all-ok' },
       })
       expect(twAllPost.status(), 'tenant-wide POST under __all__ must return 200').toBe(200)
+      expect(await readJsonSafe<NotificationSettingsUpdateBody>(twAllPost)).toMatchObject({
+        ok: true,
+        settings: { panelPath: '/backend/notifications-all-ok' },
+      })
 
       // 4. Superadmin:
       //    - Stale/nonexistent org cookie fails closed with 422 on GET (clearing cookie) and POST (no cookie).
@@ -370,21 +431,28 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         data: { ...originalSettings, panelPath: '/backend/notifications-sa-all' },
       })
       expect(saAllPost.status(), 'superadmin POST under __all__ must return 200').toBe(200)
+      expect(await readJsonSafe<NotificationSettingsUpdateBody>(saAllPost)).toMatchObject({
+        ok: true,
+        settings: { panelPath: '/backend/notifications-sa-all' },
+      })
 
       const saNoCookie = await withCredentialIsolatedRequest(async (isolated) => {
         const getRes = await apiRequest(isolated, 'GET', PATH, {
           token: superadminToken!,
-          headers: { Cookie: '' },
         })
         const postRes = await apiRequest(isolated, 'POST', PATH, {
           token: superadminToken!,
-          headers: { Cookie: '' },
           data: { ...originalSettings, panelPath: '/backend/notifications-sa-nocookie' },
         })
-        return { getStatus: getRes.status(), postStatus: postRes.status() }
+        const postBody = await readJsonSafe<NotificationSettingsUpdateBody>(postRes)
+        return { getStatus: getRes.status(), postStatus: postRes.status(), postBody }
       })
       expect(saNoCookie.getStatus, 'superadmin GET with no org cookie must return 200').toBe(200)
       expect(saNoCookie.postStatus, 'superadmin POST with no org cookie must return 200').toBe(200)
+      expect(saNoCookie.postBody).toMatchObject({
+        ok: true,
+        settings: { panelPath: '/backend/notifications-sa-nocookie' },
+      })
     } finally {
       if (superadminToken && originalSettings) {
         await apiRequestWithSelectedOrg(request, 'POST', PATH, {
