@@ -1186,6 +1186,7 @@
   "workflows.instances.elapsed": "Czas trwania",
   "workflows.instances.errors.alreadyResumed": "To uruchomienie zostało już wznowione przez inne żądanie.",
   "workflows.instances.errors.compensatedNotAdvanceable": "To uruchomienie zostało skompensowane i nie można go kontynuować.",
+  "workflows.instances.errors.statusChanged": "Ta instancja przepływu pracy nie znajduje się już w stanie pozwalającym na ponowienie, ponieważ inne żądanie już ją zaktualizowało.",
   "workflows.instances.errors.stepNotManuallyAdvanceable": "Tego kroku procesu nie można wykonać ręcznie.",
   "workflows.instances.fields.cancelledAt": "Anulowano",
   "workflows.instances.fields.completedAt": "Ukończono",

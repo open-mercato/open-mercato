@@ -123,6 +123,8 @@ beforeEach(() => {
     metadata: { attention: { reason: 'ERROR_DIRECTIVE' }, labels: { k: 'v' } },
     pendingTransition: { transitionId: 't_1' },
     retryCount: 0,
+    waitVersion: 1,
+    deletedAt: null,
     errorMessage: 'gateway down',
     errorDetails: { stack: 'x' },
     updatedAt: new Date(0),
@@ -442,14 +444,38 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
       expect(executeStep).not.toHaveBeenCalled()
     })
 
-    test('a FAILED run is not a resume: no claim and no resumed', async () => {
-      row = { ...row, status: 'FAILED' }
+    test('a FAILED run claims the reopen atomically without publishing resumed (#7186, #13993)', async () => {
+      row = { ...row, status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }
 
       const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
 
       expect(response.status).toBe(200)
-      expect(mockEm.nativeUpdate).not.toHaveBeenCalled()
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }),
+        expect.objectContaining({ status: 'RUNNING' }),
+      )
       expect(resumedCalls()).toHaveLength(0)
+    })
+
+    test('overlapping reruns of a FAILED run: only the winning claim audits and replays (#13993)', async () => {
+      row = { ...row, status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }
+
+      const responses = await Promise.all([
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+      ])
+
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+      expect(resumedCalls()).toHaveLength(0)
+      expect(executeStep).toHaveBeenCalledTimes(1)
+      expect(logWorkflowEvent).toHaveBeenCalledTimes(1)
+
+      const rejected = responses.find((response) => response.status === 409)!
+      await expect(rejected.json()).resolves.toMatchObject({
+        code: 'WORKFLOW_INSTANCE_STATUS_CHANGED',
+      })
     })
   })
 })
