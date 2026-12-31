@@ -30,6 +30,7 @@ import {
   ACCESS_SCOPE_ERROR_CODES,
   COMMAND_WITHOUT_PRINCIPAL_REASON,
   createDeclaredCommandBefore,
+  createDeclaredCommandBeforeUndo,
   createDeclaredRouteBefore,
   createDeclaredRouteMatcher,
   inferCommandAction,
@@ -518,5 +519,54 @@ describe('command declaration validation', () => {
     const invalidFeatures = { entityId: DEAL, commandIds: ['customers.deals.reopen'], writeFeatures: [''] } as unknown as AccessScopeCommandDeclaration
     expect(codes({ commands: [invalidFeatures] })).toEqual(['invalid_command'])
     expect(codes({ commands: [defineCommandBinding({ entityId: DEAL, commandIds: ['customers.deals.reopen'], action: 'update', writeFeatures: [EDIT_FEATURE] })] })).toEqual([])
+  })
+})
+
+describe('undo of a record without a company', () => {
+  const COMMAND = 'customers.deals.delete'
+  const undoBindings = bindings({
+    entityId: DEAL,
+    restrictions: [owned(defineRestrictionBinding({ entityId: DEAL, dimension: 'territory', column: 'territory_code' }))],
+  })
+
+  const dealMetadata = {
+    tableName: 'customer_deals',
+    props: [{ fieldNames: ['id'] }, { fieldNames: ['organization_id'] }, { fieldNames: ['tenant_id'] }],
+  }
+
+  function undo(options: { organizations: string[] | null; recordExists: boolean }) {
+    const query = {
+      select: () => query,
+      where: () => query,
+      execute: async () => (options.recordExists ? [{ id: DEAL_A, organization_id: null }] : []),
+    }
+    const scoped = createContainer() as AwilixContainer
+    scoped.register({
+      em: asValue({
+        getKysely: () => ({ selectFrom: () => query }),
+        getMetadata: () => ({ find: (name: string) => (name === 'CustomerDeal' ? dealMetadata : undefined), getAll: () => new Map([['CustomerDeal', dealMetadata]]) }),
+      }),
+      rbacService: asValue({
+        resolveFeatureOrganizationScope: async () => ({ subjectId: USER, organizations: options.organizations }),
+      }),
+    })
+    const guard = { isActive: true, canRead: async () => options.recordExists, filterIds: async (_entityId: string, ids: readonly string[]) => [...ids] } as unknown as RecordReadGuard
+    const beforeUndo = createDeclaredCommandBeforeUndo({
+      commands: () => new Map([[COMMAND, owned(defineCommandBinding({ entityId: DEAL, commandIds: [COMMAND], action: 'delete' }))]]),
+      bindingsOf: () => undoBindings,
+      createGuard: () => guard,
+      createWriteGuard: () => guard,
+      resolveScope: async () => ({ organizations: options.organizations, restrictions: {} }),
+      recordExists: async () => options.recordExists,
+    })
+    return beforeUndo(
+      { input: { id: DEAL_A }, logEntry: { resourceId: DEAL_A, snapshotBefore: { id: DEAL_A, tenantId: TENANT, organizationId: null } }, undoToken: 'undo' },
+      { commandId: COMMAND, auth, selectedOrganizationId: null, container: scoped },
+    )
+  }
+
+  it.each([true, false])('is refused for a company-limited user (record still stored: %s)', async (recordExists) => {
+    await expect(undo({ organizations: ['org-a'], recordExists })).resolves.toMatchObject({ ok: false, status: 404 })
+    await expect(undo({ organizations: null, recordExists })).resolves.toBeUndefined()
   })
 })

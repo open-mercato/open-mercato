@@ -69,13 +69,16 @@ export function decideAssignment(
 ): AssignmentDecision {
   const existing = input.live.find((row) => row.relation === input.relation
     && row.userId === input.target.userId && row.teamId === input.target.teamId) ?? null
-  if (existing) return { ok: true, existing, displaced: [] }
   const self = input.target.userId !== null && input.target.userId === input.callerUserId
+  if (!self && !input.hasManage) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied }
+  if (existing) {
+    if (!self && !input.canWrite) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied }
+    return { ok: true, existing, displaced: [] }
+  }
   const displaced = input.relation === 'owner' ? input.live.filter((row) => row.relation === 'owner') : []
   const hasOtherColumnOwner = (input.columnOwnerUserIds ?? []).some((userId) => userId !== input.callerUserId)
   const takesFromOthers = displaced.some((row) => row.userId !== input.callerUserId)
     || (input.relation === 'owner' && hasOtherColumnOwner)
-  if (!self && !input.hasManage) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied }
   if (takesFromOthers && !input.hasReassign) return { ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.reassignDenied }
   if (!input.canWrite) {
     const claimsUnassigned = self && input.hasWriteFeature && !hasOtherColumnOwner && !input.live.some((row) => row.userId !== input.callerUserId)

@@ -964,9 +964,9 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
             if (snapshotTenantId && tenantId && snapshotTenantId !== tenantId) {
               throw await recordNotFound()
             }
-            if (readSubject && snapshotOrgId) {
+            if (readSubject) {
               const readScope = await deps.resolveScope(context.container, readSubject)
-              if (readScope?.organizations !== null && readScope?.organizations !== undefined && !readScope.organizations.includes(snapshotOrgId)) {
+              if (!isOrganizationAllowed(readScope?.organizations, snapshotOrgId)) {
                 throw await recordNotFound()
               }
               const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
@@ -974,9 +974,9 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
                 throw await recordNotFound()
               }
             }
-            if (writeSubject && snapshotOrgId) {
+            if (writeSubject) {
               const writeScope = await deps.resolveScope(context.container, writeSubject)
-              if (writeScope?.organizations !== null && writeScope?.organizations !== undefined && !writeScope.organizations.includes(snapshotOrgId)) {
+              if (!isOrganizationAllowed(writeScope?.organizations, snapshotOrgId)) {
                 throw await writeDenied()
               }
               const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
@@ -1000,7 +1000,7 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
           ? (orgMap.has(targetId) ? (orgMap.get(targetId) ?? null) : undefined)
           : snapshotOrgId
         if (effectiveRecordOrgId === undefined) throw await recordNotFound()
-        if (effectiveRecordOrgId !== null) {
+        if (orgMap !== null || effectiveRecordOrgId !== null) {
           const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
           if (!isOrganizationAllowed(readOrgs, effectiveRecordOrgId)) throw await recordNotFound()
           const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)

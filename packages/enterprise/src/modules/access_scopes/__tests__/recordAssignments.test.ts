@@ -391,3 +391,19 @@ describe('crud cache resources', () => {
     expect(crudCacheResourcesFor(PRODUCT)).toEqual(['catalog.catalog_product', 'catalog.product'])
   })
 })
+
+describe('repeated assignment of another user', () => {
+  const live = [{ id: 'a', userId: COLLEAGUE, teamId: null, relation: 'assignee' as const }]
+  const input = { callerUserId: ME, canWrite: false, hasWriteFeature: false, hasManage: false, hasReassign: false, relation: 'assignee' as const, live }
+
+  it('needs the same permissions as a new assignment, so it does not disclose the existing one', () => {
+    const target = { userId: COLLEAGUE, teamId: null }
+    expect(decideAssignment({ ...input, target })).toEqual({ ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.denied })
+    expect(decideAssignment({ ...input, target, hasManage: true })).toEqual({ ok: false, code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied })
+    expect(decideAssignment({ ...input, target, hasManage: true, canWrite: true })).toEqual({ ok: true, existing: live[0], displaced: [] })
+  })
+
+  it('stays idempotent for the caller', () => {
+    expect(decideAssignment({ ...input, callerUserId: COLLEAGUE, target: { userId: COLLEAGUE, teamId: null } })).toEqual({ ok: true, existing: live[0], displaced: [] })
+  })
+})
