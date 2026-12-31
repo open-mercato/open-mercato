@@ -469,6 +469,9 @@ export const createAgentDefinitionCommand: CommandHandler<
 > = {
   id: CREATE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -710,6 +713,9 @@ export const updateAgentDefinitionCommand: CommandHandler<
 > = {
   id: UPDATE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -1029,6 +1035,9 @@ export const publishAgentDefinitionCommand: CommandHandler<
 > = {
   id: PUBLISH_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -1296,6 +1305,9 @@ export const archiveAgentDefinitionCommand: CommandHandler<
 > = {
   id: ARCHIVE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 
@@ -1524,6 +1536,9 @@ export const deleteAgentDefinitionCommand: CommandHandler<
 > = {
   id: DELETE_AGENT_DEFINITION_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.author'],
+  },
   atomicReplay: true,
   atomicWrite: true,
 

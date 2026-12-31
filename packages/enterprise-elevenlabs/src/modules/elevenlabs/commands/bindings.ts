@@ -240,6 +240,7 @@ function remoteMaxDuration(agent: RemoteAgent): number | null {
 
 const createBindingCommand: CommandHandler<ScopedCreateInput, { bindingId: string }> = {
   id: 'elevenlabs.binding.create',
+  replayAuthorization: { features: ['elevenlabs.bindings.manage'] },
   async execute(input, ctx) {
     const parsed = bindingCreateSchema.parse(input)
     const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
@@ -346,6 +347,7 @@ const createBindingCommand: CommandHandler<ScopedCreateInput, { bindingId: strin
 
 const updateBindingCommand: CommandHandler<BindingUpdateInput, { bindingId: string }> = {
   id: 'elevenlabs.binding.update',
+  replayAuthorization: { features: ['elevenlabs.bindings.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     requireId(input.id, 'Binding ID is required')
@@ -481,6 +483,7 @@ const updateBindingCommand: CommandHandler<BindingUpdateInput, { bindingId: stri
 
 const deleteBindingCommand: CommandHandler<{ id: string }, { bindingId: string }> = {
   id: 'elevenlabs.binding.delete',
+  replayAuthorization: { features: ['elevenlabs.bindings.manage'] },
   async prepare(input, ctx) {
     requireId(input.id, 'Binding ID is required')
     const em = ctx.container.resolve('em') as EntityManager

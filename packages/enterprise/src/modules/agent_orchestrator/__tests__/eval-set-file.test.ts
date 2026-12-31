@@ -157,11 +157,17 @@ describe('eval set file format', () => {
     expect(issueCodes(raw)).toContain(EVAL_SET_FILE_ISSUE.invalidScorerConfig)
   })
 
-  it('refuses gate severity on judge assertions', () => {
+  it('accepts gate severity on judge assertions and preserves it through manifest and export', () => {
     const raw = sampleFile()
     const assertions = raw.assertions as Array<Record<string, unknown>>
     assertions[2] = { ...assertions[2], severity: 'gate' }
-    expect(issueCodes(raw)).toEqual([EVAL_SET_FILE_ISSUE.judgeGate])
+    const validated = validateEvalSetFile(raw)
+    expect(validated.ok).toBe(true)
+    if (!validated.ok) return
+    expect(validated.file.assertions[2].severity).toBe('gate')
+    const { manifest } = manifestFromFile(validated.file)
+    expect(manifest.assertions.find((entry) => entry.key === 'rationale')?.severity).toBe('gate')
+    expect(fileFromManifest(manifest).assertions.find((entry) => entry.key === 'rationale')?.severity).toBe('gate')
   })
 
   it('refuses a declared type that contradicts the scorer kind', () => {

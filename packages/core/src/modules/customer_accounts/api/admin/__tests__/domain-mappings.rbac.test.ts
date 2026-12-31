@@ -120,7 +120,7 @@ async function invokeOperation(operation: Operation, organizationId: string, map
 describe('custom-domain routes with real organization-scoped RBAC', () => {
   let grants: RoleGrant[]
   let mappings: DomainMapping[]
-  let organizations: Array<{ id: string; ancestorIds: string[] }>
+  let organizations: Array<{ id: string; ancestorIds: string[]; descendantIds: string[] }>
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -146,7 +146,7 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
       },
     ]
     mappings = [createMapping(MAPPING_A, ORGANIZATION_A), createMapping(MAPPING_B, ORGANIZATION_B)]
-    organizations = [ORGANIZATION_A, ORGANIZATION_B].map((id) => ({ id, ancestorIds: [] }))
+    organizations = [ORGANIZATION_A, ORGANIZATION_B].map((id) => ({ id, ancestorIds: [], descendantIds: [] }))
     mockAuth.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_A })
     mockGuard.mockResolvedValue(null)
     mockAfterSuccess.mockResolvedValue(undefined)
@@ -163,7 +163,13 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
       if (entity === UserRole) return grants.map((grant) => ({ role: grant.role }))
       if (entity === RoleAcl) return grants.filter((grant) => where.isSuperAdmin !== true || grant.isSuperAdmin)
       if (entity === Organization) {
-        return where.tenant === TENANT_ID && where.deletedAt === null ? organizations : []
+        if (where.tenant !== TENANT_ID || where.deletedAt !== null) return []
+        const idFilter = where.id as { $in?: string[] } | string | undefined
+        if (typeof idFilter === 'string') return organizations.filter((org) => org.id === idFilter)
+        if (idFilter && typeof idFilter === 'object' && Array.isArray(idFilter.$in)) {
+          return organizations.filter((org) => idFilter.$in!.includes(org.id))
+        }
+        return organizations
       }
       if (entity === DomainMapping) {
         return mappings.filter((mapping) => (
@@ -219,7 +225,8 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
   it('includes descendant mappings inherited from an organization-scoped role grant', async () => {
     const childOrganizationId = '10000000-0000-4000-8000-000000000008'
     const childMappingId = '10000000-0000-4000-8000-000000000009'
-    organizations.push({ id: childOrganizationId, ancestorIds: [ORGANIZATION_A] })
+    organizations[0].descendantIds = [childOrganizationId]
+    organizations.push({ id: childOrganizationId, ancestorIds: [ORGANIZATION_A], descendantIds: [] })
     mappings.push(createMapping(childMappingId, childOrganizationId))
 
     const response = await GET(new Request(BASE_URL))
@@ -235,19 +242,39 @@ describe('custom-domain routes with real organization-scoped RBAC', () => {
     )
   })
 
-  it('keeps all tenant mappings available to an unrestricted organization grant', async () => {
+  it('keeps all tenant mappings available to an unrestricted organization grant under All organizations', async () => {
     grants[0].organizationsJson = ['__all__']
 
-    const response = await GET(new Request(BASE_URL))
+    const response = await GET(new Request(BASE_URL, {
+      headers: { cookie: 'om_selected_org=__all__' },
+    }))
 
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ domainMappings: [{ id: MAPPING_A }, { id: MAPPING_B }] })
-    expect(mockEm.find).not.toHaveBeenCalledWith(Organization, expect.anything(), expect.anything())
     expect(mockEm.find).toHaveBeenCalledWith(
       DomainMapping,
       expect.objectContaining({ tenantId: TENANT_ID, deletedAt: null }),
       { orderBy: { createdAt: 'desc' } },
     )
+  })
+
+  it('rejects GET with 403 when om_selected_org selects an organization lacking domain.manage', async () => {
+    const response = await GET(new Request(BASE_URL, {
+      headers: { cookie: `om_selected_org=${ORGANIZATION_B}` },
+    }))
+    expect(response.status).toBe(403)
+    expect(mockEm.find).not.toHaveBeenCalledWith(DomainMapping, expect.anything(), expect.anything())
+  })
+
+  it('rejects GET with 422 and expires cookie when om_selected_org is unauthorized or unknown', async () => {
+    const unknownOrgId = '10000000-0000-4000-8000-000000000099'
+    const response = await GET(new Request(BASE_URL, {
+      headers: { cookie: `om_selected_org=${unknownOrgId}` },
+    }))
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(mockEm.find).not.toHaveBeenCalledWith(DomainMapping, expect.anything(), expect.anything())
   })
 
   it('rejects an explicit organization filter without a domain-management grant', async () => {

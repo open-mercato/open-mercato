@@ -8,6 +8,8 @@ import {
 import {
   registerCommand,
   type CommandHandler,
+  type CommandReplayAuthorization,
+  type CommandReplayFeatureRequirement,
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -83,6 +85,8 @@ export type DictionaryEntryCommandConfig<TCreate, TUpdate> = {
   commandPrefix: string
   resourceKind: string
   translationKeyPrefix?: string
+  requiredFeatures?: CommandReplayFeatureRequirement
+  replayAuthorization?: CommandReplayAuthorization
   createSchema: z.ZodType<TCreate>
   updateSchema: z.ZodType<TUpdate>
   resolveDictionaryForCreate: ResolveDictionaryForCreate<TCreate>
@@ -231,12 +235,16 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
   const fallbackUpdate = config.labels?.update ?? `Update ${fallbackSingular}`
   const fallbackDelete = config.labels?.delete ?? `Delete ${fallbackSingular}`
   const duplicateMessage = getDuplicateError(config)
+  const replayAuthorization: CommandReplayAuthorization | undefined =
+    config.replayAuthorization
+    ?? (config.requiredFeatures ? { features: config.requiredFeatures } : undefined)
 
   const createCommand: CommandHandler<
     ReturnType<typeof config.createSchema['parse']>,
     { entryId: string }
   > = {
     id: `${config.commandPrefix}.create`,
+    ...(replayAuthorization ? { replayAuthorization } : {}),
     async execute(rawInput, ctx) {
       const parsed = config.createSchema.parse(rawInput)
       const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -314,6 +322,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
     { entryId: string }
   > = {
     id: `${config.commandPrefix}.update`,
+    ...(replayAuthorization ? { replayAuthorization } : {}),
     async prepare(input, ctx) {
       const id = requireId(input, 'Dictionary entry id is required')
       const em = (ctx.container.resolve('em') as EntityManager)
@@ -435,6 +444,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
     { entryId: string }
   > = {
     id: `${config.commandPrefix}.delete`,
+    ...(replayAuthorization ? { replayAuthorization } : {}),
     async prepare(input, ctx) {
       const id = requireId(input, 'Dictionary entry id is required')
       const em = (ctx.container.resolve('em') as EntityManager)
