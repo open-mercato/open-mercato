@@ -78,6 +78,8 @@
   "eudr.dashboard.riskReviewsDueSoon": "예정된 위험 검토",
   "eudr.dashboard.statementsByStatus": "상태별 진술서",
   "eudr.dashboard.submissionsByStatus": "상태별 증거",
+  "eudr.dashboard.widgets.complianceOverview.description": "실사 준비 상태, 증거 완전성 및 예정된 EUDR 검토 작업을 추적합니다.",
+  "eudr.dashboard.widgets.complianceOverview.title": "EUDR 준수",
   "eudr.due_diligence_statement": "실사 진술서",
   "eudr.due_diligence_statement.created": "실사 진술서가 생성되었습니다",
   "eudr.due_diligence_statement.deleted": "실사 진술서가 삭제되었습니다",

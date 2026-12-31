@@ -78,6 +78,8 @@
   "eudr.dashboard.riskReviewsDueSoon": "Revisiones de riesgo pendientes",
   "eudr.dashboard.statementsByStatus": "Declaraciones por estado",
   "eudr.dashboard.submissionsByStatus": "Evidencia por estado",
+  "eudr.dashboard.widgets.complianceOverview.description": "Supervisa la preparación de diligencia debida, la integridad de las evidencias y las próximas revisiones EUDR.",
+  "eudr.dashboard.widgets.complianceOverview.title": "Cumplimiento EUDR",
   "eudr.due_diligence_statement": "Declaración de diligencia debida",
   "eudr.due_diligence_statement.created": "Declaración de diligencia debida creada",
   "eudr.due_diligence_statement.deleted": "Declaración de diligencia debida eliminada",
