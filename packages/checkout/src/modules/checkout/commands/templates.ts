@@ -26,7 +26,7 @@ import {
   toTemplateOrLinkMutationInput,
   validateDescriptorCurrencies,
 } from '../lib/utils'
-import { roundCheckoutConfiguredAmounts, toStoredCheckoutAmounts } from '../lib/amountPrecision'
+import { roundCheckoutConfiguredAmountsWithReport, toStoredCheckoutAmounts, type CheckoutRoundedAmount } from '../lib/amountPrecision'
 import {
   buildSelectiveLinkedCustomFieldUpdates,
   buildSelectiveLinkedLinkSnapshot,
@@ -105,7 +105,7 @@ async function syncLinkedLinksWithTemplateSnapshot(params: {
   }
 }
 
-const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: string }> = {
+const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: string; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.template.create',
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(rawInput, createTemplateSchema.parse)
@@ -116,7 +116,7 @@ const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: strin
     ensurePayerFieldsCollected(parsed)
     const em = ctx.container.resolve('em') as EntityManager
     const dataEngine = ctx.container.resolve('dataEngine') as DataEngine
-    const roundedInput = await roundCheckoutConfiguredAmounts(ctx.container, scope, parsed)
+    const { values: roundedInput, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(ctx.container, scope, parsed)
     const template = em.create(CheckoutLinkTemplate, {
       organizationId: scope.organizationId,
       tenantId: scope.tenantId,
@@ -138,8 +138,13 @@ const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: strin
       id: template.id,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
+<<<<<<< HEAD
     }).catch(() => undefined)
     return { id: template.id }
+=======
+    }, organizationEventScope(scope)).catch(() => undefined)
+    return { id: template.id, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
+>>>>>>> cb35389d15 (fix(money): resolve precision follow-ups from #7324 (#9429) (#13752))
   },
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -229,7 +234,7 @@ const createTemplateCommand: CommandHandler<Record<string, unknown>, { id: strin
   },
 }
 
-const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true }> = {
+const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true; roundedAmounts?: CheckoutRoundedAmount[] }> = {
   id: 'checkout.template.update',
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateTemplateSchema.parse)
@@ -296,7 +301,7 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true 
     const passwordHash = parsed.password !== undefined
       ? await hashCheckoutPassword(parsed.password)
       : template.passwordHash
-    const roundedValues = await roundCheckoutConfiguredAmounts(
+    const { values: roundedValues, roundedAmounts } = await roundCheckoutConfiguredAmountsWithReport(
       ctx.container,
       scope,
       toTemplateOrLinkMutationInput(template, parsed),
@@ -335,8 +340,13 @@ const updateTemplateCommand: CommandHandler<Record<string, unknown>, { ok: true 
       id: template.id,
       tenantId: scope.tenantId,
       organizationId: scope.organizationId,
+<<<<<<< HEAD
     }).catch(() => undefined)
     return { ok: true }
+=======
+    }, organizationEventScope(scope)).catch(() => undefined)
+    return { ok: true, ...(roundedAmounts.length > 0 ? { roundedAmounts } : {}) }
+>>>>>>> cb35389d15 (fix(money): resolve precision follow-ups from #7324 (#9429) (#13752))
   },
   captureAfter: async (input, _result, ctx) => {
     const { parsed } = parseCheckoutInput(input, updateTemplateSchema.parse)

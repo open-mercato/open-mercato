@@ -340,7 +340,7 @@ export default function TimeTrackingReportCreatePage() {
   const currencyCode = preview?.currencyCode ?? candidatePreview?.currencyCode ?? null
 
   const money = React.useCallback(
-    (amount: number | null | undefined) => {
+    (amount: number | string | null | undefined) => {
       if (amount === null || amount === undefined) return '—'
       return formatCurrency(amount, currencyCode ?? undefined) ?? '—'
     },
@@ -601,8 +601,8 @@ export default function TimeTrackingReportCreatePage() {
                           <span className="truncate text-sm font-medium">{project.name}</span>
                           <span className="text-xs text-muted-foreground">
                             {[
-                              canSeeMoney && project.hourlyRate !== null
-                                ? `${money(project.hourlyRate)}/h`
+                              canSeeMoney && (project.hourlyRateExact ?? project.hourlyRate) != null
+                                ? `${money(project.hourlyRateExact ?? project.hourlyRate)}/h`
                                 : null,
                               t('staff.time_tracking.reports.create.entriesInPeriod', '{count} entries in period').replace(
                                 '{count}',

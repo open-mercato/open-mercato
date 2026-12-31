@@ -110,6 +110,7 @@
   "checkout.common.actions.remove": "Remove",
   "checkout.common.actions.saveAndPublish": "Save and publish",
   "checkout.common.emptyValue": "—",
+<<<<<<< HEAD
   "checkout.common.enabled": "Enabled",
   "checkout.common.flash.deleted": "Deleted",
   "checkout.common.flash.saved": "Saved",
@@ -118,6 +119,17 @@
   "checkout.common.status.inactive": "Inactive",
   "checkout.currencySelect.errors.load": "Failed to load currencies.",
   "checkout.currencySelect.placeholder": "Select currency",
+=======
+  "checkout.common.enabled": "Habilitado",
+  "checkout.common.flash.deleted": "Eliminado",
+  "checkout.common.flash.saved": "Guardado",
+  "checkout.common.flash.savedWithRounding": "Guardado. Los importes se redondearon a la precisión de la moneda: {changes}",
+  "checkout.common.status.active": "Activo",
+  "checkout.common.status.draft": "Borrador",
+  "checkout.common.status.inactive": "Inactivo",
+  "checkout.currencySelect.errors.load": "No se pudieron cargar las monedas.",
+  "checkout.currencySelect.placeholder": "Seleccionar moneda",
+>>>>>>> cb35389d15 (fix(money): resolve precision follow-ups from #7324 (#9429) (#13752))
   "checkout.customFields.fields.delivery_timeline.description": "Cuándo puede esperar el cliente el siguiente paso, llamada o entrega.",
   "checkout.customFields.fields.delivery_timeline.group.title": "Antes de pagar",
   "checkout.customFields.fields.delivery_timeline.label": "Plazo de entrega",

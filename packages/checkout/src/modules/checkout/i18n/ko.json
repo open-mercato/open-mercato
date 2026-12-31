@@ -113,6 +113,7 @@
   "checkout.common.enabled": "활성화됨",
   "checkout.common.flash.deleted": "삭제됨",
   "checkout.common.flash.saved": "저장됨",
+  "checkout.common.flash.savedWithRounding": "저장되었습니다. 통화 소수 자릿수에 맞게 반올림된 금액: {changes}",
   "checkout.common.status.active": "활성",
   "checkout.common.status.draft": "임시 저장",
   "checkout.common.status.inactive": "비활성",
