@@ -217,7 +217,7 @@ export async function GET(req: Request) {
         listExtraFeatures = [RECORD_SHARES_VIEW_FEATURE, RECORD_SHARES_MANAGE_FEATURE]
         const allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, listExtraFeatures)
         if ((allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)
-          || !(await env.hasFeatures([RECORD_SHARES_MANAGE_FEATURE], null))) {
+          || !(await env.hasFeatures([RECORD_SHARES_MANAGE_FEATURE], null, { anyOrganization: true }))) {
           return errorResponse(403, 'access_scopes.errors.shareListDenied', 'You cannot view shares of other users, teams or roles.', {
             code: ACCESS_SCOPE_SHARE_ERROR_CODES.denied,
           })

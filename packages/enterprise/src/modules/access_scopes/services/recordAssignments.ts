@@ -114,7 +114,8 @@ export type RecordAssignmentEnvironment = {
   loadRecord(entityId: string, recordId: string, tenantId: string): Promise<AssignmentRecord | null>
   canRead(entityId: string, recordId: string, features: readonly string[]): Promise<boolean>
   canWrite(entityId: string, recordId: string, features: readonly string[]): Promise<boolean>
-  hasFeatures(features: readonly string[], organizationId: string | null): Promise<boolean>
+  /** `organizationId: null` asks for tenant-wide reach unless `anyOrganization` is set. */
+  hasFeatures(features: readonly string[], organizationId: string | null, options?: { anyOrganization?: boolean }): Promise<boolean>
   hasBroadWrite(feature: string, organizationId: string | null): Promise<boolean>
   userExists(userId: string, tenantId: string): Promise<boolean>
   teamExists(teamId: string, tenantId: string): Promise<boolean>
@@ -124,7 +125,7 @@ type RelationshipRbac = {
   userHasAllFeatures?: (
     userId: string,
     features: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
   ) => Promise<boolean>
   resolveRelationshipBroadScope?: (
     principalId: string,
@@ -195,12 +196,13 @@ export function createRecordAssignmentEnvironment(
       const guard = defaultCreateWriteGuard(container, principalSubject(auth, features))
       return !guard.isActive || guard.canRead(entityId, recordId)
     },
-    async hasFeatures(features, organizationId) {
+    async hasFeatures(features, organizationId, options) {
       if (!principalId) return false
       if (features.length === 0) return true
       const service = rbac()
       if (typeof service?.userHasAllFeatures !== 'function') return false
-      return service.userHasAllFeatures(principalId, [...features], { tenantId, organizationId })
+      const tenantWide = organizationId === null && options?.anyOrganization !== true
+      return service.userHasAllFeatures(principalId, [...features], { tenantId, organizationId, ...(tenantWide ? { tenantWide } : {}) })
     },
     async hasBroadWrite(feature, organizationId) {
       const service = rbac()
@@ -250,8 +252,9 @@ export async function resolveAssignmentPermissions(
   const broadWrite = input.binding.broadGrant?.write
   const hasReassign = await env.hasFeatures([RECORD_ASSIGNMENTS_REASSIGN_FEATURE], organizationId)
     || (broadWrite ? await env.hasBroadWrite(broadWrite, organizationId) : false)
-  const canWrite = await env.canWrite(input.entityId, input.recordId, writeFeature ? [writeFeature] : [])
   const hasWriteFeature = writeFeature ? await env.hasFeatures([writeFeature], organizationId) : false
+  const canWrite = (!writeFeature || hasWriteFeature)
+    && await env.canWrite(input.entityId, input.recordId, writeFeature ? [writeFeature] : [])
   return { callerUserId: input.callerUserId, canWrite, hasWriteFeature, hasManage, hasReassign }
 }
 

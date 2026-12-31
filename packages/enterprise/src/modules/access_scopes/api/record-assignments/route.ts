@@ -148,7 +148,7 @@ export async function GET(req: Request) {
       listExtraFeatures = [RECORD_ASSIGNMENTS_MANAGE_FEATURE]
       allowedOrganizationIds = await resolveFeatureOrganizations(container, auth, listExtraFeatures)
       if ((allowedOrganizationIds !== null && allowedOrganizationIds.length === 0)
-        || !(await env.hasFeatures([RECORD_ASSIGNMENTS_MANAGE_FEATURE], null))) {
+        || !(await env.hasFeatures([RECORD_ASSIGNMENTS_MANAGE_FEATURE], null, { anyOrganization: true }))) {
         return errorResponse(403, 'access_scopes.errors.assignmentListDenied', 'You cannot view assignments of other users.', {
           code: 'ACCESS_SCOPE_ASSIGNMENT_DENIED',
         })

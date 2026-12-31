@@ -96,7 +96,7 @@ type OwnerChangeRbac = {
   userHasAllFeatures?: (
     userId: string,
     features: string[],
-    scope: { tenantId: string | null; organizationId: string | null },
+    scope: { tenantId: string | null; organizationId: string | null; tenantWide?: boolean },
   ) => Promise<boolean>
   resolveRelationshipBroadScope?: (
     principalId: string,
@@ -142,7 +142,11 @@ export function createOwnerChangeEnvironment(container: AwilixContainer): OwnerC
     async hasReassignFeature(principalId, tenantId, organizationId) {
       const service = rbac()
       if (typeof service?.userHasAllFeatures !== 'function') return false
-      return service.userHasAllFeatures(principalId, [RECORD_ASSIGNMENTS_REASSIGN_FEATURE], { tenantId, organizationId })
+      return service.userHasAllFeatures(principalId, [RECORD_ASSIGNMENTS_REASSIGN_FEATURE], {
+        tenantId,
+        organizationId,
+        ...(organizationId === null ? { tenantWide: true } : {}),
+      })
     },
     async broadWriteOrganizations(principalId, feature, tenantId) {
       const service = rbac()

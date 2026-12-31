@@ -148,7 +148,7 @@ function setup(options: EnvOptions = {}) {
     },
     hasRegistration: (name: string) => name in services,
   }
-  const granted = new Set(options.features ?? ['catalog.products.view'])
+  const granted = new Set(options.features ?? ['catalog.products.view', 'catalog.products.manage'])
   const env: RecordAssignmentEnvironment = {
     resolveCallerUserId: jest.fn(async () => ME),
     loadRecord: jest.fn(async (_entityId: string, recordId: string) => (recordId === RECORD || recordId === HIDDEN_RECORD ? { organizationId: ORG } : null)),
@@ -207,7 +207,7 @@ beforeEach(() => {
 })
 
 describe('record assignment commands', () => {
-  it('lets a reader assign themselves without the manage feature and notifies through the created event', async () => {
+  it('lets a writer assign themselves without the assignment manage feature and notifies through the created event', async () => {
     const store = setup()
     const result = await store.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME }, store.ctx)
     expect(result).toMatchObject({ changed: true, userId: ME, relation: 'assignee', displacedIds: [] })
@@ -287,8 +287,16 @@ describe('record assignment commands', () => {
   })
 
   it('rejects a claim by a reader without the write feature', async () => {
-    const reader = setup({ writable: false })
+    const reader = setup({ writable: false, features: ['catalog.products.view'] })
     const error = await rejection(reader.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME, relation: 'owner' }, reader.ctx))
+    expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied })
+    expect(reader.live()).toEqual([])
+  })
+
+  it.each(['assignee', 'owner'] as const)('rejects a self-%s by a reader without the write feature even when the write rule is open', async (relation) => {
+    const reader = setup({ writable: true, features: ['catalog.products.view'] })
+    const error = await rejection(reader.assign.execute({ entityId: PRODUCT, recordId: RECORD, userId: ME, relation }, reader.ctx))
+    expect(error.status).toBe(403)
     expect(error.body).toMatchObject({ code: ACCESS_SCOPE_ASSIGNMENT_ERROR_CODES.writeDenied })
     expect(reader.live()).toEqual([])
   })
