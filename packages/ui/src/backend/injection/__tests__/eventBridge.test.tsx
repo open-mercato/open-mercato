@@ -66,6 +66,19 @@ describe('useEventBridge connection lifecycle', () => {
     unmount()
   })
 
+  it('prefixes the SSE endpoint with NEXT_PUBLIC_OM_BASE_PATH when configured', () => {
+    const prev = process.env.NEXT_PUBLIC_OM_BASE_PATH
+    process.env.NEXT_PUBLIC_OM_BASE_PATH = '/app'
+    try {
+      const { unmount } = renderHook(() => useEventBridge())
+      expect(EventSourceMock.instances[0]?.url).toBe('/app/api/events/stream')
+      unmount()
+    } finally {
+      if (prev === undefined) delete process.env.NEXT_PUBLIC_OM_BASE_PATH
+      else process.env.NEXT_PUBLIC_OM_BASE_PATH = prev
+    }
+  })
+
   it('releases the connection while hidden and reconnects when visible', () => {
     const { unmount } = renderHook(() => useEventBridge())
     const source = EventSourceMock.instances[0]
@@ -127,6 +140,19 @@ describe('useEventBridge connection lifecycle', () => {
     expect(source.close).not.toHaveBeenCalled()
     expect(EventSourceMock.instances).toHaveLength(1)
     unmount()
+  })
+
+  it('prefixes the SSE endpoint with NEXT_PUBLIC_OM_BASE_PATH when configured', () => {
+    const prev = process.env.NEXT_PUBLIC_OM_BASE_PATH
+    process.env.NEXT_PUBLIC_OM_BASE_PATH = '/app'
+    try {
+      const { unmount } = renderHook(() => useEventBridge())
+      expect(EventSourceMock.instances[0]?.url).toBe('/app/api/events/stream')
+      unmount()
+    } finally {
+      if (prev === undefined) delete process.env.NEXT_PUBLIC_OM_BASE_PATH
+      else process.env.NEXT_PUBLIC_OM_BASE_PATH = prev
+    }
   })
 
   it('retries with backoff on initial 503 error and emits reconnect signal after recovering from an established stream drop', () => {

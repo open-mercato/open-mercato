@@ -178,6 +178,34 @@ describe('diffSuiteRuns', () => {
     expect(regression.passScoreDelta).toBe(-0.25)
   })
 
+  it('flags a regressed gate judge assertion only when head.summary.judgeMayGate is true', () => {
+    const baseTrial = caseRun({ evalCaseId: 'c-regress', status: 'passed', suiteRunId: 'j-base' })
+    const headTrial = caseRun({ evalCaseId: 'c-regress', status: 'failed', suiteRunId: 'j-head' })
+    const jBase: ComparisonSide = {
+      suite: { caseRuns: [baseTrial], results: [result(baseTrial, 'judge', true, 'gate')] },
+      summary: { ...summary('j-base', 1, 'sha256:aaa', ['v1']), judgeMayGate: true },
+    }
+    const jHeadGated: ComparisonSide = {
+      suite: { caseRuns: [headTrial], results: [result(headTrial, 'judge', false, 'gate')] },
+      summary: { ...summary('j-head', 0, 'sha256:aaa', ['v2']), judgeMayGate: true },
+    }
+    const jHeadWarnOnly: ComparisonSide = {
+      ...jHeadGated,
+      summary: { ...jHeadGated.summary, judgeMayGate: false },
+    }
+
+    expect(diffSuiteRuns(jBase, jHeadGated, assertions, labels).assertions.find((entry) => entry.key === 'judge')).toMatchObject({
+      judge: true,
+      severity: 'gate',
+      regressed: true,
+    })
+    expect(diffSuiteRuns(jBase, jHeadWarnOnly, assertions, labels).assertions.find((entry) => entry.key === 'judge')).toMatchObject({
+      judge: true,
+      severity: 'gate',
+      regressed: false,
+    })
+  })
+
   it('reports whether both runs used the same frozen dataset', () => {
     expect(comparison.sameDataset).toBe(true)
     const other = { ...head, summary: { ...head.summary, manifestHash: 'sha256:bbb' } }

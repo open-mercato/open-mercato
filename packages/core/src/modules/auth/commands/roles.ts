@@ -1,5 +1,12 @@
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScope,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
@@ -192,6 +199,11 @@ export const roleCrudIndexer: CrudIndexerConfig = {
 const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
   id: 'auth.roles.create',
   atomicReplay: true,
+  replayAuthorization: {
+    features: ['auth.roles.manage'],
+    tenantWide: true,
+    resolveScope: resolveRoleReplayScope,
+  },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('create', params),
   async execute(rawInput, ctx) {
@@ -394,6 +406,11 @@ const createRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
 const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
   id: 'auth.roles.update',
   atomicReplay: true,
+  replayAuthorization: {
+    features: ['auth.roles.manage'],
+    tenantWide: true,
+    resolveScope: resolveRoleReplayScope,
+  },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('update', params),
   async prepare(rawInput, ctx) {
@@ -665,6 +682,11 @@ const updateRoleCommand: CommandHandler<Record<string, unknown>, Role> = {
 const deleteRoleCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, Role> = {
   id: 'auth.roles.delete',
   atomicReplay: true,
+  replayAuthorization: {
+    features: ['auth.roles.manage'],
+    tenantWide: true,
+    resolveScope: resolveRoleReplayScope,
+  },
   stabilizeReplay: stabilizeRoleReplay,
   authorizeReplay: (params) => authorizeRoleReplay('delete', params),
   async prepare(input, ctx) {
@@ -888,6 +910,59 @@ function deriveRoleUpdateReplayInput(
   return input
 }
 
+function resolveOptionalRoleEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof (explicitEm as Partial<EntityManager>).findOne === 'function') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  return tryResolve<EntityManager>(ctx.container, 'em') ?? null
+}
+
+async function resolveRoleReplayScope(params: {
+  operation: CommandReplayOperation
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: unknown
+}): Promise<CommandReplayScope> {
+  const { operation, ctx, logEntry, em } = params
+  const undoPayload = extractUndoPayload<RoleUndoPayload>(logEntry)
+  const before = undoPayload?.before ?? null
+  const after = undoPayload?.after ?? null
+  const roleId = logEntry.resourceId ?? before?.id ?? after?.id ?? null
+  const resolvedEm = resolveOptionalRoleEm(ctx, em)
+  const liveRole = resolvedEm && roleId
+    ? await findOneWithDecryption(
+        resolvedEm,
+        Role,
+        { id: roleId },
+        {},
+        { tenantId: null, organizationId: null },
+      )
+    : null
+  const liveTenantId = normalizeTenantId(liveRole?.tenantId)
+  const beforeTenantId = normalizeTenantId(before?.tenantId)
+  const afterTenantId = normalizeTenantId(after?.tenantId)
+  const logTenantId = normalizeTenantId(logEntry.tenantId)
+  const isCrossTenantRedoMove = operation === 'redo'
+    && beforeTenantId !== null
+    && afterTenantId !== null
+    && beforeTenantId !== afterTenantId
+    && liveTenantId === beforeTenantId
+    && logTenantId === afterTenantId
+  const targetTenantId = (isCrossTenantRedoMove ? afterTenantId : liveTenantId)
+    ?? afterTenantId
+    ?? beforeTenantId
+    ?? logTenantId
+    ?? normalizeTenantId(ctx.auth?.tenantId)
+    ?? null
+  return {
+    tenantId: targetTenantId,
+    organizationId: null,
+    tenantWide: true,
+  }
+}
+
+
 async function authorizeRoleReplay(
   commandKind: RoleReplayCommandKind,
   params: CommandReplayAuthorizationArgs<unknown>,
@@ -912,7 +987,7 @@ async function authorizeRoleReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
   if (rbacService && currentRole) {
@@ -990,7 +1065,13 @@ async function authorizeRoleReplay(
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
     })
-    if (!actorAcl.isSuperAdmin) assertRoleTenantInScope(ctx.auth?.tenantId ?? null, desiredState.tenantId)
+    if (!actorAcl.isSuperAdmin) {
+      const actorTenantId = normalizeTenantId(ctx.auth?.tenantId ?? null) ?? null
+      const desiredTenantId = normalizeTenantId(desiredState.tenantId) ?? null
+      if (!actorTenantId || !desiredTenantId || actorTenantId !== desiredTenantId) {
+        throw new CrudHttpError(404, { error: 'Role not found' })
+      }
+    }
   }
   const restoresAcls = Boolean(
     desiredState

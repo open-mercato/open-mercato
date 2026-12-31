@@ -111,6 +111,10 @@ const POLYMORPHIC_PARENT_READERS = new Map([
   ['sales:sales_note', 'attachmentParentFeature.sales'],
 ])
 
+export function isPolymorphicAttachmentParentEntity(entityId: string): boolean {
+  return POLYMORPHIC_PARENT_READERS.has(entityId.trim())
+}
+
 function parentFeatureKey(entityId: string, scope: ParentScope, recordId: string, action: AttachmentParentEntityAction) {
   return JSON.stringify([entityId, scope.tenantId, scope.organizationId, recordId, action])
 }

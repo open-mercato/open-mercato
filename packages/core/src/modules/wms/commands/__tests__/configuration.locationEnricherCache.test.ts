@@ -67,6 +67,7 @@ function createHarness(initialType: string) {
   const services: Record<string, unknown> = {
     em: { fork: () => em },
     cache,
+    dataEngine: { markOrmEntityChange: () => undefined },
     rbacService: { userHasAllFeatures: async () => true },
   }
   const container: Resolver = {
