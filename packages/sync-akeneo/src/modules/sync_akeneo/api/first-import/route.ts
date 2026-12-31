@@ -11,6 +11,7 @@ import {
   AKENEO_FIRST_IMPORT_QUEUE,
   getAkeneoFirstImportStatus,
 } from '../../lib/first-import'
+import { resolveAkeneoRouteOrganizationId } from '../../lib/request-scope'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['data_sync.configure'] },
@@ -30,18 +31,23 @@ export const openApi = {
 
 export async function GET(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   const container = await createRequestContainer()
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
+
   const syncRunService = container.resolve('dataSyncRunService') as SyncRunService
+  const scope = {
+    organizationId,
+    tenantId: auth.tenantId,
+  }
   const status = await getAkeneoFirstImportStatus({
     container,
-    scope: {
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-    },
+    scope,
   })
   const completedProductRuns = await syncRunService.listRuns(
     {
@@ -52,10 +58,7 @@ export async function GET(req: Request) {
       page: 1,
       pageSize: 1,
     },
-    {
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-    },
+    scope,
   )
 
   return NextResponse.json({
@@ -67,15 +70,22 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId || !auth.orgId) {
+  if (!auth?.tenantId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const em = container.resolve('em') as EntityManager
   const progressService = container.resolve('progressService') as ProgressService
+=======
+  const orgResolution = await resolveAkeneoRouteOrganizationId({ container, auth, request: req })
+  if (!orgResolution.ok) return orgResolution.response
+  const { organizationId } = orgResolution
+
+>>>>>>> d05882c4c8 (fix(sync_akeneo): require catalog.products.manage and authorized org scope (#13900) (#14205))
   const scope = {
-    organizationId: auth.orgId,
+    organizationId,
     tenantId: auth.tenantId,
     userId: auth.sub,
   }
