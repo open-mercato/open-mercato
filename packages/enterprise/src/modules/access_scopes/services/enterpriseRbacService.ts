@@ -1244,10 +1244,12 @@ export class EnterpriseRbacService extends RbacService {
       transactionEm,
       scope.includeDeletedOrganization === true,
     )
+    // Only the EntityManager variant of the OSS check passes `includeDeletedOrganization` on to the key owner.
+    const ossCheckEm = transactionEm ?? (scope.includeDeletedOrganization ? this.accessScopeEm.fork() : undefined)
     const keyAllowed = roleCtx
       ? this.authorizeWithGrants(roleCtx, required, evaluatedOrgId, scope.tenantWide === true)
-      : transactionEm
-        ? await super.userHasAllFeaturesWithEntityManager(transactionEm, principalId, required, scope)
+      : ossCheckEm
+        ? await super.userHasAllFeaturesWithEntityManager(ossCheckEm, principalId, required, scope)
         : await super.userHasAllFeatures(principalId, required, scope)
     if (!keyAllowed) return false
     if (!keyCtx.bound || !keyCtx.ownerId) return true
@@ -1262,7 +1264,7 @@ export class EnterpriseRbacService extends RbacService {
     if (!ownerAllowed) return false
     if (evaluatedOrgId !== null || scope.tenantWide) return true
     // Without a selected company both sides pass on their own; the key is usable only where they overlap.
-    const access = await this.resolveApiKeyFeatureOrganizationAccess(principalId, required, { tenantId: keyCtx.tenantId }, transactionEm)
+    const access = await this.apiKeyOrganizationAccess(principalId, keyCtx, roleCtx, required, transactionEm, scope.includeDeletedOrganization === true)
     if (access.unrestricted) return true
     const candidates = await this.loadTenantOrganizationCandidates(
       keyCtx.tenantId,
@@ -1283,9 +1285,26 @@ export class EnterpriseRbacService extends RbacService {
     const keyCtx = await this.resolveApiKeyContext(principalId, input.tenantId, transactionEm)
     if (keyCtx.status === 'invalid') return deny
     const roleCtx = await this.loadApiKeyRoleGrantContext(keyCtx, transactionEm)
+    return this.apiKeyOrganizationAccess(principalId, keyCtx, roleCtx, required, transactionEm)
+  }
+
+  private async apiKeyOrganizationAccess(
+    principalId: string,
+    keyCtx: Extract<ResolvedApiKeyContext, { status: 'valid' }>,
+    roleCtx: GrantContext | null,
+    required: readonly string[],
+    transactionEm?: EntityManager,
+    includeDeletedOrganization = false,
+  ): Promise<FeatureOrganizationAccess> {
+    const input = { tenantId: keyCtx.tenantId }
+    // The OSS resolver of a delegated key also intersects its owner, without deleted companies. When those
+    // count, the key side is resolved from its own role ACLs instead.
+    const keyRoleCtx = roleCtx ?? (includeDeletedOrganization && keyCtx.bound
+      ? await this.loadApiKeyRoleGrantContext(keyCtx, transactionEm, true, true)
+      : null)
     let keyAccess: FeatureOrganizationAccess
-    if (roleCtx) {
-      keyAccess = await this.featureOrganizationAccessFromContext(roleCtx, required, false)
+    if (keyRoleCtx) {
+      keyAccess = await this.featureOrganizationAccessFromContext(keyRoleCtx, required, false)
     } else {
       keyAccess = transactionEm
         ? await super.resolveFeatureOrganizationAccessWithEntityManager(transactionEm, principalId, required, input)
@@ -1293,9 +1312,14 @@ export class EnterpriseRbacService extends RbacService {
     }
     keyAccess = clampFeatureOrganizationAccessToOrg(keyAccess, keyCtx.keyOrganizationId)
     if (!keyCtx.bound || !keyCtx.ownerId) return keyAccess
-    const ownerAccess = transactionEm
-      ? await this.resolveFeatureOrganizationAccessWithEntityManager(transactionEm, keyCtx.ownerId, required, { tenantId: keyCtx.tenantId })
-      : await this.resolveFeatureOrganizationAccess(keyCtx.ownerId, required, { tenantId: keyCtx.tenantId })
+    const ownerCtx = includeDeletedOrganization
+      ? await this.loadGrantContext(keyCtx.ownerId, keyCtx.tenantId, transactionEm, { includeDeletedOrganization })
+      : null
+    const ownerAccess = ownerCtx
+      ? await this.featureOrganizationAccessFromContext(ownerCtx, required, false)
+      : transactionEm
+        ? await this.resolveFeatureOrganizationAccessWithEntityManager(transactionEm, keyCtx.ownerId, required, input)
+        : await this.resolveFeatureOrganizationAccess(keyCtx.ownerId, required, input)
     return intersectFeatureOrganizationAccess(keyAccess, ownerAccess)
   }
 
@@ -1439,10 +1463,11 @@ export class EnterpriseRbacService extends RbacService {
     keyCtx: Extract<ResolvedApiKeyContext, { status: 'valid' }>,
     transactionEm?: EntityManager,
     includeDeletedOrganization = false,
+    allowWithoutGrants = false,
   ): Promise<GrantContext | null> {
     return runOnPrimary(() =>
       runWithSealedReadsKept(
-        () => this.loadApiKeyRoleGrantContextOnPrimary(keyCtx, transactionEm, includeDeletedOrganization),
+        () => this.loadApiKeyRoleGrantContextOnPrimary(keyCtx, transactionEm, includeDeletedOrganization, allowWithoutGrants),
         { driverOutage: true },
       ),
     )
@@ -1452,6 +1477,7 @@ export class EnterpriseRbacService extends RbacService {
     keyCtx: Extract<ResolvedApiKeyContext, { status: 'valid' }>,
     transactionEm?: EntityManager,
     includeDeletedOrganization = false,
+    allowWithoutGrants = false,
   ): Promise<GrantContext | null> {
     if (!keyCtx.roleIds.length) return null
     const em = transactionEm ?? this.accessScopeEm.fork()
@@ -1461,7 +1487,7 @@ export class EnterpriseRbacService extends RbacService {
       subjectKind: 'role',
       subjectId: { $in: keyCtx.roleIds },
     })
-    if (!grantRows.length) return null
+    if (!grantRows.length && !allowWithoutGrants) return null
 
     const roleAclRows = await em.find(
       RoleAcl,
@@ -1492,9 +1518,9 @@ export class EnterpriseRbacService extends RbacService {
         restrictions: row.restrictions && typeof row.restrictions === 'object' ? { ...row.restrictions } : {},
       })),
     }
-    if (!hasApplicableGrantRows(assemblyInput)) return null
+    if (!allowWithoutGrants && !hasApplicableGrantRows(assemblyInput)) return null
     const grants = assembleResolvedGrants(assemblyInput)
-    if (!keyCtx.keyOrganizationId && hasUnrestrictedSuperAdminGrant(grants)) return null
+    if (!allowWithoutGrants && !keyCtx.keyOrganizationId && hasUnrestrictedSuperAdminGrant(grants)) return null
 
     const organizationList = await this.loadTenantOrganizationCandidates(
       keyCtx.tenantId,

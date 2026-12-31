@@ -1,7 +1,9 @@
 /** @jest-environment node */
 
-import { describe, expect, it } from '@jest/globals'
+import { describe, expect, it, jest } from '@jest/globals'
 import { createCacheService, createMemoryStrategy, runWithCacheTenant } from '@open-mercato/cache'
+import { ApiKey } from '@open-mercato/core/modules/api_keys/data/entities'
+import { AccessScopeGrant } from '../data/entities'
 import { EnterpriseRbacService } from '../services/enterpriseRbacService'
 import {
   assignment,
@@ -343,6 +345,39 @@ describe('EnterpriseRbacService API keys whose roles and owner reach different c
     const { service } = buildService(data)
     expect(await service.userHasAllFeatures('api_key:key-1', [FEATURE], anyCompany)).toBe(expected)
     expect(await service.userHasAllFeaturesWithEntityManager(createEm(data), 'api_key:key-1', [FEATURE], anyCompany)).toBe(expected)
+  })
+
+  const roleGrant = (roleId: string, organizationId: string) => grant({
+    subjectKind: 'role', subjectId: roleId, organizationIds: [organizationId], includeDescendants: true, replacesGeneral: true,
+  })
+  it.each([
+    ['both sides have scoped grants', dataset(null, null), [roleGrant('r-key', ORG_B), roleGrant('r-owner', ORG_B)]],
+    ['only the key roles have scoped grants', dataset([ORG_DELETED], null), [roleGrant('r-key', ORG_B)]],
+    ['only the owner has scoped grants', dataset(null, [ORG_DELETED]), [roleGrant('r-owner', ORG_B)]],
+  ])('counts a shared deleted company only when asked to (%s)', async (_label, base, grants) => {
+    const data = {
+      ...base,
+      grants,
+      organizations: [
+        ...organizations.filter((organization) => organization.id !== ORG_B),
+        { id: ORG_B, tenant: TENANT, ancestorIds: [], deletedAt: new Date() },
+        { id: ORG_DELETED, tenant: TENANT, ancestorIds: [ORG_B], deletedAt: new Date() },
+      ],
+    }
+    const { service } = buildService(data)
+    expect(await service.userHasAllFeatures('api_key:key-1', [FEATURE], anyCompany)).toBe(false)
+    expect(await service.userHasAllFeatures('api_key:key-1', [FEATURE], { ...anyCompany, includeDeletedOrganization: true })).toBe(true)
+    expect(await service.userHasAllFeaturesWithEntityManager(createEm(data), 'api_key:key-1', [FEATURE], { ...anyCompany, includeDeletedOrganization: true })).toBe(true)
+  })
+
+  it('loads the key and its role grants once per check', async () => {
+    const data = dataset([ORG_A], null)
+    const em = createEm(data)
+    const findOne = jest.spyOn(em, 'findOne')
+    const find = jest.spyOn(em, 'find')
+    expect(await buildService(data).service.userHasAllFeaturesWithEntityManager(em, 'api_key:key-1', [FEATURE], anyCompany)).toBe(true)
+    expect(findOne.mock.calls.filter(([entity]) => entity === (ApiKey as never))).toHaveLength(1)
+    expect(find.mock.calls.filter(([entity, where]) => entity === (AccessScopeGrant as never) && (where as { subjectKind?: string }).subjectKind === 'role')).toHaveLength(1)
   })
 })
 

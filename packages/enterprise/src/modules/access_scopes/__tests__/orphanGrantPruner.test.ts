@@ -195,20 +195,39 @@ describe('orphan grant subscribers', () => {
   it.each([
     ['user', createUserDeleteGrantRestoreInterceptor, USER_DELETE_GRANT_IDS_LOG_KEY, 'user-1', 'auth.users.delete'],
     ['role', createRoleDeleteGrantRestoreInterceptor, ROLE_DELETE_GRANT_IDS_LOG_KEY, 'role-1', 'auth.roles.delete'],
-  ] as const)('restores the grants before the undo of a %s deletion and blocks the undo when that fails', async (_kind, createInterceptor, logKey, subjectId, commandId) => {
+  ] as const)('restores the grants of a deleted %s inside the undo transaction and invalidates caches only after it', async (_kind, createInterceptor, logKey, subjectId, commandId) => {
     const rows = [assignmentRow('g1', 'user-1', 'role-1'), assignmentRow('g2', 'user-1', 'role-1')]
     rows.forEach((entry) => { entry.deletedAt = new Date() })
-    const em = createEm(rows)
-    const container = { resolve: (name: string) => (name === 'em' ? em : undefined) }
-    const undoContext = { input: { id: subjectId }, logEntry: { resourceId: subjectId, tenantId: 'tenant-1', contextJson: { [logKey]: ['g1'] } } } as never
+    let inTransaction = false
+    const em = { ...createEm(rows), isInTransaction: () => inTransaction, fork: jest.fn(() => em) }
+    const rbacService = {
+      invalidateAccessScopeCache: jest.fn(async () => undefined),
+      invalidateUserCache: jest.fn(async () => undefined),
+      invalidateTenantCache: jest.fn(async () => undefined),
+    }
+    const container = { resolve: (name: string) => (name === 'em' ? em : name === 'rbacService' ? rbacService : undefined) }
+    const logEntry = { resourceId: subjectId, tenantId: 'tenant-1', contextJson: { [logKey]: ['g1'] } }
+    const undoContext = { input: { id: subjectId }, logEntry } as never
     const context = { commandId, container, auth: { sub: 'admin-1', tenantId: 'tenant-1' } } as never
     const interceptor = createInterceptor()
 
+    await expect(interceptor.beforeUndo!(undoContext, context)).rejects.toThrow('inside the undo transaction')
+    inTransaction = true
+    await expect(interceptor.beforeUndo!({ input: {}, logEntry: { ...logEntry, resourceId: null } } as never, context)).rejects.toThrow('undo context is incomplete')
+    await expect(interceptor.beforeUndo!({ input: { id: subjectId }, logEntry: { ...logEntry, tenantId: null } } as never, { ...(context as object), auth: null } as never)).rejects.toThrow('undo context is incomplete')
+    await expect(interceptor.beforeUndo!(undoContext, { ...(context as object), container: { resolve: () => undefined } } as never)).rejects.toThrow('undo context is incomplete')
     em.nativeUpdate.mockRejectedValueOnce(new Error('database unavailable'))
     await expect(interceptor.beforeUndo!(undoContext, context)).rejects.toThrow('database unavailable')
+    expect(rows.every((entry) => entry.deletedAt !== null)).toBe(true)
 
     await interceptor.beforeUndo!(undoContext, context)
     expect(rows.map((entry) => entry.deletedAt === null)).toEqual([true, false])
+    expect(em.fork).not.toHaveBeenCalled()
+    expect(rbacService.invalidateAccessScopeCache).not.toHaveBeenCalled()
+
+    inTransaction = false
+    await interceptor.afterUndo!(undoContext, context)
+    expect(rbacService.invalidateAccessScopeCache).toHaveBeenCalledTimes(1)
   })
 
   it('M11 & M12: skips reporting-line prune for live restored users and resolves cross-tenant user delete target/tenant', async () => {

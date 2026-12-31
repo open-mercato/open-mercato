@@ -221,38 +221,73 @@ function readStringArray(value: unknown): string[] {
   return Array.from(new Set(value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)))
 }
 
+type LoggedGrantRestore = { em: EntityManager; tenantId: string; subjectId: string; grantIds: string[] }
+
+function readLoggedGrantRestore(
+  kind: 'user' | 'role',
+  undoContext: CommandInterceptorUndoContext,
+  context: CommandInterceptorContext,
+): LoggedGrantRestore | null {
+  const logContext = readRecord(readRecord(undoContext.logEntry)?.contextJson)
+  const grantIds = readStringArray(logContext?.[kind === 'user' ? USER_DELETE_GRANT_IDS_LOG_KEY : ROLE_DELETE_GRANT_IDS_LOG_KEY])
+  if (grantIds.length === 0) return null
+  const subjectId = readDeleteTargetId(undoContext.input, undoContext.logEntry)
+  const tenantId = readUndoTenantId(context, undoContext.logEntry)
+  const em = tryResolve<EntityManager>(context.container, 'em')
+  if (!subjectId || !tenantId || !em) {
+    throw new Error(`[internal] access_scopes cannot restore the grants of a deleted ${kind}: undo context is incomplete`)
+  }
+  return { em, tenantId, subjectId, grantIds }
+}
+
+async function restoreGrantRows(kind: 'user' | 'role', em: EntityManager, input: LoggedGrantRestore): Promise<void> {
+  const subjectFilter = kind === 'user'
+    ? { subjectKind: { $in: ['user', 'role_assignment'] }, subjectId: input.subjectId }
+    : {
+      $or: [
+        { subjectKind: 'role', subjectId: input.subjectId },
+        { subjectKind: 'role_assignment', roleId: input.subjectId },
+      ],
+    }
+  await em.nativeUpdate(
+    AccessScopeGrant,
+    { tenantId: input.tenantId, id: { $in: input.grantIds }, deletedAt: { $ne: null }, ...subjectFilter } as FilterQuery<AccessScopeGrant>,
+    { deletedAt: null, updatedAt: new Date() },
+  )
+}
+
 /**
- * Restores the grants recorded when a user or role was deleted. Runs before the undo, so a failed restore
- * blocks it instead of returning the subject without its limits (grants of a subject that is still deleted
- * confer nothing), and again after it, in case the deletion event pruned them in between.
+ * Restores the logged grants in the transaction of the undo, so the subject never returns without its limits
+ * and a refused or failed undo leaves the grants deleted. The user and role delete commands replay atomically
+ * on the request EntityManager; it is deliberately not forked, because a fork would write outside that
+ * transaction. Caches are invalidated only after the commit, by `finishLoggedGrantRestore`.
  */
-async function restoreLoggedGrants(
+async function restoreLoggedGrantsInUndo(
   kind: 'user' | 'role',
   undoContext: CommandInterceptorUndoContext,
   context: CommandInterceptorContext,
 ): Promise<void> {
-  const logContext = readRecord(readRecord(undoContext.logEntry)?.contextJson)
-  const grantIds = readStringArray(logContext?.[kind === 'user' ? USER_DELETE_GRANT_IDS_LOG_KEY : ROLE_DELETE_GRANT_IDS_LOG_KEY])
-  if (grantIds.length === 0) return
-  const subjectId = readDeleteTargetId(undoContext.input, undoContext.logEntry)
-  const tenantId = readUndoTenantId(context, undoContext.logEntry)
-  if (!subjectId || !tenantId) return
-  const baseEm = tryResolve<EntityManager>(context.container, 'em')
-  if (!baseEm) return
-  const subjectFilter = kind === 'user'
-    ? { subjectKind: { $in: ['user', 'role_assignment'] }, subjectId }
-    : {
-      $or: [
-        { subjectKind: 'role', subjectId },
-        { subjectKind: 'role_assignment', roleId: subjectId },
-      ],
-    }
-  const restored = await baseEm.fork().nativeUpdate(
-    AccessScopeGrant,
-    { tenantId, id: { $in: grantIds }, deletedAt: { $ne: null }, ...subjectFilter } as FilterQuery<AccessScopeGrant>,
-    { deletedAt: null, updatedAt: new Date() },
-  )
-  if (restored > 0) await invalidateGrantCaches(context.container, { tenantId, userId: kind === 'user' ? subjectId : null })
+  const restore = readLoggedGrantRestore(kind, undoContext, context)
+  if (!restore) return
+  if (!restore.em.isInTransaction()) {
+    throw new Error(`[internal] access_scopes must restore the grants of a deleted ${kind} inside the undo transaction`)
+  }
+  await restoreGrantRows(kind, restore.em, restore)
+}
+
+/** After the commit: restores grants that a late deletion event pruned while the undo ran, then invalidates caches. */
+async function finishLoggedGrantRestore(
+  kind: 'user' | 'role',
+  undoContext: CommandInterceptorUndoContext,
+  context: CommandInterceptorContext,
+): Promise<void> {
+  const restore = readLoggedGrantRestore(kind, undoContext, context)
+  if (!restore) return
+  try {
+    await restoreGrantRows(kind, restore.em.fork(), restore)
+  } finally {
+    await invalidateGrantCaches(context.container, { tenantId: restore.tenantId, userId: kind === 'user' ? restore.subjectId : null })
+  }
 }
 
 async function restoreUserReportingLines(
@@ -361,10 +396,10 @@ export function createUserDeleteGrantRestoreInterceptor(): CommandInterceptor {
       }
     },
     async beforeUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
-      await restoreLoggedGrants('user', undoContext, context)
+      await restoreLoggedGrantsInUndo('user', undoContext, context)
     },
     async afterUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
-      await restoreLoggedGrants('user', undoContext, context)
+      await finishLoggedGrantRestore('user', undoContext, context)
       const log = readRecord(undoContext.logEntry)
       const logContext = readRecord(log?.contextJson)
       const reportingLineIds = readStringArray(logContext?.[USER_DELETE_REPORTING_LINE_IDS_LOG_KEY])
@@ -428,10 +463,10 @@ export function createRoleDeleteGrantRestoreInterceptor(): CommandInterceptor {
       }
     },
     async beforeUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
-      await restoreLoggedGrants('role', undoContext, context)
+      await restoreLoggedGrantsInUndo('role', undoContext, context)
     },
     async afterUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
-      await restoreLoggedGrants('role', undoContext, context)
+      await finishLoggedGrantRestore('role', undoContext, context)
     },
   }
 }

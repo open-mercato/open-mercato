@@ -394,7 +394,7 @@ All tables live in the enterprise module, with `tenant_id`, `created_at`, `updat
 - `restrictions` jsonb default `{}`.
 - `source` text default `manual`; `note` text null.
 - Indexes: `(tenant_id, subject_kind, subject_id, role_id) where deleted_at is null`.
-- Orphan handling: resolution joins the live `user_roles` / `roles` / `users` rows, so a grant whose subject is gone is ignored. A subscriber on the auth user and role deletion events soft-deletes only the grants of the deleted user or role, and undoing the deletion restores them first (a failed restore blocks the undo). A role assignment grant whose `user_roles` link was removed is kept: it confers nothing without the link and applies again when the role returns.
+- Orphan handling: resolution joins the live `user_roles` / `roles` / `users` rows, so a grant whose subject is gone is ignored. A subscriber on the auth user and role deletion events soft-deletes only the grants of the deleted user or role, and undoing the deletion restores them in the same transaction (a failed restore blocks the undo, and a refused undo leaves them deleted). A role assignment grant whose `user_roles` link was removed is kept: it confers nothing without the link and applies again when the role returns.
 
 ### `access_scope_dimensions` (admin-defined)
 - `id`, `tenant_id`, `code` (`custom.*`, unique per tenant), `label`, `value_source` (`dictionary` | `text`), `dictionary_id` null, `multi_value` bool.

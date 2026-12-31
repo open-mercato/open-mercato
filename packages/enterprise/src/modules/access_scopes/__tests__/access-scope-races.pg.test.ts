@@ -11,7 +11,8 @@ import { MikroORM } from '@mikro-orm/postgresql'
 import { ReflectMetadataProvider } from '@mikro-orm/decorators/legacy'
 import { asValue, createContainer } from 'awilix'
 import { ACCESS_SCOPE_QUERY_HOOK_DI_KEY, type AccessSubject, type RowAccessTerm } from '@open-mercato/shared/lib/access'
-import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { CommandBus, registerCommand, unregisterCommand, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { registerCommandInterceptors } from '@open-mercato/shared/lib/commands/command-interceptor-store'
 import * as authEntities from '@open-mercato/core/modules/auth/data/entities'
 import * as customerEntities from '@open-mercato/core/modules/customers/data/entities'
 import * as directoryEntities from '@open-mercato/core/modules/directory/data/entities'
@@ -21,6 +22,12 @@ import { defaultSnapshotAccessible } from '../lib/recordInterceptors'
 import { registerAccessScopeDeclarationEntries } from '../lib/registry'
 import { deleteGrantCommand } from '../commands/grants'
 import { createRecordAssignmentCommands } from '../commands/recordAssignments'
+import {
+  createRoleDeleteGrantRestoreInterceptor,
+  createUserDeleteGrantRestoreInterceptor,
+  ROLE_DELETE_GRANT_IDS_LOG_KEY,
+  USER_DELETE_GRANT_IDS_LOG_KEY,
+} from '../services/orphanGrantPruner'
 import type { RecordAssignmentEnvironment } from '../services/recordAssignments'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -122,6 +129,69 @@ maybe('access scopes on PostgreSQL', () => {
     const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected')
     expect(rejected?.reason).toMatchObject({ status: 403, body: { code: 'ACCESS_SCOPE_ESCALATION' } })
     await expect(orm.em.fork().count(accessScopeEntities.AccessScopeGrant, { subjectId: userId, deletedAt: null })).resolves.toBe(1)
+  })
+
+  it.each([
+    { kind: 'user', commandId: 'auth.users.delete', logKey: USER_DELETE_GRANT_IDS_LOG_KEY, createInterceptor: createUserDeleteGrantRestoreInterceptor },
+    { kind: 'role', commandId: 'auth.roles.delete', logKey: ROLE_DELETE_GRANT_IDS_LOG_KEY, createInterceptor: createRoleDeleteGrantRestoreInterceptor },
+  ] as const)('restores the grants of a deleted $kind only when its undo commits', async ({ kind, commandId, logKey, createInterceptor }) => {
+    const subjectId = randomUUID()
+    const grantId = randomUUID()
+    const grantTenantId = randomUUID()
+    const seedEm = orm.em.fork()
+    seedEm.create(accessScopeEntities.AccessScopeGrant, {
+      id: grantId, tenantId: grantTenantId, subjectKind: kind, subjectId, roleId: null, featurePatterns: ['customers.deals.view'],
+      organizationIds: [orgA], includeDescendants: false, replacesGeneral: false, restrictions: {}, source: 'manual', deletedAt: new Date(),
+    } as never)
+    await seedEm.flush()
+    const liveGrants = () => orm.em.fork().count(accessScopeEntities.AccessScopeGrant, { id: grantId, deletedAt: null })
+
+    let failAt: 'authorize' | 'claim' | 'undo' | null = null
+    const failWhen = (step: typeof failAt) => { if (failAt === step) throw new Error(`refused at ${step}`) }
+    const undo = jest.fn(async () => { failWhen('undo') })
+    registerCommand({
+      id: commandId,
+      atomicReplay: true,
+      authorizeReplay: async () => { failWhen('authorize') },
+      execute: async () => undefined,
+      undo,
+    } as never)
+    registerCommandInterceptors([{ moduleId: 'access_scopes', interceptors: [createInterceptor()] }])
+    const invalidateTenantCache = jest.fn(async () => undefined)
+    const invalidateUserCache = jest.fn(async () => undefined)
+    const run = () => {
+      const context = commandContext({
+        rbacService: { invalidateTenantCache, invalidateUserCache, getGrantedFeatures: async () => [] },
+        actionLogService: {
+          findByUndoToken: async () => ({
+            id: randomUUID(), commandId, commandPayload: { id: subjectId }, resourceId: subjectId, tenantId: grantTenantId, contextJson: { [logKey]: [grantId] },
+          }),
+          claimForUndo: async () => { failWhen('claim'); return true },
+          markUndone: async () => undefined,
+        },
+      })
+      context.container.register({
+        em: asValue(orm.em.fork()),
+        dataEngine: asValue({ markOrmEntityChange: () => undefined, flushOrmEntityChanges: async () => undefined }),
+      })
+      return new CommandBus().undo('undo-token', context)
+    }
+    try {
+      for (const step of ['authorize', 'claim', 'undo'] as const) {
+        failAt = step
+        await expect(run()).rejects.toThrow(`refused at ${step}`)
+        await expect(liveGrants()).resolves.toBe(0)
+      }
+      expect(invalidateTenantCache).not.toHaveBeenCalled()
+      expect(invalidateUserCache).not.toHaveBeenCalled()
+      failAt = null
+      await run()
+      await expect(liveGrants()).resolves.toBe(1)
+      expect(kind === 'user' ? invalidateUserCache : invalidateTenantCache).toHaveBeenCalledTimes(1)
+    } finally {
+      registerCommandInterceptors([])
+      unregisterCommand(commandId)
+    }
   })
 
   it('evaluates the caller row rules on the snapshot of a removed record', async () => {
