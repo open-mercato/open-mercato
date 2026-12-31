@@ -363,6 +363,118 @@ describe('H4, H5 & M7 — beforeUndo interceptors, parent write on child mutatio
     })
   })
 
+  it('allows field-writes undo when masked/hidden fields in snapshotBefore are unchanged from stored values', async () => {
+    const commands = new Map([
+      ['customers.deals.update', { ...defineCommandBinding({ entityId: DEAL_ENTITY, commandIds: ['customers.deals.update'] }), moduleId: 'access_scopes' }],
+    ])
+    const bindingsOf = () => ({
+      entityId: DEAL_ENTITY,
+      restrictions: [],
+      relationship: null,
+      parent: null,
+      fields: [{ ...defineFieldBinding({ entityId: DEAL_ENTITY, readFeature: 'customers.deals.view', fields: ['value_amount', 'cf:secret_note'] }), moduleId: 'access_scopes' }],
+    })
+    const beforeUndo = createFieldWriteBeforeUndo({
+      commands: () => commands,
+      bindingsOf,
+      resolveFieldAccess: async () => ({
+        governed: new Map([
+          ['value_amount', [{ field: 'value_amount', defaultAccess: 'masked', maskRule: null, revealFeatures: [], editFeatures: [], revealRequiresAction: false }]],
+          ['cf:secret_note', [{ field: 'cf:secret_note', defaultAccess: 'hidden', maskRule: null, revealFeatures: [], editFeatures: [], revealRequiresAction: false }]],
+        ]),
+        derived: new Set(),
+        cell: (field) => ({
+          level: field === 'value_amount' ? 'masked' : 'hidden',
+          policy: { field, defaultAccess: field === 'value_amount' ? 'masked' : 'hidden', maskRule: null, revealFeatures: [], editFeatures: [], revealRequiresAction: false },
+          reason: 'policy',
+        }),
+        canReveal: () => false,
+        canWrite: () => false,
+      }),
+      loadTargets: async () => new Map([[DEAL_ID, { organizationId: ORG_A, stored: { value_amount: 5000, 'cf:secret_note': 'classified' } }]]),
+    })
+
+    const result = await beforeUndo({
+      input: { id: DEAL_ID, title: 'New title' },
+      logEntry: {
+        resourceId: DEAL_ID,
+        snapshotBefore: {
+          deal: { id: DEAL_ID, title: 'Old title', valueAmount: '5000' },
+          custom: { secret_note: 'classified' },
+        },
+      },
+      undoToken: 'tok-unchanged',
+    }, {
+      commandId: 'customers.deals.update',
+      auth: { sub: USER, tenantId: TENANT, orgId: ORG_A },
+      selectedOrganizationId: ORG_A,
+      container: {} as AwilixContainer,
+    } as CommandInterceptorContext)
+
+    expect(result).toBeUndefined()
+  })
+
+  it('allows undoing the caller own physical delete when governed fields are masked or hidden, while still denying another caller', async () => {
+    const commands = new Map([
+      ['customers.deals.delete', { ...defineCommandBinding({ entityId: DEAL_ENTITY, commandIds: ['customers.deals.delete'], action: 'delete' }), moduleId: 'access_scopes' }],
+    ])
+    const bindingsOf = () => ({
+      entityId: DEAL_ENTITY,
+      restrictions: [],
+      relationship: null,
+      parent: null,
+      fields: [{ ...defineFieldBinding({ entityId: DEAL_ENTITY, readFeature: 'customers.deals.view', fields: ['value_amount'] }), moduleId: 'access_scopes' }],
+    })
+    const beforeUndo = createFieldWriteBeforeUndo({
+      commands: () => commands,
+      bindingsOf,
+      resolveFieldAccess: async () => ({
+        governed: new Map([['value_amount', [{ field: 'value_amount', defaultAccess: 'masked', maskRule: null, revealFeatures: [], editFeatures: [], revealRequiresAction: false }]]]),
+        derived: new Set(),
+        cell: () => ({ level: 'masked', policy: { field: 'value_amount', defaultAccess: 'masked', maskRule: null, revealFeatures: [], editFeatures: [], revealRequiresAction: false }, reason: 'policy' }),
+        canReveal: () => false,
+        canWrite: () => false,
+      }),
+      loadTargets: async () => new Map(),
+    })
+
+    const ownResult = await beforeUndo({
+      input: { id: DEAL_ID },
+      logEntry: {
+        resourceId: DEAL_ID,
+        actorUserId: USER,
+        snapshotBefore: { deal: { id: DEAL_ID, organizationId: ORG_A, valueAmount: 5000 } },
+      },
+      undoToken: 'tok-own-delete',
+    }, {
+      commandId: 'customers.deals.delete',
+      auth: { sub: USER, tenantId: TENANT, orgId: ORG_A },
+      selectedOrganizationId: ORG_A,
+      container: {} as AwilixContainer,
+    } as CommandInterceptorContext)
+    expect(ownResult).toBeUndefined()
+
+    const otherResult = await beforeUndo({
+      input: { id: DEAL_ID },
+      logEntry: {
+        resourceId: DEAL_ID,
+        actorUserId: '30000000-0000-4000-8000-000000000099',
+        snapshotBefore: { deal: { id: DEAL_ID, organizationId: ORG_A, valueAmount: 5000 } },
+      },
+      undoToken: 'tok-other-delete',
+    }, {
+      commandId: 'customers.deals.delete',
+      auth: { sub: USER, tenantId: TENANT, orgId: ORG_A },
+      selectedOrganizationId: ORG_A,
+      container: {} as AwilixContainer,
+    } as CommandInterceptorContext)
+    expect(otherResult).toMatchObject({
+      ok: false,
+      status: 403,
+      body: expect.objectContaining({ code: ACCESS_SCOPE_FIELD_READ_ONLY }),
+    })
+  })
+
   it('M7: answers 404 instead of 403 ACCESS_SCOPE_WRITE_DENIED when record is nonexistent/deleted/outside read orgs', async () => {
     const routes = [{ ...defineRoute({ entityId: DEAL_ENTITY, path: '/api/customers/deals/[id]', idParam: 'id' }), moduleId: 'access_scopes' }]
     const routeBefore = createDeclaredRouteBefore({

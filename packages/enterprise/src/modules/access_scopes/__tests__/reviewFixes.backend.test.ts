@@ -570,7 +570,7 @@ describe('M2 & M3: nested DealSnapshot undo guards & hard-deleted deal/comment u
       recordExists: async () => false,
     })
 
-    // Deal delete undo succeeds when in scope and checks owner with recordIds: []
+    // Deal delete undo succeeds when in scope without running owner reassignment check
     const dealUndoResult = await beforeUndo({
       input: { id: DEAL_ID },
       logEntry: {
@@ -585,7 +585,7 @@ describe('M2 & M3: nested DealSnapshot undo guards & hard-deleted deal/comment u
       container: {} as AwilixContainer,
     } as CommandInterceptorContext)
     expect(dealUndoResult).toBeUndefined()
-    expect(ownerChecker).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ recordIds: [] }))
+    expect(ownerChecker).not.toHaveBeenCalled()
 
     // Comment delete undo succeeds when caller can write parent deal
     const commentUndoResult = await beforeUndo({

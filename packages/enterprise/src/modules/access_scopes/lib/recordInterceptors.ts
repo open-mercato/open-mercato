@@ -41,6 +41,7 @@ import {
   defaultPlanShareCleanup,
   isShareCleanupPlan,
   readKeepSharesFlag,
+  restoreRecordShares,
   revokeManualShares,
   type ShareCleanupPlan,
   type ShareCleanupPlanner,
@@ -126,6 +127,7 @@ export type DeclaredCommandGuardDeps = {
 }
 
 export const SHARE_CLEANUP_METADATA_KEY = 'accessScopeShareCleanup'
+export const OWNER_TRANSFER_REVOKED_SHARE_IDS_LOG_KEY = 'accessScopeRevokedShareIds'
 
 export type CommandTarget =
   | { kind: 'none' }
@@ -841,7 +843,14 @@ export function createDeclaredCommandBefore(deps: DeclaredCommandGuardDeps = def
       }
     }
 
-    const metadata = shareCleanup ? { [SHARE_CLEANUP_METADATA_KEY]: shareCleanup } : undefined
+    const metadata = shareCleanup
+      ? {
+        [SHARE_CLEANUP_METADATA_KEY]: shareCleanup,
+        ...(shareCleanup.shareIds && shareCleanup.shareIds.length > 0
+          ? { logContext: { [OWNER_TRANSFER_REVOKED_SHARE_IDS_LOG_KEY]: shareCleanup.shareIds } }
+          : {}),
+      }
+      : undefined
     if (!modifiedInput && !metadata) return undefined
     return { ...(modifiedInput ? { modifiedInput } : {}), ...(metadata ? { metadata } : {}) }
   }
@@ -949,45 +958,44 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
         ?? readIdValue(beforeSnapshot?.organization_id)
         ?? readIdValue(afterSnapshot?.organizationId)
         ?? readIdValue(afterSnapshot?.organization_id)
-      const readableInDb = await canReadRecord(readGuard, entityId, targetId)
       let physicallyRemovedDelete = false
-      if (!readableInDb) {
-        if (originalAction === 'delete' && deps.recordExists) {
-          const existsInDb = await deps.recordExists(context.container, {
-            entityId,
-            recordId: targetId,
-            tenantId,
-          })
-          if (!existsInDb) {
-            if (!beforeSnapshot) throw await recordNotFound()
-            const snapshotTenantId = readIdValue(beforeSnapshot.tenantId) ?? readIdValue(beforeSnapshot.tenant_id)
-            if (snapshotTenantId && tenantId && snapshotTenantId !== tenantId) {
+      if (originalAction === 'delete' && deps.recordExists) {
+        const existsInDb = await deps.recordExists(context.container, {
+          entityId,
+          recordId: targetId,
+          tenantId,
+        })
+        if (!existsInDb) {
+          if (!beforeSnapshot) throw await recordNotFound()
+          const snapshotTenantId = readIdValue(beforeSnapshot.tenantId) ?? readIdValue(beforeSnapshot.tenant_id)
+          if (snapshotTenantId && tenantId && snapshotTenantId !== tenantId) {
+            throw await recordNotFound()
+          }
+          if (readSubject) {
+            const readScope = await deps.resolveScope(context.container, readSubject)
+            if (!isOrganizationAllowed(readScope?.organizations, snapshotOrgId)) {
               throw await recordNotFound()
             }
-            if (readSubject) {
-              const readScope = await deps.resolveScope(context.container, readSubject)
-              if (!isOrganizationAllowed(readScope?.organizations, snapshotOrgId)) {
-                throw await recordNotFound()
-              }
-              const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
-              if (!isOrganizationAllowed(readOrgs, snapshotOrgId)) {
-                throw await recordNotFound()
-              }
+            const readOrgs = await resolveFeatureOrganizationReach(context.container, readSubject, readFeatures, tenantId)
+            if (!isOrganizationAllowed(readOrgs, snapshotOrgId)) {
+              throw await recordNotFound()
             }
-            if (writeSubject) {
-              const writeScope = await deps.resolveScope(context.container, writeSubject)
-              if (!isOrganizationAllowed(writeScope?.organizations, snapshotOrgId)) {
-                throw await writeDenied()
-              }
-              const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
-              if (!isOrganizationAllowed(writeOrgs, snapshotOrgId)) {
-                throw await writeDenied()
-              }
-            }
-            physicallyRemovedDelete = true
           }
+          if (writeSubject) {
+            const writeScope = await deps.resolveScope(context.container, writeSubject)
+            if (!isOrganizationAllowed(writeScope?.organizations, snapshotOrgId)) {
+              throw await writeDenied()
+            }
+            const writeOrgs = await resolveFeatureOrganizationReach(context.container, writeSubject, writeFeatures, tenantId)
+            if (!isOrganizationAllowed(writeOrgs, snapshotOrgId)) {
+              throw await writeDenied()
+            }
+          }
+          physicallyRemovedDelete = true
         }
-        if (!physicallyRemovedDelete) throw await recordNotFound()
+      }
+      if (!physicallyRemovedDelete && !(await canReadRecord(readGuard, entityId, targetId))) {
+        throw await recordNotFound()
       }
       if (!physicallyRemovedDelete) {
         const orgMap = await loadRecordOrganizations(context.container, {
@@ -1047,18 +1055,15 @@ export function createDeclaredCommandBeforeUndo(deps: DeclaredCommandGuardDeps =
           return { present: false, value: undefined }
         }
         const relationship = deps.bindingsOf(entityId)?.relationship ?? null
-        if (relationship && deps.checkOwnerChange) {
+        if (!physicallyRemovedDelete && relationship && deps.checkOwnerChange) {
           const changes = readOwnerColumnChanges(relationship.owner ?? [], beforeSnapshot)
           if (changes.length > 0) {
-            const effectiveWriteSubject = physicallyRemovedDelete && writeSubject?.kind === 'principal' && snapshotOrgId
-              ? { ...writeSubject, effectiveOrganizationId: snapshotOrgId }
-              : writeSubject
             await deps.checkOwnerChange(context.container, {
               entityId,
               binding: relationship,
               changes,
-              recordIds: physicallyRemovedDelete ? [] : [targetId],
-              subject: effectiveWriteSubject,
+              recordIds: [targetId],
+              subject: writeSubject,
             })
           }
         }
@@ -1085,5 +1090,28 @@ export function createDeclaredCommandAfter(runCleanup: ShareCleanupRunner = revo
     const plan = context.metadata?.[SHARE_CLEANUP_METADATA_KEY]
     if (!isShareCleanupPlan(plan)) return
     await runCleanup(context.container, plan)
+  }
+}
+
+export type ShareRestoreRunner = (
+  container: AwilixContainer,
+  tenantId: string,
+  ids: readonly string[],
+) => Promise<void>
+
+export function createDeclaredCommandAfterUndo(restoreShares: ShareRestoreRunner = restoreRecordShares) {
+  return async (
+    undoContext: CommandInterceptorUndoContext,
+    context: CommandInterceptorContext,
+  ): Promise<void> => {
+    const log = isRecord(undoContext.logEntry) ? undoContext.logEntry : null
+    const logContext = isRecord(log?.contextJson) ? log.contextJson : null
+    const rawIds = logContext?.[OWNER_TRANSFER_REVOKED_SHARE_IDS_LOG_KEY]
+    if (!Array.isArray(rawIds)) return
+    const shareIds = Array.from(new Set(rawIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+    if (shareIds.length === 0) return
+    const tenantId = readIdValue(log?.tenantId) ?? commandTenantId(context)
+    if (!tenantId) return
+    await restoreShares(context.container, tenantId, shareIds)
   }
 }

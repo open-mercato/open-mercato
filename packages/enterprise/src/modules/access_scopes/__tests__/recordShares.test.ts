@@ -119,7 +119,13 @@ import {
   type ShareCleanupEnvironment,
 } from '../services/recordShareStore'
 import { parentBoundDescendantsOf } from '../lib/crudCacheResources'
-import { createDeclaredCommandAfter, createDeclaredCommandBefore, SHARE_CLEANUP_METADATA_KEY } from '../lib/recordInterceptors'
+import {
+  createDeclaredCommandAfter,
+  createDeclaredCommandAfterUndo,
+  createDeclaredCommandBefore,
+  OWNER_TRANSFER_REVOKED_SHARE_IDS_LOG_KEY,
+  SHARE_CLEANUP_METADATA_KEY,
+} from '../lib/recordInterceptors'
 import handleShareNotification, { metadata as shareNotificationMetadata } from '../subscribers/record-share-notification'
 import handleAssignmentNotification from '../subscribers/record-assignment-notification'
 
@@ -688,6 +694,53 @@ describe('ownership transfer', () => {
     expect(runCleanup).toHaveBeenCalledWith(context.container, { entityId: DEAL, tenantId: TENANT, recordIds: [RECORD] })
     await after({}, {}, { ...context, metadata: undefined })
     expect(runCleanup).toHaveBeenCalledTimes(1)
+  })
+
+  it('records revoked manual share ids in logContext and restores them when the owner change is undone', async () => {
+    const shareId = uid(550)
+    const guard = { isActive: true, canRead: async () => true, filterIds: async (_entityId: string, ids: readonly string[]) => [...ids] }
+    const plan = await planShareCleanup({
+      recordsWithManualShares: async () => [RECORD],
+      listManualShares: async () => [{ id: shareId, recordId: RECORD }],
+      loadStored: async () => ({ organizationId: ORG, values: { owner_user_id: OWNER } }),
+    }, { entityId: DEAL, binding, changes, recordIds: [RECORD], tenantId: TENANT, keepShares: false })
+    expect(plan).toEqual({ entityId: DEAL, tenantId: TENANT, recordIds: [RECORD], shareIds: [shareId] })
+
+    const dealCommand = { ...defineCommandBinding({ entityId: DEAL, commandIds: ['customers.deals.update'] }), moduleId: 'test' }
+    const before = createDeclaredCommandBefore({
+      commands: () => new Map([['customers.deals.update', dealCommand]]),
+      bindingsOf: (entityId) => (entityId === DEAL ? dealBindings : null),
+      createGuard: () => guard,
+      createWriteGuard: () => guard,
+      resolveScope: async () => null,
+      checkOwnerChange: async () => undefined,
+      planShareCleanup: async () => plan,
+    })
+    const context: CommandInterceptorContext = {
+      commandId: 'customers.deals.update',
+      auth: { sub: ME, tenantId: TENANT, orgId: ORG } as CommandInterceptorContext['auth'],
+      selectedOrganizationId: null,
+      container: {} as CommandInterceptorContext['container'],
+    }
+    const beforeResult = await before({ id: RECORD, ownerUserId: COLLEAGUE }, context)
+    expect(beforeResult).toEqual({
+      metadata: {
+        [SHARE_CLEANUP_METADATA_KEY]: plan,
+        logContext: { [OWNER_TRANSFER_REVOKED_SHARE_IDS_LOG_KEY]: [shareId] },
+      },
+    })
+
+    const restoreShares = jest.fn(async () => undefined)
+    const afterUndo = createDeclaredCommandAfterUndo(restoreShares)
+    await afterUndo({
+      input: { id: RECORD, ownerUserId: COLLEAGUE },
+      logEntry: {
+        tenantId: TENANT,
+        contextJson: beforeResult?.metadata?.logContext,
+      },
+      undoToken: 'undo-owner-transfer',
+    }, context)
+    expect(restoreShares).toHaveBeenCalledWith(context.container, TENANT, [shareId])
   })
 
   it('checks deletes against the delete guard so an edit share never grants delete', async () => {

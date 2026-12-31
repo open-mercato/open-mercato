@@ -162,7 +162,12 @@ export function isOwnershipTransfer(changes: readonly OwnerColumnChange[], store
   })
 }
 
-export type ShareCleanupPlan = { entityId: string; tenantId: string; recordIds: string[] }
+export type ShareCleanupPlan = {
+  entityId: string
+  tenantId: string
+  recordIds: string[]
+  shareIds?: string[]
+}
 
 export type ShareCleanupQuery = {
   entityId: string
@@ -177,13 +182,19 @@ export type ShareCleanupPlanner = (container: AwilixContainer, query: ShareClean
 
 export type ShareCleanupEnvironment = {
   recordsWithManualShares(entityId: string, recordIds: readonly string[], tenantId: string): Promise<string[]>
+  listManualShares?(entityId: string, recordIds: readonly string[], tenantId: string): Promise<Array<{ id: string; recordId: string }>>
   loadStored(entityId: string, recordId: string, columns: readonly string[], tenantId: string): Promise<StoredOwnerRow | null>
 }
 
 export async function planShareCleanup(env: ShareCleanupEnvironment, query: ShareCleanupQuery): Promise<ShareCleanupPlan | null> {
   if (!query.binding.sharing || query.keepShares || !query.tenantId) return null
   if (query.recordIds.length === 0 || query.changes.length === 0) return null
-  const candidates = await env.recordsWithManualShares(query.entityId, query.recordIds, query.tenantId)
+  const manualShares = typeof env.listManualShares === 'function'
+    ? await env.listManualShares(query.entityId, query.recordIds, query.tenantId)
+    : null
+  const candidates = manualShares
+    ? Array.from(new Set(manualShares.map((share) => share.recordId))).sort(compareCodeUnits)
+    : await env.recordsWithManualShares(query.entityId, query.recordIds, query.tenantId)
   if (candidates.length === 0) return null
   const columns = query.changes.map((change) => change.column)
   const transferred: string[] = []
@@ -191,7 +202,13 @@ export async function planShareCleanup(env: ShareCleanupEnvironment, query: Shar
     const stored = await env.loadStored(query.entityId, recordId, columns, query.tenantId)
     if (isOwnershipTransfer(query.changes, stored)) transferred.push(recordId)
   }
-  return transferred.length > 0 ? { entityId: query.entityId, tenantId: query.tenantId, recordIds: transferred } : null
+  if (transferred.length === 0) return null
+  if (!manualShares) return { entityId: query.entityId, tenantId: query.tenantId, recordIds: transferred }
+  const transferredSet = new Set(transferred)
+  const shareIds = Array.from(new Set(
+    manualShares.filter((share) => transferredSet.has(share.recordId)).map((share) => share.id),
+  )).sort(compareCodeUnits)
+  return { entityId: query.entityId, tenantId: query.tenantId, recordIds: transferred, shareIds }
 }
 
 function requireEm(container: AwilixContainer): EntityManager {
@@ -207,6 +224,10 @@ export function createShareCleanupEnvironment(container: AwilixContainer): Share
       const rows = await findLiveRecordShares(requireEm(container).fork(), tenantId, entityId, recordIds, { source: 'manual' })
       return Array.from(new Set(rows.map((row) => row.recordId))).sort(compareCodeUnits)
     },
+    async listManualShares(entityId, recordIds, tenantId) {
+      const rows = await findLiveRecordShares(requireEm(container).fork(), tenantId, entityId, recordIds, { source: 'manual' })
+      return rows.map((row) => ({ id: row.id, recordId: row.recordId }))
+    },
     loadStored: (entityId, recordId, columns, tenantId) => owners.loadStored(entityId, recordId, columns, tenantId),
   }
 }
@@ -219,6 +240,8 @@ export function isShareCleanupPlan(value: unknown): value is ShareCleanupPlan {
   const candidate = value as Partial<ShareCleanupPlan>
   return typeof candidate.entityId === 'string' && typeof candidate.tenantId === 'string'
     && Array.isArray(candidate.recordIds) && candidate.recordIds.every((id) => typeof id === 'string')
+    && (candidate.shareIds === undefined
+      || (Array.isArray(candidate.shareIds) && candidate.shareIds.every((id) => typeof id === 'string')))
 }
 
 export type ShareCleanupRunner = (container: AwilixContainer, plan: ShareCleanupPlan) => Promise<string[]>
@@ -226,11 +249,13 @@ export type ShareCleanupRunner = (container: AwilixContainer, plan: ShareCleanup
 export const revokeManualShares: ShareCleanupRunner = async (container, plan) => {
   const em = requireEm(container).fork()
   const revoked: AccessScopeRecordShare[] = []
+  const plannedIds = plan.shareIds ? new Set(plan.shareIds) : null
   await withAtomicFlush(em, [
     async () => {
       const rows = await findLiveRecordShares(em, plan.tenantId, plan.entityId, plan.recordIds, { source: 'manual' })
       const now = new Date()
       for (const row of rows) {
+        if (plannedIds && !plannedIds.has(row.id)) continue
         row.deletedAt = now
         revoked.push(row)
       }

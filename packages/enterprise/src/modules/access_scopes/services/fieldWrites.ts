@@ -23,9 +23,12 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveRegisteredEntityTableName } from '@open-mercato/shared/lib/query/engine'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { AccessScopeCommandDeclaration } from '../lib/declarations'
+import { resolveGovernedField } from '../lib/fieldAccess'
 import {
   ACCESS_SCOPE_FIELD_READ_ONLY,
+  CUSTOM_FIELD_CONTAINERS,
   applyFieldWritePlan,
+  fieldValuesEqual,
   fieldWriteInputChanges,
   hasGovernedValues,
   planFieldWrites,
@@ -302,6 +305,58 @@ function readUndoRecordId(
   return target.kind === 'single' ? target.id : null
 }
 
+function stripUnchangedUndoFields(
+  snapshot: Record<string, unknown>,
+  governed: ReadonlyMap<string, unknown>,
+  stored: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (CUSTOM_FIELD_CONTAINERS.has(key)) {
+      if (Array.isArray(value)) {
+        next[key] = value.filter((entry) => {
+          if (!isRecord(entry) || typeof entry.key !== 'string') return true
+          const trimmedKey = entry.key.trim()
+          if (!trimmedKey) return true
+          const field = resolveGovernedField(`cf:${trimmedKey}`, governed)
+          if (!field || !Object.prototype.hasOwnProperty.call(stored, field)) return true
+          return !fieldValuesEqual(entry.value, stored[field])
+        })
+        continue
+      }
+      if (isRecord(value)) {
+        const filtered: Record<string, unknown> = {}
+        for (const [customKey, customValue] of Object.entries(value)) {
+          const trimmedKey = customKey.trim()
+          const field = trimmedKey ? resolveGovernedField(`cf:${trimmedKey}`, governed) : null
+          if (field && Object.prototype.hasOwnProperty.call(stored, field) && fieldValuesEqual(customValue, stored[field])) {
+            continue
+          }
+          filtered[customKey] = customValue
+        }
+        next[key] = filtered
+        continue
+      }
+    }
+    const field = resolveGovernedField(key, governed)
+    if (field && Object.prototype.hasOwnProperty.call(stored, field) && fieldValuesEqual(value, stored[field])) {
+      continue
+    }
+    next[key] = value
+  }
+  return next
+}
+
+function isUndoOfOwnDelete(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext): boolean {
+  const logActor = isRecord(undoContext.logEntry) ? readOrganizationValue(undoContext.logEntry.actorUserId) : null
+  if (!logActor) return false
+  const callerIds = [
+    readOrganizationValue(context.auth?.sub),
+    readOrganizationValue(context.auth?.userId),
+  ].filter((id): id is string => id !== null)
+  return callerIds.includes(logActor)
+}
+
 /**
  * Blocks `undo` when restoring `snapshotBefore` would overwrite a governed field
  * the caller cannot edit in the record's organization (H4).
@@ -340,11 +395,18 @@ export function createFieldWriteBeforeUndo(deps: FieldWriteGuardDeps = {
         includeDeleted: originalAction === 'delete',
       })
       : new Map<string, FieldWriteTarget>()
-    const target: FieldWriteTarget = (targetId ? loaded.get(targetId) : undefined) ?? {
+    const loadedTarget = targetId ? loaded.get(targetId) : undefined
+    if (originalAction === 'delete' && !loadedTarget && isUndoOfOwnDelete(undoContext, context)) {
+      return
+    }
+    const target: FieldWriteTarget = loadedTarget ?? {
       organizationId: readOrganizationValue(snapshotBefore.organizationId) ?? readOrganizationValue(snapshotBefore.organization_id),
       stored: {},
     }
-    const plan = planFieldWrites(snapshotBefore, access, target)
+    const changedSnapshot = target.stored
+      ? stripUnchangedUndoFields(snapshotBefore, access.governed, target.stored)
+      : snapshotBefore
+    const plan = planFieldWrites(changedSnapshot, access, target)
     if (plan.denied.length === 0) return
     const error = await fieldReadOnlyError([...plan.denied])
     const body = isRecord(error.body) ? error.body : { error: error.message }

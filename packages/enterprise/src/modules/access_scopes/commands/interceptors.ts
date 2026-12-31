@@ -1,6 +1,7 @@
 import type { CommandInterceptor } from '@open-mercato/shared/lib/commands/command-interceptor'
 import {
   createDeclaredCommandAfter,
+  createDeclaredCommandAfterUndo,
   createDeclaredCommandBefore,
   createDeclaredCommandBeforeUndo,
 } from '../lib/recordInterceptors'
@@ -18,6 +19,7 @@ export const interceptors: CommandInterceptor[] = [
     beforeExecute: createDeclaredCommandBefore(),
     afterExecute: createDeclaredCommandAfter(),
     beforeUndo: createDeclaredCommandBeforeUndo(),
+    afterUndo: createDeclaredCommandAfterUndo(),
   },
   {
     id: 'access_scopes.declared-commands.field-writes',

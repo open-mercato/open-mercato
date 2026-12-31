@@ -6,6 +6,7 @@ import {
   ACCESS_SCOPE_QUERY_HOOK_DI_KEY,
   AccessSubjectRequiredError,
   bindRouteFeatureContext,
+  createRecordAccess,
   createRecordReadGuard,
   type AccessSubject,
   type RecordReadGuard,
@@ -18,6 +19,7 @@ import { getApiRouteManifests, registerApiRouteManifests } from '@open-mercato/s
 import {
   defineCommandBinding,
   defineParentBinding,
+  defineRelationshipBinding,
   defineRestrictionBinding,
   defineRoute,
   type AccessScopeCommandDeclaration,
@@ -40,6 +42,7 @@ import {
   type DeclaredRouteGuardDeps,
 } from '../lib/recordInterceptors'
 import { createAccessScopeQueryHook } from '../services/accessScopeQueryHook'
+import { assertOwnerChangeAllowed } from '../services/ownerChange'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
@@ -568,5 +571,94 @@ describe('undo of a record without a company', () => {
   it.each([true, false])('is refused for a company-limited user (record still stored: %s)', async (recordExists) => {
     await expect(undo({ organizations: ['org-a'], recordExists })).resolves.toMatchObject({ ok: false, status: 404 })
     await expect(undo({ organizations: null, recordExists })).resolves.toBeUndefined()
+  })
+
+  it('allows an unrestricted caller to undo a physically deleted deal with a real record guard', async () => {
+    const dealMetadata = { tableName: 'customer_deals', properties: { organizationId: { fieldNames: ['organization_id'] } } }
+    const emptyQuery = { select: () => emptyQuery, where: () => emptyQuery, execute: async () => [] }
+    const scoped = createContainer() as AwilixContainer
+    scoped.register({
+      em: asValue({
+        getKysely: () => ({ selectFrom: () => emptyQuery }),
+        getMetadata: () => ({
+          find: (name: string) => (name === 'CustomerDeal' ? dealMetadata : undefined),
+          getAll: () => new Map([['CustomerDeal', dealMetadata]]),
+        }),
+      }),
+      rbacService: asValue({
+        resolveFeatureOrganizationScope: async () => ({ subjectId: USER, organizations: null }),
+      }),
+    })
+    const realRecordAccess = createRecordAccess({
+      queryHook: {
+        governs: () => true,
+        decide: async () => ({ kind: 'unrestricted' }),
+      },
+    })
+    const beforeUndo = createDeclaredCommandBeforeUndo({
+      commands: () => new Map([[COMMAND, owned(defineCommandBinding({ entityId: DEAL, commandIds: [COMMAND], action: 'delete' }))]]),
+      bindingsOf: () => undoBindings,
+      createGuard: (_container, subject) => createRecordReadGuard(realRecordAccess, subject),
+      createWriteGuard: (_container, subject) => createRecordReadGuard(realRecordAccess, subject),
+      resolveScope: async () => ({ organizations: null, restrictions: {} }),
+      recordExists: async () => false,
+    })
+
+    const result = await beforeUndo(
+      {
+        input: { id: DEAL_A },
+        logEntry: {
+          resourceId: DEAL_A,
+          snapshotBefore: { deal: { id: DEAL_A, tenantId: TENANT, organizationId: 'org-a', ownerUserId: USER } },
+        },
+        undoToken: 'undo-unrestricted',
+      },
+      { commandId: COMMAND, auth, selectedOrganizationId: 'org-a', container: scoped },
+    )
+    expect(result).toBeUndefined()
+  })
+
+  it('allows undoing a physically deleted colleague deal without requiring reassign permission', async () => {
+    const colleague = '00000000-0000-4000-8000-000000000099'
+    const relationship = owned(defineRelationshipBinding({
+      entityId: DEAL,
+      owner: ['owner_user_id'],
+      recordFeatures: { read: VIEW_FEATURE, write: EDIT_FEATURE },
+    }))
+    const scoped = createContainer() as AwilixContainer
+    scoped.register({
+      rbacService: asValue({
+        resolveFeatureOrganizationScope: async () => ({ subjectId: USER, organizations: ['org-a'] }),
+      }),
+    })
+    const guard = { isActive: true, canRead: async () => false, filterIds: async () => [] } as unknown as RecordReadGuard
+    const beforeUndo = createDeclaredCommandBeforeUndo({
+      commands: () => new Map([[COMMAND, owned(defineCommandBinding({ entityId: DEAL, commandIds: [COMMAND], action: 'delete' }))]]),
+      bindingsOf: () => ({ ...undoBindings, relationship }),
+      createGuard: () => guard,
+      createWriteGuard: () => guard,
+      resolveScope: async () => ({ organizations: ['org-a'], restrictions: {} }),
+      recordExists: async () => false,
+      checkOwnerChange: async (_container, query) => assertOwnerChangeAllowed({
+        loadPolicy: async () => ({ read: { restricted: true, own: true, team: true, subordinates: false, shared: false }, write: { restricted: true, own: true, team: true, subordinates: false, shared: false } }),
+        resolveCallerUserId: async () => USER,
+        loadStored: async () => null,
+        hasReassignFeature: async () => false,
+        broadWriteOrganizations: async () => [],
+      }, query),
+    })
+
+    const result = await beforeUndo(
+      {
+        input: { id: DEAL_A },
+        logEntry: {
+          resourceId: DEAL_A,
+          snapshotBefore: { deal: { id: DEAL_A, tenantId: TENANT, organizationId: 'org-a', ownerUserId: colleague } },
+        },
+        undoToken: 'undo-colleague-delete',
+      },
+      { commandId: COMMAND, auth, selectedOrganizationId: 'org-a', container: scoped },
+    )
+    expect(result).toBeUndefined()
   })
 })
