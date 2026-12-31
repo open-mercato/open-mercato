@@ -927,9 +927,10 @@ const evalGate: ModuleCli = {
     console.log(`Pass score:  ${result.passScore === null ? 'n/a (nothing measurable)' : result.passScore.toFixed(3)}`)
     console.log(`Baseline:    ${result.baselineSuiteRunId ?? 'none — first run for this agent'}`)
     console.log(`Outcome:     ${result.outcome.toUpperCase()}`)
+    const summaryEm = (container.resolve('em') as EntityManager).fork()
+    const suiteRun = await findOneWithDecryption(summaryEm, AgentEvalSuiteRun, { id: result.suiteRunId, ...scope }, undefined, scope)
+    const mocks = readEvalRunMockSummary(suiteRun?.mockSummary)
     if (toolFixtures.options) {
-      const em = (container.resolve('em') as EntityManager).fork()
-      const suiteRun = await findOneWithDecryption(em, AgentEvalSuiteRun, { id: result.suiteRunId, ...scope }, undefined, scope)
       const tools = readEvalRunToolSummary(suiteRun?.toolSummary)
       if (tools) {
         console.log(`Tool mode:   ${tools.mode}${tools.misses ? ` (${tools.misses} fixture miss(es))` : ''}`)
@@ -937,9 +938,8 @@ const evalGate: ModuleCli = {
           console.warn(`Warning: ${tools.summaryFidelityCases} case(s) replayed summary-fidelity fixtures (redacted or truncated tool outputs).`)
         }
       }
-      const mocks = casesFile?.cases.some((entry) => entry.mocks) ? readEvalRunMockSummary(suiteRun?.mockSummary) : null
-      if (mocks) console.log(formatMockSummaryLine(mocks.totals))
     }
+    if (mocks) console.log(formatMockSummaryLine(mocks.totals))
 
     if (result.safetyRegressions.length) {
       console.log('')
@@ -999,7 +999,10 @@ const evalGate: ModuleCli = {
     const replayFailsOnMiss =
       (toolFixtures.options?.mode === 'replay' && toolFixtures.options.onMiss === 'error') ||
       modelFixtures.options?.mode === 'replay'
-    if (replayFailsOnMiss && result.errorCount > 0) {
+    const missesRunLive =
+      toolFixtures.options?.mode === 'record' ||
+      (toolFixtures.options?.mode === 'replay' && toolFixtures.options.onMiss === 'live')
+    if ((replayFailsOnMiss || (mocks !== null && !missesRunLive)) && result.errorCount > 0) {
       console.error('')
       console.error(
         `${result.errorCount} case run(s) errored under fixture replay: a model or tool fixture, or a mock, is missing or does not match. Re-record or complete the fixtures.`,

@@ -18,7 +18,7 @@ const mockResolveSnapshotPin = jest.fn<Promise<{ manifest: EvalSetManifest; vers
 const mockCommandExecute = jest.fn<Promise<{ result: unknown }>, [string, { input: Record<string, unknown>; ctx: Record<string, unknown> }]>()
 const mockCreateRequestContainer = jest.fn(async () => ({
   resolve: (key: string) => {
-    if (key === 'em') return { fork: () => ({ forked: true }) }
+    if (key === 'em') return { fork: () => ({ forked: true, findOne: async () => null }) }
     if (key === 'commandBus') return { execute: mockCommandExecute }
     return undefined
   },
@@ -410,14 +410,14 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(warnings).toEqual([])
     })
 
-    it('prints warnings when imported cases contain file-only fixtures or mocks', async () => {
+    it('prints warnings when imported cases contain file-only fixtures or kept mocks', async () => {
       mockCommandExecute.mockResolvedValue({
         result: {
           ...importResult(),
-          omitted: { fixtures: ['banned-phrase-01'], mocks: ['clean-01'] },
+          omitted: { fixtures: ['banned-phrase-01'] },
           warnings: [
             { code: 'fixtures_omitted', caseKeys: ['banned-phrase-01'], message: '1 case(s) declare file-only fixtures' },
-            { code: 'mocks_omitted', caseKeys: ['clean-01'], message: '1 case(s) declare file-only mocks' },
+            { code: 'mocks_kept', caseKeys: ['clean-01'], message: '1 case(s) keep stored mocks' },
           ],
         },
       })
@@ -426,7 +426,7 @@ describe('agent_orchestrator eval-set CLI', () => {
       expect(code).toBeUndefined()
       expect(warnings).toEqual([
         'Warning: 1 case(s) declare file-only fixtures',
-        'Warning: 1 case(s) declare file-only mocks',
+        'Warning: 1 case(s) keep stored mocks',
       ])
     })
 

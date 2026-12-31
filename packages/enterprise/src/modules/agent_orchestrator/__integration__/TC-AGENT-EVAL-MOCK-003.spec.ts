@@ -6,9 +6,9 @@ import { deleteEvalSetRowsForAgent } from './helpers/evalReportFixtures'
 
 /**
  * TC-AGENT-EVAL-MOCK-003: an eval-set file whose cases declare tool mocks
- * imports through POST /eval-sets/import, and the database cases it creates
- * carry no mocks (mocks apply only when the file itself is run).
- * Source: spec .ai/specs/enterprise/agent-orchestrator/2026-11-17-eval-case-tool-mocks.md (A-4).
+ * imports through POST /eval-sets/import and the mocks are stored on the cases,
+ * returned by the detail route and both exports, and never by the list.
+ * Source: spec .ai/specs/enterprise/agent-orchestrator/2026-12-31-eval-case-mocks-persistence.md.
  * The import targets a throwaway agent id; cleanup removes its rows by agent id.
  */
 
@@ -34,7 +34,7 @@ function evalSetFile(agentId: string, mocks: unknown) {
   }
 }
 
-test('TC-AGENT-EVAL-MOCK-003: importing a file with tool mocks stores no mocks on the cases', async ({ request }) => {
+test('TC-AGENT-EVAL-MOCK-003: importing a file with tool mocks stores them on the cases', async ({ request }) => {
   const token = await getAuthToken(request, 'admin@acme.com', 'secret')
   const agentId = `qa_eval_mock_003_${Date.now()}_${randomInt(1_000_000)}`
   const mocks = {
@@ -55,17 +55,33 @@ test('TC-AGENT-EVAL-MOCK-003: importing a file with tool mocks stores no mocks o
     expect(listed.status()).toBe(200)
     const rows = (await readJsonSafe<{ items?: Array<Record<string, unknown>> }>(listed))?.items ?? []
     expect(rows).toHaveLength(1)
-    expect(JSON.stringify(rows[0])).not.toContain('qa_mock_marker')
+    expect(rows[0]).toMatchObject({ mock_count: 2 })
     expect(rows[0]).not.toHaveProperty('mocks')
+    expect(JSON.stringify(rows[0])).not.toContain('qa_mock_marker')
 
-    const exported = await apiRequest(
-      request,
-      'GET',
+    const detail = await apiRequest(request, 'GET', `/api/agent_orchestrator/eval-cases/${String(rows[0]?.id)}`, { token })
+    expect(detail.status(), await detail.text()).toBe(200)
+    expect(await detail.text()).toContain('qa_mock_marker.get_stock')
+
+    const approved = await apiRequest(request, 'POST', `/api/agent_orchestrator/eval-cases/${String(rows[0]?.id)}/approve`, { token })
+    expect(approved.status(), await approved.text()).toBe(200)
+
+    for (const path of [
       `/api/agent_orchestrator/eval-sets/current/export?${new URLSearchParams({ agentDefinitionId: agentId, format: 'json' })}`,
-      { token },
-    )
-    expect(exported.status(), await exported.text()).toBe(200)
-    expect(await exported.text()).not.toContain('qa_mock_marker')
+      `/api/agent_orchestrator/eval-cases/export?${new URLSearchParams({ agentDefinitionId: agentId })}`,
+    ]) {
+      const exported = await apiRequest(request, 'GET', path, { token })
+      expect(exported.status(), await exported.text()).toBe(200)
+      expect(await exported.text()).toContain('qa_mock_marker.get_stock')
+    }
+
+    const oversized = await apiRequest(request, 'POST', IMPORT_PATH, {
+      token,
+      data: { file: evalSetFile(agentId, { tools: [{ tool: 'a', match: 'any', output: 'x'.repeat(262_144) }] }) },
+    })
+    expect(oversized.status()).toBe(422)
+    const sizeIssues = (await readJsonSafe<InvalidFileResponse>(oversized))?.issues ?? []
+    expect(sizeIssues.map((issue) => issue.path)).toContain('cases.0.mocks')
 
     const invalid = await apiRequest(request, 'POST', IMPORT_PATH, {
       token,
