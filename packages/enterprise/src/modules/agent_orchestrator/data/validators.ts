@@ -413,6 +413,12 @@ export const agentRunRequestSchema = z.object({
   input: z.unknown(),
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
   lifecycle: z.enum(['published', 'draft']).optional(),
+  /**
+   * Caller-chosen correlation id. Asks for `agent_orchestrator.run.progress`
+   * events addressed to the calling user that echo it; honoured by
+   * POST /agents/{id}/run only.
+   */
+  clientRunId: z.string().uuid().optional(),
 })
 export type AgentRunRequest = z.infer<typeof agentRunRequestSchema>
 

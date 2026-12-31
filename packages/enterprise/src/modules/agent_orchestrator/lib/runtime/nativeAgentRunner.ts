@@ -71,6 +71,7 @@ import {
   isNativeTraceCaptureEnabled,
   type NativeStepRecord,
 } from './nativeTraceCapture'
+import { createNativeRunProgressReporter } from './nativeRunProgress'
 import { attachModelCallsToSteps, createNativeModelCallCollector } from './nativeModelCallRecorder'
 import { ensureRunIntegritySetSynced, storeRunRawOutput } from './integrityRunSupport'
 import {
@@ -257,6 +258,15 @@ export class NativeAgentRunner {
       }
     }
 
+    const progress = createNativeRunProgressReporter({
+      ctx,
+      agentId,
+      runId,
+      maxSteps: entry.loop?.maxSteps ?? null,
+      toolIds: resolveAgentEffectiveTools(entry),
+    })
+    progress?.report('started')
+
     // Load the effective tool ACL BEFORE context assembly so both TDCR
     // retrieval (`searchService.search(..., { viewer })`) and the agent's
     // read-only tools execute under the exact same least-privilege boundary —
@@ -405,6 +415,21 @@ export class NativeAgentRunner {
               modelCalls.observer.onModelCallEnd(event)
             },
           }
+    const primaryObserver = progress
+      ? {
+          ...promptObserver,
+          onModelCallStart(event: AiAgentModelCallStartEvent): void {
+            if (traceEnabled && runCapture?.level !== 'off') modelCalls.observer.onModelCallStart(event)
+            progress.modelCallStarted(event)
+          },
+          onModelCallEnd(event: AiAgentModelCallEndEvent): void {
+            if (traceEnabled && runCapture?.level !== 'off') modelCalls.observer.onModelCallEnd(event)
+            progress.modelCallEnded(event)
+          },
+        }
+      : traceEnabled
+        ? runObserver
+        : undefined
     const integrityRules = entry.integrity?.length ? entry.integrity : null
     const effectiveTools = resolveAgentEffectiveTools(entry)
     const collectToolCalls = integrityRules !== null || effectiveTools.length > 0
@@ -482,7 +507,11 @@ export class NativeAgentRunner {
     }
     const emitAgentAction = buildAgentActionEmitter()
     const wireStepFinish =
-      traceEnabled || emitAgentAction !== null || collectToolCalls || parentToolCallSink !== undefined
+      traceEnabled ||
+      emitAgentAction !== null ||
+      progress !== null ||
+      collectToolCalls ||
+      parentToolCallSink !== undefined
     const onAgentStepFinish = async (event: unknown): Promise<void> => {
       if (traceEnabled || collectToolCalls || parentToolCallSink) {
         const record = buildNativeStepRecord(event, Date.now())
@@ -500,6 +529,7 @@ export class NativeAgentRunner {
           }
         }
       }
+      progress?.stepFinished(event)
       if (emitAgentAction) await emitAgentAction(event)
     }
 
@@ -761,7 +791,7 @@ export class NativeAgentRunner {
                       : {}),
                     abortSignal: runAbort.signal,
                     ...(ctx.callSettings ? { callSettings: ctx.callSettings } : {}),
-                    ...(traceEnabled ? { observe: runObserver } : {}),
+                    ...(primaryObserver ? { observe: primaryObserver } : {}),
                     ...(wireStepFinish
                       ? {
                           loop: {
@@ -955,6 +985,7 @@ export class NativeAgentRunner {
           })
         }
 
+        progress?.report('repairing')
         logger.warn('attempting bounded 1-turn structured-output repair retry', {
           runId,
           agentId,
@@ -1059,6 +1090,8 @@ export class NativeAgentRunner {
     if (ctx.abortSignal?.aborted) {
       await settleCancelled()
     }
+
+    progress?.report('validating')
 
     // POST-CALL output guardrail hook (Phase 1): the per-capability proposal
     // contract IS the agent's declared outcome schema; the capability IS the
