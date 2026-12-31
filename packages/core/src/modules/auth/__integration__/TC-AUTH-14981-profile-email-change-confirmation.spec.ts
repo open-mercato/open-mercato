@@ -157,10 +157,10 @@ test.describe('TC-AUTH-14981: self-service staff email changes require confirmat
       })
       expect((await readProfile(firstSession.token)).body?.email).toBe(primary.email)
 
-      // 4. GET against the confirmation API endpoint is rejected (405) so link scanners cannot confirm.
+      // 4. GET against the confirmation API endpoint is rejected (404/405) so link scanners cannot confirm.
       await withCredentialIsolatedRequest(async (isolated) => {
         const res = await isolated.get(`/api/auth/profile/email-change/confirm?token=${activeLink.token}`)
-        expect(res.status()).toBe(405)
+        expect([404, 405]).toContain(res.status())
       })
       expect((await readProfile(firstSession.token)).body?.email).toBe(primary.email)
 
@@ -259,8 +259,8 @@ test.describe('TC-AUTH-14981: self-service staff email changes require confirmat
       await page.goto(profilePath)
       test.skip(new URL(page.url()).pathname !== profilePath, 'An overlay module redirects this profile page; core API coverage still ran.')
 
-      await page.getByLabel(/^Email$/i).fill(nextEmail)
-      await page.getByLabel(/^Current password$/i).fill(PASSWORD)
+      await page.getByRole('textbox', { name: /^Email/i }).fill(nextEmail)
+      await page.getByLabel(/^Current password/i).fill(PASSWORD)
       const saveResponse = page.waitForResponse((res) => res.url().endsWith('/api/auth/profile') && res.request().method() === 'PUT')
       await page.getByRole('button', { name: /save changes/i }).click()
       expect((await saveResponse).status()).toBe(200)

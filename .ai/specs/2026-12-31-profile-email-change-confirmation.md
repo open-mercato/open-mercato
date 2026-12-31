@@ -57,7 +57,7 @@ When `parsed.data.email` differs from `user.email`:
 
 - `POST /api/auth/profile/email-change/validate` (`requireAuth: false`, IP rate-limited): non-mutating check returning `{ ok: true, valid: boolean }` so the confirmation page can render an expired/invalid state without leaking token details or consuming the token.
 - `POST /api/auth/profile/email-change/confirm` (`requireAuth: false`, IP rate-limited, rejects `isCrossSiteBrowserRequest` and API keys):
-  - Rejects `GET` (`405`) so mail scanners and link prefetchers cannot confirm.
+  - Rejects `GET` (`404`/`405`; no `GET` handler exported) so mail scanners and link prefetchers cannot confirm.
   - Accepts JSON or form-encoded `{ token }`.
   - Rejects if the caller is signed in as a **different** user, tenant, or organization (foreign session).
   - Pre-validates active user, matching tenant/organization scope, and current `previousEmailHash`.
