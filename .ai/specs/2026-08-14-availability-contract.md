@@ -660,7 +660,7 @@ Cached results set `isAuthoritative: false`. A caller that needs certainty calls
 
 WMS only includes balances whose warehouse is live and belongs to the balance's tenant and organization. This also excludes balances left by warehouses archived before stocked-warehouse deletion was guarded (#11336).
 
-`wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating. The invalidation rides on the balance CRUD side effect: every balance row a reservation write touches goes through `emitCrudSideEffects` with `inventoryBalanceCrudEvents`, which emits `wms.inventory_balance.updated`, and the `wms:invalidate-availability-cache` subscriber listens to `wms.inventory_balance.*`. Reservation writes made through `wmsReservationService` return their touched balances in `sideEffects`, and `emitSideEffects` runs them after the owning transaction commits (§4.1b, A19), so a hold, release, commit, recovery or expiry invalidates browse reads like any other `wms` movement. The `wms.inventory.reserved` / `.released` domain events (D-R5-AV8) are emitted by the same call for their own consumers; the cache does not depend on them.
+`wms` emits balance-change events already; this module subscribes and invalidates by tag. If `wms` is absent, nothing changes and nothing needs invalidating. The invalidation rides on the balance CRUD side effect: every balance row a reservation write touches goes through `emitCrudSideEffects` with `inventoryBalanceCrudEvents`, which emits `wms.inventory_balance.updated`, and the `wms:invalidate-availability-cache` subscriber listens to `wms.inventory_balance.*`. Reservation writes made through `wmsReservationService` return their touched balances in `sideEffects`, and `emitSideEffects` runs them after the owning transaction commits (§4.1b, A19), so a hold, release, commit, recovery or expiry invalidates browse reads like any other `wms` movement. The `wms.inventory.reserved` / `.released` domain events (D-R5-AV8) are emitted by the same call for their own consumers; the cache does not depend on them. A location update and its undo emit `wms.location.updated`, which drops the same cache through `wms:invalidate-availability-cache-location`, because a switch to or from `staging`/`dock` changes what is sellable (#11450).
 
 ---
 
@@ -1123,6 +1123,9 @@ Ops/support keep abandoned holds from locking up stock.
 ---
 
 ## 18) Changelog
+
+### 2026-12-23 (location updates invalidate cached availability, #11450)
+- §6: `wms.location.updated`, now also emitted by the undo of a location update, drops the tenant's cached availability.
 
 ### 2026-12-20 (deleted catalog variant is a shortfall line, #13305)
 - §4.1 per-line outcomes: a stock-managed line whose variant is missing from the catalog or soft-deleted is a `shortfall` line with `available: 0`, also when `allow_backorder` resolves `true`. `reserveLinesForCheckout` checks every line variant with `lockCatalogVariantForStockWrite` after it locks the balances and before it allocates, so it answers `ok: false` for such a line instead of letting `reserveInTransaction` throw a raw `409 insufficient_stock` (in place since #13000). `availability.reserve` therefore returns `reserved: false` with the line in `shortfall`, and the commit recovery re-gate makes the hold `stock_lost` with that line instead of rolling back with the hold's status unchanged (closes the AV2b "Left open" item). The expiry and drift jobs never call the gate and are unchanged.

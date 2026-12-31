@@ -1864,6 +1864,18 @@ async function restoreLocationFromSnapshot(
   }
 }
 
+function emitWarehouseLocationUpdatedEvent(
+  location: Pick<WarehouseLocationSnapshot, 'id' | 'warehouseId' | 'tenantId' | 'organizationId'>,
+): void {
+  void emitWmsEvent('wms.location.updated', {
+    id: location.id,
+    locationId: location.id,
+    warehouseId: location.warehouseId,
+    tenantId: location.tenantId,
+    organizationId: location.organizationId,
+  }, organizationEventScope(location)).catch(() => undefined)
+}
+
 const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInput, { locationId: string }> = {
   id: 'wms.locations.create',
   async execute(rawInput, ctx) {
@@ -2057,13 +2069,12 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       ],
       { transaction: true, label: 'wms.locations.update' },
     )
-    void emitWmsEvent('wms.location.updated', {
+    emitWarehouseLocationUpdatedEvent({
       id: updatedLocation.id,
-      locationId: updatedLocation.id,
       warehouseId: getLocationWarehouseId(updatedLocation),
       tenantId: updatedLocation.tenantId,
       organizationId: updatedLocation.organizationId,
-    }, organizationEventScope(updatedLocation)).catch(() => undefined)
+    })
     return { locationId: updatedLocation.id }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -2088,6 +2099,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       [() => restoreLocationFromSnapshot(em, ctx, before)],
       { transaction: true, label: 'wms.locations.update.undo' },
     )
+    emitWarehouseLocationUpdatedEvent(before)
   },
 }
 
