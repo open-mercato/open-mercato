@@ -12,6 +12,17 @@ import {
   channelOrgScopeWhere,
 } from '../../../../../lib/access-control'
 import {
+<<<<<<< HEAD
+=======
+  buildChannelCommandOrgContext,
+  channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
+import {
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
   COMMUNICATION_CHANNELS_ADMIN_DELETE_CHANNEL_COMMAND_ID,
   type AdminDeleteChannelInput,
   type AdminDeleteChannelResult,
@@ -105,6 +116,17 @@ export async function DELETE(req: Request, context: RouteContext): Promise<Respo
     }
     throw err
   }
+  if (
+    channelOrganizationId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.admin', 'communication_channels.manage'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
+  }
 
   const guard = await validateRouteMutationGuard({
     container,
@@ -159,6 +181,7 @@ export const openApi = {
         { status: 204, description: 'Channel deleted' },
         { status: 400, description: 'Invalid channel id' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found or not a tenant-wide channel' },
       ],
     },
