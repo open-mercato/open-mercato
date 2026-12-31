@@ -3,6 +3,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { logCrudAccess } from '@open-mercato/shared/lib/crud/factory'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -18,7 +19,11 @@ import {
   assertActorCanModifySuperAdminRoleTarget,
   normalizeGrantFeatureList,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
-import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import {
+  getSelectedOrganizationFromRequest,
+  resolveAuthorizedOrganizationIdForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   AUTH_ROLE_ACL_UPDATE_COMMAND_ID,
   type AclUpdateResult,
@@ -67,15 +72,47 @@ function crudErrorResponse(err: { status: number; body: Record<string, unknown>;
   )
 }
 
+function isForeignTenantContext(params: {
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  targetTenantId: string | null
+  isSuperAdmin: boolean
+}): boolean {
+  const authTenantId = params.auth.tenantId ?? null
+  if (params.targetTenantId !== authTenantId) return true
+  if (!params.isSuperAdmin) return false
+  // `applySuperAdminScope` sets `actorTenantId` on a tenant switch cookie and
+  // only sets `actorOrgId` when an organization cookie was also supplied. A
+  // tenant switch without an org cookie leaves `auth.orgId` pointing at the
+  // superadmin's home tenant, so it must not be stamped onto the switched tenant.
+  const actorHomeTenantId = 'actorTenantId' in params.auth
+    ? ((params.auth as { actorTenantId?: string | null }).actorTenantId ?? null)
+    : authTenantId
+  const hasExplicitOrgOverride = 'actorOrgId' in params.auth
+  return params.targetTenantId !== actorHomeTenantId && !hasExplicitOrgOverride
+}
+
 async function resolveActorOrganizationId(params: {
   container: Awaited<ReturnType<typeof createRequestContainer>>
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
   request: Request
+  isSuperAdmin: boolean
 }): Promise<{ ok: true; organizationId: string | null } | { ok: false; response: NextResponse }> {
   try {
+    if (params.isSuperAdmin) {
+      const selectedFromCookie = getSelectedOrganizationFromRequest(params.request)
+      if (selectedFromCookie && isAllOrganizationsSelection(selectedFromCookie)) {
+        return { ok: true, organizationId: null }
+      }
+    }
+    // Always enforce live RBAC superadmin authority: a stale cached `auth.isSuperAdmin: true`
+    // after role demotion must never take the superadmin fast path in
+    // `resolveAuthorizedOrganizationIdForRequest`.
+    const effectiveAuth = !params.isSuperAdmin && isSuperAdminAuth(params.auth)
+      ? { ...params.auth, isSuperAdmin: false }
+      : params.auth
     const organizationId = await resolveAuthorizedOrganizationIdForRequest({
       container: params.container,
-      auth: params.auth,
+      auth: effectiveAuth,
       request: params.request,
       allowAllOrganizations: true,
     })
@@ -105,7 +142,7 @@ export async function GET(req: Request) {
 
   let authorizedOrganizationId: string | null = null
   if (!isSuperAdmin) {
-    const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+    const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: false })
     if (!resolved.ok) return resolved.response
     authorizedOrganizationId = resolved.organizationId
   }
@@ -128,11 +165,11 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const isForeignTenant = tenantScope !== authTenantId
+  const isForeignTenant = isForeignTenantContext({ auth, targetTenantId: tenantScope, isSuperAdmin })
   let actorOrgId: string | null = null
   if (!isForeignTenant) {
     if (isSuperAdmin) {
-      const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+      const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: true })
       if (!resolved.ok) return resolved.response
       actorOrgId = resolved.organizationId
     } else {
@@ -171,7 +208,7 @@ export async function GET(req: Request) {
 
   await logCrudAccess({
     container,
-    auth,
+    auth: { ...auth, orgId: actorOrgId },
     request: req,
     items: [{ id: parsed.data.roleId, ...response }],
     idField: 'id',
@@ -202,7 +239,7 @@ export async function PUT(req: Request) {
 
   let authorizedOrganizationId: string | null = null
   if (!isSuperAdmin) {
-    const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+    const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: false })
     if (!resolved.ok) return resolved.response
     authorizedOrganizationId = resolved.organizationId
   }
@@ -231,11 +268,11 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const isForeignTenant = targetTenantId !== authTenantId
+  const isForeignTenant = isForeignTenantContext({ auth, targetTenantId, isSuperAdmin })
   let actorOrgId: string | null = null
   if (!isForeignTenant) {
     if (isSuperAdmin) {
-      const resolved = await resolveActorOrganizationId({ container, auth, request: req })
+      const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: true })
       if (!resolved.ok) return resolved.response
       actorOrgId = resolved.organizationId
     } else {
@@ -316,9 +353,10 @@ export async function PUT(req: Request) {
   // `auth.orgId`. The command bus resolves the log row's organization — and the
   // command's transactional grant check — via `metadata.organizationId ??
   // ctx.selectedOrganizationId ?? ctx.auth.orgId`. Setting `auth.orgId` and
-  // `selectedOrganizationId` to the resolved `actorOrgId` (null for a foreign
-  // tenant or tenant-wide selection) guarantees neither falls back to the raw
-  // home organization.
+  // `selectedOrganizationId` to the resolved `actorOrgId` (`null` for a foreign
+  // tenant, superadmin `__all__`, or an org-less tenant-wide actor; otherwise
+  // the dispatcher-authorized organization) guarantees neither falls back to
+  // an unauthorized raw home organization.
   const commandCtx: CommandRuntimeContext = {
     container,
     auth: { ...auth, orgId: actorOrgId },

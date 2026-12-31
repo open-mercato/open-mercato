@@ -449,6 +449,7 @@ describe('role ACL authorized organization scope', () => {
     expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: ORG_B_ID,
       tenantId: TENANT_ID,
+      auth: expect.objectContaining({ orgId: ORG_B_ID }),
     }))
   })
 
@@ -706,6 +707,7 @@ describe('role ACL authorized organization scope', () => {
     expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
       organizationId: null,
       tenantId: FOREIGN_TENANT_ID,
+      auth: expect.objectContaining({ orgId: null }),
     }))
 
     const foreignPutRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
@@ -722,5 +724,311 @@ describe('role ACL authorized organization scope', () => {
     expect(foreignCtx.selectedOrganizationId).toBeNull()
     expect(foreignCtx.organizationIds).toBeNull()
     expect(foreignCtx.auth?.orgId).toBeNull()
+  })
+
+  it('prevents stale auth.isSuperAdmin=true from bypassing organization scope when live RBAC is non-superadmin', async () => {
+    const harness = createHarness({
+      actorRoleIds: [ROLE_ORG_B_ADMIN_ID],
+      roleAcls: [
+        {
+          id: 'acl-org-b',
+          role: { id: ROLE_ORG_B_ADMIN_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: false,
+          featuresJson: ['auth.acl.manage', 'catalog.products.view'],
+          organizationsJson: [ORG_B_ID],
+        },
+      ],
+    })
+    // Simulates a cached auth context whose superadmin flag was revoked in DB after applySuperAdminScope
+    // overwrote auth.orgId with an unauthorized selected org C.
+    const staleSuperAdminAuth: AuthContext = {
+      sub: ACTOR_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_C_ID,
+      actorTenantId: TENANT_ID,
+      actorOrgId: ORG_A_ID,
+      isSuperAdmin: true,
+    } as AuthContext
+    mockGetAuthFromRequest.mockResolvedValue(staleSuperAdminAuth)
+    mockCreateRequestContainer.mockResolvedValue(harness.container)
+
+    const getRes = await GET(requestWithSelectedOrg(`http://localhost/api/auth/roles/acl?roleId=${ROLE_TARGET_ID}`, {
+      method: 'GET',
+      selectedOrgId: ORG_C_ID,
+    }))
+    expect(getRes.status).toBe(422)
+    expect(await getRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
+
+    const putRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      selectedOrgId: ORG_C_ID,
+      body: {
+        roleId: ROLE_TARGET_ID,
+        features: ['catalog.products.view'],
+        organizations: [ORG_B_ID],
+      },
+    }))
+    expect(putRes.status).toBe(422)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('honors __all__ as null organizationId when live RBAC is superadmin even if auth.isSuperAdmin is false', async () => {
+    const harness = createHarness({
+      userId: SUPERADMIN_USER_ID,
+      actorRoleIds: [ROLE_TENANT_WIDE_ID],
+      roleAcls: [
+        {
+          id: 'acl-sa',
+          role: { id: ROLE_TENANT_WIDE_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: true,
+          featuresJson: ['*'],
+          organizationsJson: null,
+        },
+      ],
+    })
+    const promotedSuperAdminAuth: AuthContext = {
+      sub: SUPERADMIN_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      isSuperAdmin: false,
+    } as AuthContext
+    mockGetAuthFromRequest.mockResolvedValue(promotedSuperAdminAuth)
+    mockCreateRequestContainer.mockResolvedValue(harness.container)
+
+    const getRes = await GET(requestWithSelectedOrg(`http://localhost/api/auth/roles/acl?roleId=${ROLE_TARGET_ID}`, {
+      method: 'GET',
+      selectedOrgId: '__all__',
+    }))
+    expect(getRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: null,
+      auth: expect.objectContaining({ orgId: null }),
+    }))
+
+    const putRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      selectedOrgId: '__all__',
+      body: {
+        roleId: ROLE_TARGET_ID,
+        features: ['customers.people.view'],
+        organizations: null,
+      },
+    }))
+    expect(putRes.status).toBe(200)
+    const ctx = harness.commandBus.execute.mock.calls[0][1].ctx as CommandRuntimeContext
+    expect(ctx.selectedOrganizationId).toBeNull()
+    expect(ctx.auth?.orgId).toBeNull()
+  })
+
+  it('strips home-tenant orgId when superadmin switched tenant via om_selected_tenant without om_selected_org', async () => {
+    const harness = createHarness({
+      userId: SUPERADMIN_USER_ID,
+      userTenantId: TENANT_ID,
+      actorRoleIds: [ROLE_TENANT_WIDE_ID],
+      roleAcls: [
+        {
+          id: 'acl-sa',
+          role: { id: ROLE_TENANT_WIDE_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: true,
+          featuresJson: ['*'],
+          organizationsJson: null,
+        },
+      ],
+    })
+    // Matches applySuperAdminScope when om_selected_tenant=FOREIGN_TENANT_ID is set without om_selected_org:
+    // actorTenantId is set, actorOrgId is NOT set, and orgId still points to the home tenant's ORG_A_ID.
+    const switchedTenantOnlyAuth: AuthContext = {
+      sub: SUPERADMIN_USER_ID,
+      tenantId: FOREIGN_TENANT_ID,
+      actorTenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      isSuperAdmin: true,
+    } as AuthContext
+    mockGetAuthFromRequest.mockResolvedValue(switchedTenantOnlyAuth)
+    mockCreateRequestContainer.mockResolvedValue(harness.container)
+
+    const getRes = await GET(requestWithSelectedOrg(`http://localhost/api/auth/roles/acl?roleId=${ROLE_FOREIGN_ID}`))
+    expect(getRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      organizationId: null,
+      tenantId: FOREIGN_TENANT_ID,
+      auth: expect.objectContaining({ orgId: null }),
+    }))
+
+    const putRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      body: {
+        roleId: ROLE_FOREIGN_ID,
+        features: ['catalog.products.view'],
+        organizations: null,
+      },
+    }))
+    expect(putRes.status).toBe(200)
+    const ctx = harness.commandBus.execute.mock.calls[0][1].ctx as CommandRuntimeContext
+    expect(ctx.selectedOrganizationId).toBeNull()
+    expect(ctx.organizationIds).toBeNull()
+    expect(ctx.auth?.orgId).toBeNull()
+  })
+
+  it('rejects malformed om_selected_org cookie values with 422 on both GET and PUT', async () => {
+    const harness = createHarness({
+      actorRoleIds: [ROLE_ORG_B_ADMIN_ID],
+      roleAcls: [
+        {
+          id: 'acl-org-b',
+          role: { id: ROLE_ORG_B_ADMIN_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: false,
+          featuresJson: ['auth.acl.manage', 'catalog.products.view'],
+          organizationsJson: [ORG_B_ID],
+        },
+      ],
+    })
+    const auth: AuthContext = {
+      sub: ACTOR_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      isSuperAdmin: false,
+    } as AuthContext
+    mockGetAuthFromRequest.mockResolvedValue(auth)
+    mockCreateRequestContainer.mockResolvedValue(harness.container)
+
+    const getRes = await GET(requestWithSelectedOrg(`http://localhost/api/auth/roles/acl?roleId=${ROLE_TARGET_ID}`, {
+      method: 'GET',
+      selectedOrgId: 'not-a-uuid',
+    }))
+    expect(getRes.status).toBe(422)
+    expect(await getRes.json()).toMatchObject({ code: 'organization_selection_invalid' })
+
+    const putRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      selectedOrgId: 'not-a-uuid',
+      body: {
+        roleId: ROLE_TARGET_ID,
+        features: ['catalog.products.view'],
+        organizations: [ORG_B_ID],
+      },
+    }))
+    expect(putRes.status).toBe(422)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('handles non-superadmin tenant-wide admin with a home org under __all__ and rejects cross-org escalation for org-B-only admin under __all__', async () => {
+    const tenantWideHarness = createHarness({
+      actorRoleIds: [ROLE_TENANT_WIDE_ID],
+      roleAcls: [
+        {
+          id: 'acl-tenant-wide',
+          role: { id: ROLE_TENANT_WIDE_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: false,
+          featuresJson: ['auth.acl.manage', 'customers.people.view'],
+          organizationsJson: null,
+        },
+      ],
+    })
+    const homeOrgTenantWideAuth: AuthContext = {
+      sub: ACTOR_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      isSuperAdmin: false,
+    } as AuthContext
+    mockGetAuthFromRequest.mockResolvedValue(homeOrgTenantWideAuth)
+    mockCreateRequestContainer.mockResolvedValue(tenantWideHarness.container)
+
+    const tenantWideRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      selectedOrgId: '__all__',
+      body: {
+        roleId: ROLE_TARGET_ID,
+        features: ['customers.people.view'],
+        organizations: null,
+      },
+    }))
+    expect(tenantWideRes.status).toBe(200)
+    const tenantWideCtx = tenantWideHarness.commandBus.execute.mock.calls[0][1].ctx as CommandRuntimeContext
+    expect(tenantWideCtx.selectedOrganizationId).toBe(ORG_A_ID)
+    expect(tenantWideCtx.auth?.orgId).toBe(ORG_A_ID)
+
+    // Non-superadmin with auth.acl.manage ONLY in org B sending __all__ resolves to org B and cannot grant org A
+    const orgBOnlyHarness = createHarness({
+      actorRoleIds: [ROLE_ORG_B_ADMIN_ID],
+      roleAcls: [
+        {
+          id: 'acl-org-b',
+          role: { id: ROLE_ORG_B_ADMIN_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: false,
+          featuresJson: ['auth.acl.manage', 'catalog.products.view'],
+          organizationsJson: [ORG_B_ID],
+        },
+      ],
+    })
+    mockCreateRequestContainer.mockResolvedValue(orgBOnlyHarness.container)
+
+    const orgBAllDeniedRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      selectedOrgId: '__all__',
+      body: {
+        roleId: ROLE_TARGET_ID,
+        features: ['catalog.products.view'],
+        organizations: [ORG_A_ID],
+      },
+    }))
+    expect(orgBAllDeniedRes.status).toBe(403)
+    expect(orgBOnlyHarness.commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('blocks non-superadmin in authorized org B from reading or modifying a superadmin role target', async () => {
+    const harness = createHarness({
+      actorRoleIds: [ROLE_ORG_B_ADMIN_ID],
+      roleAcls: [
+        {
+          id: 'acl-org-b',
+          role: { id: ROLE_ORG_B_ADMIN_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: false,
+          featuresJson: ['auth.acl.manage', 'catalog.products.view'],
+          organizationsJson: [ORG_B_ID],
+        },
+        {
+          id: 'acl-super-target',
+          role: { id: ROLE_TARGET_ID },
+          tenantId: TENANT_ID,
+          isSuperAdmin: true,
+          featuresJson: ['*'],
+          organizationsJson: null,
+        },
+      ],
+    })
+    const auth: AuthContext = {
+      sub: ACTOR_USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      isSuperAdmin: false,
+    } as AuthContext
+    mockGetAuthFromRequest.mockResolvedValue(auth)
+    mockCreateRequestContainer.mockResolvedValue(harness.container)
+
+    const getRes = await GET(requestWithSelectedOrg(`http://localhost/api/auth/roles/acl?roleId=${ROLE_TARGET_ID}`, {
+      method: 'GET',
+      selectedOrgId: ORG_B_ID,
+    }))
+    expect(getRes.status).toBe(403)
+
+    const putRes = await PUT(requestWithSelectedOrg('http://localhost/api/auth/roles/acl', {
+      method: 'PUT',
+      selectedOrgId: ORG_B_ID,
+      body: {
+        roleId: ROLE_TARGET_ID,
+        features: ['catalog.products.view'],
+        organizations: [ORG_B_ID],
+      },
+    }))
+    expect(putRes.status).toBe(403)
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
   })
 })

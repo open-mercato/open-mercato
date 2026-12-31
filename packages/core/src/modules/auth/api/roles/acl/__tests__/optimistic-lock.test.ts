@@ -78,6 +78,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  getSelectedOrganizationFromRequest: jest.fn(() => null),
   resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } | null }) => auth?.orgId ?? null),
 }))
 

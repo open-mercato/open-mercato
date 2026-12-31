@@ -171,16 +171,15 @@ test.describe('TC-AUTH-ROLES-ACL-ORG-SCOPE: authorized organization scope in /ap
       })
 
       // Verify audit log row was stamped with authorized selected org B, not raw home org A
-      if (orgBGrantBody?.actionLogId) {
-        await withClient(async (client) => {
-          const rows = await client.query<{ organization_id: string | null }>(
-            'select organization_id from action_logs where id = $1',
-            [orgBGrantBody.actionLogId],
-          )
-          expect(rows.rows).toHaveLength(1)
-          expect(rows.rows[0]?.organization_id).toBe(orgB)
-        })
-      }
+      expect(orgBGrantBody?.actionLogId, 'PUT role ACL change must return actionLogId').toBeTruthy()
+      await withClient(async (client) => {
+        const rows = await client.query<{ organization_id: string | null }>(
+          'select organization_id from action_logs where id = $1',
+          [orgBGrantBody!.actionLogId],
+        )
+        expect(rows.rows).toHaveLength(1)
+        expect(rows.rows[0]?.organization_id).toBe(orgB)
+      })
 
       // 3. Actor with auth.acl.manage ONLY in org B (no role in home org A):
       // 3a. Unauthorized selected org C fails closed (422 organization_selection_invalid)
@@ -236,13 +235,48 @@ test.describe('TC-AUTH-ROLES-ACL-ORG-SCOPE: authorized organization scope in /ap
         organizations: null,
       })
 
-      // 5. Superadmin under __all__ and under explicit org B remains supported
+      // 5. Superadmin under __all__ stamps null organization_id and under explicit org B stamps org B
       const superAllOrgsPut = await apiRequestWithSelectedOrg(request, 'PUT', ROLE_ACL_PATH, {
         token: superadmin,
         selectedOrgId: ALL_ORGS,
-        data: { roleId: tenantWideTargetRole, features: ['customers.people.view'], organizations: null },
+        data: {
+          roleId: tenantWideTargetRole,
+          features: ['customers.people.view', 'catalog.products.view'],
+          organizations: null,
+        },
       })
+      const superAllOrgsBody = await readJsonSafe<{ ok?: boolean; actionLogId?: string | null }>(superAllOrgsPut)
       expect(superAllOrgsPut.status(), 'Superadmin under __all__ must succeed').toBe(200)
+      expect(superAllOrgsBody?.actionLogId, 'Superadmin __all__ ACL change must emit actionLogId').toBeTruthy()
+      await withClient(async (client) => {
+        const rows = await client.query<{ organization_id: string | null }>(
+          'select organization_id from action_logs where id = $1',
+          [superAllOrgsBody!.actionLogId],
+        )
+        expect(rows.rows).toHaveLength(1)
+        expect(rows.rows[0]?.organization_id).toBeNull()
+      })
+
+      const superOrgBPut = await apiRequestWithSelectedOrg(request, 'PUT', ROLE_ACL_PATH, {
+        token: superadmin,
+        selectedOrgId: orgB,
+        data: {
+          roleId: tenantWideTargetRole,
+          features: ['customers.people.view'],
+          organizations: null,
+        },
+      })
+      const superOrgBBody = await readJsonSafe<{ ok?: boolean; actionLogId?: string | null }>(superOrgBPut)
+      expect(superOrgBPut.status(), 'Superadmin under explicit org B must succeed').toBe(200)
+      expect(superOrgBBody?.actionLogId, 'Superadmin org B ACL change must emit actionLogId').toBeTruthy()
+      await withClient(async (client) => {
+        const rows = await client.query<{ organization_id: string | null }>(
+          'select organization_id from action_logs where id = $1',
+          [superOrgBBody!.actionLogId],
+        )
+        expect(rows.rows).toHaveLength(1)
+        expect(rows.rows[0]?.organization_id).toBe(orgB)
+      })
     } finally {
       for (const id of users.reverse()) await deleteUserIfExists(request, superadmin, id)
       for (const id of roles.reverse()) await deleteRoleIfExists(request, superadmin, id)
