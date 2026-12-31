@@ -8,6 +8,7 @@ import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const resetValidateRateLimitConfig = readEndpointRateLimitConfig('RESET_VALIDATE', {
   points: 10, duration: 300, keyPrefix: 'reset-validate',
@@ -37,7 +38,8 @@ export async function POST(req: Request) {
     token = await parseResetValidateToken(req)
   } catch (error) {
     if (error instanceof WebhookBodyTooLargeError) {
-      return NextResponse.json({ ok: false, error: 'Payload too large' }, { status: 413 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ ok: false, error: translate('auth.login.errors.generic') }, { status: 413 })
     }
     throw error
   }

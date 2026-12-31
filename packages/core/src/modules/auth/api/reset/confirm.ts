@@ -14,6 +14,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { withTenantHintPath } from '@open-mercato/core/modules/auth/lib/tenantHint'
 import { readBoundedRequestBytes, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks/body'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('auth').child({ component: 'reset-confirm' })
 
@@ -55,7 +56,8 @@ export async function POST(req: Request) {
     ({ token, password } = await parseResetConfirmForm(req))
   } catch (error) {
     if (error instanceof WebhookBodyTooLargeError) {
-      return NextResponse.json({ ok: false, error: 'Payload too large' }, { status: 413 })
+      const { translate } = await resolveTranslations()
+      return NextResponse.json({ ok: false, error: translate('auth.login.errors.generic') }, { status: 413 })
     }
     throw error
   }

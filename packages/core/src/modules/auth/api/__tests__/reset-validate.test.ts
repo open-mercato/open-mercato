@@ -1,6 +1,9 @@
 /** @jest-environment node */
 const mockIsPasswordResetTokenValid = jest.fn()
 const mockCheckAuthRateLimit = jest.fn()
+const mockTranslate = jest.fn((key: string, fallback?: string) =>
+  key === 'auth.login.errors.generic' ? 'Wystąpił błąd. Spróbuj ponownie.' : fallback ?? '',
+)
 let mockRateLimiterService: unknown = null
 
 const mockContainer = {
@@ -17,9 +20,7 @@ jest.mock('@open-mercato/core/bootstrap', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: jest.fn(async () => ({
-    translate: (_key: string, fallback?: string) => fallback ?? '',
-  })),
+  resolveTranslations: jest.fn(async () => ({ translate: mockTranslate })),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -156,7 +157,10 @@ describe('POST /api/auth/reset/validate', () => {
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         body: `token=${'a'.repeat(17 * 1024)}`,
       })
-      expect((await POST(huge)).status).toBe(413)
+      const tooLargeResponse = await POST(huge)
+      expect(tooLargeResponse.status).toBe(413)
+      expect(await tooLargeResponse.json()).toEqual({ ok: false, error: 'Wystąpił błąd. Spróbuj ponownie.' })
+      expect(mockTranslate).toHaveBeenCalledWith('auth.login.errors.generic')
 
       const malformed = new Request('https://app.example.com/api/auth/reset/validate', {
         method: 'POST',
