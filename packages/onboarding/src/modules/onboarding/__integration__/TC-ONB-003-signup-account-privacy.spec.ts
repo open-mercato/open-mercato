@@ -17,7 +17,6 @@ export const integrationMeta = {
 const BASE_URL = process.env.BASE_URL?.trim() || 'http://localhost:3000';
 const EMAIL_CAPTURE_PATH = process.env.OM_TEST_EMAIL_CAPTURE_PATH?.trim() || join(process.cwd(), '.ai', 'qa', 'email-capture.jsonl');
 const EXISTING_ACCOUNT_PASSWORD = 'QaValid1!Pass';
-const SUBMITTED_PASSWORD = 'Str0ng!Passw0rd';
 const SUBMITTER_FIRST_NAME = 'Mallory';
 const SUBMITTER_ORGANIZATION = 'Probe Industries';
 
@@ -39,8 +38,6 @@ function submission(email: string, organizationName: string) {
     firstName: SUBMITTER_FIRST_NAME,
     lastName: 'Prober',
     organizationName,
-    password: SUBMITTED_PASSWORD,
-    confirmPassword: SUBMITTED_PASSWORD,
     termsAccepted: true,
     marketingConsent: false,
   };

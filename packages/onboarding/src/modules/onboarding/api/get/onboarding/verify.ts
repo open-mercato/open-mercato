@@ -1,19 +1,24 @@
-import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingSlowStepWarning } from '../../../lib/tenant-continuation'
-import { after, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { onboardingVerifySchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+<<<<<<< HEAD
 import type { OnboardingRequest } from '@open-mercato/onboarding/modules/onboarding/data/entities'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { sendWorkspaceReadyEmail } from '@open-mercato/onboarding/modules/onboarding/lib/ready-email'
+=======
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import {
   redirectToLogin,
   redirectToPreparing,
+  redirectToVerify,
   redirectWithStatus,
 } from '@open-mercato/onboarding/modules/onboarding/lib/verify-redirects'
 import { resolveVerifyRedirectBaseUrl } from '@open-mercato/onboarding/modules/onboarding/lib/verify-base-url'
+<<<<<<< HEAD
 import {
   resolveProvisioningIds,
   runDeferredProvisioning,
@@ -35,89 +40,17 @@ import {
 } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning-lease'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { resolveOnboardingVerifyTokenState } from '@open-mercato/onboarding/modules/onboarding/lib/verify-provisioning'
+import { runOnboardingIdentity } from '../../../lib/tenant-continuation'
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-
-const logger = createLogger('onboarding').child({ component: 'verify' })
 
 export const metadata = {
   path: '/onboarding/onboarding/verify',
   GET: {
     requireAuth: false,
   },
-}
-
-const SEED_DEFAULTS_SLOW_AFTER_MS = 15_000
-
-async function runModuleSetupHook(args: {
-  moduleId: string
-  phase: 'seedDefaults' | 'seedExamples'
-  slowAfterMs: number
-  run: () => Promise<void>
-}) {
-  const startedAt = Date.now()
-  logger.info('Module hook started', {
-    moduleId: args.moduleId,
-    phase: args.phase,
-    slowAfterMs: args.slowAfterMs,
-  })
-  try {
-    await withOnboardingSlowStepWarning(args.slowAfterMs, args.run, () => {
-      logger.warn('Module hook still running', {
-        moduleId: args.moduleId,
-        phase: args.phase,
-        slowAfterMs: args.slowAfterMs,
-      })
-    })
-    logger.info('Module hook completed', {
-      moduleId: args.moduleId,
-      phase: args.phase,
-      durationMs: Math.max(0, Date.now() - startedAt),
-    })
-  } catch (error) {
-    if (isUniqueViolation(error)) {
-      // A concurrent verify (or a re-verify after the request was already
-      // provisioned) re-runs seedDefaults against rows that exist. seed hooks
-      // are not fully idempotent, so the collision is expected and harmless —
-      // the workspace already exists. Log at info so real failures stand out.
-      logger.info('Module hook skipped (already seeded)', {
-        moduleId: args.moduleId,
-        phase: args.phase,
-        durationMs: Math.max(0, Date.now() - startedAt),
-      })
-    } else {
-      logger.error('Module hook failed', {
-        moduleId: args.moduleId,
-        phase: args.phase,
-        durationMs: Math.max(0, Date.now() - startedAt),
-        err: error,
-      })
-    }
-    throw error
-  }
-}
-
-async function completeProvisionedRequest(request: OnboardingRequest) {
-  const ids = resolveProvisioningIds(request)
-  if (!ids || isProvisioningLeaseActive(request.processingStartedAt)) return null
-  const identityContainer = await createRequestContainer()
-  try {
-    if (!await hasPersistedWorkspace(identityContainer.resolve('em') as EntityManager, request)) return null
-  } finally {
-    await identityContainer.dispose()
-  }
-  return runOnboardingTenant(ids.tenantId, async (container) => {
-    const em = container.resolve('em') as EntityManager
-    const service = new OnboardingService(em)
-    const current = await service.findById(request.id)
-    if (!current || current.tokenHash !== request.tokenHash || current.status !== 'processing'
-      || current.deletedAt || isProvisioningLeaseActive(current.processingStartedAt) || current.tenantId !== ids.tenantId || current.organizationId !== ids.organizationId) return null
-    if (!await service.markCompleted(current, ids)) return null
-    after(async () => {
-      await runDeferredProvisioning({ requestId: current.id, tenantId: ids.tenantId, organizationId: ids.organizationId })
-    })
-    return ids
-  })
 }
 
 export function GET(req: Request) {
@@ -147,34 +80,22 @@ async function handleGet(req: Request) {
   }
 
   const container = await createRequestContainer()
-  const em = (container.resolve('em') as EntityManager)
-  const service = new OnboardingService(em)
-  const request = await service.findByToken(parsed.data.token)
-  if (!request) {
-    return redirectWithStatus(baseUrl, 'invalid')
-  }
-  if (request.expiresAt <= new Date() && request.status !== 'completed') {
-    return redirectWithStatus(baseUrl, 'invalid')
-  }
-  if (request.tenantId && !await hasPersistedWorkspace(em, request)) return redirectWithStatus(baseUrl, 'invalid')
-  if (request.status === 'completed' && request.tenantId) {
-    if (!request.preparationCompletedAt) {
-      return redirectToPreparing(baseUrl, request.tenantId, request.id)
-    }
-    if (!request.readyEmailSentAt) {
-      after(async () => {
-        await sendWorkspaceReadyEmail({
-          requestId: request.id,
-          tenantId: request.tenantId!,
-        }).catch((error) => {
-          logger.error('Retry ready email failed', {
-            requestId: request.id,
-            tenantId: request.tenantId,
-            organizationId: request.organizationId,
-            err: error,
-          })
-        })
+  const em = container.resolve('em') as EntityManager
+  const resolution = await resolveOnboardingVerifyTokenState(em, parsed.data.token)
+
+  switch (resolution.kind) {
+    case 'invalid':
+      return redirectWithStatus(baseUrl, 'invalid')
+    case 'preparing':
+      return redirectToPreparing(baseUrl, resolution.tenantId, resolution.requestId)
+    case 'login':
+      return redirectToLogin(baseUrl, resolution.tenantId)
+    case 'pending': {
+      const screening = await screenOnboardingJurisdiction({
+        email: resolution.request.email,
+        phase: 'verify',
       })
+<<<<<<< HEAD
     }
     return redirectToLogin(baseUrl, request.tenantId)
   }
@@ -391,14 +312,19 @@ async function handleGet(req: Request) {
     if (error instanceof ProvisioningLeaseLostError || !heldSince) {
       logger.warn('Verification stopped after losing the provisioning lease', { requestId: request.id, err: error })
       return redirectWithStatus(baseUrl, 'error')
+=======
+      if (!screening.allowed) {
+        return new NextResponse(screening.message, {
+          status: screening.status,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            ...screening.headers,
+          },
+        })
+      }
+      return redirectToVerify(baseUrl, parsed.data.token)
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
     }
-    if (error instanceof Error && error.message === 'USER_EXISTS') {
-      await service.resetProcessing(request, heldSince)
-      return redirectWithStatus(baseUrl, 'already_exists')
-    }
-    logger.error('Verification failed', { err: error })
-    await service.resetProcessing(request, heldSince)
-    return redirectWithStatus(baseUrl, 'error')
   }
 }
 
@@ -412,11 +338,11 @@ const onboardingVerifyQuerySchema = z.object({
 
 const onboardingVerifyDoc: OpenApiMethodDoc = {
   summary: 'Verify onboarding token',
-  description: 'Validates the onboarding token, provisions the tenant, seeds demo data, and redirects the user to the login screen.',
+  description: 'Validates the onboarding verification link token. Pending requests redirect to `/onboarding/verify` where the verified email owner confirms their details and chooses a password; already-provisioned or processing requests redirect to workspace preparation or tenant login.',
   tags: [onboardingTag],
   query: onboardingVerifyQuerySchema,
   responses: [
-    { status: 302, description: 'Redirect to onboarding UI or login' },
+    { status: 307, description: 'Redirect to onboarding verification confirmation, preparation, login, or status error' },
   ],
 }
 

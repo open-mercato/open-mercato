@@ -92,8 +92,6 @@ function startRequest(email: string) {
       firstName: 'Probe',
       lastName: 'User',
       organizationName: 'Probe Org',
-      password: 'Valid-Password-123!',
-      confirmPassword: 'Valid-Password-123!',
       termsAccepted: true,
     }),
   })

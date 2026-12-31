@@ -11,7 +11,10 @@ import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i18n/config'
 import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
+<<<<<<< HEAD
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
+=======
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import { onboardingStartSchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { resolveOnboardingTermsSnapshot } from '@open-mercato/onboarding/modules/onboarding/lib/optionalLegalServices'
@@ -20,7 +23,6 @@ import VerificationEmail from '@open-mercato/onboarding/modules/onboarding/email
 import AdminNotificationEmail from '@open-mercato/onboarding/modules/onboarding/emails/AdminNotificationEmail'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -65,11 +67,6 @@ export async function POST(req: Request) {
     : defaultLocale
   const dict = await loadDictionary(locale)
   const translate = createFallbackTranslator(dict)
-  const passwordRequirements = formatPasswordRequirements(
-    getPasswordPolicy(),
-    translate,
-    'onboarding.password.requirements',
-  )
 
   const parsed = onboardingStartSchema.safeParse(payload)
   if (!parsed.success) {
@@ -89,16 +86,6 @@ export async function POST(req: Request) {
           break
         case 'organizationName':
           fieldErrors.organizationName = translate('onboarding.errors.organizationNameRequired', 'Organization name is required.')
-          break
-        case 'password':
-          fieldErrors.password = translate(
-            'onboarding.errors.passwordRequired',
-            'Password must meet the requirements: {requirements}.',
-            { requirements: passwordRequirements },
-          )
-          break
-        case 'confirmPassword':
-          fieldErrors.confirmPassword = translate('onboarding.errors.passwordMismatch', 'Passwords must match.')
           break
         case 'termsAccepted':
           fieldErrors.termsAccepted = translate('onboarding.form.termsRequired', 'Please accept the terms to continue.')
@@ -153,12 +140,17 @@ export async function POST(req: Request) {
         ],
       }))
       if (existingUser) {
+<<<<<<< HEAD
         // The notice goes to the account owner, not to the submitter, so it is rendered in the
         // instance default locale rather than the one this request carried — the submitter must
         // not get to choose which language lands in someone else's inbox.
         const noticeTranslate = locale === defaultLocale
           ? translate
           : createFallbackTranslator(await loadDictionary(defaultLocale))
+=======
+        // Signup collects no password (the verified email owner sets it on the verify step),
+        // so neither branch performs password hashing and outbound mail is queued out of band (#5693, #13918).
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
         // Never create an onboarding request for an address that already has an account —
         // the submitter's name and organization must not reach the account owner's inbox.
         // The neutral notice below is the only, out-of-band acknowledgement of the account.
@@ -310,7 +302,11 @@ const onboardingErrorSchema = z.object({
 
 const onboardingPostDoc: OpenApiMethodDoc = {
   summary: 'Submit onboarding request',
+<<<<<<< HEAD
   description: 'Accepts a self-service onboarding form submission and triggers email verification. The response never reveals whether the submitted address already has an account: an address that does receives an out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way. The guarantee covers the response status and body, not response latency — the new-address branch hashes a password and sends two emails where the existing-account branch sends one, so a caller that measures timing can still tell them apart. The per-address ten-minute anti-spam window on the existing-account notice is persisted in Postgres (`onboarding_existing_account_notices`), so it is shared across replicas and enforced even when rate limiting is disabled; if the throttle store errors, the notice fails open to preserve HTTP response parity.',
+=======
+  description: 'Accepts a self-service onboarding form submission (without collecting a password — password selection happens after email verification) and queues outbound verification and admin notification emails. The response never reveals whether the submitted address already has an account: an address that does receives a queued out-of-band notice email instead of a verification link, and the caller sees the same accepted response either way (and the same 502 error if enqueueing fails). Outbound mail delivery is decoupled from the HTTP request via the `onboarding-signup-email` queue and neither branch runs password hashing, removing the SMTP latency and bcrypt cost timing channels (minor database write-path and lookup differences may remain, so this endpoint does not claim strict constant-time responses). The per-address ten-minute anti-spam window on the existing-account notice is persisted in Postgres (`onboarding_existing_account_notices`), so it is shared across replicas and enforced even when rate limiting is disabled; if the throttle store errors, the notice fails open to preserve HTTP response parity.',
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
   tags: [onboardingTag],
   requestBody: {
     contentType: 'application/json',

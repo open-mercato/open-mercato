@@ -86,8 +86,6 @@ test.describe('TC-ONB-006: onboarding notification privacy', () => {
       await page.locator('#firstName').fill('QA')
       await page.locator('#lastName').fill('Privacy')
       await page.locator('#organizationName').fill(`QA privacy ${unique}`)
-      await page.locator('#password').fill(`Valid1!Pass${unique}`)
-      await page.locator('#confirmPassword').fill(`Valid1!Pass${unique}`)
       await page.locator('#terms').click()
       await page.locator('button[type="submit"]').click()
       await expect(page.getByRole('status')).toContainText('Check your inbox')
