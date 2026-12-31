@@ -222,7 +222,13 @@
     "lodash": "4.18.1",
     "lodash-es": "4.18.1",
     "ai": "7.0.83",
+<<<<<<< HEAD
     "minimatch": "11.0.10",
+=======
+    "minimatch": "11.0.25",
+    "glob": "14.0.6",
+    "katex": "0.18.2",
+>>>>>>> 492f29d3d0 (fix(deps): update minimatch resolution to 11.0.25 (GHSA-p9q2-3w37-w9wr) (#15007))
     "ajv@npm:^8.0.0": "8.18.0",
     "ajv@npm:^8.9.0": "8.18.0",
     "ajv@npm:^8.17.1": "8.18.0",
@@ -246,8 +252,13 @@
     "undici@npm:^8.9.0": "8.12.2",
     "websocket-driver": "0.8.3",
     "deepmerge-ts": "8.0.1",
+<<<<<<< HEAD
     "nodemailer": "10.1.7",
     "brace-expansion": "5.0.12",
+=======
+    "nodemailer": "10.1.4",
+    "brace-expansion": "5.1.6",
+>>>>>>> 492f29d3d0 (fix(deps): update minimatch resolution to 11.0.25 (GHSA-p9q2-3w37-w9wr) (#15007))
     "handlebars": "4.7.10",
     "path-to-regexp": "0.1.13",
     "protobufjs": "7.6.5",
