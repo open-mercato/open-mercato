@@ -1877,6 +1877,59 @@ describe('CRUD Factory', () => {
     expect(body.includes('ordinary custom field')).toBe(includeCustomFields)
   })
 
+  it.each(['page', 'full'] as const)('GET exports scoped custom-field columns through the %s CSV route', async (scope) => {
+    const scopedRoute = makeCrudRoute({
+      metadata: { GET: { requireAuth: true } },
+      orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId' },
+      list: {
+        schema: querySchema,
+        entityId: 'example.todo',
+        fields: ['id', 'title'],
+        transformItem: (item: Record<string, unknown>) => ({ ...item, page_view: 'rendered' }),
+        decorateCustomFields: { entityIds: 'example.todo' },
+      },
+    })
+    const definitionIndex = new Map([
+      ['org_a_only', [{
+        key: 'org_a_only', label: 'Org A Only', kind: 'text', multi: false,
+        organizationId: defaultOrganizationId, tenantId: defaultTenantId, priority: 0, updatedAt: 0,
+      }]],
+    ])
+    const items = [{
+      id: 'id-1', title: 'Scoped record', is_done: false,
+      organization_id: defaultOrganizationId, tenant_id: defaultTenantId, cf_org_a_only: 'visible value',
+    }]
+    queryEngine.query.mockResolvedValueOnce({
+      items,
+      total: 1,
+      customFieldDefinitions: {
+        index: definitionIndex,
+        entityIds: ['example.todo'],
+        tenantId: defaultTenantId,
+        organizationIds: [defaultOrganizationId],
+      },
+    })
+
+    const response = await scopedRoute.GET(new Request(`http://x/api/example/todos?format=csv&exportScope=${scope}`))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/csv')
+    expect(response.headers.get('content-disposition')).toContain(scope === 'full' ? 'todo_full.csv' : 'todo.csv')
+    expect(queryEngine.query).toHaveBeenLastCalledWith('example.todo', expect.objectContaining({
+      includeCustomFields: true,
+      organizationId: defaultOrganizationId,
+      organizationIds: [defaultOrganizationId],
+      tenantId: defaultTenantId,
+    }))
+    const csv = await response.text()
+    const header = csv.split('\n')[0]
+    expect(header).toContain('Org A Only')
+    expect(header).not.toContain('Org B Only')
+    expect(csv).toContain('visible value')
+    expect(header.includes('Page View')).toBe(scope === 'page')
+    expect(accessLogService.log).toHaveBeenCalledTimes(1)
+  })
+
   it('GET returns full export when exportScope=full', async () => {
     const res = await route.GET(new Request('http://x/api/example/todos?format=json&exportScope=full'))
     expect(res.headers.get('content-type')).toContain('application/json')
