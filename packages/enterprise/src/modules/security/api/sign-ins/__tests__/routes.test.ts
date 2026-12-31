@@ -17,6 +17,7 @@ const mockFindAndCount = jest.fn()
 const mockScope = jest.fn()
 const originalEnabled = process.env.OM_SECURITY_SIGN_IN_ACTIVITY
 const originalRetentionDays = process.env.OM_SECURITY_SIGN_IN_RETENTION_DAYS
+const originalDurableEvents = process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockAuth(...args),
@@ -44,6 +45,7 @@ beforeEach(() => {
   jest.resetAllMocks()
   process.env.OM_SECURITY_SIGN_IN_ACTIVITY = 'true'
   process.env.OM_SECURITY_SIGN_IN_RETENTION_DAYS = '90'
+  delete process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS
   mockAuth.mockResolvedValue({ tenantId, sub: userId, orgId: organizationId })
   mockScope.mockResolvedValue({ tenantId, filterIds: [organizationId], allowedIds: [organizationId] })
   mockFind.mockResolvedValue([])
@@ -56,6 +58,8 @@ afterAll(() => {
   else process.env.OM_SECURITY_SIGN_IN_ACTIVITY = originalEnabled
   if (originalRetentionDays === undefined) delete process.env.OM_SECURITY_SIGN_IN_RETENTION_DAYS
   else process.env.OM_SECURITY_SIGN_IN_RETENTION_DAYS = originalRetentionDays
+  if (originalDurableEvents === undefined) delete process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS
+  else process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = originalDurableEvents
 })
 
 test('maps private input filters to lookup hashes and combines all scope clauses', () => {
@@ -87,7 +91,28 @@ test('the admin list constrains SQL and translates pagination', async () => {
   expect(mockFindAndCount).toHaveBeenCalledWith(expect.anything(), expect.anything(), {
     tenantId, $or: [{ organizationId: null }, { organizationId: { $in: [organizationId] } }],
   }, { limit: 10, offset: 10, orderBy: { occurredAt: 'asc', id: 'asc' } }, { tenantId })
-  expect(await response.json()).toEqual({ items: [], total: 0, page: 2, pageSize: 10, totalPages: 0 })
+  expect(await response.json()).toEqual({
+    items: [],
+    total: 0,
+    page: 2,
+    pageSize: 10,
+    totalPages: 0,
+    durableEventsEnabled: false,
+  })
+})
+
+test('admin list reports durableEventsEnabled when OM_AUTH_SIGN_IN_DURABLE_EVENTS is enabled', async () => {
+  process.env.OM_AUTH_SIGN_IN_DURABLE_EVENTS = 'true'
+  const response = await getList(request('sign-ins'))
+  expect(response.status).toBe(200)
+  expect(await response.json()).toEqual({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 25,
+    totalPages: 0,
+    durableEventsEnabled: true,
+  })
 })
 
 test('admin list rejects an authorization scope for a different tenant', async () => {

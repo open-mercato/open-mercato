@@ -634,6 +634,8 @@
   "security.signIns.detail.title": "Szczegóły logowania",
   "security.signIns.detail.userAgent": "Agent użytkownika",
   "security.signIns.deviceLabel": "{browser} w systemie {os}",
+  "security.signIns.durableEventsDisabled.description": "Nowe próby logowania nie są zapisywane, gdy OM_AUTH_SIGN_IN_DURABLE_EVENTS jest wyłączone. Ustaw OM_AUTH_SIGN_IN_DURABLE_EVENTS=true w usłudze aplikacji i uruchom worker zdarzeń, aby rejestrować aktywność logowania.",
+  "security.signIns.durableEventsDisabled.title": "Rejestrowanie zdarzeń logowania jest wyłączone",
   "security.signIns.empty": "Brak zapisanych logowań",
   "security.signIns.errors.detail": "Nie udało się wczytać szczegółów logowania.",
   "security.signIns.errors.list": "Nie udało się wczytać aktywności logowania.",

@@ -634,6 +634,8 @@
   "security.signIns.detail.title": "로그인 세부 정보",
   "security.signIns.detail.userAgent": "사용자 에이전트",
   "security.signIns.deviceLabel": "{os}의 {browser}",
+  "security.signIns.durableEventsDisabled.description": "OM_AUTH_SIGN_IN_DURABLE_EVENTS가 비활성화된 상태에서는 새 로그인 시도가 기록되지 않습니다. 로그인 활동을 기록하려면 앱 서비스에 OM_AUTH_SIGN_IN_DURABLE_EVENTS=true를 설정하고 이벤트 워커를 실행하세요.",
+  "security.signIns.durableEventsDisabled.title": "로그인 이벤트 기록이 비활성화되어 있습니다",
   "security.signIns.empty": "기록된 로그인이 없음",
   "security.signIns.errors.detail": "로그인 세부 정보를 불러오지 못했습니다.",
   "security.signIns.errors.list": "로그인 활동을 불러오지 못했습니다.",

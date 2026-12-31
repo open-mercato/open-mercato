@@ -634,6 +634,8 @@
   "security.signIns.detail.title": "Detalles del inicio de sesión",
   "security.signIns.detail.userAgent": "Agente de usuario",
   "security.signIns.deviceLabel": "{browser} en {os}",
+  "security.signIns.durableEventsDisabled.description": "Los nuevos intentos de inicio de sesión no se registran mientras OM_AUTH_SIGN_IN_DURABLE_EVENTS esté desactivado. Configura OM_AUTH_SIGN_IN_DURABLE_EVENTS=true en el servicio de la aplicación y ejecuta el worker de eventos para registrar la actividad de inicio de sesión.",
+  "security.signIns.durableEventsDisabled.title": "El registro de eventos de inicio de sesión está desactivado",
   "security.signIns.empty": "No hay inicios de sesión registrados",
   "security.signIns.errors.detail": "No se pudieron cargar los detalles del inicio de sesión.",
   "security.signIns.errors.list": "No se pudo cargar la actividad de inicio de sesión.",
