@@ -111,29 +111,58 @@ describe('eval-run call settings helpers', () => {
     expect(readEvalRunCallSettings({})).toBeNull()
   })
 
-  it('parses the CLI --temperature and --seed flags', () => {
+  it('parses the CLI --temperature, --seed, --max-output-tokens, and --reasoning-effort flags', () => {
     expect(parseEvalCliCallSettings({})).toEqual({ ok: true, value: null })
-    expect(parseEvalCliCallSettings({ temperature: '0', seed: '42' })).toEqual({
+    expect(
+      parseEvalCliCallSettings({
+        temperature: '0',
+        seed: '42',
+        maxOutputTokens: '4096',
+        reasoningEffort: 'medium',
+      }),
+    ).toEqual({
       ok: true,
-      value: { temperature: 0, seed: 42 },
+      value: { temperature: 0, seed: 42, maxOutputTokens: 4096, reasoningEffort: 'medium' },
     })
+    for (const effort of ['none', 'low', 'medium', 'high'] as const) {
+      expect(parseEvalCliCallSettings({ reasoningEffort: effort })).toEqual({
+        ok: true,
+        value: { reasoningEffort: effort },
+      })
+    }
     expect(parseEvalCliCallSettings({ temperature: '-0.5' }).ok).toBe(false)
     expect(parseEvalCliCallSettings({ temperature: 'hot' }).ok).toBe(false)
     expect(parseEvalCliCallSettings({ seed: '1.5' }).ok).toBe(false)
     expect(parseEvalCliCallSettings({ seed: '' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ maxOutputTokens: '0' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ maxOutputTokens: '-10' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ maxOutputTokens: '12.5' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ maxOutputTokens: 'big' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ maxOutputTokens: '' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ reasoningEffort: 'ultra' }).ok).toBe(false)
+    expect(parseEvalCliCallSettings({ reasoningEffort: '' }).ok).toBe(false)
   })
 })
 
 describe('POST /eval-runs body callSettings', () => {
   const base = { agentDefinitionId: AGENT, evalCaseIds: [DB_CASE] }
 
-  it('accepts capped settings', () => {
-    const parsed = evalRunCreateSchema.parse({ ...base, callSettings: { temperature: 0.2, seed: 5 } })
-    expect(parsed.callSettings).toEqual({ temperature: 0.2, seed: 5 })
+  it('accepts capped settings including reasoningEffort', () => {
+    const parsed = evalRunCreateSchema.parse({
+      ...base,
+      callSettings: { temperature: 0.2, seed: 5, maxOutputTokens: 2048, reasoningEffort: 'high' },
+    })
+    expect(parsed.callSettings).toEqual({
+      temperature: 0.2,
+      seed: 5,
+      maxOutputTokens: 2048,
+      reasoningEffort: 'high',
+    })
   })
 
   it('rejects providerOptions, out-of-range values and unknown keys', () => {
     expect(evalRunCreateSchema.safeParse({ ...base, callSettings: { providerOptions: { openai: {} } } }).success).toBe(false)
+    expect(evalRunCreateSchema.safeParse({ ...base, callSettings: { reasoningEffort: 'max' } }).success).toBe(false)
     expect(evalRunCreateSchema.safeParse({ ...base, callSettings: { temperature: 3 } }).success).toBe(false)
     expect(evalRunCreateSchema.safeParse({ ...base, callSettings: { maxOutputTokens: 1_000_000 } }).success).toBe(false)
     expect(evalRunCreateSchema.safeParse({ ...base, callSettings: { mystery: 1 } }).success).toBe(false)

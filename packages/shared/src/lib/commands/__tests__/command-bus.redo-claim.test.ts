@@ -30,7 +30,16 @@ function buildCasService(source: SourceState) {
 
 function buildCtx(service: Record<string, unknown>) {
   const container = createContainer({ injectionMode: InjectionMode.CLASSIC })
-  container.register({ actionLogService: asValue(service) })
+  container.register({
+    actionLogService: asValue(service),
+    rbacService: asValue({
+      userHasAllFeatures: jest.fn(async () => true),
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({
+        unrestricted: true,
+        filterOrganizationIds: () => [],
+      })),
+    }),
+  })
   return {
     container,
     auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null },
@@ -60,7 +69,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
       if (outcome === 'failure') throw new Error('handler boom')
       return { ok: true }
     })
-    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.command.manage'] }, execute, undo: jest.fn(async () => undefined) })
     const replay = new CommandBus().execute(COMMAND_ID, { input: {}, ctx: buildCtx(service), redoLogEntry: sourceLog })
 
     if (outcome === 'success') {
@@ -101,7 +110,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
 
     const service = new DownstreamActionLogService()
     const execute = jest.fn(async () => ({ ok: true }))
-    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.command.manage'] }, execute, undo: jest.fn(async () => undefined) })
     const res = await new CommandBus().execute(COMMAND_ID, {
       input: {},
       ctx: buildCtx(service as unknown as Record<string, unknown>),
@@ -126,7 +135,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
       completeRedoReplay,
     }
     const execute = jest.fn(async () => ({ ok: true }))
-    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.command.manage'] }, execute, undo: jest.fn(async () => undefined) })
 
     const operationId = 'op-redo-settlement-recovery-1'
     const ctx = buildCtx(service)
@@ -155,7 +164,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
       await new Promise((resolve) => setTimeout(resolve, 5))
       return { ok: true }
     })
-    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.command.manage'] }, execute, undo: jest.fn(async () => undefined) })
     const source = { executionState: 'undone' }
     const service = buildCasService(source)
     const ctx = buildCtx(service)
@@ -184,7 +193,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
       .fn<Promise<{ ok: boolean }>, []>()
       .mockRejectedValueOnce(new Error('handler boom'))
       .mockResolvedValueOnce({ ok: true })
-    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.command.manage'] }, execute, undo: jest.fn(async () => undefined) })
     const source = { executionState: 'undone' }
     const service = buildCasService(source)
     const ctx = buildCtx(service)
@@ -204,6 +213,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
   it('keeps the original command error when releasing the claim fails', async () => {
     registerCommand({
       id: COMMAND_ID,
+      replayAuthorization: { features: ['test.command.manage'] },
       execute: jest.fn(async () => {
         throw new Error('handler boom')
       }),
@@ -227,6 +237,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
   it('claims and releases on the caller transaction when ctx carries a transactional EntityManager', async () => {
     registerCommand({
       id: COMMAND_ID,
+      replayAuthorization: { features: ['test.command.manage'] },
       execute: jest.fn(async () => {
         throw new Error('handler boom')
       }),
@@ -246,7 +257,7 @@ describe('CommandBus.execute redo source claim (non-atomic replay)', () => {
 
   it('replays without a claim when the action log service cannot claim redo sources', async () => {
     const execute = jest.fn(async () => ({ ok: true }))
-    registerCommand({ id: COMMAND_ID, execute, undo: jest.fn(async () => undefined) })
+    registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.command.manage'] }, execute, undo: jest.fn(async () => undefined) })
     const service = { log: jest.fn(async () => ({ id: 'new-log' })) }
     const ctx = buildCtx(service)
 

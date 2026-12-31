@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { UniqueConstraintViolationException } from '@mikro-orm/core'
@@ -48,11 +53,19 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  hasStaffReplayFeature,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
   staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffSnapshotScope,
 } from './shared'
 
@@ -278,6 +291,7 @@ function timeProjectMemberSeedFromSnapshot(snapshot: TimeProjectMemberSnapshot):
 
 const createTimeProjectCommand: CommandHandler<StaffTimeProjectCreateInput, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.create',
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async execute(rawInput, ctx) {
     const parsed = staffTimeProjectCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -485,8 +499,161 @@ async function requireDefaultAssigneeMember(
   })
 }
 
+const TIME_PROJECT_RATES_VIEW_FEATURE = 'staff.timesheets.rates.view'
+const TIME_PROJECT_MONEY_KEYS = ['hourlyRate', 'budgetKind', 'budgetValue', 'budgetWarnAtPercent'] as const
+
+function isTimeProjectSnapshot(value: unknown): value is TimeProjectSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string'
+    && typeof record.tenantId === 'string'
+    && typeof record.organizationId === 'string'
+  )
+}
+
+function normalizeProjectDecimal(value: unknown): string | null {
+  if (value === null || value === undefined) return null
+  const text = typeof value === 'number'
+    ? (Number.isFinite(value) ? String(value) : '')
+    : typeof value === 'string'
+      ? value.trim()
+      : ''
+  if (!text) return null
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(text)
+  if (!match) return text
+  const sign = match[1] === '-' ? '-' : ''
+  const intPart = match[2].replace(/^0+(?=\d)/, '')
+  const fracPart = (match[3] ?? '').replace(/0+$/, '')
+  if (intPart === '0' && fracPart.length === 0) return '0'
+  return fracPart.length > 0 ? `${sign}${intPart}.${fracPart}` : `${sign}${intPart}`
+}
+
+function normalizeProjectBudgetKind(value: unknown): string {
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : 'none'
+}
+
+function normalizeProjectWarnAtPercent(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return DEFAULT_BUDGET_WARN_AT_PERCENT
+}
+
+type ProjectMoneyFields = {
+  hourlyRate?: unknown
+  budgetKind?: unknown
+  budgetValue?: unknown
+  budgetWarnAtPercent?: unknown
+}
+
+function projectMoneyFieldsDiffer(
+  left: ProjectMoneyFields | null | undefined,
+  right: ProjectMoneyFields | null | undefined,
+): boolean {
+  if (!left || !right) return Boolean(left || right)
+  return (
+    normalizeProjectDecimal(left.hourlyRate) !== normalizeProjectDecimal(right.hourlyRate)
+    || normalizeProjectBudgetKind(left.budgetKind) !== normalizeProjectBudgetKind(right.budgetKind)
+    || normalizeProjectDecimal(left.budgetValue) !== normalizeProjectDecimal(right.budgetValue)
+    || normalizeProjectWarnAtPercent(left.budgetWarnAtPercent) !== normalizeProjectWarnAtPercent(right.budgetWarnAtPercent)
+  )
+}
+
+function hasProjectMoneyInput(record: Record<string, unknown> | null | undefined): boolean {
+  if (!record) return false
+  return TIME_PROJECT_MONEY_KEYS.some((key) => record[key] !== undefined)
+}
+
+function replayTouchesTimeProjectMoney(params: {
+  operation: CommandReplayOperation
+  inputRecord: Record<string, unknown> | null
+  logEntry: CommandUndoLogEntry
+  before: TimeProjectSnapshot | null
+  after: TimeProjectSnapshot | null
+  liveProject: StaffTimeProject | null
+}): boolean {
+  const { operation, inputRecord, logEntry, before, after, liveProject } = params
+  if (operation === 'undo') {
+    if (!before) return false
+    if (liveProject && projectMoneyFieldsDiffer(before, liveProject)) return true
+    if (after && projectMoneyFieldsDiffer(before, after)) return true
+    return false
+  }
+  if (hasProjectMoneyInput(inputRecord)) return true
+  const payload = logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+    ? (logEntry.commandPayload as Record<string, unknown>)
+    : null
+  const storedRedoInput = payload?.__redoInput && typeof payload.__redoInput === 'object' && !Array.isArray(payload.__redoInput)
+    ? (payload.__redoInput as Record<string, unknown>)
+    : null
+  if (hasProjectMoneyInput(storedRedoInput)) return true
+  if (after && before && projectMoneyFieldsDiffer(before, after)) {
+    return true
+  }
+  return false
+}
+
+async function authorizeUpdateTimeProjectReplay(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> {
+  const { operation, input, ctx, logEntry } = params
+  if (isStaffReplaySystemActor(ctx)) return
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return throwStaffReplayForbidden()
+
+  const payload = extractUndoPayload<TimeProjectUndoPayload>(logEntry)
+  const before = payload?.before
+    ?? (isTimeProjectSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const after = payload?.after
+    ?? (isTimeProjectSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return throwStaffReplayForbidden()
+
+  const replayEm = resolveStaffReplayEm(ctx)
+  const hasManageProjects = await hasStaffReplayFeature(ctx, 'staff.timesheets.projects.manage', scope, replayEm)
+  if (!hasManageProjects) return throwStaffReplayForbidden()
+
+  const projectIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!projectIdResult.ok) return throwStaffReplayForbidden()
+  const projectId = projectIdResult.id
+  const liveProject = projectId
+    ? await findOneWithDecryption(
+        replayEm,
+        StaffTimeProject,
+        { id: projectId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        undefined,
+        scope,
+      )
+    : null
+
+  if (
+    replayTouchesTimeProjectMoney({ operation, inputRecord, logEntry, before, after, liveProject })
+    && !(await hasStaffReplayFeature(ctx, TIME_PROJECT_RATES_VIEW_FEATURE, scope, replayEm))
+  ) {
+    await throwStaffReplayForbidden()
+  }
+}
+
 const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.update',
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
+  authorizeReplay: authorizeUpdateTimeProjectReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeProjectUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -695,6 +862,7 @@ const updateTimeProjectCommand: CommandHandler<StaffTimeProjectUpdateInput, { ti
 
 const deleteTimeProjectCommand: CommandHandler<{ id?: string }, { timeProjectId: string }> = {
   id: 'staff.timesheets.time_projects.delete',
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time project id is required.' })
@@ -937,6 +1105,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
   StaffTimeProjectChangeCurrencyResult
 > = {
   id: staffTimeProjectChangeCurrencyCommandId,
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = changeTimeProjectCurrencyCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -1069,6 +1238,7 @@ const changeTimeProjectCurrencyCommand: CommandHandler<
 
 const assignTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberAssignInput, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.assign',
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async execute(rawInput, ctx) {
     const parsed = staffTimeProjectMemberAssignSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1218,6 +1388,7 @@ export type StaffTimeProjectMemberUpdateCommandInput = StaffTimeProjectMemberUpd
 
 const updateTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberUpdateCommandInput, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.update',
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = updateTimeProjectMemberCommandSchema.parse(rawInput)
     const em = ctx.container.resolve('em') as EntityManager
@@ -1332,6 +1503,7 @@ const updateTimeProjectMemberCommand: CommandHandler<StaffTimeProjectMemberUpdat
 
 const unassignTimeProjectMemberCommand: CommandHandler<{ id?: string }, { timeProjectMemberId: string }> = {
   id: 'staff.timesheets.time_project_members.unassign',
+  replayAuthorization: { features: ['staff.timesheets.projects.manage'] },
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time project member id is required.' })
