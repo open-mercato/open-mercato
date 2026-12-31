@@ -151,6 +151,31 @@ describe('LinkEntityDialog', () => {
     expect(classes).not.toContain('sm:h-160')
   })
 
+  // Inline width/maxWidth beat DialogContent's mobile full-width bottom sheet (`w-full`,
+  // `inset-x-0`), leaving a 32px gap on the right at 375px (#9230).
+  it('applies viewport-gutter width only from sm so mobile renders a full-width sheet', async () => {
+    const adapter = buildAdapter()
+    renderWithProviders(
+      <LinkEntityDialog
+        open
+        onOpenChange={() => undefined}
+        adapter={adapter}
+        initialSelectedIds={[]}
+        onConfirm={async () => undefined}
+      />,
+    )
+    const dialog = await screen.findByRole('dialog')
+    const classes = dialog.className.split(/\s+/)
+    expect(classes).toContain('sm:max-w-xl')
+    expect(classes).toContain('md:max-w-2xl')
+    expect(classes).toContain('lg:max-w-4xl')
+    expect(classes).not.toContain('sm:max-w-lg')
+    expect(classes.some((cls) => /(?:^|:)(?:w|max-w)-\[/.test(cls))).toBe(false)
+    expect(dialog.style.width).toBe('')
+    expect(dialog.style.maxWidth).toBe('')
+    expect(dialog.style.maxHeight).toBe('min(640px, calc(100vh - 4rem))')
+  })
+
   it('toggles selection when a row is clicked and reports diff on save', async () => {
     const adapter = buildAdapter()
     const onConfirm = jest.fn(async () => undefined)
