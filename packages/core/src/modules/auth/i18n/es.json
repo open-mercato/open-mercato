@@ -15,6 +15,7 @@
   "auth.acl.deps.unknown.title": "Algunas dependencias declaradas no coinciden con ningún permiso conocido:",
   "auth.acl.errors.aclGrantTenantRequired": "Se requiere un contexto de tenant para conceder permisos ACL.",
   "auth.acl.errors.actorRequired": "No tienes autorización para conceder privilegios ACL.",
+  "auth.acl.errors.executionPrincipalRoleGrantDenied": "Los roles de principal de ejecución no se pueden conceder directamente.",
   "auth.acl.errors.featureGrantDenied": "No se puede conceder el permiso {feature}.",
   "auth.acl.errors.featureWildcardGrantDenied": "No se puede conceder el permiso comodín {feature}.",
   "auth.acl.errors.globalWildcardGrantDenied": "Solo los superadministradores pueden conceder acceso comodín global.",
@@ -689,6 +690,11 @@
   "auth.users.consents.withdrawn": "Retirado",
   "auth.users.errors.destinationOrganizationOutsideScope": "No se puede asignar el usuario a una organización de destino fuera de su ámbito de acceso.",
   "auth.users.errors.emailExists": "El correo ya está en uso",
+<<<<<<< HEAD
+=======
+  "auth.users.errors.emailReserved": "Esta dirección de correo está reservada para uso del sistema.",
+  "auth.users.errors.executionPrincipalRoleForbidden": "Los roles de principal de ejecución no se pueden asignar a usuarios humanos",
+>>>>>>> 58577809b4 (fix(auth): reserve execution-principal role prefixes and verify role ownership (#13927) (#14233))
   "auth.users.errors.invalidRoleAssignment": "El usuario tiene una asignación de rol no válida.",
   "auth.users.errors.lastHolderOfCriticalRole": "No se puede eliminar al último titular activo del rol \"{roleName}\"",
   "auth.users.errors.notFound": "Usuario no encontrado",
