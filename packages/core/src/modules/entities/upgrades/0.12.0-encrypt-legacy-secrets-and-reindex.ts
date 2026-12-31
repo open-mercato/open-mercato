@@ -90,7 +90,7 @@ function unwrapNestedCiphertext(
 async function tableExists(em: EntityManager, table: string): Promise<boolean> {
   const conn = em.getConnection()
   const rows = await conn.execute<Array<{ exists: boolean }>>(
-    `select exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = ?) as "exists"`,
+    `select exists (select 1 from information_schema.tables where table_schema = current_schema() and table_name = ?) as "exists"`,
     [table],
   )
   return Boolean(rows?.[0]?.exists)
@@ -99,7 +99,7 @@ async function tableExists(em: EntityManager, table: string): Promise<boolean> {
 async function getColumnTypes(em: EntityManager, table: string): Promise<Map<string, string>> {
   const conn = em.getConnection()
   const rows = await conn.execute<Array<{ column_name: string; data_type: string }>>(
-    `select column_name, data_type from information_schema.columns where table_schema = 'public' and table_name = ?`,
+    `select column_name, data_type from information_schema.columns where table_schema = current_schema() and table_name = ?`,
     [table],
   )
   return new Map((rows ?? []).map((row) => [row.column_name, (row.data_type ?? '').toLowerCase()]))
@@ -335,14 +335,12 @@ export default defineUpgradeAction({
       )
     }
     const encryptionService = tryResolve<TenantDataEncryptionService>(container, 'tenantEncryptionService')
-    if (!encryptionService || !encryptionService.isEnabled()) {
+    if (!encryptionService) {
       throw new Error(
         '[internal] Cannot run entities.encrypt-legacy-secrets-and-reindex because tenantEncryptionService is unavailable.',
       )
     }
-    const writeDek = typeof encryptionService.getWriteDek === 'function'
-      ? await encryptionService.getWriteDek(tenantId)
-      : await encryptionService.getDek(tenantId)
+    const writeDek = await encryptionService.getWriteDek(tenantId)
     if (!writeDek?.key) {
       throw new Error(
         '[internal] Cannot run entities.encrypt-legacy-secrets-and-reindex without an active write DEK for this tenant.',

@@ -257,8 +257,14 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
     invalidateSearchTokenStorageModeCache()
     clearSearchTokenDictionaryCache()
 
+    const testSchema = `om_enc_upgrade_${randomUUID().replace(/-/g, '')}`
+    await client.query(`create schema "${testSchema}"`)
+    await client.query(`alter database module_migrations set search_path to "${testSchema}", public`)
+    await client.query(`set search_path to "${testSchema}", public`)
+
     const orm = await MikroORM.init({
       clientUrl: connectionUrl,
+      schema: testSchema,
       entities: [EncryptionMap],
     })
     const tenant = randomUUID()
@@ -424,7 +430,9 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
       expect(rebuiltTokens).toBeGreaterThan(0)
     } finally {
       await orm.close(true)
-      await client.query('drop table if exists inbox_settings, entity_indexes, search_tokens, search_tokens_v2, search_token_entity_types, search_token_fields, search_token_backfill_state, encryption_maps cascade')
+      await client.query('alter database module_migrations reset search_path')
+      await client.query('set search_path to public')
+      await client.query(`drop schema if exists "${testSchema}" cascade`)
       await client.query('begin')
       if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
       else process.env.TENANT_DATA_ENCRYPTION = prevEnc

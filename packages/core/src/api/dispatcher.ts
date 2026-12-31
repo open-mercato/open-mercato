@@ -1223,6 +1223,7 @@ async function routeAdmittedRequest(
       }
       if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
         const rejectCiphertextInput = async () => {
+          void req.body?.cancel().catch(() => undefined)
           const { t } = await resolveTranslations()
           return NextResponse.json(
             {
@@ -1290,13 +1291,22 @@ async function routeAdmittedRequest(
             }
             return 'ok'
           } finally {
-            await reader.cancel().catch(() => undefined)
+            // Do NOT await reader.cancel() on a Request.clone() tee branch: per WHATWG
+            // ReadableStreamDefaultTee, cancel() on one branch blocks until the sibling
+            // branch (req.body) is also cancelled or drained, which deadlocks early
+            // rejection and prefix-only multipart scans. Fire-and-forget marks branch2
+            // cancelled immediately so it buffers zero further chunks.
+            void reader.cancel().catch(() => undefined)
             try {
               reader.releaseLock()
             } catch {
               // ignore lock release errors
             }
           }
+        }
+
+        const cancelOriginalBody = () => {
+          void req.body?.cancel().catch(() => undefined)
         }
 
         const contentLengthHeader = req.headers.get('content-length')
@@ -1339,6 +1349,7 @@ async function routeAdmittedRequest(
             const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_TEXT_INSPECT_BYTES, true)
             if (outcome === 'ciphertext') return await rejectCiphertextInput()
             if (outcome === 'too_large') {
+              cancelOriginalBody()
               const { t } = await resolveTranslations()
               return NextResponse.json(
                 { error: t('api.errors.payloadTooLarge', 'Payload too large.') },
@@ -1364,6 +1375,7 @@ async function routeAdmittedRequest(
             const outcome = await scanBodyStreamForCiphertext(req.clone(), MAX_TEXT_INSPECT_BYTES, true)
             if (outcome === 'ciphertext') return await rejectCiphertextInput()
             if (outcome === 'too_large') {
+              cancelOriginalBody()
               const { t } = await resolveTranslations()
               return NextResponse.json(
                 { error: t('api.errors.payloadTooLarge', 'Payload too large.') },

@@ -11,9 +11,16 @@ const find = jest.fn()
 const getDek = jest.fn()
 const encryptEntityPayload = jest.fn()
 
-jest.mock('@open-mercato/shared/lib/encryption/aes', () => ({
-  decryptWithAesGcm: jest.fn(),
-}))
+jest.mock('@open-mercato/shared/lib/encryption/aes', () => {
+  const actual = jest.requireActual('@open-mercato/shared/lib/encryption/aes')
+  return {
+    ...actual,
+    decryptWithAesGcm: jest.fn(),
+    isEncryptedPayloadShape: (value: unknown) =>
+      actual.isEncryptedPayloadShape(value)
+      || (typeof value === 'string' && value.split(':').length === 4 && (value.endsWith(':v1') || value.endsWith(':v2'))),
+  }
+})
 
 jest.mock('@open-mercato/shared/lib/encryption/tenantDataEncryptionService', () => ({
   TenantDataEncryptionService: jest.fn().mockImplementation(() => ({
@@ -91,7 +98,7 @@ describe('auth rotate-encryption-key CLI', () => {
     try {
       await rotate.run(['--allow-unsafe-old-key', '--old-key', 'old-secret', '--tenant', 'tenant-1', '--org', 'org-1'])
 
-      expect(decryptWithAesGcm).toHaveBeenCalledWith(encryptedValue, expect.any(String))
+      expect(decryptWithAesGcm).toHaveBeenCalledWith(encryptedValue, expect.any(String), expect.objectContaining({ aad: expect.any(String) }))
       expect(execute).toHaveBeenLastCalledWith(
         expect.stringContaining('WHERE id = ? AND tenant_id = ? AND organization_id = ?'),
         ['enc:user@example.com', 'hash', 'user-1', 'tenant-1', 'org-1', encryptedValue, null],
@@ -238,7 +245,7 @@ describe('auth rotate-encryption-key CLI', () => {
         .rejects.toThrow('1 auth user email(s) could not be rotated')
 
       expect(getDek).toHaveBeenCalledWith('tenant-1')
-      expect(decryptWithAesGcm).toHaveBeenLastCalledWith(encryptedValue, 'new-key')
+      expect(decryptWithAesGcm).toHaveBeenLastCalledWith(encryptedValue, 'new-key', { aad: 'om:enc:v2:tenant-1:auth:user:email' })
       expect(execute).toHaveBeenCalledTimes(1)
       expect(encryptEntityPayload).not.toHaveBeenCalled()
       const output = [...log.mock.calls, ...warn.mock.calls].flat().join('\n')
@@ -267,7 +274,7 @@ describe('auth rotate-encryption-key CLI', () => {
       .resolves.toBeUndefined()
 
     expect(decryptWithAesGcm).toHaveBeenCalledTimes(2)
-    expect(decryptWithAesGcm).toHaveBeenLastCalledWith(currentEmail, currentKey)
+    expect(decryptWithAesGcm).toHaveBeenLastCalledWith(currentEmail, currentKey, { aad: 'om:enc:v2:tenant-1:auth:user:email' })
     expect(encryptEntityPayload).not.toHaveBeenCalled()
     expect(execute).toHaveBeenCalledTimes(1)
   })
