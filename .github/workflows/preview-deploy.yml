@@ -27,6 +27,9 @@ jobs:
     # Dispatch from main only. The environment's branch policy is the real boundary (CONTRIBUTING.md § Releasing).
     if: github.ref == 'refs/heads/main'
     environment: preview-sandbox
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password
     env:
       BRANCH: ${{ inputs.branch }}
       AUTO_DELETE_AFTER_HOURS: ${{ inputs.auto_delete_after_hours }}
@@ -67,10 +70,10 @@ jobs:
         uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
         with:
           export-env: false
-          version: 2.44.0
         env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-          MERCATO_API_TOKEN: op://open-mercato-sandbox/mercato-sandbox/api-token
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
 
       - name: Create Sandbox
         id: sandbox

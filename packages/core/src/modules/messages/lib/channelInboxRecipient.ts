@@ -232,6 +232,37 @@ export async function pruneIneligibleChannelInboxStatesForTenant(
   }
 }
 
+export async function isChannelInboxRecipientEligible(
+  container: ContainerLike,
+  em: EntityManager,
+  scope: MessageScope,
+  messageId: string,
+): Promise<boolean> {
+  if (!scope.userId || !scope.tenantId) return false
+  if (!hasChannelInboxHub(container)) return false
+
+  const predicate = await resolveChannelInboxPredicate(container, scope)
+  if (!predicate) return false
+
+  const postgresEm = em as PostgresEntityManager
+  if (typeof postgresEm.getKysely !== 'function') return false
+  const db = postgresEm.getKysely<MessagesParticipantScopeDatabase>()
+  let query = db
+    .selectFrom('messages as m')
+    .select('m.id')
+    .where('m.id', '=', messageId)
+    .where('m.tenant_id', '=', scope.tenantId)
+    .where('m.deleted_at', 'is', null)
+    .where('m.is_draft', '=', false)
+  query = scope.organizationId
+    ? query.where('m.organization_id', '=', scope.organizationId)
+    : query.where('m.organization_id', 'is', null)
+  const eligible = await query
+    .where((eb) => channelInboxWideningClause(eb, scope.userId, predicate, 'eligible'))
+    .executeTakeFirst()
+  return Boolean(eligible)
+}
+
 export function ensureChannelInboxRecipient(
   ...args: [...InboxLookup, mode?: 'create' | 'read' | 'undoDelete']
 ): Promise<MessageChannelInboxState | null>

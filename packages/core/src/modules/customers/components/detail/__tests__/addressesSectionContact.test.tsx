@@ -80,6 +80,23 @@ describe('customers AddressesSection — recipient name + phone', () => {
     expect(rows[2]).toMatchObject({ recipientName: null, phone: null })
   })
 
+  it('list adapter normalizes blank address names to null so the fallback heading applies', async () => {
+    readApiResultOrThrowMock.mockResolvedValue({
+      items: [
+        { id: 'a1', name: '   ', address_line1: '1 Main St', is_primary: true },
+        { id: 'a2', name: '', address_line1: '2 Main St' },
+        { id: 'a3', name: '  Home  ', address_line1: '3 Main St' },
+      ],
+    })
+    const { dataAdapter } = renderSection()
+
+    const rows = await dataAdapter.list({ entityId: 'entity-1' })
+
+    expect(rows[0]).toMatchObject({ name: null, isPrimary: true })
+    expect(rows[1]).toMatchObject({ name: null })
+    expect(rows[2]).toMatchObject({ name: 'Home' })
+  })
+
   it('create and update forward recipientName and phone in the request body', async () => {
     const { dataAdapter } = renderSection()
     const payload = { addressLine1: '1 Main St', recipientName: 'Alice', phone: '+48 600 100 200' }

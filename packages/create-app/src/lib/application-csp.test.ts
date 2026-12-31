@@ -12,6 +12,8 @@ import { stripeContentSecurityPolicy } from '../../../gateway-stripe/src/content
 import { resolveDocumentsCollaborationCspOrigins } from '../../../documents/src/contentSecurityPolicy'
 import { parseBooleanWithDefault } from '../../../shared/src/lib/boolean'
 import * as guidedTourFrameAncestors from '../../../shared/src/lib/guided-tours/frame-ancestors'
+import * as basePath from '../../../shared/src/lib/url/basePath'
+import * as embeddedMode from '../../../shared/src/lib/embedded/mode'
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..')
@@ -44,6 +46,8 @@ const sharedDependencies = {
   '@open-mercato/gateway-stripe/contentSecurityPolicy': { stripeContentSecurityPolicy },
   '@open-mercato/documents/contentSecurityPolicy': { resolveDocumentsCollaborationCspOrigins },
   '@open-mercato/shared/lib/guided-tours/frame-ancestors': guidedTourFrameAncestors,
+  '@open-mercato/shared/lib/url/basePath': basePath,
+  '@open-mercato/shared/lib/embedded/mode': embeddedMode,
 }
 
 test('both configs add production transport protection with a build-time opt-out and deny unused sensors', async () => {

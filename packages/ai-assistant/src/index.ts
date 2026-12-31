@@ -47,9 +47,14 @@ export {
 } from './modules/ai_assistant/lib/ai-agent-definition'
 
 export {
+  AI_AGENT_REASONING_EFFORTS,
+  aiAgentReasoningEffortSchema,
   mergeCallSettings,
   aiAgentCallSettingsSchema,
+  resolveReasoningEffortProviderOptions,
+  type AiAgentReasoningEffort,
   type AiAgentCallSettings,
+  type SdkCallSettingsContext,
   type AiAgentRunChannel,
   type AiAgentRunTraceOptions,
   type AiAgentCallObserver,

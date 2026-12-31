@@ -164,7 +164,12 @@ beforeEach(() => {
     ['formsSubmissionService', () => ({ start, submit, getActiveFormVersionByKey })],
     ['formsPrefillResolver', () => ({ resolve: jest.fn(async () => ({})) })],
     ['em', () => ({ findOne, find: jest.fn(async () => []) })],
-    ['formsDistributionService', () => ({ reserveResponseSlot: jest.fn(), markInvitationSubmitted: jest.fn() })],
+    ['formsDistributionService', () => ({
+      resolvePortalStartDistribution: jest.fn(async () => null),
+      reservePortalResponseSlot: jest.fn(async () => null),
+      reserveResponseSlot: jest.fn(),
+      markInvitationSubmitted: jest.fn(),
+    })],
   ])
   createRequestContainer.mockResolvedValue({
     hasRegistration: (name: string) => services.has(name),

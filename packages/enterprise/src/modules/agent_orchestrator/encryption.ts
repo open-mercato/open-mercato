@@ -41,6 +41,7 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
     fields: [
       { field: 'input' },
       { field: 'expected' },
+      { field: 'mocks' },
     ],
   },
   {

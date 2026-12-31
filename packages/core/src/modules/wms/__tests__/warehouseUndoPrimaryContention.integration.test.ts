@@ -104,6 +104,7 @@ describeWithPostgres('WMS warehouse undo against a concurrent primary promotion 
           if (name === 'em') return root
           if (name === 'dataEngine') return dataEngine
           if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+          if (name === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
           throw new Error(`[internal] unexpected resolve ${name}`)
         },
       } as unknown as AwilixContainer,

@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { Archive, Check, Play } from 'lucide-react'
+import { Archive, Check, Pencil, Play } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
@@ -18,7 +18,11 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../components/types'
+import { formatEvalSetOverflow, type EvalCaseStatusResult } from '../../../components/evalSetOverflow'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
+import type { StoredCaseMocks } from '../../../lib/eval/caseMocks'
+import { EvalCaseDrawer } from '../../agents/[id]/components/EvalCaseDrawer'
+import { EvalCaseMocksSummary } from '../../agents/[id]/components/EvalCaseMocksEditor'
 
 type EvalCaseStatus = 'draft' | 'approved' | 'archived'
 type EvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
@@ -48,6 +52,7 @@ type AssertionOverride = {
 
 type EvalCaseDetail = {
   id: string
+  name: string | null
   status: EvalCaseStatus
   sourceType: EvalCaseSourceType
   sourceId: string | null
@@ -56,6 +61,7 @@ type EvalCaseDetail = {
   input: unknown
   expected: unknown
   assertions: AssertionOverride[]
+  mocks: StoredCaseMocks | null
   approvedByUserId: string | null
   createdAt: string | null
   updatedAt: string | null
@@ -93,6 +99,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
   const sourceTypeRaw = readString(record, 'source_type', 'sourceType')
   return {
     id,
+    name: readString(record, 'name') || null,
     status: statusRaw === 'approved' ? 'approved' : statusRaw === 'archived' ? 'archived' : 'draft',
     sourceType: parseSourceType(sourceTypeRaw),
     sourceId: readString(record, 'source_id', 'sourceId'),
@@ -101,6 +108,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
     input: record.input ?? null,
     expected: record.expected ?? null,
     assertions: mapAssertions(record.assertions),
+    mocks: (record.mocks as StoredCaseMocks | null | undefined) ?? null,
     approvedByUserId: readString(record, 'approved_by_user_id', 'approvedByUserId') || null,
     createdAt: readString(record, 'created_at', 'createdAt') || null,
     updatedAt: readString(record, 'updated_at', 'updatedAt') || null,
@@ -129,6 +137,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
   const [error, setError] = React.useState<string | null>(null)
   const [notFound, setNotFound] = React.useState(false)
   const [isBusy, setIsBusy] = React.useState(false)
+  const [editorOpen, setEditorOpen] = React.useState(false)
   // Viewing a case needs `eval.manage`; TRIGGERING a run needs `eval.run`, because
   // a run performs real inference and costs real money. Without this check the
   // button renders for everyone and 403s for the half that lack it.
@@ -199,25 +208,30 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
     if (!detail) return
     setIsBusy(true)
     try {
-      await runMutation({
+      const call = await runMutation({
         operation: () =>
           withScopedApiRequestHeaders(
             buildOptimisticLockHeader(detail.updatedAt),
-            () => apiCallOrThrow(
+            () => apiCallOrThrow<EvalCaseStatusResult>(
               `/api/agent_orchestrator/eval-cases/${encodeURIComponent(detail.id)}/${action}`,
               { method: 'POST' },
             ),
           ),
         context: { retryLastMutation },
       })
-      flash(
-        t(
-          action === 'approve'
-            ? 'agent_orchestrator.evalCases.flash.approved'
-            : 'agent_orchestrator.evalCases.flash.archived',
-        ),
-        'success',
-      )
+      const overflow = call.result?.evalSetOverflow
+      if (overflow) {
+        flash(formatEvalSetOverflow(t, overflow), 'warning')
+      } else {
+        flash(
+          t(
+            action === 'approve'
+              ? 'agent_orchestrator.evalCases.flash.approved'
+              : 'agent_orchestrator.evalCases.flash.archived',
+          ),
+          'success',
+        )
+      }
       await load({ silent: true })
     } catch (err) {
       if (!surfaceRecordConflict(err, t)) {
@@ -312,14 +326,23 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                       {t(SOURCE_TYPE_LABEL_KEY[detail.sourceType])}
                     </span>
                   </div>
-                  <h1 className="mt-2 text-2xl font-bold tracking-tight text-foreground">
-                    {agentLabelFor(agentLabels, detail.agentDefinitionId)}
+                  <h1 className="mt-2 break-words text-2xl font-bold tracking-tight text-foreground">
+                    {detail.name ?? t('agent_orchestrator.evalCases.col.unnamed')}
                   </h1>
+                  <p className="mt-0.5 text-sm text-muted-foreground">
+                    {agentLabelFor(agentLabels, detail.agentDefinitionId)}
+                  </p>
                   <p className="mt-0.5 font-mono text-xs text-muted-foreground">
                     {detail.agentDefinitionId} · {detail.id}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {detail.status !== 'archived' ? (
+                    <Button type="button" variant="outline" size="sm" disabled={isBusy} onClick={() => setEditorOpen(true)}>
+                      <Pencil className="size-4" />
+                      {t('agent_orchestrator.evalCases.actions.edit')}
+                    </Button>
+                  ) : null}
                   {detail.status === 'draft' ? (
                     <Button type="button" size="sm" disabled={isBusy} onClick={() => { void changeStatus('approve') }}>
                       <Check className="size-4" />
@@ -422,6 +445,26 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                 )}
               </CollapsibleSection>
             </section>
+
+            <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
+              <CollapsibleSection
+                title={t('agent_orchestrator.evalCases.mocks.section')}
+                count={detail.mocks?.tools.length ?? 0}
+              >
+                <EvalCaseMocksSummary mocks={detail.mocks} />
+              </CollapsibleSection>
+            </section>
+
+            <EvalCaseDrawer
+              open={editorOpen}
+              onOpenChange={setEditorOpen}
+              mode="view"
+              initialEditing
+              caseId={detail.id}
+              agentId={detail.agentDefinitionId}
+              agentLabel={agentLabelFor(agentLabels, detail.agentDefinitionId)}
+              onChanged={() => { void load({ silent: true }) }}
+            />
 
             <section className="space-y-3 rounded-xl border border-border bg-card p-5 shadow-sm">
               <h2 className="text-sm font-semibold text-foreground">

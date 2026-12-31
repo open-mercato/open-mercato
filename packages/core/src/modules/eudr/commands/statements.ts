@@ -569,6 +569,7 @@ async function validateStatementUpdate(
 
 const createStatementCommand: CommandHandler<ScopedStatementCreateInput, StatementCommandResult> = {
   id: 'eudr.statements.create',
+  replayAuthorization: { features: ['eudr.statements.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(statementCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -700,6 +701,7 @@ const updateStatementSnapshots = new WeakMap<StatementCommandResult, { before: S
 
 const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, StatementCommandResult> = {
   id: 'eudr.statements.update',
+  replayAuthorization: { features: ['eudr.statements.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(statementUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
@@ -864,6 +866,7 @@ const updateStatementCommand: CommandHandler<ScopedStatementUpdateInput, Stateme
 
 const deleteStatementCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, StatementCommandResult> = {
   id: 'eudr.statements.delete',
+  replayAuthorization: { features: ['eudr.statements.manage'] },
   async prepare(input, ctx) {
     const entityId = requireId(input, 'EUDR due diligence statement id required')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
