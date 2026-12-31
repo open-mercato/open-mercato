@@ -333,7 +333,7 @@ export async function createPostgresRotationDataset(options: PostgresRotationOpt
     for (const name of [...tableNames, 'public.encryption_maps', 'public.custom_field_defs']) {
       const present = await query<{ name: string | null }>('SELECT to_regclass(?)::text AS name', [name])
       if (!present[0]?.name) continue
-      const writers = await query("SELECT r.rolname FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname <> current_user AND (r.rolcanlogin OR EXISTS (SELECT 1 FROM pg_roles l WHERE l.rolcanlogin AND l.rolname <> current_user AND pg_has_role(l.oid, r.oid, 'MEMBER'))) AND (has_table_privilege(r.oid, ?::regclass, 'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(r.oid, ?::regclass, 'INSERT,UPDATE') OR pg_has_role(r.oid, (SELECT relowner FROM pg_class WHERE oid = ?::regclass), 'MEMBER')) LIMIT 1", [name, name, name])
+      const writers = await query("SELECT r.rolname FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname <> current_user AND (r.rolcanlogin OR EXISTS (SELECT 1 FROM pg_roles l WHERE l.rolcanlogin AND NOT l.rolsuper AND l.rolname <> current_user AND pg_has_role(l.oid, r.oid, 'MEMBER'))) AND (has_table_privilege(r.oid, ?::regclass, 'INSERT,UPDATE,DELETE,TRUNCATE') OR has_any_column_privilege(r.oid, ?::regclass, 'INSERT,UPDATE') OR pg_has_role(r.oid, (SELECT relowner FROM pg_class WHERE oid = ?::regclass), 'MEMBER')) LIMIT 1", [name, name, name])
       if (writers.length) throw new Error('[internal] ROTATION_WRITER_PRIVILEGES_PRESENT')
     }
   }
