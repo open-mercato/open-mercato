@@ -9,10 +9,13 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { resolveEffectiveModelItem } from '../orbTokenEstimate'
-import type { AgentDefinitionFormState, AuthoringCatalogDto } from '../types'
-
-const BYTES_PER_MIB = 1024 * 1024
-const BYTES_PER_KIB = 1024
+import {
+  BYTES_PER_KIB,
+  BYTES_PER_MIB,
+  formatScaledBytes,
+  type AgentDefinitionFormState,
+  type AuthoringCatalogDto,
+} from '../types'
 
 type AttachmentsInspectorProps = {
   form: AgentDefinitionFormState
@@ -41,8 +44,24 @@ export function AttachmentsInspector({
     return miss
   }, [form.acceptedMediaTypes, resolvedModel.item])
 
-  const defaults = catalog.attachmentLimits?.defaults
-  const ceilings = catalog.attachmentLimits?.ceilings
+  const deployment = catalog.attachmentLimits?.defaults
+  const maxCount = String(deployment?.maxCount ?? 5)
+  const maxTotalMb = formatScaledBytes(deployment?.maxTotalBytes ?? 20 * BYTES_PER_MIB, BYTES_PER_MIB) || '0'
+  const maxImageMb = formatScaledBytes(deployment?.maxImageBytes ?? 5 * BYTES_PER_MIB, BYTES_PER_MIB) || '0'
+  const maxPdfMb = formatScaledBytes(deployment?.maxPdfBytes ?? 10 * BYTES_PER_MIB, BYTES_PER_MIB) || '0'
+  const maxTextKb = formatScaledBytes(deployment?.maxTextBytes ?? 512 * BYTES_PER_KIB, BYTES_PER_KIB) || '0'
+  const maxTextChars = String(deployment?.maxTextChars ?? 128_000)
+
+  const renderLimitWarning = (value: string, max: string) =>
+    Number(value) > Number(max) ? (
+      <p className="text-xs text-status-warning-text" data-testid="attachment-limit-warning">
+        {t(
+          'agent_orchestrator.authoring.attachments.limitAboveDeployment',
+          'Above the current deployment limit ({max}). Runs use the deployment limit, so lower or clear this value.',
+          { max },
+        )}
+      </p>
+    ) : null
 
   const mediaOptions: Array<{ id: AiAgentAcceptedMediaType; title: string; description: string }> = [
     {
@@ -151,25 +170,26 @@ export function AttachmentsInspector({
             <div className="space-y-1">
               <Label htmlFor="agent-att-max-count" className="text-xs">
                 {t('agent_orchestrator.authoring.attachments.maxCount', 'Max files (≤ {max})', {
-                  max: ceilings?.maxCount ?? 20,
+                  max: maxCount,
                 })}
               </Label>
               <Input
                 id="agent-att-max-count"
                 type="number"
                 min={1}
-                max={ceilings?.maxCount ?? 20}
+                max={maxCount}
                 value={form.attachmentMaxCount}
                 disabled={disabled}
                 onChange={(e) => onChange('attachmentMaxCount', e.target.value)}
-                placeholder={String(defaults?.maxCount ?? 5)}
+                placeholder={maxCount}
               />
+              {renderLimitWarning(form.attachmentMaxCount, maxCount)}
             </div>
 
             <div className="space-y-1">
               <Label htmlFor="agent-att-max-total" className="text-xs">
                 {t('agent_orchestrator.authoring.attachments.maxTotalMb', 'Max total MB (≤ {max})', {
-                  max: Math.round((ceilings?.maxTotalBytes ?? 32 * BYTES_PER_MIB) / BYTES_PER_MIB),
+                  max: maxTotalMb,
                 })}
               </Label>
               <Input
@@ -177,19 +197,20 @@ export function AttachmentsInspector({
                 type="number"
                 step="any"
                 min={0.1}
-                max={Math.round((ceilings?.maxTotalBytes ?? 32 * BYTES_PER_MIB) / BYTES_PER_MIB)}
+                max={maxTotalMb}
                 value={form.attachmentMaxTotalMb}
                 disabled={disabled}
                 onChange={(e) => onChange('attachmentMaxTotalMb', e.target.value)}
-                placeholder={String(Math.round((defaults?.maxTotalBytes ?? 20 * BYTES_PER_MIB) / BYTES_PER_MIB))}
+                placeholder={maxTotalMb}
               />
+              {renderLimitWarning(form.attachmentMaxTotalMb, maxTotalMb)}
             </div>
 
             {form.acceptedMediaTypes.includes('image') ? (
               <div className="space-y-1">
                 <Label htmlFor="agent-att-max-image" className="text-xs">
                   {t('agent_orchestrator.authoring.attachments.maxImageMb', 'Max image MB (≤ {max})', {
-                    max: Math.round((ceilings?.maxImageBytes ?? 20 * BYTES_PER_MIB) / BYTES_PER_MIB),
+                    max: maxImageMb,
                   })}
                 </Label>
                 <Input
@@ -197,12 +218,13 @@ export function AttachmentsInspector({
                   type="number"
                   step="any"
                   min={0.1}
-                  max={Math.round((ceilings?.maxImageBytes ?? 20 * BYTES_PER_MIB) / BYTES_PER_MIB)}
+                  max={maxImageMb}
                   value={form.attachmentMaxImageMb}
                   disabled={disabled}
                   onChange={(e) => onChange('attachmentMaxImageMb', e.target.value)}
-                  placeholder={String(Math.round((defaults?.maxImageBytes ?? 5 * BYTES_PER_MIB) / BYTES_PER_MIB))}
+                  placeholder={maxImageMb}
                 />
+                {renderLimitWarning(form.attachmentMaxImageMb, maxImageMb)}
               </div>
             ) : null}
 
@@ -210,7 +232,7 @@ export function AttachmentsInspector({
               <div className="space-y-1">
                 <Label htmlFor="agent-att-max-pdf" className="text-xs">
                   {t('agent_orchestrator.authoring.attachments.maxPdfMb', 'Max PDF MB (≤ {max})', {
-                    max: Math.round((ceilings?.maxPdfBytes ?? 25 * BYTES_PER_MIB) / BYTES_PER_MIB),
+                    max: maxPdfMb,
                   })}
                 </Label>
                 <Input
@@ -218,12 +240,13 @@ export function AttachmentsInspector({
                   type="number"
                   step="any"
                   min={0.1}
-                  max={Math.round((ceilings?.maxPdfBytes ?? 25 * BYTES_PER_MIB) / BYTES_PER_MIB)}
+                  max={maxPdfMb}
                   value={form.attachmentMaxPdfMb}
                   disabled={disabled}
                   onChange={(e) => onChange('attachmentMaxPdfMb', e.target.value)}
-                  placeholder={String(Math.round((defaults?.maxPdfBytes ?? 10 * BYTES_PER_MIB) / BYTES_PER_MIB))}
+                  placeholder={maxPdfMb}
                 />
+                {renderLimitWarning(form.attachmentMaxPdfMb, maxPdfMb)}
               </div>
             ) : null}
 
@@ -232,7 +255,7 @@ export function AttachmentsInspector({
                 <div className="space-y-1">
                   <Label htmlFor="agent-att-max-text-kb" className="text-xs">
                     {t('agent_orchestrator.authoring.attachments.maxTextKb', 'Max text KB (≤ {max})', {
-                      max: Math.round((ceilings?.maxTextBytes ?? 2 * BYTES_PER_MIB) / BYTES_PER_KIB),
+                      max: maxTextKb,
                     })}
                   </Label>
                   <Input
@@ -240,29 +263,31 @@ export function AttachmentsInspector({
                     type="number"
                     step="any"
                     min={1}
-                    max={Math.round((ceilings?.maxTextBytes ?? 2 * BYTES_PER_MIB) / BYTES_PER_KIB)}
+                    max={maxTextKb}
                     value={form.attachmentMaxTextKb}
                     disabled={disabled}
                     onChange={(e) => onChange('attachmentMaxTextKb', e.target.value)}
-                    placeholder={String(Math.round((defaults?.maxTextBytes ?? 512 * BYTES_PER_KIB) / BYTES_PER_KIB))}
+                    placeholder={maxTextKb}
                   />
+                  {renderLimitWarning(form.attachmentMaxTextKb, maxTextKb)}
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="agent-att-max-text-chars" className="text-xs">
                     {t('agent_orchestrator.authoring.attachments.maxTextChars', 'Max text chars (≤ {max})', {
-                      max: ceilings?.maxTextChars ?? 512_000,
+                      max: maxTextChars,
                     })}
                   </Label>
                   <Input
                     id="agent-att-max-text-chars"
                     type="number"
                     min={1}
-                    max={ceilings?.maxTextChars ?? 512_000}
+                    max={maxTextChars}
                     value={form.attachmentMaxTextChars}
                     disabled={disabled}
                     onChange={(e) => onChange('attachmentMaxTextChars', e.target.value)}
-                    placeholder={String(defaults?.maxTextChars ?? 128_000)}
+                    placeholder={maxTextChars}
                   />
+                  {renderLimitWarning(form.attachmentMaxTextChars, maxTextChars)}
                 </div>
               </>
             ) : null}

@@ -1,5 +1,5 @@
 import type { AgentFactView } from '../types'
-import { extractProposalPayloadSchema } from './schemaValidation'
+import { resolvePath } from '../proposalFactsData'
 import type {
   AgentDefinitionFormState,
   AuthoringCatalogDto,
@@ -141,32 +141,30 @@ export function parseSampleInputObject(raw: string): {
   }
 }
 
-function getNestedValue(obj: unknown, path: string): unknown {
-  return path.split('.').reduce<unknown>((acc, seg) => {
-    if (acc && typeof acc === 'object' && !Array.isArray(acc) && seg in (acc as Record<string, unknown>)) {
-      return (acc as Record<string, unknown>)[seg]
-    }
-    return undefined
-  }, obj)
-}
-
 function schemaHasDotPath(schema: unknown, dotPath: string): boolean {
   const segments = dotPath.split('.').map((s) => s.trim()).filter(Boolean)
   if (segments.length === 0) return false
   let current: unknown = schema
   for (const segment of segments) {
     if (!current || typeof current !== 'object' || Array.isArray(current)) return false
+    if ((current as Record<string, unknown>).type === 'array') {
+      if (!/^\d+$/.test(segment)) return false
+      current = (current as Record<string, unknown>).items
+      continue
+    }
     const props = (current as Record<string, unknown>).properties
     if (!props || typeof props !== 'object' || Array.isArray(props)) return false
     if (!(segment in (props as Record<string, unknown>))) return false
     current = (props as Record<string, unknown>)[segment]
   }
-  return true
+  return current !== undefined
 }
 
 /**
  * Checks whether a declared Caseload fact dot-path exists in the current
  * `sampleInput` (for `source === 'input'`) or `outcomeSchema` (for `payload`/`output`).
+ * Paths address the same roots as the Caseload: `payload` is the whole proposal
+ * envelope and a proposal run's `output` is `{ kind, proposal }`.
  */
 export function hasFactPathInForm(form: AgentDefinitionFormState, fact: AgentFactView): boolean {
   const path = fact.path.trim()
@@ -174,11 +172,10 @@ export function hasFactPathInForm(form: AgentDefinitionFormState, fact: AgentFac
   if (fact.source === 'input') {
     const parsed = parseSampleInputObject(form.sampleInputText)
     if (!parsed.value) return false
-    return getNestedValue(parsed.value, path) !== undefined
+    return resolvePath(parsed.value, path) !== undefined
   }
-  if (fact.source === 'payload' && form.resultKind === 'proposal') {
-    const payloadSchema = extractProposalPayloadSchema(form.outcomeSchema)
-    return payloadSchema ? schemaHasDotPath(payloadSchema, path) : false
+  if (fact.source === 'output' && form.resultKind === 'proposal') {
+    return schemaHasDotPath({ type: 'object', properties: { kind: {}, proposal: form.outcomeSchema } }, path)
   }
   return schemaHasDotPath(form.outcomeSchema, path)
 }

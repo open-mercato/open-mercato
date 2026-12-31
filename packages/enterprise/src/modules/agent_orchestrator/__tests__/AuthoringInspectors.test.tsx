@@ -179,6 +179,24 @@ describe('ModelInspector provider/model defaults and reasoning effort', () => {
     expect(screen.queryByTestId('model-resolved-default')).toBeNull()
   })
 
+  it('preserves and flags a saved defaultModel that is no longer in the provider allowlist', () => {
+    const onChange = jest.fn()
+    renderWithProviders(
+      <ModelInspector
+        form={{ ...initialCreateForm(), defaultProvider: 'openai', defaultModel: 'gpt-4-legacy' }}
+        catalog={baseCatalog}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={onChange}
+      />,
+      { dict },
+    )
+
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('model-provider-unconfigured-notice')).toBeNull()
+    expect(screen.getByText('Saved model "gpt-4-legacy" is not in the current allowlist.')).toBeTruthy()
+  })
+
   it('updates reasoningEffort when selecting segmented options', () => {
     const onChange = jest.fn()
     renderWithProviders(
@@ -250,6 +268,40 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
     )
 
     expect(screen.getByTestId('attachments-modality-warning').textContent).toContain('pdf')
+  })
+
+  it('bounds attachment limits by the deployment limit and warns about saved values above it', () => {
+    const limits = baseCatalog.attachmentLimits!
+    renderWithProviders(
+      <AttachmentsInspector
+        form={{
+          ...initialCreateForm(),
+          acceptedMediaTypes: ['image', 'file'],
+          attachmentMaxImageMb: '6',
+          attachmentMaxTextKb: '512',
+        }}
+        catalog={{
+          ...baseCatalog,
+          attachmentLimits: {
+            ...limits,
+            defaults: { ...limits.defaults, maxCount: 4, maxImageBytes: 5.5 * 1024 * 1024 },
+          },
+        }}
+        fieldErrors={{}}
+        disabled={false}
+        onChange={jest.fn()}
+      />,
+      { dict },
+    )
+
+    expect((screen.getByLabelText('Max files (≤ 4)') as HTMLInputElement).max).toBe('4')
+    const image = screen.getByLabelText('Max image MB (≤ 5.5)') as HTMLInputElement
+    expect(image.max).toBe('5.5')
+    expect(image.validity.rangeOverflow).toBe(true)
+    expect((screen.getByLabelText('Max text KB (≤ 512)') as HTMLInputElement).validity.valid).toBe(true)
+    const warnings = screen.getAllByTestId('attachment-limit-warning')
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0].textContent).toContain('(5.5)')
   })
 
   it('filters read-only tools inline by search query, toggles manual tools, and keeps skill-inherited tools read-only', () => {

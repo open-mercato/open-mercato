@@ -12,7 +12,7 @@ import {
   parseSampleInputObject,
   resolveEffectiveModelItem,
 } from '../components/authoring/orbTokenEstimate'
-import { initialCreateForm, type AuthoringCatalogDto } from '../components/authoring/types'
+import { buildManagedProposalSchema, initialCreateForm, type AuthoringCatalogDto } from '../components/authoring/types'
 
 const sampleCatalog: AuthoringCatalogDto = {
   tools: [
@@ -149,5 +149,28 @@ describe('orbTokenEstimate', () => {
     expect(hasFactPathInForm(form, { label: 'Missing', source: 'input', path: 'deal.owner' })).toBe(false)
     expect(hasFactPathInForm(form, { label: 'Summary', source: 'output', path: 'summary' })).toBe(true)
     expect(hasFactPathInForm(form, { label: 'Unknown', source: 'output', path: 'nonexistent' })).toBe(false)
+  })
+
+  it('validates proposal fact paths against the Caseload roots, traversing arrays by index', () => {
+    const form = {
+      ...initialCreateForm(),
+      resultKind: 'proposal' as const,
+      outcomeSchema: buildManagedProposalSchema(
+        { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'], additionalProperties: false },
+        [],
+      ),
+      sampleInputText: '{"items":[{"sku":"A-1"}]}',
+    }
+    const has = (source: 'input' | 'payload' | 'output', path: string) =>
+      hasFactPathInForm(form, { label: 'Fact', source, path })
+
+    expect(has('payload', 'options.0.actions.0.payload.amount')).toBe(true)
+    expect(has('payload', 'amount')).toBe(false)
+    expect(has('payload', 'options.first.actions.0.payload.amount')).toBe(false)
+    expect(has('payload', 'options.0.actions.0.payload.missing')).toBe(false)
+    expect(has('output', 'proposal.options.0.actions.0.payload.amount')).toBe(true)
+    expect(has('output', 'options.0.actions.0.payload.amount')).toBe(false)
+    expect(has('input', 'items.0.sku')).toBe(true)
+    expect(has('input', 'items.1.sku')).toBe(false)
   })
 })

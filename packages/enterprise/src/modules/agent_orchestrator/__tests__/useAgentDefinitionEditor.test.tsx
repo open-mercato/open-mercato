@@ -10,7 +10,14 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useAgentDefinitionEditor } from '../components/authoring/useAgentDefinitionEditor'
-import type { AgentDefinitionDetailDto, AuthoringCatalogDto } from '../components/authoring/types'
+import {
+  buildManagedProposalSchema,
+  initialCreateForm,
+  recordToForm,
+  serializeEditorPayload,
+  type AgentDefinitionDetailDto,
+  type AuthoringCatalogDto,
+} from '../components/authoring/types'
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
@@ -666,5 +673,207 @@ describe('useAgentDefinitionEditor', () => {
     expect(apiCallMock).toHaveBeenCalledTimes(2)
     expect(result.current.hasUnsavedChanges).toBe(false)
     expect(result.current.detail?.draft?.updatedAt).toBe('2026-12-29T10:15:00.000Z')
+  })
+
+  it('promotes a created draft to edit mode in place without reloading and saves the next edit with PUT', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const replaceState = jest.spyOn(window.history, 'replaceState').mockImplementation(() => undefined)
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, status: 201, result: { item: DETAIL.draft } })
+    try {
+      const { result } = renderHook(() => useAgentDefinitionEditor('create'))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      expect(apiCallMock).toHaveBeenCalledTimes(1)
+      act(() => {
+        result.current.updateField('slug', 'demo')
+        result.current.updateField('label', 'Original Agent Label')
+      })
+      await act(async () => {
+        await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+      })
+
+      expect(apiCallOrThrowMock.mock.calls[0][1].method).toBe('POST')
+      expect(replaceState).toHaveBeenCalledWith(null, '', '/backend/agents/custom.demo/edit')
+      expect(result.current.effectiveMode).toBe('edit')
+      expect(result.current.effectiveAgentId).toBe('custom.demo')
+      expect(result.current.loading).toBe(false)
+      expect(result.current.hasUnsavedChanges).toBe(false)
+      expect(result.current.detail?.draft).toEqual(DETAIL.draft)
+      expect(apiCallMock).toHaveBeenCalledTimes(1)
+
+      act(() => result.current.updateField('label', 'Second edit'))
+      await act(async () => {
+        await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+      })
+      expect(apiCallOrThrowMock.mock.calls[1][0]).toBe('/api/agent_orchestrator/agent-definitions/custom.demo')
+      expect(apiCallOrThrowMock.mock.calls[1][1].method).toBe('PUT')
+    } finally {
+      replaceState.mockRestore()
+    }
+  })
+
+  describe('draft test runs', () => {
+    const RUN_URL = '/api/agent_orchestrator/agents/custom.demo/run'
+    const runCalls = () => apiCallMock.mock.calls.filter(([url]) => url === RUN_URL)
+
+    async function renderEditor(run: (init: RequestInit) => Promise<unknown>) {
+      setChrome({ id: 'org-1', name: 'Acme Corp' })
+      apiCallMock.mockImplementation(async (url: string, init: RequestInit) => {
+        if (url === RUN_URL) return run(init)
+        return respond(url.includes('/catalog') ? CATALOG : DETAIL)
+      })
+      const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+      await waitFor(() => expect(result.current.loading).toBe(false))
+      return result
+    }
+
+    it('runs a clean draft without saving it', async () => {
+      const result = await renderEditor(async () => respond({ kind: 'research', data: { summary: 'ok' }, runId: 'run-1' }))
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+      expect(JSON.parse(runCalls()[0][1].body as string)).toEqual({ input: {}, lifecycle: 'draft' })
+      expect(result.current.testState).toMatchObject({
+        phase: 'done',
+        result: { runId: 'run-1', kind: 'research', data: { summary: 'ok' }, savedFirst: false },
+      })
+    })
+
+    it('saves a dirty draft first and does not run when the save fails', async () => {
+      const result = await renderEditor(async () => respond({ kind: 'research', data: {}, runId: 'run-2' }))
+      apiCallOrThrowMock.mockRejectedValueOnce(new Error('Save exploded'))
+      act(() => {
+        result.current.updateField('label', 'Dirty')
+        result.current.updateField('sampleInputText', '{"dealId":"d-1"}')
+      })
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(runCalls()).toHaveLength(0)
+      expect(result.current.testState).toEqual({ phase: 'idle' })
+      expect(result.current.errorMessage).toBe('Save exploded')
+
+      apiCallOrThrowMock.mockResolvedValue({ ok: true, result: { item: { ...DETAIL.draft, label: 'Dirty' } } })
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(JSON.parse(runCalls()[0][1].body as string).input).toEqual({ dealId: 'd-1' })
+      expect(result.current.testState).toMatchObject({ phase: 'done', result: { savedFirst: true } })
+    })
+
+    it('rejects invalid sample JSON before saving or running', async () => {
+      const result = await renderEditor(async () => respond({}))
+      act(() => result.current.updateField('sampleInputText', '{broken'))
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(result.current.fieldErrors.sampleInput).toEqual(['Invalid JSON'])
+      expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+      expect(runCalls()).toHaveLength(0)
+    })
+
+    it.each([
+      { body: { error: 'Model exploded', code: 'unclassified' }, message: /Model exploded/ },
+      { body: { error: 'Internal reason', code: 'agent_run_failed' }, message: /Draft test failed/ },
+      { body: { error: 'Blocked', code: 'guardrail_blocked', phase: 'input', kind: 'prompt_injection' }, message: /guardrail/ },
+    ])('reports the run failure $body.code', async ({ body, message }) => {
+      const result = await renderEditor(async () => ({ ok: false, status: 422, result: body }))
+      await act(async () => { await result.current.handleSaveAndTest() })
+      expect(result.current.testState).toEqual({ phase: 'error', message: expect.stringMatching(message) })
+    })
+
+    it('aborts the request on cancel and ignores its late result', async () => {
+      let finish: (value: unknown) => void = () => undefined
+      let signal: AbortSignal | null | undefined
+      const result = await renderEditor((init) => {
+        signal = init.signal
+        return new Promise((resolve) => { finish = resolve })
+      })
+      let pending!: Promise<void>
+      await act(async () => { pending = result.current.handleSaveAndTest() })
+      expect(result.current.testState).toEqual({ phase: 'running' })
+      act(() => result.current.handleCancelTest())
+      expect(signal?.aborted).toBe(true)
+      await act(async () => {
+        finish(respond({ kind: 'research', data: {}, runId: 'late' }))
+        await pending
+      })
+      expect(result.current.testState).toEqual({ phase: 'idle' })
+    })
+  })
+
+  it('blocks saving a proposal with an empty selected scope until actions are unrestricted', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const outcomeSchema = buildManagedProposalSchema(
+      { type: 'object', properties: { amount: { type: 'number' } }, required: ['amount'], additionalProperties: false },
+      ['SEND_EMAIL'],
+    )
+    const proposalDraft = {
+      ...DETAIL.draft!,
+      resultKind: 'proposal' as const,
+      agentType: 'action' as const,
+      allowedActions: ['SEND_EMAIL'],
+      outcomeSchema,
+    }
+    apiCallMock.mockImplementation(async (url: string) =>
+      respond(url.includes('/catalog') ? CATALOG : { ...DETAIL, draft: proposalDraft }))
+    apiCallOrThrowMock.mockResolvedValue({ ok: true, result: { item: { ...proposalDraft, allowedActions: null } } })
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.form.actionScopeMode).toBe('selected')
+
+    act(() => result.current.handleAllowedActionsChange([]))
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    expect(apiCallOrThrowMock).not.toHaveBeenCalled()
+    expect(result.current.fieldErrors.allowedActions).toHaveLength(1)
+
+    act(() => result.current.handleActionScopeModeChange('all'))
+    await act(async () => {
+      await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
+    })
+    const payload = JSON.parse(apiCallOrThrowMock.mock.calls[0][1].body as string)
+    expect(payload.allowedActions).toBeNull()
+    expect(payload).not.toHaveProperty('actionScopeMode')
+    expect(result.current.form.actionScopeMode).toBe('all')
+  })
+})
+
+describe('attachment form mapping', () => {
+  const MIB = 1024 * 1024
+
+  it('round-trips stored limits without changing their byte values', () => {
+    const attachmentLimits = {
+      maxCount: 2,
+      maxImageBytes: 5_000_000,
+      maxPdfBytes: 1000,
+      maxTextBytes: 1500,
+      maxTextChars: 900,
+      maxTotalBytes: 20 * MIB,
+    }
+    const form = recordToForm({
+      ...DETAIL.draft!,
+      acceptedMediaTypes: ['image', 'pdf', 'file'],
+      attachmentLimits,
+    })
+    expect(form.attachmentMaxTotalMb).toBe('20')
+    expect(serializeEditorPayload('edit', form, null)).toMatchObject({
+      acceptedMediaTypes: ['image', 'pdf', 'file'],
+      attachmentLimits,
+    })
+  })
+
+  it('serializes only the limits of enabled media types', () => {
+    const form = {
+      ...initialCreateForm(),
+      attachmentMaxCount: '3',
+      attachmentMaxImageMb: '999',
+      attachmentMaxPdfMb: '2',
+      attachmentMaxTextKb: '999999',
+      attachmentMaxTextChars: '10',
+    }
+    expect(serializeEditorPayload('edit', { ...form, acceptedMediaTypes: ['pdf'] }, null).attachmentLimits).toEqual({
+      maxCount: 3,
+      maxPdfBytes: 2 * MIB,
+    })
+    expect(serializeEditorPayload('edit', form, null)).toMatchObject({ acceptedMediaTypes: null, attachmentLimits: null })
+  })
+
+  it.each([['0', 0], ['-1', -MIB]])('sends the invalid size %s to server validation instead of dropping it', (raw, bytes) => {
+    const form = { ...initialCreateForm(), acceptedMediaTypes: ['image' as const], attachmentMaxImageMb: raw }
+    expect(serializeEditorPayload('edit', form, null).attachmentLimits).toEqual({ maxImageBytes: bytes })
   })
 })

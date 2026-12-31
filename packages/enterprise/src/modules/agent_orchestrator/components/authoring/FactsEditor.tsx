@@ -103,7 +103,7 @@ export function FactsEditor({ facts, onChange, disabled = false, checkPath }: Fa
                       value={fact.path}
                       disabled={disabled}
                       onChange={(e) => updateFact(index, { path: e.target.value })}
-                      placeholder={t('agent_orchestrator.authoring.facts.pathPlaceholder', 'Dot path (e.g. amount)')}
+                      placeholder={t('agent_orchestrator.authoring.facts.pathPlaceholder', 'Dot path (e.g. options.0.actions.0.payload.amount)')}
                       aria-label={t('agent_orchestrator.authoring.facts.path', 'Fact path')}
                       className="font-mono text-xs"
                     />

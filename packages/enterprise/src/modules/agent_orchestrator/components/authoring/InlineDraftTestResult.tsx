@@ -74,15 +74,13 @@ export function InlineDraftTestResult({
   }
 
   const { result } = state
-  const leadOption = result.proposal?.options?.[0]
-  const leadPayload = leadOption?.actions?.[0]?.payload ?? null
   const resolvedFacts = facts.length > 0
     ? resolveDeclaredFacts(
         facts,
         {
           input: result.input,
-          payload: leadPayload,
-          output: result.kind === 'research' ? result.data : result.proposal,
+          payload: result.proposal ?? null,
+          output: result.kind === 'research' ? result.data : { kind: result.kind, proposal: result.proposal },
         },
         locale,
       )
@@ -125,7 +123,7 @@ export function InlineDraftTestResult({
         <div className="flex flex-wrap items-center gap-1.5">
           {result.runId ? (
             <Button asChild type="button" variant="outline" size="sm">
-              <Link href={`/backend/traces?id=${encodeURIComponent(result.runId)}`}>
+              <Link href={`/backend/traces/${encodeURIComponent(result.runId)}`}>
                 {t('agent_orchestrator.authoring.test.openTrace', 'Trace')}
                 <ExternalLink className="ml-1 size-3.5" />
               </Link>

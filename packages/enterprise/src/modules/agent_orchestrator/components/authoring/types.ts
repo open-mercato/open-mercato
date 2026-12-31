@@ -29,7 +29,6 @@ export interface AgentDefinitionRecordDto {
   instructions: string
   tools: string[]
   skills: string[]
-  actionScopeMode: 'all' | 'selected'
   allowedActions: string[] | null
   facts: AgentFactView[] | null
   outcomeSchema: Record<string, unknown>
@@ -195,20 +194,19 @@ export interface AgentDefinitionFormState {
   attachmentMaxTotalMb: string
 }
 
-const BYTES_PER_KIB = 1024
-const BYTES_PER_MIB = 1024 * 1024
+export const BYTES_PER_KIB = 1024
+export const BYTES_PER_MIB = 1024 * 1024
 
-function formatScaledBytes(bytes: number | undefined, unit: number): string {
+export function formatScaledBytes(bytes: number | undefined, unit: number): string {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return ''
-  const scaled = bytes / unit
-  return Number.isInteger(scaled) ? String(scaled) : String(Number(scaled.toFixed(2)))
+  return String(Number((bytes / unit).toFixed(7)))
 }
 
 function parseScaledBytes(raw: string, unit: number): number | undefined {
   const trimmed = raw.trim()
   if (!trimmed) return undefined
   const num = Number(trimmed)
-  if (!Number.isFinite(num) || num <= 0) return undefined
+  if (!Number.isFinite(num)) return undefined
   return Math.round(num * unit)
 }
 
@@ -336,10 +334,13 @@ export function serializeEditorPayload(
 
   const attachmentLimits: AgentAttachmentLimits = {}
   const maxCount = parseOptionalInt(form.attachmentMaxCount)
-  const maxImageBytes = parseScaledBytes(form.attachmentMaxImageMb, BYTES_PER_MIB)
-  const maxPdfBytes = parseScaledBytes(form.attachmentMaxPdfMb, BYTES_PER_MIB)
-  const maxTextBytes = parseScaledBytes(form.attachmentMaxTextKb, BYTES_PER_KIB)
-  const maxTextChars = parseOptionalInt(form.attachmentMaxTextChars)
+  const acceptsImage = form.acceptedMediaTypes.includes('image')
+  const acceptsPdf = form.acceptedMediaTypes.includes('pdf')
+  const acceptsText = form.acceptedMediaTypes.includes('file')
+  const maxImageBytes = acceptsImage ? parseScaledBytes(form.attachmentMaxImageMb, BYTES_PER_MIB) : undefined
+  const maxPdfBytes = acceptsPdf ? parseScaledBytes(form.attachmentMaxPdfMb, BYTES_PER_MIB) : undefined
+  const maxTextBytes = acceptsText ? parseScaledBytes(form.attachmentMaxTextKb, BYTES_PER_KIB) : undefined
+  const maxTextChars = acceptsText ? parseOptionalInt(form.attachmentMaxTextChars) : undefined
   const maxTotalBytes = parseScaledBytes(form.attachmentMaxTotalMb, BYTES_PER_MIB)
   if (maxCount !== undefined) attachmentLimits.maxCount = maxCount
   if (maxImageBytes !== undefined) attachmentLimits.maxImageBytes = maxImageBytes
