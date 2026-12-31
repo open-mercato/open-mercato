@@ -60,5 +60,5 @@ it.each([{ ctrlKey: true }, { metaKey: true }])('generates one password-confirme
     method: 'POST',
     body: expect.stringContaining('"password":"SyntheticConfirmPassword!"'),
   }))
-  expect(screen.getByLabelText(dict['ai_assistant.mcp.passwordLabel'])).toHaveValue('')
+  expect((screen.getByLabelText(dict['ai_assistant.mcp.passwordLabel']) as HTMLInputElement).value).toBe('')
 })

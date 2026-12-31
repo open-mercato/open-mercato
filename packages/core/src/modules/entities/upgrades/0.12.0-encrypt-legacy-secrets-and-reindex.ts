@@ -10,7 +10,12 @@ import {
   filterIndexDocumentForStorage,
   rebuildAggregateSearchField,
 } from '@open-mercato/core/modules/query_index/lib/document'
-import { DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES } from '@open-mercato/core/modules/query_index/lib/entity-exclusions'
+import { getExcludedQueryIndexEntities } from '@open-mercato/core/modules/query_index/lib/entity-exclusions'
+import {
+  replaceSearchTokensForRecord,
+  resolveEncryptedFieldsForTokenPolicy,
+} from '@open-mercato/core/modules/query_index/lib/search-tokens'
+import { purgeSearchTokens } from '@open-mercato/core/modules/query_index/lib/search-tokens-backfill'
 
 const SECRET_BACKFILL_TABLES: ReadonlyArray<{
   entityId: string
@@ -27,7 +32,6 @@ const SECRET_BACKFILL_TABLES: ReadonlyArray<{
   { entityId: 'security:user_mfa_method', table: 'user_mfa_methods', fields: ['secret', 'provider_metadata'] },
   { entityId: 'integrations:integration_log', table: 'integration_logs', fields: ['message'] },
   { entityId: 'workflows:workflow_instance', table: 'workflow_instances', fields: ['context', 'pending_transition'] },
-  { entityId: 'workflows:workflow_event', table: 'workflow_events', fields: ['event_data'] },
   { entityId: 'workflows:workflow_definition_draft', table: 'workflow_definition_drafts', fields: ['definition'] },
   { entityId: 'business_rules:business_rule', table: 'business_rules', fields: ['success_actions', 'failure_actions'] },
 ]
@@ -118,28 +122,39 @@ async function encryptLegacyRowsForTable(
   }
 }
 
-async function scrubSearchIndexSecrets(em: EntityManager, tenantId: string): Promise<void> {
+async function scrubSearchIndexSecrets(
+  em: EntityManager,
+  tenantId: string,
+  encryptionService?: TenantDataEncryptionService | null,
+): Promise<void> {
   const conn = em.getConnection()
-  const excludedTypes = Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES)
+  const excludedTypes = getExcludedQueryIndexEntities()
   const hasEntityIndexes = await tableExists(em, 'entity_indexes')
-  const hasSearchTokens = await tableExists(em, 'search_tokens')
+  const hasKysely = typeof (em as { getKysely?: unknown }).getKysely === 'function'
 
-  if (hasEntityIndexes && excludedTypes.length > 0) {
-    await conn.execute(
-      `delete from entity_indexes where tenant_id = ? and entity_type = any(?::text[])`,
-      [tenantId, excludedTypes],
-    )
-  }
-  if (hasSearchTokens && excludedTypes.length > 0) {
-    await conn.execute(
-      `delete from search_tokens where tenant_id = ? and entity_type = any(?::text[])`,
-      [tenantId, excludedTypes],
-    )
+  if (excludedTypes.length > 0) {
+    if (hasKysely) {
+      await purgeSearchTokens(em, {
+        tenantId,
+        entityTypes: excludedTypes,
+        includeIndex: hasEntityIndexes,
+      })
+    } else if (hasEntityIndexes) {
+      const placeholders = excludedTypes.map(() => '?').join(', ')
+      await conn.execute(
+        `delete from entity_indexes where tenant_id = ? and entity_type in (${placeholders})`,
+        [tenantId, ...excludedTypes],
+      )
+    }
   }
   if (!hasEntityIndexes) return
 
-  const rows = await conn.execute<Array<{ id: string; entity_id: string; entity_type: string; doc: unknown }>>(
-    `select id, entity_id, entity_type, doc from entity_indexes where tenant_id = ? and (
+  const indexCols = await getColumnTypes(em, 'entity_indexes')
+  const hasOrg = indexCols.has('organization_id')
+  const rows = await conn.execute<
+    Array<{ id: string; entity_id: string; entity_type: string; organization_id?: string | null; doc: unknown }>
+  >(
+    `select id, entity_id, entity_type${hasOrg ? ', organization_id' : ''}, doc from entity_indexes where tenant_id = ? and (
       doc::text ilike '%providerSettings%'
       or doc::text ilike '%gatewaySettings%'
       or doc::text ilike '%secretKey%'
@@ -151,6 +166,7 @@ async function scrubSearchIndexSecrets(em: EntityManager, tenantId: string): Pro
     )`,
     [tenantId],
   )
+  const db = hasKysely ? em.getKysely() : null
   for (const row of rows ?? []) {
     if (!row.doc || typeof row.doc !== 'object' || Array.isArray(row.doc)) continue
     const filtered = filterIndexDocumentForStorage(row.doc as Record<string, unknown>, undefined, row.entity_type)
@@ -159,11 +175,23 @@ async function scrubSearchIndexSecrets(em: EntityManager, tenantId: string): Pro
       `update entity_indexes set doc = ?::jsonb where id = ? and tenant_id = ?`,
       [JSON.stringify(rebuilt), row.id, tenantId],
     )
-    if (hasSearchTokens && row.entity_id) {
-      await conn.execute(
-        `delete from search_tokens where tenant_id = ? and entity_type = ? and entity_id = ?`,
-        [tenantId, row.entity_type, row.entity_id],
-      )
+    if (db && row.entity_id) {
+      const orgId = hasOrg && typeof row.organization_id === 'string' ? row.organization_id : null
+      const encryptedFields = await resolveEncryptedFieldsForTokenPolicy({
+        entityType: row.entity_type,
+        tenantId,
+        organizationId: orgId,
+        encryption: encryptionService ?? undefined,
+        em,
+      })
+      await replaceSearchTokensForRecord(db, {
+        entityType: row.entity_type,
+        recordId: row.entity_id,
+        tenantId,
+        organizationId: orgId,
+        doc: rebuilt,
+        encryptedFields,
+      })
     }
   }
 }
@@ -188,6 +216,6 @@ export default defineUpgradeAction({
         await encryptLegacyRowsForTable(em, encryptionService, tenantId, spec)
       }
     }
-    await scrubSearchIndexSecrets(em, tenantId)
+    await scrubSearchIndexSecrets(em, tenantId, encryptionService)
   },
 })

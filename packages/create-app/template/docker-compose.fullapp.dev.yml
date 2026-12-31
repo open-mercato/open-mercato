@@ -65,6 +65,7 @@ services:
     ports:
       - "${INFRA_BIND_HOST:-127.0.0.1}:${APP_PORT:-3000}:3000"
     environment:
+      OM_DEV_HOSTNAME: ${OM_DEV_HOSTNAME:-0.0.0.0}
       OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
       OM_MCP_MAX_MUTATION_MODE: ${OM_MCP_MAX_MUTATION_MODE:-}
       OM_ENABLE_ENTERPRISE_MODULES: ${OM_ENABLE_ENTERPRISE_MODULES:-false}
@@ -254,6 +255,7 @@ services:
       - app_node_modules:/app/node_modules
       - mcp_shared:/run/mcp-shared
     environment:
+      OM_DEV_HOSTNAME: ${OM_DEV_HOSTNAME:-0.0.0.0}
       OM_MCP_MUTATION_MODE: ${OM_MCP_MUTATION_MODE:-}
       OM_MCP_MAX_MUTATION_MODE: ${OM_MCP_MAX_MUTATION_MODE:-}
       NODE_ENV: ${NODE_ENV:-development}

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { isUtf8 } from 'node:buffer'
 import { isEncryptionDebugEnabled } from './toggles'
+import { readSecretEnv } from '../env/secretEnv'
 import { createLogger } from '../logger'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
@@ -260,9 +261,9 @@ export function legacyHashForLookup(value: string): string {
  */
 function resolveLookupPepper(): string | null {
   const candidates = [
-    process.env.LOOKUP_HASH_PEPPER,
-    process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY,
-    process.env.TENANT_DATA_ENCRYPTION_KEY,
+    readSecretEnv('LOOKUP_HASH_PEPPER'),
+    readSecretEnv('TENANT_DATA_ENCRYPTION_FALLBACK_KEY'),
+    readSecretEnv('TENANT_DATA_ENCRYPTION_KEY'),
   ]
   for (const candidate of candidates) {
     const normalized = normalizeLookupPepper(candidate)
@@ -293,7 +294,7 @@ export function hashForLookup(value: string, context?: string): string {
  */
 export function lookupHashCandidates(value: string, context?: string): string[] {
   const pepper = resolveLookupPepper()
-  const previousPepper = normalizeLookupPepper(process.env.LOOKUP_HASH_OLD_PEPPER)
+  const previousPepper = normalizeLookupPepper(readSecretEnv('LOOKUP_HASH_OLD_PEPPER'))
   const legacy = legacyHashForLookup(value)
   const candidates = pepper ? [keyedLookupHash(value, pepper, context), legacy] : [legacy]
   if (previousPepper && previousPepper !== pepper) {

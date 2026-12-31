@@ -21,8 +21,17 @@ const RESTRICTED_CALL_API_PREFIXES = [
   '/api/storage-providers',
 ] as const
 
+const BENIGN_NON_SECRET_HEADERS = new Set([
+  'idempotency-key',
+  'x-idempotency-key',
+  'cache-key',
+  'surrogate-key',
+])
+
 export function isSensitiveWebhookHeaderName(name: string): boolean {
-  return SENSITIVE_WEBHOOK_HEADER_RE.test(name.trim())
+  const normalized = name.trim().toLowerCase()
+  if (BENIGN_NON_SECRET_HEADERS.has(normalized)) return false
+  return SENSITIVE_WEBHOOK_HEADER_RE.test(normalized)
 }
 
 export function containsSecretRefTemplate(value: string): boolean {

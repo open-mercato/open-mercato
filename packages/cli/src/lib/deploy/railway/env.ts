@@ -23,8 +23,6 @@ const APP_ONLY_SECRET_KEYS = new Set([
   'AUTH_SECRET_FILE',
   'NEXTAUTH_SECRET',
   'NEXTAUTH_SECRET_FILE',
-  'AUTH_TOKEN_SECRET',
-  'AUTH_TOKEN_SECRET_FILE',
 ])
 
 export function assertEnvFileSafeInGit(envFile: string): void {
@@ -92,6 +90,7 @@ export function generateProtectedSecrets(existing: Record<string, string>): Reco
   return {
     AUTH_SECRET: existing.AUTH_SECRET || randomBytes(64).toString('hex'),
     JWT_SECRET: existing.JWT_SECRET || randomBytes(64).toString('hex'),
+    AUTH_TOKEN_SECRET: existing.AUTH_TOKEN_SECRET || randomBytes(64).toString('hex'),
     TENANT_DATA_ENCRYPTION_FALLBACK_KEY:
       existing.TENANT_DATA_ENCRYPTION_FALLBACK_KEY || randomBytes(32).toString('base64url'),
     QUEUE_PAYLOAD_ENCRYPTION_KEY:
@@ -127,9 +126,11 @@ export function computeRailwayVariables(input: {
     OM_AUTO_SPAWN_WORKERS: input.role === 'app' && !input.workerEnabled ? 'true' : 'false',
   }
 
-  if (input.appUrl && input.role === 'app') {
+  if (input.appUrl) {
     variables.APP_URL = input.appUrl
-    variables.NEXT_PUBLIC_APP_URL = input.appUrl
+    if (input.role === 'app') {
+      variables.NEXT_PUBLIC_APP_URL = input.appUrl
+    }
   }
 
   for (const key of SENSITIVE_LOCAL_ONLY_KEYS) {

@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek } from '../aes'
+import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek, hashForLookup } from '../aes'
 import { containsEncryptedPayloadShape } from '../inputGuard'
 import { clearSecretEnvCacheForTests, preloadSecretEnvFiles, readSecretEnv } from '../../env/secretEnv'
 import { deriveStaffSignInAttemptId } from '../../events/staff-sign-in'
 import { LOG_REDACT_CENSOR, redactLogData, redactLogString } from '../../logger/redact'
 import { assertJwtSecretPolicy, isUnsafeJwtSecret } from '../../auth/jwt'
+import { findHandTypedSecretHeaders, isSensitiveWebhookHeaderName } from '../../webhooks/secret-headers'
 
 describe('security hardening regressions', () => {
   describe('ciphertext input guard & v2 AAD', () => {
@@ -160,6 +161,45 @@ describe('security hardening regressions', () => {
       process.env.JWT_SECRET = 'valid-unique-production-jwt-secret-0123456789'
       process.env.AUTH_SECRET = 'change-me-dev-auth-secret'
       expect(() => assertJwtSecretPolicy()).toThrow(/AUTH_SECRET/)
+    })
+  })
+
+  describe('file-based lookup pepper & webhook header classification', () => {
+    const savedEnv = { ...process.env }
+    afterEach(() => {
+      process.env = { ...savedEnv }
+      clearSecretEnvCacheForTests()
+    })
+
+    it('uses TENANT_DATA_ENCRYPTION_FALLBACK_KEY_FILE for keyed v2 lookup hashes', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-lookup-pepper-'))
+      try {
+        const keyFile = path.join(dir, 'fallback-key')
+        fs.writeFileSync(keyFile, 'file-based-fallback-pepper-secret-0123456789\n')
+        delete process.env.LOOKUP_HASH_PEPPER
+        delete process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY
+        delete process.env.TENANT_DATA_ENCRYPTION_KEY
+        process.env.TENANT_DATA_ENCRYPTION_FALLBACK_KEY_FILE = keyFile
+        await preloadSecretEnvFiles(process.env)
+        const digest = hashForLookup('ada@example.test', 'auth:user.email')
+        expect(digest.startsWith('v2:')).toBe(true)
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('allows benign operational headers like Idempotency-Key while still flagging literal credential headers', () => {
+      expect(isSensitiveWebhookHeaderName('Idempotency-Key')).toBe(false)
+      expect(isSensitiveWebhookHeaderName('X-Idempotency-Key')).toBe(false)
+      expect(isSensitiveWebhookHeaderName('X-Api-Key')).toBe(true)
+      expect(isSensitiveWebhookHeaderName('Authorization')).toBe(true)
+      expect(
+        findHandTypedSecretHeaders({
+          'Idempotency-Key': 'req-12345',
+          'X-Api-Key': 'sk_live_literal',
+          Authorization: 'Bearer {{secret.my_int.token}}',
+        }),
+      ).toEqual(['X-Api-Key'])
     })
   })
 })

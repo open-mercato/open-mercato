@@ -27,6 +27,7 @@ SINGLE='x'
     const secrets = generateProtectedSecrets({ AUTH_SECRET: 'existing' })
     expect(secrets.AUTH_SECRET).toBe('existing')
     expect(secrets.JWT_SECRET).toHaveLength(128)
+    expect(secrets.AUTH_TOKEN_SECRET).toHaveLength(128)
     expect(secrets.TENANT_DATA_ENCRYPTION_FALLBACK_KEY.length).toBeGreaterThan(30)
     expect(secrets.QUEUE_PAYLOAD_ENCRYPTION_KEY.length).toBeGreaterThan(30)
   })
@@ -74,7 +75,7 @@ SINGLE='x'
     expect(variables.OM_MCP_MUTATION_MODE).toBe('deny')
   })
 
-  it('strips app-only auth secrets and local tokens from Railway worker variables', () => {
+  it('strips app-only auth secrets and local tokens from Railway worker variables while preserving AUTH_TOKEN_SECRET and APP_URL', () => {
     const workerVars = computeRailwayVariables({
       env: {
         GITHUB_TOKEN: 'ghp_local_token',
@@ -83,15 +84,20 @@ SINGLE='x'
       },
       role: 'worker',
       workerEnabled: true,
+      appUrl: 'https://example.up.railway.app',
       protectedSecrets: {
         AUTH_SECRET: 'auth-secret',
         JWT_SECRET: 'jwt-secret',
+        AUTH_TOKEN_SECRET: 'token-hash-secret',
         TENANT_DATA_ENCRYPTION_FALLBACK_KEY: 'encryption-key',
         QUEUE_PAYLOAD_ENCRYPTION_KEY: 'queue-key',
       },
     })
     expect(workerVars.AUTH_SECRET).toBeUndefined()
     expect(workerVars.JWT_SECRET).toBeUndefined()
+    expect(workerVars.AUTH_TOKEN_SECRET).toBe('token-hash-secret')
+    expect(workerVars.APP_URL).toBe('https://example.up.railway.app')
+    expect(workerVars.NEXT_PUBLIC_APP_URL).toBeUndefined()
     expect(workerVars.GITHUB_TOKEN).toBeUndefined()
     expect(workerVars.NEXT_PUBLIC_APP_NAME).toBeUndefined()
     expect(workerVars.TENANT_DATA_ENCRYPTION_FALLBACK_KEY).toBe('encryption-key')

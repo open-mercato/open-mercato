@@ -647,14 +647,6 @@ const BACKFILL_MAPS: readonly ModuleEncryptionMap[] = [
     ]
   },
   {
-    entityId: 'workflows:workflow_event',
-    fields: [
-      {
-        field: 'event_data'
-      }
-    ]
-  },
-  {
     entityId: 'workflows:workflow_definition_draft',
     fields: [
       {
