@@ -15,6 +15,7 @@ import { buildRowAccessDecision, ROW_ACCESS_DENY_REASONS, type RowAccessScope } 
 import type { AccessScopeEntityBindings } from '../lib/registry'
 import {
   defineParentBinding,
+  defineRelationshipBinding,
   defineRestrictionBinding,
   type AccessScopeParentBinding,
   type AccessScopeRestrictionBinding,
@@ -351,5 +352,78 @@ describe('accessScopeQueryHook', () => {
     await expect(hook.decide(UNBOUND, subject)).resolves.toEqual({ kind: 'deny', reason: 'access_scopes.invalid_registry' })
     await expect(hook.decideWrite(DEAL, subject)).resolves.toEqual({ kind: 'deny', reason: 'access_scopes.invalid_binding' })
     await expect(hook.decide(UNBOUND, systemAccessSubject(TENANT, 'test'))).resolves.toEqual({ kind: 'unrestricted' })
+  })
+})
+
+describe('grants scoped to a record type\'s own features', () => {
+  const ACTIVITIES = 'customers.activities.view'
+  const DEALS = 'customers.deals.view'
+  const boundDeal: AccessScopeEntityBindings = {
+    ...entityBindings(DEAL, [defineRestrictionBinding({ entityId: DEAL, dimension: 'channel', column: 'channel_id' })]),
+    relationship: own(defineRelationshipBinding({
+      entityId: DEAL,
+      owner: ['owner_user_id'],
+      recordFeatures: { read: DEALS, write: 'customers.deals.manage' },
+    })),
+  }
+  const featureBindings = new Map([[DEAL, boundDeal], [NOTE, registry.get(NOTE)!]])
+
+  function dealGrantHook(overrides: Partial<Parameters<typeof grant>[0]>, roleFeatures = [ACTIVITIES, DEALS, 'customers.deals.manage']) {
+    const data: Dataset = {
+      ...restrictedDataset(),
+      roleAcls: [roleAcl('r-buyer', roleFeatures, null)],
+      grants: [
+        grant({ subjectKind: 'role_assignment', subjectId: 'u-buyer', roleId: 'r-buyer' }),
+        grant({ subjectKind: 'role_assignment', subjectId: 'u-buyer', roleId: 'r-buyer', featurePatterns: ['customers.deals.*'], replacesGeneral: true, ...overrides }),
+      ],
+    }
+    const service = new EnterpriseRbacService(createEm(data), undefined, createHierarchy(data))
+    return createAccessScopeQueryHook({
+      resolveRbac: () => service,
+      resolveTable: tableOf,
+      bindingsOf: (id) => featureBindings.get(id) ?? null,
+    })
+  }
+
+  it('narrows a deal and its notes on a route that requires another feature', async () => {
+    const hook = dealGrantHook({ restrictions: { channel: ['c-1'] } })
+    expect(render(await hook.decide(NOTE, principal('u-buyer', [ACTIVITIES]))).params).toContain('c-1')
+    expect(render(await hook.decide(DEAL, principal('u-buyer', [ACTIVITIES]))).params).toContain('c-1')
+    expect(render(await hook.decide(DEAL, principal('u-buyer', [DEALS]))).params).toContain('c-1')
+  })
+
+  it('adds the companies of the deal feature to the parent only', async () => {
+    const hook = dealGrantHook({ organizationIds: [ORG_A] })
+    const rendered = render(await hook.decide(NOTE, principal('u-buyer', [ACTIVITIES])))
+    expect(rendered.sql).toMatch(/^\("root"\."deal_id" is null or exists \(.*"__ra_0"\."organization_id" in \(/)
+    expect(rendered.sql).not.toContain('"root"."organization_id"')
+    expect(rendered.params).toContain(ORG_A)
+  })
+
+  it('keeps notes without a deal when the deal feature reaches no company', async () => {
+    const hook = dealGrantHook({ organizationIds: [] })
+    const decision = await hook.decide(NOTE, principal('u-buyer', [ACTIVITIES]))
+    expect(decision).toMatchObject({ kind: 'terms', terms: [{ op: 'isNull', column: 'deal_id' }] })
+  })
+
+  it('checks the read feature of the deal before a write', async () => {
+    const hook = dealGrantHook({ featurePatterns: [DEALS], restrictions: { channel: ['c-1'] } })
+    expect(render(await hook.decideWrite(DEAL, principal('u-buyer', ['customers.deals.manage']))).params).toContain('c-1')
+  })
+
+  it('adds nothing for a record feature the principal does not hold', async () => {
+    const hook = dealGrantHook({ restrictions: { channel: ['c-1'] } }, [ACTIVITIES])
+    await expect(hook.decide(NOTE, principal('u-buyer', [ACTIVITIES]))).resolves.toEqual({ kind: 'unrestricted' })
+  })
+
+  it('lets a replacing grant decide a restriction when no feature is known', async () => {
+    const data: Dataset = {
+      ...restrictedDataset(),
+      grants: [
+        grant({ subjectKind: 'role_assignment', subjectId: 'u-buyer', roleId: 'r-buyer', restrictions: { channel: ['c-1', 'c-2'] } }),
+        grant({ subjectKind: 'role_assignment', subjectId: 'u-buyer', roleId: 'r-buyer', restrictions: { channel: ['c-1'] }, replacesGeneral: true }),
+      ],
+    }
+    expect(render(await hookFor(data).hook.decide(DEAL, principal('u-buyer', []))).params).toEqual(['c-1'])
   })
 })

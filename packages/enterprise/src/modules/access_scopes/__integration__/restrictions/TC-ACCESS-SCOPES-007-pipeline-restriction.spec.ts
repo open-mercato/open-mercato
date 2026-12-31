@@ -208,4 +208,56 @@ test.describe('TC-ACCESS-SCOPES-007: pipeline restriction on deals and their not
       await fixtures.cleanup()
     }
   })
+
+  test('a restriction granted for deal features only also covers deal notes read with an activity feature', async ({ request }) => {
+    test.setTimeout(180_000)
+    const fixtures = await AccessScopeFixtures.create(request)
+    const admin = fixtures.adminToken
+    const cleanup: Array<() => Promise<void>> = []
+    try {
+      const pipelineA = await createPipelineFixture(request, admin, { name: `QA deal grant pipeline A ${fixtures.marker}` })
+      cleanup.unshift(() => deleteEntityByBody(request, admin, '/api/customers/pipelines', pipelineA))
+      const pipelineB = await createPipelineFixture(request, admin, { name: `QA deal grant pipeline B ${fixtures.marker}` })
+      cleanup.unshift(() => deleteEntityByBody(request, admin, '/api/customers/pipelines', pipelineB))
+      const companyId = await createCompanyFixture(request, admin, `QA deal grant company ${fixtures.marker}`)
+      cleanup.unshift(() => deleteEntityIfExists(request, admin, '/api/customers/companies', companyId))
+      const notes: string[] = []
+      for (const pipelineId of [pipelineA, pipelineB]) {
+        const dealId = await createDealFixture(request, admin, { title: `QA deal grant ${pipelineId}`, companyIds: [companyId], pipelineId })
+        cleanup.unshift(() => deleteEntityIfExists(request, admin, '/api/customers/deals', dealId))
+        const noteId = await createComment(request, admin, { entityId: companyId, dealId, body: `Note ${fixtures.marker}` })
+        cleanup.unshift(() => deleteEntityIfExists(request, admin, '/api/customers/comments', noteId))
+        notes.push(noteId)
+      }
+      const [noteA, noteB] = notes
+
+      const roleId = await fixtures.role(
+        'deal-seller',
+        ['customers.deals.view', 'customers.activities.view', 'customers.companies.view'],
+        [fixtures.homeOrganizationId],
+      )
+      const seller = await fixtures.user('deal-seller', [roleId])
+      const listNotes = async (): Promise<string[]> => {
+        const response = await apiRequest(request, 'GET', `/api/customers/comments?entityId=${companyId}&pageSize=100`, { token: seller.token })
+        const body = await readJsonSafe<{ items?: Array<{ id?: string }> }>(response)
+        expect(response.status(), JSON.stringify(body)).toBe(200)
+        return (body?.items ?? []).map((item) => String(item.id ?? ''))
+      }
+      expect((await listNotes()).sort()).toEqual([noteA, noteB].sort())
+
+      const assignment = await fixtures.assignmentSubject(seller.id, roleId)
+      await fixtures.grant({ subjectKind: 'role_assignment', ...assignment, featurePatterns: null, organizationIds: null })
+      await fixtures.grant({
+        subjectKind: 'role_assignment',
+        ...assignment,
+        featurePatterns: ['customers.deals.*'],
+        organizationIds: null,
+        restrictions: { sales_pipeline: [pipelineA] },
+      })
+      expect(await listNotes(), 'the note of a deal outside the pipeline is hidden').toEqual([noteA])
+    } finally {
+      for (const step of cleanup) await step().catch(() => undefined)
+      await fixtures.cleanup()
+    }
+  })
 })

@@ -448,12 +448,15 @@ export function normalizeRequiredFeatures(features: readonly unknown[] | null | 
   return normalized
 }
 
+/** Restrictions when no feature is known. A replacing grant that names a dimension wins over general grants. */
 export function resolveRestrictionsAcrossGrants(grants: readonly ResolvedGrant[]): RestrictionScope {
   if (hasUnrestrictedSuperAdminGrant(grants)) return {}
   const dimensions = uniqueInOrder(grants.flatMap((grant) => Object.keys(grant.restrictions)))
   const resolved: RestrictionScope = {}
   for (const dimension of dimensions) {
-    const values = grants.flatMap((grant) => grant.restrictions[dimension] ?? [])
+    const declaring = grants.filter((grant) => Array.isArray(grant.restrictions[dimension]))
+    const replacing = declaring.filter((grant) => grant.replacesGeneral)
+    const values = (replacing.length > 0 ? replacing : declaring).flatMap((grant) => grant.restrictions[dimension])
     if (values.includes(ACCESS_SCOPE_ALL)) continue
     resolved[dimension] = uniqueInOrder(values)
   }

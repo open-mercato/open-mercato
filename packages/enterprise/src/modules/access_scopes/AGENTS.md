@@ -57,7 +57,7 @@ Enterprise module (`access_scopes`): per-feature company scope, restriction dime
 
 ## Never
 
-- Never add an `organization_id` term in the query hook. Company scope reaches the engines through `EnterpriseRbacService` and would double-apply.
+- Never add an `organization_id` term in the query hook. Company scope reaches the engines through `EnterpriseRbacService` and would double-apply. The one exception is `recordScopeOf`: when a route does not require a record type's own `recordFeatures`, the companies of those features are added for that record type.
 - Never let a share, broad grant or quick filter widen companies or restrictions. Quick filters only narrow (`accessTerms`).
 - Never return field values from the reveal endpoint without the row check, the read-company check and the audit event. Never put values in events or audit snapshots.
 - Never evaluate user-supplied regular expressions without `validateMaskRule`.

@@ -467,3 +467,65 @@ describe('EnterpriseRbacService review regressions (M9 & m7)', () => {
     expect(parentScope.organizations).toEqual(expect.arrayContaining([ORG_A, childOrg]))
   })
 })
+
+describe('EnterpriseRbacService malformed principals and batched user checks', () => {
+  function salesDataset(userCount: number): Dataset {
+    const userIds = Array.from({ length: userCount }, (_, index) => `u-${index}`)
+    return {
+      users: userIds.map((id) => user(id, ORG_A)),
+      userAcls: [],
+      userRoles: userIds.map((id) => assignment(`ua-${id}`, id, 'r-sales')),
+      roleAcls: [roleAcl('r-sales', ['customers.deals.view'], null)],
+      organizations,
+      apiKeys: [],
+      grants: userIds
+        .filter((_, index) => index % 2 === 0)
+        .map((id) => grant({ subjectKind: 'role_assignment', subjectId: id, roleId: 'r-sales', organizationIds: [ORG_A], replacesGeneral: true })),
+    }
+  }
+
+  function countingService(data: Dataset) {
+    const { service, em } = buildService(data)
+    let queries = 0
+    const store = em as unknown as Record<'find' | 'findOne', (...args: unknown[]) => Promise<unknown>>
+    for (const method of ['find', 'findOne'] as const) {
+      const original = store[method]
+      store[method] = (...args) => {
+        queries += 1
+        return original(...args)
+      }
+    }
+    return { service, em, queries: () => queries }
+  }
+
+  it.each(['worker:job:1', 'api_key:key:extra'])('denies the synthetic subject %s without querying', async (subject) => {
+    const { service, queries } = countingService(salesDataset(1))
+    const input = { tenantId: TENANT }
+    const access = await service.resolveFeatureOrganizationAccess(subject, ['customers.deals.view'], input)
+    expect(access.unrestricted).toBe(false)
+    expect(access.filterOrganizationIds(candidates)).toEqual([])
+    await expect(service.resolveRowAccessScope(subject, ['customers.deals.view'], input))
+      .resolves.toEqual({ subjectId: null, scope: { organizations: [], restrictions: {} } })
+    await expect(service.resolveRecordAccessScope(subject, [], ['customers.deals.view'], input))
+      .resolves.toEqual({ organizations: [], restrictions: {} })
+    await expect(service.resolveRelationshipBroadScope(subject, 'customers.deals.view', input)).resolves.toMatchObject({ organizations: [] })
+    await expect(service.resolveFeatureOrganizationScope(subject, ['customers.deals.view'], input)).resolves.toMatchObject({ organizations: [] })
+    await expect(service.loadOrganizationAcls(subject, TENANT, null)).resolves.toEqual(new Map())
+    expect(queries()).toBe(0)
+  })
+
+  it('checks many users with the same number of queries as two', async () => {
+    const run = async (userCount: number) => {
+      const data = salesDataset(userCount)
+      const { service, em, queries } = countingService(data)
+      const userIds = data.users.map((row) => row.id)
+      const inB = await service.filterUsersByOrganizationFeatures(userIds, { tenantId: TENANT, organizationId: ORG_B }, ['customers.deals.view'])
+      expect(inB).toEqual(userIds.filter((_, index) => index % 2 === 1))
+      const acls = await service.loadAclsForUsersWithEntityManager(em, userIds, { tenantId: TENANT, organizationId: ORG_B })
+      expect(acls.get('u-0')?.features).toEqual([])
+      expect(acls.get('u-1')?.features).toEqual(['customers.deals.view'])
+      return queries()
+    }
+    expect(await run(40)).toBe(await run(2))
+  })
+})

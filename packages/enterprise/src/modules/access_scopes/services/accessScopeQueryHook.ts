@@ -16,6 +16,7 @@ import {
   type RelationshipAccess,
   type RelationshipHierarchyReach,
   type RelationshipShareAccess,
+  type RowAccessScope,
 } from '../lib/rowAccess'
 import type { VisibilityPolicyRules } from '../lib/visibility'
 import { runInAccessScopeCacheTenant } from './cacheContext'
@@ -27,6 +28,12 @@ export type RowAccessRbac = {
     required: readonly string[],
     input: { tenantId: string | null },
   ) => Promise<RowAccessScopeResolution>
+  resolveRecordAccessScope?: (
+    principalId: string,
+    required: readonly string[],
+    recordFeatures: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<RowAccessScope | null>
   resolveRelationshipBroadScope?: (
     principalId: string,
     feature: string | null,
@@ -61,7 +68,7 @@ export function isAccessScopeRecordQueryHook(value: unknown): value is AccessSco
     && typeof candidate.decideWrite === 'function'
 }
 
-const DECISION_CACHE_PREFIX = 'access_scopes:row-decision:v3'
+const DECISION_CACHE_PREFIX = 'access_scopes:row-decision:v4'
 const DEFAULT_TTL_MS = 5 * 60 * 1000
 const UNRESTRICTED: RowAccessDecision = { kind: 'unrestricted' }
 const RBAC_UNAVAILABLE: RowAccessDecision = { kind: 'deny', reason: 'access_scopes.rbac_unavailable' }
@@ -84,7 +91,7 @@ function decisionCacheKey(
   return [DECISION_CACHE_PREFIX, subject.tenantId, subject.userId, subject.apiKeyId ?? '-', entityId, mode, fingerprint].join(':')
 }
 
-function relationshipChain(
+function bindingChain(
   entityId: string,
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null,
 ): AccessScopeEntityBindings[] {
@@ -95,10 +102,16 @@ function relationshipChain(
     visited.add(current)
     const bindings = bindingsOf(current)
     if (!bindings) break
-    if (bindings.relationship) chain.push(bindings)
+    chain.push(bindings)
     current = bindings.parent?.parent.entityId
   }
   return chain
+}
+
+function ownRecordFeatures(bindings: AccessScopeEntityBindings, mode: RowAccessMode): string[] {
+  const declared = bindings.relationship?.recordFeatures
+  const read = declared?.read ?? bindings.fields.find((binding) => binding.readFeature)?.readFeature
+  return normalizeRequiredFeatures(mode === 'read' ? [read] : [read, declared?.write])
 }
 
 export function shareAccessFor(sharing: boolean, mode: RowAccessMode, ownEntity: boolean): RelationshipShareAccess | null {
@@ -122,7 +135,7 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
   ): Promise<Map<string, RelationshipAccess>> => {
     const relationships = new Map<string, RelationshipAccess>()
     if (!deps.resolvePolicy) return relationships
-    for (const bindings of relationshipChain(entityId, bindingsOf)) {
+    for (const bindings of bindingChain(entityId, bindingsOf)) {
       const binding = bindings.relationship
       if (!binding) continue
       const policy = await deps.resolvePolicy(subject.tenantId, bindings.entityId)
@@ -154,6 +167,29 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     return relationships
   }
 
+  const resolveRecordScopes = async (
+    entityId: string,
+    subject: PrincipalAccessSubject,
+    features: readonly string[],
+    rbac: RowAccessRbac,
+    mode: RowAccessMode,
+  ): Promise<Map<string, RowAccessScope>> => {
+    const scopes = new Map<string, RowAccessScope>()
+    if (typeof rbac.resolveRecordAccessScope !== 'function') return scopes
+    for (const bindings of bindingChain(entityId, bindingsOf)) {
+      const recordFeatures = ownRecordFeatures(bindings, mode)
+      if (recordFeatures.every((feature) => features.includes(feature))) continue
+      const scope = await rbac.resolveRecordAccessScope(
+        resolveAccessSubjectPrincipalId(subject),
+        features,
+        recordFeatures,
+        { tenantId: subject.tenantId },
+      )
+      if (scope) scopes.set(bindings.entityId, scope)
+    }
+    return scopes
+  }
+
   const decidePrincipal = async (
     entityId: string,
     subject: PrincipalAccessSubject,
@@ -170,9 +206,13 @@ export function createAccessScopeQueryHook(deps: AccessScopeQueryHookDeps): Acce
     }
     const principalId = resolveAccessSubjectPrincipalId(subject)
     const resolution = await rbac.resolveRowAccessScope(principalId, features, { tenantId: subject.tenantId })
+    const recordScopes = resolution.scope
+      ? await resolveRecordScopes(entityId, subject, features, rbac, mode)
+      : new Map<string, RowAccessScope>()
     const relationships = await resolveRelationships(entityId, subject, rbac, mode, resolution.subjectId)
     const decision = buildRowAccessDecision(entityId, {
       scope: resolution.scope,
+      recordScopeOf: (candidate) => recordScopes.get(candidate) ?? null,
       tenantId: subject.tenantId,
       bindingsOf,
       tableOf: deps.resolveTable,

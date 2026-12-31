@@ -34,6 +34,11 @@ export type RelationshipHierarchyReach = {
 
 export type RowAccessDecisionContext = {
   scope: RowAccessScope | null
+  /**
+   * Scope of an entity's own declared record features, when the calling route does not require them.
+   * Its companies become an `organization_id` term, because the engines only scope by the route's features.
+   */
+  recordScopeOf?: (entityId: string) => RowAccessScope | null
   tenantId?: string | null
   bindingsOf: (entityId: string) => AccessScopeEntityBindings | null
   tableOf: (entityId: string) => string | null
@@ -327,9 +332,22 @@ function isTermsResult(value: RowAccessTerm | TermsResult): value is TermsResult
   return 'kind' in value
 }
 
+function recordOrganizationTerm(
+  entityId: string,
+  organizations: OrganizationScope,
+  context: RowAccessDecisionContext,
+): RowAccessTerm | TermsResult | null {
+  if (organizations === null) return null
+  const table = context.tableOf(entityId)
+  if (table && context.tableHasColumn && !context.tableHasColumn(table, 'organization_id')) return null
+  const values = Array.from(new Set(organizations)).sort(compareCodeUnits)
+  if (values.length === 0) return deny(ROW_ACCESS_DENY_REASONS.noOrganizations)
+  return { op: 'in', column: 'organization_id', values }
+}
+
 function buildEntityTerms(
   entityId: string,
-  scope: RowAccessScope | null,
+  baseScope: RowAccessScope | null,
   context: RowAccessDecisionContext,
   visiting: ReadonlySet<string>,
 ): TermsResult {
@@ -337,6 +355,13 @@ function buildEntityTerms(
   const bindings = context.bindingsOf(entityId)
   if (!bindings) return { kind: 'terms', terms: [] }
   const terms: RowAccessTerm[] = []
+  const recordScope = context.recordScopeOf?.(entityId) ?? null
+  const scope = recordScope ?? baseScope
+  const organizationTerm = recordOrganizationTerm(entityId, recordScope?.organizations ?? null, context)
+  if (organizationTerm) {
+    if (isTermsResult(organizationTerm)) return organizationTerm
+    terms.push(organizationTerm)
+  }
   const restrictions = scope ? [...bindings.restrictions].sort(compareRestrictionBindings) : []
   for (const binding of restrictions) {
     const resolved = scope?.restrictions[binding.dimension]
@@ -353,8 +378,12 @@ function buildEntityTerms(
   }
   const parent = bindings.parent
   if (parent) {
-    const parentTerms = buildEntityTerms(parent.parent.entityId, scope, context, new Set([...visiting, entityId]))
-    if (parentTerms.kind === 'deny') return parentTerms
+    const parentTerms = buildEntityTerms(parent.parent.entityId, baseScope, context, new Set([...visiting, entityId]))
+    if (parentTerms.kind === 'deny') {
+      if (parentTerms.reason !== ROW_ACCESS_DENY_REASONS.noOrganizations) return parentTerms
+      terms.push({ op: 'isNull', column: assertAccessIdentifier(parent.parent.column) })
+      return { kind: 'terms', terms }
+    }
     if (parentTerms.terms.length > 0) {
       const table = context.tableOf(parent.parent.entityId)
       if (!table) return deny(ROW_ACCESS_DENY_REASONS.unresolvedTable)
