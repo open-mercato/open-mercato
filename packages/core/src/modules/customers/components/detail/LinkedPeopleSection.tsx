@@ -283,6 +283,7 @@ export function LinkedPeopleSection<
     },
     [onLinkDialogOpenChange],
   )
+  const linkLauncherRef = React.useRef<HTMLButtonElement | null>(null)
   const [searchQuery, setSearchQuery] = React.useState('')
   const defaultSortMode = sortOptions[0]
   const [sorting, setSorting] = React.useState<SortingState>(() => toSortingState(defaultSortMode))
@@ -498,6 +499,7 @@ export function LinkedPeopleSection<
       type="button"
       variant="outline"
       size="sm"
+      ref={linkLauncherRef}
       onClick={() => setLinkDialogOpen(true)}
       disabled={disabled}
     >
@@ -516,6 +518,7 @@ export function LinkedPeopleSection<
     <LinkEntityDialog
       open={linkDialogOpen}
       onOpenChange={setLinkDialogOpen}
+      returnFocusRef={linkLauncherRef}
       adapter={linkAdapter}
       initialSelectedIds={linkedIds ?? []}
       onConfirm={handleLinkConfirm}
