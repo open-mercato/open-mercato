@@ -34,6 +34,7 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
   const agentId = `qa_eval_mock_007_${Date.now()}_${randomInt(1_000_000)}`
   const createdIds: string[] = []
   const caseName = `mock-ui-${randomInt(1_000_000)}`
+  const importKey = `ui-import-${Date.now()}-${randomInt(1_000_000)}`
   let limited: ScopedActor | null = null
 
   const read = async (id: string): Promise<CaseDetail> =>
@@ -125,7 +126,7 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
       formatVersion: 1,
       agentId,
       assertions: [],
-      cases: [{ key: 'ui-import', input: { q: 1 }, ...(mocks ? { mocks } : {}) }],
+      cases: [{ key: importKey, input: { q: 1 }, ...(mocks ? { mocks } : {}) }],
     })
     await page.goto(casesUrl(AGENT), { waitUntil: 'domcontentloaded' })
     const importSet = async (text: string) => {
@@ -153,7 +154,7 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
     }
     const listed = await apiRequest(request, 'GET', `${CASES_PATH}?agentDefinitionId=${AGENT}&sourceType=file&pageSize=100`, { token })
     const imported = (await readJsonSafe<{ items?: Array<{ id: string; external_key?: string }> }>(listed))?.items ?? []
-    for (const item of imported.filter((entry) => entry.external_key === 'ui-import')) {
+    for (const item of imported.filter((entry) => entry.external_key === importKey)) {
       await apiRequest(request, 'POST', `${CASES_PATH}/${item.id}/archive`, { token }).catch(() => undefined)
     }
     await limited?.cleanup()
