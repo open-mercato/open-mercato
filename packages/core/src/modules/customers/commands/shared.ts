@@ -4,29 +4,42 @@ import { CustomerDeal, CustomerEntity, CustomerTag, CustomerTagAssignment, Custo
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+<<<<<<< HEAD
 import { ensureOrganizationScope, ensureSameScope } from '@open-mercato/shared/lib/commands/scope'
+=======
+import {
+  ensureOrganizationBelongsToTenant as ensureOrganizationBelongsToTenantShared,
+  ensureOrganizationScope,
+  ensureSameScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
+import { loadEntityRecordScope } from '@open-mercato/shared/lib/db/recordScope'
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EventBus } from '@open-mercato/events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { CacheStrategy } from '@open-mercato/cache'
 import { invalidateDictionaryCache } from '../api/dictionaries/cache'
+<<<<<<< HEAD
+=======
+import { z } from 'zod'
+import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 
 const logger = createLogger('customers')
-export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+export {
+  ensureOrganizationScope,
+  ensureSameScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
 export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 
 export async function ensureOrganizationBelongsToTenant(
   em: EntityManager,
-  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+  scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
-  const organization = await findOneWithDecryption(
-    em,
-    Organization,
-    { id: organizationId, tenant: tenantId, deletedAt: null },
-    { fields: ['id'] },
-    { tenantId, organizationId },
-  )
-  if (!organization) throw forbidden()
+  return ensureOrganizationBelongsToTenantShared(em, scope)
 }
 
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {

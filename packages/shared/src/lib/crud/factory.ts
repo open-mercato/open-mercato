@@ -8,7 +8,21 @@ import type { QueryEngine, Where, Sort, Page, QueryCustomFieldSource, QueryJoinE
 import { SortDir } from '@open-mercato/shared/lib/query/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+<<<<<<< HEAD
 import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
+=======
+import { isRecord } from '../utils'
+import { readJsonSafe } from '../http/readJsonSafe'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
+import {
+  ensureOrganizationBelongsToTenant,
+  ensureOrganizationScope,
+} from '@open-mercato/shared/lib/commands/scope'
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -44,8 +58,20 @@ import {
   type CustomFieldDefinitionIndex,
   type ResolvedCustomFieldDefinitions,
 } from './custom-field-definition-index'
+<<<<<<< HEAD
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, type CrudExportFormat, type PreparedExport } from './exporters'
 import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
+=======
+import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, disambiguateExportColumns, type CrudExportFormat, type PreparedExport } from './exporters'
+import { hasCrudExportFilters, logDataExport } from './export-audit'
+import { CrudHttpError, forbidden, isCrudHttpError, translateCrudErrorBody } from './errors'
+import { tryResolve } from '../di/tryResolve'
+import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
+import { resolveEncryptionWriteHttpError } from '../encryption/encryptionWriteHttpError'
+import { requireServiceWriteDek, type WriteKeyService } from '../encryption/serviceKeys'
+import { guardWriteBody, withIgnoredFieldsReport, type CrudWriteGuardConfig } from './write-payload'
+export type { CrudWriteGuardConfig } from './write-payload'
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 import type { CommandBus, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -1598,6 +1624,7 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return auth
   }
 
+<<<<<<< HEAD
   async function withCtx(request: Request): Promise<CrudCtx> {
     const container = await createRequestContainer()
     const rawAuth = await ensureAuth(request)
@@ -1605,6 +1632,186 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
       ? await resolveOrganizationScopeForRequest({ container, auth: rawAuth, request })
       : null
     let selectedOrganizationId: string | null = null
+=======
+  function collectExplicitScopeValues(
+    payload: unknown,
+    primaryField: string | null | undefined,
+    camelKey: string,
+    snakeKey: string,
+  ): string[] {
+    if (!isRecord(payload)) return []
+    const values = new Set<string>()
+    const inspect = (target: Record<string, unknown>) => {
+      const primary = primaryField ? target[primaryField] : undefined
+      for (const candidate of [primary, target[camelKey], target[snakeKey]]) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) {
+          values.add(candidate.trim())
+        }
+      }
+    }
+    inspect(payload)
+    if (isRecord(payload.body)) {
+      inspect(payload.body)
+    }
+    return Array.from(values)
+  }
+
+  function explicitlyNullsScopeField(
+    payload: unknown,
+    primaryField: string | null | undefined,
+    camelKey: string,
+    snakeKey: string,
+  ): boolean {
+    if (!isRecord(payload)) return false
+    const inspect = (target: Record<string, unknown>) => {
+      const primary = primaryField ? target[primaryField] : undefined
+      return primary === null || target[camelKey] === null || target[snakeKey] === null
+    }
+    return inspect(payload) || (isRecord(payload.body) && inspect(payload.body))
+  }
+
+  function collectExplicitOrganizationIds(payload: unknown): string[] {
+    return collectExplicitScopeValues(payload, ormCfg.orgField, 'organizationId', 'organization_id')
+  }
+
+  function collectExplicitTenantIds(payload: unknown): string[] {
+    return collectExplicitScopeValues(payload, ormCfg.tenantField, 'tenantId', 'tenant_id')
+  }
+
+  function bodyNamesOrganization(body: unknown): boolean {
+    return collectExplicitOrganizationIds(body).length > 0
+  }
+
+  async function ensureRequestedCreateOrganizationBelongsToTenant(
+    ctx: CrudCtx,
+    body: unknown,
+    interceptedBody: unknown,
+    input: unknown,
+    previouslyValidated?: Set<string> | null,
+  ): Promise<Set<string> | null> {
+    if (!ormCfg.orgField || !ctx.auth) return previouslyValidated ?? null
+    const isSuperAdmin = ctx.auth.isSuperAdmin === true
+    const scope = ctx.organizationScope
+
+    const inputTenantIds = collectExplicitTenantIds(input)
+    const explicitTenantIds = inputTenantIds.length > 0
+      || explicitlyNullsScopeField(input, ormCfg.tenantField, 'tenantId', 'tenant_id')
+      ? inputTenantIds
+      : Array.from(new Set([
+          ...collectExplicitTenantIds(interceptedBody),
+          ...collectExplicitTenantIds(body),
+        ]))
+    const actorTenantId = scope?.tenantId ?? ctx.auth.tenantId ?? null
+    let targetTenantId: string | null
+    if (!isSuperAdmin) {
+      if (explicitTenantIds.length > 0 && (!actorTenantId || explicitTenantIds.some((id) => id !== actorTenantId))) {
+        throw forbidden()
+      }
+      targetTenantId = actorTenantId
+    } else {
+      if (explicitTenantIds.length > 1) throw forbidden()
+      targetTenantId = explicitTenantIds[0] ?? actorTenantId
+    }
+
+    const inputOrganizationIds = collectExplicitOrganizationIds(input)
+    const explicitNullOrganization = explicitlyNullsScopeField(input, ormCfg.orgField, 'organizationId', 'organization_id')
+    const candidateOrganizationIds = inputOrganizationIds.length > 0 || explicitNullOrganization
+      ? inputOrganizationIds
+      : Array.from(new Set([
+          ...collectExplicitOrganizationIds(interceptedBody),
+          ...collectExplicitOrganizationIds(body),
+        ]))
+
+    if (candidateOrganizationIds.length === 0) {
+      if (
+        isSuperAdmin
+        && explicitTenantIds.length === 1
+        && explicitTenantIds[0] !== scope?.tenantId
+        && !explicitNullOrganization
+      ) {
+        const implicitOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
+        if (implicitOrgId) {
+          if (!targetTenantId) throw forbidden()
+          const validated = new Set<string>(previouslyValidated ?? [])
+          const pairKey = `${targetTenantId}|${implicitOrgId}`
+          if (!validated.has(pairKey)) {
+            const em = ctx.container.resolve('em') as EntityManager
+            await ensureOrganizationBelongsToTenant(em, {
+              tenantId: targetTenantId,
+              organizationId: implicitOrgId,
+            })
+            validated.add(pairKey)
+          }
+          return validated
+        }
+      }
+      return previouslyValidated ?? null
+    }
+
+    if (!targetTenantId) throw forbidden()
+
+    if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds: scope?.allowedIds })) {
+      for (const targetOrganizationId of candidateOrganizationIds) {
+        ensureOrganizationScope(ctx, targetOrganizationId)
+      }
+      return previouslyValidated ?? null
+    }
+
+    const validated = new Set<string>(previouslyValidated ?? [])
+    let resolvedEm: EntityManager | null = null
+    for (const targetOrganizationId of candidateOrganizationIds) {
+      const pairKey = `${targetTenantId}|${targetOrganizationId}`
+      if (validated.has(pairKey)) continue
+      const matchesVerifiedSelection =
+        Boolean(scope?.selectedId)
+        && targetOrganizationId === scope?.selectedId
+        && targetTenantId === scope?.tenantId
+      if (matchesVerifiedSelection) {
+        validated.add(pairKey)
+        continue
+      }
+      resolvedEm ??= ctx.container.resolve('em') as EntityManager
+      await ensureOrganizationBelongsToTenant(resolvedEm, {
+        tenantId: targetTenantId,
+        organizationId: targetOrganizationId,
+      })
+      validated.add(pairKey)
+    }
+    return validated
+  }
+
+  async function withHomeOrganization(
+    ctx: CrudCtx,
+    rawAuth: AuthContext,
+    request: Request,
+    body: unknown,
+    effectiveBody: unknown,
+  ): Promise<CrudCtx> {
+    const scope = ctx.organizationScope
+    if (!ormCfg.orgField || !rawAuth || !scope) return ctx
+    if (scope.selectedId || scope.filterIds !== null || scope.allowedIds !== null || scope.selectionRejected) return ctx
+    if (parseSelectedOrganizationCookie(request.headers.get('cookie'))) return ctx
+    const actorTenantId = rawAuth.actorTenantId === undefined ? rawAuth.tenantId : rawAuth.actorTenantId
+    if (typeof actorTenantId !== 'string' || !actorTenantId || actorTenantId !== scope.tenantId) return ctx
+    const homeOrganizationId = resolveActiveOrganizationId(rawAuth)
+    if (!homeOrganizationId || bodyNamesOrganization(body) || bodyNamesOrganization(effectiveBody)) return ctx
+    const homeScope = await resolveOrganizationScopeForRequest({
+      container: ctx.container,
+      auth: rawAuth,
+      request,
+      selectedId: homeOrganizationId,
+    })
+    if (homeScope.selectedId !== homeOrganizationId || homeScope.selectionRejected) return ctx
+    return buildCrudContext(ctx.container, rawAuth, homeScope, request)
+  }
+
+  function buildCrudContext(
+    container: CrudCtx['container'],
+    rawAuth: AuthContext,
+    scope: OrganizationScope | null,
+    request: Request,
+  ): CrudCtx {
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
     let organizationIds: string[] | null = null
     const scopedTenantId = scope?.tenantId ?? rawAuth?.tenantId ?? null
     const scopedOrgId = scope ? (scope.selectedId ?? null) : (rawAuth?.orgId ?? null)
@@ -2553,6 +2760,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const interceptedBody = interceptorRequestPayload.body ?? {}
         const reparsed = action.schema ? action.schema.parse(interceptedBody) : interceptedBody
         let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
+        const validatedCreateOrganization = await ensureRequestedCreateOrganizationBelongsToTenant(
+          ctx,
+          body,
+          interceptedBody,
+          input,
+        )
         const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
 
         // Sync before-event (*.creating) — command path
@@ -2600,6 +2813,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           createCmdGuardAfterCallbacks = guardResult.afterSuccessCallbacks
         }
 
+        await ensureRequestedCreateOrganizationBelongsToTenant(
+          ctx,
+          body,
+          interceptedBody,
+          input,
+          validatedCreateOrganization,
+        )
         const baseMetadata: CommandLogMetadata = {
           tenantId: ctx.auth?.tenantId ?? null,
           organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
