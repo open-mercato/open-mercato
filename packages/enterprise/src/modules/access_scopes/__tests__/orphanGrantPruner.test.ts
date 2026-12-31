@@ -3,7 +3,7 @@
 import { describe, it, expect, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
-import { AccessScopeGrant, AccessScopeReportingLine } from '../data/entities'
+import { AccessScopeGrant, AccessScopeReportingClosure, AccessScopeReportingLine } from '../data/entities'
 import {
   createRoleDeleteGrantRestoreInterceptor,
   createUserDeleteGrantRestoreInterceptor,
@@ -12,6 +12,7 @@ import {
   pruneOrphanReportingLines,
   ROLE_DELETE_GRANT_IDS_LOG_KEY,
   USER_DELETE_GRANT_IDS_LOG_KEY,
+  USER_DELETE_REPORTING_LINE_IDS_LOG_KEY,
 } from '../services/orphanGrantPruner'
 import userDeletedHandler, { metadata as userDeletedMetadata } from '../subscribers/prune-grants-user-deleted'
 import { metadata as roleDeletedMetadata } from '../subscribers/prune-grants-role-deleted'
@@ -227,5 +228,93 @@ describe('orphan grant subscribers', () => {
       ok: true,
       metadata: { logContext: { [USER_DELETE_GRANT_IDS_LOG_KEY]: ['g-target'] } },
     })
+  })
+
+  it('preserves and restores reporting lines and closure edges when auth.users.delete is undone', async () => {
+    const lines = [
+      { id: 'rl-boss', tenantId: 'tenant-1', userId: 'mgr-1', managerUserId: 'vp-1', deletedAt: null as Date | null },
+      { id: 'rl-sub', tenantId: 'tenant-1', userId: 'rep-1', managerUserId: 'mgr-1', deletedAt: null as Date | null },
+    ]
+    const closures: Array<{ tenantId: string; ancestorUserId: string; descendantUserId: string; depth: number }> = []
+    const invalidatedUsers: Array<string | null | undefined> = []
+    const rbacService = {
+      invalidateAccessScopeCache: jest.fn(async (input: { userId?: string | null }) => { invalidatedUsers.push(input.userId) }),
+      invalidateUserCache: jest.fn(async () => undefined),
+      invalidateTenantCache: jest.fn(async () => undefined),
+    }
+    const em = {
+      ...createEm([], []),
+      execute: jest.fn(async () => []),
+      findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => {
+        if (entity === User && filter.id === 'mgr-1') return { id: 'mgr-1', tenantId: 'tenant-1' }
+        return null
+      }),
+      find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === AccessScopeReportingLine) {
+          const wantDeleted = where.deletedAt && typeof where.deletedAt === 'object' && '$ne' in where.deletedAt
+          return lines.filter((line) => (wantDeleted ? line.deletedAt !== null : line.deletedAt === null))
+        }
+        if (entity === AccessScopeReportingClosure) {
+          return closures.filter((edge) => (
+            (where.ancestorUserId === undefined || edge.ancestorUserId === where.ancestorUserId)
+            && (where.descendantUserId === undefined || edge.descendantUserId === where.descendantUserId)
+          ))
+        }
+        return []
+      }),
+      count: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === AccessScopeReportingClosure) {
+          return closures.filter((edge) => edge.ancestorUserId === where.ancestorUserId).length
+        }
+        return 0
+      }),
+      nativeDelete: jest.fn(async () => 0),
+      insertMany: jest.fn(async (_entity: unknown, inserted: typeof closures) => {
+        closures.push(...inserted)
+        return inserted
+      }),
+      transactional: jest.fn(async (cb: (tx: unknown) => Promise<unknown>) => cb(em)),
+      flush: jest.fn(async () => undefined),
+      fork: () => em,
+    }
+    const container = {
+      resolve: (name: string) => (name === 'em' ? em : name === 'rbacService' ? rbacService : undefined),
+    }
+    const interceptor = createUserDeleteGrantRestoreInterceptor()
+
+    const beforeRes = await interceptor.beforeExecute!({ id: 'mgr-1' }, {
+      commandId: 'auth.users.delete',
+      container,
+      auth: { sub: 'admin-1', tenantId: 'tenant-1' },
+    } as never)
+    expect(beforeRes).toMatchObject({
+      ok: true,
+      metadata: {
+        logContext: {
+          [USER_DELETE_REPORTING_LINE_IDS_LOG_KEY]: ['rl-boss', 'rl-sub'],
+        },
+      },
+    })
+
+    // Simulate subscriber pruning the lines on delete
+    const deletedAt = new Date('2026-12-30T00:00:00.000Z')
+    lines.forEach((line) => { line.deletedAt = deletedAt })
+
+    await interceptor.afterUndo!(
+      {
+        input: { id: 'mgr-1' },
+        logEntry: { resourceId: 'mgr-1', tenantId: 'tenant-1', contextJson: beforeRes?.metadata?.logContext },
+        undoToken: 'undo-user-delete',
+      } as never,
+      { commandId: 'auth.users.delete', container, auth: { sub: 'admin-1', tenantId: 'tenant-1' } } as never,
+    )
+
+    expect(lines.every((line) => line.deletedAt === null)).toBe(true)
+    expect(closures).toEqual(expect.arrayContaining([
+      { tenantId: 'tenant-1', ancestorUserId: 'vp-1', descendantUserId: 'mgr-1', depth: 1 },
+      { tenantId: 'tenant-1', ancestorUserId: 'mgr-1', descendantUserId: 'rep-1', depth: 1 },
+      { tenantId: 'tenant-1', ancestorUserId: 'vp-1', descendantUserId: 'rep-1', depth: 2 },
+    ]))
+    expect(invalidatedUsers).toEqual(expect.arrayContaining(['vp-1', 'mgr-1']))
   })
 })
