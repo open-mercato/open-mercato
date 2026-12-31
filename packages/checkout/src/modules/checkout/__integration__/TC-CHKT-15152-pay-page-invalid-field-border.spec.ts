@@ -13,7 +13,9 @@ type FieldBorderGeometry = {
   wrapperBorderRgb: [number, number, number]
   wrapperBoxShadow: string
   inputBorderTopWidth: string
-  inputBorderTopStyle: string
+  inputBorderRightWidth: string
+  inputBorderBottomWidth: string
+  inputBorderLeftWidth: string
   inputBoxShadow: string
   inputBackgroundColor: string
   ariaInvalid: string | null
@@ -88,7 +90,9 @@ async function inspectInputBorderGeometry(page: Page, inputId: string): Promise<
       wrapperBorderRgb,
       wrapperBoxShadow: wrapperStyle.boxShadow,
       inputBorderTopWidth: inputStyle.borderTopWidth,
-      inputBorderTopStyle: inputStyle.borderTopStyle,
+      inputBorderRightWidth: inputStyle.borderRightWidth,
+      inputBorderBottomWidth: inputStyle.borderBottomWidth,
+      inputBorderLeftWidth: inputStyle.borderLeftWidth,
       inputBoxShadow: inputStyle.boxShadow,
       inputBackgroundColor: inputStyle.backgroundColor,
       ariaInvalid: input.getAttribute('aria-invalid'),
@@ -141,6 +145,10 @@ test.describe('TC-CHKT-15152: Public pay page invalid fields render one clean re
 
           for (const fieldId of invalidFieldIds) {
             await expect(page.locator(`#${fieldId}`)).toHaveAttribute('aria-invalid', 'true')
+            await expect.poll(
+              async () => isRedDominantRgb((await inspectInputBorderGeometry(page, fieldId)).wrapperBorderRgb),
+              { message: `${scenario.mode} ${fieldId} wrapper border transitions to red` },
+            ).toBe(true)
             const geometry = await inspectInputBorderGeometry(page, fieldId)
 
             // Outer wrapper renders exactly one 1px solid red border
@@ -152,8 +160,10 @@ test.describe('TC-CHKT-15152: Public pay page invalid fields render one clean re
             ).toBe(true)
 
             // Inner <input> must NOT paint a second border or box-shadow inside the wrapper
-            expect(geometry.inputBorderTopWidth, `${scenario.mode} ${fieldId} inner border width`).toBe('0px')
-            expect(geometry.inputBorderTopStyle, `${scenario.mode} ${fieldId} inner border style`).toBe('none')
+            expect(geometry.inputBorderTopWidth, `${scenario.mode} ${fieldId} inner border top width`).toBe('0px')
+            expect(geometry.inputBorderRightWidth, `${scenario.mode} ${fieldId} inner border right width`).toBe('0px')
+            expect(geometry.inputBorderBottomWidth, `${scenario.mode} ${fieldId} inner border bottom width`).toBe('0px')
+            expect(geometry.inputBorderLeftWidth, `${scenario.mode} ${fieldId} inner border left width`).toBe('0px')
             expect(geometry.inputBoxShadow, `${scenario.mode} ${fieldId} inner boxShadow`).toBe('none')
             expect(geometry.inputBackgroundColor, `${scenario.mode} ${fieldId} inner background`).toBe('rgba(0, 0, 0, 0)')
 
@@ -208,8 +218,11 @@ test.describe('TC-CHKT-15152: Public pay page invalid fields render one clean re
           // Filling the field clears aria-invalid and removes the red error border
           await page.locator('#checkout-customer-firstName').fill('Ada')
           await expect(page.locator('#checkout-customer-firstName')).not.toHaveAttribute('aria-invalid', 'true')
+          await expect.poll(
+            async () => isRedDominantRgb((await inspectInputBorderGeometry(page, 'checkout-customer-firstName')).wrapperBorderRgb),
+            { message: `${scenario.mode} firstName wrapper border clears red after edit` },
+          ).toBe(false)
           const cleared = await inspectInputBorderGeometry(page, 'checkout-customer-firstName')
-          expect(isRedDominantRgb(cleared.wrapperBorderRgb)).toBe(false)
           expect(cleared.inputBoxShadow).toBe('none')
         } finally {
           await context.close()
