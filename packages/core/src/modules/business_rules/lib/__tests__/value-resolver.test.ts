@@ -1,5 +1,10 @@
 import { describe, test, expect } from '@jest/globals'
-import { getNestedValue, resolveSpecialValue } from '../value-resolver'
+import {
+  ALLOWED_TEMPLATE_ROOT_KEYS,
+  getNestedValue,
+  isAllowedTemplateRootKey,
+  resolveSpecialValue,
+} from '../value-resolver'
 import type { EvaluationContext } from '../expression-evaluator'
 
 describe('getNestedValue', () => {
@@ -114,5 +119,88 @@ describe('resolveSpecialValue', () => {
     expect(resolveSpecialValue('{{__proto__.polluted}}', context)).toBeUndefined()
     expect(resolveSpecialValue('{{constructor.prototype}}', context)).toBeUndefined()
     expect(resolveSpecialValue('{{user.__proto__}}', context)).toBeUndefined()
+  })
+
+  test('enforces strict root allowlist and rejects runtime dependency keys', () => {
+    const contextWithRuntimeDeps: EvaluationContext = {
+      ...context,
+      data: { orderNumber: 'ORD-100', items: [{ sku: 'SKU-1' }] },
+      organization: { id: 'org-1' },
+      entityType: 'sales.order',
+      entityId: 'ord-1',
+      eventType: 'updated',
+      ruleId: 'RULE-1',
+      ruleName: 'Order Rule',
+      em: { driver: { connection: { options: { clientUrl: 'postgres://user:pass@db:5432/app' } } } },
+      rbacService: { em: { driver: { connection: { options: { clientUrl: 'postgres://user:pass@db:5432/app' } } } } },
+      container: { resolve: () => 'secret' },
+      cache: { get: () => 'cached' },
+      eventBus: { emitEvent: () => undefined },
+      ruleAuthorId: 'author-1',
+      openMercatoEndpointOptions: [{ path: '/api/secret' }],
+      signal: { aborted: false },
+      triggerChain: { depth: 0, chain: [] },
+      services: { db: { password: 'secret' } },
+      config: { secretKey: 'secret' },
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      executedBy: 'user-1',
+    }
+
+    // All allowlisted roots resolve normally
+    expect(resolveSpecialValue('{{data.orderNumber}}', contextWithRuntimeDeps)).toBe('ORD-100')
+    expect(resolveSpecialValue('{{data.items[0].sku}}', contextWithRuntimeDeps)).toBe('SKU-1')
+    expect(resolveSpecialValue('{{user.email}}', contextWithRuntimeDeps)).toBe('ada@example.com')
+    expect(resolveSpecialValue('{{tenant.id}}', contextWithRuntimeDeps)).toBe('tenant-1')
+    expect(resolveSpecialValue('{{organization.id}}', contextWithRuntimeDeps)).toBe('org-1')
+    expect(resolveSpecialValue('{{entityType}}', contextWithRuntimeDeps)).toBe('sales.order')
+    expect(resolveSpecialValue('{{entityId}}', contextWithRuntimeDeps)).toBe('ord-1')
+    expect(resolveSpecialValue('{{eventType}}', contextWithRuntimeDeps)).toBe('updated')
+    expect(resolveSpecialValue('{{ruleId}}', contextWithRuntimeDeps)).toBe('RULE-1')
+    expect(resolveSpecialValue('{{ruleName}}', contextWithRuntimeDeps)).toBe('Order Rule')
+
+    // Runtime dependencies and arbitrary non-allowlisted root keys are rejected
+    const blockedTemplates = [
+      '{{em}}',
+      '{{em.driver.connection.options.clientUrl}}',
+      '{{ em.driver.connection.options.clientUrl }}',
+      '{{em[0]}}',
+      '{{rbacService}}',
+      '{{rbacService.em.driver.connection.options.clientUrl}}',
+      '{{container}}',
+      '{{container.resolve}}',
+      '{{cache}}',
+      '{{eventBus}}',
+      '{{ruleAuthorId}}',
+      '{{openMercatoEndpointOptions[0].path}}',
+      '{{signal.aborted}}',
+      '{{triggerChain.depth}}',
+      '{{services.db.password}}',
+      '{{config.secretKey}}',
+      '{{tenantId}}',
+      '{{organizationId}}',
+      '{{executedBy}}',
+    ]
+    for (const template of blockedTemplates) {
+      expect(resolveSpecialValue(template, contextWithRuntimeDeps)).toBeUndefined()
+    }
+
+    expect(ALLOWED_TEMPLATE_ROOT_KEYS.has('em')).toBe(false)
+    expect(ALLOWED_TEMPLATE_ROOT_KEYS.has('rbacService')).toBe(false)
+    expect(isAllowedTemplateRootKey('data')).toBe(true)
+    expect(isAllowedTemplateRootKey('em')).toBe(false)
+    expect(isAllowedTemplateRootKey('rbacService')).toBe(false)
+    expect(isAllowedTemplateRootKey('services')).toBe(false)
+    expect(isAllowedTemplateRootKey('')).toBe(false)
+  })
+
+  test('handles malformed templates and nullish context safely', () => {
+    expect(resolveSpecialValue('', context)).toBeUndefined()
+    expect(resolveSpecialValue('{{}}', context)).toBeUndefined()
+    expect(resolveSpecialValue('{{   }}', context)).toBeUndefined()
+    expect(resolveSpecialValue('user.id', context)).toBeUndefined()
+    expect(resolveSpecialValue('{{user.id}}', null as unknown as EvaluationContext)).toBeUndefined()
+    expect(resolveSpecialValue('{{today}}', null as unknown as EvaluationContext)).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(resolveSpecialValue('{{now}}', null as unknown as EvaluationContext)).toMatch(/^\d{4}-\d{2}-\d{2}T/)
   })
 })

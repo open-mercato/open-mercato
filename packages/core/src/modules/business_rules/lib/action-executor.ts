@@ -4,7 +4,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isPrivateUrl } from '@open-mercato/shared/lib/network'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EvaluationContext } from './expression-evaluator'
-import { resolveSpecialValue } from './value-resolver'
+import { ALLOWED_TEMPLATE_ROOT_KEYS, resolveSpecialValue } from './value-resolver'
 import {
   canActorUseOpenMercatoApiKeyProfile,
   findCurrentOpenMercatoEndpointOption,
@@ -84,19 +84,17 @@ export interface ActionContext extends EvaluationContext {
  * containers, etc.) are never exposed to rule templates.
  */
 export function buildSafeTemplateContext(context: ActionContext): EvaluationContext {
-  return {
-    data: context.data,
-    user: context.user,
-    tenant: context.tenant,
-    organization: context.organization,
-    entityType: context.entityType,
-    entityId: context.entityId,
-    eventType: context.eventType,
-    ruleId: context.ruleId,
-    ruleName: context.ruleName,
-    today: context.today,
-    now: context.now,
+  if (!context || typeof context !== 'object') {
+    return {}
   }
+
+  const safeContext: EvaluationContext = {}
+  for (const key of ALLOWED_TEMPLATE_ROOT_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(context, key)) {
+      safeContext[key] = context[key]
+    }
+  }
+  return safeContext
 }
 
 function sanitizeHttpHeaderValue(value: string): string {
