@@ -11,10 +11,12 @@ const OWNER_ID = '33333333-3333-4333-8333-333333333333'
 const findOneWithDecryption = jest.fn()
 const createApiKey = jest.fn()
 const emFindOne = jest.fn()
+const emFind = jest.fn()
+const deleteApiKey = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
-    resolve: (name: string) => (name === 'em' ? { findOne: emFindOne } : {}),
+    resolve: (name: string) => (name === 'em' ? { findOne: emFindOne, find: emFind } : {}),
   }),
 }))
 
@@ -28,6 +30,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/emailHash', () => ({
 
 jest.mock('../services/apiKeyService', () => ({
   createApiKey: (...args: unknown[]) => createApiKey(...args),
+  deleteApiKey: (...args: unknown[]) => deleteApiKey(...args),
 }))
 
 import cli from '@open-mercato/core/modules/api_keys/cli'
@@ -121,5 +124,26 @@ describe('mercato api_keys add --ownerEmail', () => {
 
     expect(createApiKey).not.toHaveBeenCalled()
     expect(printed(errorSpy)).toContain('nobody@example.com')
+  })
+})
+
+describe('mercato api_keys revoke-all organization aliases', () => {
+  it.each(['--organizationId', '--orgId', '--org'])('keeps %s scoped to the requested organization', async (organizationFlag) => {
+    jest.clearAllMocks()
+    const logSpy = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    emFind.mockImplementation(async (_entity: unknown, where: { organizationId?: string }) =>
+      where.organizationId === ORG_ID ? [{ id: 'matching-key' }] : [{ id: 'matching-key' }, { id: 'sibling-key' }],
+    )
+    deleteApiKey.mockResolvedValue(true)
+    try {
+      const revokeAll = cli.find((command) => command.command === 'revoke-all')!
+      await revokeAll.run(['--tenantId', TENANT_ID, organizationFlag, ORG_ID])
+
+      expect(emFind).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT_ID, organizationId: ORG_ID, deletedAt: null })
+      expect(deleteApiKey).toHaveBeenCalledTimes(1)
+      expect(deleteApiKey).toHaveBeenCalledWith(expect.anything(), 'matching-key', expect.anything())
+    } finally {
+      logSpy.mockRestore()
+    }
   })
 })

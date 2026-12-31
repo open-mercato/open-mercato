@@ -194,7 +194,7 @@ const revokeAllApiKeys: ModuleCli = {
   async run(rest) {
     const args = parseArgs(rest)
     const tenantId = args.tenantId || args.tenant || null
-    const organizationId = args.organizationId || args.org || null
+    const organizationId = args.organizationId || args.orgId || args.org || null
     const userId = args.userId || args.user || null
     const all = args.all === 'true'
 

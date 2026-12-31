@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { buildEncryptionAad, decryptWithAesGcm, encryptWithAesGcm, generateDek } from '../aes'
 import { containsEncryptedPayloadShape } from '../inputGuard'
-import { readSecretEnv } from '../../env/secretEnv'
+import { clearSecretEnvCacheForTests, preloadSecretEnvFiles, readSecretEnv } from '../../env/secretEnv'
 import { deriveStaffSignInAttemptId } from '../../events/staff-sign-in'
 import { LOG_REDACT_CENSOR, redactLogData, redactLogString } from '../../logger/redact'
 import { assertJwtSecretPolicy, isUnsafeJwtSecret } from '../../auth/jwt'
@@ -32,6 +32,36 @@ describe('security hardening regressions', () => {
   })
 
   describe('file-based secret environment loader (*_FILE)', () => {
+    it('preloads supported secrets without reading unrelated metadata files', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-secret-preload-'))
+      clearSecretEnvCacheForTests()
+      try {
+        const filePath = path.join(dir, 'jwt-secret')
+        fs.writeFileSync(filePath, 'synthetic-mounted-secret\n')
+        await expect(preloadSecretEnvFiles({
+          JWT_SECRET_FILE: filePath,
+          CEZ_TEST_COMMAND_FILE: path.join(dir, 'absent-command'),
+          CLAUDE_ENV_FILE: path.join(dir, 'absent-metadata'),
+        })).resolves.toBeUndefined()
+        const readSpy = jest.spyOn(fs, 'readFileSync')
+        try {
+          expect(readSecretEnv('JWT_SECRET', { JWT_SECRET_FILE: filePath })).toBe('synthetic-mounted-secret')
+          expect(readSpy).not.toHaveBeenCalled()
+        } finally {
+          readSpy.mockRestore()
+        }
+      } finally {
+        clearSecretEnvCacheForTests()
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('preserves direct-secret precedence and rejects missing active secret files', async () => {
+      const missing = path.join(os.tmpdir(), 'om-secret-preload-missing', 'jwt')
+      await expect(preloadSecretEnvFiles({ JWT_SECRET: 'synthetic-direct-secret', JWT_SECRET_FILE: missing })).resolves.toBeUndefined()
+      await expect(preloadSecretEnvFiles({ JWT_SECRET_FILE: missing })).rejects.toThrow(/JWT_SECRET_FILE/)
+    })
+
     it('reads secrets from *_FILE and trims trailing newlines, preferring direct env when set', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-secret-env-'))
       try {

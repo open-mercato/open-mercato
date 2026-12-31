@@ -6,6 +6,16 @@ type CachedSecretEntry = {
   expiresAt: number
 }
 
+const PRELOADED_SECRET_ENV_NAMES = [
+  'TENANT_DATA_ENCRYPTION_FALLBACK_KEY',
+  'TENANT_DATA_ENCRYPTION_KEY',
+  'JWT_SECRET',
+  'AUTH_SECRET',
+  'AUTH_TOKEN_SECRET',
+  'NEXTAUTH_SECRET',
+  'QUEUE_PAYLOAD_ENCRYPTION_KEY',
+] as const
+
 const SECRET_FILE_CACHE_TTL_MS = 5_000
 const secretFileCache = new Map<string, CachedSecretEntry>()
 const inFlightRefreshes = new Map<string, Promise<void>>()
@@ -47,19 +57,20 @@ function scheduleBackgroundRefresh(filePath: string): void {
 }
 
 /**
- * Asynchronously preloads all `*_FILE` environment secret files into the
+ * Asynchronously preloads supported application secret files into the
  * in-memory cache during server startup so request-path callers of
  * `readSecretEnv` never perform synchronous filesystem I/O.
  */
 export async function preloadSecretEnvFiles(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  const entries = Object.entries(env).filter(
-    ([key, val]) => key.endsWith('_FILE') && typeof val === 'string' && val.trim().length > 0,
-  )
+  const entries = PRELOADED_SECRET_ENV_NAMES.flatMap((name) => {
+    if (env[name]?.trim()) return []
+    const filePath = env[`${name}_FILE`]?.trim()
+    return filePath ? [{ key: `${name}_FILE`, filePath }] : []
+  })
   await Promise.all(
-    entries.map(async ([key, rawPath]) => {
-      const filePath = rawPath!.trim()
+    entries.map(async ({ key, filePath }) => {
       try {
         const raw = await readFile(filePath, 'utf8')
         secretFileCache.set(filePath, {

@@ -87,7 +87,11 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
     onOpenChange(false)
   }
 
-  const handleKeyDown = useDialogKeyHandler({ onCancel: handleClose })
+  const handleKeyDown = useDialogKeyHandler({
+    onConfirm: () => { void generateApiKey() },
+    onCancel: handleClose,
+    disabled: isGenerating,
+  })
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
