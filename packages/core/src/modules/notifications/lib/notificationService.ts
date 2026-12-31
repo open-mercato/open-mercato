@@ -32,6 +32,7 @@ import {
   getRecipientUserIdsForFeature,
   getRecipientUserIdsForRole,
   getScopedNotificationRecipientUserIds,
+  resolveNotificationRecipientScope,
 } from './notificationRecipients'
 import { assertSafeNotificationHref, sanitizeNotificationActions } from './safeHref'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -88,21 +89,27 @@ async function invalidateNotificationCache(
   )
 }
 
+/**
+ * Throws 404 when any explicit recipient is missing, deleted, or outside the caller's scope, and
+ * returns the recipients whose account is active. Deactivated accounts never receive notifications
+ * (no in-app row, e-mail, or push) — see issue #13980.
+ */
 async function assertNotificationRecipientsInScope(
   em: EntityManager,
   recipientUserIds: string[],
   ctx: NotificationServiceContext,
-): Promise<void> {
-  const scopedRecipientUserIds = await getScopedNotificationRecipientUserIds(
+): Promise<Set<string>> {
+  const { scopedUserIds, activeUserIds } = await resolveNotificationRecipientScope(
     getDb(em),
     ctx.tenantId,
     normalizeOrgScope(ctx.organizationId),
     recipientUserIds,
   )
 
-  if (scopedRecipientUserIds.length !== recipientUserIds.length) {
+  if (scopedUserIds.length !== recipientUserIds.length) {
     throw new CrudHttpError(404, { error: 'Notification recipient not found' })
   }
+  return new Set(activeUserIds)
 }
 
 function actionAlreadyExecuted(): CrudHttpError {
@@ -435,9 +442,18 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const { recipientUserId, ...content } = input
       const channels = await resolveChannelsFor(content, recipientUserId, ctx)
       const writeEm = rootEm.fork()
+<<<<<<< HEAD
       const notification = await writeEm.transactional(async (tx) => {
         await assertNotificationRecipientsInScope(tx, [recipientUserId], ctx)
         const entity = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
+=======
+      const { notification, refreshed } = await writeEm.transactional(async (tx) => {
+        const activeRecipientUserIds = await assertNotificationRecipientsInScope(tx, [recipientUserId], ctx)
+        if (!activeRecipientUserIds.has(recipientUserId)) {
+          throw new CrudHttpError(404, { error: 'Notification recipient not found' })
+        }
+        const write = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
+>>>>>>> 3d7fe7f0de (fix(notifications): stop notifying deactivated staff accounts (#13980) (#14306))
         await tx.flush()
         return entity
       })
@@ -470,8 +486,9 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const writeEm = rootEm.fork()
 
       await writeEm.transactional(async (tx) => {
-        await assertNotificationRecipientsInScope(tx, recipientUserIds, ctx)
+        const activeRecipientUserIds = await assertNotificationRecipientsInScope(tx, recipientUserIds, ctx)
         for (const { recipientUserId, channels } of resolved) {
+          if (!activeRecipientUserIds.has(recipientUserId)) continue
           if (options?.skipExistingGroup) {
             const organizationId = normalizeOrgScope(ctx.organizationId)
             const lockKey = `notifications:${ctx.tenantId}:${organizationId ?? 'global'}:${recipientUserId}:${content.type}:${content.groupKey}`
