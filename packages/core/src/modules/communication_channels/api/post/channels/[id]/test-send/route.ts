@@ -4,6 +4,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -105,6 +106,12 @@ async function resolveCallerEmail(
   if (typeof user?.email !== 'string') return null
   const normalized = user.email.trim()
   return emailAddressSchema.safeParse(normalized).success ? normalized.toLowerCase() : null
+}
+
+async function testSendUnavailableResponse(error: unknown, code: string): Promise<Response> {
+  getTelemetryRuntime()?.reportError(error, { module: 'communication_channels', code })
+  const { t } = await resolveTranslations()
+  return NextResponse.json({ error: t('api.errors.internal', 'Internal server error') }, { status: 503 })
 }
 
 type RouteContext = {
@@ -334,12 +341,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       try {
         callerEmail = await resolveCallerEmail(em, auth, organizationId)
       } catch (err) {
-        return toRouteErrorResponse(err, {
-          request: req,
-          module: 'communication_channels',
-          code: 'communication_channels.test_send_caller_email_failed',
-          status: 503,
-        })
+        return testSendUnavailableResponse(err, 'communication_channels.test_send_caller_email_failed')
       }
       if (!callerEmail || recipientEmail.trim().toLowerCase() !== callerEmail) {
         const { t } = await resolveTranslations()
@@ -373,12 +375,7 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         recipientEmail,
       )
     } catch (err) {
-      return toRouteErrorResponse(err, {
-        request: req,
-        module: 'communication_channels',
-        code: 'communication_channels.test_send_budget_failed',
-        status: 503,
-      })
+      return testSendUnavailableResponse(err, 'communication_channels.test_send_budget_failed')
     }
     if (budgetResponse) {
       return budgetResponse

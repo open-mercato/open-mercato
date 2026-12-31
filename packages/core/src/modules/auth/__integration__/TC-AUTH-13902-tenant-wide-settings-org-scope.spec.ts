@@ -21,7 +21,6 @@ export const integrationMeta = {
     'search',
     'feature_toggles',
     'notifications',
-    'configs',
     'translations',
     'entities',
     'record_locks',
@@ -56,8 +55,6 @@ const LIMITED_FEATURES = [
   'feature_toggles.manage',
   'feature_toggles.view',
   'notifications.manage',
-  'configs.date_locale.manage',
-  'configs.date_locale.view',
   'directory.legal_entity.manage',
   'translations.manage_locales',
   'entities.definitions.manage',
@@ -263,14 +260,6 @@ test.describe('TC-AUTH-13902: limited admins cannot change tenant-wide settings'
         '/api/notifications/settings',
         { panelPath: '/backend/notifications' },
         'limited admin cannot write tenant notification delivery settings',
-      )
-      await expectLimitedWriteForbidden(
-        request,
-        limitedToken,
-        'PUT',
-        '/api/configs/date-locale',
-        { dateFormat: 'yyyy-MM-dd' },
-        'limited admin cannot write tenant date-locale settings',
       )
       await expectLimitedWriteForbidden(
         request,

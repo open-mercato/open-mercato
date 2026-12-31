@@ -2,6 +2,7 @@
   "payment_gateways.captureMethod.automatic": "Automatyczny",
   "payment_gateways.captureMethod.manual": "Manualny",
   "payment_gateways.column.gatewayStatus": "Status bramki",
+  "payment_gateways.errors.amountInvalid": "Kwota musi być prawidłową liczbą dziesiętną w obsługiwanym zakresie",
   "payment_gateways.errors.amountMustBePositive": "Kwota musi być większa od zera",
   "payment_gateways.errors.amountPrecisionExceeded": "Kwota {amount} ma więcej miejsc po przecinku, niż obsługuje waluta {currencyCode} ({decimalPlaces})",
   "payment_gateways.errors.cancelCaptureConflict": "Nie można anulować płatności z pobranymi środkami lub aktywną rezerwacją pobrania.",
