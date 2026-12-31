@@ -9,21 +9,28 @@ const ownerB = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const ownerIdle = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const pipelineId = '44444444-4444-4444-8444-444444444444'
 const otherPipelineId = '45454545-4545-4545-8545-454545454545'
+const secondOrgPipelineId = '46464646-4646-4646-8646-464646464646'
 const stageEarly = '55555555-5555-4555-8555-555555555555'
 const stageLate = '56565656-5656-4656-8656-565656565656'
 const stageEmpty = '57575757-5757-4757-8757-575757575757'
+const secondOrgStageActive = '58585858-5858-4858-8858-585858585858'
+const secondOrgStageEmpty = '59595959-5959-4959-8959-595959595959'
 const companyId = '77777777-7777-4777-8777-777777777777'
 const personId = '88888888-8888-4888-8888-888888888888'
 
 const getAuthMock = jest.fn()
 const resolveScopeMock = jest.fn()
+const resolveFeatureScopedOrganizationIdsMock = jest.fn()
 const findWithDecryptionMock = jest.fn()
-const rbacMock = { userHasAllFeatures: jest.fn() }
+const rbacMock: {
+  userHasAllFeatures: jest.Mock
+  resolveFeatureOrganizationAccess?: jest.Mock
+} = { userHasAllFeatures: jest.fn() }
 const queryMock = jest.fn()
 const getModuleConfigRecordMock = jest.fn()
 
 const fetchOpenActivityCountsMock = jest.fn()
-const em: { getConnection: jest.Mock; getKysely?: jest.Mock } = {
+const em: { getConnection: jest.Mock; getKysely?: jest.Mock; find?: jest.Mock } = {
   getConnection: jest.fn(() => ({ execute: jest.fn(async () => []) })),
 }
 const container = {
@@ -47,6 +54,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 }))
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveScopeMock(...args),
+  resolveFeatureScopedOrganizationIds: (...args: unknown[]) => resolveFeatureScopedOrganizationIdsMock(...args),
 }))
 jest.mock('../../../../lib/dealsTimelineActivities', () => ({
   fetchOpenActivityCounts: (...args: unknown[]) => fetchOpenActivityCountsMock(...args),
@@ -227,24 +235,37 @@ function fakeFind(_em: unknown, entity: unknown, where: Record<string, unknown>)
     return Promise.resolve(ids.map((id) => ({ deal: { id }, person: { id: personId, displayName: 'Ingrid Malmberg' } })))
   }
   if (entity === CustomerPipeline) {
+    const orgIds = readInIds(where, 'organizationId')
     return Promise.resolve([
-      { id: pipelineId, name: 'Sales', isDefault: true },
-      { id: otherPipelineId, name: 'Partners', isDefault: false },
+      { id: pipelineId, name: 'Sales', isDefault: true, organizationId },
+      { id: otherPipelineId, name: 'Partners', isDefault: false, organizationId },
+      { id: secondOrgPipelineId, name: 'Secret Org Pipeline', isDefault: true, organizationId: secondOrgId },
     ].filter((pipeline) => {
+      if (orgIds.length > 0 && !orgIds.includes(pipeline.organizationId)) return false
       const ids = readInIds(where, 'id')
       return ids.length === 0 || ids.includes(pipeline.id)
     }))
   }
   if (entity === CustomerPipelineStage) {
+    const orgIds = readInIds(where, 'organizationId')
     const pipelineIds = readInIds(where, 'pipelineId')
     return Promise.resolve([
-      { id: stageLate, pipelineId, label: 'Negotiate', order: 2 },
-      { id: stageEarly, pipelineId, label: 'Qualify', order: 1 },
-      { id: stageEmpty, pipelineId, label: 'Contract', order: 3 },
-    ].filter((stage) => pipelineIds.includes(stage.pipelineId)))
+      { id: stageLate, pipelineId, label: 'Negotiate', order: 2, organizationId },
+      { id: stageEarly, pipelineId, label: 'Qualify', order: 1, organizationId },
+      { id: stageEmpty, pipelineId, label: 'Contract', order: 3, organizationId },
+      { id: secondOrgStageActive, pipelineId: secondOrgPipelineId, label: 'Secret Stage', order: 1, organizationId: secondOrgId },
+      { id: secondOrgStageEmpty, pipelineId: secondOrgPipelineId, label: 'Secret Empty', order: 2, organizationId: secondOrgId },
+    ].filter((stage) => {
+      if (orgIds.length > 0 && !orgIds.includes(stage.organizationId)) return false
+      return pipelineIds.includes(stage.pipelineId)
+    }))
   }
   if (entity === CustomerDictionaryEntry) {
-    return Promise.resolve([{ normalizedValue: 'qualify', color: 'success' }])
+    const orgIds = readInIds(where, 'organizationId')
+    return Promise.resolve([
+      { normalizedValue: 'qualify', color: 'success', organizationId },
+      { normalizedValue: 'secret stage', color: 'danger', organizationId: secondOrgId },
+    ].filter((entry) => orgIds.length === 0 || orgIds.includes(entry.organizationId)))
   }
   return Promise.resolve([])
 }
@@ -279,8 +300,11 @@ describe('customers deals timeline route', () => {
     queryMock.mockImplementation(fakeQuery)
     getModuleConfigRecordMock.mockReset().mockResolvedValue(null)
     rbacMock.userHasAllFeatures.mockResolvedValue(true)
+    delete rbacMock.resolveFeatureOrganizationAccess
+    resolveFeatureScopedOrganizationIdsMock.mockReset().mockResolvedValue(null)
     findMatchingMock.mockResolvedValue(null)
     delete em.getKysely
+    delete em.find
     fetchOpenActivityCountsMock.mockResolvedValue(new Map())
   })
 
@@ -379,6 +403,181 @@ describe('customers deals timeline route', () => {
     const body = await grid(`from=${lastWeek}&groupBy=stage`)
     expect(body.lanes.map((lane) => lane.key)).toEqual([stageLate, stageEarly])
     expect(body.lanes[0].stage).toEqual({ label: 'Negotiate', pipelineId })
+    expect(findWithDecryptionMock.mock.calls.some(([, entity]) => entity === CustomerPipeline)).toBe(false)
+  })
+
+  it.each([
+    ['permitted organization first', [organizationId, secondOrgId]],
+    ['permitted organization second', [secondOrgId, organizationId]],
+  ])('scopes stage lane metadata to organizations with customers.pipelines.view (%s)', async (_label, filterIds) => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds })
+    rbacMock.userHasAllFeatures.mockImplementation(async (_actor, features: string[], scope: { organizationId: string | null }) => {
+      if (features.includes('customers.pipelines.view')) return scope.organizationId === organizationId
+      return true
+    })
+    deals = [
+      makeDeal({ pipeline_stage_id: stageEarly, pipeline_stage: 'Qualify', expected_close_at: thisWeek, organization_id: organizationId }),
+      makeDeal({
+        pipeline_id: secondOrgPipelineId,
+        pipeline_stage_id: secondOrgStageActive,
+        pipeline_stage: 'Secret Stage',
+        expected_close_at: thisWeek,
+        organization_id: secondOrgId,
+      }),
+      makeDeal({
+        pipeline_id: secondOrgPipelineId,
+        pipeline_stage_id: null,
+        pipeline_stage: null,
+        expected_close_at: thisWeek,
+        organization_id: secondOrgId,
+      }),
+    ]
+
+    const body = await grid(`from=${lastWeek}&groupBy=stage`)
+    expect(body.lanes.map((lane) => lane.key)).toEqual([
+      stageEarly,
+      stageLate,
+      stageEmpty,
+      secondOrgStageActive,
+      `__nostage:${secondOrgPipelineId}`,
+    ])
+    expect(body.lanes.find((lane) => lane.key === stageEarly)?.stage).toEqual({
+      label: 'Qualify',
+      pipelineId,
+      order: 1,
+      tone: 'success',
+      pipelineName: 'Sales',
+    })
+    expect(body.lanes.find((lane) => lane.key === secondOrgStageEmpty)).toBeUndefined()
+    expect(body.lanes.find((lane) => lane.key === secondOrgStageActive)?.stage).toEqual({
+      label: 'Secret Stage',
+      pipelineId: secondOrgPipelineId,
+    })
+    expect(body.lanes.find((lane) => lane.key === `__nostage:${secondOrgPipelineId}`)?.stage).toEqual({
+      label: '',
+      pipelineId: secondOrgPipelineId,
+    })
+
+    for (const entity of [CustomerPipeline, CustomerPipelineStage, CustomerDictionaryEntry]) {
+      const call = findWithDecryptionMock.mock.calls.find(([, target]) => target === entity)
+      expect(call?.[2]).toMatchObject({ tenantId, organizationId: { $in: [organizationId] } })
+      expect(call?.[4]).toEqual({ tenantId, organizationId })
+    }
+  })
+
+  it.each([
+    ['permitted organization first', [organizationId, secondOrgId]],
+    ['permitted organization second', [secondOrgId, organizationId]],
+  ])('uses feature-scoped organization access in multi-org mode (%s)', async (_label, filterIds) => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds })
+    rbacMock.resolveFeatureOrganizationAccess = jest.fn()
+    em.find = jest.fn()
+    resolveFeatureScopedOrganizationIdsMock.mockResolvedValue([organizationId])
+    deals = [
+      makeDeal({ pipeline_stage_id: stageEarly, pipeline_stage: 'Qualify', expected_close_at: thisWeek, organization_id: organizationId }),
+      makeDeal({
+        pipeline_id: secondOrgPipelineId,
+        pipeline_stage_id: secondOrgStageActive,
+        pipeline_stage: 'Secret Stage',
+        expected_close_at: thisWeek,
+        organization_id: secondOrgId,
+      }),
+    ]
+
+    const body = await grid(`from=${lastWeek}&groupBy=stage`)
+    expect(resolveFeatureScopedOrganizationIdsMock).toHaveBeenCalledWith(expect.objectContaining({
+      subject: userId,
+      tenantId,
+      organizationIds: filterIds,
+      requiredFeatures: ['customers.pipelines.view'],
+    }))
+    expect(body.lanes.map((lane) => lane.key)).toEqual([stageEarly, stageLate, stageEmpty, secondOrgStageActive])
+    expect(body.lanes.find((lane) => lane.key === secondOrgStageEmpty)).toBeUndefined()
+    expect(body.lanes.find((lane) => lane.key === secondOrgStageActive)?.stage).toEqual({
+      label: 'Secret Stage',
+      pipelineId: secondOrgPipelineId,
+    })
+  })
+
+  it('scopes stage lane metadata under all-organizations when pipelines view is org-restricted', async () => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds: null })
+    rbacMock.resolveFeatureOrganizationAccess = jest.fn()
+    em.find = jest.fn()
+    resolveFeatureScopedOrganizationIdsMock.mockResolvedValue([organizationId])
+    deals = [
+      makeDeal({ pipeline_stage_id: stageEarly, pipeline_stage: 'Qualify', expected_close_at: thisWeek, organization_id: organizationId }),
+      makeDeal({
+        pipeline_id: secondOrgPipelineId,
+        pipeline_stage_id: secondOrgStageActive,
+        pipeline_stage: 'Secret Stage',
+        expected_close_at: thisWeek,
+        organization_id: secondOrgId,
+      }),
+    ]
+
+    const body = await grid(`from=${lastWeek}&groupBy=stage`)
+    expect(resolveFeatureScopedOrganizationIdsMock).toHaveBeenCalledWith(expect.objectContaining({
+      subject: userId,
+      tenantId,
+      organizationIds: null,
+      requiredFeatures: ['customers.pipelines.view'],
+    }))
+    expect(body.lanes.map((lane) => lane.key)).toEqual([stageEarly, stageLate, stageEmpty, secondOrgStageActive])
+    expect(body.lanes.find((lane) => lane.key === secondOrgStageEmpty)).toBeUndefined()
+    expect(body.lanes.find((lane) => lane.key === secondOrgStageActive)?.stage).toEqual({
+      label: 'Secret Stage',
+      pipelineId: secondOrgPipelineId,
+    })
+  })
+
+  it('loads all tenant stage lane metadata under all-organizations only when pipelines view is unrestricted', async () => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds: null })
+    rbacMock.resolveFeatureOrganizationAccess = jest.fn()
+    em.find = jest.fn()
+    resolveFeatureScopedOrganizationIdsMock.mockResolvedValue(null)
+    deals = [makeDeal({ pipeline_stage_id: stageEarly, pipeline_stage: 'Qualify', expected_close_at: thisWeek })]
+
+    const body = await grid(`from=${lastWeek}&groupBy=stage`)
+    expect(body.lanes.map((lane) => lane.key)).toContain(stageEarly)
+    expect(body.lanes.map((lane) => lane.key)).toContain(secondOrgStageActive)
+    expect(body.lanes.map((lane) => lane.key)).toContain(secondOrgStageEmpty)
+  })
+
+  it('fails closed under all-organizations when feature-scoped org resolution is unavailable', async () => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds: null })
+    deals = [
+      makeDeal({
+        pipeline_id: secondOrgPipelineId,
+        pipeline_stage_id: secondOrgStageActive,
+        pipeline_stage: 'Secret Stage',
+        expected_close_at: thisWeek,
+        organization_id: secondOrgId,
+      }),
+    ]
+
+    const body = await grid(`from=${lastWeek}&groupBy=stage`)
+    expect(body.lanes.map((lane) => lane.key)).toEqual([secondOrgStageActive])
+    expect(body.lanes[0].stage).toEqual({ label: 'Secret Stage', pipelineId: secondOrgPipelineId })
+    expect(findWithDecryptionMock.mock.calls.some(([, entity]) => entity === CustomerPipeline)).toBe(false)
+  })
+
+  it('falls back to restricted stage lanes when no organization in multi-org scope grants customers.pipelines.view', async () => {
+    resolveScopeMock.mockResolvedValue({ tenantId, filterIds: [organizationId, secondOrgId] })
+    rbacMock.userHasAllFeatures.mockImplementation(async (_actor, features: string[]) => !features.includes('customers.pipelines.view'))
+    deals = [
+      makeDeal({ pipeline_stage_id: stageEarly, pipeline_stage: 'Qualify', expected_close_at: thisWeek, organization_id: organizationId }),
+      makeDeal({
+        pipeline_id: secondOrgPipelineId,
+        pipeline_stage_id: secondOrgStageActive,
+        pipeline_stage: 'Secret Stage',
+        expected_close_at: thisWeek,
+        organization_id: secondOrgId,
+      }),
+    ]
+
+    const body = await grid(`from=${lastWeek}&groupBy=stage`)
+    expect(body.lanes.map((lane) => lane.key)).toEqual([stageEarly, secondOrgStageActive])
+    expect(body.lanes.every((lane) => lane.stage?.pipelineName === undefined && lane.stage?.order === undefined)).toBe(true)
     expect(findWithDecryptionMock.mock.calls.some(([, entity]) => entity === CustomerPipeline)).toBe(false)
   })
 

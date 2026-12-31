@@ -1,6 +1,10 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
   parseWithCustomFields,
@@ -24,6 +28,7 @@ import {
   UserAcl,
   Session,
   PasswordReset,
+  LoginToken,
   UserSidebarPreference,
   SidebarVariant,
 } from '@open-mercato/core/modules/auth/data/entities'
@@ -70,7 +75,7 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
-  createCurrentGrantChecks,
+  assertActorCanManageUserTarget,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -158,6 +163,19 @@ function resolveActorTenantScope(ctx: CommandRuntimeContext): string | null {
   return actorTenantId
 }
 
+async function translateUserNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('auth.users.errors.notFound', 'User not found')
+}
+
+async function assertUserTargetTenantInScope(actorTenantScope: string | null, targetTenantId: unknown): Promise<void> {
+  if (!actorTenantScope) return
+  const targetTenant = normalizeTenantId(targetTenantId) ?? null
+  if (!targetTenant || targetTenant !== actorTenantScope) {
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
+  }
+}
+
 function assertTargetTenantInScope(actorTenantScope: string | null, targetTenantId: unknown, notFoundError: string): void {
   if (!actorTenantScope) return
   const targetTenant = normalizeTenantId(targetTenantId) ?? null
@@ -234,8 +252,7 @@ async function assertCommandActorCanAccessCurrentUserScope(
     em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
   )
   if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
   }
   if (ctx.auth.sub === String(target.id)) return
 
@@ -405,6 +422,10 @@ type CreateUserResult = { user: User; warning?: 'invite_email_failed' }
 const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResult> = {
   id: 'auth.users.create',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.delete'],
+    redoFeatures: ['auth.users.create'],
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('create', params),
   authorizeReplay: (params) => authorizeUserReplay('create', params),
   async execute(rawInput, ctx) {
@@ -605,6 +626,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
         await em.nativeDelete(UserRole, { user: userId })
         await em.nativeDelete(Session, { user: userId })
         await em.nativeDelete(PasswordReset, { user: userId })
+        await em.nativeDelete(LoginToken, { user: userId })
         await em.nativeDelete(UserSidebarPreference, { user: userId })
         await em.nativeDelete(SidebarVariant, { user: userId })
 
@@ -797,14 +819,17 @@ function isUniqueViolation(error: unknown): boolean {
 const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
   id: 'auth.users.update',
   atomicReplay: true,
+  replayAuthorization: {
+    custom: true,
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('update', params),
   authorizeReplay: (params) => authorizeUserReplay('update', params),
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(updateSchema, rawInput)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(em, User, { id: parsed.id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    assertTargetTenantInScope(resolveActorTenantScope(ctx), existing.tenantId, 'User not found')
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(resolveActorTenantScope(ctx), existing.tenantId)
     const roles = await loadUserRoleNames(em, parsed.id)
     const acls = await loadUserAclSnapshots(em, parsed.id)
     const custom = await loadUserCustomSnapshot(
@@ -820,10 +845,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const em = resolveCommandEm(ctx)
     const actorTenantScope = resolveActorTenantScope(ctx)
     const existing = await findOneWithDecryption(em, User, { id: parsed.id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    if (actorTenantScope && existing.tenantId && String(existing.tenantId) !== actorTenantScope) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(actorTenantScope, existing.tenantId)
 
     const rolesBefore = Array.isArray(parsed.roles)
       ? await loadUserRoleNames(em, parsed.id)
@@ -849,7 +872,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         {},
         { tenantId: null, organizationId: null },
       )
-      if (!currentUser) throw new CrudHttpError(404, { error: 'User not found' })
+      if (!currentUser) throw new CrudHttpError(404, { error: await translateUserNotFound() })
       const currentOrganizationId = currentUser.organizationId ? String(currentUser.organizationId) : null
       const currentTenantId = currentUser.tenantId ? String(currentUser.tenantId) : null
       destinationChanged = currentOrganizationId !== parsed.organizationId || currentTenantId !== tenantId
@@ -1018,13 +1041,16 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           if (isUniqueViolation(error)) await throwDuplicateEmailError()
           throw error
         }
-        if (!user) throw new CrudHttpError(404, { error: 'User not found' })
+        if (!user) throw new CrudHttpError(404, { error: await translateUserNotFound() })
 
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(Session, { user: parsed.id })
         }
         if (hashed || emailChanged) {
           await em.nativeDelete(PasswordReset, { user: String(user.id), usedAt: null })
+        }
+        if (hashed || emailChanged || parsed.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
         }
 
         if (Array.isArray(parsed.roles)) {
@@ -1244,6 +1270,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (updated && emailChanged) {
           await em.nativeDelete(Session, { user: userId })
           await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
+        } else if (updated && 'isConfirmed' in replayInput && before.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
         }
 
         if (updated && Array.isArray(replayInput.roles)) {
@@ -1289,6 +1318,10 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
 const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, User> = {
   id: 'auth.users.delete',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.create'],
+    redoFeatures: ['auth.users.delete'],
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('delete', params),
   authorizeReplay: (params) => authorizeUserReplay('delete', params),
   async prepare(input, ctx) {
@@ -1318,10 +1351,8 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     const actorTenantScope = resolveActorTenantScope(ctx)
 
     const existing = await findOneWithDecryption(em, User, { id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    if (actorTenantScope && existing.tenantId && String(existing.tenantId) !== actorTenantScope) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(actorTenantScope, existing.tenantId)
 
     const deleteWhere: Record<string, unknown> = { id, deletedAt: null }
     if (actorTenantScope) deleteWhere.tenantId = actorTenantScope
@@ -1362,6 +1393,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         await em.nativeDelete(UserRole, { user: id })
         await em.nativeDelete(Session, { user: id })
         await em.nativeDelete(PasswordReset, { user: id })
+        await em.nativeDelete(LoginToken, { user: id })
         await em.nativeDelete(UserSidebarPreference, { user: id })
         await em.nativeDelete(SidebarVariant, { user: id })
         const removed = await de.deleteOrmEntity({
@@ -1369,7 +1401,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           where: deleteWhere as FilterQuery<User>,
           soft: false,
         })
-        if (!removed) throw new CrudHttpError(404, { error: 'User not found' })
+        if (!removed) throw new CrudHttpError(404, { error: await translateUserNotFound() })
         user = removed
       },
     ], { transaction: true })
@@ -1581,6 +1613,7 @@ function isSelfProfileReplay(
   return Object.keys(input).every((key) => allowedKeys.has(key) || input[key] === undefined)
 }
 
+
 async function authorizeUserReplay(
   commandKind: UserReplayCommandKind,
   params: CommandReplayAuthorizationArgs<unknown>,
@@ -1635,14 +1668,14 @@ async function authorizeUserReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
 
   if (rbacService && currentUser) {
-    const allowedIds = ctx.organizationScope?.allowedIds
-      ?? ctx.organizationIds
-      ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null)
+    const allowedIds = ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+      ? ctx.organizationScope.allowedIds
+      : (ctx.organizationIds ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
     await assertActorCanAccessUserTarget({
       em,
       rbacService,
@@ -1747,7 +1780,9 @@ async function authorizeUserReplay(
       actorUserId: ctx.auth?.sub,
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
-      allowedOrganizationIds: ctx.organizationScope?.allowedIds ?? ctx.organizationIds,
+      allowedOrganizationIds: ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+        ? ctx.organizationScope.allowedIds
+        : ctx.organizationIds,
       destinationTenantId: desiredState.tenantId,
       destinationOrganizationId: desiredState.organizationId,
       roles,
@@ -2058,49 +2093,21 @@ function captureUserSnapshots(
   }
 }
 
-async function assertCommandActorCanManageCurrentUser(
+export async function assertCommandActorCanManageCurrentUser(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   where: FilterQuery<User>,
   options?: { requireBoundRbac: boolean },
 ): Promise<void> {
   if (!ctx.auth || ctx.systemActor === true) return
-  const target = await findOneWithDecryption(
-    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
-  )
-  if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
-  }
-  if (ctx.auth.sub === String(target.id)) return
-
-  const tenantId = target.tenantId ? String(target.tenantId) : null
-  const organizationId = target.organizationId ? String(target.organizationId) : null
   const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const grantChecks = createCurrentGrantChecks({
+  await assertActorCanManageUserTarget({
     em,
     rbacService,
     actorUserId: ctx.auth.sub,
-    tenantId,
-    organizationId,
+    targetWhere: where,
     requireBoundRbac: options?.requireBoundRbac,
   })
-  const roles = await resolveUserDestinationRoles({
-    em,
-    targetUserId: String(target.id),
-    destinationTenantId: tenantId,
-    roleTokens: undefined,
-  })
-  await grantChecks.assertRoles(roles)
-  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
-    await grantChecks.assertAcl({
-      tenantId: acl.tenantId,
-      features: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      organizations: acl.organizations,
-      grantee: 'user',
-    })
-  }
 }
 
 async function loadUserAclSnapshots(em: EntityManager, userId: string): Promise<UserAclSnapshot[]> {

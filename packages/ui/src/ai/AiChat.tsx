@@ -324,6 +324,12 @@ export interface AiChatProps {
   /** Called once on mount (and on reset) with the effective conversation id. */
   onConversationIdChange?: (conversationId: string) => void
   /**
+   * Called after the user clicks "Start new conversation" and `chat.reset()`
+   * clears local messages. Allows hosts with a pinned `conversationId` to mint
+   * a fresh thread identifier.
+   */
+  onNewConversation?: () => void
+  /**
    * Called when the server returns 404 for the active `conversationId`,
    * e.g. when the id was carried over from a previous tenant/org scope
    * and no longer exists. The host (typically the AI dock) should remove
@@ -354,8 +360,29 @@ function mapErrorCodeToStatus(
     // Content-safety rejections are soft: the user can rephrase and retry.
     'moderation_blocked',
     'moderation_unavailable',
+    // Mid-turn loop budget stops are soft warnings: partial output stays visible.
+    'budget_tool_calls',
+    'budget_wall_clock',
+    'budget_tokens',
   ])
   return warningCodes.has(code) ? 'warning' : 'error'
+}
+
+function resolveChatErrorTitle(
+  code: string | undefined,
+  translate: (key: string, fallbackText?: string) => string,
+): string {
+  switch (code) {
+    case 'budget_tool_calls':
+    case 'budget_wall_clock':
+    case 'budget_tokens':
+      return translate(
+        'ai_assistant.errors.budgetStoppedTitle',
+        'Assistant stopped before finishing',
+      )
+    default:
+      return translate('ai_assistant.chat.errorTitle', 'Agent dispatch failed')
+  }
 }
 
 /**
@@ -383,6 +410,21 @@ function resolveChatErrorMessage(
       return translate(
         'ai_assistant.chat.readOnlyNotice',
         'This is a shared conversation. You can read but not reply.',
+      )
+    case 'budget_tool_calls':
+      return translate(
+        'ai_assistant.errors.budgetToolCalls',
+        'The assistant reached its tool-call limit for this turn. Send a narrower follow-up message to continue.',
+      )
+    case 'budget_wall_clock':
+      return translate(
+        'ai_assistant.errors.budgetWallClock',
+        'The assistant timed out before finishing this turn. Send a shorter follow-up message to continue.',
+      )
+    case 'budget_tokens':
+      return translate(
+        'ai_assistant.errors.budgetTokens',
+        'The assistant reached its token budget for this turn. Send a narrower follow-up message to continue.',
       )
     default:
       return fallback
@@ -1218,6 +1260,7 @@ export function AiChat({
   defaultCompactFooter = false,
   headerActions,
   onConversationIdChange,
+  onNewConversation,
   onConversationNotFound,
 }: AiChatProps) {
   const t = useT()
@@ -1649,13 +1692,14 @@ export function AiChat({
 
   const handleNewConversation = React.useCallback(() => {
     chat.reset()
+    onNewConversation?.()
     setInput('')
     setPendingFiles([])
     upload.reset()
     if (!isComposerHidden) {
       setTimeout(() => textareaRef.current?.focus(), 0)
     }
-  }, [chat, isComposerHidden, upload])
+  }, [chat, isComposerHidden, onNewConversation, upload])
 
   const resolvedPlaceholder =
     placeholder ?? t('ai_assistant.chat.composerPlaceholder', 'Message the AI agent...')
@@ -1743,10 +1787,11 @@ export function AiChat({
       {chat.error ? (
         <Alert status={errorStatus} data-ai-chat-error={chat.error.code ?? 'unknown'}>
           <AlertTitle>
-            {t('ai_assistant.chat.errorTitle', 'Agent dispatch failed')}
+            {resolveChatErrorTitle(chat.error.code, t)}
           </AlertTitle>
           <AlertDescription>
-            {chat.error.code ? (
+            {chat.error.code &&
+            !['budget_tool_calls', 'budget_wall_clock', 'budget_tokens'].includes(chat.error.code) ? (
               <span className="mr-2 font-mono text-xs">{chat.error.code}</span>
             ) : null}
             {resolveChatErrorMessage(chat.error.code, chat.error.message, t)}

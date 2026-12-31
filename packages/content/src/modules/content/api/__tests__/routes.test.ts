@@ -5,6 +5,7 @@ import { LegalDocument, LegalDocumentDomain } from '../../data/entities'
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111'
 const TENANT_B = '22222222-2222-4222-8222-222222222222'
+const ORG_A = '44444444-4444-4444-8444-444444444444'
 const DOC_ID = '33333333-3333-4333-8333-333333333333'
 
 const authState: {
@@ -107,11 +108,21 @@ describe('content legal-document routes', () => {
       flush: jest.fn(async () => undefined),
     }
     const service = new LegalDocumentService(em as never, mockContainerState.container)
+    const resolveFeatureOrganizationAccess = jest.fn(async () => ({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
+    }))
+    authState.auth = { sub: 'user-1', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false }
     mockContainerState.container = {
       resolve: jest.fn((name: string) => {
         if (name === 'legalDocumentService') return service
         if (name === 'em') return em
-        if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: false }) }
+        if (name === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: false }),
+            resolveFeatureOrganizationAccess,
+          }
+        }
         throw new Error('not found')
       }),
     }
@@ -126,8 +137,18 @@ describe('content legal-document routes', () => {
     )
     expect(res.status).toBe(200)
     expect(createRequestContainer).toHaveBeenCalledTimes(1)
+    expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+      'user-1',
+      ['content.legal_documents.manage'],
+      { tenantId: TENANT_A },
+    )
     expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
       expect.objectContaining({
+        auth: {
+          userId: 'user-1',
+          tenantId: TENANT_A,
+          organizationId: null,
+        },
         input: expect.objectContaining({ resourceKind: 'content.legal_document', resourceId: DOC_ID, operation: 'update' }),
       }),
     )
@@ -135,6 +156,102 @@ describe('content legal-document routes', () => {
     expect(body.ok).toBe(true)
     expect(body.status).toBe('published')
     expect(body.contentHash).toMatch(/^sha256:[0-9a-f]{64}$/)
+  })
+
+  it('POST /api/content/legal-documents/[id]/publish rejects org-restricted admin with 403 before mutation guards', async () => {
+    const em = {
+      fork() {
+        return this
+      },
+      findOne: jest.fn(),
+      flush: jest.fn(),
+    }
+    const service = new LegalDocumentService(em as never, mockContainerState.container)
+    authState.auth = { sub: 'limited-admin', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false }
+    mockContainerState.container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'legalDocumentService') return service
+        if (name === 'em') return em
+        if (name === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: false }),
+            resolveFeatureOrganizationAccess: jest.fn(async () => ({
+              unrestricted: false,
+              filterOrganizationIds: () => [ORG_A],
+            })),
+          }
+        }
+        throw new Error('not found')
+      }),
+    }
+
+    const res = await publishDoc(
+      new Request(`http://localhost/api/content/legal-documents/${DOC_ID}/publish`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      }),
+      { auth: authState.auth, params: Promise.resolve({ id: DOC_ID }) },
+    )
+    expect(res.status).toBe(403)
+    expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
+    expect(em.flush).not.toHaveBeenCalled()
+  })
+
+  it('POST /api/content/legal-documents/[id]/publish preserves instance scope for verified superadmin', async () => {
+    const draft = Object.assign(new LegalDocument(), {
+      id: DOC_ID,
+      tenantId: null,
+      kind: 'privacy',
+      version: 1,
+      status: 'draft',
+      locales: { en: { title: 'Instance Privacy', markdown: 'Instance body' } },
+      createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    })
+    const em = {
+      fork() {
+        return this
+      },
+      findOne: jest.fn(async () => draft),
+      flush: jest.fn(async () => undefined),
+    }
+    const resolveFeatureOrganizationAccess = jest.fn()
+    const service = new LegalDocumentService(em as never, mockContainerState.container)
+    authState.auth = { sub: 'super-1', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true }
+    mockContainerState.container = {
+      resolve: jest.fn((name: string) => {
+        if (name === 'legalDocumentService') return service
+        if (name === 'em') return em
+        if (name === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: true }),
+            resolveFeatureOrganizationAccess,
+          }
+        }
+        throw new Error('not found')
+      }),
+    }
+
+    const res = await publishDoc(
+      new Request(`http://localhost/api/content/legal-documents/${DOC_ID}/publish`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ scope: 'instance' }),
+      }),
+      { auth: authState.auth, params: Promise.resolve({ id: DOC_ID }) },
+    )
+    expect(res.status).toBe(200)
+    expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+    expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: {
+          userId: 'super-1',
+          tenantId: '__instance__',
+          organizationId: null,
+        },
+      }),
+    )
   })
 
   it('GET /api/content/legal-document-domains restricts tenant actors to their own tenant rows', async () => {
@@ -211,8 +328,26 @@ describe('content legal-document routes', () => {
     )
     expect(forbiddenRes.status).toBe(403)
 
+    // Revoked superadmin (stale token flag true, live RBAC false) -> 403
+    const originalResolve = mockContainerState.container.resolve
+    mockContainerState.container.resolve = jest.fn((name: string) => {
+      if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: false }) }
+      return originalResolve(name)
+    })
+    authState.auth = { sub: 'revoked-super', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true }
+    const revokedRes = await putPublicAccess(
+      new Request('http://localhost/api/content/legal-documents/public-access', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ defaultTenantId: TENANT_A }),
+      }),
+      authState,
+    )
+    expect(revokedRes.status).toBe(403)
+    mockContainerState.container.resolve = originalResolve
+
     // Superadmin -> 200 and invalidates both caches; read-after-write sees updated tenant
-    authState.auth = { sub: 'super-1', tenantId: null, orgId: null, isSuperAdmin: true }
+    authState.auth = { sub: 'super-1', tenantId: null, orgId: ORG_A, isSuperAdmin: true }
     const okRes = await putPublicAccess(
       new Request('http://localhost/api/content/legal-documents/public-access', {
         method: 'PUT',
@@ -222,6 +357,15 @@ describe('content legal-document routes', () => {
       authState,
     )
     expect(okRes.status).toBe(200)
+    expect(mockRunRouteMutationGuards).toHaveBeenCalledWith(
+      expect.objectContaining({
+        auth: {
+          userId: 'super-1',
+          tenantId: '__instance__',
+          organizationId: null,
+        },
+      }),
+    )
     expect(configInvalidate).toHaveBeenCalled()
     expect(cacheDelete).toHaveBeenCalled()
 

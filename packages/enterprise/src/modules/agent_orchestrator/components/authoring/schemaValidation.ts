@@ -1,4 +1,7 @@
 import { buildManagedProposalSchema, type AuthoringResultKind, type VisualFieldRow, type VisualFieldType } from './types'
+import { updateProposalAllowedActions } from '../../lib/authoring/outcomeSchemaBuilders'
+
+export { updateProposalAllowedActions }
 
 const UNSUPPORTED_KEYWORDS = new Set([
   'oneOf',
@@ -47,6 +50,14 @@ function validateNodeSubset(node: unknown, path: string, depth: number, errors: 
   }
   if (node.items !== undefined) {
     validateNodeSubset(node.items, `${path}.items`, depth + 1, errors)
+  }
+}
+
+export function isOutcomeSchemaTextValid(text: string): boolean {
+  try {
+    return isRecord(JSON.parse(text))
+  } catch {
+    return false
   }
 }
 
@@ -224,27 +235,6 @@ export function areVisualFieldNamesValid(
   return names.every(Boolean) && new Set(names).size === names.length && fields.every((field) =>
     field.type !== 'object' || areVisualFieldNamesValid(field.children ?? []),
   )
-}
-
-export function updateProposalAllowedActions(
-  schema: Record<string, unknown>,
-  allowedActions: readonly string[],
-): Record<string, unknown> {
-  const path = ['properties', 'options', 'items', 'properties', 'actions', 'items', 'properties', 'type']
-  function updateNode(node: Record<string, unknown>, depth: number): Record<string, unknown> {
-    if (depth === path.length) {
-      const next: Record<string, unknown> = { ...node, type: 'string' }
-      delete next.const
-      delete next.enum
-      if (allowedActions.length === 1) next.const = allowedActions[0]
-      else if (allowedActions.length > 1) next.enum = [...allowedActions]
-      return next
-    }
-    const key = path[depth]
-    const child = node[key]
-    return isRecord(child) ? { ...node, [key]: updateNode(child, depth + 1) } : node
-  }
-  return updateNode(schema, 0)
 }
 
 export function visualFieldsToObjectSchema(fields: readonly VisualFieldRow[]): Record<string, unknown> {

@@ -833,6 +833,41 @@ async function readErrorEnvelope(response: Response): Promise<AiChatErrorEnvelop
   return { message: text || `Agent dispatch failed (${response.status}).` }
 }
 
+type BudgetAbortStopReason =
+  | 'budget-tool-calls'
+  | 'budget-wall-clock'
+  | 'budget-tokens'
+
+const BUDGET_ABORT_DEFAULT_MESSAGES: Record<BudgetAbortStopReason, string> = {
+  'budget-tool-calls':
+    'The assistant reached its tool-call limit for this turn. Send a narrower follow-up message to continue.',
+  'budget-wall-clock':
+    'The assistant timed out before finishing this turn. Send a shorter follow-up message to continue.',
+  'budget-tokens':
+    'The assistant reached its token budget for this turn. Send a narrower follow-up message to continue.',
+}
+
+function isBudgetAbortStopReason(
+  reason: LoopTracePanelTrace['stopReason'] | undefined,
+): reason is BudgetAbortStopReason {
+  return (
+    reason === 'budget-tool-calls' ||
+    reason === 'budget-wall-clock' ||
+    reason === 'budget-tokens'
+  )
+}
+
+function hasCompletedFinalStepWithoutTools(
+  trace: LoopTracePanelTrace | null,
+  builder: AssistantBuilderState,
+): boolean {
+  if (!trace || !Array.isArray(trace.steps) || trace.steps.length === 0) return false
+  const lastStep = trace.steps[trace.steps.length - 1]
+  if (!lastStep || lastStep.finishReason !== 'stop') return false
+  if (Array.isArray(lastStep.toolCalls) && lastStep.toolCalls.length > 0) return false
+  return builder.text.trim().length > 0 || builder.uiParts.length > 0
+}
+
 export function useAiChat(input: UseAiChatInput): UseAiChatResult {
   const { agent, apiPath, pageContext, attachmentIds, debug, initialMessages, onError, conversationId: conversationIdInput, initialIsOwner, providerOverride, modelOverride, onConversationNotFound } = input
 
@@ -1447,9 +1482,32 @@ export function useAiChat(input: UseAiChatInput): UseAiChatResult {
             setLastLoopTrace(pendingLoopTrace)
           }
         }
+        const finalLoopTrace = pendingLoopTrace as LoopTracePanelTrace | null
         const isEmpty =
-          !builder.text.trim() && builder.toolCalls.length === 0 && !builder.reasoning
-        if (isEmpty) {
+          !builder.text.trim() &&
+          builder.toolCalls.length === 0 &&
+          !builder.reasoning &&
+          builder.uiParts.length === 0
+        const rawStopReason = finalLoopTrace?.stopReason
+        const budgetStopReason: BudgetAbortStopReason | null =
+          !controller.signal.aborted && isBudgetAbortStopReason(rawStopReason)
+            ? rawStopReason
+            : null
+        if (budgetStopReason) {
+          // `BudgetEnforcer.recordStep` also evaluates after the final step; suppress
+          // the warning when the final step already finished cleanly without pending tools.
+          if (!hasCompletedFinalStepWithoutTools(finalLoopTrace, builder)) {
+            emitError({
+              code: budgetStopReason.replace(/-/g, '_'),
+              message: BUDGET_ABORT_DEFAULT_MESSAGES[budgetStopReason],
+            })
+            if (isEmpty) {
+              updateMessages((current) => current.filter((entry) => entry.id !== assistantId), {
+                persistWhenUnmounted: true,
+              })
+            }
+          }
+        } else if (isEmpty) {
           emitError({
             code: 'empty_response',
             message:

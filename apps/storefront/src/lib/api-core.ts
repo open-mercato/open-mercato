@@ -191,10 +191,31 @@ export function sessionCookieOptions(cookie: SessionCookie, production: boolean 
   return { httpOnly: true, sameSite: 'lax', secure: production, path: '/', ...(cookie.maxAge ? { maxAge: cookie.maxAge } : {}) }
 }
 
+const SAFE_NEXT_ORIGIN = 'https://storefront.invalid'
+
 /** Only same-site paths are accepted as a return address after sign-in. */
 export function safeNextPath(raw: string | null | undefined, fallback = '/account'): string {
-  if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || raw.includes('://')) return fallback
-  return raw
+  if (!raw || /[\u0000-\u001f\u007f]/.test(raw) || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || raw.includes('://')) {
+    return fallback
+  }
+  try {
+    const base = new URL(SAFE_NEXT_ORIGIN)
+    const resolved = new URL(raw, base)
+    if (resolved.origin !== base.origin || !resolved.pathname.startsWith('/') || resolved.pathname.includes('//')) {
+      return fallback
+    }
+    const decodedPathname = decodeURIComponent(resolved.pathname)
+    if (/[\u0000-\u001f\u007f]/.test(decodedPathname) || decodedPathname.includes('\\') || decodedPathname.includes('//')) {
+      return fallback
+    }
+    const decodedResolved = new URL(decodedPathname, base)
+    if (decodedResolved.origin !== base.origin || !decodedResolved.pathname.startsWith('/') || decodedResolved.pathname.includes('//')) {
+      return fallback
+    }
+    return resolved.pathname + resolved.search + resolved.hash
+  } catch {
+    return fallback
+  }
 }
 
 export async function readStorefrontResponse<T>(response: Response): Promise<T> {

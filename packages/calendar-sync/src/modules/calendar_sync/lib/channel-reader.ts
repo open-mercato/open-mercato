@@ -124,6 +124,52 @@ export async function resolveUserHomeOrganizationId(
   return (user?.organizationId as string | null | undefined) ?? null
 }
 
+/**
+ * Returns `true` only when the calendar connection's owning user exists in the
+ * tenant, is not deleted, and is active (`isConfirmed: true`) (issue #13938).
+ */
+export async function isCalendarOwnerActive(
+  em: EntityManager,
+  userId: string | null | undefined,
+  tenantId: string,
+): Promise<boolean> {
+  if (!userId || !tenantId) return false
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: userId, tenantId, deletedAt: null, isConfirmed: true },
+    { fields: ['id'] },
+    { tenantId, organizationId: null },
+  )
+  return Boolean(user)
+}
+
+/**
+ * Batch-resolves which calendar connection owner IDs belong to active
+ * (`isConfirmed: true`, non-deleted) users in the tenant.
+ */
+export async function findActiveCalendarOwnerIds(
+  em: EntityManager,
+  userIds: Iterable<string | null | undefined>,
+  tenantId: string,
+): Promise<Set<string>> {
+  if (!tenantId) return new Set()
+  const uniqueIds = Array.from(
+    new Set(
+      Array.from(userIds).filter((value): value is string => typeof value === 'string' && value.length > 0),
+    ),
+  )
+  if (uniqueIds.length === 0) return new Set()
+  const users = await findWithDecryption(
+    em,
+    User,
+    { id: { $in: uniqueIds }, tenantId, deletedAt: null, isConfirmed: true },
+    { fields: ['id'] },
+    { tenantId, organizationId: null },
+  )
+  return new Set(users.map((user) => String(user.id)))
+}
+
 export async function markBackingChannelRequiresReauth(
   em: EntityManager,
   input: { channelId: string; tenantId: string; organizationId: string | null; reason: string },
