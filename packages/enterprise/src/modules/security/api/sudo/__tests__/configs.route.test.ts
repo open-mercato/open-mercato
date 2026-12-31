@@ -1,13 +1,22 @@
 import { asValue, createContainer } from 'awilix'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { ChallengeMethod, type SudoChallengeConfig } from '../../../data/entities'
 import { requireSudo } from '../../../lib/sudo-middleware'
+import { attachSudoConfigScopeNames } from '../_shared'
 import { DELETE, GET, PUT } from '../configs/[id]/route'
 import { GET as listConfigsRoute, POST } from '../configs/route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findWithDecryption: jest.fn((em: EntityManager, entity: unknown, where: unknown, options: unknown) =>
+    em.find(entity as never, where as never, options as never)),
+}))
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (key: string, fallback?: string) => fallback ?? key }),
 }))
@@ -63,6 +72,8 @@ const find = jest.fn()
 
 beforeEach(() => {
   jest.resetAllMocks()
+  jest.mocked(findWithDecryption).mockImplementation(((em: EntityManager, entity: unknown, where: unknown, options: unknown) =>
+    em.find(entity as never, where as never, options as never)) as typeof findWithDecryption)
   jest.mocked(getAuthFromRequest).mockResolvedValue(auth)
   loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: null })
   resolveFeatureOrganizationAccess.mockResolvedValue({
@@ -199,5 +210,132 @@ test('list and item GET routes fail closed when a non-superadmin has no tenantId
     organizationId: null,
     isSuperAdmin: false,
     allowedOrganizationIds: [],
+  })
+})
+
+describe('attachSudoConfigScopeNames', () => {
+  const foreignTenantId = '44444444-4444-4444-8444-444444444444'
+  const deletedTenantId = '66666666-6666-4666-8666-666666666666'
+  const foreignOrgId = '55555555-5555-4555-8555-555555555555'
+  const deletedOrgId = '77777777-7777-4777-8777-777777777777'
+  const orgOfDeletedTenantId = '88888888-8888-4888-8888-888888888888'
+  const whitespaceOrgId = '99999999-9999-4999-8999-999999999999'
+  const now = new Date('2026-01-01T00:00:00.000Z')
+
+  function makeConfig(overrides: Partial<SudoChallengeConfig>): SudoChallengeConfig {
+    return {
+      id,
+      tenantId,
+      organizationId: orgId,
+      label: null,
+      targetIdentifier: 'security.sudo.manage',
+      isEnabled: true,
+      isDeveloperDefault: false,
+      ttlSeconds: 300,
+      challengeMethod: ChallengeMethod.PASSWORD,
+      configuredBy: 'user-1',
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+      ...overrides,
+    } as SudoChallengeConfig
+  }
+
+  function makeScopeContainer() {
+    const tenantsDb = [
+      { id: tenantId, name: '  Tenant One  ', deletedAt: null },
+      { id: foreignTenantId, name: 'Tenant Two', deletedAt: null },
+      { id: deletedTenantId, name: 'Deleted Tenant', deletedAt: now },
+    ]
+    const orgsDb = [
+      { id: orgId, name: '  Own Organization  ', tenant: { id: tenantId }, deletedAt: null },
+      { id: foreignOrgId, name: 'Secret Foreign Org', tenant: foreignTenantId, deletedAt: null },
+      { id: deletedOrgId, name: 'Deleted Org', tenant: { id: tenantId }, deletedAt: now },
+      { id: orgOfDeletedTenantId, name: 'Org Of Deleted Tenant', tenant: { id: deletedTenantId }, deletedAt: null },
+      { id: whitespaceOrgId, name: '   ', tenant: { id: tenantId }, deletedAt: null },
+    ]
+    const find = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+      if (entity === Tenant) {
+        const ids = (where.id as { $in?: string[] } | undefined)?.$in ?? []
+        return tenantsDb.filter((tenant) => ids.includes(tenant.id) && ('deletedAt' in where ? tenant.deletedAt === where.deletedAt : true))
+      }
+      if (entity === Organization) {
+        const pairs = (where.$or as Array<{ id: string; tenant: { id: string; deletedAt: null } }> | undefined) ?? []
+        return orgsDb.filter((org) => {
+          if ('deletedAt' in where && org.deletedAt !== where.deletedAt) return false
+          const orgTenantId = typeof org.tenant === 'string' ? org.tenant : org.tenant.id
+          const parentTenant = tenantsDb.find((tenant) => tenant.id === orgTenantId)
+          return pairs.some((pair) => (
+            pair.id === org.id
+            && pair.tenant.id === orgTenantId
+            && (parentTenant?.deletedAt ?? null) === pair.tenant.deletedAt
+          ))
+        })
+      }
+      return []
+    })
+    const container = createContainer()
+    container.register({ em: asValue({ find }) })
+    return { container: container as Awaited<ReturnType<typeof createRequestContainer>>, find }
+  }
+
+  beforeEach(() => {
+    jest.mocked(findWithDecryption).mockImplementation((em, entity, where, options) =>
+      em.find(entity as never, where as never, options as never))
+  })
+
+  test('uses findWithDecryption with exact tenant-org pairs and never exposes foreign, deleted, or whitespace-only names', async () => {
+    const { container, find } = makeScopeContainer()
+
+    const tenantItems = await attachSudoConfigScopeNames(container, [
+      makeConfig({ id: '11111111-1111-4111-8111-111111111111', tenantId, organizationId: orgId }),
+      makeConfig({ id: '11111111-1111-4111-8111-111111111112', tenantId, organizationId: foreignOrgId }),
+      makeConfig({ id: '11111111-1111-4111-8111-111111111113', tenantId, organizationId: deletedOrgId }),
+      makeConfig({ id: '11111111-1111-4111-8111-111111111114', tenantId, organizationId: whitespaceOrgId }),
+      makeConfig({ id: '11111111-1111-4111-8111-111111111115', tenantId: deletedTenantId, organizationId: orgOfDeletedTenantId }),
+    ])
+
+    expect(findWithDecryption).toHaveBeenCalledWith(
+      expect.anything(),
+      Organization,
+      {
+        deletedAt: null,
+        $or: [
+          { id: orgId, tenant: { id: tenantId, deletedAt: null } },
+          { id: foreignOrgId, tenant: { id: tenantId, deletedAt: null } },
+          { id: deletedOrgId, tenant: { id: tenantId, deletedAt: null } },
+          { id: whitespaceOrgId, tenant: { id: tenantId, deletedAt: null } },
+          { id: orgOfDeletedTenantId, tenant: { id: deletedTenantId, deletedAt: null } },
+        ],
+      },
+      undefined,
+      { tenantId: null, organizationId: null },
+    )
+    expect(tenantItems[0]).toMatchObject({ tenantName: 'Tenant One', organizationName: 'Own Organization' })
+    expect(tenantItems[1]).toMatchObject({ tenantName: 'Tenant One', organizationName: foreignOrgId })
+    expect(tenantItems[2]).toMatchObject({ tenantName: 'Tenant One', organizationName: deletedOrgId })
+    expect(tenantItems[3]).toMatchObject({ tenantName: 'Tenant One', organizationName: whitespaceOrgId })
+    expect(tenantItems[4]).toMatchObject({ tenantName: deletedTenantId, organizationName: orgOfDeletedTenantId })
+
+    // Multi-tenant listing (e.g. superadmin): even when foreignTenantId is present,
+    // a mismatched (tenantId, foreignOrgId) row must NOT resolve Tenant Two's organization name.
+    const multiTenantItems = await attachSudoConfigScopeNames(container, [
+      makeConfig({ id: '11111111-1111-4111-8111-111111111112', tenantId, organizationId: foreignOrgId }),
+      makeConfig({ id: '11111111-1111-4111-8111-111111111116', tenantId: foreignTenantId, organizationId: foreignOrgId }),
+    ])
+    expect(multiTenantItems[0]).toMatchObject({ tenantName: 'Tenant One', organizationName: foreignOrgId })
+    expect(multiTenantItems[1]).toMatchObject({ tenantName: 'Tenant Two', organizationName: 'Secret Foreign Org' })
+    expect(find).toHaveBeenCalled()
+  })
+
+  test('skips Organization query and falls back to organizationId for corrupted rows with null tenantId', async () => {
+    const { container, find } = makeScopeContainer()
+
+    const items = await attachSudoConfigScopeNames(container, [
+      makeConfig({ id: '11111111-1111-4111-8111-111111111117', tenantId: null, organizationId: foreignOrgId }),
+    ])
+
+    expect(find).not.toHaveBeenCalled()
+    expect(items[0]).toMatchObject({ tenantName: null, organizationName: foreignOrgId })
   })
 })

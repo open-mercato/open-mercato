@@ -3,6 +3,7 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
 import { LockMode, type EntityManager, type FilterQuery } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
   dedupeSudoTargets,
@@ -440,10 +441,11 @@ export class SudoChallengeService {
     configuredBy: string,
     scope?: SudoAuthScope,
   ): Promise<SudoChallengeConfig> {
-    await this.ensureDeveloperDefaultsRegistered()
     const location = { tenantId: input.tenantId ?? null, organizationId: input.organizationId ?? null }
     this.validateScope(location.tenantId, location.organizationId)
     this.assertWritableLocation(scope, location.tenantId, location.organizationId)
+    await this.assertOrganizationInTenant(location.tenantId, location.organizationId)
+    await this.ensureDeveloperDefaultsRegistered()
     await this.ensureUniqueConfig(input.targetIdentifier, location.tenantId, location.organizationId)
 
     const config = this.em.create(SudoChallengeConfig, {
@@ -552,6 +554,7 @@ export class SudoChallengeService {
     const nextTargetIdentifier = input.targetIdentifier ?? config.targetIdentifier
     this.validateScope(nextTenantId, nextOrganizationId)
     this.assertWritableLocation(scope, nextTenantId, nextOrganizationId)
+    await this.assertOrganizationInTenant(nextTenantId, nextOrganizationId, em)
     await this.ensureUniqueConfig(nextTargetIdentifier, nextTenantId, nextOrganizationId, config.id, em)
 
     if (input.tenantId !== undefined) config.tenantId = input.tenantId ?? null
@@ -666,6 +669,28 @@ export class SudoChallengeService {
   private validateScope(tenantId: string | null, organizationId: string | null): void {
     if (organizationId && !tenantId) {
       throw new SudoChallengeServiceError('Organization-scoped sudo config requires a tenant', 400)
+    }
+  }
+
+  private async assertOrganizationInTenant(
+    tenantId: string | null,
+    organizationId: string | null,
+    em = this.em,
+  ): Promise<void> {
+    if (!organizationId || !tenantId) return
+    const organization = await findOneWithDecryption(
+      em,
+      Organization,
+      {
+        id: organizationId,
+        tenant: { id: tenantId, deletedAt: null },
+        deletedAt: null,
+      } as FilterQuery<Organization>,
+      { fields: ['id'] },
+      { tenantId, organizationId },
+    )
+    if (!organization) {
+      throw configNotFound()
     }
   }
 

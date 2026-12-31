@@ -71,6 +71,7 @@ API/command/record/status/event/UI changes/guards = `umes`; app persistence = `m
 |---|---|---|
 | `architecture` | Find, scaffold a module starter, publish, or link an app module | `.ai/guides/module-tool.md`; find: `om-find-module`; new code loads `om-module-scaffold` |
 |`architecture`|Save this app as an app template, or create an app from one|`.ai/guides/template-tool.md`|
+|`architecture`|Set up/refresh CI, GitHub Actions, or security scanning|`om-setup-ci`|
 |`architecture`|Choose/explain module, UMES, package or eject|architecture + `om-help` for comparisons or unresolved choices|
 |`module-data`|Business slice or multi-seam domain/API/command fix|MUST load `om-module-scaffold` + its exact `.ai/skills/om-module-scaffold/references/business-one-shot-blueprints.md` key for slice units, not ownership; an ownership/capability outline adds `architecture`|
 |`spec-pr`|Spec/plan|Axis 3; phases+integration coverage (`integration-coverage`); no domain routes|
