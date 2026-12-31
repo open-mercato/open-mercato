@@ -1,18 +1,28 @@
+<<<<<<< HEAD
 import { after, NextResponse } from 'next/server'
+=======
+import { NextResponse } from 'next/server'
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { onboardingVerifySchema } from '@open-mercato/onboarding/modules/onboarding/data/validators'
+<<<<<<< HEAD
 import type { OnboardingRequest } from '@open-mercato/onboarding/modules/onboarding/data/entities'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { sendWorkspaceReadyEmail } from '@open-mercato/onboarding/modules/onboarding/lib/ready-email'
+=======
+import { screenOnboardingJurisdiction } from '@open-mercato/onboarding/modules/onboarding/lib/jurisdiction-screening'
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import {
   redirectToLogin,
   redirectToPreparing,
+  redirectToVerify,
   redirectWithStatus,
 } from '@open-mercato/onboarding/modules/onboarding/lib/verify-redirects'
 import { resolveVerifyRedirectBaseUrl } from '@open-mercato/onboarding/modules/onboarding/lib/verify-base-url'
+<<<<<<< HEAD
 import {
   resolveProvisioningIds,
   runDeferredProvisioning,
@@ -24,10 +34,11 @@ import { resolveConsentClientIp } from '@open-mercato/onboarding/modules/onboard
 import { runBestEffortProvisioningStep } from '@open-mercato/onboarding/modules/onboarding/lib/provisioning'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { resolveOnboardingVerifyTokenState } from '@open-mercato/onboarding/modules/onboarding/lib/verify-provisioning'
+import { runOnboardingIdentity } from '../../../lib/tenant-continuation'
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { createLogger } from '@open-mercato/shared/lib/logger'
-
-const logger = createLogger('onboarding').child({ component: 'verify' })
 
 export const metadata = {
   path: '/onboarding/onboarding/verify',
@@ -36,6 +47,7 @@ export const metadata = {
   },
 }
 
+<<<<<<< HEAD
 const ONBOARDING_PROCESSING_LOCK_MS = 15 * 60 * 1000
 const SEED_DEFAULTS_TIMEOUT_MS = 15_000
 
@@ -109,6 +121,13 @@ async function completeProvisionedRequest(args: {
 }
 
 export async function GET(req: Request) {
+=======
+export function GET(req: Request) {
+  return runOnboardingIdentity(() => handleGet(req))
+}
+
+async function handleGet(req: Request) {
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
   if (parseBooleanToken(process.env.SELF_SERVICE_ONBOARDING_ENABLED ?? '') !== true) {
     return NextResponse.json({ ok: false, error: 'Self-service onboarding is disabled.' }, { status: 404 })
   }
@@ -131,6 +150,7 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const em = (container.resolve('em') as EntityManager)
   const service = new OnboardingService(em)
   const request = await service.findByToken(parsed.data.token)
@@ -327,6 +347,34 @@ export async function GET(req: Request) {
     logger.error('Verification failed', { err: error })
     await service.resetProcessing(request)
     return redirectWithStatus(baseUrl, 'error')
+=======
+  const em = container.resolve('em') as EntityManager
+  const resolution = await resolveOnboardingVerifyTokenState(em, parsed.data.token)
+
+  switch (resolution.kind) {
+    case 'invalid':
+      return redirectWithStatus(baseUrl, 'invalid')
+    case 'preparing':
+      return redirectToPreparing(baseUrl, resolution.tenantId, resolution.requestId)
+    case 'login':
+      return redirectToLogin(baseUrl, resolution.tenantId)
+    case 'pending': {
+      const screening = await screenOnboardingJurisdiction({
+        email: resolution.request.email,
+        phase: 'verify',
+      })
+      if (!screening.allowed) {
+        return new NextResponse(screening.message, {
+          status: screening.status,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            ...screening.headers,
+          },
+        })
+      }
+      return redirectToVerify(baseUrl, parsed.data.token)
+    }
+>>>>>>> a7b03e28e8 (fix(onboarding): set password and confirm details on email verification (#13918) (#14251))
   }
 }
 
@@ -340,11 +388,11 @@ const onboardingVerifyQuerySchema = z.object({
 
 const onboardingVerifyDoc: OpenApiMethodDoc = {
   summary: 'Verify onboarding token',
-  description: 'Validates the onboarding token, provisions the tenant, seeds demo data, and redirects the user to the login screen.',
+  description: 'Validates the onboarding verification link token. Pending requests redirect to `/onboarding/verify` where the verified email owner confirms their details and chooses a password; already-provisioned or processing requests redirect to workspace preparation or tenant login.',
   tags: [onboardingTag],
   query: onboardingVerifyQuerySchema,
   responses: [
-    { status: 302, description: 'Redirect to onboarding UI or login' },
+    { status: 307, description: 'Redirect to onboarding verification confirmation, preparation, login, or status error' },
   ],
 }
 
