@@ -1,5 +1,6 @@
 import { ZodError } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { MfaChallenge, MfaVerificationState } from '../../data/entities'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { emitSecurityEvent } from '../../events'
@@ -165,6 +166,25 @@ function createServiceContext(
             item.deletedAt === query.deletedAt,
         ) ?? null
       }
+<<<<<<< HEAD
+=======
+      if ('signInAttemptId' in query) {
+        if (query.signInAttemptId === null) {
+          return [...challenges].reverse().find((item) =>
+            (item.signInAttemptId ?? null) === null
+            && (!('tenantId' in query) || item.tenantId === query.tenantId)
+            && item.userId === query.userId
+            && (!('principalType' in query) || item.principalType === query.principalType)
+            && (!('step' in query) || item.step === query.step)
+            && (!('verifiedAt' in query) || item.verifiedAt === query.verifiedAt)
+            && (!('expiresAt' in query) || item.expiresAt > ((query.expiresAt as { $gt: Date }).$gt)),
+          ) ?? null
+        }
+        return challenges.find((item) =>
+          item.signInAttemptId === query.signInAttemptId && item.tenantId === query.tenantId && item.userId === query.userId,
+        ) ?? null
+      }
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
       if ('id' in query && !('type' in query)) {
         return challenges.find(
           (item) =>
@@ -190,6 +210,8 @@ function createServiceContext(
 
   const mfaService = {
     verifyRecoveryCode: jest.fn(async () => true),
+    claimRecoveryCode: jest.fn(async () => true),
+    emitRecoveryCodeUsed: jest.fn(async () => undefined),
   }
 
   const mfaEnforcementService = {
@@ -681,8 +703,185 @@ describe('MfaVerificationService', () => {
     expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith({ type: 'customer_user', id: 'customer-1' }, 'AABBCCDDEE')
   })
 
+<<<<<<< HEAD
   test('markChallengeVerified is single-use', async () => {
     const { service } = createServiceContext()
+=======
+  test('verifyStaffRecoveryChallenge ends the challenge and locks verification state after maxAttempts failures', async () => {
+    const { service, mfaService, challenges, states } = createServiceContext({
+      ...defaultSecurityModuleConfig,
+      mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 3 },
+    })
+    const created = await service.createChallenge('user-1')
+    mfaService.claimRecoveryCode.mockResolvedValue(false)
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ab cd', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 2 })
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 1 })
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+
+    expect(challenges[0].attempts).toBe(3)
+    expect(challenges[0].expiresAt.getTime()).toBeLessThanOrEqual(Date.now())
+    expect(states[0].attempts).toBe(3)
+    expect(states[0].lockedUntil?.getTime()).toBeGreaterThan(Date.now())
+    expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
+      'security.mfa.verification_locked',
+      expect.objectContaining({ userId: 'user-1', principalType: 'user', tenantId: 'tenant-1' }),
+    )
+
+    mfaService.claimRecoveryCode.mockClear()
+    mfaService.claimRecoveryCode.mockResolvedValue(true)
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'gone' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+
+    const freshChallenge = await service.createChallenge('user-1')
+    const lockedUntilBefore = states[0].lockedUntil
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: freshChallenge.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'locked' })
+    expect(states[0].lockedUntil).toBe(lockedUntilBefore)
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+  })
+
+  test('verifyStaffRecoveryChallenge verifies once, resets failure state, and refuses replay', async () => {
+    const { service, mfaService, challenges, states } = createServiceContext({
+      ...defaultSecurityModuleConfig,
+      mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 5 },
+    })
+    const created = await service.createChallenge('user-1')
+    challenges[0].signInAttemptId = 'session-1'
+    mfaService.claimRecoveryCode.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 4 })
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'verified' })
+
+    expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
+    expect(challenges[0].methodType).toBe('recovery_code')
+    expect(states[0].attempts).toBe(0)
+    expect(states[0].lockedUntil).toBeNull()
+    expect(mfaService.emitRecoveryCodeUsed).toHaveBeenCalledWith({ type: 'user', id: 'user-1' })
+
+    mfaService.claimRecoveryCode.mockClear()
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'FEDCBA9876', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'gone' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+  })
+
+  test('verifyStaffRecoveryChallenge rejects concurrent contention and mismatched session binding before hashing', async () => {
+    const { service, em, mfaService, challenges } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+    challenges[0].signInAttemptId = 'session-1'
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'other-session',
+    })).resolves.toEqual({ status: 'gone' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+
+    em.execute.mockResolvedValueOnce([{ locked: false }])
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'locked' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+  })
+
+  test('verifyStaffRecoveryChallenge legacy fallback inspects only the latest challenge and never hops past a spent one', async () => {
+    const { service, mfaService, challenges } = createServiceContext()
+    await service.createChallenge('user-1')
+    await service.createChallenge('user-1')
+    challenges[1].verifiedAt = new Date()
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'gone' })
+
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+    expect(challenges[0].verifiedAt).toBeNull()
+  })
+
+  test('verifyStaffRecoveryChallenge preserves committed verification and lockout when post-commit event emission fails', async () => {
+    const reportError = jest.fn()
+    const telemetrySpy = jest.spyOn(telemetryRuntime, 'getTelemetryRuntime').mockReturnValue({
+      reportError,
+    } as never)
+    try {
+      const { service, mfaService } = createServiceContext({
+        ...defaultSecurityModuleConfig,
+        mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 1 },
+      })
+      const verifiedChallenge = await service.createChallenge('user-1')
+      const recoveryEventError = new Error('event bus down')
+      const verifiedEventError = new Error('verified event bus down')
+      mfaService.claimRecoveryCode.mockResolvedValueOnce(true)
+      mfaService.emitRecoveryCodeUsed.mockRejectedValueOnce(recoveryEventError)
+      mockedEmitSecurityEvent.mockRejectedValueOnce(verifiedEventError)
+
+      await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+        challengeId: verifiedChallenge.challengeId,
+        tenantId: 'tenant-1',
+      })).resolves.toEqual({ status: 'verified' })
+
+      expect(reportError).toHaveBeenCalledWith(recoveryEventError, {
+        module: 'security',
+        code: 'security.mfa_recovery_used_event_failed',
+      })
+      expect(reportError).toHaveBeenCalledWith(verifiedEventError, {
+        module: 'security',
+        code: 'security.mfa_verified_event_failed',
+      })
+
+      const lockedChallenge = await service.createChallenge('user-1')
+      const lockEventError = new Error('lock event failed')
+      mfaService.claimRecoveryCode.mockResolvedValueOnce(false)
+      mockedEmitSecurityEvent.mockRejectedValueOnce(lockEventError)
+
+      await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+        challengeId: lockedChallenge.challengeId,
+        tenantId: 'tenant-1',
+      })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+
+      expect(reportError).toHaveBeenCalledWith(lockEventError, {
+        module: 'security',
+        code: 'security.mfa_verification_locked_event_failed',
+      })
+    } finally {
+      telemetrySpy.mockRestore()
+    }
+  })
+
+  test('markChallengeVerified is single-use and rejects expired challenges', async () => {
+    const { service, challenges } = createServiceContext()
+>>>>>>> fd4f14c984 (fix(security): normalize staff recovery codes once and cap failed attempts (#14526))
     const created = await service.createChallenge('user-1')
 
     await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(true)
