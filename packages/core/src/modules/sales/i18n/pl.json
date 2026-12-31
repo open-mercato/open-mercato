@@ -1347,6 +1347,7 @@
   "sales.quotes.accept.adminEmail.heading": "Oferta {quoteNumber} zaakceptowana",
   "sales.quotes.accept.adminEmail.preview": "Oferta {quoteNumber} zaakceptowana",
   "sales.quotes.accept.adminSubject": "Oferta {quoteNumber} zaakceptowana → Zamówienie {orderNumber}",
+  "sales.quotes.accept.changed": "Ta oferta została zaktualizowana od momentu jej otwarcia. Odśwież stronę, aby zapoznać się z aktualnymi warunkami przed jej zaakceptowaniem.",
   "sales.quotes.accept.expired": "Ta oferta wygasła.",
   "sales.quotes.accept.failed": "Nie udało się zaakceptować oferty.",
   "sales.quotes.accept.forbidden": "Akceptacja oferty z innej witryny jest niedozwolona.",
@@ -1391,6 +1392,11 @@
   "sales.quotes.public.pageTitle": "Oferta",
   "sales.quotes.public.perReferenceUnit": "za 1 {{unit}}",
   "sales.quotes.public.qty": "Ilość: {{quantity}}",
+<<<<<<< HEAD
+=======
+  "sales.quotes.public.recurrenceStarted": "Data rozpoczęcia rozliczeń minęła, więc tej oferty nie można już zaakceptować.",
+  "sales.quotes.public.reloadButton": "Odśwież ofertę",
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   "sales.quotes.public.subtotalGross": "Suma częściowa (brutto)",
   "sales.quotes.public.tax": "Podatek",
   "sales.quotes.public.total": "Suma",

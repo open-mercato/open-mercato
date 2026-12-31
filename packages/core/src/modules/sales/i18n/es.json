@@ -1347,6 +1347,7 @@
   "sales.quotes.accept.adminEmail.heading": "Cotización {quoteNumber} aceptada",
   "sales.quotes.accept.adminEmail.preview": "Cotización {quoteNumber} aceptada",
   "sales.quotes.accept.adminSubject": "Cotización {quoteNumber} aceptada → Pedido {orderNumber}",
+  "sales.quotes.accept.changed": "Esta cotización se ha actualizado desde que la abriste. Recarga la página para revisar los términos más recientes antes de aceptarla.",
   "sales.quotes.accept.expired": "Esta cotización ha expirado.",
   "sales.quotes.accept.failed": "No se pudo aceptar la cotización.",
   "sales.quotes.accept.forbidden": "No se permite aceptar cotizaciones desde sitios externos.",
@@ -1391,6 +1392,11 @@
   "sales.quotes.public.pageTitle": "Cotización",
   "sales.quotes.public.perReferenceUnit": "por 1 {{unit}}",
   "sales.quotes.public.qty": "Cant.: {{quantity}}",
+<<<<<<< HEAD
+=======
+  "sales.quotes.public.recurrenceStarted": "La fecha de inicio de la facturación ya pasó, por lo que ya no se puede aceptar este presupuesto.",
+  "sales.quotes.public.reloadButton": "Recargar cotización",
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   "sales.quotes.public.subtotalGross": "Subtotal (bruto)",
   "sales.quotes.public.tax": "Impuesto",
   "sales.quotes.public.total": "Total",

@@ -1347,6 +1347,7 @@
   "sales.quotes.accept.adminEmail.heading": "Quote {quoteNumber} accepted",
   "sales.quotes.accept.adminEmail.preview": "Quote {quoteNumber} accepted",
   "sales.quotes.accept.adminSubject": "Quote {quoteNumber} accepted → Order {orderNumber}",
+  "sales.quotes.accept.changed": "This quote has been updated since you opened it. Please reload the page to review the latest terms before accepting.",
   "sales.quotes.accept.expired": "This quote has expired.",
   "sales.quotes.accept.failed": "Failed to accept quote.",
   "sales.quotes.accept.forbidden": "Cross-site quote acceptance is not allowed.",
@@ -1391,6 +1392,11 @@
   "sales.quotes.public.pageTitle": "Quote",
   "sales.quotes.public.perReferenceUnit": "per 1 {{unit}}",
   "sales.quotes.public.qty": "Qty: {{quantity}}",
+<<<<<<< HEAD
+=======
+  "sales.quotes.public.recurrenceStarted": "The billing start date has passed, so this quote can no longer be accepted.",
+  "sales.quotes.public.reloadButton": "Reload quote",
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   "sales.quotes.public.subtotalGross": "Subtotal (gross)",
   "sales.quotes.public.tax": "Tax",
   "sales.quotes.public.total": "Total",
