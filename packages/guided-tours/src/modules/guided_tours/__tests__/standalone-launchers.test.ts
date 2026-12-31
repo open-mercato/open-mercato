@@ -7,6 +7,7 @@ import {
   installStandaloneLaunchers,
   resetGuidedTourAutoStartForTests,
   startGuidedTour,
+  urlWithoutTourParam,
   type LauncherOptions,
 } from '../runtime/standalone/launchers'
 
@@ -161,5 +162,26 @@ describe('standalone launchers', () => {
     startGuidedTour('workflows.first-run')
     await flush()
     expect(options.start).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('urlWithoutTourParam', () => {
+  const originalEnv = { ...process.env }
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+  })
+
+  it('strips the tour query param and basePath so Next router.replace does not double-prefix', () => {
+    process.env.NEXT_PUBLIC_OM_BASE_PATH = '/app'
+    window.history.replaceState(null, '', '/app/backend/users?tour=demo&page=2#top')
+    expect(urlWithoutTourParam(window)).toBe('/backend/users?page=2#top')
+  })
+
+  it('leaves paths untouched when no basePath is configured', () => {
+    delete process.env.NEXT_PUBLIC_OM_BASE_PATH
+    delete process.env.OM_BASE_PATH
+    window.history.replaceState(null, '', '/backend/users?tour=demo')
+    expect(urlWithoutTourParam(window)).toBe('/backend/users')
   })
 })

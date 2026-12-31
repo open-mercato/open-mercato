@@ -112,6 +112,7 @@ async function setupRequestScopeMocks() {
     orgId: '11111111-1111-4111-8111-111111111111',
   })
   ;(resolveOrganizationScopeForRequest as jest.Mock).mockResolvedValue({
+    tenantId: '00000000-0000-4000-8000-000000000000',
     selectedId: '11111111-1111-4111-8111-111111111111',
     filterIds: ['11111111-1111-4111-8111-111111111111'],
     allowedIds: ['11111111-1111-4111-8111-111111111111'],

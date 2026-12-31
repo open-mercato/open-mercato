@@ -19,10 +19,17 @@ const STORED = 0
 const DEFLATED = 8
 const PACKAGE_RELATIONSHIPS_PATH = '_rels/.rels'
 const OFFICE_DOCUMENT_RELATIONSHIP = /\/officeDocument$/
-const RELATIONSHIP_TAG = /<(?:[\w.-]+:)?Relationship\b((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>/g
-const SHEET_TAG = /<(?:[\w.-]+:)?sheet\b((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>/g
-const XML_ENTITY = /&(?:#(\d+)|#x([0-9a-fA-F]+)|(amp|lt|gt|quot|apos));/g
+const WORKSHEET_RELATIONSHIP = /\/worksheet$/
+const CELL_REFERENCE_PATTERN = /^([A-Za-z]{1,3})\d+$/
+const MAX_XLSX_COLUMNS = 16_384
+const XML_ENTITY = /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(amp|lt|gt|quot|apos));/g
 const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+
+type XmlTagEvent = {
+  kind: 'open' | 'close'
+  localName: string
+  rawAttributes: string
+}
 
 type ArchiveEntry = {
   flags: number
@@ -221,6 +228,87 @@ function readEntryText(archive: Buffer, name: string, maxBytes: number): string 
   return compressed.toString('utf8')
 }
 
+function isXmlWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13
+}
+
+function extractLocalTagName(tagName: string): string {
+  const colonIndex = tagName.indexOf(':')
+  return colonIndex === -1 ? tagName : tagName.slice(colonIndex + 1)
+}
+
+function forEachXmlTag(xml: string, visitor: (event: XmlTagEvent) => boolean | void): void {
+  let cursor = 0
+  const length = xml.length
+  while (cursor < length) {
+    const openIndex = xml.indexOf('<', cursor)
+    if (openIndex === -1) return
+    cursor = openIndex
+    const nextCode = cursor + 1 < length ? xml.charCodeAt(cursor + 1) : -1
+    if (nextCode === -1) return
+
+    if (nextCode === 33) {
+      if (xml.startsWith('<!--', cursor)) {
+        const end = xml.indexOf('-->', cursor + 4)
+        if (end === -1) return
+        cursor = end + 3
+        continue
+      }
+      if (xml.startsWith('<![CDATA[', cursor)) {
+        const end = xml.indexOf(']]>', cursor + 9)
+        if (end === -1) return
+        cursor = end + 3
+        continue
+      }
+      const end = xml.indexOf('>', cursor + 2)
+      if (end === -1) return
+      cursor = end + 1
+      continue
+    }
+
+    if (nextCode === 63) {
+      const end = xml.indexOf('?>', cursor + 2)
+      if (end === -1) return
+      cursor = end + 2
+      continue
+    }
+
+    if (nextCode === 47) {
+      const end = xml.indexOf('>', cursor + 2)
+      if (end === -1) return
+      const tagName = xml.slice(cursor + 2, end).trim()
+      if (visitor({ kind: 'close', localName: extractLocalTagName(tagName), rawAttributes: '' }) === false) return
+      cursor = end + 1
+      continue
+    }
+
+    let tagEnd = cursor + 1
+    let quoteCode = 0
+    while (tagEnd < length) {
+      const charCode = xml.charCodeAt(tagEnd)
+      if (quoteCode !== 0) {
+        if (charCode === quoteCode) quoteCode = 0
+      } else if (charCode === 34 || charCode === 39) {
+        quoteCode = charCode
+      } else if (charCode === 62) {
+        break
+      }
+      tagEnd += 1
+    }
+    if (tagEnd >= length) return
+
+    const selfClosing = xml.charCodeAt(tagEnd - 1) === 47
+    const tagContent = xml.slice(cursor + 1, selfClosing ? tagEnd - 1 : tagEnd)
+    let nameEnd = 0
+    while (nameEnd < tagContent.length && !isXmlWhitespace(tagContent.charCodeAt(nameEnd))) nameEnd += 1
+    const localName = extractLocalTagName(tagContent.slice(0, nameEnd))
+    const rawAttributes = nameEnd < tagContent.length ? tagContent.slice(nameEnd + 1) : ''
+    if (visitor({ kind: 'open', localName, rawAttributes }) === false) return
+    if (selfClosing && visitor({ kind: 'close', localName, rawAttributes: '' }) === false) return
+    cursor = tagEnd + 1
+  }
+}
+
 function decodeXmlText(value: string): string {
   return value.replace(XML_ENTITY, (match, decimal?: string, hex?: string, named?: string) => {
     if (named) return NAMED_ENTITIES[named]
@@ -238,6 +326,59 @@ function readAttributes(source: string): Map<string, string> {
   return attributes
 }
 
+function forEachLooseXmlAttribute(source: string, visitor: (name: string, value: string) => void): void {
+  let cursor = 0
+  const length = source.length
+  while (cursor < length) {
+    while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
+    if (cursor >= length) break
+    const nameStart = cursor
+    while (cursor < length && source.charCodeAt(cursor) !== 61 && !isXmlWhitespace(source.charCodeAt(cursor))) {
+      cursor += 1
+    }
+    const name = source.slice(nameStart, cursor)
+    if (!name) break
+    while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
+    if (cursor >= length || source.charCodeAt(cursor) !== 61) {
+      visitor(name, '')
+      continue
+    }
+    cursor += 1
+    while (cursor < length && isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
+    if (cursor >= length) break
+    const quoteCode = source.charCodeAt(cursor)
+    let rawValue: string
+    if (quoteCode === 34 || quoteCode === 39) {
+      cursor += 1
+      const valueStart = cursor
+      while (cursor < length && source.charCodeAt(cursor) !== quoteCode) cursor += 1
+      rawValue = source.slice(valueStart, cursor)
+      cursor += 1
+    } else {
+      const valueStart = cursor
+      while (cursor < length && !isXmlWhitespace(source.charCodeAt(cursor))) cursor += 1
+      rawValue = source.slice(valueStart, cursor)
+    }
+    visitor(name, decodeXmlText(rawValue))
+  }
+}
+
+function parseLooseXmlAttributes(source: string): Map<string, string> {
+  const attributes = new Map<string, string>()
+  forEachLooseXmlAttribute(source, (name, value) => {
+    attributes.set(name, value)
+  })
+  return attributes
+}
+
+function readCellRefAttribute(source: string): string | undefined {
+  let cellRef: string | undefined
+  forEachLooseXmlAttribute(source, (name, value) => {
+    if (name === 'r') cellRef = value
+  })
+  return cellRef
+}
+
 function readRelationshipId(attributes: Map<string, string>): string {
   const explicit = attributes.get('r:id') ?? attributes.get('R:id')
   if (explicit !== undefined) return explicit
@@ -247,15 +388,35 @@ function readRelationshipId(attributes: Map<string, string>): string {
   return ''
 }
 
+function resolveRelativeArchivePath(baseDirectory: string, target: string): string {
+  if (target.startsWith('/')) return target.slice(1)
+  const resolvedSegments = baseDirectory.split('/').filter(Boolean)
+  for (const segment of target.split('/').filter(Boolean)) {
+    if (segment === '..') {
+      resolvedSegments.pop()
+    } else if (segment !== '.') {
+      resolvedSegments.push(segment)
+    }
+  }
+  return resolvedSegments.join('/')
+}
+
 function resolveWorkbookPath(archive: Buffer, maxBytes: number): string {
   const relationships = readEntryText(archive, PACKAGE_RELATIONSHIPS_PATH, maxBytes)
   if (relationships === null) throw new Error('[internal] spreadsheet archive has no package relationships')
-  for (const [, source] of relationships.matchAll(RELATIONSHIP_TAG)) {
-    const attributes = readAttributes(source)
+  let workbookPath: string | null = null
+  forEachXmlTag(relationships, ({ kind, localName, rawAttributes }) => {
+    if (kind !== 'open' || localName !== 'Relationship') return true
+    const attributes = readAttributes(rawAttributes)
     const type = attributes.get('Type')
     const target = attributes.get('Target')
-    if (type && target && OFFICE_DOCUMENT_RELATIONSHIP.test(type)) return target.replace(/^\/+/, '')
-  }
+    if (type && target && OFFICE_DOCUMENT_RELATIONSHIP.test(type)) {
+      workbookPath = target.replace(/^\/+/, '')
+      return false
+    }
+    return true
+  })
+  if (workbookPath !== null) return workbookPath
   throw new Error('[internal] spreadsheet archive has no workbook relationship')
 }
 
@@ -273,10 +434,182 @@ export function readXlsxSheetNames(archive: Buffer, maxBytes: number): string[] 
   const workbook = readEntryText(archive, workbookPath, maxBytes)
   if (workbook === null) throw new Error('[internal] spreadsheet archive has no workbook part')
   const names: string[] = []
-  for (const [, source] of workbook.matchAll(SHEET_TAG)) {
-    const attributes = readAttributes(source)
-    const name = attributes.get('name') ?? ''
-    if (name && readRelationshipId(attributes)) names.push(name)
-  }
+  let depth = 0
+  let inSheets = false
+  forEachXmlTag(workbook, ({ kind, localName, rawAttributes }) => {
+    if (kind === 'open') {
+      depth += 1
+      if (depth === 2 && localName === 'sheets') {
+        inSheets = true
+      } else if (depth === 3 && inSheets && localName === 'sheet') {
+        const attributes = readAttributes(rawAttributes)
+        const name = attributes.get('name') ?? ''
+        if (name && readRelationshipId(attributes)) names.push(name)
+      }
+      return true
+    }
+    if (depth === 2 && localName === 'sheets') inSheets = false
+    depth = Math.max(0, depth - 1)
+    return true
+  })
   return names
+}
+
+function resolveCellColumnIndex(cellRef: string): number {
+  const match = CELL_REFERENCE_PATTERN.exec(cellRef)
+  if (!match) return MAX_XLSX_COLUMNS - 1
+  const letters = match[1]
+  let column = 0
+  for (let index = 0; index < letters.length; index += 1) {
+    const code = letters.charCodeAt(index)
+    column = column * 26 + (code >= 97 ? code - 96 : code - 64)
+  }
+  column -= 1
+  if (column < 0 || column >= MAX_XLSX_COLUMNS) return MAX_XLSX_COLUMNS - 1
+  return column
+}
+
+function resolveHucreWorkbookPath(archive: Buffer, maxBytes: number): string | null {
+  const relationships = readEntryText(archive, PACKAGE_RELATIONSHIPS_PATH, maxBytes)
+  if (relationships === null) return null
+  let workbookPath: string | null = null
+  let depth = 0
+  forEachXmlTag(relationships, ({ kind, localName, rawAttributes }) => {
+    if (kind === 'open') {
+      depth += 1
+      if (depth === 2 && localName === 'Relationship') {
+        const attributes = parseLooseXmlAttributes(rawAttributes)
+        const id = attributes.get('Id') ?? ''
+        const type = attributes.get('Type') ?? ''
+        const target = attributes.get('Target') ?? ''
+        if (id && type && target && OFFICE_DOCUMENT_RELATIONSHIP.test(type)) {
+          workbookPath = target.startsWith('/') ? target.slice(1) : target
+          return false
+        }
+      }
+      return true
+    }
+    depth = Math.max(0, depth - 1)
+    return true
+  })
+  return workbookPath
+}
+
+export function resolveXlsxWorksheetPaths(archive: Buffer, maxBytes: number): Array<string | null> {
+  const workbookPath = resolveHucreWorkbookPath(archive, maxBytes)
+  if (workbookPath === null) return []
+  const workbook = readEntryText(archive, workbookPath, maxBytes)
+  if (workbook === null) return []
+
+  const sheetRelIds: string[] = []
+  let depth = 0
+  let inSheets = false
+  forEachXmlTag(workbook, ({ kind, localName, rawAttributes }) => {
+    if (kind === 'open') {
+      depth += 1
+      if (depth === 2 && localName === 'sheets') {
+        inSheets = true
+      } else if (depth === 3 && inSheets && localName === 'sheet') {
+        const attributes = parseLooseXmlAttributes(rawAttributes)
+        const name = attributes.get('name') ?? ''
+        const relId = readRelationshipId(attributes)
+        if (name && relId) sheetRelIds.push(relId)
+      }
+      return true
+    }
+    if (depth === 2 && localName === 'sheets') inSheets = false
+    depth = Math.max(0, depth - 1)
+    return true
+  })
+
+  const lastSlash = workbookPath.lastIndexOf('/')
+  const workbookDir = lastSlash === -1 ? '' : workbookPath.slice(0, lastSlash)
+  const workbookFile = lastSlash === -1 ? workbookPath : workbookPath.slice(lastSlash + 1)
+  const workbookRelsPath = workbookDir ? `${workbookDir}/_rels/${workbookFile}.rels` : `_rels/${workbookFile}.rels`
+  const workbookRels = readEntryText(archive, workbookRelsPath, maxBytes)
+  const worksheetByRelId = new Map<string, string>()
+
+  if (workbookRels !== null) {
+    let relsDepth = 0
+    forEachXmlTag(workbookRels, ({ kind, localName, rawAttributes }) => {
+      if (kind === 'open') {
+        relsDepth += 1
+        if (relsDepth === 2 && localName === 'Relationship') {
+          const attributes = parseLooseXmlAttributes(rawAttributes)
+          const id = attributes.get('Id') ?? ''
+          const type = attributes.get('Type') ?? ''
+          const target = attributes.get('Target') ?? ''
+          if (id && type && target && WORKSHEET_RELATIONSHIP.test(type)) {
+            worksheetByRelId.set(id, resolveRelativeArchivePath(workbookDir, target))
+          }
+        }
+        return true
+      }
+      relsDepth = Math.max(0, relsDepth - 1)
+      return true
+    })
+  }
+
+  return sheetRelIds.map((relId) => worksheetByRelId.get(relId) ?? null)
+}
+
+export function countXlsxWorksheetRowLimit(worksheetXml: string, remainingCells: number): number | undefined {
+  const budget = Math.max(0, Math.floor(remainingCells))
+  let inSheetData = false
+  let inRow = false
+  let maxColumn = -1
+  let implicitColumn = 0
+  let scannedCells = 0
+  let rowsWithinBudget = 0
+  let rowLimit: number | undefined
+
+  forEachXmlTag(worksheetXml, ({ kind, localName, rawAttributes }) => {
+    if (kind === 'open') {
+      if (localName === 'sheetData') {
+        inSheetData = true
+      } else if (localName === 'row' && inSheetData) {
+        inRow = true
+        maxColumn = -1
+        implicitColumn = 0
+      } else if (localName === 'c' && inRow) {
+        const cellRef = readCellRefAttribute(rawAttributes)
+        if (cellRef) {
+          const column = resolveCellColumnIndex(cellRef)
+          if (column > maxColumn) maxColumn = column
+          implicitColumn = column + 1
+        } else {
+          if (implicitColumn > maxColumn) maxColumn = implicitColumn
+          implicitColumn += 1
+        }
+      }
+      return true
+    }
+
+    if (localName === 'sheetData') {
+      inSheetData = false
+    } else if (localName === 'row' && inRow) {
+      inRow = false
+      const rowWidth = maxColumn >= 0 ? maxColumn + 1 : 0
+      if (scannedCells + rowWidth > budget) {
+        rowLimit = rowsWithinBudget + 1
+        return false
+      }
+      scannedCells += rowWidth
+      rowsWithinBudget += 1
+    }
+    return true
+  })
+
+  return rowLimit
+}
+
+export function resolveXlsxSheetRowLimit(
+  archive: Buffer,
+  worksheetPath: string,
+  remainingCells: number,
+  maxBytes: number,
+): number | undefined {
+  const worksheetXml = readEntryText(archive, worksheetPath, maxBytes)
+  if (worksheetXml === null) return undefined
+  return countXlsxWorksheetRowLimit(worksheetXml, remainingCells)
 }

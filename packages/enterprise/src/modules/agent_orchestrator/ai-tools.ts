@@ -17,6 +17,10 @@ import {
 } from './lib/runtime/errors'
 import { agentResultPayload } from './lib/runtime/agentResultPayload'
 import { webSearchTool, webFetchTool } from './lib/webSearch/tools'
+import {
+  authorInspectCatalogTool,
+  authorProposeDraftTool,
+} from './lib/authoring/authoringTools'
 
 /** Tool id of the skill progressive-disclosure helper. */
 export const LOAD_SKILL_TOOL_ID = 'agent_orchestrator.load_skill'
@@ -281,6 +285,8 @@ export const aiTools: AiToolDefinition[] = [
   runSkillScriptTool,
   webSearchTool,
   webFetchTool,
+  authorInspectCatalogTool,
+  authorProposeDraftTool,
 ]
 
 export default aiTools

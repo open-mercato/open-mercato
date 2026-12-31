@@ -474,25 +474,104 @@ describe('POST /api/customer_accounts/admin/users/[id]/change-email', () => {
       mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
       mockEmFindOne.mockResolvedValue(foreignUser)
       mockUserHasAllFeatures.mockImplementation(async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
-        scope.organizationId === orgId,
+        scope.organizationId === null || scope.organizationId === orgId,
       )
 
       const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
 
       expect(res.status).toBe(403)
+      expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith(
+        adminId,
+        ['customer_accounts.manage'],
+        { tenantId, organizationId: foreignOrgId },
+      )
       expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
       expect(mockChangeEmail).not.toHaveBeenCalled()
       expect(mockEmit).not.toHaveBeenCalled()
       expect(mockSendEmail).not.toHaveBeenCalled()
     })
 
-    it('returns 403 before looking up the user when the organization selection was rejected', async () => {
+    it('returns 422 without expiring cookie before looking up the user when the organization selection was rejected', async () => {
       mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([orgId]), selectionRejected: true })
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(422)
+      expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+      expect(res.headers.get('set-cookie')).toBeNull()
+      expect(mockEmFindOne).not.toHaveBeenCalled()
+      expect(mockChangeEmail).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 before looking up the user when the organization scope is explicitly empty', async () => {
+      mockResolveOrganizationScope.mockResolvedValue(organizationScope([]))
 
       const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
 
       expect(res.status).toBe(403)
       expect(mockEmFindOne).not.toHaveBeenCalled()
+      expect(mockChangeEmail).not.toHaveBeenCalled()
+    })
+
+    it('succeeds when auth.orgId is null (e.g. superadmin under All organizations) and caller is authorized in target org', async () => {
+      mockGetAuth.mockResolvedValue({ sub: adminId, tenantId, orgId: null, isSuperAdmin: true })
+      mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
+      mockEmFindOne.mockResolvedValue(foreignUser)
+      mockChangeEmail.mockResolvedValueOnce({
+        user: { id: userId, tenantId, organizationId: foreignOrgId },
+        previousEmail: 'old@example.com',
+        newEmail: 'new@example.com',
+        verificationToken: 'raw-verify-token-123',
+        updatedAt: new Date('2026-06-02T12:00:00.000Z'),
+      })
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(200)
+      expect(mockChangeEmail).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows changing email when manage is granted only in the selected non-home organization', async () => {
+      mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+      mockEmFindOne.mockResolvedValue(foreignUser)
+      mockUserHasAllFeatures.mockImplementation(
+        async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+          scope.organizationId === foreignOrgId,
+      )
+      mockChangeEmail.mockResolvedValueOnce({
+        user: { id: userId, tenantId, organizationId: foreignOrgId },
+        previousEmail: 'old@example.com',
+        newEmail: 'new@example.com',
+        verificationToken: 'raw-verify-token-123',
+        updatedAt: new Date('2026-06-02T12:00:00.000Z'),
+      })
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(200)
+      expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(
+        adminId,
+        expect.anything(),
+        expect.objectContaining({ organizationId: orgId }),
+      )
+    })
+
+    it('returns 403 for a home-org user under All organizations when manage is only granted in another organization', async () => {
+      mockResolveOrganizationScope.mockResolvedValue({
+        selectedId: null,
+        filterIds: [orgId, foreignOrgId],
+        allowedIds: [orgId, foreignOrgId],
+        tenantId,
+      })
+      mockUserHasAllFeatures.mockImplementation(
+        async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+          scope.organizationId === null || scope.organizationId === foreignOrgId,
+      )
+
+      const res = await POST(makeRequest({ email: 'new@example.com' }), { params: { id: userId } })
+
+      expect(res.status).toBe(403)
+      expect(mockRunRouteMutationGuards).not.toHaveBeenCalled()
       expect(mockChangeEmail).not.toHaveBeenCalled()
     })
   })

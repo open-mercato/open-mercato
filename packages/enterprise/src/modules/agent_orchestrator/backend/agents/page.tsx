@@ -16,7 +16,6 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
-import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import {
@@ -35,6 +34,9 @@ import { AGENT_TYPE_UNDECLARED, collectAgentTagOptions, filterAgentRows, orderBy
 import { agentSpendFromMetrics, sumSpendByCurrency, type AgentSpendRow } from './agentSpend'
 import type { AgentType } from '../../data/validators'
 import { IllustratedEmptyState } from '../../components/IllustratedEmptyState'
+import { NewAgentButton } from '../../components/authoring/NewAgentButton'
+import { SourceBadge } from '../../components/authoring/SourceBadge'
+import { useAuthorAgentDefinitions } from '../../components/authoring/useAuthorAgentDefinitions'
 
 const AGENT_TYPE_VALUES: readonly AgentType[] = ['researcher', 'decision_maker', 'action']
 
@@ -99,6 +101,7 @@ export default function AgentsRegistryPage() {
   const [search, setSearch] = useUrlSearchState()
   const [filterValues, setFilterValues] = React.useState<FilterValues>({})
   const previewUi = isAgentPreviewUiEnabled()
+  const { canAuthor, hasSingleOrg, definitions, definitionsByAgentId } = useAuthorAgentDefinitions(scopeVersion)
   const codeOnly = t(
     'agent_orchestrator.agents.actions.codeOnly',
     'Agents are defined by definition files in the repository — that file is the single source of truth for an agent, and adding one means adding a definition to the codebase. Creating, duplicating and disabling agents from the UI is planned for the next version of Agent Orchestrator.',
@@ -187,7 +190,15 @@ export default function AgentsRegistryPage() {
               icon={agentAvatarIcon(agent.icon, agent.resultKind)}
             />
             <div className="min-w-0">
-              <div className="truncate text-sm font-medium text-foreground">{agent.label || agent.id}</div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="truncate text-sm font-medium text-foreground">{agent.label || agent.id}</div>
+                <SourceBadge
+                  source={agent.source}
+                  version={agent.version}
+                  stale={agent.stale}
+                  definitionSummary={definitionsByAgentId.get(agent.id) ?? null}
+                />
+              </div>
               {agent.description ? (
                 <div className="truncate text-xs text-muted-foreground" title={agent.description}>{agent.description}</div>
               ) : (
@@ -317,7 +328,7 @@ export default function AgentsRegistryPage() {
         </StatusBadge>
       ),
     },
-  ], [t])
+  ], [t, locale, definitionsByAgentId])
 
   const tagOptions = React.useMemo(() => collectAgentTagOptions(rows), [rows])
 
@@ -387,9 +398,44 @@ export default function AgentsRegistryPage() {
     },
   ], [t, tagOptions])
 
+  const mergedRows = React.useMemo<AgentRow[]>(() => {
+    if (!canAuthor || definitions.length === 0) return rows
+    const existingIds = new Set(rows.map((r) => r.id))
+    const extra: AgentRow[] = definitions
+      .filter((def) => !existingIds.has(def.agentId))
+      .map((def) => ({
+        id: def.agentId,
+        label: def.label,
+        description: def.description,
+        resultKind: def.resultKind,
+        agentType: def.agentType,
+        allowedActions: null,
+        runtime: 'native',
+        externalRunner: null,
+        source: 'ui',
+        version: def.publishedVersion ?? def.draftVersion ?? 1,
+        icon: null,
+        tags: [],
+        tools: [],
+        skills: [],
+        requiredFeatures: [],
+        invocable: false,
+        autonomy: def.resultKind === 'research' ? 'auto' : 'review',
+        runs: 0,
+        evalPass: null,
+        overrideRate: null,
+        costPerRun: null,
+        ...agentSpendFromMetrics(null),
+        currency: null,
+        avgLatencyMs: null,
+        status: 'new',
+      }))
+    return [...extra, ...rows]
+  }, [rows, canAuthor, definitions])
+
   const filteredRows = React.useMemo(
-    () => filterAgentRows(rows, search, filterValues),
-    [rows, search, filterValues],
+    () => filterAgentRows(mergedRows, search, filterValues),
+    [mergedRows, search, filterValues],
   )
 
   if (isLoading) {
@@ -439,24 +485,15 @@ export default function AgentsRegistryPage() {
               <ProposeOnlyNotice />
             </div>
           </div>
-          {previewUi ? (
-            <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2">
+            {previewUi ? (
               <Button variant="outline" size="sm">
                 <Download className="mr-2 size-4" />
                 {t('agent_orchestrator.agents.actions.export', 'Export')}
               </Button>
-              {/* Disabled, not clickable-then-apologetic: there is no create
-                  path to reach. The span carries the tooltip because a disabled
-                  button receives no pointer events. */}
-              <SimpleTooltip content={codeOnly} side="bottom">
-                <span className="inline-flex">
-                  <Button size="sm" disabled>
-                    {t('agent_orchestrator.agents.actions.newAgent', 'New agent')}
-                  </Button>
-                </span>
-              </SimpleTooltip>
-            </div>
-          ) : null}
+            ) : null}
+            <NewAgentButton canAuthor={canAuthor} hasSingleOrg={hasSingleOrg} />
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -503,7 +540,7 @@ export default function AgentsRegistryPage() {
           </StatCard>
         </div>
 
-        {rows.length === 0 ? (
+        {mergedRows.length === 0 ? (
           <IllustratedEmptyState
             title={t('agent_orchestrator.agents.list.empty')}
             description={t('agent_orchestrator.agents.list.emptyDescription')}
@@ -539,21 +576,50 @@ export default function AgentsRegistryPage() {
             columnChooser={{ auto: true }}
             stickyActionsColumn
             perspective={{ tableId: 'agent_orchestrator.agents.list', align: 'right' }}
-            onRowClick={(row) => router.push(`/backend/agents/${encodeURIComponent(row.id)}`)}
-            rowActions={(row) => (
-              <RowActions
-                items={[
-                  { id: 'view', label: t('agent_orchestrator.agents.list.actions.view', 'View'), onSelect: () => router.push(`/backend/agents/${encodeURIComponent(row.id)}`) },
-                  { id: 'playground', label: t('agent_orchestrator.agents.list.openPlayground', 'Open in playground'), onSelect: () => router.push(`/backend/playground?agent=${encodeURIComponent(row.id)}`) },
-                  ...(previewUi
-                    ? [
-                        { id: 'duplicate', label: t('agent_orchestrator.agents.list.actions.duplicate', 'Duplicate'), onSelect: () => flash(codeOnly, 'info') },
-                        { id: 'disable', label: t('agent_orchestrator.agents.list.actions.disable', 'Disable'), destructive: true, onSelect: () => flash(codeOnly, 'info') },
-                      ]
-                    : []),
-                ]}
-              />
-            )}
+            onRowClick={(row) => {
+              const def = definitionsByAgentId.get(row.id)
+              if (def && (def.status === 'draft' || def.status === 'archived')) {
+                router.push(`/backend/agents/${encodeURIComponent(row.id)}/edit`)
+              } else {
+                router.push(`/backend/agents/${encodeURIComponent(row.id)}`)
+              }
+            }}
+            rowActions={(row) => {
+              const def = definitionsByAgentId.get(row.id)
+              const isDraftOnlyOrArchived = Boolean(def && (def.status === 'draft' || def.status === 'archived'))
+              return (
+                <RowActions
+                  items={[
+                    ...(!isDraftOnlyOrArchived
+                      ? [
+                          { id: 'view', label: t('agent_orchestrator.agents.list.actions.view', 'View'), onSelect: () => router.push(`/backend/agents/${encodeURIComponent(row.id)}`) },
+                          { id: 'playground', label: t('agent_orchestrator.agents.list.openPlayground', 'Open in playground'), onSelect: () => router.push(`/backend/playground?agent=${encodeURIComponent(row.id)}`) },
+                        ]
+                      : []),
+                    ...(canAuthor && (row.source === 'ui' || def)
+                      ? [
+                          { id: 'edit', label: t('agent_orchestrator.agentDetail.uiActions.edit', 'Edit'), onSelect: () => router.push(`/backend/agents/${encodeURIComponent(row.id)}/edit`) },
+                          ...(def?.draftVersion != null
+                            ? [
+                                {
+                                  id: 'test-draft',
+                                  label: t('agent_orchestrator.authoring.actions.testDraft', 'Test Draft'),
+                                  onSelect: () => router.push(`/backend/playground?agent=${encodeURIComponent(row.id)}&lifecycle=draft`),
+                                },
+                              ]
+                            : []),
+                        ]
+                      : []),
+                    ...(previewUi && row.source !== 'ui'
+                      ? [
+                          { id: 'duplicate', label: t('agent_orchestrator.agents.list.actions.duplicate', 'Duplicate'), onSelect: () => flash(codeOnly, 'info') },
+                          { id: 'disable', label: t('agent_orchestrator.agents.list.actions.disable', 'Disable'), destructive: true, onSelect: () => flash(codeOnly, 'info') },
+                        ]
+                      : []),
+                  ]}
+                />
+              )
+            }}
           />
         )}
       </PageBody>

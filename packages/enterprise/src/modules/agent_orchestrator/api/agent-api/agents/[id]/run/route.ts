@@ -16,6 +16,7 @@ import { enforcePublicEndpointRateLimit } from '../../../../../lib/guardrails/pu
 import { readVerifiedAgentTokenClaims, verifyAgentToken } from '../../../../../lib/identity/agentTokenService'
 import {
   agentAttachmentErrorSchema,
+  agentDefinitionStaleErrorSchema,
   agentRunErrorResponse,
   agentRunErrorSchema,
   agentRunSuccessResponse,
@@ -26,6 +27,7 @@ import {
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
+  providerModelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
   outcomeSchemaRejectedErrorSchema,
@@ -104,6 +106,15 @@ export async function POST(req: Request, ctx: RouteContext) {
   const body = await readJsonSafe(req, {})
   const parsed = parseAgentRunRequest(body)
   if (!parsed.ok) return parsed.response
+  if (parsed.lifecycle === 'draft') {
+    return NextResponse.json(
+      {
+        error: 'Draft agent runs are not allowed via agent tokens',
+        code: 'agent_definition_draft_not_allowed',
+      },
+      { status: 403 },
+    )
+  }
 
   const { claims } = verified
   const tenantId = claims.tenantId
@@ -127,6 +138,15 @@ export async function POST(req: Request, ctx: RouteContext) {
 
   const guarded = guardResult.modifiedPayload ? parseAgentRunRequest(guardResult.modifiedPayload) : parsed
   if (!guarded.ok) return guarded.response
+  if (guarded.lifecycle === 'draft') {
+    return NextResponse.json(
+      {
+        error: 'Draft agent runs are not allowed via agent tokens',
+        code: 'agent_definition_draft_not_allowed',
+      },
+      { status: 403 },
+    )
+  }
 
   const runIdObserver = createRunIdObserver()
   const runCtx: AgentRunCtx = {
@@ -226,8 +246,15 @@ export const openApi: OpenApiRouteDoc = {
         {
           status: 503,
           description:
-            'No usable LLM provider, the rate limiter is unavailable, attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment streaming / service is unavailable',
-          schema: z.union([modelUnavailableErrorSchema, rateLimitErrorSchema, attachmentStorageErrorSchema, agentAttachmentErrorSchema]),
+            'No usable LLM provider, stale UI-defined agent reference (`code: "agent_definition_stale_reference"`), the rate limiter is unavailable, attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment streaming / service is unavailable',
+          schema: z.union([
+            modelUnavailableErrorSchema,
+            providerModelUnavailableErrorSchema,
+            agentDefinitionStaleErrorSchema,
+            rateLimitErrorSchema,
+            attachmentStorageErrorSchema,
+            agentAttachmentErrorSchema,
+          ]),
         },
         {
           status: 504,

@@ -77,6 +77,16 @@ type SuperAdminUserTargetInput = GrantCheckContext & {
   actorIsSuperAdmin?: boolean
 }
 
+export type ManageUserTargetInput = {
+  em: EntityManager
+  rbacService: RbacService
+  actorUserId: string | null | undefined
+  requireBoundRbac?: boolean
+  targetUserId?: string
+  targetUser?: Pick<User, 'id' | 'tenantId' | 'organizationId'> | null
+  targetWhere?: FilterQuery<User>
+}
+
 type UserTargetAccessInput = SuperAdminUserTargetInput & {
   organizationScope: Pick<OrganizationScope, 'allowedIds'>
 }
@@ -400,6 +410,80 @@ export async function assertActorCanModifySuperAdminUserTarget(input: SuperAdmin
       'auth.users.errors.superAdminTargetProtected',
       'Only super administrators can modify super administrator accounts.',
     ))
+  }
+}
+
+export async function assertActorCanManageUserTarget(input: ManageUserTargetInput): Promise<void> {
+  const actorUserId = normalizeNullableString(input.actorUserId)
+  if (!actorUserId) {
+    throw forbidden(await translateAuthError(
+      'auth.acl.errors.actorRequired',
+      'Not authorized to grant ACL privileges.',
+    ))
+  }
+
+  let target: Pick<User, 'id' | 'tenantId' | 'organizationId'> | null
+  if (input.targetUser !== undefined) {
+    target = input.targetUser
+  } else {
+    const where: FilterQuery<User> | null = input.targetWhere
+      ?? (input.targetUserId ? ({ id: input.targetUserId, deletedAt: null } as FilterQuery<User>) : null)
+    if (!where) {
+      throw new CrudHttpError(404, {
+        error: await translateAuthError('auth.users.errors.notFound', 'User not found'),
+      })
+    }
+    target = await runWithSealedReadsKept(
+      () => findOneWithDecryption(
+        input.em,
+        User,
+        where,
+        { refresh: true, disableIdentityMap: true },
+        { tenantId: null, organizationId: null },
+      ),
+      { driverOutage: true },
+    )
+  }
+  if (!target) {
+    throw new CrudHttpError(404, {
+      error: await translateAuthError('auth.users.errors.notFound', 'User not found'),
+    })
+  }
+  const targetId = String(target.id)
+  if (actorUserId === targetId) return
+
+  const tenantId = normalizeNullableString((target as { tenantId?: string | null }).tenantId)
+  const organizationId = normalizeNullableString((target as { organizationId?: string | null }).organizationId)
+  const grantChecks = createCurrentGrantChecks({
+    em: input.em,
+    rbacService: input.rbacService,
+    actorUserId,
+    tenantId,
+    organizationId,
+    requireBoundRbac: input.requireBoundRbac,
+  })
+  const roles = await resolveUserDestinationRoles({
+    em: input.em,
+    targetUserId: targetId,
+    destinationTenantId: tenantId,
+    roleTokens: undefined,
+  })
+  await grantChecks.assertRoles(roles)
+  const userAcls = await findWithDecryption(
+    input.em,
+    UserAcl,
+    { user: targetId as unknown as User, deletedAt: null } as FilterQuery<UserAcl>,
+    {},
+    { tenantId: null, organizationId: null },
+  )
+  for (const acl of userAcls) {
+    await grantChecks.assertAcl({
+      tenantId: normalizeNullableString((acl as { tenantId?: string | null }).tenantId),
+      features: Array.isArray(acl.featuresJson) ? [...acl.featuresJson] : null,
+      isSuperAdmin: Boolean(acl.isSuperAdmin),
+      organizations: Array.isArray(acl.organizationsJson) ? [...acl.organizationsJson] : null,
+      grantee: 'user',
+    })
   }
 }
 

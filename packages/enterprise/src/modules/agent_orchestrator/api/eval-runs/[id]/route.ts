@@ -8,7 +8,7 @@ import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../../../data/entities'
 import { evalCaseRunListQuerySchema } from '../../../data/validators'
-import { loadEvalSetSnapshotRef } from '../../../lib/eval/manifest'
+import { loadEvalSetSnapshotFileCaseNames, loadEvalSetSnapshotRef } from '../../../lib/eval/manifest'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -88,7 +88,13 @@ export async function GET(req: Request, ctx: RouteContext) {
 
   const uniqueCaseIds = [...new Set(caseRuns.map((caseRun) => caseRun.evalCaseId).filter(Boolean))]
   const caseNameById = new Map<string, string | null>()
-  if (uniqueCaseIds.length > 0 && evalSet?.source !== 'file') {
+  if (uniqueCaseIds.length > 0 && evalSet?.source === 'file' && suiteRun.evalSetSnapshotId) {
+    const manifestCaseNames = await loadEvalSetSnapshotFileCaseNames(em, scope, suiteRun.evalSetSnapshotId)
+    for (const caseId of uniqueCaseIds) {
+      const name = manifestCaseNames.get(caseId)
+      if (name) caseNameById.set(caseId, name)
+    }
+  } else if (uniqueCaseIds.length > 0 && evalSet?.source !== 'file') {
     const evalCases = await findWithDecryption(
       em,
       AgentEvalCase,
@@ -115,6 +121,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       error_count: suiteRun.errorCount,
       eval_set_version: suiteRun.evalSetVersion ?? null,
       pass_score: suiteRun.passScore ?? null,
+      min_pass_score: suiteRun.minPassScore ?? null,
       score_variance: suiteRun.scoreVariance ?? null,
       safety_regressions: suiteRun.safetyRegressions ?? null,
       // The run this one was compared against. Without it the UI can show THAT a

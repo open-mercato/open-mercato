@@ -200,7 +200,7 @@ describe('loadFileAgents() fail-closed guards', () => {
     })
   })
 
-  it('returns early without registering any file agents when fileAgentNative import fails', async () => {
+  it('keeps code-defined agent metadata available without registering file agents when fileAgentNative import fails', async () => {
     const registerAgentSkills = jest.fn()
     const registerAgentRubrics = jest.fn()
     await jest.isolateModulesAsync(async () => {
@@ -239,6 +239,7 @@ describe('loadFileAgents() fail-closed guards', () => {
       }))
       const mod = await import('../lib/sdk/defineAgent')
       await mod.ensureAgentsLoaded()
+      expect(mod.getAgentEntry('deals.health_check')).toBeDefined()
       expect(mod.getAgentEntry('manifest.native_import_fail')).toBeUndefined()
       expect(registerAgentSkills).not.toHaveBeenCalled()
       expect(registerAgentRubrics).not.toHaveBeenCalledWith('manifest.native_import_fail', expect.anything())

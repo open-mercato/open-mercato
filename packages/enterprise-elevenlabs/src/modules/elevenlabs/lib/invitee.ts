@@ -29,6 +29,11 @@ export type InviteeCaller =
 const LINK_NONCE_BYTES = 32
 const LINK_TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
 
+export function isValidLinkTokenShape(token: string | null | undefined): boolean {
+  const trimmed = token?.trim() ?? ''
+  return trimmed.length > 0 && LINK_TOKEN_PATTERN.test(trimmed)
+}
+
 export function generateLinkToken(): string {
   return randomBytes(LINK_NONCE_BYTES).toString('base64url')
 }
