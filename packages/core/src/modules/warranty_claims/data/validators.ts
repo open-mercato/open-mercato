@@ -349,6 +349,7 @@ export const transitionClaimInputSchema = z
     rejectionReasonCode: clearableString(120),
     resolutionSummary: clearableString(4000),
     systemNote: z.string().regex(/^warranty_claims\.[A-Za-z0-9_.]+$/).max(200).optional(),
+    expectedReturnTrackingNumber: z.string().trim().min(1).max(191).optional(),
     actorCustomerId: uuid().optional(),
   })
   .strict()

@@ -39,6 +39,7 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
 
 import handleAssigned from '../subscribers/claim-assigned-notification'
 import handleCustomerReply from '../subscribers/claim-customer-reply-notification'
+import handleReturnAwaiting from '../subscribers/return-awaiting-reconciliation'
 import handleStatus from '../subscribers/claim-status-notification'
 import handleSubmitted from '../subscribers/claim-submitted-notification'
 import handleVendorRecovery from '../subscribers/vendor-recovery-reconciliation'
@@ -194,9 +195,42 @@ describe('warranty_claims persistent subscriber trusted scope', () => {
     await handleCustomerReply(payload, context)
     await handleAssigned(payload, context)
     await handleSubmitted(payload, context)
+    await handleReturnAwaiting({ claimId: 'claim-1', toStatus: 'awaiting_return', ...hostilePayloadScope }, context)
 
     expect(reconcileVendorRecoverySourceClaimMock).not.toHaveBeenCalled()
     expect(findOneWithDecryptionMock).not.toHaveBeenCalled()
     expect(resolveNotificationServiceMock).not.toHaveBeenCalled()
+  })
+
+  it('scopes return-awaiting-reconciliation reads strictly to trusted context', async () => {
+    const executeTakeFirst = jest.fn(async () => undefined)
+    const wheres: Array<[string, string, unknown]> = []
+    const builder = {
+      select: () => builder,
+      where: (column: string, op: string, value: unknown) => {
+        wheres.push([column, op, value])
+        return builder
+      },
+      executeTakeFirst,
+    }
+    const entityManager = { fork: () => ({ getKysely: () => ({ selectFrom: () => builder }) }) }
+    const resolve = <T = unknown>(name: string): T => {
+      if (name === 'em') return entityManager as T
+      throw new Error(`Unexpected dependency: ${name}`)
+    }
+    await handleReturnAwaiting(
+      { claimId: 'claim-1', toStatus: 'awaiting_return', ...hostilePayloadScope },
+      {
+        resolve,
+        container: { resolve },
+        tenantId: TRUSTED_TENANT_ID,
+        organizationId: TRUSTED_ORGANIZATION_ID,
+      },
+    )
+
+    expect(executeTakeFirst).toHaveBeenCalledTimes(1)
+    expect(wheres).toContainEqual(['tenant_id', '=', TRUSTED_TENANT_ID])
+    expect(wheres).toContainEqual(['organization_id', '=', TRUSTED_ORGANIZATION_ID])
+    expect(wheres.some(([, , value]) => value === HOSTILE_TENANT_ID || value === HOSTILE_ORGANIZATION_ID)).toBe(false)
   })
 })
