@@ -141,6 +141,14 @@ export type SearchOptions = {
    * ranking query, before `LIMIT/OFFSET`.
    */
   accessRestrictions?: SearchAccessRestriction[]
+  /**
+   * Optional allowlist of field names to match against (additive, 2026-12-27).
+   * When provided, only strategies that declare `supportsFieldFilter: true` execute the search
+   * and match tokens/attributes belonging to one of these fields. An empty list (or a list with
+   * no non-empty field names) fails closed and returns no results. Omit (`undefined`) to search
+   * all indexed fields (the default, preserving staff search).
+   */
+  fields?: readonly string[]
 }
 
 /**
@@ -267,6 +275,13 @@ export interface SearchStrategy {
    * entity type from this strategy's request.
    */
   readonly supportsAccessTerms?: boolean
+
+  /**
+   * Whether `search()` enforces `SearchOptions.fields` inside its ranking query
+   * (additive, 2026-12-27). Absent or `false` means the strategy is skipped when `options.fields`
+   * is supplied (fail closed).
+   */
+  readonly supportsFieldFilter?: boolean
 
   /** Check if strategy is available and configured */
   isAvailable(): Promise<boolean>

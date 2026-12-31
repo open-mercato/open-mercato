@@ -16,6 +16,7 @@ import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fix
 import type { RowAccessDecision } from '@open-mercato/shared/lib/access/types'
 import { buildStorefrontProductFilterClause } from '../storefrontProducts'
 import {
+  STOREFRONT_PRODUCT_SEARCH_FIELDS,
   readStorefrontSearchBackendPreference,
   selectStorefrontSearchBackend,
   suggestStorefrontSearch,
@@ -60,7 +61,12 @@ const PRODUCT_ENTITY = 'catalog:catalog_product'
 type ProductFixture = {
   id: string
   title: string
+  subtitle?: string | null
+  description?: string | null
   sku: string
+  handle?: string | null
+  hsCode?: string | null
+  customFields?: Record<string, string>
   categoryIds: string[]
   score: number
   isActive?: boolean
@@ -85,8 +91,11 @@ function productRow(product: ProductFixture): ProductRow {
   return {
     id: product.id,
     title: product.title,
+    subtitle: product.subtitle ?? null,
+    description: product.description ?? null,
     sku: product.sku,
-    handle: product.id,
+    handle: product.handle ?? product.id,
+    hs_code: product.hsCode ?? null,
     default_media_id: `media-${product.id}`,
     default_media_url: `https://cdn.example.com/${product.id}.jpg`,
     tenant_id: product.tenantId ?? TENANT_ID,
@@ -154,19 +163,42 @@ const queryEngine = {
 type FakeStrategyOptions = {
   id: string
   supportsIndexDocFilter?: boolean
+  supportsFieldFilter?: boolean
   ignoreFilter?: boolean
   ignoreTenant?: boolean
   fail?: boolean
   partialMatch?: boolean
   partialIds?: string[]
+  tokenMatchMode?: boolean
+}
+
+function indexedFieldsFor(product: ProductFixture): Record<string, string> {
+  const fields: Record<string, string> = {
+    title: product.title,
+    sku: product.sku,
+    handle: product.handle ?? product.id,
+  }
+  if (product.subtitle) fields.subtitle = product.subtitle
+  if (product.description) fields.description = product.description
+  if (product.hsCode) fields.hs_code = product.hsCode
+  for (const [key, value] of Object.entries(product.customFields ?? {})) {
+    fields[`cf:${key}`] = value
+  }
+  return fields
+}
+
+function tokenizeWords(value: string): string[] {
+  return value.toLowerCase().split(/[^a-z0-9]+/i).filter((word) => word.length >= 3)
 }
 
 function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
+  const supportsFieldFilter = options.supportsFieldFilter ?? (options.id === 'tokens' && options.supportsIndexDocFilter === true)
   return {
     id: options.id,
     name: options.id,
     priority: 1,
     supportsIndexDocFilter: options.supportsIndexDocFilter,
+    supportsFieldFilter,
     isAvailable: async () => true,
     ensureReady: async () => {},
     index: async () => {},
@@ -175,8 +207,44 @@ function fakeStrategy(options: FakeStrategyOptions): SearchStrategy {
       counters.strategy += 1
       strategyCalls.push(searchOptions)
       if (options.fail) throw new Error('[internal] search backend down')
-      const needle = query.toLowerCase()
+      if (searchOptions.fields !== undefined && (!supportsFieldFilter || searchOptions.fields.length === 0)) return []
       const filter = options.ignoreFilter ? undefined : searchOptions.indexDocFilter
+      if (options.tokenMatchMode) {
+        const queryWords = Array.from(new Set(tokenizeWords(query)))
+        if (queryWords.length === 0) return []
+        const allowedFields = searchOptions.fields ? new Set(searchOptions.fields) : null
+        return products
+          .filter((product) => options.ignoreTenant || (product.tenantId ?? TENANT_ID) === searchOptions.tenantId)
+          .filter((product) => {
+            if (!filter) return true
+            const row = productRow(product)
+            return evaluateIndexDocFilter({ id: product.id, doc: { is_active: row.is_active, scope_keys: row.scope_keys } }, filter)
+          })
+          .map((product) => {
+            const indexedTokens = new Set<string>()
+            for (const [field, value] of Object.entries(indexedFieldsFor(product))) {
+              if (allowedFields && !allowedFields.has(field)) continue
+              for (const word of tokenizeWords(value)) {
+                for (let len = 3; len <= word.length; len += 1) {
+                  indexedTokens.add(word.slice(0, len))
+                }
+              }
+            }
+            const matchCount = queryWords.filter((word) => indexedTokens.has(word)).length
+            return { product, matchCount }
+          })
+          .filter((entry) => entry.matchCount > 0)
+          .sort((left, right) => right.matchCount - left.matchCount || right.product.score - left.product.score || left.product.id.localeCompare(right.product.id))
+          .slice(0, searchOptions.limit ?? 50)
+          .map(({ product, matchCount }) => ({
+            entityId: PRODUCT_ENTITY,
+            recordId: product.id,
+            score: matchCount / queryWords.length,
+            source: options.id,
+            ...(matchCount < queryWords.length ? { partialMatch: true } : {}),
+          }))
+      }
+      const needle = query.toLowerCase()
       return products
         .filter((product) => options.ignoreTenant || (product.tenantId ?? TENANT_ID) === searchOptions.tenantId)
         .filter((product) => product.title.toLowerCase().includes(needle))
@@ -350,36 +418,45 @@ describe('readStorefrontSearchBackendPreference', () => {
 })
 
 describe('selectStorefrontSearchBackend (§8.2, D19)', () => {
-  const tokens = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true })
-  const pgvector = fakeStrategy({ id: 'vector', supportsIndexDocFilter: true })
-  const qdrant = fakeStrategy({ id: 'vector' })
-  const meilisearch = fakeStrategy({ id: 'fulltext' })
+  const tokens = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, supportsFieldFilter: true })
+  const pgvectorWithFields = fakeStrategy({ id: 'vector', supportsIndexDocFilter: true, supportsFieldFilter: true })
+  const pgvectorNoFields = fakeStrategy({ id: 'vector', supportsIndexDocFilter: true, supportsFieldFilter: false })
+  const qdrant = fakeStrategy({ id: 'vector', supportsFieldFilter: true })
+  const meilisearch = fakeStrategy({ id: 'fulltext', supportsFieldFilter: true })
 
   it('falls back to ILIKE when the search module is absent', async () => {
     expect(await selectStorefrontSearchBackend(makeContainer(), 'dress', 'auto')).toEqual({ backend: 'ilike' })
   })
 
-  it('prefers tokens, then pgvector, under auto', async () => {
-    const both = makeContainer(searchRegistry({ strategies: [pgvector, tokens] }))
+  it('prefers tokens, then field-filter-capable vector, under auto', async () => {
+    const both = makeContainer(searchRegistry({ strategies: [pgvectorWithFields, tokens] }))
     expect((await selectStorefrontSearchBackend(both, 'dress', 'auto')).backend).toBe('tokens')
-    const vectorOnly = makeContainer(searchRegistry({ strategies: [tokens, pgvector], unavailable: ['tokens'] }))
+    const vectorOnly = makeContainer(searchRegistry({ strategies: [tokens, pgvectorWithFields], unavailable: ['tokens'] }))
     expect((await selectStorefrontSearchBackend(vectorOnly, 'dress', 'auto')).backend).toBe('vector')
   })
 
-  it('never selects Meilisearch or a vector driver that cannot evaluate the scope', async () => {
-    const excluded = makeContainer(searchRegistry({ strategies: [meilisearch, qdrant] }))
+  it('never selects strategies that lack indexDocFilter or field-filter support (#13949)', async () => {
+    const excluded = makeContainer(searchRegistry({ strategies: [meilisearch, qdrant, pgvectorNoFields] }))
     expect(await selectStorefrontSearchBackend(excluded, 'dress', 'auto')).toEqual({ backend: 'ilike' })
     expect(await selectStorefrontSearchBackend(excluded, 'dress', 'vector')).toEqual({ backend: 'ilike' })
+
+    const tokensWithoutFieldFilter = fakeStrategy({ id: 'tokens', supportsIndexDocFilter: true, supportsFieldFilter: false })
+    const noFieldTokens = makeContainer(searchRegistry({ strategies: [tokensWithoutFieldFilter] }))
+    expect(await selectStorefrontSearchBackend(noFieldTokens, 'dress', 'auto')).toEqual({ backend: 'ilike' })
+    expect(await selectStorefrontSearchBackend(noFieldTokens, 'dress', 'tokens')).toEqual({ backend: 'ilike' })
   })
 
-  it('skips tokens for a term too short to tokenize', async () => {
-    const container = makeContainer(searchRegistry({ strategies: [tokens, pgvector] }))
-    expect((await selectStorefrontSearchBackend(container, 'dr', 'auto')).backend).toBe('vector')
-    expect((await selectStorefrontSearchBackend(container, 'dr', 'tokens')).backend).toBe('ilike')
+  it('skips tokens for a term too short to tokenize and falls back to ILIKE when vector cannot filter fields', async () => {
+    const fieldAware = makeContainer(searchRegistry({ strategies: [tokens, pgvectorWithFields] }))
+    expect((await selectStorefrontSearchBackend(fieldAware, 'dr', 'auto')).backend).toBe('vector')
+    expect((await selectStorefrontSearchBackend(fieldAware, 'dr', 'tokens')).backend).toBe('ilike')
+
+    const realVector = makeContainer(searchRegistry({ strategies: [tokens, pgvectorNoFields] }))
+    expect((await selectStorefrontSearchBackend(realVector, 'dr', 'auto')).backend).toBe('ilike')
   })
 
   it('honours an explicit preference and falls back to ILIKE, never to the other strategy', async () => {
-    const container = makeContainer(searchRegistry({ strategies: [tokens, pgvector], unavailable: ['vector'] }))
+    const container = makeContainer(searchRegistry({ strategies: [tokens, pgvectorWithFields], unavailable: ['vector'] }))
     expect((await selectStorefrontSearchBackend(container, 'dress', 'vector')).backend).toBe('ilike')
     expect((await selectStorefrontSearchBackend(container, 'dress', 'ilike')).backend).toBe('ilike')
   })
@@ -423,6 +500,7 @@ describe('suggestStorefrontSearch — scope inside the ranking query (R14)', () 
       tenantId: TENANT_ID,
       organizationId: ORGANIZATION_ID,
       entityTypes: [PRODUCT_ENTITY],
+      fields: STOREFRONT_PRODUCT_SEARCH_FIELDS,
       limit: 8,
     })
     expect(strategyCalls[0].indexDocFilter).toEqual({
@@ -447,14 +525,77 @@ describe('suggestStorefrontSearch — scope inside the ranking query (R14)', () 
     expect(response.products).toEqual([])
   })
 
-  it('applies the same scope on the pgvector backend', async () => {
+  it('applies the same scope and public field allowlist on a field-filter-capable vector backend', async () => {
     starvationFixture()
-    const container = makeContainer(searchRegistry({ strategies: [fakeStrategy({ id: 'vector', supportsIndexDocFilter: true })] }))
+    const container = makeContainer(
+      searchRegistry({ strategies: [fakeStrategy({ id: 'vector', supportsIndexDocFilter: true, supportsFieldFilter: true })] }),
+    )
 
     const response = await suggest(container, makeContext([{ categoryIds: ['c-visible'] }]), 'dress', 8, 'vector')
 
     expect(response.products.map((product) => product.id)).toHaveLength(8)
     expect(strategyCalls[0].indexDocFilter?.anyOf).toHaveLength(1)
+    expect(strategyCalls[0].fields).toEqual(STOREFRONT_PRODUCT_SEARCH_FIELDS)
+  })
+})
+
+describe('suggestStorefrontSearch — public product field allowlist (#13949)', () => {
+  beforeEach(() => {
+    products = [
+      {
+        id: 'p-1',
+        title: 'Merino Sweater',
+        subtitle: 'Winter Edition',
+        description: 'Warm wool knitwear',
+        sku: 'MRN-100',
+        handle: 'merino-sweater',
+        hsCode: '85176200',
+        customFields: { internal_note: 'secretbatch99' },
+        categoryIds: ['c-1'],
+        score: 1,
+      },
+    ]
+  })
+
+  it('produces identical responses and partialMatch for a real hidden hs_code prefix and a bogus token', async () => {
+    const tokenStrategy = fakeStrategy({
+      id: 'tokens',
+      supportsIndexDocFilter: true,
+      supportsFieldFilter: true,
+      tokenMatchMode: true,
+    })
+    const container = makeContainer(searchRegistry({ strategies: [tokenStrategy] }))
+    const ctx = makeContext()
+
+    const withRealHsPrefix = await suggest(container, ctx, 'Merino 8517')
+    const withBogusToken = await suggest(container, ctx, 'Merino zzzz')
+    const withHiddenCustomField = await suggest(container, ctx, 'Merino secretbatch')
+    const hsCodeOnly = await suggest(container, ctx, '85176200')
+
+    expect(strategyCalls[0].fields).toEqual(['title', 'subtitle', 'description', 'sku', 'handle'])
+    expect(withRealHsPrefix.products.map((product) => product.id)).toEqual(['p-1'])
+    expect(withRealHsPrefix.partialMatch).toBe(true)
+    expect(withRealHsPrefix).toEqual(withBogusToken)
+    expect(withHiddenCustomField).toEqual(withBogusToken)
+    expect(hsCodeOnly.products).toEqual([])
+    expect(hsCodeOnly.partialMatch).toBe(false)
+  })
+
+  it('still matches public product fields with partialMatch: false', async () => {
+    const tokenStrategy = fakeStrategy({
+      id: 'tokens',
+      supportsIndexDocFilter: true,
+      supportsFieldFilter: true,
+      tokenMatchMode: true,
+    })
+    const container = makeContainer(searchRegistry({ strategies: [tokenStrategy] }))
+    const ctx = makeContext()
+
+    for (const query of ['Merino Winter', 'Merino MRN', 'Merino knitwear', 'Merino sweater']) {
+      const response = await suggest(container, ctx, query)
+      expect(response.products.map((product) => product.id)).toEqual(['p-1'])
+      expect(response.partialMatch).toBe(false)
+    }
   })
 })
 
