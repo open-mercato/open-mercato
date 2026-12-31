@@ -58,8 +58,30 @@ export async function GET(req: Request) {
       return securityApiError(400, 'Invalid query parameters', { issues: parsedQuery.error.issues })
     }
 
+<<<<<<< HEAD
     const actor = await resolveActorContext(context)
     const policies = await context.enforcementService.listPolicies(parsedQuery.data, actor)
+=======
+    const access = await resolveEnforcementAudienceAccess(context)
+    const requestedAudience = parsedQuery.data.audience
+    let audience: EnforcementAudience | undefined = requestedAudience
+    if (requestedAudience === EnforcementAudience.BACKOFFICE && !access.backoffice) {
+      return securityApiError(403, 'Forbidden')
+    }
+    if (requestedAudience === EnforcementAudience.PORTAL && !access.portal) {
+      return securityApiError(403, 'Forbidden')
+    }
+    if (!requestedAudience && !access.backoffice) {
+      if (!access.portal) return securityApiError(403, 'Forbidden')
+      audience = EnforcementAudience.PORTAL
+    }
+
+    const actor = await resolveActorContext(context, { includeOrganizationScope: true, audience })
+    const policies = await context.enforcementService.listPolicies(
+      { scope: parsedQuery.data.scope, audience },
+      actor,
+    )
+>>>>>>> bec7b4ddbf (fix(security): scope MFA policy and sudo rule reads to allowed organizations (#14743))
     return NextResponse.json({
       items: await attachPolicyScopeNames(context.container, policies),
     })
