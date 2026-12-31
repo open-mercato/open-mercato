@@ -39,9 +39,14 @@ const mockedResolveActorAllowedOrganizationIds = resolveActorAllowedOrganization
 const tenantA = '33333333-3333-4333-8333-333333333333'
 const tenantB = '44444444-4444-4444-8444-444444444444'
 
-function buildContext(bulkComplianceCheck: jest.Mock) {
+function buildContext(
+  bulkComplianceCheck: jest.Mock,
+  options: { authOrgId?: string | null; organizationId?: string | null } = {},
+) {
   return {
-    auth: { sub: 'admin-1', tenantId: tenantA, orgId: 'org-1' },
+    auth: { sub: 'admin-1', tenantId: tenantA, orgId: options.authOrgId === undefined ? 'org-1' : options.authOrgId },
+    organizationId: options.organizationId === undefined ? 'org-1' : options.organizationId,
+    organizationScope: { selectedId: options.organizationId === undefined ? 'org-1' : options.organizationId, filterIds: null, allowedIds: null, tenantId: tenantA },
     container: { resolve: jest.fn() },
     commandContext: {} as never,
     mfaAdminService: { bulkComplianceCheck } as never,
@@ -114,6 +119,45 @@ describe('security users mfa compliance route', () => {
     expect(response.status).toBe(200)
     expect(mockedResolveActorAllowedOrganizationIds).toHaveBeenCalledWith(expect.anything(), false)
     expect(bulkComplianceCheck).toHaveBeenCalledWith(tenantA, expect.objectContaining({ allowedOrganizationIds: ['org-1'] }))
+  })
+
+  test('forwards authorized context.organizationId instead of raw home auth.orgId', async () => {
+    const bulkComplianceCheck = jest.fn(async () => [])
+    mockedResolveSecurityUsersContext.mockResolvedValue(
+      buildContext(bulkComplianceCheck, { authOrgId: 'org-a', organizationId: 'org-b' }),
+    )
+    mockedAssertActorOwnsTenantScope.mockResolvedValue(tenantA)
+    mockedResolveActorAllowedOrganizationIds.mockResolvedValue(['org-b'])
+
+    const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
+    const response = await GET(req)
+
+    expect(response.status).toBe(200)
+    expect(bulkComplianceCheck).toHaveBeenCalledWith(tenantA, {
+      tenantId: tenantA,
+      organizationId: 'org-b',
+      isSuperAdmin: false,
+      allowedOrganizationIds: ['org-b'],
+    })
+  })
+
+  test('passes null organizationId for tenant-wide All Organizations scope', async () => {
+    const bulkComplianceCheck = jest.fn(async () => [])
+    mockedResolveSecurityUsersContext.mockResolvedValue(
+      buildContext(bulkComplianceCheck, { authOrgId: 'org-a', organizationId: null }),
+    )
+    mockedAssertActorOwnsTenantScope.mockResolvedValue(tenantA)
+
+    const req = new Request('https://example.test/api/security/users/mfa/compliance', { method: 'GET' })
+    const response = await GET(req)
+
+    expect(response.status).toBe(200)
+    expect(bulkComplianceCheck).toHaveBeenCalledWith(tenantA, {
+      tenantId: tenantA,
+      organizationId: null,
+      isSuperAdmin: false,
+      allowedOrganizationIds: null,
+    })
   })
 
   test('returns 400 when no tenant context resolves', async () => {

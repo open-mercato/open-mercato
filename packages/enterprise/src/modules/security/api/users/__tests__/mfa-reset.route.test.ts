@@ -5,7 +5,10 @@ jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
 
 import { NextResponse } from 'next/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { assertActorCanManageUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanManageUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { POST } from '../[id]/mfa/reset/route'
 import { requireSudo, SudoRequiredError } from '../../../lib/sudo-middleware'
 import { assertActorCanAccessSecurityUserTarget, resolveSecurityUsersContext } from '../_shared'
@@ -40,6 +43,9 @@ const mockedRequireSudo = requireSudo as jest.MockedFunction<typeof requireSudo>
 const mockedResolveSecurityUsersContext = resolveSecurityUsersContext as jest.MockedFunction<typeof resolveSecurityUsersContext>
 const mockedAssertActorCanAccessSecurityUserTarget = assertActorCanAccessSecurityUserTarget as jest.MockedFunction<typeof assertActorCanAccessSecurityUserTarget>
 const mockedAssertActorCanManageUserTarget = assertActorCanManageUserTarget as jest.MockedFunction<typeof assertActorCanManageUserTarget>
+const mockedAssertActorCanModifySuperAdminUserTarget = assertActorCanModifySuperAdminUserTarget as jest.MockedFunction<
+  typeof assertActorCanModifySuperAdminUserTarget
+>
 
 describe('security user mfa reset route', () => {
   const userId = '11111111-1111-4111-8111-111111111111'
@@ -200,5 +206,51 @@ describe('security user mfa reset route', () => {
     expect(response.status).toBe(403)
     expect(mockedRequireSudo).not.toHaveBeenCalled()
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  test('passes authorized context.organizationId rather than raw home auth.orgId to assertActorCanModifySuperAdminUserTarget', async () => {
+    const execute = jest.fn(async () => ({ result: { ok: true } }))
+    const commandContext = {
+      selectedOrganizationId: 'org-b',
+      organizationIds: ['org-b'],
+    }
+    mockedResolveSecurityUsersContext.mockResolvedValue({
+      auth: { sub: 'admin-1', tenantId: 'tenant-1', orgId: 'org-a' },
+      organizationId: 'org-b',
+      organizationScope: { selectedId: 'org-b', filterIds: ['org-b'], allowedIds: ['org-b'], tenantId: 'tenant-1' },
+      container: {
+        resolve: (name: string) => {
+          if (name === 'commandBus') return { execute }
+          if (name === 'em' || name === 'rbacService') return {}
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      },
+      commandContext: commandContext as never,
+      mfaAdminService: {} as never,
+    } as never)
+
+    const req = new Request(`https://example.test/api/security/users/${userId}/mfa/reset`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sudo-token': 'sudo-token' },
+      body: JSON.stringify({ reason: 'cross-org authorized reset' }),
+    })
+
+    const response = await POST(req, {
+      params: Promise.resolve({ id: userId }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(mockedAssertActorCanModifySuperAdminUserTarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: 'admin-1',
+        tenantId: 'tenant-1',
+        organizationId: 'org-b',
+        targetUserId: userId,
+      }),
+    )
+    expect(execute).toHaveBeenCalledWith('security.admin.mfa.reset', {
+      input: { userId, reason: 'cross-org authorized reset' },
+      ctx: commandContext,
+    })
   })
 })

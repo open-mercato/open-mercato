@@ -80,7 +80,12 @@ function setup(
   const auth = { sub: actorUserId, tenantId: 'tenant-1', orgId: 'org-1' }
   const commandContext = { auth, container }
   mockedResolveContext.mockResolvedValue({
-    auth, container, commandContext, mfaAdminService: dependencies.mfaAdminService,
+    auth,
+    container,
+    organizationId: 'org-1',
+    organizationScope: { selectedId: 'org-1', filterIds: ['org-1'], allowedIds: ['org-1'], tenantId: 'tenant-1' },
+    commandContext,
+    mfaAdminService: dependencies.mfaAdminService,
   } as never)
   jest.mocked(findOneWithDecryption).mockImplementation(async (_manager, entity, where) => {
     if (entity === Organization) {

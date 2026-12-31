@@ -54,7 +54,7 @@ export async function GET(req: Request) {
     const isSuperAdmin = await resolveIsSuperAdmin({ auth: context.auth, container: context.container })
     const scope: MfaAdminAuthScope = {
       tenantId: (context.auth.tenantId as string | null | undefined) ?? null,
-      organizationId: (context.auth.orgId as string | null | undefined) ?? null,
+      organizationId: context.organizationId ?? null,
       isSuperAdmin,
       allowedOrganizationIds: await resolveActorAllowedOrganizationIds(context, isSuperAdmin),
     }

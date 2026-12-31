@@ -5,9 +5,17 @@ import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/com
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { enforceTenantSelection, resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import {
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   canAccessFeatureOrganization,
   resolveAllowedFeatureOrganizationIds,
@@ -25,8 +33,89 @@ type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 export type SecurityUsersRequestContext = {
   auth: Auth
   container: RequestContainer
+  organizationId: string | null
+  organizationScope: OrganizationScope
   commandContext: CommandRuntimeContext
   mfaAdminService: MfaAdminService
+}
+
+async function resolveUsersRequestOrganizationScope(
+  container: RequestContainer,
+  auth: Auth,
+  req: Request,
+): Promise<{
+  organizationId: string | null
+  organizationScope: OrganizationScope
+  selectedOrganizationId: string | null
+  organizationIds: string[] | null
+  scopedAuth: Auth
+}> {
+  const authorizedOrganizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  if (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0) {
+    throw forbidden()
+  }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = req.method === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    throw new CrudHttpError(422, {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    }, { headers })
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw forbidden()
+  }
+
+  const scopedOrganizationIds = Array.isArray(organizationScope.filterIds)
+    ? Array.from(new Set(organizationScope.filterIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+    : Array.isArray(organizationScope.allowedIds)
+      ? Array.from(new Set(organizationScope.allowedIds.filter((id): id is string => typeof id === 'string' && id.length > 0)))
+      : null
+  const isAllOrganizationsScope =
+    organizationScope.selectedId === null
+    && organizationScope.filterIds === null
+    && organizationScope.allowedIds === null
+  const selectedOrganizationId = isAllOrganizationsScope
+    ? null
+    : (organizationScope.selectedId
+      ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null))
+  const organizationIds = isAllOrganizationsScope
+    ? null
+    : (scopedOrganizationIds ?? (selectedOrganizationId ? [selectedOrganizationId] : null))
+  const organizationId = isAllOrganizationsScope
+    ? null
+    : (selectedOrganizationId
+      ?? (authorizedOrganizationId
+        && (!scopedOrganizationIds || scopedOrganizationIds.includes(authorizedOrganizationId))
+        ? authorizedOrganizationId
+        : null))
+  const scopedAuth: Auth = {
+    ...auth,
+    tenantId: organizationScope.tenantId ?? auth.tenantId ?? null,
+    orgId: selectedOrganizationId,
+  }
+  return {
+    organizationId,
+    organizationScope,
+    selectedOrganizationId,
+    organizationIds,
+    scopedAuth,
+  }
 }
 
 export async function resolveSecurityUsersContext(
@@ -38,15 +127,24 @@ export async function resolveSecurityUsersContext(
   }
 
   const container = await createRequestContainer()
+  let resolvedScope: Awaited<ReturnType<typeof resolveUsersRequestOrganizationScope>>
+  try {
+    resolvedScope = await resolveUsersRequestOrganizationScope(container, auth, req)
+  } catch (error) {
+    return await mapSecurityUsersError(error)
+  }
+
   return {
-    auth,
+    auth: resolvedScope.scopedAuth,
     container,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      auth: resolvedScope.scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.selectedOrganizationId,
+      organizationIds: resolvedScope.organizationIds,
       request: req,
     },
     mfaAdminService: container.resolve<MfaAdminService>('mfaAdminService'),
@@ -120,7 +218,10 @@ export async function assertActorOwnsTenantScope(
 
 export async function mapSecurityUsersError(error: unknown): Promise<NextResponse> {
   if (error instanceof CrudHttpError) {
-    return NextResponse.json(await localizeSecurityApiBody(error.body), { status: error.status })
+    return NextResponse.json(await localizeSecurityApiBody(error.body), {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

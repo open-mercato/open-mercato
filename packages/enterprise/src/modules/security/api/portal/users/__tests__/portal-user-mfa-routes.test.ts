@@ -111,6 +111,11 @@ function setupHarness(options: HarnessOptions = {}) {
     }),
   }
   const em = {
+    find: jest.fn(async (_entity: unknown, where: { id?: { $in?: string[] }; tenant?: string }) => {
+      if (where.tenant && where.tenant !== TENANT_ID) return []
+      const ids = where.id?.$in ?? [ORG_ID, OTHER_ORG_ID]
+      return ids.map((id) => ({ id, ancestorIds: [], descendantIds: [] }))
+    }),
     findOne: jest.fn(async (_entity: unknown, where: { id?: string; tenant?: string }) => {
       if (where.tenant && where.tenant !== TENANT_ID) return null
       if (!where.id) return null
@@ -215,7 +220,7 @@ describe('admin portal user MFA routes', () => {
       ['security.portal_mfa.reset'],
       { tenantId: TENANT_ID },
     )
-    expect(harness.rbacService.loadAcl).not.toHaveBeenCalled()
+    expect(harness.mfaService.getUserMethods).not.toHaveBeenCalled()
   })
 
   test('status returns 404 when customer accounts are unavailable', async () => {

@@ -4,6 +4,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({
 
 import { NextResponse } from 'next/server'
 import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { GET } from '../[id]/mfa/status/route'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { assertActorCanAccessSecurityUserTarget, resolveSecurityUsersContext } from '../_shared'
@@ -28,12 +29,20 @@ jest.mock('../_shared', () => ({
 const mockedResolveSecurityUsersContext = resolveSecurityUsersContext as jest.MockedFunction<typeof resolveSecurityUsersContext>
 const mockedAssertActorCanAccessSecurityUserTarget = assertActorCanAccessSecurityUserTarget as jest.MockedFunction<typeof assertActorCanAccessSecurityUserTarget>
 const mockedResolveIsSuperAdmin = resolveIsSuperAdmin as jest.MockedFunction<typeof resolveIsSuperAdmin>
+const mockedAssertActorCanModifySuperAdminUserTarget = assertActorCanModifySuperAdminUserTarget as jest.MockedFunction<
+  typeof assertActorCanModifySuperAdminUserTarget
+>
 
 const tenantBUserId = '22222222-2222-4222-8222-222222222222'
 
-function buildContext(getUserMfaStatus: jest.Mock) {
+function buildContext(
+  getUserMfaStatus: jest.Mock,
+  options: { authOrgId?: string | null; organizationId?: string | null } = {},
+) {
   return {
-    auth: { sub: 'admin-1', tenantId: 'tenant-a', orgId: 'org-1' },
+    auth: { sub: 'admin-1', tenantId: 'tenant-a', orgId: options.authOrgId === undefined ? 'org-1' : options.authOrgId },
+    organizationId: options.organizationId === undefined ? 'org-1' : options.organizationId,
+    organizationScope: { selectedId: options.organizationId === undefined ? 'org-1' : options.organizationId, filterIds: null, allowedIds: null, tenantId: 'tenant-a' },
     container: { resolve: jest.fn() },
     commandContext: {} as never,
     mfaAdminService: { getUserMfaStatus } as never,
@@ -102,5 +111,30 @@ describe('security user mfa status route', () => {
 
     expect(response.status).toBe(200)
     expect(getUserMfaStatus).toHaveBeenCalledWith(tenantBUserId, { tenantId: 'tenant-a', isSuperAdmin: true })
+  })
+
+  test('passes authorized context.organizationId rather than raw home auth.orgId to assertActorCanModifySuperAdminUserTarget', async () => {
+    const getUserMfaStatus = jest.fn(async () => ({
+      enrolled: true,
+      methods: [],
+      recoveryCodesRemaining: 1,
+      compliant: true,
+    }))
+    mockedResolveSecurityUsersContext.mockResolvedValue(
+      buildContext(getUserMfaStatus, { authOrgId: 'org-a', organizationId: 'org-b' }),
+    )
+
+    const req = new Request(`https://example.test/api/security/users/${tenantBUserId}/mfa/status`, { method: 'GET' })
+    const response = await GET(req, { params: Promise.resolve({ id: tenantBUserId }) })
+
+    expect(response.status).toBe(200)
+    expect(mockedAssertActorCanModifySuperAdminUserTarget).toHaveBeenCalledWith(
+      expect.objectContaining({
+        actorUserId: 'admin-1',
+        tenantId: 'tenant-a',
+        organizationId: 'org-b',
+        targetUserId: tenantBUserId,
+      }),
+    )
   })
 })

@@ -63,7 +63,7 @@ export async function POST(req: Request, routeContext: { params: Promise<{ id: s
       requireBoundRbac: true,
       actorUserId: context.auth.sub,
       tenantId: context.auth.tenantId ?? null,
-      organizationId: context.auth.orgId ?? null,
+      organizationId: context.organizationId ?? null,
       targetUserId: parsedParams.data.id,
     })
     await assertActorCanManageUserTarget({

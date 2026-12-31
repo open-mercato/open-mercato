@@ -52,7 +52,7 @@ export async function GET(req: Request, routeContext: { params: Promise<{ id: st
       requireBoundRbac: true,
       actorUserId: context.auth.sub,
       tenantId: context.auth.tenantId ?? null,
-      organizationId: context.auth.orgId ?? null,
+      organizationId: context.organizationId ?? null,
       targetUserId: parsedParams.data.id,
     })
     const isSuperAdmin = await resolveIsSuperAdmin({ auth: context.auth, container: context.container })
