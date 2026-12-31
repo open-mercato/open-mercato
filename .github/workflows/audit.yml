@@ -91,9 +91,11 @@ jobs:
       - name: Audit dependencies for known CVEs
         id: audit
         continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           status=0
-          node scripts/audit-ci.mjs --severity high --report-severity=low audited-branch/yarn.lock > audit-report.log 2> audit-blockers.log || status=$?
+          node scripts/audit-ci.mjs --severity high --report-severity=low --include-repo-advisories audited-branch/yarn.lock > audit-report.log 2> audit-blockers.log || status=$?
           cat audit-report.log audit-blockers.log | tee audit.log
           exit "$status"
 

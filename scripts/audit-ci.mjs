@@ -39,7 +39,20 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 export const SEVERITY_ORDER = ['info', 'low', 'moderate', 'high', 'critical']
 export const ENDPOINT = 'https://registry.npmjs.org/-/npm/v1/security/advisories/bulk'
+export const GITHUB_API_BASE = 'https://api.github.com'
 export const ALLOWLIST_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'audit-ci-allowlist.json')
+
+// Upstream GitHub repositories whose published security advisories frequently appear
+// days or weeks before they propagate into the npm bulk advisory feed (#14971).
+// Checked only when `--include-repo-advisories` is enabled (daily scheduled audit).
+export const EXTRA_ADVISORY_REPOS = Object.freeze([
+  Object.freeze({
+    repo: 'vercel/next.js',
+    packages: Object.freeze(['next']),
+  }),
+])
+
+const MAX_REPO_ADVISORY_PAGES = 10
 
 export function parseArgs(argv) {
   const inlineSeverity = (argv.find((arg) => arg.startsWith('--severity=')) || '').split('=')[1]
@@ -63,10 +76,12 @@ export function parseArgs(argv) {
     throw new Error('--baseline requires a lockfile path')
   }
   const baseline = inlineBaseline || separateBaseline
+  const includeRepoAdvisories = argv.includes('--include-repo-advisories')
   const lockArg = argv.find((arg, index) => arg.endsWith('yarn.lock') && !arg.startsWith('--') && (baselineIndex < 0 || index !== baselineIndex + 1))
   return {
     threshold,
     reportThreshold,
+    includeRepoAdvisories,
     lockPath: path.resolve(lockArg || 'yarn.lock'),
     baselinePath: baseline ? path.resolve(baseline) : null,
   }
@@ -198,8 +213,270 @@ export function partitionByBaseline(flagged, baselineFlagged) {
   return { introduced, preexisting }
 }
 
+export function parseSemver(raw) {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim().replace(/^v/i, '')
+  const match = trimmed.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/)
+  if (!match) return null
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null
+  const prerelease = match[4] ? match[4].split('.') : []
+  return { major, minor, patch, prerelease }
+}
+
+export function compareSemver(leftRaw, rightRaw) {
+  const left = typeof leftRaw === 'string' ? parseSemver(leftRaw) : leftRaw
+  const right = typeof rightRaw === 'string' ? parseSemver(rightRaw) : rightRaw
+  if (!left || !right) return null
+  if (left.major !== right.major) return left.major < right.major ? -1 : 1
+  if (left.minor !== right.minor) return left.minor < right.minor ? -1 : 1
+  if (left.patch !== right.patch) return left.patch < right.patch ? -1 : 1
+  const lp = left.prerelease
+  const rp = right.prerelease
+  if (lp.length === 0 && rp.length === 0) return 0
+  if (lp.length === 0) return 1
+  if (rp.length === 0) return -1
+  const len = Math.max(lp.length, rp.length)
+  for (let i = 0; i < len; i += 1) {
+    if (i >= lp.length) return -1
+    if (i >= rp.length) return 1
+    const a = lp[i]
+    const b = rp[i]
+    if (a === b) continue
+    const aNum = /^\d+$/.test(a)
+    const bNum = /^\d+$/.test(b)
+    if (aNum && bNum) return Number(a) < Number(b) ? -1 : 1
+    if (aNum) return -1
+    if (bNum) return 1
+    return a < b ? -1 : 1
+  }
+  return 0
+}
+
+function parsePatchedVersions(patchedRaw) {
+  if (typeof patchedRaw !== 'string') return null
+  const parts = patchedRaw.split(',').map((part) => part.trim().replace(/^>=\s*/, '')).filter(Boolean)
+  if (parts.length === 0) return null
+  const parsed = []
+  for (const part of parts) {
+    if (/[\s*?xX|]/.test(part)) return null
+    const semver = parseSemver(part)
+    if (!semver) return null
+    parsed.push(semver)
+  }
+  return parsed
+}
+
+function isPatchedByConcreteVersions(version, patchedVersions) {
+  if (!patchedVersions || patchedVersions.length === 0) return false
+  let highest = patchedVersions[0]
+  let sameMajorPatched = null
+  for (const candidate of patchedVersions) {
+    if (compareSemver(candidate, highest) > 0) highest = candidate
+    if (candidate.major === version.major) {
+      if (!sameMajorPatched || compareSemver(candidate, sameMajorPatched) > 0) {
+        sameMajorPatched = candidate
+      }
+    }
+  }
+  if (sameMajorPatched) {
+    return compareSemver(version, sameMajorPatched) >= 0
+  }
+  return compareSemver(version, highest) >= 0
+}
+
+export function matchesVersionRange(versionRaw, rangeRaw, patchedVersionsRaw) {
+  const version = parseSemver(versionRaw)
+  if (!version || typeof rangeRaw !== 'string') return false
+  const trimmedRange = rangeRaw.trim()
+  if (!trimmedRange) return false
+  const patchedVersions = parsePatchedVersions(patchedVersionsRaw)
+  const orGroups = trimmedRange.split('||').map((group) => group.trim()).filter(Boolean)
+  if (orGroups.length === 0) return false
+  return orGroups.some((group) => {
+    const clauses = group.split(',').map((clause) => clause.trim()).filter(Boolean)
+    if (clauses.length === 0) return false
+    let hasUpperBound = false
+    const matched = clauses.every((clause) => {
+      const match = clause.match(/^(<=|>=|<|>|=)?\s*([^\s,]+)$/)
+      if (!match) return false
+      const op = match[1] || '='
+      if (op === '<' || op === '<=' || op === '=') hasUpperBound = true
+      const target = parseSemver(match[2])
+      if (!target) return false
+      const cmp = compareSemver(version, target)
+      if (cmp === null) return false
+      if (op === '=') return cmp === 0
+      if (op === '<') return cmp < 0
+      if (op === '<=') return cmp <= 0
+      if (op === '>') return cmp > 0
+      if (op === '>=') return cmp >= 0
+      return false
+    })
+    if (!matched) return false
+    // GitHub repository advisories sometimes record an open-ended lower bound
+    // (e.g. `>=10.0.0`) alongside concrete `patched_versions` (`15.5.14, 16.1.7`).
+    if (!hasUpperBound && isPatchedByConcreteVersions(version, patchedVersions)) {
+      return false
+    }
+    return true
+  })
+}
+
+export function normalizeGitHubSeverity(severity) {
+  if (typeof severity !== 'string') return null
+  const normalized = severity.trim().toLowerCase()
+  const mapped = normalized === 'medium' ? 'moderate' : normalized
+  return SEVERITY_ORDER.includes(mapped) ? mapped : null
+}
+
+function parseNextLinkUrl(linkHeader, expectedOrigin) {
+  if (typeof linkHeader !== 'string' || !linkHeader) return null
+  for (const part of linkHeader.split(',')) {
+    const match = part.match(/<([^>]+)>\s*;\s*rel="next"/i)
+    if (!match) continue
+    try {
+      const parsed = new URL(match[1])
+      if (parsed.origin !== expectedOrigin) {
+        throw new Error(`refusing cross-origin pagination link (${parsed.origin})`)
+      }
+      return parsed.toString()
+    } catch (error) {
+      throw new Error(`invalid pagination link header: ${error.message}`)
+    }
+  }
+  return null
+}
+
+export async function fetchRepoAdvisories(repo, options = {}) {
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const githubApiBase = (options.githubApiBase ?? GITHUB_API_BASE).replace(/\/+$/, '')
+  const expectedOrigin = new URL(githubApiBase).origin
+  const timeoutMs = options.timeoutMs ?? 15_000
+  const retryDelayMs = options.retryDelayMs ?? 250
+  const maxPages = options.maxPages ?? MAX_REPO_ADVISORY_PAGES
+  const token = options.githubToken ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? ''
+
+  const headers = {
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+    'user-agent': 'open-mercato-audit-ci',
+  }
+  if (token) headers.authorization = `Bearer ${token}`
+
+  const advisories = []
+  let nextUrl = `${githubApiBase}/repos/${repo}/security-advisories?per_page=100`
+  for (let page = 0; page < maxPages && nextUrl; page += 1) {
+    let lastError
+    let pageItems
+    let linkHeader = null
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const res = await fetchImpl(nextUrl, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const bytes = Buffer.from(await res.arrayBuffer())
+        const parsed = JSON.parse(bytes.toString('utf8'))
+        if (!Array.isArray(parsed)) {
+          throw new Error(`GitHub advisories response for ${repo} must be an array`)
+        }
+        pageItems = parsed
+        linkHeader = typeof res.headers?.get === 'function' ? res.headers.get('link') : null
+        break
+      } catch (error) {
+        lastError = error
+        if (attempt < 2 && retryDelayMs > 0) await delay(retryDelayMs * (2 ** attempt))
+      }
+    }
+    if (!pageItems) throw lastError
+    advisories.push(...pageItems)
+    nextUrl = parseNextLinkUrl(linkHeader, expectedOrigin)
+  }
+  return advisories
+}
+
+export async function collectRepoFlaggedAdvisories(packages, threshold, options = {}) {
+  const repoSources = options.repoSources ?? EXTRA_ADVISORY_REPOS
+  const thresholdIndex = SEVERITY_ORDER.indexOf(threshold)
+  const flagged = []
+  const seenKeys = new Set()
+
+  for (const sourceConfig of repoSources) {
+    const allowedPackages = Array.isArray(sourceConfig.packages) && sourceConfig.packages.length > 0
+      ? new Set(sourceConfig.packages)
+      : null
+    if (allowedPackages && ![...allowedPackages].some((pkg) => packages.has(pkg))) {
+      continue
+    }
+    const entries = await fetchRepoAdvisories(sourceConfig.repo, options)
+    for (const advisory of entries) {
+      if (!advisory || typeof advisory !== 'object') continue
+      if (advisory.state && advisory.state !== 'published') continue
+      const severity = normalizeGitHubSeverity(advisory.severity)
+      if (!severity || SEVERITY_ORDER.indexOf(severity) < thresholdIndex) continue
+      const ghsaId = typeof advisory.ghsa_id === 'string' ? advisory.ghsa_id : null
+      const url = typeof advisory.html_url === 'string' && advisory.html_url
+        ? advisory.html_url
+        : (ghsaId ? `https://github.com/${sourceConfig.repo}/security/advisories/${ghsaId}` : undefined)
+      const title = typeof advisory.summary === 'string' && advisory.summary.trim()
+        ? advisory.summary.trim()
+        : (ghsaId || 'Repository security advisory')
+      const vulnerabilities = Array.isArray(advisory.vulnerabilities) ? advisory.vulnerabilities : []
+      for (const vuln of vulnerabilities) {
+        const pkg = vuln?.package
+        if (!pkg || pkg.ecosystem !== 'npm' || typeof pkg.name !== 'string') continue
+        if (allowedPackages && !allowedPackages.has(pkg.name)) continue
+        const lockedVersions = packages.get(pkg.name)
+        if (!lockedVersions || lockedVersions.size === 0) continue
+        const range = typeof vuln.vulnerable_version_range === 'string' ? vuln.vulnerable_version_range.trim() : ''
+        if (!range) continue
+        const matched = [...lockedVersions].some((version) => matchesVersionRange(version, range, vuln.patched_versions))
+        if (!matched) continue
+        const record = {
+          name: pkg.name,
+          severity,
+          range,
+          title,
+          url,
+          source: `github-repo:${sourceConfig.repo}`,
+        }
+        const key = advisoryKey(record)
+        if (seenKeys.has(key)) continue
+        seenKeys.add(key)
+        flagged.push(record)
+      }
+    }
+  }
+
+  flagged.sort((left, right) => SEVERITY_ORDER.indexOf(right.severity) - SEVERITY_ORDER.indexOf(left.severity))
+  return flagged
+}
+
+export function mergeAdvisories(npmFlagged, repoFlagged) {
+  const seenKeys = new Set(npmFlagged.map(advisoryKey))
+  const merged = [...npmFlagged]
+  for (const advisory of repoFlagged) {
+    const key = advisoryKey(advisory)
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    merged.push(advisory)
+  }
+  merged.sort((left, right) => SEVERITY_ORDER.indexOf(right.severity) - SEVERITY_ORDER.indexOf(left.severity))
+  return merged
+}
+
+function formatAdvisoryLine(advisory) {
+  const sourceTag = advisory.source && advisory.source !== 'npm' ? ` [source: ${advisory.source}]` : ''
+  return `  [${advisory.severity}] ${advisory.name} ${advisory.range} — ${advisory.title} (${advisory.url})${sourceTag}`
+}
+
 // Returns null (after logging) when the lockfile cannot be audited, so callers fail closed.
-async function auditLockfile(lockPath, threshold, fetchImpl) {
+async function auditLockfile(lockPath, threshold, fetchImpl, options = {}) {
   const packages = readLockPackages(lockPath)
   const names = [...packages.keys()]
   if (names.length === 0) {
@@ -220,10 +497,32 @@ async function auditLockfile(lockPath, threshold, fetchImpl) {
     }
     Object.assign(advisories, result)
   }
-  return { scanned: names.length, flagged: collectFlaggedAdvisories(advisories, threshold) }
+  let flagged = collectFlaggedAdvisories(advisories, threshold)
+  if (options.includeRepoAdvisories) {
+    let repoFlagged
+    try {
+      repoFlagged = await collectRepoFlaggedAdvisories(packages, threshold, {
+        fetchImpl,
+        repoSources: options.repoSources,
+        githubApiBase: options.githubApiBase,
+        githubToken: options.githubToken,
+        retryDelayMs: options.retryDelayMs,
+        timeoutMs: options.timeoutMs,
+      })
+    } catch (error) {
+      // Fail closed — never pass the scheduled gate when upstream repo advisories cannot be retrieved.
+      console.error(`audit-ci: could not retrieve repository advisories for ${lockPath}: ${error.message}`)
+      return null
+    }
+    flagged = mergeAdvisories(flagged, repoFlagged)
+  }
+  return { scanned: names.length, flagged }
 }
 
-export async function main(argv = process.argv.slice(2), { fetchImpl, allowlistPath } = {}) {
+export async function main(
+  argv = process.argv.slice(2),
+  { fetchImpl, allowlistPath, repoSources, githubApiBase, githubToken, retryDelayMs, timeoutMs } = {},
+) {
   let options
   try {
     options = parseArgs(argv)
@@ -232,8 +531,9 @@ export async function main(argv = process.argv.slice(2), { fetchImpl, allowlistP
     return 2
   }
 
-  const { lockPath, threshold, reportThreshold, baselinePath } = options
-  const audit = await auditLockfile(lockPath, reportThreshold, fetchImpl)
+  const { lockPath, threshold, reportThreshold, baselinePath, includeRepoAdvisories } = options
+  const auditOptions = { includeRepoAdvisories, repoSources, githubApiBase, githubToken, retryDelayMs, timeoutMs }
+  const audit = await auditLockfile(lockPath, reportThreshold, fetchImpl, auditOptions)
   if (!audit) return 2
 
   let allowlist
@@ -252,28 +552,29 @@ export async function main(argv = process.argv.slice(2), { fetchImpl, allowlistP
   let blocking = unallowlisted
   let preexisting = []
   if (baselinePath) {
-    const baselineAudit = await auditLockfile(baselinePath, threshold, fetchImpl)
+    const baselineAudit = await auditLockfile(baselinePath, threshold, fetchImpl, auditOptions)
     if (!baselineAudit) return 2
     ;({ introduced: blocking, preexisting } = partitionByBaseline(unallowlisted, baselineAudit.flagged))
   }
 
-  console.log(`audit-ci: scanned ${audit.scanned} packages; threshold=${threshold}+${baselinePath ? `; baseline=${baselinePath}` : ''}`)
+  console.log(`audit-ci: scanned ${audit.scanned} packages; threshold=${threshold}+${baselinePath ? `; baseline=${baselinePath}` : ''}${includeRepoAdvisories ? '; repo-advisories=on' : ''}`)
   if (suppressed.length > 0) {
     console.log(`audit-ci: ${suppressed.length} advisory(ies) allowlisted:`)
     for (const advisory of suppressed) {
-      console.log(`  [${advisory.severity}] ${advisory.name} ${advisory.range} — ${advisory.ghsaId}: ${advisory.reason}`)
+      const sourceTag = advisory.source && advisory.source !== 'npm' ? ` [source: ${advisory.source}]` : ''
+      console.log(`  [${advisory.severity}] ${advisory.name} ${advisory.range} — ${advisory.ghsaId}: ${advisory.reason}${sourceTag}`)
     }
   }
   if (preexisting.length > 0) {
     console.log(`audit-ci: ${preexisting.length} advisory(ies) already present in the baseline (not introduced by this change; tracked by .github/workflows/audit.yml):`)
     for (const advisory of preexisting) {
-      console.log(`  [${advisory.severity}] ${advisory.name} ${advisory.range} — ${advisory.title} (${advisory.url})`)
+      console.log(formatAdvisoryLine(advisory))
     }
   }
   if (informational.length > 0) {
     console.log(`audit-ci: ${informational.length} advisory(ies) below the ${threshold} failure threshold:`)
     for (const advisory of informational) {
-      console.log(`  [${advisory.severity}] ${advisory.name} ${advisory.range} — ${advisory.title} (${advisory.url})`)
+      console.log(formatAdvisoryLine(advisory))
     }
   }
   if (blocking.length === 0) {
@@ -282,7 +583,7 @@ export async function main(argv = process.argv.slice(2), { fetchImpl, allowlistP
   }
   console.error(`audit-ci: ${blocking.length} ${baselinePath ? 'new ' : ''}advisory(ies) at or above ${threshold}:`)
   for (const advisory of blocking) {
-    console.error(`  [${advisory.severity}] ${advisory.name} ${advisory.range} — ${advisory.title} (${advisory.url})`)
+    console.error(formatAdvisoryLine(advisory))
   }
   return 1
 }
