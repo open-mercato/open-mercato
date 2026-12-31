@@ -19,7 +19,6 @@
   "packages/core/src/modules/communication_channels/api/get/oauth/[provider]/status/route.ts": "Legacy OAuth status route outside #13899 scope.",
   "packages/core/src/modules/communication_channels/api/post/oauth/[provider]/initiate/route.ts": "Legacy OAuth initiate route outside #13899 scope.",
   "packages/core/src/modules/communication_channels/api/post/test-seed/route.ts": "Legacy communication channels test seed route outside #13899 scope.",
-  "packages/core/src/modules/configs/api/date-locale/route.ts": "Legacy date-locale config route outside #13899 scope.",
   "packages/core/src/modules/customers/api/activities/route.ts": "Legacy customers activities route outside #13899 scope.",
   "packages/core/src/modules/devices/api/auth.ts": "Legacy devices auth helper outside #13899 scope.",
   "packages/core/src/modules/directory/api/legal-entity/route.ts": "Legacy directory legal-entity route outside #13899 scope.",

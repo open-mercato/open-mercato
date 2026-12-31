@@ -1,5 +1,8 @@
 const tenantId = '11111111-1111-4111-8111-111111111111'
+const otherTenantId = '99999999-9999-4999-8999-999999999999'
 const organizationId = '22222222-2222-4222-8222-222222222222'
+const secondaryOrganizationId = '77777777-7777-4777-8777-777777777777'
+const tertiaryOrganizationId = '88888888-8888-4888-8888-888888888888'
 const userId = '33333333-3333-4333-8333-333333333333'
 
 const getRecordMock = jest.fn()
@@ -8,6 +11,9 @@ const userTimeZoneLookupMock = jest.fn()
 
 const commandBusExecuteMock = jest.fn()
 const getGrantedFeaturesMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
+const resolveOrganizationScopeForRequestMock = jest.fn()
+const isSelectionRejectedByFeatureScopeMock = jest.fn()
 const reportErrorMock = jest.fn()
 
 const container = {
@@ -24,7 +30,7 @@ const container = {
     if (name === 'rbacService') {
       return {
         getGrantedFeatures: (...args: unknown[]) => getGrantedFeaturesMock(...args),
-        resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+        resolveFeatureOrganizationAccess: (...args: unknown[]) => resolveFeatureOrganizationAccessMock(...args),
       }
     }
     throw new Error(`Unexpected container resolve: ${name}`)
@@ -42,6 +48,11 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => null),
   getAuthFromCookies: jest.fn(async () => authValue),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (...args: unknown[]) => resolveOrganizationScopeForRequestMock(...args),
+  isSelectionRejectedByFeatureScope: (...args: unknown[]) => isSelectionRejectedByFeatureScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -121,6 +132,14 @@ describe('configs date-locale route', () => {
     setValueMock.mockResolvedValue(null)
     userTimeZoneLookupMock.mockResolvedValue(null)
     getGrantedFeaturesMock.mockResolvedValue([])
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      selectedId: organizationId,
+      filterIds: [organizationId],
+      allowedIds: [organizationId],
+      tenantId,
+    })
+    isSelectionRejectedByFeatureScopeMock.mockReturnValue(false)
   })
 
   afterEach(() => {
@@ -384,6 +403,234 @@ describe('configs date-locale route', () => {
       expect(response.status).toBe(200)
       expect(gatedGuardValidateMock).not.toHaveBeenCalled()
       expect(setValueMock).toHaveBeenCalled()
+    })
+  })
+
+  describe('authorized organization scope enforcement', () => {
+    it('fails closed with 422 and clears om_selected_org on GET when selectionRejected is true', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        selectedId: null,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const response = await get(new Request('http://localhost/api/configs/date-locale'))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+      expect(getRecordMock).not.toHaveBeenCalled()
+      expect(reportErrorMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 422 and does not clear cookie on PUT when selectionRejected is true', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        selectedId: null,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const response = await put(makePut({ timeZone: 'UTC' }))
+
+      expect(response.status).toBe(422)
+      expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(resolveFeatureOrganizationAccessMock).not.toHaveBeenCalled()
+      expect(guardValidateMock).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
+      expect(reportErrorMock).not.toHaveBeenCalled()
+    })
+
+    it('fails closed with 403 without clearing cookie when selection was rejected only by feature scope', async () => {
+      const featureRejectedScope = {
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+        selectionRejected: true,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(featureRejectedScope)
+      isSelectionRejectedByFeatureScopeMock.mockImplementation((scope: unknown) => scope === featureRejectedScope)
+
+      const getRes = await get(new Request('http://localhost/api/configs/date-locale'))
+      expect(getRes.status).toBe(403)
+      expect(getRes.headers.get('set-cookie')).toBeNull()
+      expect(getRecordMock).not.toHaveBeenCalled()
+
+      const putRes = await put(makePut({ timeZone: 'UTC' }))
+      expect(putRes.status).toBe(403)
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['empty allowedIds', { selectedId: null, filterIds: [organizationId], allowedIds: [], tenantId }],
+      ['empty filterIds', { selectedId: null, filterIds: [], allowedIds: null, tenantId }],
+      ['missing scope tenantId', { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId: null }],
+      ['mismatched scope tenantId', { selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId], tenantId: otherTenantId }],
+      ['derived org outside allowedIds', { selectedId: organizationId, filterIds: [organizationId], allowedIds: [secondaryOrganizationId], tenantId }],
+      ['derived org outside filterIds', { selectedId: organizationId, filterIds: [secondaryOrganizationId], allowedIds: [organizationId, secondaryOrganizationId], tenantId }],
+    ])('fails closed with 403 on GET and PUT for %s without falling back to raw auth.orgId', async (_label, scope) => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(scope)
+
+      const getRes = await get(new Request('http://localhost/api/configs/date-locale'))
+      expect(getRes.status).toBe(403)
+      expect(getRecordMock).not.toHaveBeenCalled()
+
+      const putRes = await put(makePut({ timeZone: 'UTC' }))
+      expect(putRes.status).toBe(403)
+      expect(guardValidateMock).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
+    })
+
+    it('stamps authorized selected organization instead of raw home auth.orgId on PUT guards and command context', async () => {
+      const scope = {
+        selectedId: secondaryOrganizationId,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(scope)
+
+      const response = await put(makePut({ timeZone: 'UTC' }))
+
+      expect(response.status).toBe(200)
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith(userId, {
+        tenantId,
+        organizationId: secondaryOrganizationId,
+      })
+      expect(guardValidateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId,
+          organizationId: secondaryOrganizationId,
+          userId,
+        }),
+      )
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'configs.date_locale.update',
+        expect.objectContaining({
+          input: expect.objectContaining({ tenantId }),
+          ctx: expect.objectContaining({
+            auth: expect.objectContaining({ sub: userId, tenantId, orgId: secondaryOrganizationId }),
+            organizationScope: scope,
+            selectedOrganizationId: secondaryOrganizationId,
+            organizationIds: [secondaryOrganizationId],
+          }),
+        }),
+      )
+    })
+
+    it('preserves superadmin / All Organizations tenant-wide behavior without leaking raw home auth.orgId', async () => {
+      authValue = { tenantId, sub: userId, orgId: organizationId, isSuperAdmin: true }
+      const allOrgsScope = {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(allOrgsScope)
+
+      const getRes = await get(new Request('http://localhost/api/configs/date-locale'))
+      expect(getRes.status).toBe(200)
+
+      const putRes = await put(makePut({ timeZone: 'UTC' }))
+      expect(putRes.status).toBe(200)
+      expect(guardValidateMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId,
+          organizationId: null,
+          userId,
+        }),
+      )
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'configs.date_locale.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            auth: expect.objectContaining({ sub: userId, tenantId, orgId: null, isSuperAdmin: true }),
+            organizationScope: allOrgsScope,
+            selectedOrganizationId: null,
+            organizationIds: null,
+          }),
+        }),
+      )
+    })
+
+    it('derives single allowed organization from filterIds when selectedId is null and never falls back to raw auth.orgId', async () => {
+      const singleScope = {
+        selectedId: null,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(singleScope)
+
+      const putRes = await put(makePut({ timeZone: 'UTC' }))
+      expect(putRes.status).toBe(200)
+      expect(guardValidateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: secondaryOrganizationId }),
+      )
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'configs.date_locale.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            auth: expect.objectContaining({ orgId: secondaryOrganizationId }),
+            selectedOrganizationId: secondaryOrganizationId,
+            organizationIds: [secondaryOrganizationId],
+          }),
+        }),
+      )
+    })
+
+    it('keeps organizationId null with multi-org filterIds when selectedId is null instead of falling back to home auth.orgId', async () => {
+      const multiScope = {
+        selectedId: null,
+        filterIds: [secondaryOrganizationId, tertiaryOrganizationId],
+        allowedIds: [secondaryOrganizationId, tertiaryOrganizationId],
+        tenantId,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(multiScope)
+
+      const putRes = await put(makePut({ timeZone: 'UTC' }))
+      expect(putRes.status).toBe(200)
+      expect(guardValidateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: null }),
+      )
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'configs.date_locale.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            auth: expect.objectContaining({ orgId: null }),
+            selectedOrganizationId: null,
+            organizationIds: [secondaryOrganizationId, tertiaryOrganizationId],
+          }),
+        }),
+      )
+    })
+
+    it('still enforces requireTenantWideWriteAccess on PUT for org-restricted callers', async () => {
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        selectedId: secondaryOrganizationId,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+      })
+      resolveFeatureOrganizationAccessMock.mockResolvedValue({
+        unrestricted: false,
+        filterOrganizationIds: () => [secondaryOrganizationId],
+      })
+
+      const response = await put(makePut({ timeZone: 'UTC' }))
+
+      expect(response.status).toBe(403)
+      expect(guardValidateMock).not.toHaveBeenCalled()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+      expect(setValueMock).not.toHaveBeenCalled()
     })
   })
 })

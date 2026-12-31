@@ -3,7 +3,10 @@ import { z } from 'zod'
 import { format as formatDateFns } from 'date-fns/format'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
@@ -15,7 +18,12 @@ import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { readDateLocaleEnv } from '@open-mercato/shared/lib/date-locale/resolve'
 import { dateLocaleSettingsInputSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import type { NormalizedDateLocaleSettingsRecord } from '@open-mercato/shared/lib/date-locale/types'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   readTenantDateLocaleSettings,
   reportDateLocaleError,
@@ -28,6 +36,7 @@ import {
 } from '../../commands/dateLocale'
 
 const logger = createLogger('configs').child({ component: 'api/date-locale' })
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['configs.date_locale.view'] },
@@ -60,23 +69,130 @@ type RouteContext = {
   auth: NonNullable<AuthContext>
   tenantId: string
   organizationId: string | null
+  organizationIds: string[] | null
+  organizationScope: OrganizationScope
   actorId: string
   userId: string | null
   translate: Awaited<ReturnType<typeof resolveTranslations>>['translate']
 }
 
-async function resolveRouteContext(auth: AuthContext): Promise<RouteContext> {
+function normalizeScopeOrganizationId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function deriveAuthorizedOrganizationId(scope: OrganizationScope): string | null {
+  const selectedId = normalizeScopeOrganizationId(scope.selectedId)
+  if (selectedId) return selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) {
+    return normalizeScopeOrganizationId(scope.filterIds[0])
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) {
+    return normalizeScopeOrganizationId(scope.allowedIds[0])
+  }
+  return null
+}
+
+async function resolveValidatedOrganizationScope(
+  container: Awaited<ReturnType<typeof createRequestContainer>>,
+  auth: NonNullable<AuthContext>,
+  tenantId: string,
+  req: Request,
+  translate: RouteContext['translate'],
+): Promise<{
+  organizationId: string | null
+  organizationIds: string[] | null
+  organizationScope: OrganizationScope
+}> {
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+
+  if (
+    !organizationScope.tenantId
+    || organizationScope.tenantId !== tenantId
+    || (Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0)
+  ) {
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+
+  if (organizationScope.selectionRejected === true) {
+    if (isSelectionRejectedByFeatureScope(organizationScope)) {
+      throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+    }
+    const headers = req.method.toUpperCase() === 'GET'
+      ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+      : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      headers ? { headers } : undefined,
+    )
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+
+  const organizationId = deriveAuthorizedOrganizationId(organizationScope)
+  if (
+    organizationId !== null
+    && (
+      (Array.isArray(organizationScope.allowedIds) && !organizationScope.allowedIds.includes(organizationId))
+      || (Array.isArray(organizationScope.filterIds) && !organizationScope.filterIds.includes(organizationId))
+    )
+  ) {
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+
+  const organizationIds = Array.isArray(organizationScope.filterIds)
+    ? organizationScope.filterIds
+    : organizationId
+      ? [organizationId]
+      : null
+
+  return { organizationId, organizationIds, organizationScope }
+}
+
+async function resolveRouteContext(req: Request, auth: AuthContext): Promise<RouteContext> {
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  const tenantId = typeof auth?.tenantId === 'string' && auth.tenantId.trim().length > 0 ? auth.tenantId.trim() : null
+  const principal = typeof auth?.sub === 'string' && auth.sub.trim().length > 0 ? auth.sub.trim() : null
+  if (!auth || !principal || !tenantId) {
     throw new CrudHttpError(401, { error: translate('configs.errors.unauthorized', 'Unauthorized') })
   }
   const container = await createRequestContainer()
-  const principal = typeof auth.sub === 'string' && auth.sub.trim().length > 0 ? auth.sub : null
+  const { organizationId, organizationIds, organizationScope } = await resolveValidatedOrganizationScope(
+    container,
+    auth,
+    tenantId,
+    req,
+    translate,
+  )
   const userId = !auth.isApiKey ? principal : null
   // Mutation guards resolve features for the canonical RBAC principal: `api_key:<id>` for an API
   // key, so a key's own (delegated) feature set is checked rather than its owner's.
-  const actorId = principal ?? 'system'
-  return { container, auth, tenantId: auth.tenantId, organizationId: auth.orgId ?? null, actorId, userId, translate }
+  const actorId = principal
+  return {
+    container,
+    auth,
+    tenantId,
+    organizationId,
+    organizationIds,
+    organizationScope,
+    actorId,
+    userId,
+    translate,
+  }
 }
 
 async function buildResponse(context: RouteContext) {
@@ -114,18 +230,18 @@ function assertPatternsRender(settings: NormalizedDateLocaleSettingsRecord, tran
   }
 }
 
-async function GET(_req: Request, handlerContext: HandlerContext) {
+async function GET(req: Request, handlerContext?: HandlerContext) {
   try {
-    const context = await resolveRouteContext(handlerContext?.auth ?? null)
+    const context = await resolveRouteContext(req, handlerContext?.auth ?? null)
     return NextResponse.json(await buildResponse(context))
   } catch (err) {
     return await errorResponse(err, 'GET')
   }
 }
 
-async function PUT(req: Request, handlerContext: HandlerContext) {
+async function PUT(req: Request, handlerContext?: HandlerContext) {
   try {
-    const context = await resolveRouteContext(handlerContext?.auth ?? null)
+    const context = await resolveRouteContext(req, handlerContext?.auth ?? null)
     await requireTenantWideWriteAccess({
       container: context.container,
       userId: context.auth.sub,
@@ -152,7 +268,12 @@ async function PUT(req: Request, handlerContext: HandlerContext) {
     const guard = await runRouteMutationGuards({
       container: context.container,
       req,
-      auth: { userId: context.actorId, tenantId: context.tenantId, organizationId: context.organizationId },
+      auth: {
+        userId: context.actorId,
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        organizationScope: context.organizationScope,
+      },
       input: {
         resourceKind: DATE_LOCALE_RESOURCE_KIND,
         resourceId: context.tenantId,
@@ -172,10 +293,10 @@ async function PUT(req: Request, handlerContext: HandlerContext) {
 
     const ctx: CommandRuntimeContext = {
       container: context.container,
-      auth: context.auth,
-      organizationScope: null,
+      auth: { ...context.auth, orgId: context.organizationId },
+      organizationScope: context.organizationScope,
       selectedOrganizationId: context.organizationId,
-      organizationIds: context.organizationId ? [context.organizationId] : null,
+      organizationIds: context.organizationIds,
       request: req,
     }
     const commandBus = context.container.resolve('commandBus') as CommandBus
@@ -224,7 +345,7 @@ function invalidSettingsResponse(issues: z.ZodError['issues'], translate: RouteC
 
 async function errorResponse(err: unknown, method: 'GET' | 'PUT') {
   if (isCrudHttpError(err)) {
-    return NextResponse.json(err.body, { status: err.status })
+    return await crudHttpErrorResponse(err)
   }
   logger.error(`configs.date-locale.${method} unexpected error`, { err })
   reportDateLocaleError(err, 'configs.date_locale.unexpected')
@@ -237,6 +358,11 @@ const getDoc: OpenApiMethodDoc = {
   description: 'Stored tenant settings, the effective values for the caller (including their personal timezone), the source of each value, and env defaults.',
   tags: ['Configs'],
   responses: [{ status: 200, description: 'Date and locale settings', schema: responseSchema }],
+  errors: [
+    { status: 401, description: 'Unauthorized' },
+    { status: 403, description: 'Forbidden or empty organization scope' },
+    { status: 422, description: 'Selected organization is no longer available' },
+  ],
 }
 
 const putDoc: OpenApiMethodDoc = {
@@ -247,7 +373,10 @@ const putDoc: OpenApiMethodDoc = {
   responses: [{ status: 200, description: 'Updated date and locale settings', schema: responseSchema }],
   errors: [
     { status: 400, description: 'Invalid locale, timezone, pattern or first day of week' },
+    { status: 401, description: 'Unauthorized' },
+    { status: 403, description: 'Forbidden, empty organization scope, or missing tenant-wide manage access' },
     { status: 409, description: 'The settings were changed by someone else since they were loaded' },
+    { status: 422, description: 'Selected organization is no longer available' },
   ],
 }
 
