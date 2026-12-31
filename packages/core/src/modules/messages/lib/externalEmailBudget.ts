@@ -4,6 +4,13 @@ import { sql } from 'kysely'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
+=======
+import type {
+  ExternalEmailBudgetReserveOptions,
+  ExternalEmailBudgetScope,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
+>>>>>>> 524f05d14c (fix(forms,sales): enforce external email budget on form invitations and quote emails (#14991))
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { withAdvisoryXactLock, AdvisoryLockUnavailableError } from '@open-mercato/shared/lib/db/advisoryLock'
 import { hashForLookup } from '@open-mercato/shared/lib/encryption/aes'
@@ -37,13 +44,23 @@ type ResolvableContainer = {
   resolve<T>(name: string): T
 }
 
+<<<<<<< HEAD
 type ExternalEmailBudgetScope = {
   tenantId: string
   userId: string
 }
 
 type ExternalEmailBudgetOptions = {
+=======
+type ExternalEmailBudgetOptions = ExternalEmailBudgetReserveOptions & {
+>>>>>>> 524f05d14c (fix(forms,sales): enforce external email budget on form invitations and quote emails (#14991))
   now?: Date
+}
+
+function resolveWindowCost(value: number | undefined): number {
+  if (value === undefined) return 1
+  if (!Number.isSafeInteger(value) || value < 1) throw new ExternalEmailBudgetUnavailableError()
+  return value
 }
 
 type ExternalEmailBudgetDatabase = {
@@ -156,6 +173,7 @@ async function reserveFixedWindow(
     subjectId: string
     points: number
     duration: number
+    cost: number
     now: Date
   },
 ): Promise<void> {
@@ -171,17 +189,15 @@ async function reserveFixedWindow(
     .where('window_start', '=', windowStart)
     .executeTakeFirst()
   const retryAfter = Math.max(1, windowStart + input.duration - nowSeconds)
-  if (existing && existing.count >= input.points) {
-    throw new FixedWindowLimitError(input.points, retryAfter)
-  }
-  if (!existing && input.points <= 0) {
+  const currentCount = existing?.count ?? 0
+  if (currentCount + input.cost > input.points) {
     throw new FixedWindowLimitError(input.points, retryAfter)
   }
 
   if (existing) {
     await db
       .updateTable('message_external_email_windows')
-      .set({ count: existing.count + 1 })
+      .set({ count: currentCount + input.cost })
       .where('id', '=', existing.id)
       .execute()
     return
@@ -193,7 +209,7 @@ async function reserveFixedWindow(
     tenantId: input.tenantId,
     subjectId: input.subjectId,
     windowStart,
-    count: 1,
+    count: input.cost,
     createdAt: input.now,
     updatedAt: input.now,
   })
@@ -250,6 +266,7 @@ export async function checkExternalEmailBudget(
   try {
     const em = resolveRequiredService<EntityManager>(container, 'em')
     const now = options.now ?? new Date()
+    const windowCost = resolveWindowCost(options.windowCost)
     const userConfig = readEndpointRateLimitConfig('MESSAGES_EXTERNAL_USER', USER_RATE_LIMIT_DEFAULTS)
     const tenantConfig = readEndpointRateLimitConfig('MESSAGES_EXTERNAL_TENANT', TENANT_RATE_LIMIT_DEFAULTS)
     const dailyLimit = await resolveDailyRecipientLimit(container, em, scope.tenantId, now)
@@ -263,6 +280,7 @@ export async function checkExternalEmailBudget(
           subjectId: scope.userId,
           points: userConfig.points,
           duration: userConfig.duration,
+          cost: windowCost,
           now,
         })
         await reserveFixedWindow(txEm, {
@@ -271,6 +289,7 @@ export async function checkExternalEmailBudget(
           subjectId: scope.tenantId,
           points: tenantConfig.points,
           duration: tenantConfig.duration,
+          cost: windowCost,
           now,
         })
         const recipients = typeof externalEmail === 'string' ? [externalEmail] : externalEmail
