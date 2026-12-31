@@ -32,6 +32,7 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
           const objectType = getMessageObjectType(item.entityModule, item.entityType)
 
           if (DetailComponent) {
+<<<<<<< HEAD
             const storedActions: MessageObjectAction[] = objectActions
               ? Array.from(objectActions.entries()).map(([actionId, action]) => toObjectAction(actionId, action))
               : []
@@ -39,6 +40,22 @@ export function MessageDetailObjectsSection(props: ObjectsPanelProps) {
               ? (objectType?.actions ?? [])
               : []
             const actions = storedActions.length > 0 ? storedActions : typeDefinitionActions
+=======
+            const registeredActions = objectType?.actions ?? []
+            const storedActions = Array.from(objectActions?.entries() ?? [])
+            const actions = storedActions.length > 0
+              ? storedActions.map(([actionId, action]) => toObjectAction(actionId, action))
+              : registeredActions.filter((action) => !action.commandId)
+            const navigationActions = objectType
+              ? registeredActions
+              : storedActions
+                .filter(([, action]) => action.source === 'object')
+                .map(([actionId, action]) => toObjectAction(actionId, action))
+            const readOnlyLinks = props.canExecuteActions ? [] : navigationActions.flatMap((action) => {
+              const href = sanitizeRichTextHref(action.href?.replaceAll('{entityId}', encodeURIComponent(item.entityId)))
+              return href ? [{ ...action, href }] : []
+            })
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
 
             return (
               <DetailComponent

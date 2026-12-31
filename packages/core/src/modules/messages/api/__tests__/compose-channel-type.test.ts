@@ -459,3 +459,118 @@ describe('POST /api/messages — channel conversation deliverability (#5535)', (
     expect(resolveChannelThreadAccessMock).not.toHaveBeenCalled()
   })
 })
+<<<<<<< HEAD
+=======
+
+// #7503 — a compose/list payload the validator rejects used to escape the
+// handler as an uncaught ZodError, which Next.js answered as a bare 500 with
+// an empty body. The caller got no reason and the UI fell back to a generic
+// "could not send" toast. These must answer 400 with the repo-standard
+// `{ error, details }` shape (#7508 review): `error` is a stable, translated
+// label — never the raw Zod validator message — and `details` carries the
+// Zod issues for callers that want field-level detail.
+describe('POST /api/messages — validator rejections answer 400, not a bare 500 (#7503)', () => {
+  it('answers 400 with the stable error label when required fields are missing, instead of throwing', async () => {
+    const response = await composeMessage(composeRequest({}))
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid message payload')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(body.details.length).toBeGreaterThan(0)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 when the subject exceeds the 500-character limit', async () => {
+    const response = await composeMessage(
+      composeRequest({
+        visibility: 'internal',
+        recipients: [{ userId, type: 'to' }],
+        subject: 'x'.repeat(501),
+        body: 'x',
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid message payload')
+    expect(body.details.some((issue: { path: unknown[] }) => issue.path.includes('subject'))).toBe(true)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 when a recipient userId is not a UUID', async () => {
+    const response = await composeMessage(
+      composeRequest({
+        visibility: 'internal',
+        recipients: [{ userId: 'not-a-uuid', type: 'to' }],
+        subject: 'x',
+        body: 'x',
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid message payload')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(body.details.length).toBeGreaterThan(0)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 for an action link the href refine rejects', async () => {
+    const response = await composeMessage(
+      composeRequest({
+        visibility: 'internal',
+        recipients: [{ userId, type: 'to' }],
+        subject: 'x',
+        body: 'x',
+        actionData: {
+          actions: [{ id: 'go', label: 'Open', href: '//evil.example.com/x', isTerminal: true }],
+        },
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid message payload')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(body.details.length).toBeGreaterThan(0)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+
+  it('answers 400 when a composed action carries a commandId (#13916)', async () => {
+    const response = await composeMessage(
+      composeRequest({
+        visibility: 'internal',
+        recipients: [{ userId, type: 'to' }],
+        subject: 'Lunch menu',
+        body: 'Today we have pasta',
+        actionData: {
+          actions: [{ id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept', isTerminal: true }],
+        },
+      }),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid message payload')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(body.details.some((issue: { path: unknown[] }) => issue.path.includes('commandId'))).toBe(true)
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('GET /api/messages — validator rejections answer 400, not a bare 500 (#7503)', () => {
+  it('answers 400 with the stable error label for an unknown folder value, instead of throwing', async () => {
+    const response = await listMessages(
+      new Request('http://localhost/api/messages?folder=not-a-real-folder'),
+    )
+
+    expect(response.status).toBe(400)
+    const body = await response.json()
+    expect(body.error).toBe('Invalid request parameters')
+    expect(Array.isArray(body.details)).toBe(true)
+    expect(body.details.length).toBeGreaterThan(0)
+    expect(body.details.some((issue: { path: unknown[] }) => issue.path.includes('folder'))).toBe(true)
+  })
+})
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))

@@ -1,7 +1,16 @@
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { sanitizeRichTextHref } from '@open-mercato/shared/lib/html/sanitizeRichText'
 import type { Message, MessageAction, MessageActionData, MessageObject } from '../data/entities'
+<<<<<<< HEAD
 import { getAllMessageObjectTypes, getMessageObjectType } from './message-objects-registry'
+=======
+import { sanitizeMessageActionHref } from './action-href'
+import {
+  getAllMessageObjectTypes,
+  getMessageObjectType,
+  isMessageObjectTypeAllowedForMessageType,
+} from './message-objects-registry'
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
 import { getAllMessageTypes, getMessageType } from './message-types-registry'
 
 type MessageActionSource = 'message' | 'type_default' | 'object'
@@ -88,9 +97,62 @@ function readActionDataExpiry(message: Message): string | undefined {
   ).toISOString()
 }
 
+export type ResolveMessageActionsOptions = {
+  visibleObjectIds?: ReadonlySet<string>
+  omitDisallowedMessageCommands?: boolean
+}
+
+export function hasDisallowedMessageActionCommand(
+  action: Pick<ResolvedMessageAction, 'source' | 'commandId'>,
+): boolean {
+  return action.source === 'message' && action.commandId != null
+}
+
+export function resolveStoredMessageActionsForToken(
+  message: Pick<Message, 'type' | 'actionData'>,
+): MessageActionData | null {
+  const actionData = resolveMessageActionData(message)
+  if (!actionData) return null
+
+  const messageType = getMessageType(message.type)
+  const defaultActionIds = new Set(
+    (messageType?.defaultActions ?? [])
+      .map((entry) => (typeof entry.id === 'string' ? entry.id.trim() : ''))
+      .filter((id) => id.length > 0),
+  )
+
+  const filteredActions = actionData.actions.filter((action) => {
+    const id = typeof action.id === 'string' ? action.id.trim() : ''
+    if (!id) return false
+    if (action.commandId != null) return false
+    if (defaultActionIds.has(id)) return false
+    return true
+  })
+
+  if (filteredActions.length === 0 && !actionData.expiresAt) {
+    return null
+  }
+
+  const configuredPrimaryActionId = actionData.primaryActionId
+  const primaryActionId = configuredPrimaryActionId
+    && (
+      defaultActionIds.has(configuredPrimaryActionId)
+      || filteredActions.some((entry) => entry.id.trim() === configuredPrimaryActionId)
+    )
+    ? configuredPrimaryActionId
+    : undefined
+
+  return {
+    actions: filteredActions,
+    ...(primaryActionId ? { primaryActionId } : {}),
+    ...(actionData.expiresAt ? { expiresAt: actionData.expiresAt } : {}),
+  }
+}
+
 export function buildResolvedMessageActions(
   message: Message,
   objects: MessageObject[],
+  options?: ResolveMessageActionsOptions,
 ): MessageActionData | null {
   const resolved: ResolvedMessageAction[] = []
   const usedIds = new Set<string>()
@@ -115,44 +177,54 @@ export function buildResolvedMessageActions(
     })
   }
 
-  for (const action of actionData?.actions ?? []) {
-    pushAction(action, 'message')
-  }
-
   const messageType = getMessageType(message.type)
   for (const action of messageType?.defaultActions ?? []) {
     pushAction(action, 'type_default')
   }
 
-  for (const object of objects) {
-    if (!object.actionRequired || !object.actionType) continue
-    const objectType = getMessageObjectType(object.entityModule, object.entityType)
-    if (!objectType) continue
-    const actionDef = objectType.actions.find((entry) => entry.id === object.actionType)
-    if (!actionDef) continue
+  if (message.type !== 'messages.defaultWithObjects') {
+    for (const object of objects) {
+      if (!object.actionRequired || !object.actionType) continue
+      const objectType = getMessageObjectType(object.entityModule, object.entityType)
+      if (!objectType) continue
+      if (!isMessageObjectTypeAllowedForMessageType(objectType, message.type)) continue
+      const actionDef = objectType.actions.find((entry) => entry.id === object.actionType)
+      if (!actionDef) continue
 
-    pushAction(
-      {
-        id: buildMessageObjectActionId(object.id, actionDef.id),
-        label: object.actionLabel ?? actionDef.id,
-        labelKey: actionDef.labelKey,
-        variant: actionDef.variant,
-        icon: actionDef.icon,
-        commandId: actionDef.commandId,
-        href: actionDef.href,
-        isTerminal: actionDef.isTerminal,
-        confirmRequired: actionDef.confirmRequired,
-        confirmMessage: actionDef.confirmMessage,
-      },
-      'object',
-      {
-        objectId: object.id,
-        entityModule: object.entityModule,
-        entityType: object.entityType,
-        entityId: object.entityId,
-      },
-      object.actionLabel ?? actionDef.id,
-    )
+      const hasCommand = typeof actionDef.commandId === 'string' && actionDef.commandId.trim().length > 0
+      if (hasCommand && options?.visibleObjectIds && !options.visibleObjectIds.has(object.id)) {
+        continue
+      }
+
+      const objectActionLabel = hasCommand ? actionDef.id : (object.actionLabel ?? actionDef.id)
+      pushAction(
+        {
+          id: buildMessageObjectActionId(object.id, actionDef.id),
+          label: objectActionLabel,
+          labelKey: actionDef.labelKey,
+          variant: actionDef.variant,
+          icon: actionDef.icon,
+          commandId: actionDef.commandId,
+          href: actionDef.href,
+          isTerminal: actionDef.isTerminal,
+          confirmRequired: actionDef.confirmRequired,
+          confirmMessage: actionDef.confirmMessage,
+        },
+        'object',
+        {
+          objectId: object.id,
+          entityModule: object.entityModule,
+          entityType: object.entityType,
+          entityId: object.entityId,
+        },
+        objectActionLabel,
+      )
+    }
+  }
+
+  for (const action of actionData?.actions ?? []) {
+    if (options?.omitDisallowedMessageCommands && action.commandId != null) continue
+    pushAction(action, 'message')
   }
 
   const expiresAt = readActionDataExpiry(message)
@@ -176,8 +248,9 @@ export function findResolvedMessageActionById(
   message: Message,
   objects: MessageObject[],
   actionId: string,
+  options?: ResolveMessageActionsOptions,
 ): ResolvedMessageAction | null {
-  const actionData = buildResolvedMessageActions(message, objects)
+  const actionData = buildResolvedMessageActions(message, objects, options)
   const match = actionData?.actions.find((entry) => entry.id === actionId)
   return (match as ResolvedMessageAction | undefined) ?? null
 }

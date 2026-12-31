@@ -144,16 +144,26 @@ function mergeTokenActions(
 ): MessageTokenDetailResponse['actionData'] {
   const deduped = new Map<string, NonNullable<MessageTokenDetailResponse['actionData']>['actions'][number]>()
 
+<<<<<<< HEAD
   for (const action of messageActions?.actions ?? []) {
     const normalizedId = action.id.trim()
     if (!normalizedId) continue
     deduped.set(normalizedId, { ...action, id: normalizedId })
   }
 
+=======
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
   for (const action of defaultActions ?? []) {
     const normalizedId = action.id.trim()
     if (!normalizedId || deduped.has(normalizedId)) continue
     deduped.set(normalizedId, { ...action, id: normalizedId })
+  }
+
+  for (const action of messageActions?.actions ?? []) {
+    const normalizedId = action.id.trim()
+    if (!normalizedId || deduped.has(normalizedId)) continue
+    if (action.commandId != null) continue
+    deduped.set(normalizedId, { ...omitUnavailableMessageActionHref(action), id: normalizedId })
   }
 
   const actions = Array.from(deduped.values())

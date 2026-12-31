@@ -94,6 +94,23 @@ export const messageActionSchema = z.object({
   confirmMessage: z.string().optional(),
 })
 
+<<<<<<< HEAD
+=======
+export const messageActionSchema = messageActionResponseSchema.extend({
+  commandId: z
+    .string()
+    .optional()
+    .refine(
+      (value) => value === undefined,
+      { message: '[internal] message action commandId is not allowed in message payload' },
+    ),
+  href: z.string().optional().refine(
+    (value) => value == null || sanitizeMessageActionHref(value) != null,
+    { message: '[internal] message action href must be a same-origin relative path' },
+  ),
+})
+
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
 export const messageActionDataSchema = z.object({
   actions: z.array(messageActionSchema),
   primaryActionId: z.string().optional(),

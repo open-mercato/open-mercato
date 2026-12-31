@@ -111,6 +111,11 @@
   "messages.email.preview": "Open Mercato에서 메시지를 받았습니다",
   "messages.email.sentAt": "전송됨",
   "messages.email.viewCta": "메시지 보기",
+<<<<<<< HEAD
+=======
+  "messages.errors.accessDenied": "접근이 거부되었습니다.",
+  "messages.errors.actionCommandNotAllowed": "작업 명령이 허용되지 않습니다.",
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
   "messages.errors.actionFailed": "작업을 실행하지 못했습니다.",
   "messages.errors.archiveSenderMessageUnsupported": "본인이 보낸 메시지는 보관할 수 없습니다.",
   "messages.errors.conversationActionFailed": "대화 업데이트에 실패했습니다.",

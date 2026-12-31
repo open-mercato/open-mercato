@@ -132,6 +132,129 @@ describe('messages.messages.update_draft command send transition', () => {
     jest.clearAllMocks()
   })
 
+<<<<<<< HEAD
+=======
+  it('keeps an older draft editable until its unavailable action link is replaced', async () => {
+    const action = { id: 'details', label: 'View details', href: 'https://example.test/details' }
+    const { command, draft, emFork, ctx } = createHarness(
+      { actionData: { actions: [action] } },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+    )
+
+    await expect(command.execute(updateInput(), ctx)).rejects.toMatchObject({ status: 409 })
+    expect(draft.isDraft).toBe(true)
+    expect(draft.actionData).toEqual({ actions: [action] })
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+
+    const correctedAction = { ...action, href: '/backend/messages' }
+    await expect(command.execute(updateInput({ actionData: { actions: [correctedAction] } }), ctx))
+      .resolves.toEqual({ ok: true, id: messageId })
+    expect(draft.isDraft).toBe(false)
+    expect(draft.actionData).toEqual({ actions: [correctedAction] })
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.sent',
+      expect.objectContaining({ messageId }),
+      { persistent: true, tenantId, organizationId },
+    )
+  })
+
+  it('keeps an older draft editable until a stored action commandId is removed (#13916)', async () => {
+    const action = { id: 'ok', label: 'Got it', commandId: 'staff.leave-requests.accept', isTerminal: true }
+    const { command, draft, emFork, ctx } = createHarness(
+      { actionData: { actions: [action] } },
+      [{ recipientUserId, recipientType: 'to', deletedAt: null }],
+    )
+
+    await expect(command.execute(updateInput(), ctx)).rejects.toMatchObject({ status: 409 })
+    expect(draft.isDraft).toBe(true)
+    expect(draft.actionData).toEqual({ actions: [action] })
+    expect(emFork.flush).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+
+    const linkOnlyAction = { id: 'ok', label: 'Got it', href: '/backend/messages', isTerminal: true }
+    await expect(command.execute(updateInput({ actionData: { actions: [linkOnlyAction] } }), ctx))
+      .resolves.toEqual({ ok: true, id: messageId })
+    expect(draft.isDraft).toBe(false)
+    expect(draft.actionData).toEqual({ actions: [linkOnlyAction] })
+  })
+
+  it('hands the sent draft to the mailbox after the flip', async () => {
+    const { command, draft, ctx } = createHarness({
+      visibility: 'public',
+      externalEmail: 'customer@example.com',
+      bodyFormat: 'markdown',
+      sendViaEmail: true,
+    })
+    handOffMessageToSenderMock.mockResolvedValueOnce({ ok: true })
+
+    await expect(command.execute(updateInput({ senderChannelId: mailboxId }), ctx))
+      .resolves.toEqual({ ok: true, id: messageId })
+
+    expect(handOffMessageToSenderMock).toHaveBeenCalledWith(
+      ctx.container,
+      expect.objectContaining({ userId: senderUserId, tenantId, organizationId }),
+      { senderChannelId: mailboxId, messageId },
+    )
+    expect(draft).toMatchObject({ isDraft: false, status: 'sent', threadId: messageId })
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.sent',
+      expect.objectContaining({ messageId }),
+      { persistent: true, tenantId, organizationId },
+    )
+  })
+
+  it('rejects a stale mailbox draft before handing it off', async () => {
+    const { command, draft, emFork, ctx } = createHarness({
+      visibility: 'public',
+      externalEmail: 'customer@example.com',
+      updatedAt: new Date('2026-11-01T11:00:00.000Z'),
+    })
+    const request = new Request('https://example.com/api/messages/' + messageId, {
+      method: 'PATCH',
+      headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: '2026-11-01T10:00:00.000Z' },
+    })
+
+    await expect(command.execute(updateInput({ senderChannelId: mailboxId }), { ...ctx, request }))
+      .rejects.toMatchObject({ status: 409 })
+    expect(draft.isDraft).toBe(true)
+    expect(emFork.rollback).toHaveBeenCalledTimes(1)
+    expect(handOffMessageToSenderMock).not.toHaveBeenCalled()
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('puts the draft back when the selected mailbox refuses the hand-off', async () => {
+    const { command, emFork, ctx } = createHarness({ visibility: 'public', externalEmail: 'customer@example.com' })
+    const fieldErrors = { senderChannelId: 'Mailbox disconnected' }
+    handOffMessageToSenderMock.mockResolvedValueOnce({ ok: false, status: 422, error: 'Mailbox disconnected', fieldErrors })
+
+    await expect(command.execute(updateInput({ senderChannelId: mailboxId, subject: 'Unsent edit' }), ctx))
+      .rejects.toMatchObject({ status: 422, body: { fieldErrors } })
+    expect(emFork.nativeUpdate).toHaveBeenCalledWith(
+      Message,
+      expect.objectContaining({ id: messageId }),
+      expect.objectContaining({ isDraft: true, status: 'draft', sentAt: null }),
+    )
+    expect(emitMessagesEventMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses to reopen a mailbox send by undoing an older draft edit', async () => {
+    const { command, draft, emFork, ctx } = createHarness({ visibility: 'public', externalEmail: 'customer@example.com' })
+    emFork.findOne.mockResolvedValueOnce(draft)
+    const { before } = await command.prepare(updateInput({ isDraft: undefined, subject: 'Updated draft' }), ctx)
+    await command.execute(updateInput({ isDraft: undefined, subject: 'Updated draft' }), ctx)
+    handOffMessageToSenderMock.mockImplementationOnce(async () => {
+      Object.assign(draft, { sourceEntityType: 'communication_channels.send_as_user', sourceEntityId: mailboxId })
+      return { ok: true }
+    })
+    await command.execute(updateInput({ senderChannelId: mailboxId }), ctx)
+
+    await expect(command.undo({ ctx, logEntry: { payload: { undo: { before } } } }))
+      .rejects.toThrow('Undo cannot reopen a draft sent through a mailbox')
+    expect(draft).toMatchObject({ isDraft: false, subject: 'Updated draft', sourceEntityId: mailboxId })
+  })
+
+>>>>>>> 36555db4a7 (fix(messages): restrict action commands to message types and visible objects (#13916) (#14217))
   it('rejects sending an internal draft without input or preloaded recipients', async () => {
     const { command, emFork, ctx } = createHarness({}, [])
 
