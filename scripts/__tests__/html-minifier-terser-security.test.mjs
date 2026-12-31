@@ -21,6 +21,7 @@ const ALLOWLISTED_GHSAS = [
   'GHSA-8HJF-FPV2-QP3W',
   'GHSA-FQQW-8W82-9WHR',
 ]
+const FORBIDDEN_SPEC_PATTERN = /^(?:npm|patch):(?:html-minifier-terser|html-webpack-plugin)(?:@|#|$)|^(?:npm|patch):@docusaurus\//
 
 function parseHeaderDescriptors(headerLine) {
   let trimmed = headerLine.replace(/:\s*$/, '').trim()
@@ -40,6 +41,25 @@ function packageNameFromResolution(resolution) {
   return atIndex > 0 ? resolution.slice(0, atIndex) : resolution
 }
 
+function isWorkspaceResolution(resolution) {
+  return resolution.slice(packageNameFromResolution(resolution).length).startsWith('@workspace:')
+}
+
+function canonicalDepPackageName(depName, depRange, byPackageName, targetPackageName) {
+  const patchMatch = depRange.match(/^patch:(@[^@/]+\/[^@#]+|[^@/#]+)(?:@|#|$)/)
+  if (patchMatch) return patchMatch[1]
+
+  const npmVersionedAliasMatch = depRange.match(/^npm:(@[^@/]+\/[^@]+|[^@]+)@/)
+  if (npmVersionedAliasMatch) return npmVersionedAliasMatch[1]
+
+  const npmBareMatch = depRange.match(/^npm:(@[^@/]+\/[^@]+|[a-z0-9._-]+)$/i)
+  if (npmBareMatch && (byPackageName.has(npmBareMatch[1]) || npmBareMatch[1] === targetPackageName)) {
+    return npmBareMatch[1]
+  }
+
+  return depName
+}
+
 export function parseYarnLockGraph(lockContent) {
   const entries = []
   const byDescriptor = new Map()
@@ -49,11 +69,11 @@ export function parseYarnLockGraph(lockContent) {
     const lines = block.split(/\r?\n/)
     const firstLine = lines[0]
     if (!firstLine || firstLine.startsWith('#') || firstLine.startsWith('__metadata')) continue
-    const resolutionMatch = block.match(/\r?\n\s+resolution:\s+"?([^"\r\n]+)"?/)
+    const resolutionMatch = block.match(/\r?\n  resolution:\s+"?([^"\r\n]+)"?/)
     if (!resolutionMatch) continue
 
-    const resolution = resolutionMatch[1]
-    const versionMatch = block.match(/\r?\n\s+version:\s+"?([^"\r\n]+)"?/)
+    const resolution = resolutionMatch[1].trim()
+    const versionMatch = block.match(/\r?\n  version:\s+"?([^"\r\n]+)"?/)
     const version = versionMatch ? versionMatch[1].trim() : ''
     const descriptors = parseHeaderDescriptors(firstLine)
     const packageName = packageNameFromResolution(resolution)
@@ -96,11 +116,14 @@ export function tracePackageReachability(lockContent, targetPackageName) {
   const { entries, byDescriptor, byPackageName } = parseYarnLockGraph(lockContent)
   const targetEntries = byPackageName.get(targetPackageName) ?? []
   const parentsOf = new Map()
+  const childrenOf = new Map()
   const directImporters = new Set()
 
-  function addParent(targetResolution, parentResolution) {
-    if (!parentsOf.has(targetResolution)) parentsOf.set(targetResolution, new Set())
-    parentsOf.get(targetResolution).add(parentResolution)
+  function addEdge(parentResolution, childResolution) {
+    if (!parentsOf.has(childResolution)) parentsOf.set(childResolution, new Set())
+    parentsOf.get(childResolution).add(parentResolution)
+    if (!childrenOf.has(parentResolution)) childrenOf.set(parentResolution, new Set())
+    childrenOf.get(parentResolution).add(childResolution)
   }
 
   for (const entry of entries) {
@@ -108,24 +131,28 @@ export function tracePackageReachability(lockContent, targetPackageName) {
       const exact = byDescriptor.get(`${dep.name}@${dep.range}`)
         ?? byDescriptor.get(`${dep.name}@npm:${dep.range}`)
       if (exact) {
-        addParent(exact.resolution, entry.resolution)
+        addEdge(entry.resolution, exact.resolution)
         if (exact.packageName === targetPackageName) directImporters.add(entry.packageName)
         continue
       }
       if (dep.range.startsWith('workspace:')) {
         for (const wsEntry of byPackageName.get(dep.name) ?? []) {
-          if (wsEntry.resolution.includes('@workspace:')) {
-            addParent(wsEntry.resolution, entry.resolution)
+          if (isWorkspaceResolution(wsEntry.resolution)) {
+            addEdge(entry.resolution, wsEntry.resolution)
           }
         }
         continue
       }
-      // Peer or alias dependency without a matching lockfile descriptor: link
-      // conservatively to every resolved entry of that package name so no edge
-      // to targetPackageName can be silently dropped.
-      if (dep.name === targetPackageName || dep.range.includes(`${targetPackageName}@`)) {
+      // Unresolved descriptor (root resolutions override, patch:, peerDependencies,
+      // or npm/patch alias): conservatively link to every resolved entry of the
+      // canonical package name so no transitive path can be silently dropped.
+      const resolvedName = canonicalDepPackageName(dep.name, dep.range, byPackageName, targetPackageName)
+      const candidates = byPackageName.get(resolvedName) ?? []
+      if (resolvedName === targetPackageName && candidates.length > 0) {
         directImporters.add(entry.packageName)
-        for (const target of targetEntries) addParent(target.resolution, entry.resolution)
+      }
+      for (const candidate of candidates) {
+        addEdge(entry.resolution, candidate.resolution)
       }
     }
   }
@@ -134,29 +161,48 @@ export function tracePackageReachability(lockContent, targetPackageName) {
   const visitedWorkspaces = new Set()
   const nonWorkspaceRoots = new Set()
   const visitedAncestors = new Set()
-  const queue = []
+  const reverseQueue = []
 
   for (const target of targetEntries) {
     if (visitedAncestors.has(target.resolution)) continue
     visitedAncestors.add(target.resolution)
-    queue.push(target.resolution)
+    reverseQueue.push(target.resolution)
   }
 
-  for (let head = 0; head < queue.length; head += 1) {
-    const resolution = queue[head]
-    if (resolution.includes('@workspace:')) visitedWorkspaces.add(resolution)
+  for (let head = 0; head < reverseQueue.length; head += 1) {
+    const resolution = reverseQueue[head]
+    if (isWorkspaceResolution(resolution)) visitedWorkspaces.add(resolution)
     const parents = parentsOf.get(resolution)
     if (!parents || parents.size === 0) {
-      if (resolution.includes('@workspace:')) workspaceRoots.add(resolution)
+      if (isWorkspaceResolution(resolution)) workspaceRoots.add(resolution)
       else nonWorkspaceRoots.add(resolution)
       continue
     }
     for (const parent of parents) {
       if (visitedAncestors.has(parent)) continue
       visitedAncestors.add(parent)
-      queue.push(parent)
+      reverseQueue.push(parent)
     }
   }
+
+  // Forward reachability check from visitedWorkspaces catches orphaned cyclic
+  // subgraphs (A <-> B -> target) where every node has parents.size > 0.
+  const reachableFromWorkspaces = new Set()
+  const forwardQueue = [...visitedWorkspaces]
+  for (const workspace of forwardQueue) reachableFromWorkspaces.add(workspace)
+
+  for (let head = 0; head < forwardQueue.length; head += 1) {
+    const current = forwardQueue[head]
+    for (const child of childrenOf.get(current) ?? []) {
+      if (!visitedAncestors.has(child) || reachableFromWorkspaces.has(child)) continue
+      reachableFromWorkspaces.add(child)
+      forwardQueue.push(child)
+    }
+  }
+
+  const unrootedAncestors = [...visitedAncestors]
+    .filter((resolution) => !reachableFromWorkspaces.has(resolution))
+    .sort()
 
   return {
     targetVersions: targetEntries.map((entry) => entry.version).sort(),
@@ -164,25 +210,45 @@ export function tracePackageReachability(lockContent, targetPackageName) {
     workspaceRoots: [...workspaceRoots].sort(),
     visitedWorkspaces: [...visitedWorkspaces].sort(),
     nonWorkspaceRoots: [...nonWorkspaceRoots].sort(),
+    unrootedAncestors,
     ancestors: [...visitedAncestors].sort(),
   }
 }
 
-function listWorkspacePackageJsonPaths(repoRoot) {
-  const manifestPaths = [path.join(repoRoot, 'package.json')]
-  for (const baseDir of ['apps', 'packages', path.join('external', 'official-modules', 'packages')]) {
-    const fullBaseDir = path.join(repoRoot, baseDir)
-    if (!fs.existsSync(fullBaseDir)) continue
-    for (const entry of fs.readdirSync(fullBaseDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue
-      const manifestPath = path.join(fullBaseDir, entry.name, 'package.json')
-      if (fs.existsSync(manifestPath)) manifestPaths.push(manifestPath)
+function listRepoManifestPaths(repoRoot) {
+  const rootManifestPath = path.join(repoRoot, 'package.json')
+  const manifestPaths = new Set([rootManifestPath])
+  const rootManifest = JSON.parse(fs.readFileSync(rootManifestPath, 'utf8'))
+  const workspaces = Array.isArray(rootManifest.workspaces) ? rootManifest.workspaces : []
+
+  for (const pattern of workspaces) {
+    if (typeof pattern !== 'string') continue
+    if (pattern.endsWith('/*')) {
+      const baseDir = path.join(repoRoot, pattern.slice(0, -2))
+      if (!fs.existsSync(baseDir)) continue
+      for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue
+        const manifestPath = path.join(baseDir, entry.name, 'package.json')
+        if (fs.existsSync(manifestPath)) manifestPaths.add(manifestPath)
+      }
+      continue
     }
+    const directManifest = path.join(repoRoot, pattern, 'package.json')
+    if (fs.existsSync(directManifest)) manifestPaths.add(directManifest)
   }
-  return manifestPaths
+
+  for (const extraRelativePath of [
+    path.join('scripts', 'experiment-dashboard', 'package.json'),
+    path.join('packages', 'create-app', 'template', 'package.json.template'),
+  ]) {
+    const fullPath = path.join(repoRoot, extraRelativePath)
+    if (fs.existsSync(fullPath)) manifestPaths.add(fullPath)
+  }
+
+  return [...manifestPaths].sort()
 }
 
-test('audit-ci allowlist covers the docs-only html-minifier-terser advisories with full justification', () => {
+test('audit-ci allowlist covers only docs-only html-minifier-terser advisories and never suppresses sibling packages', () => {
   const allowlist = loadAllowlist(ALLOWLIST_PATH)
   for (const ghsaId of ALLOWLISTED_GHSAS) {
     const entry = allowlist.get(ghsaId)
@@ -210,6 +276,20 @@ test('audit-ci allowlist covers the docs-only html-minifier-terser advisories wi
       url: 'https://github.com/advisories/GHSA-fqqw-8w82-9whr',
     },
     {
+      name: 'html-minifier',
+      severity: 'high',
+      range: '<=5.6.0',
+      title: 'Same GHSA on patchable html-minifier must not be suppressed',
+      url: 'https://github.com/advisories/GHSA-8hjf-fpv2-qp3w',
+    },
+    {
+      name: 'html-minifier-next',
+      severity: 'high',
+      range: '<=9.1.4',
+      title: 'Same GHSA on html-minifier-next must not be suppressed',
+      url: 'https://github.com/advisories/GHSA-fqqw-8w82-9whr',
+    },
+    {
       name: TARGET_PACKAGE,
       severity: 'high',
       range: '<=8.0.0',
@@ -220,12 +300,16 @@ test('audit-ci allowlist covers the docs-only html-minifier-terser advisories wi
 
   const { blocking, suppressed } = partitionAllowlisted(flagged, allowlist)
   assert.deepEqual(
-    suppressed.map((advisory) => advisory.ghsaId).sort(),
-    ALLOWLISTED_GHSAS,
+    suppressed.map((advisory) => `${advisory.name}:${advisory.ghsaId}`).sort(),
+    ALLOWLISTED_GHSAS.map((id) => `${TARGET_PACKAGE}:${id}`),
   )
   assert.deepEqual(
-    blocking.map((advisory) => advisory.url),
-    ['https://github.com/advisories/GHSA-0000-0000-0000'],
+    blocking.map((advisory) => `${advisory.name}:${advisory.url}`),
+    [
+      'html-minifier:https://github.com/advisories/GHSA-8hjf-fpv2-qp3w',
+      'html-minifier-next:https://github.com/advisories/GHSA-fqqw-8w82-9whr',
+      'html-minifier-terser:https://github.com/advisories/GHSA-0000-0000-0000',
+    ],
   )
 })
 
@@ -241,6 +325,11 @@ test('yarn.lock reaches html-minifier-terser exclusively from apps/docs via Docu
     reachability.nonWorkspaceRoots,
     [],
     `unexpected orphaned lockfile roots reaching ${TARGET_PACKAGE}: ${reachability.nonWorkspaceRoots.join(', ')}`,
+  )
+  assert.deepEqual(
+    reachability.unrootedAncestors,
+    [],
+    `unexpected unrooted or cyclic lockfile ancestors reaching ${TARGET_PACKAGE}: ${reachability.unrootedAncestors.join(', ')}`,
   )
   assert.deepEqual(
     reachability.workspaceRoots,
@@ -260,11 +349,11 @@ test('yarn.lock reaches html-minifier-terser exclusively from apps/docs via Docu
   }
 })
 
-test('no workspace package.json outside apps/docs directly declares html-minifier-terser or Docusaurus tooling', () => {
+test('no workspace or template manifest outside apps/docs directly declares html-minifier-terser or Docusaurus tooling', () => {
   const forbiddenDirectDeps = new Set([TARGET_PACKAGE, 'html-webpack-plugin'])
   const violations = []
 
-  for (const manifestPath of listWorkspacePackageJsonPaths(REPO_ROOT)) {
+  for (const manifestPath of listRepoManifestPaths(REPO_ROOT)) {
     const relativePath = path.relative(REPO_ROOT, manifestPath)
     if (relativePath === path.join('apps', 'docs', 'package.json')) continue
 
@@ -277,9 +366,7 @@ test('no workspace package.json outside apps/docs directly declares html-minifie
         if (
           forbiddenDirectDeps.has(depName)
           || depName.startsWith('@docusaurus/')
-          || spec.includes(`npm:${TARGET_PACKAGE}@`)
-          || spec.includes('npm:html-webpack-plugin@')
-          || spec.includes('npm:@docusaurus/')
+          || FORBIDDEN_SPEC_PATTERN.test(spec)
         ) {
           violations.push(`${relativePath} (${section}): ${depName}@${spec}`)
         }
@@ -290,7 +377,7 @@ test('no workspace package.json outside apps/docs directly declares html-minifie
   assert.deepEqual(violations, [])
 })
 
-test('reachability guard detects runtime workspace, multi-descriptor, alias, and workspace-to-workspace paths', () => {
+test('reachability guard detects runtime workspaces across multi-descriptor, alias, resolution override, patch, and peer edges', () => {
   const syntheticLockfile = [
     '__metadata:',
     '  version: 8',
@@ -311,7 +398,29 @@ test('reachability guard detects runtime workspace, multi-descriptor, alias, and
     '  version: 0.0.0-use.local',
     '  resolution: "@open-mercato/core@workspace:packages/core"',
     '  dependencies:',
-    '    minifier-alias: "npm:html-minifier-terser@^7.2.0"',
+    '    overridden-mid: "npm:^1.0.0"',
+    '    patched-mid: "npm:^2.0.0"',
+    '    tagless-minifier: "npm:html-minifier-terser"',
+    '  peerDependencies:',
+    '    peer-mid: ">=1.0.0"',
+    '',
+    '"overridden-mid@npm:1.5.0":',
+    '  version: 1.5.0',
+    '  resolution: "overridden-mid@npm:1.5.0"',
+    '  dependencies:',
+    '    html-minifier-terser: "npm:^7.2.0"',
+    '',
+    '"patched-mid@patch:patched-mid@npm%3A2.1.0#optional!builtin<compat/patched-mid>":',
+    '  version: 2.1.0',
+    '  resolution: "patched-mid@patch:patched-mid@npm%3A2.1.0#optional!builtin<compat/patched-mid>::version=2.1.0&hash=abc"',
+    '  dependencies:',
+    '    html-minifier-terser: "npm:^7.2.0"',
+    '',
+    '"peer-mid@npm:^1.0.0":',
+    '  version: 1.2.0',
+    '  resolution: "peer-mid@npm:1.2.0"',
+    '  dependencies:',
+    '    html-minifier-terser: "npm:^7.2.0"',
     '',
     '"@docusaurus/core@npm:3.10.2, @docusaurus/core@npm:^3.10.2":',
     '  version: 3.10.2',
@@ -325,7 +434,7 @@ test('reachability guard detects runtime workspace, multi-descriptor, alias, and
     '  dependencies:',
     '    html-minifier-terser: "npm:^7.2.0"',
     '',
-    '"html-minifier-terser@npm:^7.2.0, minifier-alias@npm:html-minifier-terser@^7.2.0":',
+    '"html-minifier-terser@npm:^7.2.0":',
     '  version: 7.2.0',
     '  resolution: "html-minifier-terser@npm:7.2.0"',
     '',
@@ -333,6 +442,7 @@ test('reachability guard detects runtime workspace, multi-descriptor, alias, and
 
   const reachability = tracePackageReachability(syntheticLockfile, TARGET_PACKAGE)
   assert.deepEqual(reachability.nonWorkspaceRoots, [])
+  assert.deepEqual(reachability.unrootedAncestors, [])
   assert.deepEqual(reachability.workspaceRoots, [
     '@open-mercato/app@workspace:apps/mercato',
     'open-mercato-docs@workspace:apps/docs',
@@ -342,5 +452,55 @@ test('reachability guard detects runtime workspace, multi-descriptor, alias, and
     '@open-mercato/core@workspace:packages/core',
     'open-mercato-docs@workspace:apps/docs',
   ])
-  assert.deepEqual(reachability.directImporters, ['@docusaurus/bundler', '@open-mercato/core'])
+  assert.deepEqual(reachability.directImporters, [
+    '@docusaurus/bundler',
+    '@open-mercato/core',
+    'overridden-mid',
+    'patched-mid',
+    'peer-mid',
+  ])
+})
+
+test('reachability guard flags orphaned cyclic ancestors that do not connect to a workspace', () => {
+  const syntheticLockfile = [
+    '__metadata:',
+    '  version: 8',
+    '',
+    '"open-mercato-docs@workspace:apps/docs":',
+    '  version: 0.0.0-use.local',
+    '  resolution: "open-mercato-docs@workspace:apps/docs"',
+    '  dependencies:',
+    '    "@docusaurus/bundler": "npm:3.10.2"',
+    '',
+    '"@docusaurus/bundler@npm:3.10.2":',
+    '  version: 3.10.2',
+    '  resolution: "@docusaurus/bundler@npm:3.10.2"',
+    '  dependencies:',
+    '    html-minifier-terser: "npm:^7.2.0"',
+    '',
+    '"cycle-a@npm:^1.0.0":',
+    '  version: 1.0.0',
+    '  resolution: "cycle-a@npm:1.0.0"',
+    '  dependencies:',
+    '    cycle-b: "npm:^1.0.0"',
+    '    html-minifier-terser: "npm:^7.2.0"',
+    '',
+    '"cycle-b@npm:^1.0.0":',
+    '  version: 1.0.0',
+    '  resolution: "cycle-b@npm:1.0.0"',
+    '  dependencies:',
+    '    cycle-a: "npm:^1.0.0"',
+    '',
+    '"html-minifier-terser@npm:^7.2.0":',
+    '  version: 7.2.0',
+    '  resolution: "html-minifier-terser@npm:7.2.0"',
+    '',
+  ].join('\n')
+
+  const reachability = tracePackageReachability(syntheticLockfile, TARGET_PACKAGE)
+  assert.deepEqual(reachability.nonWorkspaceRoots, [])
+  assert.deepEqual(reachability.unrootedAncestors, [
+    'cycle-a@npm:1.0.0',
+    'cycle-b@npm:1.0.0',
+  ])
 })

@@ -174,7 +174,10 @@ export function partitionAllowlisted(flagged, allowlist) {
   for (const advisory of flagged) {
     const ghsaId = extractGhsaId(advisory.url)
     const exemption = ghsaId ? allowlist.get(ghsaId) : undefined
-    if (exemption) suppressed.push({ ...advisory, ghsaId, reason: exemption.reason })
+    const matchesPackage = exemption?.package === undefined
+      ? true
+      : typeof exemption.package === 'string' && exemption.package.length > 0 && exemption.package === advisory.name
+    if (exemption && matchesPackage) suppressed.push({ ...advisory, ghsaId, reason: exemption.reason })
     else blocking.push(advisory)
   }
   return { blocking, suppressed }
