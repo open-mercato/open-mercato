@@ -1,4 +1,8 @@
 import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/apiKeyVerificationRateLimit'
+import { defaultLocale } from '@open-mercato/shared/lib/i18n/config'
+import { resolveForcedLocale } from '@open-mercato/shared/lib/i18n/locale'
+import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
+import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -6,6 +10,12 @@ import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacS
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
 
 const logger = createLogger('ai_assistant')
+
+async function resolveInvalidApiKeyMessage(): Promise<string> {
+  const locale = resolveForcedLocale(process.env) ?? defaultLocale
+  const translate = createFallbackTranslator(await loadDictionary(locale))
+  return translate('ai_assistant.errors.invalidOrExpiredApiKey', 'Invalid or expired API key')
+}
 
 /**
  * Successful authentication result.
@@ -71,14 +81,20 @@ export async function authenticateMcpRequest(
     const { findApiKeyBySecret } = await import(
       '@open-mercato/core/modules/api_keys/services/apiKeyService'
     )
-    const { resolveVerifiedSessionKeyUserId } = await import(
+    const { isSessionBoundApiKey, resolveVerifiedSessionKeyUserId } = await import(
       '@open-mercato/core/modules/api_keys/services/sessionKeyRoles'
     )
 
     const apiKey = await findApiKeyBySecret(em, trimmedSecret)
+    const sessionBound = apiKey
+      ? (typeof isSessionBoundApiKey === 'function'
+          ? isSessionBoundApiKey(apiKey)
+          : Boolean(apiKey.sessionTokenHash || apiKey.sessionToken || apiKey.sessionUserId || apiKey.sessionSecretEncrypted || apiKey.opencodeSessionId))
+      : false
+    const apiKeyUserId = apiKey ? await resolveVerifiedSessionKeyUserId(em, apiKey) : null
 
-    if (!apiKey) {
-      return { success: false, error: 'Invalid or expired API key' }
+    if (!apiKey || (sessionBound && !apiKeyUserId)) {
+      return { success: false, error: await resolveInvalidApiKeyMessage() }
     }
 
     const userId = `api_key:${apiKey.id}`
@@ -98,8 +114,6 @@ export async function authenticateMcpRequest(
       tenantId: apiKey.tenantId ?? null,
       organizationId: apiKey.organizationId ?? null,
     })
-
-    const apiKeyUserId = await resolveVerifiedSessionKeyUserId(em, apiKey)
 
     try {
       apiKey.lastUsedAt = new Date()
