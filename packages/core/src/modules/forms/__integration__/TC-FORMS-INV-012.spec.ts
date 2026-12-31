@@ -6,6 +6,7 @@ import {
   withCredentialIsolatedRequest,
 } from '@open-mercato/core/helpers/integration/api'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import {
   createDistributionFixture,
   createInvitationsFixture,
@@ -16,6 +17,10 @@ import {
   startPublicSubmission,
   uniqueClientIp,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
 
 /**
  * TC-FORMS-INV-012: unknown, revoked and unusable invitation tokens are all
@@ -31,6 +36,7 @@ import {
  * would not catch a route that refused and still handed out a credential.
  */
 test.describe('TC-FORMS-INV-012: unusable invitation tokens', () => {
+  useRaisedExternalEmailBudget()
   test('refuses unknown and revoked tokens, and blocks sending a revoked invitation', async ({ request }) => {
     test.setTimeout(150_000)
 

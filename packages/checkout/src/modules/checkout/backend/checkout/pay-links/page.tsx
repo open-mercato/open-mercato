@@ -25,6 +25,7 @@ type LinkRow = {
   id: string
   name: string
   slug: string
+  checkoutType?: 'pay_link' | 'simple_checkout'
   pricingMode: 'fixed' | 'custom_amount' | 'price_list'
   fixedPriceAmount?: number | null
   fixedPriceAmountExact?: string | null
@@ -251,25 +252,27 @@ export default function CheckoutPayLinksPage() {
           rowActions={(row) => (
             <RowActions items={[
               { id: 'edit', label: t('checkout.common.actions.edit'), href: `/backend/checkout/pay-links/${encodeURIComponent(row.id)}` },
-              {
-                id: 'preview',
-                label: t('checkout.common.actions.preview'),
-                onSelect: () => window.open(`/pay/${encodeURIComponent(row.slug)}?preview=true`, '_blank', 'noopener,noreferrer'),
-              },
-              ...(row.status === 'active'
-                ? [{
-                  id: 'view',
-                  label: t('checkout.admin.payLinks.actions.viewPayPage'),
-                  onSelect: () => window.open(`/pay/${encodeURIComponent(row.slug)}`, '_blank', 'noopener,noreferrer'),
-                }]
-                : []),
-              {
-                id: 'copy',
-                label: t('checkout.admin.payLinks.actions.copyUrl'),
-                onSelect: async () => {
-                  await navigator.clipboard.writeText(`${window.location.origin}/pay/${row.slug}`)
+              ...(row.checkoutType === 'simple_checkout' ? [] : [
+                {
+                  id: 'preview',
+                  label: t('checkout.common.actions.preview'),
+                  onSelect: () => window.open(`/pay/${encodeURIComponent(row.slug)}?preview=true`, '_blank', 'noopener,noreferrer'),
                 },
-              },
+                ...(row.status === 'active'
+                  ? [{
+                    id: 'view',
+                    label: t('checkout.admin.payLinks.actions.viewPayPage'),
+                    onSelect: () => window.open(`/pay/${encodeURIComponent(row.slug)}`, '_blank', 'noopener,noreferrer'),
+                  }]
+                  : []),
+                {
+                  id: 'copy',
+                  label: t('checkout.admin.payLinks.actions.copyUrl'),
+                  onSelect: async () => {
+                    await navigator.clipboard.writeText(`${window.location.origin}/pay/${row.slug}`)
+                  },
+                },
+              ]),
               { id: 'transactions', label: t('checkout.admin.payLinks.actions.showTransactions'), href: `/backend/checkout/transactions?linkId=${encodeURIComponent(row.id)}` },
               ...(row.status !== 'active'
                 ? [{

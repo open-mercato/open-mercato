@@ -1221,6 +1221,26 @@ rule 3), and no variant should be considered done without it.
 - Check for a winning outcome inside the compose transaction so overlapping deliveries
   persist one reply or proposal per scoped inbound message.
 
+### 2026-12-06 — Test send control on the channel detail page (#5649)
+
+- The channel detail page now offers a **Test send** action for an active, connected channel,
+  calling `POST /channels/{id}/test-send` through `useGuardedMutation`. A `provider-native` channel
+  (Discord) may leave the recipient empty, in which case the request body omits `to`; an `email`
+  channel requires it. A HTTP 200 carrying `status: 'failed'` is rendered as a failure with the
+  provider's error, never as a success.
+- `GET /channels/{id}` gained additive response fields `status` and `recipientFormat`
+  (adapter-declared, falling back to the stored capabilities snapshot, then `'email'`) — additive
+  under `BACKWARD_COMPATIBILITY.md` Cat. 7. The `test-send` request contract is unchanged.
+- The control is shown only to a caller the route would let through: `connect_user_channel`, plus
+  `communication_channels.manage` for a shared channel (`assertCanManageChannel`). The default
+  `employee` role therefore sees it on its own channel only. To tell the two apart, `GET
+  /channels/{id}` also gained an additive `isPersonal` flag (the owner id itself is not exposed).
+- Coverage: component, page and detail-route unit tests, plus `TC-CHANNEL-TEST-SEND-001`, which
+  stubs the channel detail, health and `test-send` responses in the browser (no seeding, nothing
+  sent) and covers a sent and a failed result, the omitted `to` for an empty recipient, the hidden
+  control for a channel that is not connected, the `employee` gating on shared vs own channels,
+  and a long provider diagnostic that must wrap rather than widen a 390px mobile page.
+
 ### 2026-11-13 — Bind credential validation and reject ambiguous interaction ownership (#9018)
 
 - Validate bot-token ownership of the application ID and verification key using authenticated application metadata; fail closed when ownership cannot be verified.
@@ -1570,9 +1590,8 @@ restored — in the same change that makes the feature real, not before it.
 - The CR/LF, allowlist and `..` guards § Shared prerequisite marks MUST-survive are untouched —
   they sit after the omission branch and an absent value carries nothing to filter.
 - Still open on this touch-point: `send-as-user` and the conditional `subject`, now tracked as
-  **#5528**. Also unimplemented, and noted here rather than silently carried: § 6's "(or click
-  *Test send* in the channel detail UI)" — no such control exists in any `.tsx`, so the API is
-  currently the only smoke-test path.
+  **#5528**. § 6's "(or click
+  *Test send* in the channel detail UI)" is now implemented (#5649, see the 2026-12-06 changelog entry).
 - Additive under Cat. 7 (a required request field became optional; no caller that sent `to` is
   affected); no deprecation protocol required.
 

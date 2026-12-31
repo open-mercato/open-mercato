@@ -370,10 +370,10 @@ describe('case tool mocks', () => {
     ])
   })
 
-  it('rejects unknown mock keys, an empty mock list and a bad id', () => {
+  it('rejects unknown mock keys, an empty mock list and an over-long id', () => {
     expect(issuesFor(withMocks({ tools: [] }))).toEqual([{ code: EVAL_SET_FILE_ISSUE.schema, path: 'cases.1.mocks.tools' }])
     expect(issuesFor(withMocks({ tools: [{ tool: 'a', match: 'any', output: 1, delay: 5 }] }))[0]?.path).toBe('cases.1.mocks.tools.0')
-    expect(issuesFor(withMocks({ tools: [{ id: '#bad', tool: 'a', match: 'any', output: 1 }] }))[0]?.path).toBe(
+    expect(issuesFor(withMocks({ tools: [{ id: 'x'.repeat(211), tool: 'a', match: 'any', output: 1 }] }))[0]?.path).toBe(
       'cases.1.mocks.tools.0.id',
     )
   })
