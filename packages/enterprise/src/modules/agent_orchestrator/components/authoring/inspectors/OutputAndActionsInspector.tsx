@@ -11,7 +11,7 @@ import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { OutcomeSchemaEditor } from '../OutcomeSchemaEditor'
-import type { AgentDefinitionFormState, CatalogAllowedActionItem } from '../types'
+import type { AgentDefinitionFormState, CatalogAllowedActionItem, VisualFieldRow } from '../types'
 
 const MAX_ALLOWED_ACTIONS = 50
 
@@ -23,7 +23,8 @@ type OutputAndActionsInspectorProps = {
   onAllowedActionsChange: (next: string[]) => void
   onOutcomeSchemaChange: (next: Record<string, unknown>, jsonText?: string) => void
   onOutcomeJsonTextChange: (text: string) => void
-  onVisualValidityChange: (valid: boolean) => void
+  pendingVisualFields: VisualFieldRow[] | null
+  onPendingVisualFieldsChange: (next: VisualFieldRow[] | null) => void
 }
 
 export function OutputAndActionsInspector({
@@ -34,7 +35,8 @@ export function OutputAndActionsInspector({
   onAllowedActionsChange,
   onOutcomeSchemaChange,
   onOutcomeJsonTextChange,
-  onVisualValidityChange,
+  pendingVisualFields,
+  onPendingVisualFieldsChange,
 }: OutputAndActionsInspectorProps) {
   const t = useT()
   const [actionQuery, setActionQuery] = React.useState('')
@@ -266,9 +268,10 @@ export function OutputAndActionsInspector({
           jsonText={form.outcomeSchemaText}
           resultKind={form.resultKind}
           allowedActions={form.allowedActions}
+          pendingVisualFields={pendingVisualFields}
+          onPendingVisualFieldsChange={onPendingVisualFieldsChange}
           onChange={onOutcomeSchemaChange}
           onJsonTextChange={onOutcomeJsonTextChange}
-          onVisualValidityChange={onVisualValidityChange}
           disabled={disabled}
         />
       </div>

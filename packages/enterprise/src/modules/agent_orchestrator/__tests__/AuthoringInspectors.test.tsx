@@ -236,7 +236,8 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
           onAllowedActionsChange={onAllowedActionsChange}
           onOutcomeSchemaChange={jest.fn()}
           onOutcomeJsonTextChange={jest.fn()}
-          onVisualValidityChange={jest.fn()}
+          pendingVisualFields={null}
+          onPendingVisualFieldsChange={jest.fn()}
         />
       </>,
       { dict },
@@ -371,7 +372,8 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
         onAllowedActionsChange={onAllowedChange}
         onOutcomeSchemaChange={jest.fn()}
         onOutcomeJsonTextChange={jest.fn()}
-        onVisualValidityChange={jest.fn()}
+        pendingVisualFields={null}
+        onPendingVisualFieldsChange={jest.fn()}
       />,
       { dict },
     )
@@ -394,7 +396,8 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
         onAllowedActionsChange={onAllowedChange}
         onOutcomeSchemaChange={jest.fn()}
         onOutcomeJsonTextChange={jest.fn()}
-        onVisualValidityChange={jest.fn()}
+        pendingVisualFields={null}
+        onPendingVisualFieldsChange={jest.fn()}
       />,
     )
     expect(screen.getByTestId('allowed-actions-toggle-all').textContent).toBe('Deselect all')
@@ -410,7 +413,8 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
         onAllowedActionsChange={onAllowedChange}
         onOutcomeSchemaChange={jest.fn()}
         onOutcomeJsonTextChange={jest.fn()}
-        onVisualValidityChange={jest.fn()}
+        pendingVisualFields={null}
+        onPendingVisualFieldsChange={jest.fn()}
       />,
     )
     expect(screen.getByTestId('allowed-actions-all-notice')).toBeTruthy()

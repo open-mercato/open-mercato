@@ -360,7 +360,13 @@ test('TC-AGENT-UIDEF-002: saves attachment limits and shows the inline Save & Te
     await page.getByRole('textbox', { name: 'Field name', exact: true }).last().fill('')
     await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
     await page.getByTestId('agent-slot-attachments').click()
+    await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
     await page.getByTestId('agent-slot-output').click()
+    await expect(page.getByRole('textbox', { name: 'Field name', exact: true }).last()).toHaveValue('')
+    await expect(page.getByTestId('outcome-schema-errors')).toBeVisible()
+    await expect(page.getByTestId('save-and-test-button')).toBeDisabled()
+    await page.getByRole('textbox', { name: 'Field name', exact: true }).last().fill('notes')
+    await expect(page.getByTestId('outcome-schema-errors')).toBeHidden()
     await expect(page.getByTestId('save-and-test-button')).toBeEnabled()
 
     await page.getByTestId('agent-slot-attachments').click()
@@ -380,6 +386,12 @@ test('TC-AGENT-UIDEF-002: saves attachment limits and shows the inline Save & Te
     expect(body?.draft).toMatchObject({
       acceptedMediaTypes: ['pdf'],
       attachmentLimits: { maxCount: 2, maxPdfBytes: 1.5 * 1024 * 1024 },
+      outcomeSchema: {
+        properties: {
+          summary: { type: 'string' },
+          notes: { type: 'string' },
+        },
+      },
     })
     await page.reload({ waitUntil: 'domcontentloaded' })
     await page.getByTestId('agent-slot-attachments').click()

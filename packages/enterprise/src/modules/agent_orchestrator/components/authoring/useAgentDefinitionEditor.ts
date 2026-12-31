@@ -21,6 +21,7 @@ import {
   type AgentDefinitionRecordDto,
   type AuthoringCatalogDto,
   type AuthoringResultKind,
+  type VisualFieldRow,
 } from './types'
 import { extractProposalPayloadSchema, updateProposalAllowedActions, validateOutcomeSchemaClient } from './schemaValidation'
 import type { AuthoringConfirmKind } from './AuthoringConfirmDialog'
@@ -67,7 +68,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string[]>>({})
   const [confirmKind, setConfirmKind] = React.useState<AuthoringConfirmKind | null>(null)
   const [reloadKey, setReloadKey] = React.useState(0)
-  const [visualFieldsValid, setVisualFieldsValid] = React.useState(true)
+  const [pendingVisualFields, setPendingVisualFields] = React.useState<VisualFieldRow[] | null>(null)
+  const visualFieldsValid = pendingVisualFields === null
   const [testState, setTestState] = React.useState<InlineDraftTestState>({ phase: 'idle' })
 
   React.useEffect(() => {
@@ -97,6 +99,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       loadedScopeKeyRef.current = null
       setDetail(null)
       setSavedFormSnapshot(null)
+      setPendingVisualFields(null)
       setConfirmKind(null)
       setLoadError(false)
       setNotFound(false)
@@ -110,6 +113,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     if (chromeLoading) {
       setDetail(null)
       setSavedFormSnapshot(null)
+      setPendingVisualFields(null)
       setConfirmKind(null)
       setLoadError(false)
       setNotFound(false)
@@ -122,6 +126,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     async function load() {
       setDetail(null)
       setSavedFormSnapshot(null)
+      setPendingVisualFields(null)
       setConfirmKind(null)
       setErrorMessage(null)
       setFieldErrors({})
@@ -184,7 +189,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           const nextForm = recordToForm(active)
           setForm(nextForm)
           setSavedFormSnapshot(JSON.stringify(nextForm))
-          setVisualFieldsValid(true)
+          setPendingVisualFields(null)
         } else {
           setSavedFormSnapshot(null)
         }
@@ -241,6 +246,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }
 
   const updateOutcomeSchema = (outcomeSchema: Record<string, unknown>, jsonText?: string) => {
+    setPendingVisualFields(null)
     setForm((prev) => ({ ...prev, outcomeSchema, outcomeSchemaText: jsonText ?? JSON.stringify(outcomeSchema, null, 2) }))
   }
 
@@ -260,6 +266,9 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         outcomeSchemaText: JSON.stringify(nextSchema, null, 2),
       }
     })
+    if (nextKind !== form.resultKind) {
+      setPendingVisualFields(null)
+    }
   }
 
   const handleActionScopeModeChange = (nextMode: 'all' | 'selected') => {
@@ -279,6 +288,9 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
       }
       return { ...prev, actionScopeMode: 'selected' }
     })
+    if (nextMode !== form.actionScopeMode && nextMode === 'all' && form.resultKind === 'proposal') {
+      setPendingVisualFields(null)
+    }
   }
 
   const handleAllowedActionsChange = (nextActions: string[]) => {
@@ -288,6 +300,9 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
         : prev.outcomeSchema
       return { ...prev, allowedActions: nextActions, outcomeSchema, outcomeSchemaText: JSON.stringify(outcomeSchema, null, 2) }
     })
+    if (form.resultKind === 'proposal') {
+      setPendingVisualFields(null)
+    }
   }
 
   const performSave = async (): Promise<{
@@ -375,7 +390,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           setCreatedAgentId(created.agentId)
           setForm(nextForm)
           setSavedFormSnapshot(JSON.stringify(nextForm))
-          setVisualFieldsValid(true)
+          setPendingVisualFields(null)
           if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
             window.history.replaceState(
               null,
@@ -429,7 +444,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           })
           setForm(nextForm)
           setSavedFormSnapshot(JSON.stringify(nextForm))
-          setVisualFieldsValid(true)
+          setPendingVisualFields(null)
         } else {
           setReloadKey((k) => k + 1)
         }
@@ -652,11 +667,12 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     setConfirmKind: requestConfirmKind,
     errorBannerRef,
     inheritedTools,
+    pendingVisualFields,
     visualFieldsValid,
     testState,
     updateField,
     updateOutcomeSchema,
-    setVisualFieldsValid,
+    setPendingVisualFields,
     handleResultKindChange,
     handleActionScopeModeChange,
     handleAllowedActionsChange,

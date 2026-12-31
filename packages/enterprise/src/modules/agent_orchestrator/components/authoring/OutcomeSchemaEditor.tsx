@@ -20,9 +20,10 @@ type OutcomeSchemaEditorProps = {
   jsonText: string
   resultKind: AuthoringResultKind
   allowedActions: readonly string[]
+  pendingVisualFields: VisualFieldRow[] | null
+  onPendingVisualFieldsChange: (next: VisualFieldRow[] | null) => void
   onChange: (next: Record<string, unknown>, jsonText?: string) => void
   onJsonTextChange: (text: string) => void
-  onVisualValidityChange: (valid: boolean) => void
   disabled?: boolean
 }
 
@@ -31,9 +32,10 @@ export function OutcomeSchemaEditor({
   jsonText,
   resultKind,
   allowedActions,
+  pendingVisualFields,
+  onPendingVisualFieldsChange,
   onChange,
   onJsonTextChange,
-  onVisualValidityChange,
   disabled = false,
 }: OutcomeSchemaEditorProps) {
   const t = useT()
@@ -44,24 +46,31 @@ export function OutcomeSchemaEditor({
     isOutcomeSchemaTextValid(jsonText) ? null : t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON'),
   )
   const [visualFields, setVisualFields] = React.useState<VisualFieldRow[] | null>(() =>
-    outcomeSchemaToVisualFields(value, resultKind, allowedActions),
+    pendingVisualFields ?? outcomeSchemaToVisualFields(value, resultKind, allowedActions),
   )
   const lastEmittedRef = React.useRef<string>(JSON.stringify(value))
-
-  React.useEffect(() => {
-    onVisualValidityChange(true)
-    return () => onVisualValidityChange(true)
-  }, [onVisualValidityChange])
+  const prevPendingPropRef = React.useRef<VisualFieldRow[] | null>(pendingVisualFields)
+  const selfClearedPendingRef = React.useRef(false)
 
   React.useEffect(() => {
     const serialized = JSON.stringify(value)
-    if (serialized !== lastEmittedRef.current) {
+    const schemaChanged = serialized !== lastEmittedRef.current
+    const prevPending = prevPendingPropRef.current
+    prevPendingPropRef.current = pendingVisualFields
+    const wasSelfCleared = selfClearedPendingRef.current
+    selfClearedPendingRef.current = false
+    const pendingClearedExternally = prevPending !== null && pendingVisualFields === null && !wasSelfCleared
+
+    if (schemaChanged || pendingClearedExternally) {
       lastEmittedRef.current = serialized
       setJsonParseError(null)
       setVisualFields(outcomeSchemaToVisualFields(value, resultKind, allowedActions))
-      onVisualValidityChange(true)
+      if (schemaChanged && pendingVisualFields !== null) {
+        selfClearedPendingRef.current = true
+        onPendingVisualFieldsChange(null)
+      }
     }
-  }, [value, resultKind, allowedActions, onVisualValidityChange])
+  }, [value, resultKind, allowedActions, pendingVisualFields, onPendingVisualFieldsChange])
 
   const validationErrors = React.useMemo(
     () => {
@@ -83,8 +92,15 @@ export function OutcomeSchemaEditor({
   const handleVisualChange = (nextFields: VisualFieldRow[]) => {
     setVisualFields(nextFields)
     const valid = areVisualFieldNamesValid(nextFields, { requireNonEmpty: resultKind === 'proposal' })
-    onVisualValidityChange(valid)
-    if (!valid) return
+    if (!valid) {
+      selfClearedPendingRef.current = false
+      onPendingVisualFieldsChange(nextFields)
+      return
+    }
+    if (pendingVisualFields !== null) {
+      selfClearedPendingRef.current = true
+    }
+    onPendingVisualFieldsChange(null)
     const objectSchema = visualFieldsToObjectSchema(nextFields)
     if (resultKind === 'proposal') {
       emitSchema(buildManagedProposalSchema(objectSchema, allowedActions))
@@ -104,7 +120,10 @@ export function OutcomeSchemaEditor({
       setJsonParseError(null)
       lastEmittedRef.current = JSON.stringify(parsed)
       setVisualFields(outcomeSchemaToVisualFields(parsed, resultKind, allowedActions))
-      onVisualValidityChange(true)
+      if (pendingVisualFields !== null) {
+        selfClearedPendingRef.current = true
+      }
+      onPendingVisualFieldsChange(null)
       onChange(parsed as Record<string, unknown>, raw)
     } catch (err) {
       setJsonParseError(err instanceof Error ? err.message : t('agent_orchestrator.authoring.outcome.invalidJson', 'Invalid JSON'))

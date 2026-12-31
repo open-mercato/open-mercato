@@ -715,7 +715,8 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
               onAllowedActionsChange={editor.handleAllowedActionsChange}
               onOutcomeSchemaChange={editor.updateOutcomeSchema}
               onOutcomeJsonTextChange={(text) => editor.updateField('outcomeSchemaText', text)}
-              onVisualValidityChange={editor.setVisualFieldsValid}
+              pendingVisualFields={editor.pendingVisualFields}
+              onPendingVisualFieldsChange={editor.setPendingVisualFields}
             />
           ) : null}
 

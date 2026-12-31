@@ -392,13 +392,13 @@ describe('useAgentDefinitionEditor', () => {
     }
     act(() => {
       result.current.updateOutcomeSchema(DETAIL.draft!.outcomeSchema)
-      result.current.setVisualFieldsValid(false)
+      result.current.setPendingVisualFields([{ id: 'vf-1', name: '', type: 'string', required: true, nullable: false }])
     })
     await act(async () => {
       await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
     })
     expect(apiCallOrThrowMock).not.toHaveBeenCalled()
-    act(() => result.current.setVisualFieldsValid(true))
+    act(() => result.current.setPendingVisualFields(null))
     await act(async () => {
       await result.current.handleSave({ preventDefault: jest.fn() } as unknown as React.FormEvent)
     })
@@ -523,7 +523,7 @@ describe('useAgentDefinitionEditor', () => {
 
     // Invalid visual field state also counts as unsaved and blocks publish
     act(() => {
-      result.current.setVisualFieldsValid(false)
+      result.current.setPendingVisualFields([{ id: 'vf-1', name: '', type: 'string', required: true, nullable: false }])
     })
     expect(result.current.hasUnsavedChanges).toBe(true)
     act(() => {
@@ -532,7 +532,7 @@ describe('useAgentDefinitionEditor', () => {
     expect(result.current.confirmKind).toBeNull()
     expect(apiCallOrThrowMock).not.toHaveBeenCalled()
     act(() => {
-      result.current.setVisualFieldsValid(true)
+      result.current.setPendingVisualFields(null)
     })
 
     // Save edited draft -> clears dirty state -> publish succeeds
@@ -829,6 +829,39 @@ describe('useAgentDefinitionEditor', () => {
     expect(payload.allowedActions).toBeNull()
     expect(payload).not.toHaveProperty('actionScopeMode')
     expect(result.current.form.actionScopeMode).toBe('all')
+  })
+
+  it('clears pendingVisualFields when resultKind, action scope/selection, or valid schema replaces the outcome schema', async () => {
+    setChrome({ id: 'org-1', name: 'Acme Corp' })
+    const { result } = renderHook(() => useAgentDefinitionEditor('edit', 'custom.demo'))
+    await waitFor(() => expect(result.current.loading).toBe(false))
+
+    const invalidRow = [{ id: 'vf-1', name: '', type: 'string' as const, required: true, nullable: false }]
+
+    // 1. handleResultKindChange clears pending visual fields
+    act(() => result.current.setPendingVisualFields(invalidRow))
+    expect(result.current.visualFieldsValid).toBe(false)
+    act(() => result.current.handleResultKindChange('proposal'))
+    expect(result.current.pendingVisualFields).toBeNull()
+    expect(result.current.visualFieldsValid).toBe(true)
+
+    // 2. handleAllowedActionsChange clears pending visual fields on proposal agents
+    act(() => result.current.setPendingVisualFields(invalidRow))
+    expect(result.current.visualFieldsValid).toBe(false)
+    act(() => result.current.handleAllowedActionsChange(['SEND_EMAIL']))
+    expect(result.current.pendingVisualFields).toBeNull()
+
+    // 3. handleActionScopeModeChange('all') clears pending visual fields on proposal agents
+    act(() => result.current.setPendingVisualFields(invalidRow))
+    expect(result.current.visualFieldsValid).toBe(false)
+    act(() => result.current.handleActionScopeModeChange('all'))
+    expect(result.current.pendingVisualFields).toBeNull()
+
+    // 4. updateOutcomeSchema (valid JSON edit) clears pending visual fields
+    act(() => result.current.setPendingVisualFields(invalidRow))
+    expect(result.current.visualFieldsValid).toBe(false)
+    act(() => result.current.updateOutcomeSchema(DETAIL.draft!.outcomeSchema))
+    expect(result.current.pendingVisualFields).toBeNull()
   })
 })
 
