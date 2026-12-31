@@ -26,11 +26,7 @@ for (const mode of ['encrypted', 'plain'] as const) {
 
       const definition = await apiRequest(request, 'POST', '/api/entities/entities', {
         token: ownerToken,
-        data: {
-          entityId,
-          label: 'Data Exit QA Entity',
-          privacyPolicyJson: { classification: 'business_data', gdprReturnFieldKeys: ['private_label', 'public_label'] },
-        },
+        data: { entityId, label: 'Data Exit QA Entity' },
       })
       expect(definition.status()).toBe(200)
       cleanup.unshift(async () => {
@@ -45,6 +41,15 @@ for (const mode of ['encrypted', 'plain'] as const) {
         ] },
       })
       expect(field.status()).toBe(200)
+      const classify = await apiRequest(request, 'POST', '/api/entities/entities', {
+        token: ownerToken,
+        data: {
+          entityId,
+          label: 'Data Exit QA Entity',
+          privacyPolicy: { classification: 'business_data', gdprReturnFieldKeys: ['private_label', 'public_label'] },
+        },
+      })
+      expect(classify.status()).toBe(200)
       const record = await apiRequest(request, 'POST', '/api/entities/records', {
         token: ownerToken,
         data: { entityId, recordId, values: { private_label: plaintext, public_label: publicLabel } },

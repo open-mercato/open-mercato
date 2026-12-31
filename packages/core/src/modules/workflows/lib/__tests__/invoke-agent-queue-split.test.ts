@@ -209,7 +209,7 @@ describe('workflow-activities worker drain bridge', () => {
 
     await activitiesWorkerHandle(makeQueuedJob(payload), { ...ctx, container })
 
-    expect(findOne).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({ id: payload.workflowInstanceId, tenantId, organizationId }))
+    expect(findOne).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({ id: payload.workflowInstanceId, tenantId, organizationId }), undefined)
     if (status === 'FORKED') {
       expect(findOne).toHaveBeenNthCalledWith(3, expect.anything(), {
         id: 'branch-1', workflowInstanceId: payload.workflowInstanceId, tenantId, organizationId,

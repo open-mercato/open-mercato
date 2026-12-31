@@ -11,7 +11,9 @@
  */
 
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { StepInstance, WorkflowInstance } from '../data/entities'
 import type { StepInstanceStatus } from '../data/entities'
@@ -250,11 +252,17 @@ export async function completeDeferredInvokeAgent(
   const em = forkEntityManager(baseEm)
   const payload = rebuildJobPayload(claim.envelope)
   try {
-    const instance = await em.findOne(WorkflowInstance, {
-      id: input.workflowInstanceId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-    })
+    const instance = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      WorkflowInstance,
+      {
+        id: input.workflowInstanceId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      },
+      undefined,
+      { tenantId: input.tenantId, organizationId: input.organizationId },
+    )
     if (!instance) {
       await restoreClaimedEnvelope(forkEntityManager(baseEm), input, claim.envelope)
       return { status: 'ignored' }

@@ -95,11 +95,17 @@ export async function executeQueuedActivityJob(
     await awaitStepParkingCommit(em, payload.workflowInstanceId)
 
     // Fetch workflow instance with tenant/org scoping
-    const instance = await em.findOne(WorkflowInstance, {
-      id: payload.workflowInstanceId,
-      tenantId: payload.tenantId,
-      organizationId: payload.organizationId,
-    })
+    const instance = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      WorkflowInstance,
+      {
+        id: payload.workflowInstanceId,
+        tenantId: payload.tenantId,
+        organizationId: payload.organizationId,
+      },
+      undefined,
+      { tenantId: payload.tenantId, organizationId: payload.organizationId },
+    )
 
     if (!instance) {
       throw new Error(
@@ -639,11 +645,17 @@ export async function handleInvokeAgentJob(
 ): Promise<void> {
   await awaitStepParkingCommit(em, payload.workflowInstanceId)
 
-  const instance = await em.findOne(WorkflowInstance, {
-    id: payload.workflowInstanceId,
-    tenantId: payload.tenantId,
-    organizationId: payload.organizationId,
-  })
+  const instance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowInstance,
+    {
+      id: payload.workflowInstanceId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    },
+    undefined,
+    { tenantId: payload.tenantId, organizationId: payload.organizationId },
+  )
   if (!instance) {
     // The parking transaction may not be visible yet — retry.
     throw new Error(
@@ -1028,11 +1040,17 @@ export async function resumeParentAfterSubWorkflow(
     return
   }
 
-  const parent = await em.findOne(WorkflowInstance, {
-    id: parentInstanceId,
-    tenantId,
-    organizationId,
-  })
+  const parent = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowInstance,
+    {
+      id: parentInstanceId,
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
   if (!parent) {
     // The parking transaction may not be visible yet — retry.
     throw new Error(`Parent workflow instance ${parentInstanceId} not found for resume_subworkflow_parent job`)
@@ -1162,10 +1180,12 @@ export async function resumeParentAfterSubWorkflow(
       transactional?: <T>(cb: (trx: EntityManager) => Promise<T>) => Promise<T>
     }
     const run = async (trx: EntityManager): Promise<void> => {
-      const lockedParent = await trx.findOne(
+      const lockedParent = await findOneWithDecryption(
+        trx as PostgreSqlEntityManager,
         WorkflowInstance,
         { id: parentInstanceId, tenantId, organizationId },
         { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+        { tenantId, organizationId },
       )
       if (!lockedParent) {
         logger.info(
@@ -1306,11 +1326,17 @@ export async function resumeParentAfterSubWorkflow(
     version?: number
   }
 
-  const childInstance = await em.findOne(WorkflowInstance, {
-    id: childInstanceId,
-    tenantId,
-    organizationId,
-  })
+  const childInstance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowInstance,
+    {
+      id: childInstanceId,
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
   if (!childInstance) {
     throw new Error(`Child workflow instance ${childInstanceId} not found for resume_subworkflow_parent job`)
   }

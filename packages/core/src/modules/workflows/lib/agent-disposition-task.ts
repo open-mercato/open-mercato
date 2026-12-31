@@ -21,7 +21,9 @@
 
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { StepInstance, UserTask, WorkflowInstance } from '../data/entities'
 import { calculateDueDate } from './duration'
 import { scheduleUserTaskSla } from './task-sla'
@@ -105,11 +107,17 @@ export async function createAgentDispositionTask(
   const { tenantId, organizationId } = options
   const now = options.now ?? new Date()
 
-  const instance = await em.findOne(WorkflowInstance, {
-    id: options.workflowInstanceId,
-    tenantId,
-    organizationId,
-  })
+  const instance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowInstance,
+    {
+      id: options.workflowInstanceId,
+      tenantId,
+      organizationId,
+    },
+    undefined,
+    { tenantId, organizationId },
+  )
   if (!instance) {
     throw new Error(
       `[internal] workflow instance ${options.workflowInstanceId} not found for agent disposition task`,

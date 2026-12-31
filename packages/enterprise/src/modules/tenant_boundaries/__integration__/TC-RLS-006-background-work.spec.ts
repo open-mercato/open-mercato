@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { Pool } from 'pg'
 import { createSalesOrderFixture, deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { COVERAGE_ORG_PLACEHOLDER } from '@open-mercato/core/modules/query_index/lib/coverage'
+import { decryptFixtureField } from './helpers/decryptFixtureField'
 import { startRlsLiveRuntime } from './helpers/liveRuntime'
 
 test('TC-RLS-006: an order workflow advances and projection and access-log writes persist with FORCE RLS', async ({ browser }, testInfo) => {
@@ -20,17 +21,38 @@ test('TC-RLS-006: an order workflow advances and projection and access-log write
     const people = await context.request.get(`/api/customers/people?ids=${runtime.first.customerId}`)
     expect(people.status()).toBe(200)
     expect(await people.json()).toMatchObject({ items: [expect.objectContaining({ id: runtime.first.customerId })] })
-    const access = await admin.query(
-      'select tenant_id, organization_id from access_logs where actor_user_id=$1 and resource_id=$2',
-      [actor.userId, runtime.first.customerId],
-    )
-    expect(access.rows).toEqual([expect.objectContaining({ tenant_id: actor.tenantId, organization_id: actor.orgId })])
+    const accessRows = (await admin.query<{ tenant_id: string; organization_id: string; resource_id: string | null }>(
+      'select tenant_id, organization_id, resource_id from access_logs where actor_user_id=$1',
+      [actor.userId],
+    )).rows
+    const matchedAccess: Array<{ tenant_id: string; organization_id: string }> = []
+    for (const row of accessRows) {
+      const resourceId = await decryptFixtureField(row.resource_id, actor.tenantId, 'audit_logs:access_log', 'resource_id')
+      if (resourceId === runtime.first.customerId) {
+        matchedAccess.push({ tenant_id: row.tenant_id, organization_id: row.organization_id })
+      }
+    }
+    expect(matchedAccess).toEqual([expect.objectContaining({ tenant_id: actor.tenantId, organization_id: actor.orgId })])
 
     orderId = await createSalesOrderFixture(context.request, actor.token)
-    const readWorkflow = async () => (await admin.query(
-      "select id, status, current_step_id from workflow_instances where tenant_id=$1 and organization_id=$2 and workflow_id='sales.order-approval' and context->>'orderId'=$3",
-      [actor.tenantId, actor.orgId, orderId],
-    )).rows
+    const readWorkflow = async () => {
+      const rows = (await admin.query<{ id: string; status: string; current_step_id: string; context: unknown }>(
+        "select id, status, current_step_id, context from workflow_instances where tenant_id=$1 and organization_id=$2 and workflow_id='sales.order-approval'",
+        [actor.tenantId, actor.orgId],
+      )).rows
+      const matched: Array<{ id: string; status: string; current_step_id: string }> = []
+      for (const row of rows) {
+        let ctx: unknown = row.context
+        if (typeof ctx === 'string') {
+          const decrypted = await decryptFixtureField(ctx, actor.tenantId, 'workflows:workflow_instance', 'context')
+          try { ctx = decrypted ? JSON.parse(decrypted) : null } catch { ctx = null }
+        }
+        if (ctx && typeof ctx === 'object' && (ctx as { orderId?: unknown }).orderId === orderId) {
+          matched.push({ id: row.id, status: row.status, current_step_id: row.current_step_id })
+        }
+      }
+      return matched
+    }
     await expect.poll(readWorkflow, { timeout: 40_000 }).toEqual([
       { id: expect.any(String), status: 'PAUSED', current_step_id: 'pending_approval' },
     ])
