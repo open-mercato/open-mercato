@@ -15,6 +15,7 @@ import * as workflowExecutor from './lib/workflow-executor'
 import * as stepHandler from './lib/step-handler'
 import * as transitionHandler from './lib/transition-handler'
 import * as activityExecutor from './lib/activity-executor'
+import * as workflowApiMockContext from './lib/api-mock-context'
 import * as eventLogger from './lib/event-logger'
 import * as signalHandler from './lib/signal-handler'
 import * as timerHandler from './lib/timer-handler'
@@ -26,6 +27,7 @@ import { sqlWorkInboxReadSession } from './lib/work-inbox/read-session'
 import { createWorkflowDefinitionAuthoring } from './lib/owned-definition'
 import { createWorkflowExampleAuthoring } from './lib/example-definition-authoring'
 import { createWorkflowDeferredAgentCompletion } from './lib/invoke-agent-deferred-completion'
+import { createWorkflowStepProgress } from './lib/step-progress'
 import { registerWorkInboxSources } from './lib/work-inbox/provider'
 import { userTaskWorkInboxSource, WORKFLOWS_MODULE_ID } from './lib/work-inbox/user-task-source'
 import { createWorkflowPrivacyService, createWorkflowsPrivacyHandler } from './lib/privacy'
@@ -64,6 +66,7 @@ export function register(container: AwilixContainer): void {
     stepHandler: asFunction(() => stepHandler).scoped(),
     transitionHandler: asFunction(() => transitionHandler).scoped(),
     activityExecutor: asFunction(() => activityExecutor).scoped(),
+    workflowApiMockContext: asFunction(() => workflowApiMockContext).scoped(),
     eventLogger: asFunction(() => eventLogger).scoped(),
     signalHandler: asFunction(() => signalHandler).scoped(),
     timerHandler: asFunction(() => timerHandler).scoped(),
@@ -82,6 +85,9 @@ export function register(container: AwilixContainer): void {
     // An external agent runtime reports a deferred INVOKE_AGENT outcome here —
     // see lib/invoke-agent-deferred-completion.ts.
     workflowDeferredAgentCompletion: asScopedService((scope) => createWorkflowDeferredAgentCompletion(scope)),
+    // Report a running step's sub-status and/or a run-log message (never moves
+    // the step state machine) — see lib/step-progress.ts.
+    workflowStepProgress: asScopedService((scope) => createWorkflowStepProgress(scope.resolve<EntityManager>('em'))),
     workflowsActorPrivacyHandler: asScopedService((scope) =>
       createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

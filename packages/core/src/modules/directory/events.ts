@@ -10,6 +10,7 @@ const events = [
   { id: 'directory.tenant.created', label: 'Tenant Created', entity: 'tenant', category: 'crud' },
   { id: 'directory.tenant.updated', label: 'Tenant Updated', entity: 'tenant', category: 'crud' },
   { id: 'directory.tenant.deleted', label: 'Tenant Deleted', entity: 'tenant', category: 'crud' },
+  { id: 'directory.tenant.purged', label: 'Tenant Purged', entity: 'tenant', category: 'lifecycle' },
 
   // Organizations
   { id: 'directory.organization.created', label: 'Organization Created', entity: 'organization', category: 'crud' },

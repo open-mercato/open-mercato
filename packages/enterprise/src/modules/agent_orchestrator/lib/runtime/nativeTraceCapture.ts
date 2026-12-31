@@ -77,6 +77,13 @@ export type NativeStepRecord = {
   stepKind?: string
 }
 
+export type NativeTraceInputAttachments = {
+  count: number
+  totalBytes: number
+  mediaTypes: readonly string[]
+  digests?: readonly string[]
+}
+
 export type NativeTraceInput = {
   runId: string
   agentId: string
@@ -100,6 +107,8 @@ export type NativeTraceInput = {
   redactPii?: boolean
   /** The price schedule the run's cost was computed with; spans price their call with the same version. */
   priceSchedule?: PriceSchedule | null
+  /** Non-PII input attachment telemetry stamped on the first LLM span (never filenames or raw bytes). */
+  inputAttachments?: NativeTraceInputAttachments | null
 }
 
 /**
@@ -304,6 +313,44 @@ function pickContentReferences(attributes: SpanAttributes): SpanAttributes {
  * Offloaded content keys and the content status are never dropped: the trace
  * cannot lose its pointer to stored content.
  */
+function buildInputAttachmentSpanAttributes(
+  inputAttachments: NativeTraceInputAttachments | null | undefined,
+): { core: SpanAttributes; digests: SpanAttributes } {
+  if (!inputAttachments || inputAttachments.count <= 0) {
+    return { core: {}, digests: {} }
+  }
+  const mediaTypes = Array.from(new Set(inputAttachments.mediaTypes)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+  const core: SpanAttributes = {
+    [OM_LLM_ATTRIBUTES.inputAttachmentsCount]: inputAttachments.count,
+    [OM_LLM_ATTRIBUTES.inputAttachmentsTotalBytes]: inputAttachments.totalBytes,
+    [OM_LLM_ATTRIBUTES.inputAttachmentsMediaTypes]: mediaTypes,
+  }
+  const digestsList = (inputAttachments.digests ?? []).filter((d) => typeof d === 'string' && d.length > 0)
+  const digests: SpanAttributes =
+    digestsList.length > 0 ? { [OM_LLM_ATTRIBUTES.inputAttachmentsDigests]: digestsList } : {}
+  return { core, digests }
+}
+
+function attachInputAttachmentsWithinCap(
+  base: SpanAttributes | null,
+  inputAttachments: NativeTraceInputAttachments | null | undefined,
+): SpanAttributes | null {
+  const { core, digests } = buildInputAttachmentSpanAttributes(inputAttachments)
+  if (Object.keys(core).length === 0) return base
+  const withAll = { ...(base ?? {}), ...core, ...digests }
+  if (fitsSpanAttributeCap(withAll)) return withAll
+  // Drop digests first on overflow so count, total_bytes, and media_types survive within SUMMARY_CHAR_LIMIT.
+  const withoutDigests = { ...(base ?? {}), ...core }
+  if (fitsSpanAttributeCap(withoutDigests)) return withoutDigests
+  // If still over cap (e.g., dense call metadata), keep count + total_bytes.
+  const minimal = {
+    ...(base ?? {}),
+    [OM_LLM_ATTRIBUTES.inputAttachmentsCount]: core[OM_LLM_ATTRIBUTES.inputAttachmentsCount],
+    [OM_LLM_ATTRIBUTES.inputAttachmentsTotalBytes]: core[OM_LLM_ATTRIBUTES.inputAttachmentsTotalBytes],
+  }
+  return fitsSpanAttributeCap(minimal) ? minimal : base
+}
+
 function buildLlmSpanAttributes(
   usage: SpanAttributes | null,
   call: NativeModelCallRecord | null | undefined,
@@ -312,23 +359,29 @@ function buildLlmSpanAttributes(
   ignoredSettings: readonly IgnorableCallSetting[] = [],
   priceSchedule: PriceSchedule | null = null,
   stepKind?: string,
+  inputAttachments?: NativeTraceInputAttachments | null,
 ): SpanAttributes | null {
   if (captureLevel === 'off') return usage
   const stepKindAttr: SpanAttributes = stepKind ? { [OM_LLM_ATTRIBUTES.stepKind]: stepKind } : {}
   if (!call) {
-    return stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
+    const base = stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
+    return attachInputAttachmentsWithinCap(base, inputAttachments)
   }
   const metadata = buildCallMetadataAttributes(call, captureLevel, fallbackUsage, ignoredSettings, priceSchedule)
-  const combined = { ...(usage ?? {}), ...metadata, ...stepKindAttr }
+  const { core: attCore, digests: attDigests } = buildInputAttachmentSpanAttributes(inputAttachments)
+  const combined = { ...(usage ?? {}), ...metadata, ...stepKindAttr, ...attCore, ...attDigests }
   if (fitsSpanAttributeCap(combined)) return combined
-  const withoutStopSequences = withoutKey(combined, GEN_AI_ATTRIBUTES.requestStopSequences)
+  // Drop attachment digests first on overflow.
+  const withoutDigests = withoutKey(combined, OM_LLM_ATTRIBUTES.inputAttachmentsDigests)
+  if (fitsSpanAttributeCap(withoutDigests)) return withoutDigests
+  const withoutStopSequences = withoutKey(withoutDigests, GEN_AI_ATTRIBUTES.requestStopSequences)
   if (fitsSpanAttributeCap(withoutStopSequences)) return withoutStopSequences
   const withoutRedactions = withoutKey(withoutStopSequences, OM_LLM_ATTRIBUTES.contentRedactions)
   if (fitsSpanAttributeCap(withoutRedactions)) return withoutRedactions
-  if (!contentOutcomeFor(call, captureLevel)) {
-    return stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage
-  }
-  return { ...(usage ?? {}), ...stepKindAttr, ...pickContentReferences(withoutRedactions) }
+  const fallbackBase = !contentOutcomeFor(call, captureLevel)
+    ? (stepKind ? { ...(usage ?? {}), ...stepKindAttr } : usage)
+    : { ...(usage ?? {}), ...stepKindAttr, ...pickContentReferences(withoutRedactions) }
+  return attachInputAttachmentsWithinCap(fallbackBase, inputAttachments)
 }
 
 /**
@@ -362,6 +415,7 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
         step.ignoredSettings,
         input.priceSchedule ?? null,
         step.stepKind,
+        stepIndex === 0 ? input.inputAttachments : null,
       ),
     })
     for (let toolIndex = 0; toolIndex < step.toolCalls.length; toolIndex += 1) {
@@ -407,6 +461,8 @@ export function buildNativeTracePayload(input: NativeTraceInput): TraceIngest {
       input.fallbackUsage,
       input.fallbackIgnoredSettings,
       input.priceSchedule ?? null,
+      undefined,
+      input.inputAttachments,
     )
     spans.push({
       externalSpanId: `${input.runId}:0`,

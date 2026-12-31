@@ -171,7 +171,9 @@ export async function buildEvalReport(
   )
   const currentBuckets = summarizeBuckets(current.results, assertionsById)
   const baselineBuckets = baseline ? summarizeBuckets(baseline.results, assertionsById) : null
-  const comparison = compareToBaseline(currentBuckets, baselineBuckets, baselineRun?.id ?? null)
+  const comparison = compareToBaseline(currentBuckets, baselineBuckets, baselineRun?.id ?? null, {
+    judgeMayGate: suiteRun.judgeMayGate,
+  })
 
   const caseIds = Array.from(new Set(current.caseRuns.map((entry) => entry.evalCaseId)))
   const cases = caseIds.length

@@ -61,6 +61,11 @@ export class AgentPolicyError extends Error {
 
 export interface ResolveAiAgentToolsInput {
   agentId: string
+  /**
+   * Optional server-only ephemeral definition for trusted internal callers
+   * (e.g. org-scoped DB-backed UI agents). Never accepted from HTTP payloads.
+   */
+  agentDefinition?: AiAgentDefinition
   authContext: AiChatRequestContext
   pageContext?: Record<string, unknown>
   attachmentIds?: string[]
@@ -218,6 +223,7 @@ interface ToolHandlerChannelContext {
   mutationMode?: McpMutationMode
   apiKeyId: string | null
   correlationId: string | null
+  sessionId?: string
 }
 
 function buildToolHandlerContext(
@@ -242,6 +248,7 @@ function buildToolHandlerContext(
           ...(channelContext.mutationMode ? { mutationMode: channelContext.mutationMode } : {}),
           apiKeyId: channelContext.apiKeyId,
           correlationId: channelContext.correlationId,
+          ...(channelContext.sessionId ? { sessionId: channelContext.sessionId } : {}),
         }
       : {}),
   }
@@ -525,12 +532,13 @@ export async function resolveAiAgentTools(
   const mutationPolicyOverride = resolveAgentRunMutationPolicyOverride({
     channel,
     mutationMode: input.mutationMode,
-    declaredPolicy: getAgent(input.agentId)?.mutationPolicy,
+    declaredPolicy: (input.agentDefinition ?? getAgent(input.agentId))?.mutationPolicy,
     tenantOverride: input.mutationPolicyOverride,
     canQueueMutations: typeof input.container !== 'undefined',
   })
   const agentDecision = checkAgentPolicy({
     agentId: input.agentId,
+    agentDefinition: input.agentDefinition,
     authContext: policyAuth,
     requestedExecutionMode: input.requestedExecutionMode ?? 'chat',
     mutationPolicyOverride,
@@ -570,6 +578,7 @@ export async function resolveAiAgentTools(
   for (const toolName of agent.allowedTools) {
     const toolDecision = checkAgentPolicy({
       agentId: input.agentId,
+      agentDefinition: input.agentDefinition,
       authContext: policyAuth,
       toolName,
       mutationPolicyOverride,
@@ -639,6 +648,10 @@ export async function resolveAiAgentTools(
       // tool name sent to the model; the original dotted name stays on
       // the `tool` object for logging and prepareMutation hashing.
       const modelSafeToolName = sanitizeToolNameForModel(toolName)
+      const sessionId =
+        typeof input.conversationId === 'string' && input.conversationId.length > 0
+          ? input.conversationId
+          : undefined
       tools[modelSafeToolName] = adaptToolToAiSdk(
         record,
         input.authContext,
@@ -651,6 +664,7 @@ export async function resolveAiAgentTools(
           mutationMode: input.mutationMode,
           apiKeyId: input.apiKeyId ?? null,
           correlationId: input.correlationId ?? null,
+          sessionId,
         },
         citationState,
       )
@@ -669,6 +683,10 @@ export async function resolveAiAgentTools(
     isCitationToolActive(CITE_SOURCES_TOOL_NAME)
   if (citationsEnabled && deferredCiteTool) {
     citationState.ledger = createCitationLedger()
+    const sessionId =
+      typeof input.conversationId === 'string' && input.conversationId.length > 0
+        ? input.conversationId
+        : undefined
     tools[sanitizeToolNameForModel(CITE_SOURCES_TOOL_NAME)] = adaptToolToAiSdk(
       deferredCiteTool,
       input.authContext,
@@ -681,6 +699,7 @@ export async function resolveAiAgentTools(
         mutationMode: input.mutationMode,
         apiKeyId: input.apiKeyId ?? null,
         correlationId: input.correlationId ?? null,
+        sessionId,
       },
       citationState,
     )

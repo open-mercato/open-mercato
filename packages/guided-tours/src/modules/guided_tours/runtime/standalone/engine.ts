@@ -1,3 +1,4 @@
+import { stripBasePath } from '@open-mercato/shared/lib/url/basePath'
 import { matchRoutePattern, substituteRouteParams } from '@open-mercato/shared/lib/guided-tours/route-pattern'
 import type { GuidedTourListItem } from '../../data/validators'
 import { resolveAnchor, scrollAnchorIntoView } from '../core/resolver'
@@ -121,7 +122,7 @@ export function createTourEngine(options: TourEngineOptions): TourEngine {
       if (view.rect) publish({ ...view, rect: null })
       return
     }
-    if (step.route && matchRoutePattern(step.route, win.location.pathname) === null) {
+    if (step.route && matchRoutePattern(step.route, stripBasePath(win.location.pathname)) === null) {
       const path = resolveStepPath(step.route, step.anchorParams)
       if (path) options.navigate(path)
     }

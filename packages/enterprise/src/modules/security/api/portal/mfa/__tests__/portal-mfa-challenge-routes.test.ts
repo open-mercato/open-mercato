@@ -91,6 +91,7 @@ type HarnessOptions = {
   attemptsAfterFailure?: number
   recoveryOutcome?: 'verified' | 'invalid' | 'exhausted' | 'gone'
   markResult?: boolean
+  lockAcquired?: boolean
   policy?: { isEnforced: boolean; allowedMethods: string[] | null; enforcementDeadline: Date | null }
   secondFactorGate?: unknown
 }
@@ -188,6 +189,12 @@ function createHarness(options: HarnessOptions = {}) {
     }),
     markChallengeVerified: jest.fn(async () => options.markResult ?? true),
     releaseChallengeClaim: jest.fn(async () => undefined),
+    expirePendingEnrollmentChallenges: jest.fn(async () => 0),
+    runWithEnrollmentConfirmationLock: jest.fn(async (_principal: unknown, _tenantId: string, work: () => Promise<unknown>) => (
+      options.lockAcquired === false
+        ? { acquired: false as const }
+        : { acquired: true as const, value: await work() }
+    )),
     createChallenge: jest.fn(async () => ({
       challengeId: ENROLL_CHALLENGE_ID,
       availableMethods: [{ type: 'passkey', label: 'Passkey', icon: 'key' }],
@@ -444,7 +451,8 @@ describe('GET /portal/mfa/challenge', () => {
     expect(body.step).toBe('enroll')
     expect(body.flow).toBe('invitation')
     expect(body.allowRecoveryCode).toBe(false)
-    expect(body.availableMethods).toHaveLength(3)
+    expect(body.availableMethods).toHaveLength(2)
+    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
     expect(harness.mfaService.countRemainingRecoveryCodes).not.toHaveBeenCalled()
   })
 
@@ -963,8 +971,57 @@ describe('forced enrolment under a step=enroll pending token', () => {
     expect(response.status).toBe(410)
   })
 
+  test('GET providers returns 410 and expires stale enrolment challenges when an active policy-allowed method exists', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }],
+      policy: { isEnforced: true, allowedMethods: ['totp', 'passkey'], enforcementDeadline: null },
+    })
+
+    const response = await getProviders(buildRequest('/providers', 'GET', { cookie: enrollCookie() }))
+
+    expect(response.status).toBe(410)
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID },
+    )
+    expect(harness.mfaService.getProviderDisplays).not.toHaveBeenCalled()
+  })
+
+  test('GET challenge returns 410 when an active policy-allowed method already exists for a pending enrolment cookie', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }],
+      policy: { isEnforced: true, allowedMethods: ['totp', 'passkey'], enforcementDeadline: null },
+    })
+
+    const response = await getChallenge(buildRequest('/challenge', 'GET', { cookie: enrollCookie() }))
+
+    expect(response.status).toBe(410)
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID },
+    )
+    expect(harness.mfaService.getAvailableProviders).not.toHaveBeenCalled()
+  })
+
+  test('GET challenge and GET providers keep enrolment open when only a policy-disallowed method is active', async () => {
+    const totpOnly = [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }]
+    const passkeyPolicy = { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null }
+    createHarness({ challenge: { step: 'enroll' }, methods: totpOnly, policy: passkeyPolicy })
+
+    const challengeRes = await getChallenge(buildRequest('/challenge', 'GET', { cookie: enrollCookie() }))
+    expect(challengeRes.status).toBe(200)
+
+    const providersRes = await getProviders(buildRequest('/providers', 'GET', { cookie: enrollCookie() }))
+    expect(providersRes.status).toBe(200)
+    expect(await readBody(providersRes)).toMatchObject({
+      providers: [{ type: 'passkey' }],
+    })
+  })
+
   test('POST setup skips reauth and the manage feature', async () => {
-    const harness = createHarness({ challenge: { step: 'enroll' } })
+    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [] })
 
     const response = await setupProvider(
       buildRequest('/provider/totp', 'POST', { body: { label: 'Phone' }, cookie: enrollCookie() }),
@@ -978,6 +1035,47 @@ describe('forced enrolment under a step=enroll pending token', () => {
       { type: 'customer_user', id: CUSTOMER_ID },
       'totp',
       { label: 'Phone' },
+      expect.objectContaining({ request: expect.any(Request) }),
+    )
+  })
+
+  test('POST setup refuses a stale enrolment cookie with 410 once an active policy-allowed method exists', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }],
+      policy: { isEnforced: true, allowedMethods: ['totp', 'passkey'], enforcementDeadline: null },
+    })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { body: { label: 'Attacker key' }, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(410)
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID },
+    )
+    expect(harness.mfaService.setupMethod).not.toHaveBeenCalled()
+  })
+
+  test('POST setup allows enrolling an allowed method when the user only has a disallowed method', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }],
+      policy: { isEnforced: true, allowedMethods: ['passkey'], enforcementDeadline: null },
+    })
+
+    const response = await setupProvider(
+      buildRequest('/provider/passkey', 'POST', { body: { label: 'Owner passkey' }, cookie: enrollCookie() }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(200)
+    expect(harness.mfaService.setupMethod).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      'passkey',
+      { label: 'Owner passkey' },
       expect.objectContaining({ request: expect.any(Request) }),
     )
   })
@@ -1044,7 +1142,7 @@ describe('forced enrolment under a step=enroll pending token', () => {
   })
 
   test('POST setup rejects cross-site requests', async () => {
-    const harness = createHarness({ challenge: { step: 'enroll' } })
+    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [] })
 
     const response = await setupProvider(
       buildRequest('/provider/totp', 'POST', { body: {}, cookie: enrollCookie(), headers: { 'sec-fetch-site': 'cross-site' } }),
@@ -1085,6 +1183,10 @@ describe('forced enrolment under a step=enroll pending token', () => {
       CHALLENGE_ID,
       { type: 'customer_user', id: CUSTOMER_ID },
       'totp',
+    )
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID, excludeChallengeId: CHALLENGE_ID, invalidatePendingSetups: true },
     )
     expect(harness.sessionService.revokeOtherUserSessions).toHaveBeenCalledWith(CUSTOMER_ID, null)
     expect(harness.sessionService.createSession).toHaveBeenCalledTimes(1)
@@ -1181,6 +1283,49 @@ describe('forced enrolment under a step=enroll pending token', () => {
     expect(response.status).toBe(200)
     expect((await readBody(response)).recoveryCodes).toBeUndefined()
     expect(harness.mfaService.generateRecoveryCodes).not.toHaveBeenCalled()
+  })
+
+  test('PUT confirm refuses a stale enrolment cookie with 410 without confirming or issuing a session when an active policy-allowed method exists', async () => {
+    const harness = createHarness({
+      challenge: { step: 'enroll' },
+      methods: [{ id: 'method-totp', type: 'totp', tenantId: TENANT_ID, lastUsedAt: null }],
+      policy: { isEnforced: true, allowedMethods: ['totp', 'passkey'], enforcementDeadline: null },
+    })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', {
+        body: { setupId: 'setup-attacker', payload: { credential: {} } },
+        cookie: enrollCookie(),
+      }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(410)
+    expect(harness.mfaVerificationService.expirePendingEnrollmentChallenges).toHaveBeenCalledWith(
+      { type: 'customer_user', id: CUSTOMER_ID },
+      { tenantId: TENANT_ID },
+    )
+    expect(harness.mfaVerificationService.markChallengeVerified).not.toHaveBeenCalled()
+    expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
+    expect(setCookieHeader(response)).not.toContain('customer_auth_token')
+  })
+
+  test('PUT confirm returns 410 without confirming when another enrolment confirmation holds the principal lock', async () => {
+    const harness = createHarness({ challenge: { step: 'enroll' }, methods: [], lockAcquired: false })
+
+    const response = await confirmProvider(
+      buildRequest('/provider/passkey', 'PUT', {
+        body: { setupId: 'setup-attacker', payload: { credential: {} } },
+        cookie: enrollCookie(),
+      }),
+      providerParams('passkey'),
+    )
+
+    expect(response.status).toBe(410)
+    expect(harness.mfaVerificationService.markChallengeVerified).not.toHaveBeenCalled()
+    expect(harness.mfaService.confirmMethod).not.toHaveBeenCalled()
+    expect(harness.sessionService.createSession).not.toHaveBeenCalled()
   })
 
   test('PUT confirm returns 410 for a spent enrolment challenge before confirming the method', async () => {
