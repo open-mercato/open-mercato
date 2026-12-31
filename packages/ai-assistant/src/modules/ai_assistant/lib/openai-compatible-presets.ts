@@ -34,7 +34,7 @@ const OPENAI_PRESET: OpenAICompatiblePreset = {
     {
       id: 'gpt-5.4-mini',
       name: 'GPT-5.4 Mini',
-      contextWindow: 128000,
+      contextWindow: 400000,
       tags: ['budget'],
       inputModalities: ['text', 'image', 'pdf'],
     },

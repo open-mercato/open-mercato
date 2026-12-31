@@ -143,6 +143,7 @@ describe('OpenAIAdapter (OpenAI-compatible provider factory)', () => {
     expect(openaiPreset.defaultModel).toBe('gpt-5.4-mini')
     expect(modelIds).toContain(openaiPreset.defaultModel)
     expect(modelIds).not.toContain('gpt-5-mini')
+    expect(openaiPreset.defaultModels.find((model) => model.id === openaiPreset.defaultModel)?.contextWindow).toBe(400000)
   })
 
   it('openai preset declares OPENAI_BASE_URL in baseURLEnvKeys', () => {
