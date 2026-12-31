@@ -6,6 +6,7 @@ import {
 } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
 import { verifyAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
 
 beforeAll(() => {
   process.env.JWT_SECRET = process.env.JWT_SECRET || 'test-jwt-secret-for-unit-tests'
@@ -124,3 +125,168 @@ describe('CustomerSessionService session lookup and revocation', () => {
     })
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('CustomerSessionService.revokeOtherUserSessions', () => {
+  it('soft-deletes every other active session of the user and keeps the current one', async () => {
+    const nativeUpdate = jest.fn(async () => 2)
+    const service = new CustomerSessionService({ nativeUpdate } as unknown as EntityManager)
+
+    await service.revokeOtherUserSessions('user-1', 'session-keep')
+
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { user: { id: 'user-1' }, deletedAt: null, id: { $ne: 'session-keep' } },
+      { deletedAt: expect.any(Date) },
+    )
+  })
+
+  it('revokes every session of the user when no current session is known', async () => {
+    const nativeUpdate = jest.fn(async () => 1)
+    const service = new CustomerSessionService({ nativeUpdate } as unknown as EntityManager)
+
+    await service.revokeOtherUserSessions('user-1', null)
+
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { user: { id: 'user-1' }, deletedAt: null },
+      { deletedAt: expect.any(Date) },
+    )
+  })
+})
+
+describe('CustomerSessionService sessionsRevokedAt and concurrent revocation guards (#14965)', () => {
+  const sessionId = '55555555-5555-4555-8555-555555555555'
+  const userId = '66666666-6666-4666-8666-666666666666'
+  const tenantId = '77777777-7777-4777-8777-777777777777'
+  const organizationId = '88888888-8888-4888-8888-888888888888'
+
+  function buildService(options: {
+    sessionCreatedAt?: Date | string | null
+    sessionsRevokedAt?: Date | string | null
+    nativeUpdateResult?: number
+  }) {
+    const user = {
+      id: userId,
+      tenantId,
+      organizationId,
+      email: 'portal@example.test',
+      displayName: 'Portal User',
+      isActive: true,
+      deletedAt: null,
+      sessionsRevokedAt: options.sessionsRevokedAt ?? null,
+      customerEntityId: null,
+      personEntityId: null,
+    }
+    const session = {
+      id: sessionId,
+      user,
+      deletedAt: null,
+      createdAt: options.sessionCreatedAt,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    }
+    const findOne = jest.fn(async (entity: unknown) => {
+      if (entity === CustomerUserSession) return session
+      if (entity === Tenant) return { id: tenantId, isActive: true, deletedAt: null }
+      return null
+    })
+    const nativeUpdate = jest.fn(async () => options.nativeUpdateResult ?? 1)
+    const em = { findOne, nativeUpdate } as unknown as EntityManager
+    return { service: new CustomerSessionService(em), findOne, nativeUpdate }
+  }
+
+  it('findByToken rejects a session created before user.sessionsRevokedAt', async () => {
+    const revokedAt = new Date('2026-12-30T10:00:00.500Z')
+    const createdAt = new Date('2026-12-30T10:00:00.400Z')
+    const { service } = buildService({ sessionCreatedAt: createdAt, sessionsRevokedAt: revokedAt })
+
+    await expect(service.findByToken('raw-token')).resolves.toBeNull()
+  })
+
+  it('findByToken fails closed when sessionsRevokedAt is set and session.createdAt is missing', async () => {
+    const { service } = buildService({
+      sessionCreatedAt: undefined,
+      sessionsRevokedAt: new Date('2026-12-30T10:00:00.500Z'),
+    })
+
+    await expect(service.findByToken('raw-token')).resolves.toBeNull()
+  })
+
+  it('findByToken accepts a session created at or after user.sessionsRevokedAt', async () => {
+    const revokedAt = new Date('2026-12-30T10:00:00.500Z')
+    const { service, findOne } = buildService({ sessionCreatedAt: revokedAt, sessionsRevokedAt: revokedAt })
+
+    await expect(service.findByToken('raw-token')).resolves.toMatchObject({ id: sessionId })
+    expect(findOne).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { tokenHash: expect.any(String), deletedAt: null },
+      { populate: ['user'], refresh: true },
+    )
+  })
+
+  it('findByToken parses ISO string timestamps and rejects pre-revocation sessions', async () => {
+    const { service } = buildService({
+      sessionCreatedAt: '2026-12-30T10:00:00.400Z',
+      sessionsRevokedAt: '2026-12-30T10:00:00.500Z',
+    })
+
+    await expect(service.findByToken('raw-token')).resolves.toBeNull()
+  })
+
+  it('findByToken fails closed when sessionsRevokedAt or session.createdAt is an invalid timestamp', async () => {
+    const invalidRevoked = buildService({
+      sessionCreatedAt: new Date('2026-12-30T10:00:00.600Z'),
+      sessionsRevokedAt: 'not-a-timestamp',
+    })
+    await expect(invalidRevoked.service.findByToken('raw-token')).resolves.toBeNull()
+
+    const invalidCreated = buildService({
+      sessionCreatedAt: new Date('invalid'),
+      sessionsRevokedAt: new Date('2026-12-30T10:00:00.500Z'),
+    })
+    await expect(invalidCreated.service.findByToken('raw-token')).resolves.toBeNull()
+  })
+
+  it('refreshSession rejects a pre-revocation session without touching lastUsedAt', async () => {
+    const revokedAt = new Date('2026-12-30T10:00:00.500Z')
+    const createdAt = new Date('2026-12-30T09:59:59.000Z')
+    const { service, nativeUpdate } = buildService({ sessionCreatedAt: createdAt, sessionsRevokedAt: revokedAt })
+
+    await expect(service.refreshSession('raw-token', ['portal.orders.view'])).resolves.toBeNull()
+    expect(nativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refreshSession returns null when the session is concurrently soft-deleted before nativeUpdate', async () => {
+    const { service, nativeUpdate } = buildService({
+      sessionCreatedAt: new Date('2026-12-30T10:00:00.600Z'),
+      sessionsRevokedAt: new Date('2026-12-30T10:00:00.500Z'),
+      nativeUpdateResult: 0,
+    })
+
+    await expect(service.refreshSession('raw-token', ['portal.orders.view'])).resolves.toBeNull()
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { id: sessionId, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
+  })
+
+  it('refreshSession issues a new JWT for a post-revocation active session', async () => {
+    const { service, nativeUpdate } = buildService({
+      sessionCreatedAt: new Date('2026-12-30T10:00:00.600Z'),
+      sessionsRevokedAt: new Date('2026-12-30T10:00:00.500Z'),
+      nativeUpdateResult: 1,
+    })
+
+    const result = await service.refreshSession('raw-token', ['portal.orders.view'])
+    expect(result).toMatchObject({ user: { id: userId } })
+    expect(typeof result?.jwt).toBe('string')
+    expect(nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { id: sessionId, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
+  })
+})
+>>>>>>> 46a387feec (fix(customer_accounts): revoke portal sessions when deactivating a customer user (#14965) (#14992))

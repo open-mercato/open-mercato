@@ -335,6 +335,10 @@ describe('portal tenant suspension authentication (#7813)', () => {
     const service = new CustomerSessionService(em)
 
     await expect(service.refreshSession('raw-session', [])).resolves.toMatchObject({ user: { id: userId } })
-    expect(emMock.nativeUpdate).toHaveBeenCalledWith(CustomerUserSession, { id: sessionId }, { lastUsedAt: expect.any(Date) })
+    expect(emMock.nativeUpdate).toHaveBeenCalledWith(
+      CustomerUserSession,
+      { id: sessionId, deletedAt: null },
+      { lastUsedAt: expect.any(Date) },
+    )
   })
 })
