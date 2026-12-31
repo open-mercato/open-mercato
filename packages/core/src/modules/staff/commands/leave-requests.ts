@@ -1,8 +1,14 @@
 import { randomUUID } from 'crypto'
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
+import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
+<<<<<<< HEAD
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+>>>>>>> c79513cd7c (fix(staff): lock leave requests during writes and derive approver from session (#13960) (#14530))
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { emitCrudSideEffects, emitCrudUndoSideEffects, buildChanges } from '@open-mercato/shared/lib/commands/helpers'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
@@ -188,16 +194,27 @@ function leaveRequestSeedFromSnapshot(snapshot: LeaveRequestSnapshot): Record<st
   }
 }
 
+const LEAVE_REQUEST_WRITE_LOCK = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+
+function nextUpdatedAt(previous?: Date | null, now = new Date()): Date {
+  const prevMs = previous instanceof Date ? previous.getTime() : NaN
+  if (Number.isFinite(prevMs) && now.getTime() <= prevMs) {
+    return new Date(prevMs + 1)
+  }
+  return now
+}
+
 async function requireLeaveRequest(
   em: EntityManager,
   id: string,
   scope: ReturnType<typeof explicitStaffCommandScope>,
+  options?: { lockMode?: LockMode; refresh?: boolean },
 ): Promise<StaffLeaveRequest> {
   const request = await findOneWithDecryption(
     em,
     StaffLeaveRequest,
     applyScopeToWhere<StaffLeaveRequest>({ id, deletedAt: null }, scope),
-    undefined,
+    options,
     scopeForDecryption(scope),
   )
   if (request) return request
@@ -323,7 +340,7 @@ const createLeaveRequestCommand: CommandHandler<StaffLeaveRequestCreateInput, { 
     ensureTenantScope(ctx, member.tenantId)
     ensureOrganizationScope(ctx, member.organizationId)
 
-    const submittedByUserId = parsed.submittedByUserId ?? resolveAuthUserId(ctx)
+    const submittedByUserId = resolveAuthUserId(ctx)
     const now = new Date()
     const request = em.create(StaffLeaveRequest, {
       tenantId: parsed.tenantId,
@@ -473,11 +490,8 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
     const parsed = staffLeaveRequestUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const scope = commandActorScope(ctx)
-    const request = await requireLeaveRequest(em, parsed.id, scope)
-    ensureTenantScope(ctx, request.tenantId)
-    ensureOrganizationScope(ctx, request.organizationId)
-    await ensurePendingStatus(request)
 
+<<<<<<< HEAD
     if (parsed.memberId !== undefined) {
       const member = await requireTeamMember(em, parsed.memberId, scope, 'Team member not found')
       ensureTenantScope(ctx, member.tenantId)
@@ -492,6 +506,37 @@ const updateLeaveRequestCommand: CommandHandler<StaffLeaveRequestUpdateInput, { 
     if (parsed.note !== undefined) request.note = parsed.note ?? null
     request.updatedAt = new Date()
     await em.flush()
+=======
+    const request = await em.transactional(async (trx) => {
+      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
+      ensureTenantScope(ctx, lockedRequest.tenantId)
+      ensureOrganizationScope(ctx, lockedRequest.organizationId)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'staff.leave_request',
+        resourceId: lockedRequest.id,
+        current: lockedRequest.updatedAt,
+        request: ctx.request,
+      })
+      await ensurePendingStatus(lockedRequest)
+
+      if (parsed.memberId !== undefined) {
+        const member = await requireTeamMember(trx, parsed.memberId, scope)
+        ensureTenantScope(ctx, member.tenantId)
+        ensureOrganizationScope(ctx, member.organizationId)
+        lockedRequest.member = member
+      }
+      if (parsed.startDate !== undefined) lockedRequest.startDate = parsed.startDate
+      if (parsed.endDate !== undefined) lockedRequest.endDate = parsed.endDate
+      if (parsed.startDate !== undefined || parsed.endDate !== undefined) await ensureValidDateRange(lockedRequest)
+      if (parsed.timezone !== undefined) lockedRequest.timezone = parsed.timezone
+      if (parsed.unavailabilityReasonEntryId !== undefined) lockedRequest.unavailabilityReasonEntryId = parsed.unavailabilityReasonEntryId ?? null
+      if (parsed.unavailabilityReasonValue !== undefined) lockedRequest.unavailabilityReasonValue = parsed.unavailabilityReasonValue ?? null
+      if (parsed.note !== undefined) lockedRequest.note = parsed.note ?? null
+      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt)
+      await trx.flush()
+      return lockedRequest
+    })
+>>>>>>> c79513cd7c (fix(staff): lock leave requests during writes and derive approver from session (#13960) (#14530))
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -588,14 +633,26 @@ const deleteLeaveRequestCommand: CommandHandler<{ id: string }, { requestId: str
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionSchema.pick({ id: true }).parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx))
-    ensureTenantScope(ctx, request.tenantId)
-    ensureOrganizationScope(ctx, request.organizationId)
-    await ensurePendingStatus(request)
+    const scope = commandActorScope(ctx)
 
-    request.deletedAt = new Date()
-    request.updatedAt = new Date()
-    await em.flush()
+    const request = await em.transactional(async (trx) => {
+      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
+      ensureTenantScope(ctx, lockedRequest.tenantId)
+      ensureOrganizationScope(ctx, lockedRequest.organizationId)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'staff.leave_request',
+        resourceId: lockedRequest.id,
+        current: lockedRequest.updatedAt,
+        request: ctx.request,
+      })
+      await ensurePendingStatus(lockedRequest)
+
+      const now = new Date()
+      lockedRequest.deletedAt = now
+      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt, now)
+      await trx.flush()
+      return lockedRequest
+    })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
@@ -669,6 +726,7 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
+<<<<<<< HEAD
     const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx))
     ensureTenantScope(ctx, request.tenantId)
     ensureOrganizationScope(ctx, request.organizationId)
@@ -679,15 +737,26 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
     const now = new Date()
     const dates = listDateKeysInRange(request.startDate, request.endDate)
     let createdRuleIds: string[] = []
+=======
+    const scope = commandActorScope(ctx)
+    const decidedByUserId = resolveAuthUserId(ctx)
+    const plannerEnabled = isStaffOptionalPeerEnabled('planner')
+>>>>>>> c79513cd7c (fix(staff): lock leave requests during writes and derive approver from session (#13960) (#14530))
 
-    await em.transactional(async (trx) => {
-      request.status = 'approved'
-      request.decisionComment = parsed.decisionComment ?? null
-      request.decidedByUserId = decidedByUserId
-      request.decidedAt = now
-      request.updatedAt = now
-      trx.persist(request)
+    const { request, createdRuleIds } = await em.transactional(async (trx) => {
+      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
+      ensureTenantScope(ctx, lockedRequest.tenantId)
+      ensureOrganizationScope(ctx, lockedRequest.organizationId)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'staff.leave_request',
+        resourceId: lockedRequest.id,
+        current: lockedRequest.updatedAt,
+        request: ctx.request,
+      })
+      await ensurePendingStatus(lockedRequest)
+      await ensureDateRangeWithinMaximum(lockedRequest)
 
+<<<<<<< HEAD
       createdRuleIds = await createUnavailabilityRules({
         em: trx,
         tenantId: request.tenantId,
@@ -699,7 +768,35 @@ const acceptLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
         reasonEntryId: request.unavailabilityReasonEntryId ?? null,
         reasonValue: request.unavailabilityReasonValue ?? null,
       })
+=======
+      const memberId = typeof lockedRequest.member === 'string' ? lockedRequest.member : lockedRequest.member.id
+      const now = new Date()
+      const dates = listDateKeysInRange(lockedRequest.startDate, lockedRequest.endDate)
+
+      lockedRequest.status = 'approved'
+      lockedRequest.decisionComment = parsed.decisionComment ?? null
+      lockedRequest.decidedByUserId = decidedByUserId
+      lockedRequest.decidedAt = now
+      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt, now)
+      trx.persist(lockedRequest)
+
+      let ruleIds: string[] = []
+      if (plannerEnabled) {
+        ruleIds = await createUnavailabilityRules({
+          em: trx,
+          tenantId: lockedRequest.tenantId,
+          organizationId: lockedRequest.organizationId,
+          memberId,
+          timezone: lockedRequest.timezone,
+          dates,
+          note: lockedRequest.note ?? null,
+          reasonEntryId: lockedRequest.unavailabilityReasonEntryId ?? null,
+          reasonValue: lockedRequest.unavailabilityReasonValue ?? null,
+        })
+      }
+>>>>>>> c79513cd7c (fix(staff): lock leave requests during writes and derive approver from session (#13960) (#14530))
       await trx.flush()
+      return { request: lockedRequest, createdRuleIds: ruleIds }
     })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
@@ -880,17 +977,30 @@ const rejectLeaveRequestCommand: CommandHandler<StaffLeaveRequestDecisionInput, 
   async execute(rawInput, ctx) {
     const parsed = staffLeaveRequestDecisionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const request = await requireLeaveRequest(em, parsed.id, commandActorScope(ctx))
-    ensureTenantScope(ctx, request.tenantId)
-    ensureOrganizationScope(ctx, request.organizationId)
-    await ensurePendingStatus(request)
+    const scope = commandActorScope(ctx)
+    const decidedByUserId = resolveAuthUserId(ctx)
 
-    request.status = 'rejected'
-    request.decisionComment = parsed.decisionComment ?? null
-    request.decidedByUserId = parsed.decidedByUserId ?? resolveAuthUserId(ctx)
-    request.decidedAt = new Date()
-    request.updatedAt = new Date()
-    await em.flush()
+    const request = await em.transactional(async (trx) => {
+      const lockedRequest = await requireLeaveRequest(trx, parsed.id, scope, LEAVE_REQUEST_WRITE_LOCK)
+      ensureTenantScope(ctx, lockedRequest.tenantId)
+      ensureOrganizationScope(ctx, lockedRequest.organizationId)
+      await enforceCommandOptimisticLockWithGuards(ctx.container, {
+        resourceKind: 'staff.leave_request',
+        resourceId: lockedRequest.id,
+        current: lockedRequest.updatedAt,
+        request: ctx.request,
+      })
+      await ensurePendingStatus(lockedRequest)
+
+      const now = new Date()
+      lockedRequest.status = 'rejected'
+      lockedRequest.decisionComment = parsed.decisionComment ?? null
+      lockedRequest.decidedByUserId = decidedByUserId
+      lockedRequest.decidedAt = now
+      lockedRequest.updatedAt = nextUpdatedAt(lockedRequest.updatedAt, now)
+      await trx.flush()
+      return lockedRequest
+    })
 
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     await emitCrudSideEffects({
