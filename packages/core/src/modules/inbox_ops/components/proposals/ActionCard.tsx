@@ -2,7 +2,12 @@
 
 import * as React from 'react'
 import { Button } from '@open-mercato/ui/primitives/button'
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+=======
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
 import {
   CheckCircle,
   XCircle,
@@ -20,8 +25,22 @@ import {
 } from 'lucide-react'
 import type { ActionDetail, DiscrepancyDetail } from './types'
 import { hasContactNameIssue } from '../../lib/contactValidation'
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
+=======
+import { SourceRefs } from './SourceRefs'
+import { ActionPayloadPreview } from './ActionPayloadPreview'
+import { getActionBlockReason } from '../../lib/actionEligibility'
+import { useExecutionMessage } from './useExecutionMessage'
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
 
 export { hasContactNameIssue }
+
+const AUTO_GENERATED_DESCRIPTION_KEYS = new Set([
+  'inbox_ops.action.desc.create_contact',
+  'inbox_ops.action.desc.link_contact',
+  'inbox_ops.action.desc.create_product',
+  'inbox_ops.action.desc.draft_reply',
+])
 
 /**
  * Resolves discrepancy description i18n keys stored in the database.
@@ -118,6 +137,7 @@ export function ConfidenceBadge({ value }: { value: string }) {
   )
 }
 
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
 function OrderPreview({ payload }: { payload: Record<string, unknown> }) {
   const t = useT()
   const lineItems = (payload.lineItems as Record<string, unknown>[]) || []
@@ -215,6 +235,8 @@ function ProductPreview({ payload }: { payload: Record<string, unknown> }) {
   )
 }
 
+=======
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
 export function ActionCard({
   action,
   discrepancies,
@@ -241,9 +263,24 @@ export function ActionCard({
   const label = actionTypeLabels[action.actionType] || action.actionType
   const resolveActionDescription = useActionDescriptionResolver()
 
-  const actionDiscrepancies = discrepancies.filter((d) => d.actionId === action.id && !d.resolved)
-  const hasBlockingDiscrepancies = actionDiscrepancies.some((d) => d.severity === 'error')
+  const actionDiscrepancies = discrepancies.filter((discrepancy) => discrepancy.actionId === action.id && !discrepancy.resolved)
+  const hasBlockingDiscrepancies = actionDiscrepancies.some((discrepancy) => discrepancy.severity === 'error')
   const displayDescription = translatedDescription || resolveActionDescription(action.description, action.payload)
+  const isModelSummary = Boolean(displayDescription) && !AUTO_GENERATED_DESCRIPTION_KEYS.has(action.description)
+
+  const renderDescription = (textClassName: string) => {
+    if (!displayDescription) return null
+    return (
+      <div className="mb-2 space-y-1">
+        {isModelSummary && (
+          <div className="text-xs text-muted-foreground">
+            {t('inbox_ops.preview.model_summary', 'Model summary')}
+          </div>
+        )}
+        <p className={`text-sm ${textClassName}`}>{displayDescription}</p>
+      </div>
+    )
+  }
 
   if (action.status === 'executed') {
     return (
@@ -252,7 +289,19 @@ export function ActionCard({
           <CheckCircle className="h-5 w-5 text-status-success-icon flex-shrink-0" />
           <span className="text-sm font-medium">{label}</span>
         </div>
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
+=======
+        {renderDescription('text-muted-foreground')}
+        {action.executionError && (
+          <div className="mt-2 space-y-2">
+            <p className="text-xs text-status-warning-text">{executionMessage(action.executionError)}</p>
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onRetry(action.id)}>
+              {t('inbox_ops.action.retry_link', 'Retry linking')}
+            </Button>
+          </div>
+        )}
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
         {action.createdEntityId && (
           <div className="mt-2">
             <span className="text-xs text-status-success-text">
@@ -272,7 +321,7 @@ export function ActionCard({
           <span className="text-sm font-medium line-through">{label}</span>
           <span className="text-xs text-muted-foreground">{t('inbox_ops.status.rejected', 'Rejected')}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
       </div>
     )
   }
@@ -285,10 +334,17 @@ export function ActionCard({
           <span className="text-sm font-medium">{label}</span>
           <span className="text-xs text-status-error-text">{t('inbox_ops.extraction_failed', 'Failed')}</span>
         </div>
-        <p className="text-sm text-muted-foreground">{displayDescription}</p>
+        {renderDescription('text-muted-foreground')}
         {action.executionError && (
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
           <p className="text-xs text-status-error-text mt-1">{action.executionError}</p>
         )}
+=======
+          <p className="text-xs text-status-error-text mb-2">{executionMessage(action.executionError)}</p>
+        )}
+        <SourceRefs refs={action.sourceRefs} />
+        <ActionPayloadPreview actionType={action.actionType} payload={action.payload} />
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
         <div className="mt-3 flex items-center gap-2">
           <Button
             type="button"
@@ -342,7 +398,21 @@ export function ActionCard({
           <span className="text-sm font-medium">{label}</span>
           <span className="text-xs text-muted-foreground">{statusLabel}</span>
         </div>
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
         <p className="text-sm text-muted-foreground">{displayDescription}</p>
+=======
+        {renderDescription('text-muted-foreground')}
+        {external && (
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onEdit(action)}>
+            {t('inbox_ops.action.resume', 'Resume review')}
+          </Button>
+        )}
+        {canResume && (
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => onRetry(action.id)}>
+            {t('inbox_ops.action.retry', 'Retry')}
+          </Button>
+        )}
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
       </div>
     )
   }
@@ -350,21 +420,20 @@ export function ActionCard({
   const hasNameIssue = hasContactNameIssue(action)
 
   return (
-    <div className="border rounded-lg p-3 md:p-4">
+    <div className="border rounded-lg p-3 md:p-4 bg-card">
       <div className="flex items-center gap-2 mb-2">
         <Icon className="h-5 w-5 text-primary flex-shrink-0" />
         <span className="text-sm font-medium">{label}</span>
         <ConfidenceBadge value={action.confidence} />
       </div>
+<<<<<<< HEAD:packages/core/src/modules/inbox_ops/components/proposals/ActionCard.tsx
       <p className="text-sm text-foreground/80 mb-2">{displayDescription}</p>
+=======
+      {renderDescription('text-foreground/80')}
+      <SourceRefs refs={action.sourceRefs} />
+>>>>>>> 18df2ba568 (fix(inbox_ops): show structured action payloads and forwarded thread headers (#14658) (#14740)):packages/inbox-ops/src/modules/inbox_ops/components/proposals/ActionCard.tsx
 
-      {(action.actionType === 'create_order' || action.actionType === 'create_quote') && (
-        <OrderPreview payload={action.payload} />
-      )}
-
-      {action.actionType === 'create_product' && (
-        <ProductPreview payload={action.payload} />
-      )}
+      <ActionPayloadPreview actionType={action.actionType} payload={action.payload} />
 
       {actionDiscrepancies.length > 0 && (
         <div className="mb-3 space-y-1">
