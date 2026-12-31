@@ -477,6 +477,20 @@ export async function deletePromptOverrideVersionInDb(input: {
   });
 }
 
+/** Sets a seeded conversation's visibility column directly for access-policy integration tests. */
+export async function setConversationVisibilityInDb(input: {
+  tenantId: string;
+  conversationId: string;
+  visibility: 'private' | 'shared' | 'organization';
+}): Promise<void> {
+  await withClient(async (client) => {
+    await client.query(
+      'update ai_chat_conversations set visibility = $1 where tenant_id = $2 and conversation_id = $3 and deleted_at is null',
+      [input.visibility, input.tenantId, input.conversationId],
+    );
+  });
+}
+
 /**
  * Mirrors how the app server resolves `OM_AI_RUN_TRACE_CAPTURE` (process env
  * first, then `apps/mercato/.env`); unknown values fall back to `full`.

@@ -27,8 +27,8 @@ export const openApi: OpenApiRouteDoc = {
       description:
         'Returns `{ run, steps, toolCalls, links }` with encrypted content decrypted. The run ' +
         'must belong to the caller\'s tenant and organization and be in the caller\'s scope ' +
-        '(own run, or a run of a conversation the caller owns, participates in, or that is ' +
-        'organization-visible; `ai_assistant.runs.view_all` lifts the conversation rule). ' +
+        '(own run, or a run of a conversation the caller owns or actively participates in; ' +
+        '`ai_assistant.runs.view_all` lifts the conversation rule). ' +
         'Out-of-scope runs return 404 so their existence is not revealed. `run.citations` lists ' +
         'the deduplicated sources of the run (null when none were emitted or the run was captured ' +
         'at the `metadata` level). Entries may carry an optional boolean `cited`: `true` for ' +
