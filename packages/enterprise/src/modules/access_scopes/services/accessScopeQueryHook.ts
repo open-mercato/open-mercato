@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type {
   AccessScopeQueryHook,
@@ -87,8 +86,7 @@ function decisionCacheKey(
   features: readonly string[],
   mode: RowAccessMode,
 ): string {
-  const fingerprint = createHash('sha256').update(featureFingerprint(features)).digest('hex').slice(0, 32)
-  return [DECISION_CACHE_PREFIX, subject.tenantId, subject.userId, subject.apiKeyId ?? '-', entityId, mode, fingerprint].join(':')
+  return [DECISION_CACHE_PREFIX, subject.tenantId, subject.userId, subject.apiKeyId ?? '-', entityId, mode, featureFingerprint(features)].join(':')
 }
 
 function bindingChain(

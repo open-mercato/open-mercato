@@ -332,6 +332,22 @@ describe('accessScopeQueryHook', () => {
     expect(changed.fingerprint).not.toBe(first.fingerprint)
   })
 
+  it('keys cached decisions by the canonical feature list', async () => {
+    const cache = createMemoryStrategy()
+    const setSpy = jest.spyOn(cache, 'set')
+    const { hook } = hookFor(restrictedDataset(), { cache })
+    const keysFor = async (features: string[]) => {
+      setSpy.mockClear()
+      await hook.decide(PRODUCT, principal('u-buyer', features))
+      return setSpy.mock.calls.map(([key]) => key).filter((key) => key.startsWith('access_scopes:row-decision:'))
+    }
+    const [combined] = await keysFor(['catalog.products.view', 'catalog.products.edit'])
+    expect(combined.endsWith(':["catalog.products.edit","catalog.products.view"]')).toBe(true)
+    expect(await keysFor(['catalog.products.edit', 'catalog.products.view'])).toEqual([])
+    const [single] = await keysFor(['catalog.products.view'])
+    expect(single.endsWith(':["catalog.products.view"]')).toBe(true)
+  })
+
   it('fails closed when the enterprise rbac service is unavailable', async () => {
     const hook = createAccessScopeQueryHook({ resolveRbac: () => ({}), resolveTable: tableOf, bindingsOf })
     await expect(hook.decide(PRODUCT, principal('u-buyer', ['catalog.products.view'])))
