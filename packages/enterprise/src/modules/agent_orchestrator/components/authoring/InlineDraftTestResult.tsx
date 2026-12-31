@@ -7,6 +7,8 @@ import { Alert, AlertDescription, AlertTitle } from '@open-mercato/ui/primitives
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { AgentRunProgressPanel } from '../AgentRunProgressPanel'
+import { RunErrorDetail } from '../RunErrorDetail'
 import { resolveDeclaredFacts } from '../proposalFactsData'
 import type { AgentFactView } from '../types'
 
@@ -33,9 +35,9 @@ export type InlineDraftTestOutcome = {
 export type InlineDraftTestState =
   | { phase: 'idle' }
   | { phase: 'saving' }
-  | { phase: 'running' }
+  | { phase: 'running'; clientRunId: string }
   | { phase: 'done'; result: InlineDraftTestOutcome }
-  | { phase: 'error'; message: string }
+  | { phase: 'error'; message: string; detail?: string | null }
 
 type InlineDraftTestResultProps = {
   state: InlineDraftTestState
@@ -53,8 +55,15 @@ export function InlineDraftTestResult({
   const t = useT()
   const locale = useLocale()
 
-  if (state.phase === 'idle' || state.phase === 'saving' || state.phase === 'running') {
-    return null
+  if (state.phase === 'idle') return null
+
+  if (state.phase === 'saving' || state.phase === 'running') {
+    return (
+      <AgentRunProgressPanel
+        phase={state.phase}
+        clientRunId={state.phase === 'running' ? state.clientRunId : null}
+      />
+    )
   }
 
   if (state.phase === 'error') {
@@ -64,6 +73,7 @@ export function InlineDraftTestResult({
           <div>
             <AlertTitle>{t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed')}</AlertTitle>
             <AlertDescription>{state.message}</AlertDescription>
+            <RunErrorDetail detail={state.detail} />
           </div>
           <Button type="button" variant="ghost" size="icon" className="size-7 shrink-0" onClick={onDismiss} aria-label={t('agent_orchestrator.authoring.test.dismiss', 'Dismiss')}>
             <X className="size-4" />
