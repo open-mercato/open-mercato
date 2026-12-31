@@ -9,6 +9,15 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CustomerGroup } from '../data/entities'
 import { customerGroupReorderSchema, type CustomerGroupReorderInput } from '../data/validators'
 import { emitCustomerGroupLifecycleEvent } from '../lib/groupEvents'
+<<<<<<< HEAD:packages/core/src/modules/customer_groups/commands/reorderGroups.ts
+=======
+import {
+  assertAllOrganizationsAccess,
+  assertGroupMembershipsInScope,
+  resolvePermittedOrganizationIdsForFeature,
+} from '../lib/customerScope'
+import { afterCustomerGroupCommit, assertCustomerGroupReplayFeature, indexCustomerGroupChange } from './writeSupport'
+>>>>>>> 9c870798a2 (fix(customer_groups): enforce organization scope on shared group writes (#13883) (#14185)):packages/customer-groups/src/modules/customer_groups/commands/reorderGroups.ts
 
 // Spec §14 Phase 1, R4 mitigation: "Import assigns priorities in gaps of 10 and
 // renumbers on conflict; the admin list supports drag-reorder which rewrites
@@ -97,6 +106,19 @@ const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, vo
     // partial unique index covers.
     const tenantGroups = await em.find(CustomerGroup, { tenantId: parsed.tenantId, deletedAt: null })
     const assignments = planPriorityAssignments(parsed.ids, tenantGroups)
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+    if (organizationIds !== null) {
+      const { translate } = await resolveTranslations()
+      await assertGroupMembershipsInScope(
+        em,
+        parsed.tenantId,
+        assignments.map(({ group }) => group.id),
+        organizationIds,
+        translate,
+        'reorder',
+      )
+      assertAllOrganizationsAccess(organizationIds, translate, 'priority')
+    }
     if (!assignments.length) return
 
     try {
@@ -155,6 +177,23 @@ const reorderCustomerGroupsCommand: CommandHandler<CustomerGroupReorderInput, vo
         tenantId: parsed.tenantId,
       })
     }
+<<<<<<< HEAD:packages/core/src/modules/customer_groups/commands/reorderGroups.ts
+=======
+    const organizationIds = await resolvePermittedOrganizationIdsForFeature(ctx, em, 'customer_groups.groups.manage')
+    if (organizationIds !== null) {
+      const { translate } = await resolveTranslations()
+      await assertGroupMembershipsInScope(
+        em,
+        snapshot.tenantId,
+        assignments.map(({ group }) => group.id),
+        organizationIds,
+        translate,
+        'reorder',
+      )
+      assertAllOrganizationsAccess(organizationIds, translate, 'priority')
+    }
+    await writePriorities(em, ctx, snapshot.tenantId, assignments)
+>>>>>>> 9c870798a2 (fix(customer_groups): enforce organization scope on shared group writes (#13883) (#14185)):packages/customer-groups/src/modules/customer_groups/commands/reorderGroups.ts
   },
 }
 

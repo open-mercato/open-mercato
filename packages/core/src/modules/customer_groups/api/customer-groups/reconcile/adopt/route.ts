@@ -13,6 +13,12 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { canonicalizeResourceTag, invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  assertAllOrganizationsAccess,
+  organizationIdsFromScope,
+  resolvePermittedOrganizationIdsForFeature,
+} from '../../../../lib/customerScope'
 import { adoptOrphanedCustomerGroups, scanOrphanedCustomerGroupReferences } from '../../../../lib/reconcile'
 
 const logger = createLogger('customer_groups')
@@ -49,7 +55,20 @@ export async function POST(req: Request) {
         { status: 400 },
       )
     }
-    const organizationId = auth.orgId ?? null
+    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const organizationId = organizationScope ? (organizationScope.selectedId ?? null) : (auth.orgId ?? null)
+    const em = container.resolve<EntityManager>('em')
+    const permittedOrgIds = await resolvePermittedOrganizationIdsForFeature(
+      {
+        container,
+        auth,
+        organizationScope,
+        organizationIds: organizationIdsFromScope(organizationScope, organizationId),
+      },
+      em,
+      'customer_groups.groups.manage',
+    )
+    assertAllOrganizationsAccess(permittedOrgIds, translate, 'adopt')
 
     const guardResult = await validateCrudMutationGuard(container, {
       tenantId,
@@ -66,7 +85,6 @@ export async function POST(req: Request) {
       return NextResponse.json(guardResult.body, { status: guardResult.status })
     }
 
-    const em = container.resolve<EntityManager>('em')
     const orphans = await scanOrphanedCustomerGroupReferences(em, { tenantId })
     const adopted = await adoptOrphanedCustomerGroups(em, orphans)
 
@@ -138,6 +156,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: adoptErrorSchema },
         { status: 401, description: 'Unauthorized', schema: adoptErrorSchema },
+        { status: 403, description: 'Adopting orphaned customer groups requires access to all organizations', schema: adoptErrorSchema },
         {
           status: 409,
           description: 'An orphan id is already used by another group, or no free placeholder code is left',

@@ -237,7 +237,7 @@ export async function createSecondTenantCartActor(
   await setRoleAclFeatures(request, superadminToken, {
     roleId,
     features: ['*'],
-    organizations: [organizationId],
+    organizations: null,
   });
   const email = `qa-cart-${stamp}@test.invalid`;
   const password = 'QaValid1!Pass';
