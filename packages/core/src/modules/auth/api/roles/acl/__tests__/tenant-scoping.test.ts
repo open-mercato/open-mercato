@@ -54,6 +54,12 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantAccess', () => ({
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
   getSelectedOrganizationFromRequest: jest.fn(() => null),
   resolveAuthorizedOrganizationIdForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null } | null }) => auth?.orgId ?? null),
+  resolveOrganizationScopeForRequest: jest.fn(async ({ auth }: { auth?: { orgId?: string | null; tenantId?: string | null } | null }) => ({
+    selectedId: auth?.orgId ?? null,
+    filterIds: auth?.orgId ? [auth.orgId] : null,
+    allowedIds: null,
+    tenantId: auth?.tenantId ?? null,
+  })),
 }))
 
 describe('role ACL tenant scoping — existence oracle prevention', () => {

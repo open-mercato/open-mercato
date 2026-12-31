@@ -211,9 +211,19 @@ test.describe('TC-AUTH-ROLES-ACL-ORG-SCOPE: authorized organization scope in /ap
       // 3c. Without selection cookie, dispatcher resolves first allowed org B and route honors org B (not raw home org A)
       const defaultOrgBPut = await apiRequest(request, 'PUT', ROLE_ACL_PATH, {
         token: orgBOnlyToken,
-        data: { roleId: editableOrgBRole, features: ['catalog.products.view'], organizations: [orgB] },
+        data: { roleId: editableOrgBRole, features: [], organizations: [orgB] },
       })
+      const defaultOrgBBody = await readJsonSafe<{ ok?: boolean; actionLogId?: string | null }>(defaultOrgBPut)
       expect(defaultOrgBPut.status(), 'PUT without cookie should authorize via first allowed org B').toBe(200)
+      expect(defaultOrgBBody?.actionLogId, 'PUT without cookie should emit actionLogId for real ACL change').toBeTruthy()
+      await withClient(async (client) => {
+        const rows = await client.query<{ organization_id: string | null }>(
+          'select organization_id from action_logs where id = $1',
+          [defaultOrgBBody!.actionLogId],
+        )
+        expect(rows.rows).toHaveLength(1)
+        expect(rows.rows[0]?.organization_id).toBe(orgB)
+      })
 
       // 4. Tenant-wide role ACL management under All Organizations (__all__) remains supported
       const tenantWidePut = await apiRequestWithSelectedOrg(request, 'PUT', ROLE_ACL_PATH, {

@@ -19,10 +19,11 @@ import {
   assertActorCanModifySuperAdminRoleTarget,
   normalizeGrantFeatureList,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
-import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
+import { isAllOrganizationsSelection, SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
 import {
   getSelectedOrganizationFromRequest,
   resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import {
   AUTH_ROLE_ACL_UPDATE_COMMAND_ID,
@@ -72,8 +73,29 @@ function crudErrorResponse(err: { status: number; body: Record<string, unknown>;
   )
 }
 
+type AuthenticatedActor = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+type AuthWithSuperAdminOverrides = AuthenticatedActor & {
+  actorTenantId?: string | null
+  actorOrgId?: string | null
+}
+
+function normalizeActorAuth(
+  auth: AuthWithSuperAdminOverrides,
+  isSuperAdmin: boolean,
+): AuthenticatedActor {
+  if (isSuperAdmin) return auth
+  if (!isSuperAdminAuth(auth) && !('actorTenantId' in auth) && !('actorOrgId' in auth)) return auth
+  const { actorTenantId, actorOrgId, ...rest } = auth
+  return {
+    ...rest,
+    isSuperAdmin: false,
+    ...('actorTenantId' in auth ? { tenantId: actorTenantId ?? null } : {}),
+    ...('actorOrgId' in auth ? { orgId: actorOrgId ?? null } : {}),
+  }
+}
+
 function isForeignTenantContext(params: {
-  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  auth: AuthenticatedActor
   targetTenantId: string | null
   isSuperAdmin: boolean
 }): boolean {
@@ -93,9 +115,10 @@ function isForeignTenantContext(params: {
 
 async function resolveActorOrganizationId(params: {
   container: Awaited<ReturnType<typeof createRequestContainer>>
-  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  auth: AuthenticatedActor
   request: Request
   isSuperAdmin: boolean
+  targetTenantId?: string | null
 }): Promise<{ ok: true; organizationId: string | null } | { ok: false; response: NextResponse }> {
   try {
     if (params.isSuperAdmin) {
@@ -103,16 +126,38 @@ async function resolveActorOrganizationId(params: {
       if (selectedFromCookie && isAllOrganizationsSelection(selectedFromCookie)) {
         return { ok: true, organizationId: null }
       }
+      if (selectedFromCookie) {
+        const scope = await resolveOrganizationScopeForRequest({
+          container: params.container,
+          auth: isSuperAdminAuth(params.auth) ? params.auth : { ...params.auth, isSuperAdmin: true },
+          request: params.request,
+          tenantId: params.targetTenantId ?? params.auth.tenantId ?? null,
+        })
+        if (scope.selectionRejected) {
+          const { translate } = await resolveTranslations()
+          const headers = params.request.method.toUpperCase() === 'GET'
+            ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+            : undefined
+          return {
+            ok: false,
+            response: NextResponse.json(
+              {
+                error: translate(
+                  'directory.errors.organizationSelectionInvalid',
+                  'Your selected organization is no longer available. Please re-select an organization and try again.',
+                ),
+                code: 'organization_selection_invalid',
+              },
+              headers ? { status: 422, headers } : { status: 422 },
+            ),
+          }
+        }
+        return { ok: true, organizationId: scope.selectedId }
+      }
     }
-    // Always enforce live RBAC superadmin authority: a stale cached `auth.isSuperAdmin: true`
-    // after role demotion must never take the superadmin fast path in
-    // `resolveAuthorizedOrganizationIdForRequest`.
-    const effectiveAuth = !params.isSuperAdmin && isSuperAdminAuth(params.auth)
-      ? { ...params.auth, isSuperAdmin: false }
-      : params.auth
     const organizationId = await resolveAuthorizedOrganizationIdForRequest({
       container: params.container,
-      auth: effectiveAuth,
+      auth: params.auth,
       request: params.request,
       allowAllOrganizations: true,
     })
@@ -137,12 +182,13 @@ export async function GET(req: Request) {
   }
   const container = await createRequestContainer()
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
+  const actorAuth = normalizeActorAuth(auth as AuthWithSuperAdminOverrides, isSuperAdmin)
   const em = container.resolve('em') as EntityManager
-  const authTenantId = auth.tenantId ?? null
+  const authTenantId = actorAuth.tenantId ?? null
 
   let authorizedOrganizationId: string | null = null
   if (!isSuperAdmin) {
-    const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: false })
+    const resolved = await resolveActorOrganizationId({ container, auth: actorAuth, request: req, isSuperAdmin: false })
     if (!resolved.ok) return resolved.response
     authorizedOrganizationId = resolved.organizationId
   }
@@ -165,11 +211,17 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const isForeignTenant = isForeignTenantContext({ auth, targetTenantId: tenantScope, isSuperAdmin })
+  const isForeignTenant = isForeignTenantContext({ auth: actorAuth, targetTenantId: tenantScope, isSuperAdmin })
   let actorOrgId: string | null = null
   if (!isForeignTenant) {
     if (isSuperAdmin) {
-      const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: true })
+      const resolved = await resolveActorOrganizationId({
+        container,
+        auth: actorAuth,
+        request: req,
+        isSuperAdmin: true,
+        targetTenantId: tenantScope,
+      })
       if (!resolved.ok) return resolved.response
       actorOrgId = resolved.organizationId
     } else {
@@ -177,12 +229,12 @@ export async function GET(req: Request) {
     }
   }
 
-  if (!isSuperAdmin && auth.sub) {
+  if (!isSuperAdmin && actorAuth.sub) {
     try {
       await assertActorCanModifySuperAdminRoleTarget({
         em,
         rbacService: container.resolve('rbacService') as RbacService,
-        actorUserId: auth.sub,
+        actorUserId: actorAuth.sub,
         tenantId: tenantScope,
         organizationId: actorOrgId,
         targetRoleId: parsed.data.roleId,
@@ -208,7 +260,7 @@ export async function GET(req: Request) {
 
   await logCrudAccess({
     container,
-    auth: { ...auth, orgId: actorOrgId },
+    auth: { ...actorAuth, orgId: actorOrgId },
     request: req,
     items: [{ id: parsed.data.roleId, ...response }],
     idField: 'id',
@@ -234,12 +286,13 @@ export async function PUT(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const isSuperAdmin = await resolveIsSuperAdmin({ auth, container })
+  const actorAuth = normalizeActorAuth(auth as AuthWithSuperAdminOverrides, isSuperAdmin)
   const rbacService = container.resolve('rbacService') as RbacService
-  const authTenantId = auth.tenantId ?? null
+  const authTenantId = actorAuth.tenantId ?? null
 
   let authorizedOrganizationId: string | null = null
   if (!isSuperAdmin) {
-    const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: false })
+    const resolved = await resolveActorOrganizationId({ container, auth: actorAuth, request: req, isSuperAdmin: false })
     if (!resolved.ok) return resolved.response
     authorizedOrganizationId = resolved.organizationId
   }
@@ -268,11 +321,17 @@ export async function PUT(req: Request) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   }
 
-  const isForeignTenant = isForeignTenantContext({ auth, targetTenantId, isSuperAdmin })
+  const isForeignTenant = isForeignTenantContext({ auth: actorAuth, targetTenantId, isSuperAdmin })
   let actorOrgId: string | null = null
   if (!isForeignTenant) {
     if (isSuperAdmin) {
-      const resolved = await resolveActorOrganizationId({ container, auth, request: req, isSuperAdmin: true })
+      const resolved = await resolveActorOrganizationId({
+        container,
+        auth: actorAuth,
+        request: req,
+        isSuperAdmin: true,
+        targetTenantId,
+      })
       if (!resolved.ok) return resolved.response
       actorOrgId = resolved.organizationId
     } else {
@@ -280,12 +339,12 @@ export async function PUT(req: Request) {
     }
   }
 
-  if (!isSuperAdmin && auth.sub) {
+  if (!isSuperAdmin && actorAuth.sub) {
     try {
       await assertActorCanModifySuperAdminRoleTarget({
         em,
         rbacService,
-        actorUserId: auth.sub,
+        actorUserId: actorAuth.sub,
         tenantId: targetTenantId,
         organizationId: actorOrgId,
         targetRoleId: parsed.data.roleId,
@@ -332,7 +391,7 @@ export async function PUT(req: Request) {
     await assertActorCanGrantAcl({
       em,
       rbacService,
-      actorUserId: auth.sub,
+      actorUserId: actorAuth.sub,
       tenantId: targetTenantId,
       organizationId: actorOrgId,
       isSuperAdmin: requestedIsSuperAdmin,
@@ -359,7 +418,7 @@ export async function PUT(req: Request) {
   // an unauthorized raw home organization.
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth: { ...auth, orgId: actorOrgId },
+    auth: { ...actorAuth, orgId: actorOrgId },
     organizationScope: null,
     selectedOrganizationId: actorOrgId,
     organizationIds: actorOrgId ? [actorOrgId] : null,
