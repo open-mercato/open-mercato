@@ -5,7 +5,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { encryptWithAesGcm, generateDek } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CurrencyNotResolvedError, restoreMoney } from '@open-mercato/shared/lib/money'
-import { createSalesCalculationRegistry } from '../../calculations'
+import { createSalesCalculationRegistry } from '@open-mercato/core/modules/sales/lib/calculations'
 import { buildCatalog, buildManifest } from '../catalog'
 import { buildOrderBatch, buildQuoteBatch } from '../generator'
 import {

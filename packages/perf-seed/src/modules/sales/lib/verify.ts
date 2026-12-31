@@ -16,7 +16,7 @@ import {
   SalesQuoteLine,
   SalesReturn,
   SalesShipment,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/sales/data/entities'
 import {
   buildOrderBatch,
   buildQuoteBatch,

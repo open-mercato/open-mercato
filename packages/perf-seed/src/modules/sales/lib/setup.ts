@@ -14,17 +14,17 @@ import {
   SalesSettings,
   SalesShippingMethod,
   SalesTaxRate,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/sales/data/entities'
 import {
   getSalesDictionaryDefinition,
   seedSalesDictionaries,
   type SalesDictionaryKind,
-} from '../dictionaries'
-import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT } from '../documentNumberTokens'
-import { seedSalesChannelsToggle } from '../salesChannelsToggleSeed'
-import { seedSalesTaxRates } from '../seeds'
-import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from '../../seed/examples-data'
-import { createDocumentSequence } from '../../services/salesDocumentNumberGenerator'
+} from '@open-mercato/core/modules/sales/lib/dictionaries'
+import { DEFAULT_ORDER_NUMBER_FORMAT, DEFAULT_QUOTE_NUMBER_FORMAT } from '@open-mercato/core/modules/sales/lib/documentNumberTokens'
+import { seedSalesChannelsToggle } from '@open-mercato/core/modules/sales/lib/salesChannelsToggleSeed'
+import { seedSalesTaxRates } from '@open-mercato/core/modules/sales/lib/seeds'
+import { ensureExamplePaymentMethods, ensureExampleShippingMethods } from '@open-mercato/core/modules/sales/seed/examples-data'
+import { createDocumentSequence } from '@open-mercato/core/modules/sales/services/salesDocumentNumberGenerator'
 import { uuidV5 } from './prng'
 import {
   TAG_ADJECTIVES,

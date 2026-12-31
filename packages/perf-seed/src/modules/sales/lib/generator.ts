@@ -1,4 +1,4 @@
-import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
 import {
   addMoney,
   createMoney,
@@ -20,7 +20,7 @@ import {
   uuidV5,
   type Rng,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { ShipmentItemSnapshot } from '../shipments/types'
+import type { ShipmentItemSnapshot } from '@open-mercato/core/modules/sales/lib/shipments/types'
 import {
   CARRIER_NAMES,
   CITIES,

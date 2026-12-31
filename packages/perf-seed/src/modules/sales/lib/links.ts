@@ -1,7 +1,7 @@
 import { sql } from 'kysely'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'

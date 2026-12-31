@@ -40,3 +40,7 @@ yarn mercato query_index reindex --tenant <tenant-uuid> --force
 ## customers
 
 - `yarn perf:seed customers` generates deterministic CRM fixtures for dedicated test tenants using `@open-mercato/shared/lib/perfSeed` (`sha256` + `mulberry32` PRNG, shared CLI options/checkpoints/locks/fail-closed encryption) with Customers-specific custom-field definition loading (`loadScopedCustomFieldDefs`) and profile generation (`perf-v1`/`perf-v2`). Supply a tenant, an organization within it, and an owners file containing users from that tenant (`--owners-file` is required unless `--dry-run` is set). Use a distinct output directory per dataset and keep it for `--resume`. Reusing an output directory requires the same generation inputs. An existing, unrelated dataset requires explicit `--allow-non-empty`. After seeding, run both `mercato search reindex --tenant <id> --org <id> --force` and `mercato query_index reindex --tenant <id> --force` to populate search and query indexes.
+
+## sales
+
+- `yarn perf:seed sales` — deterministic performance fixtures (`perf-v1`, `XS|S|M|L`, `@open-mercato/shared/lib/perfSeed`, optional `--link-existing` with `--customers-catalog` / `--catalog-catalog`, `manifest.json`/`catalog.json`, `TenantDataEncryptionService`); see `.ai/specs/2026-12-21-sales-performance-seeding.md`. Reindex afterwards (`search reindex` + `query_index reindex`).

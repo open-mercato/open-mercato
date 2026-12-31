@@ -10,20 +10,20 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: jest.fn().mockResolvedValue([]),
 }))
 
-jest.mock('../../dictionaries', () => ({
+jest.mock('@open-mercato/core/modules/sales/lib/dictionaries', () => ({
   seedSalesDictionaries: jest.fn().mockResolvedValue(undefined),
   getSalesDictionaryDefinition: jest.fn((kind: string) => ({ key: `sales.${kind}` })),
 }))
 
-jest.mock('../../salesChannelsToggleSeed', () => ({
+jest.mock('@open-mercato/core/modules/sales/lib/salesChannelsToggleSeed', () => ({
   seedSalesChannelsToggle: jest.fn().mockResolvedValue(undefined),
 }))
 
-jest.mock('../../seeds', () => ({
+jest.mock('@open-mercato/core/modules/sales/lib/seeds', () => ({
   seedSalesTaxRates: jest.fn().mockResolvedValue(undefined),
 }))
 
-jest.mock('../../../seed/examples-data', () => ({
+jest.mock('@open-mercato/core/modules/sales/seed/examples-data', () => ({
   ensureExampleShippingMethods: jest.fn().mockResolvedValue(undefined),
   ensureExamplePaymentMethods: jest.fn().mockResolvedValue(undefined),
 }))

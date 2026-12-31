@@ -14,7 +14,7 @@ import {
   SalesQuoteLine,
   SalesReturn,
   SalesShipment,
-} from '../../../data/entities'
+} from '@open-mercato/core/modules/sales/data/entities'
 import { buildOrderBatch, buildQuoteBatch } from '../generator'
 import * as insertModule from '../insert'
 import { emptyManifestCounts, TABLE_BY_MANIFEST_KEY, type ManifestCounts } from '../types'

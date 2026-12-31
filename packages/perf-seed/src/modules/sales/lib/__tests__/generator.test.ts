@@ -1,4 +1,4 @@
-import { createSalesCalculationRegistry } from '../../calculations'
+import { createSalesCalculationRegistry } from '@open-mercato/core/modules/sales/lib/calculations'
 import {
   buildOrderBatch,
   buildQuoteBatch,

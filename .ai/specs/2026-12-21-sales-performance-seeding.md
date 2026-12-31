@@ -2,7 +2,7 @@
 
 ## Summary
 
-`mercato sales seed-perf` creates repeatable Sales datasets in dedicated performance-test organizations for `open-mercato/performance-testing`. It emits `manifest.json` and `catalog.json` alongside a resumable `seed-state.json` checkpoint so benchmark runs can verify inputs and drive k6 journeys.
+`yarn perf:seed sales` creates repeatable Sales datasets in dedicated performance-test organizations for `open-mercato/performance-testing`. It emits `manifest.json` and `catalog.json` alongside a resumable `seed-state.json` checkpoint so benchmark runs can verify inputs and drive k6 journeys.
 
 ## Problem
 
@@ -40,5 +40,11 @@ No schema, dependency, access-control, or existing CLI changes. Uses scoped look
 
 ## Changelog
 
-- 2026-12-21. Added `mercato sales seed-perf` deterministic performance seeder and unit test suite.
+- 2026-12-21. Added `yarn perf:seed sales` deterministic performance seeder and unit test suite.
 - 2026-12-26. Migrated `sales/lib/perfSeed` onto `@open-mercato/shared/lib/perfSeed` and added optional `--link-existing` (`--customers-catalog`, `--catalog-catalog`) cross-module linking matching WMS (#14229).
+
+## Migration & Backward Compatibility (move to perf-seed)
+
+The seeder moved from `core` to the private `@open-mercato/perf-seed` package and `mercato sales seed-perf` was
+removed without a deprecation bridge: it never shipped in a tagged release or a published npm build.
+Maintainer-approved exception to `BACKWARD_COMPATIBILITY.md` category 13.
