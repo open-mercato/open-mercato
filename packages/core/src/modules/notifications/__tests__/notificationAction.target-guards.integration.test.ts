@@ -1,4 +1,6 @@
 import { asValue, createContainer } from 'awilix'
+import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import type { Notification } from '../data/entities'
 import { createNotificationService } from '../lib/notificationService'
 import { registerNotificationTypes } from '../lib/notification-type-registry'
@@ -11,6 +13,32 @@ import type { MutationGuard, MutationGuardInput, MutationGuardResult } from '@op
 import { notificationTypes as staffNotificationTypes } from '@open-mercato/core/modules/staff/notifications'
 import { notificationTypes as workflowNotificationTypes } from '@open-mercato/core/modules/workflows/notifications'
 import { gateTaskAction } from '@open-mercato/core/modules/workflows/lib/task-visibility-request'
+
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+const mockResolveTranslations = jest.fn(async () => ({
+  t: (_key: string, fallback?: string) => fallback ?? _key,
+  translate: (_key: string, fallback?: string) => fallback ?? _key,
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: (...args: unknown[]) => mockResolveTranslations(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
 
 jest.mock('@open-mercato/core/modules/workflows/lib/task-visibility-request', () => ({ gateTaskAction: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/api/context', () => ({ resolveRequestContext: jest.fn() }))
@@ -274,10 +302,28 @@ describe('notification action route → service → target mutation guard integr
     expect(state.updates).toHaveLength(0)
   })
 
-  it('releases the action claim on command failure, skips callbacks, and permits a retry', async () => {
+  it('releases the action claim on command failure, masks the raw error, logs/reports it, and permits a retry', async () => {
     const state = fixture()
-    state.commandBus.execute.mockRejectedValueOnce(new Error('[internal] target failed'))
-    expect((await state.run()).status).toBe(400)
+    const marker = 'INTERNAL_MARKER_NOTIF_13957_db_host'
+    const unexpectedError = new Error(`[internal] target failed: ${marker}`)
+    state.commandBus.execute.mockRejectedValueOnce(unexpectedError)
+    const response = await state.run()
+    const body = await response.json()
+    expect(response.status).toBe(400)
+    expect(body).toEqual({ error: 'Failed to execute action' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Failed to execute notification action',
+      expect.objectContaining({ notificationId: state.notification.id, err: unexpectedError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      unexpectedError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
     expect(state.calls).toContain('notification.release')
     expect(state.notification.status).toBe('unread')
     expect(state.targetAfter).not.toHaveBeenCalled()
@@ -285,6 +331,103 @@ describe('notification action route → service → target mutation guard integr
     expect((await state.run()).status).toBe(200)
     expect(state.commandBus.execute).toHaveBeenCalledTimes(2)
     expect(state.targetAfter).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves 4xx command interceptor rejections and masks 5xx interceptor errors', async () => {
+    const state = fixture()
+    state.commandBus.execute.mockRejectedValueOnce(
+      new CommandInterceptorError('Period is closed', {
+        status: 409,
+        body: { error: 'Period is closed', reason: 'locked-period' },
+      }),
+    )
+    const clientRes = await state.run()
+    expect(clientRes.status).toBe(409)
+    await expect(clientRes.json()).resolves.toEqual({ error: 'Period is closed', reason: 'locked-period' })
+    expect(mockReportError).not.toHaveBeenCalled()
+
+    const marker = 'INTERNAL_MARKER_NOTIF_INTERCEPTOR_500_13957'
+    const serverInterceptorError = new CommandInterceptorError(`Internal failure: ${marker}`, {
+      status: 500,
+      body: { error: `Internal failure: ${marker}` },
+    })
+    state.commandBus.execute.mockRejectedValueOnce(serverInterceptorError)
+    const serverRes = await state.run()
+    const serverBody = await serverRes.json()
+    expect(serverRes.status).toBe(400)
+    expect(serverBody).toEqual({ error: 'Failed to execute action' })
+    expect(JSON.stringify(serverBody)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Failed to execute notification action',
+      expect.objectContaining({ notificationId: state.notification.id, err: serverInterceptorError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      serverInterceptorError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
+  })
+
+  it('preserves EncryptionUnavailableError 503 with Retry-After and masks pre-context setup failures', async () => {
+    const state = fixture()
+    state.commandBus.execute.mockRejectedValueOnce(new EncryptionUnavailableError({ retryAfterSeconds: 11 }))
+    const encRes = await state.run()
+    expect(encRes.status).toBe(503)
+    expect(encRes.headers.get('Retry-After')).toBe('11')
+    await expect(encRes.json()).resolves.toMatchObject({ code: 'ENCRYPTION_UNAVAILABLE' })
+    expect(mockReportError).not.toHaveBeenCalled()
+
+    const marker = 'INTERNAL_MARKER_NOTIF_CTX_13957_secret_pool'
+    const ctxError = new Error(`context resolution failed: ${marker}`)
+    jest.mocked(resolveRequestContext).mockRejectedValueOnce(ctxError)
+    const ctxRes = await state.run()
+    const ctxBody = await ctxRes.json()
+    expect(ctxRes.status).toBe(400)
+    expect(ctxBody).toEqual({ error: 'Failed to execute action' })
+    expect(JSON.stringify(ctxBody)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'Failed to execute notification action',
+      expect.objectContaining({ notificationId: state.notification.id, err: ctxError }),
+    )
+    expect(mockReportError).toHaveBeenCalledWith(
+      ctxError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
+
+    jest.clearAllMocks()
+    const translationError = new Error('i18n store unavailable')
+    jest.mocked(resolveRequestContext).mockRejectedValueOnce(ctxError)
+    mockResolveTranslations.mockRejectedValueOnce(translationError)
+    const fallbackRes = await state.run()
+    const fallbackBody = await fallbackRes.json()
+    expect(fallbackRes.status).toBe(400)
+    expect(fallbackBody).toEqual({ error: 'Failed to execute action' })
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      1,
+      ctxError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
+    expect(mockReportError).toHaveBeenNthCalledWith(
+      2,
+      translationError,
+      expect.objectContaining({
+        module: 'notifications',
+        code: 'notifications.action_error_translation_failed',
+        attributes: { notificationId: state.notification.id },
+      }),
+    )
   })
 
   it('does not run target validation or callbacks for a losing concurrent action claim', async () => {

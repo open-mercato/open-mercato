@@ -55,6 +55,8 @@ export type SpanTimeline = {
   compressedMs: number
   /** Wall-clock instant at a position on the rendered axis, for axis ticks. */
   timeAtRatio: (ratio: number) => number
+  /** Position on the rendered axis (0..1) for a wall-clock instant, matching compressed gaps. */
+  ratioAtTime: (ms: number) => number
 }
 
 function parseMs(value: string | null): number | null {
@@ -165,7 +167,21 @@ export function buildSpanTimeline(
     return startMs + totalMs
   }
 
-  return { startMs, totalMs, bars, gaps, compressedMs, timeAtRatio }
+  const ratioAtTime = (ms: number): number => {
+    if (!Number.isFinite(ms) || ms <= startMs) return 0
+    if (ms >= startMs + totalMs) return 1
+    for (const mark of marks) {
+      const markEnd = mark.startMs + mark.lengthMs
+      if (ms <= mark.startMs) return mark.ratio
+      if (ms <= markEnd) {
+        const within = mark.lengthMs > 0 ? (ms - mark.startMs) / mark.lengthMs : 0
+        return Math.max(0, Math.min(1, mark.ratio + (within * mark.weight) / totalWeight))
+      }
+    }
+    return 1
+  }
+
+  return { startMs, totalMs, bars, gaps, compressedMs, timeAtRatio, ratioAtTime }
 }
 
 /**

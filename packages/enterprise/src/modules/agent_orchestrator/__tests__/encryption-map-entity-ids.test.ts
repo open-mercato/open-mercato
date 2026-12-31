@@ -118,7 +118,7 @@ describe('agent_orchestrator encryption maps', () => {
       expect.arrayContaining(['proposed_value', 'corrected_value', 'reason']),
     )
     expect(fieldsOf('agent_orchestrator:agent_run')).toEqual(
-      expect.arrayContaining(['input', 'output', 'error_message']),
+      expect.arrayContaining(['input', 'input_attachments', 'output', 'error_message']),
     )
     expect(fieldsOf('agent_orchestrator:agent_tool_call')).toEqual(
       expect.arrayContaining(['request_summary', 'response_summary', 'error_message']),

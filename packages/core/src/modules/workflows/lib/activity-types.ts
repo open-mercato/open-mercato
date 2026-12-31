@@ -333,7 +333,7 @@ export function registerBuiltinActivityTypes(): void {
       { id: 'args', component: 'json' },
     ],
     execute: async (config, ctx, deps) =>
-      (await loadExecutor()).executeFunction(config, ctx, deps.container, deps.signal),
+      (await loadExecutor()).executeFunction(config, ctx, deps.container, deps.signal, deps.em),
     async: { capable: true },
     mock: 'refuse',
   })
@@ -403,6 +403,7 @@ export function registerBuiltinActivityTypes(): void {
     execute: async (config, ctx, deps) =>
       (await loadExecutor()).executeCallApi(deps.em, config, ctx, deps.container, deps.signal, {
         timeoutMs: deps.timeoutMs,
+        activityId: deps.activityId,
       }),
     async: { capable: false, reason: 'mintsPerRequestKey' },
     outputContract: resolveCallApiOutputContract,

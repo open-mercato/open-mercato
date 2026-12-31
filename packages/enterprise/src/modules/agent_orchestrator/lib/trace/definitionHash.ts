@@ -13,6 +13,8 @@ export type CodeAgentDefinitionHashInput = {
   resultKind: AgentResultKind
   outcomeSchema: unknown
   agentType: string | null
+  acceptedMediaTypes?: readonly string[] | null
+  attachmentLimits?: Record<string, unknown> | null
 }
 
 export type DefinitionHashSourceFile = Pick<FileAgentFile, 'path' | 'content' | 'inContext'>
@@ -28,12 +30,19 @@ function sha256Hex(value: string): string {
 }
 
 export function computeCodeAgentDefinitionHash(input: CodeAgentDefinitionHashInput): string {
-  const canonical = canonicalJsonStringify({
+  const payload: Record<string, unknown> = {
     aiDefinitionHash: input.aiDefinitionHash,
     resultKind: input.resultKind,
     outcomeSchema: input.outcomeSchema ?? null,
     agentType: input.agentType,
-  })
+  }
+  if (input.acceptedMediaTypes && input.acceptedMediaTypes.length > 0) {
+    payload.acceptedMediaTypes = [...input.acceptedMediaTypes]
+  }
+  if (input.attachmentLimits && Object.keys(input.attachmentLimits).length > 0) {
+    payload.attachmentLimits = input.attachmentLimits
+  }
+  const canonical = canonicalJsonStringify(payload)
   return `${DEFINITION_HASH_PREFIX}${sha256Hex(canonical)}`
 }
 
@@ -74,6 +83,8 @@ export function resolveAgentDefinitionHash(entry: AgentRegistryEntry): string {
           resultKind: entry.resultKind,
           outcomeSchema: resolveAgentOutcomeJsonSchema(entry) ?? null,
           agentType: entry.agentType ?? null,
+          ...(entry.acceptedMediaTypes?.length ? { acceptedMediaTypes: entry.acceptedMediaTypes } : {}),
+          ...(entry.attachmentLimits ? { attachmentLimits: entry.attachmentLimits } : {}),
         })
   resolvedHashes.set(entry, hash)
   return hash

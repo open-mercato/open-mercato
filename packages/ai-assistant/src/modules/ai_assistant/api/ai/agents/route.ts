@@ -27,7 +27,8 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         {
           status: 200,
-          description: 'Accessible agent summaries.',
+          description:
+            'Accessible agent summaries, including `showInLauncher` (defaults to `true`) so the global launcher picker can filter editor-bound assistants while preserving deep links.',
           mediaType: 'application/json',
         },
       ],
@@ -86,6 +87,7 @@ export async function GET(req: NextRequest) {
         description: agent.description,
         systemPrompt: agent.systemPrompt,
         executionMode: agent.executionMode ?? 'chat',
+        showInLauncher: agent.showInLauncher !== false,
         defaultProvider: agent.defaultProvider ?? null,
         defaultModel: agent.defaultModel ?? null,
         defaultBaseUrl: agent.defaultBaseUrl ?? null,

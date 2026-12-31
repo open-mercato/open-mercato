@@ -30,7 +30,12 @@
  */
 
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { assertOptimisticLock, readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -54,12 +59,22 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  hasStaffReplayFeature,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayProjectAccess,
+  resolveStaffReplayScope,
   scopedStaffSnapshotWhere,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffCommandScope,
   type StaffSnapshotScope,
 } from './shared'
+import { assertProjectAccess } from '../lib/time-tracking/access'
 
 export const staffTimeTaskCommentCommandIds = {
   create: 'staff.timesheets.task_comments.create',
@@ -279,11 +294,155 @@ async function requireTaskInScope(
   return task
 }
 
+function isCommentSnapshot(value: unknown): value is CommentSnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string'
+    && typeof record.tenantId === 'string'
+    && typeof record.organizationId === 'string'
+    && typeof record.taskId === 'string'
+  )
+}
+
+type TaskCommentReplayResult = {
+  allowed: boolean
+  reason?: 'customer_immutable' | 'not_author' | 'forbidden'
+}
+
+async function evaluateTaskCommentReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<TaskCommentReplayResult> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return { allowed: true }
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return { allowed: false, reason: 'forbidden' }
+
+  const payload = extractUndoPayload<CommentUndoPayload>(logEntry)
+  const before = payload?.before
+    ?? (isCommentSnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const after = payload?.after
+    ?? (isCommentSnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return { allowed: false, reason: 'forbidden' }
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  const commentIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!commentIdResult.ok) return { allowed: false, reason: 'forbidden' }
+  const commentId = commentIdResult.id
+  const liveComment = commentId
+    ? await replayEm.findOne(StaffTimeTaskComment, {
+        id: commentId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+    : null
+
+  const states: Array<{ taskId: string; authorKind: string | null | undefined; authorUserId: string | null | undefined }> = []
+  if (liveComment) {
+    states.push({
+      taskId: liveComment.taskId,
+      authorKind: liveComment.authorKind,
+      authorUserId: liveComment.authorUserId,
+    })
+  }
+  if (before) {
+    states.push({
+      taskId: before.taskId,
+      authorKind: before.authorKind,
+      authorUserId: before.authorUserId,
+    })
+  }
+  if (after) {
+    states.push({
+      taskId: after.taskId,
+      authorKind: after.authorKind,
+      authorUserId: after.authorUserId,
+    })
+  }
+  if (states.length === 0) return { allowed: false, reason: 'forbidden' }
+
+  const taskIds = new Set<string>(states.map((state) => state.taskId))
+  const inputTaskId = normalizeStaffReplayId(inputRecord?.taskId)
+  if (inputTaskId) taskIds.add(inputTaskId)
+  if (taskIds.size === 0) return { allowed: false, reason: 'forbidden' }
+
+  const taskIdList = Array.from(taskIds)
+  const projectAccess = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
+  const tasks = await replayEm.find(StaffTimeTask, {
+    id: taskIdList.length === 1 ? taskIdList[0] : { $in: taskIdList },
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+  })
+  const tasksById = new Map(tasks.map((task) => [task.id, task]))
+  for (const taskId of taskIdList) {
+    const task = tasksById.get(taskId)
+    if (!task) return { allowed: false, reason: 'forbidden' }
+    if (!assertProjectAccess(projectAccess, task.timeProjectId)) {
+      return { allowed: false, reason: 'forbidden' }
+    }
+  }
+
+  for (const state of states) {
+    if (state.authorKind === 'customer') {
+      return { allowed: false, reason: 'customer_immutable' }
+    }
+  }
+
+  const canManageAll = await hasStaffReplayFeature(ctx, MANAGE_ALL_FEATURE, scope, replayEm)
+  if (!canManageAll) {
+    const actorId = stampAuthorUserId(ctx)
+    if (!actorId) return { allowed: false, reason: 'not_author' }
+    for (const state of states) {
+      if (state.authorUserId !== actorId) {
+        return { allowed: false, reason: 'not_author' }
+      }
+    }
+  }
+
+  return { allowed: true }
+}
+
+
+const taskCommentReplayAuthorization = {
+  features: ['staff.timesheets.tasks.manage'] as const,
+}
+
+const authorizeTaskCommentReplay = async (params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> => {
+  const result = await evaluateTaskCommentReplayAccess(params)
+  if (result.allowed) return
+  const { translate } = await resolveTranslations()
+  if (result.reason === 'customer_immutable') throw customerCommentImmutableError(translate)
+  if (result.reason === 'not_author') throw notAuthorError(translate)
+  await throwStaffReplayForbidden()
+}
+
 const createTaskCommentCommand: CommandHandler<
   StaffTimeTaskCommentCreateInput,
   { commentId: string; taskId: string; authorUserId: string | null }
 > = {
   id: staffTimeTaskCommentCommandIds.create,
+  replayAuthorization: taskCommentReplayAuthorization,
+  authorizeReplay: authorizeTaskCommentReplay,
   async execute(rawInput, ctx) {
     const parsed = staffTimeTaskCommentCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -398,6 +557,8 @@ const updateTaskCommentCommand: CommandHandler<
   { commentId: string; taskId: string }
 > = {
   id: staffTimeTaskCommentCommandIds.update,
+  replayAuthorization: taskCommentReplayAuthorization,
+  authorizeReplay: authorizeTaskCommentReplay,
   async prepare(rawInput, ctx) {
     const parsed = staffTimeTaskCommentUpdateRequestSchema.safeParse(rawInput)
     if (!parsed.success) return {}
@@ -513,6 +674,8 @@ const updateTaskCommentCommand: CommandHandler<
 
 const deleteTaskCommentCommand: CommandHandler<{ id?: string }, { commentId: string; taskId: string }> = {
   id: staffTimeTaskCommentCommandIds.delete,
+  replayAuthorization: taskCommentReplayAuthorization,
+  authorizeReplay: authorizeTaskCommentReplay,
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) return {}

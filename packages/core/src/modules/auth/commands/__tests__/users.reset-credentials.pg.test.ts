@@ -18,7 +18,7 @@ import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
 import { AuthService } from '../../services/authService'
 import { RbacService } from '../../services/rbacService'
 import authCommands from '../../cli'
-import { PasswordReset, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
+import { LoginToken, PasswordReset, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
 import { generateAuthToken, hashAuthToken } from '../../lib/tokenHash'
 import { PUT as updateProfile } from '../../api/profile/route'
 import { POST as validateReset } from '../../api/reset/validate'
@@ -62,7 +62,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
       dbName: 'auth_test',
       user: 'auth_test',
       password,
-      entities: [User, Role, RoleAcl, UserRole, UserAcl, Session, PasswordReset],
+      entities: [User, Role, RoleAcl, UserRole, UserAcl, Session, PasswordReset, LoginToken],
     })
     await orm.schema.create()
     setPasswordHasher(createPasswordHasher({ algorithm: 'bcrypt', bcryptCost: 4, argon2id: DEFAULT_ARGON2ID_PARAMS }))
