@@ -411,6 +411,17 @@ export function CompanyPeopleSection({
         ),
         confirmButtonLabel: translate('customers.linking.person.confirmButton', 'Link person'),
         showLinkSettings: true,
+        linkSettingsLabels: {
+          roleLabel: translate('customers.linking.person.settings.roleLabel', 'Role at company'),
+          primaryLabel: translate(
+            'customers.linking.person.settings.primaryLabel',
+            'Set as PRIMARY contact',
+          ),
+          primaryHint: translate(
+            'customers.linking.person.settings.primaryHint',
+            'Will appear at the top of company contacts',
+          ),
+        },
         roleOptions: [
           {
             id: 'decision_maker',
