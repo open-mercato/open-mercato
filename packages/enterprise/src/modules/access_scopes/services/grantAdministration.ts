@@ -4,24 +4,37 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { Role, RoleAcl, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { Role, RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import {
+  assertActorCanAccessUserTarget,
   assertActorCanModifySuperAdminRoleTarget,
   assertActorCanModifySuperAdminUserTarget,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import type { AccessScopeGrantSubjectKind, AccessScopeRestrictions } from '../data/entities'
+import { AccessScopeGrant, type AccessScopeGrantSubjectKind, type AccessScopeRestrictions } from '../data/entities'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
 import {
+  findCrossCompanyRestrictionWidening,
   findGrantEscalation,
   listProposalFeatures,
   type FeatureReach,
   type GrantEscalation,
   type GrantorReach,
 } from '../lib/antiEscalation'
-import { buildDescendantIndex, expandWithDescendantIndex } from '../lib/grantAssembly'
-import type { RestrictionScope } from '../lib/resolution'
+import {
+  assembleResolvedGrants,
+  buildDescendantIndex,
+  expandWithDescendantIndex,
+  type AssemblyGrantRow,
+  type GrantAssemblyInput,
+} from '../lib/grantAssembly'
+import {
+  patternsCoverFeature,
+  resolveFeatureScope,
+  resolveRestrictionsForFeature,
+  type RestrictionScope,
+} from '../lib/resolution'
 
 export type GrantSubject = {
   kind: AccessScopeGrantSubjectKind
@@ -39,6 +52,13 @@ export type GrantShape = {
   organizationIds: string[] | null
   includeDescendants: boolean
   restrictions: AccessScopeRestrictions
+}
+
+export type GrantTransitionRow = AssemblyGrantRow
+
+export type GrantTransition = {
+  before: GrantTransitionRow | null
+  next: GrantTransitionRow | null
 }
 
 export type TenantOrganization = { id: string; ancestorIds: string[] }
@@ -231,17 +251,194 @@ async function assertKnownOrganizations(shape: GrantShape, organizations: readon
   throw badRequest(translate('access_scopes.errors.unknownOrganization', 'One of the selected organizations does not exist.'))
 }
 
+function readEntityRelationId(value: unknown): string | null {
+  if (typeof value === 'string' && value.length > 0) return value
+  if (value && typeof value === 'object') {
+    const id = (value as { id?: unknown }).id
+    return typeof id === 'string' && id.length > 0 ? id : null
+  }
+  return null
+}
+
+function normalizeNullableOrgList(value: unknown): string[] | null {
+  if (value === null || value === undefined) return null
+  if (!Array.isArray(value)) return null
+  const list = readStringList(value)
+  if (list.includes('*') || list.includes(ACCESS_SCOPE_ALL)) return null
+  return list
+}
+
+function toAssemblyGrantRow(row: AccessScopeGrant): AssemblyGrantRow {
+  return {
+    id: row.id,
+    subjectKind: row.subjectKind,
+    subjectId: row.subjectId,
+    roleId: row.roleId ?? null,
+    featurePatterns: row.featurePatterns ? [...row.featurePatterns] : null,
+    organizationIds: row.organizationIds ? [...row.organizationIds] : null,
+    includeDescendants: row.includeDescendants === true,
+    replacesGeneral: row.replacesGeneral === true,
+    restrictions: row.restrictions && typeof row.restrictions === 'object' ? { ...row.restrictions } : {},
+  }
+}
+
+async function loadUserAssemblyBase(
+  em: EntityManager,
+  tenantId: string,
+  userId: string,
+): Promise<GrantAssemblyInput | null> {
+  const user = await findOneWithDecryption(
+    em,
+    User,
+    { id: userId, deletedAt: null } as FilterQuery<User>,
+    {},
+    { tenantId: null, organizationId: null },
+  )
+  if (!user) return null
+
+  const userAclRow = await findOneWithDecryption(
+    em,
+    UserAcl,
+    { user: userId, tenantId, deletedAt: null } as FilterQuery<UserAcl>,
+    { orderBy: { createdAt: 'desc', id: 'desc' } },
+    { tenantId, organizationId: null },
+  )
+  const links = userAclRow
+    ? []
+    : await findWithDecryption(
+      em,
+      UserRole,
+      { user: userId, deletedAt: null, role: { tenantId, deletedAt: null } } as FilterQuery<UserRole>,
+      { populate: ['role'] },
+      { tenantId, organizationId: null },
+    )
+  const roleIds = Array.from(new Set(
+    (Array.isArray(links) ? links : [])
+      .map((link) => readEntityRelationId((link as { role?: unknown }).role))
+      .filter((id): id is string => id !== null),
+  ))
+  const subjectFilters: FilterQuery<AccessScopeGrant>[] = [{ subjectKind: 'user', subjectId: userId }]
+  if (roleIds.length > 0) {
+    subjectFilters.push({ subjectKind: 'role_assignment', subjectId: userId, roleId: { $in: roleIds } })
+    subjectFilters.push({ subjectKind: 'role', subjectId: { $in: roleIds } })
+  }
+  const [roleAclRows, grantEntities] = await Promise.all([
+    roleIds.length > 0
+      ? findWithDecryption(
+        em,
+        RoleAcl,
+        { tenantId, deletedAt: null, role: { $in: roleIds, deletedAt: null } } as FilterQuery<RoleAcl>,
+        {},
+        { tenantId, organizationId: null },
+      )
+      : Promise.resolve<RoleAcl[]>([]),
+    findWithDecryption(
+      em,
+      AccessScopeGrant,
+      { tenantId, deletedAt: null, $or: subjectFilters } as FilterQuery<AccessScopeGrant>,
+      {},
+      { tenantId, organizationId: null },
+    ),
+  ])
+
+  return {
+    isHomeTenant: user.tenantId === tenantId,
+    userId,
+    userAcl: userAclRow
+      ? {
+        isSuperAdmin: userAclRow.isSuperAdmin === true,
+        features: readStringList(userAclRow.featuresJson),
+        organizations: normalizeNullableOrgList(userAclRow.organizationsJson),
+      }
+      : null,
+    assignments: roleIds.map((roleId) => ({ roleId })),
+    roleAcls: roleAclRows
+      .map((acl) => {
+        const roleId = readEntityRelationId((acl as { role?: unknown }).role)
+        if (!roleId) return null
+        return {
+          roleId,
+          isSuperAdmin: acl.isSuperAdmin === true,
+          features: readStringList(acl.featuresJson),
+          organizations: normalizeNullableOrgList(acl.organizationsJson),
+        }
+      })
+      .filter((entry): entry is NonNullable<typeof entry> => entry !== null),
+    grantRows: grantEntities.map(toAssemblyGrantRow),
+  }
+}
+
+function applyGrantTransition(
+  existing: readonly AssemblyGrantRow[],
+  transition: GrantTransition,
+): { beforeRows: AssemblyGrantRow[]; afterRows: AssemblyGrantRow[] } {
+  const beforeId = transition.before?.id && transition.before.id.length > 0 ? transition.before.id : null
+  const nextId = transition.next?.id && transition.next.id.length > 0 ? transition.next.id : null
+  const matchId = beforeId ?? nextId
+  const withoutTarget = matchId ? existing.filter((row) => row.id !== matchId) : [...existing]
+  return {
+    beforeRows: transition.before ? [...withoutTarget, transition.before] : [...withoutTarget],
+    afterRows: transition.next ? [...withoutTarget, transition.next] : [...withoutTarget],
+  }
+}
+
+async function assertActorCanAccessGrantSubject(input: {
+  em: EntityManager
+  rbacService: AccessScopeRbac
+  actorUserId: string
+  subject: GrantSubject
+  organizations: readonly TenantOrganization[]
+}): Promise<void> {
+  const actorAcl = await input.rbacService.loadAcl(input.actorUserId, { tenantId: input.subject.tenantId, organizationId: null })
+  if (actorAcl.isSuperAdmin) return
+  const manageAccess = await input.rbacService.resolveFeatureOrganizationAccess(
+    input.actorUserId,
+    ['access_scopes.grants.manage', 'auth.users.edit'],
+    { tenantId: input.subject.tenantId },
+  )
+  const allowedIds = manageAccess.unrestricted ? null : manageAccess.filterOrganizationIds(input.organizations)
+  if (input.subject.kind === 'role') {
+    if (allowedIds !== null) {
+      await throwEscalation({
+        reason: 'organization',
+        feature: 'access_scopes.grants.manage',
+        organizationId: ACCESS_SCOPE_ALL,
+      })
+    }
+    return
+  }
+  if (input.subject.userId) {
+    await assertActorCanAccessUserTarget({
+      em: input.em,
+      rbacService: input.rbacService as RbacService,
+      actorUserId: input.actorUserId,
+      tenantId: input.subject.tenantId,
+      targetUserId: input.subject.userId,
+      actorIsSuperAdmin: false,
+      organizationScope: { allowedIds },
+    })
+  }
+}
+
 export async function assertGrantWithinReach(input: {
   em: EntityManager
   rbacService: AccessScopeRbac
   actorUserId: string | null
   subject: GrantSubject
   shapes: readonly GrantShape[]
+  transition?: GrantTransition
 }): Promise<void> {
   if (!input.actorUserId) {
     return throwEscalation({ reason: 'feature', feature: '*' })
   }
   const organizations = await loadTenantOrganizations(input.em, input.subject.tenantId)
+  await assertActorCanAccessGrantSubject({
+    em: input.em,
+    rbacService: input.rbacService,
+    actorUserId: input.actorUserId,
+    subject: input.subject,
+    organizations,
+  })
   const descendants = buildDescendantIndex(organizations)
   const proposals = input.shapes.map((shape) => ({
     subjectKind: input.subject.kind,
@@ -253,19 +450,62 @@ export async function assertGrantWithinReach(input: {
     restrictions: shape.restrictions,
   }))
   for (const shape of input.shapes) await assertKnownOrganizations(shape, organizations)
-  const features = Array.from(new Set(proposals.flatMap((proposal) => listProposalFeatures(proposal))))
+  const baseFeatures = Array.from(new Set(proposals.flatMap((proposal) => listProposalFeatures(proposal))))
   const reach = await buildGrantorReach({
     rbacService: input.rbacService,
     actorUserId: input.actorUserId,
     tenantId: input.subject.tenantId,
-    features,
+    features: baseFeatures,
     organizations,
   })
-  const options = { expandDescendants: (ids: string[]) => expandWithDescendantIndex(descendants, ids) }
+  const expandDescendants = (ids: string[]) => expandWithDescendantIndex(descendants, ids)
+  const options = { expandDescendants }
   for (const proposal of proposals) {
     const escalation = findGrantEscalation(proposal, reach, options)
     if (escalation) await throwEscalation(escalation)
   }
+
+  if (reach.isSuperAdmin || !input.subject.userId || !input.transition) return
+  const hasCompanyLimitedFeature = baseFeatures.some((feature) => reach.forFeature(feature).organizations !== null)
+  if (!hasCompanyLimitedFeature) return
+
+  const assemblyBase = await loadUserAssemblyBase(input.em, input.subject.tenantId, input.subject.userId)
+  if (!assemblyBase) return
+  const { beforeRows, afterRows } = applyGrantTransition(assemblyBase.grantRows, input.transition)
+  const beforeGrants = assembleResolvedGrants({ ...assemblyBase, grantRows: beforeRows })
+  const afterGrants = assembleResolvedGrants({ ...assemblyBase, grantRows: afterRows })
+  const coveredExistingPatterns = Array.from(new Set(
+    beforeRows
+      .flatMap((row) => row.featurePatterns ?? [])
+      .filter((pattern) => patternsCoverFeature(pattern, baseFeatures)),
+  ))
+  const checkFeatures = Array.from(new Set([...baseFeatures, ...coveredExistingPatterns]))
+  const checkReach = checkFeatures.length === baseFeatures.length
+    ? reach
+    : await buildGrantorReach({
+      rbacService: input.rbacService,
+      actorUserId: input.actorUserId,
+      tenantId: input.subject.tenantId,
+      features: checkFeatures,
+      organizations,
+    })
+  const resolutionOptions = {
+    organizationOrder: organizations.map((organization) => organization.id),
+    expandDescendants,
+  }
+  const widening = findCrossCompanyRestrictionWidening({
+    features: checkFeatures,
+    reach: checkReach,
+    beforeForFeature: (feature) => ({
+      organizations: resolveFeatureScope(beforeGrants, [feature], resolutionOptions).intersection,
+      restrictions: resolveRestrictionsForFeature(beforeGrants, feature),
+    }),
+    afterForFeature: (feature) => ({
+      organizations: resolveFeatureScope(afterGrants, [feature], resolutionOptions).intersection,
+      restrictions: resolveRestrictionsForFeature(afterGrants, feature),
+    }),
+  })
+  if (widening) await throwEscalation(widening)
 }
 
 export function resolveAccessScopeRbac(container: Resolver): AccessScopeRbac {

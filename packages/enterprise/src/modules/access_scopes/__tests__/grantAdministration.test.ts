@@ -15,11 +15,17 @@ const organizations = [
   { id: 'org-b', ancestorIds: [] as string[] },
 ]
 
+const mockFindWithDecryption = jest.fn(async (): Promise<unknown[]> => organizations)
+const mockFindOneWithDecryption = jest.fn(async (): Promise<unknown> => null)
+
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
-  findWithDecryption: jest.fn(async () => organizations),
-  findOneWithDecryption: jest.fn(async () => null),
+  findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
 }))
 
+import { AccessScopeGrant } from '../data/entities'
+import { RoleAcl, User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { assertGrantWithinReach, invalidateGrantCaches, type GrantSubject } from '../services/grantAdministration'
 
 const subject: GrantSubject = {
@@ -95,6 +101,119 @@ describe('assertGrantWithinReach', () => {
       shapes: [{ ...shape, organizationIds: ['org-foreign'] }],
     }).catch((error) => error)
     expect((failure as CrudHttpError).status).toBe(400)
+  })
+
+  it('rejects a company-limited administrator modifying a user of another company or any role grant', async () => {
+    const rbacService = rbacFor({
+      features: ['access_scopes.grants.manage', 'auth.users.edit', 'customers.deals.view'],
+      organizations: ['org-a'],
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return { id: 'user-org-b', tenantId: 'tenant-1', organizationId: 'org-b' }
+      return null
+    })
+    try {
+      const userFailure = await assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: { kind: 'user', id: 'user-org-b', tenantId: 'tenant-1', userId: 'user-org-b', roleIds: [], roleFeatures: [] },
+        shapes: [{ featurePatterns: ['customers.deals.view'], organizationIds: ['org-a'], includeDescendants: false, restrictions: {} }],
+      }).catch((error) => error)
+      expect(userFailure).toBeInstanceOf(CrudHttpError)
+      expect((userFailure as CrudHttpError).status).toBe(403)
+
+      const roleFailure = await assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: { kind: 'role', id: 'role-1', tenantId: 'tenant-1', userId: null, roleIds: ['role-1'], roleFeatures: ['customers.deals.view'] },
+        shapes: [{ featurePatterns: ['customers.deals.view'], organizationIds: ['org-a'], includeDescendants: false, restrictions: {} }],
+      }).catch((error) => error)
+      expect(roleFailure).toBeInstanceOf(CrudHttpError)
+      expect((roleFailure as CrudHttpError).body).toMatchObject({ code: 'ACCESS_SCOPE_ESCALATION', reason: 'organization' })
+    } finally {
+      mockFindOneWithDecryption.mockImplementation(async () => null)
+    }
+  })
+
+  it('rejects a company-limited administrator lifting a restriction on a user who also reaches other companies', async () => {
+    const rbacService = rbacFor({
+      features: ['access_scopes.grants.manage', 'auth.users.edit', 'customers.deals.view'],
+      organizations: ['org-a'],
+    })
+    const targetUser = { id: 'user-target', tenantId: 'tenant-1', organizationId: 'org-a' }
+    const existingGrant = {
+      id: 'grant-existing',
+      subjectKind: 'role_assignment' as const,
+      subjectId: 'user-target',
+      roleId: 'role-1',
+      featurePatterns: ['customers.deals.view'],
+      organizationIds: ['org-a', 'org-b'],
+      includeDescendants: false,
+      replacesGeneral: false,
+      restrictions: { sales_pipeline: ['p1'] },
+    }
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return targetUser
+      if (entity === UserAcl) return null
+      return null
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Organization) return organizations
+      if (entity === UserRole) return [{ role: { id: 'role-1' } }]
+      if (entity === RoleAcl) return [{ role: 'role-1', isSuperAdmin: false, featuresJson: ['customers.deals.view'], organizationsJson: ['org-a', 'org-b'] }]
+      if (entity === AccessScopeGrant) return [existingGrant]
+      return []
+    })
+    try {
+      const additiveLift = {
+        id: '',
+        subjectKind: 'user' as const,
+        subjectId: 'user-target',
+        roleId: null,
+        featurePatterns: ['customers.deals.view'],
+        organizationIds: ['org-a'],
+        includeDescendants: false,
+        replacesGeneral: false,
+        restrictions: { sales_pipeline: ['__all__'] },
+      }
+      const failure = await assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: { kind: 'user', id: 'user-target', tenantId: 'tenant-1', userId: 'user-target', roleIds: [], roleFeatures: [] },
+        shapes: [{ featurePatterns: ['customers.deals.view'], organizationIds: ['org-a'], includeDescendants: false, restrictions: { sales_pipeline: ['__all__'] } }],
+        transition: { before: null, next: additiveLift },
+      }).catch((error) => error)
+      expect(failure).toBeInstanceOf(CrudHttpError)
+      expect((failure as CrudHttpError).body).toMatchObject({
+        code: 'ACCESS_SCOPE_ESCALATION',
+        reason: 'restriction',
+        feature: 'customers.deals.view',
+      })
+
+      // Same lift succeeds when the user only reaches org-a (entirely within grantor reach)
+      const orgAOnlyGrant = { ...existingGrant, organizationIds: ['org-a'] }
+      mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+        if (entity === Organization) return organizations
+        if (entity === UserRole) return [{ role: { id: 'role-1' } }]
+        if (entity === RoleAcl) return [{ role: 'role-1', isSuperAdmin: false, featuresJson: ['customers.deals.view'], organizationsJson: ['org-a'] }]
+        if (entity === AccessScopeGrant) return [orgAOnlyGrant]
+        return []
+      })
+      await expect(assertGrantWithinReach({
+        em,
+        rbacService,
+        actorUserId: 'grantor',
+        subject: { kind: 'user', id: 'user-target', tenantId: 'tenant-1', userId: 'user-target', roleIds: [], roleFeatures: [] },
+        shapes: [{ featurePatterns: ['customers.deals.view'], organizationIds: ['org-a'], includeDescendants: false, restrictions: { sales_pipeline: ['__all__'] } }],
+        transition: { before: null, next: additiveLift },
+      })).resolves.toBeUndefined()
+    } finally {
+      mockFindOneWithDecryption.mockImplementation(async () => null)
+      mockFindWithDecryption.mockImplementation(async () => organizations)
+    }
   })
 })
 

@@ -2,6 +2,7 @@
 
 import { describe, it, expect } from '@jest/globals'
 import {
+  findCrossCompanyRestrictionWidening,
   findGrantEscalation,
   listProposalFeatures,
   type FeatureReach,
@@ -168,5 +169,43 @@ describe('findGrantEscalation', () => {
       fullReach,
       options,
     )).toEqual({ reason: 'feature', feature: 'transport.*' })
+  })
+})
+
+describe('findCrossCompanyRestrictionWidening', () => {
+  const companyAReach = reach({
+    'customers.deals.view': { held: true, organizations: [ORG_A], restrictions: {} },
+  })
+
+  it('rejects widening a restriction when the subject also reaches a company outside grantor reach', () => {
+    expect(findCrossCompanyRestrictionWidening({
+      features: ['customers.deals.view'],
+      reach: companyAReach,
+      beforeForFeature: () => ({ organizations: [ORG_A, ORG_B], restrictions: { sales_pipeline: ['p1'] } }),
+      afterForFeature: () => ({ organizations: [ORG_A, ORG_B], restrictions: {} }),
+    })).toEqual({ reason: 'restriction', feature: 'customers.deals.view', dimension: 'sales_pipeline', value: '__all__' })
+
+    expect(findCrossCompanyRestrictionWidening({
+      features: ['customers.deals.view'],
+      reach: companyAReach,
+      beforeForFeature: () => ({ organizations: [ORG_A, ORG_B], restrictions: { sales_pipeline: ['p1'] } }),
+      afterForFeature: () => ({ organizations: [ORG_A, ORG_B], restrictions: { sales_pipeline: ['p1', 'p2'] } }),
+    })).toEqual({ reason: 'restriction', feature: 'customers.deals.view', dimension: 'sales_pipeline', value: 'p2' })
+  })
+
+  it('allows widening when the subject only reaches companies inside grantor reach, or when restrictions do not widen', () => {
+    expect(findCrossCompanyRestrictionWidening({
+      features: ['customers.deals.view'],
+      reach: companyAReach,
+      beforeForFeature: () => ({ organizations: [ORG_A], restrictions: { sales_pipeline: ['p1'] } }),
+      afterForFeature: () => ({ organizations: [ORG_A], restrictions: {} }),
+    })).toBeNull()
+
+    expect(findCrossCompanyRestrictionWidening({
+      features: ['customers.deals.view'],
+      reach: companyAReach,
+      beforeForFeature: () => ({ organizations: [ORG_A, ORG_B], restrictions: {} }),
+      afterForFeature: () => ({ organizations: [ORG_A, ORG_B], restrictions: { sales_pipeline: ['p1'] } }),
+    })).toBeNull()
   })
 })

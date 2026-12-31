@@ -101,6 +101,47 @@ function findRestrictionEscalation(
   return null
 }
 
+export type SubjectEffectiveScope = {
+  organizations: OrganizationScope
+  restrictions: RestrictionScope
+}
+
+/**
+ * Rejects a grant change by a company-limited grantor when it widens the subject's effective
+ * restriction values for a feature while the subject still reaches companies outside the grantor's
+ * company reach (restrictions are unioned per feature, not per company).
+ */
+export function findCrossCompanyRestrictionWidening(input: {
+  features: readonly string[]
+  reach: GrantorReach
+  beforeForFeature: (feature: string) => SubjectEffectiveScope
+  afterForFeature: (feature: string) => SubjectEffectiveScope
+}): GrantEscalation | null {
+  if (input.reach.isSuperAdmin) return null
+  for (const feature of input.features) {
+    const featureReach = input.reach.forFeature(feature)
+    if (featureReach.organizations === null) continue
+    const after = input.afterForFeature(feature)
+    const allowedOrganizations = new Set(featureReach.organizations)
+    const reachesOutside = after.organizations === null
+      || after.organizations.some((organizationId) => !allowedOrganizations.has(organizationId))
+    if (!reachesOutside) continue
+    const before = input.beforeForFeature(feature)
+    for (const dimension of Object.keys(before.restrictions).sort(compareCodeUnits)) {
+      const beforeAllowed = new Set(before.restrictions[dimension])
+      const afterValues = after.restrictions[dimension]
+      if (afterValues === undefined) {
+        return { reason: 'restriction', feature, dimension, value: ACCESS_SCOPE_ALL }
+      }
+      const widened = afterValues.find((value) => !beforeAllowed.has(value))
+      if (widened !== undefined) {
+        return { reason: 'restriction', feature, dimension, value: widened }
+      }
+    }
+  }
+  return null
+}
+
 export function findGrantEscalation(
   proposal: GrantProposal,
   reach: GrantorReach,

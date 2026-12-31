@@ -31,6 +31,7 @@ import {
   resolveAccessScopeRbac,
   type GrantShape,
   type GrantSubject,
+  type GrantTransition,
 } from '../services/grantAdministration'
 import { assertKnownRestrictionDimensions } from '../services/dimensionCatalog'
 import { listProposalFeatures } from '../lib/antiEscalation'
@@ -295,6 +296,7 @@ async function authorizeGrantChange(
   em: EntityManager,
   subject: GrantSubject,
   shapes: readonly GrantShape[],
+  transition?: GrantTransition,
 ): Promise<void> {
   const actorUserId = ctx.auth?.sub ?? null
   await assertSubjectNotProtected({
@@ -303,7 +305,7 @@ async function authorizeGrantChange(
     actorUserId,
     subject,
   })
-  await assertGrantWithinReach({ em, rbacService: resolveAccessScopeRbac(ctx.container), actorUserId, subject, shapes })
+  await assertGrantWithinReach({ em, rbacService: resolveAccessScopeRbac(ctx.container), actorUserId, subject, shapes, transition })
 }
 
 async function findLiveGrant(em: EntityManager, id: string, tenantId: string): Promise<AccessScopeGrant | null> {
@@ -498,7 +500,7 @@ async function authorizeReplayOfLog(
   } else if (currentLive && (!fromSnapshot || currentLive.updatedAt !== fromSnapshot.updatedAt)) {
     shapes.push(...await buildChangeShapesForTransition(em, subject, currentLive, toSnapshot))
   }
-  await authorizeGrantChange(ctx, em, subject, shapes)
+  await authorizeGrantChange(ctx, em, subject, shapes, { before: currentLive ?? fromSnapshot, next: toSnapshot })
 }
 
 const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: string; updatedAt: string }> = {
@@ -530,7 +532,10 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
       note: input.note ?? null,
       updatedAt: '',
     }
-    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, null, candidate))
+    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, null, candidate), {
+      before: null,
+      next: candidate,
+    })
     const grant = em.create(AccessScopeGrant, {
       tenantId,
       subjectKind: input.subjectKind,
@@ -609,7 +614,10 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     }
     if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
     const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
-    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, next))
+    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, next), {
+      before,
+      next,
+    })
     applySnapshot(grant, next)
     await em.flush()
     await emitGrantSideEffects(ctx, 'updated', grant)
@@ -675,7 +683,10 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
       grant.roleId ?? null,
       { allowOrphaned: true },
     )
-    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, null))
+    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, null), {
+      before,
+      next: null,
+    })
     grant.deletedAt = new Date()
     await em.flush()
     await emitGrantSideEffects(ctx, 'deleted', grant)
