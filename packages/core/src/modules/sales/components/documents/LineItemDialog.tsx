@@ -15,7 +15,10 @@ import { collectCustomFieldValues } from "@open-mercato/ui/backend/utils/customF
 import { apiCall, withScopedApiRequestHeaders } from "@open-mercato/ui/backend/utils/apiCall";
 import { buildOptimisticLockHeader } from "@open-mercato/ui/backend/utils/optimisticLock";
 import { createCrud, updateCrud } from "@open-mercato/ui/backend/utils/crud";
-import { createCrudFormError } from "@open-mercato/ui/backend/utils/serverErrors";
+import {
+  createCrudFormError,
+  normalizeCrudServerError,
+} from "@open-mercato/ui/backend/utils/serverErrors";
 import { handleSectionMutationError } from "./optimisticLock";
 import {
   Dialog,
@@ -48,7 +51,11 @@ import {
 import { E } from "#generated/entities.ids.generated";
 import { useT, useLocale } from "@open-mercato/shared/lib/i18n/context";
 import { useOrganizationScopeDetail } from "@open-mercato/shared/lib/frontend/useOrganizationScope";
-import { formatMoney, normalizeNumber } from "./lineItemUtils";
+import {
+  formatMoney,
+  normalizeNumber,
+  translateLineItemServerError,
+} from "./lineItemUtils";
 import type { SalesLineRecord } from "./lineItemTypes";
 import { prepareShippedLineUpdatePayload } from "./lineItemShipmentLock";
 import {
@@ -1628,6 +1635,16 @@ export function LineItemDialog({
         ) {
           closeDialog();
           return;
+        }
+        const serverError = normalizeCrudServerError(err);
+        if (
+          typeof serverError.message === "string" &&
+          serverError.message.startsWith("uom.")
+        ) {
+          throw new Error(
+            translateLineItemServerError(serverError.message, t),
+            { cause: err },
+          );
         }
         throw err;
       }
