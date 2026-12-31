@@ -7,6 +7,11 @@ jest.mock('../../lib/credential-refresh', () => ({
   refreshCredentialsIfNeeded: jest.fn(async ({ credentials }) => ({ credentials })),
 }))
 
+<<<<<<< HEAD
+=======
+import { createContainer } from 'awilix'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import handler, { metadata } from '../channel-import-history'
 import type { QueuedJob } from '@open-mercato/queue'
@@ -210,5 +215,19 @@ describe('channel-import-history worker', () => {
       expect.objectContaining({ errorMessage: expect.stringContaining('imap connection reset') }),
       expect.any(Object),
     )
+  })
+
+  it('fails the history import without calling adapter.importHistory when the personal channel owner is deactivated (#13938)', async () => {
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return null
+      return { ...buildChannel(), userId: 'user-deactivated' }
+    })
+    const importHistory = jest.fn()
+    const { ctx, progressService } = buildCtx({ importHistory })
+
+    await handler(buildJob(), ctx as never)
+
+    expect(importHistory).not.toHaveBeenCalled()
+    expect(progressService.failJob).toHaveBeenCalledTimes(1)
   })
 })
