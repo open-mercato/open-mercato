@@ -24,7 +24,7 @@
   },
   "dependencies": {
     "picocolors": "^1.1.0",
-    "tar": "^8.0.2",
+    "tar": "^8.1.9",
     "ts-morph": "^28.0.0"
   },
   "devDependencies": {
