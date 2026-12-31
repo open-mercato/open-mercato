@@ -81,6 +81,11 @@ export const formsEventPayloadSchemas = {
   'forms.invitation.sent': z.object({
     invitationId: z.string().uuid(),
     distributionId: z.string().uuid(),
+<<<<<<< HEAD
+=======
+    source: z.enum(['create', 'send']).optional(),
+    budgetReserved: z.boolean().optional(),
+>>>>>>> 524f05d14c (fix(forms,sales): enforce external email budget on form invitations and quote emails (#14991))
   }),
   'forms.invitation.opened': z.object({
     invitationId: z.string().uuid(),

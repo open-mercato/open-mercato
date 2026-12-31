@@ -90,6 +90,8 @@ export const openApi: OpenApiRouteDoc = {
         { status: 404, description: 'Invitation not found', schema: errorSchema },
         { status: 409, description: 'Invitation revoked or already submitted', schema: errorSchema },
         { status: 422, description: 'Invitation has no recipient email', schema: errorSchema },
+        { status: 429, description: 'External email budget exhausted', schema: errorSchema },
+        { status: 503, description: 'External email budget unavailable', schema: errorSchema },
       ],
     },
   },
