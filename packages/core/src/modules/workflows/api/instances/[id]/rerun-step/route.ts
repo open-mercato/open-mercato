@@ -22,7 +22,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { WorkflowInstance, StepInstance } from '../../../../data/entities'
+import { WorkflowInstance, StepInstance, type WorkflowInstanceStatus } from '../../../../data/entities'
 import { findDefinitionForInstance } from '../../../../lib/find-definition'
 import { logWorkflowEvent, WorkflowEventTypes } from '../../../../lib/event-logger'
 import { computeContextDiff, resolveRerunEligibility } from '../../../../lib/rerun-from-step'
@@ -30,6 +30,16 @@ import * as workflowExecutor from '../../../../lib/workflow-executor'
 import { workflowInstanceResponseSchema } from '../../../openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+<<<<<<< HEAD
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  WorkflowBusinessKeyHeldError,
+  WorkflowInstanceStatusChangedError,
+  reopenWorkflowInstance,
+} from '../../../../lib/business-key-ownership'
+import { observeInstanceWait, resolveInstanceNotPausedBody, resumeObservedInstanceWait } from '../../../../lib/instance-resume-claim'
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
 
 const logger = createLogger('workflows')
 
@@ -126,6 +136,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
     const editedContextDiff = computeContextDiff(instance.context, parsed.data.contextPatch)
     const now = new Date()
 
+<<<<<<< HEAD
     // Every rerun logs a workflow event — the terminal StepInstance is never
     // touched, so the event log is what links the two attempts.
     await logWorkflowEvent(em, {
@@ -145,6 +156,60 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     if (parsed.data.contextPatch) {
       instance.context = { ...(instance.context || {}), ...parsed.data.contextPatch }
+=======
+    const applyRerun = (writeEm: EntityManager, expectedStatus?: WorkflowInstanceStatus) =>
+      reopenWorkflowInstance(writeEm, instance, {
+        ...(expectedStatus ? { expectedStatus } : {}),
+        reopen: () => {
+          if (parsed.data.contextPatch) {
+            instance.context = { ...(instance.context || {}), ...parsed.data.contextPatch }
+          }
+          // Leaving the failure queue is exactly the marker going away.
+          if (instance.metadata?.attention) {
+            instance.metadata = { ...instance.metadata, attention: null }
+          }
+          instance.pendingTransition = null
+          instance.currentStepId = parsed.data.stepId
+          instance.status = 'RUNNING'
+          instance.retryCount = (instance.retryCount || 0) + 1
+          instance.errorMessage = null
+          instance.errorDetails = null
+          instance.updatedAt = now
+        },
+        // Every rerun logs a workflow event — the terminal StepInstance is never
+        // touched, so the event log is what links the two attempts. It commits
+        // with the reopen, so the log never records a rerun that did not start.
+        audit: async (trx) => {
+          await logWorkflowEvent(trx, {
+            workflowInstanceId: instance.id,
+            eventType: WorkflowEventTypes.STEP_RERUN,
+            eventData: {
+              stepId: parsed.data.stepId,
+              editedContextDiff,
+              by: auth.sub,
+              supersededStepInstanceId: eligibility.supersededStepInstanceId,
+              previousStatus: previousInstanceStatus,
+            },
+            userId: auth.sub,
+            tenantId,
+            organizationId,
+          })
+        },
+      })
+
+    // Two overlapping reruns of a PAUSED run both read the same snapshot, so
+    // leaving the wait is a claim taken BEFORE anything is written: only the
+    // winner applies the rerun, records it and publishes `resumed`. A FAILED
+    // run publishes nothing on its way back to RUNNING, and claims the
+    // transition atomically via `reopenWorkflowInstance`'s conditional UPDATE.
+    if (previousInstanceStatus === 'PAUSED') {
+      const resumed = await resumeObservedInstanceWait(em, instance, observedWait, (trx) => applyRerun(trx))
+      if (!resumed) {
+        return NextResponse.json(await resolveInstanceNotPausedBody(), { status: 409 })
+      }
+    } else {
+      await applyRerun(em, previousInstanceStatus)
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
     }
     // Leaving the failure queue is exactly the marker going away.
     if (instance.metadata?.attention) {
@@ -179,6 +244,36 @@ export async function POST(request: NextRequest, context: RouteContext) {
     })
   } catch (error) {
     if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+<<<<<<< HEAD
+=======
+    if (error instanceof WorkflowInstanceStatusChangedError) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'workflows.instances.errors.statusChanged',
+            'This workflow instance is no longer in a retryable state because another request already updated it.',
+          ),
+          code: error.code,
+        },
+        { status: 409 }
+      )
+    }
+    if (error instanceof WorkflowBusinessKeyHeldError) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        {
+          error: translate(
+            'workflows.instances.businessKey.errors.heldByOpenRun',
+            'Another open run holds this business key. Finish or cancel that run, then try again.',
+          ),
+          code: error.code,
+          holderInstanceId: error.holderInstanceId,
+        },
+        { status: 409 }
+      )
+    }
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
     logger.error('Error rerunning workflow step', { err: error })
     if (error instanceof workflowExecutor.WorkflowExecutionError) {
       return NextResponse.json({ error: error.message }, { status: 400 })
