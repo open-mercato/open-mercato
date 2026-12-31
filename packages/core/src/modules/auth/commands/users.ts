@@ -60,6 +60,10 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
+<<<<<<< HEAD
+=======
+  assertActorCanManageUserTarget,
+>>>>>>> 6a7689bd4b (fix(security): prevent lower-privileged roles from resetting MFA of stronger users (#14607))
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -1826,6 +1830,26 @@ function captureUserSnapshots(
   }
 }
 
+<<<<<<< HEAD
+=======
+export async function assertCommandActorCanManageCurrentUser(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  where: FilterQuery<User>,
+  options?: { requireBoundRbac: boolean },
+): Promise<void> {
+  if (!ctx.auth || ctx.systemActor === true) return
+  const rbacService = ctx.container.resolve<RbacService>('rbacService')
+  await assertActorCanManageUserTarget({
+    em,
+    rbacService,
+    actorUserId: ctx.auth.sub,
+    targetWhere: where,
+    requireBoundRbac: options?.requireBoundRbac,
+  })
+}
+
+>>>>>>> 6a7689bd4b (fix(security): prevent lower-privileged roles from resetting MFA of stronger users (#14607))
 async function loadUserAclSnapshots(em: EntityManager, userId: string): Promise<UserAclSnapshot[]> {
   const list = await findWithDecryption(em, UserAcl, { user: userId as unknown as User, deletedAt: null }, {}, { tenantId: null, organizationId: null })
   return list.map((acl) => ({
