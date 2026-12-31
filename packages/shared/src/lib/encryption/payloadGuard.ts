@@ -422,57 +422,99 @@ function inspectStringField(value: string): boolean {
   return false
 }
 
-function splitHeaderParameters(value: string): string[] {
-  let inQuotes = false
-  let escaped = false
-  let segmentStart = 0
-  const segments: string[] = []
-  for (let i = 0; i < value.length; i += 1) {
-    const ch = value[i]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (inQuotes && ch === '\\') {
-      escaped = true
-      continue
-    }
-    if (ch === '"') {
-      inQuotes = !inQuotes
-      continue
-    }
-    if (!inQuotes && ch === ';') {
-      segments.push(value.slice(segmentStart, i))
-      segmentStart = i + 1
-    }
-  }
-  segments.push(value.slice(segmentStart))
-  return segments
-}
-
-function unquoteHeaderParamValue(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
-    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1').trim()
-  }
-  return trimmed
-}
-
+/**
+ * Parses `multipart/form-data` `boundary` parameter following WHATWG MIME Sniffing §4.4
+ * (matching Node/Undici's Fetch `Request.prototype.formData()` parser):
+ * - Enters HTTP quoted-string mode only when `"` immediately follows `=`.
+ * - Preserves interior whitespace inside quotes, handles `\` escapes, terminates on unescaped
+ *   `"` or EOF, and ignores trailing junk up to the next `;`.
+ * - Ignores empty unquoted values (`boundary=`) so a later `boundary=real` still applies;
+ *   preserves first recorded value otherwise.
+ */
 function extractMultipartBoundary(contentTypeHeader: string | null): string | null {
   if (!contentTypeHeader) return null
-  const segments = splitHeaderParameters(contentTypeHeader)
-  for (let i = 1; i < segments.length; i += 1) {
-    const param = segments[i]!.trim()
-    const eqIdx = param.indexOf('=')
-    if (eqIdx === -1) continue
-    const paramName = param.slice(0, eqIdx).trim().toLowerCase()
-    if (paramName !== 'boundary') continue
-    const value = unquoteHeaderParamValue(param.slice(eqIdx + 1))
-    return value.length > 0 ? value : null
+  const firstSemi = contentTypeHeader.indexOf(';')
+  if (firstSemi === -1) return null
+
+  let pos = firstSemi + 1
+  const len = contentTypeHeader.length
+  let recordedBoundary: string | undefined
+
+  while (pos < len) {
+    while (pos < len && (contentTypeHeader[pos] === ' ' || contentTypeHeader[pos] === '\t' || contentTypeHeader[pos] === ';')) {
+      pos += 1
+    }
+    if (pos >= len) break
+
+    const nameStart = pos
+    while (pos < len && contentTypeHeader[pos] !== '=' && contentTypeHeader[pos] !== ';') {
+      pos += 1
+    }
+    const name = contentTypeHeader.slice(nameStart, pos).trim().toLowerCase()
+
+    if (pos >= len || contentTypeHeader[pos] === ';') {
+      pos += 1
+      continue
+    }
+    // Skip '='
+    pos += 1
+
+    let value: string
+    let wasQuoted = false
+    if (pos < len && contentTypeHeader[pos] === '"') {
+      wasQuoted = true
+      pos += 1
+      let collected = ''
+      while (pos < len) {
+        const ch = contentTypeHeader[pos]!
+        if (ch === '\\') {
+          pos += 1
+          if (pos < len) {
+            collected += contentTypeHeader[pos]!
+            pos += 1
+          } else {
+            collected += '\\'
+          }
+          continue
+        }
+        if (ch === '"') {
+          pos += 1
+          break
+        }
+        collected += ch
+        pos += 1
+      }
+      value = collected
+      // Discard any trailing characters until the next ';'
+      while (pos < len && contentTypeHeader[pos] !== ';') {
+        pos += 1
+      }
+    } else {
+      const valueStart = pos
+      while (pos < len && contentTypeHeader[pos] !== ';') {
+        pos += 1
+      }
+      // Trim trailing HTTP whitespace (SP / HTAB)
+      value = contentTypeHeader.slice(valueStart, pos).replace(/[ \t]+$/, '')
+    }
+    if (pos < len && contentTypeHeader[pos] === ';') pos += 1
+
+    if (!wasQuoted && value.length === 0) continue
+    if (name === 'boundary' && recordedBoundary === undefined) {
+      recordedBoundary = value
+    }
   }
-  return null
+
+  return recordedBoundary !== undefined && recordedBoundary.length > 0 ? recordedBoundary : null
 }
 
+/**
+ * Checks whether a multipart part header block declares a file upload according to
+ * Node/Undici HTML FormData parsing:
+ * - Fails closed (`false`, scan as text) if there is not exactly one `Content-Disposition` header.
+ * - Only enters quoted-string mode immediately after `=` and does NOT treat `\` as escaping `"`
+ *   (matching Undici's FormData parser).
+ */
 function isMultipartFilePart(headerBlock: string): boolean {
   const lines = headerBlock.split(/\r?\n/)
   const unfolded: string[] = []
@@ -483,19 +525,61 @@ function isMultipartFilePart(headerBlock: string): boolean {
       unfolded.push(line)
     }
   }
+
+  let dispositionValue: string | null = null
+  let dispositionCount = 0
   for (const line of unfolded) {
     const colonIdx = line.indexOf(':')
     if (colonIdx === -1) continue
     if (line.slice(0, colonIdx).trim().toLowerCase() !== 'content-disposition') continue
-    const segments = splitHeaderParameters(line.slice(colonIdx + 1))
-    for (let i = 1; i < segments.length; i += 1) {
-      const param = segments[i]!.trim()
-      const eqIdx = param.indexOf('=')
-      if (eqIdx === -1) continue
-      const paramName = param.slice(0, eqIdx).trim().toLowerCase()
-      if (paramName === 'filename' || paramName === 'filename*') {
-        return true
+    dispositionCount += 1
+    dispositionValue = line.slice(colonIdx + 1)
+  }
+  // Fail closed when Content-Disposition is missing or duplicated
+  if (dispositionCount !== 1 || dispositionValue === null) return false
+
+  const firstSemi = dispositionValue.indexOf(';')
+  if (firstSemi === -1) return false
+
+  let pos = firstSemi + 1
+  const len = dispositionValue.length
+  while (pos < len) {
+    while (pos < len && (dispositionValue[pos] === ' ' || dispositionValue[pos] === '\t' || dispositionValue[pos] === ';')) {
+      pos += 1
+    }
+    if (pos >= len) break
+
+    const nameStart = pos
+    while (pos < len && dispositionValue[pos] !== '=' && dispositionValue[pos] !== ';') {
+      pos += 1
+    }
+    const paramName = dispositionValue.slice(nameStart, pos).trim().toLowerCase()
+    if (pos >= len || dispositionValue[pos] === ';') {
+      pos += 1
+      continue
+    }
+    // Skip '='
+    pos += 1
+
+    if (pos < len && dispositionValue[pos] === '"') {
+      pos += 1
+      // HTML FormData / Undici does NOT treat backslash as escaping quotes
+      while (pos < len && dispositionValue[pos] !== '"') {
+        pos += 1
       }
+      if (pos < len && dispositionValue[pos] === '"') pos += 1
+      while (pos < len && dispositionValue[pos] !== ';') {
+        pos += 1
+      }
+    } else {
+      while (pos < len && dispositionValue[pos] !== ';') {
+        pos += 1
+      }
+    }
+    if (pos < len && dispositionValue[pos] === ';') pos += 1
+
+    if (paramName === 'filename' || paramName === 'filename*') {
+      return true
     }
   }
   return false
@@ -652,7 +736,7 @@ export async function inspectRequestForEncryptedPayload(
       if (boundary) {
         return await scanMultipartStream(request, boundary)
       }
-      const result = await readBoundedBodyAndScan(request, { allowBinarySniffSkip: true })
+      const result = await readBoundedBodyAndScan(request, { allowBinarySniffSkip: false })
       if (result.matchedStreamingEnvelope) return true
       if (result.skippedBinary || !result.bufferedText) return false
       return inspectStringField(result.bufferedText)

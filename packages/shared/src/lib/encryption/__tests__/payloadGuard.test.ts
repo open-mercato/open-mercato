@@ -275,6 +275,52 @@ describe('Encrypted payload request guard (#14953)', () => {
       })
       await expect(inspectRequestForEncryptedPayload(quotedDecoyBoundaryReq, 'POST')).resolves.toBe(true)
 
+      // WHATWG MIME Sniffing §4.4 boundary edge cases (interior space, unclosed quote, trailing junk, mid-value quote, empty duplicate)
+      const spacedBody =
+        `-- real\r\nContent-Disposition: form-data; name="email"\r\n\r\n${v1Envelope}\r\n-- real--\r\n`
+      await expect(inspectRequestForEncryptedPayload(new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=" real"' },
+        body: spacedBody,
+      }), 'POST')).resolves.toBe(true)
+
+      for (const ct of [
+        `multipart/form-data; boundary="${realBoundary}`,
+        `multipart/form-data; boundary="${realBoundary}"junk`,
+        `multipart/form-data; x-a=foo"bar; x-b="; boundary=fake"; boundary=${realBoundary}`,
+        `multipart/form-data; boundary=; boundary=${realBoundary}`,
+      ]) {
+        await expect(inspectRequestForEncryptedPayload(new Request('http://localhost/api/upload', {
+          method: 'POST',
+          headers: { 'content-type': ct },
+          body: decoyBoundaryBody,
+        }), 'POST')).resolves.toBe(true)
+      }
+
+      // Duplicate Content-Disposition headers and backslash-quote desync fail closed
+      const dupDispBody =
+        `--${realBoundary}\r\n` +
+        `Content-Disposition: form-data; name="email"; filename="a.txt"\r\n` +
+        `Content-Disposition: form-data; name="email"\r\n\r\n` +
+        `${v1Envelope}\r\n` +
+        `--${realBoundary}--\r\n`
+      await expect(inspectRequestForEncryptedPayload(new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${realBoundary}` },
+        body: dupDispBody,
+      }), 'POST')).resolves.toBe(true)
+
+      const backslashQuoteBody =
+        `--${realBoundary}\r\n` +
+        `Content-Disposition: form-data; name="email\\"; x-note="; filename=x"\r\n\r\n` +
+        `${v1Envelope}\r\n` +
+        `--${realBoundary}--\r\n`
+      await expect(inspectRequestForEncryptedPayload(new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; boundary=${realBoundary}` },
+        body: backslashQuoteBody,
+      }), 'POST')).resolves.toBe(true)
+
       // Multipart with fake filename= inside an unrelated header or quoted parameter value
       const fakeFilenameBody =
         `--${realBoundary}\r\n` +
