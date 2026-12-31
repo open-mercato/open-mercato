@@ -23,6 +23,7 @@ const repository = {
 }
 const em = {
   getRepository: () => repository,
+  find: async () => [],
   persist: (record: ModuleConfig) => rows.set(record.tenantId ?? null, record),
   flush: async () => undefined,
 }
@@ -40,6 +41,11 @@ const createConfigRegistration = () => asScopedService((scope) => {
 const container = createContainer().register({
   commandOptimisticLockGuardService: asValue({ enforce: guardEnforce }),
   rbacService: asValue({
+    loadAcl: async () => ({
+      isSuperAdmin: Boolean(auth?.isSuperAdmin),
+      features: ['notifications.manage'],
+      organizations: null,
+    }),
     resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
   }),
   moduleConfigService: createConfigRegistration(),
