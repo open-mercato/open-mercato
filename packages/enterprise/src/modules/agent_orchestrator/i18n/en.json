@@ -1054,6 +1054,7 @@
   "agent_orchestrator.evalCases.actions.save": "Save",
   "agent_orchestrator.evalCases.col.agent": "Agent",
   "agent_orchestrator.evalCases.col.created": "Created",
+  "agent_orchestrator.evalCases.col.deleted": "Deleted case",
   "agent_orchestrator.evalCases.col.name": "Name",
   "agent_orchestrator.evalCases.col.sourceId": "Source ID",
   "agent_orchestrator.evalCases.col.sourceType": "Source",

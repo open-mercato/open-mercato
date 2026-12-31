@@ -1054,6 +1054,7 @@
   "agent_orchestrator.evalCases.actions.save": "저장",
   "agent_orchestrator.evalCases.col.agent": "에이전트",
   "agent_orchestrator.evalCases.col.created": "생성일",
+  "agent_orchestrator.evalCases.col.deleted": "삭제된 케이스",
   "agent_orchestrator.evalCases.col.name": "이름",
   "agent_orchestrator.evalCases.col.sourceId": "출처 ID",
   "agent_orchestrator.evalCases.col.sourceType": "출처",

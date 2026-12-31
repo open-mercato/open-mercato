@@ -50,6 +50,10 @@ function sentBody(): Record<string, unknown> {
   return JSON.parse(init.body) as Record<string, unknown>
 }
 
+beforeAll(() => {
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: jest.fn(), configurable: true })
+})
+
 beforeEach(() => {
   jest.clearAllMocks()
   mockLists()
@@ -122,6 +126,33 @@ describe('evalRunTypes minPassScore mapping', () => {
     expect(mapEvalRunDetail({ ...baseRow, min_pass_score: 0 })?.minPassScore).toBe(0)
     expect(mapEvalRunDetail({ ...baseRow, min_pass_score: null })?.minPassScore).toBeNull()
     expect(mapEvalRunDetail(baseRow)?.minPassScore).toBeNull()
+  })
+})
+
+describe('RunEvaluationDrawer case set', () => {
+  it('names each approved case and always adds its short id', async () => {
+    apiCallMock.mockImplementation(async (url: string) => ({
+      ok: true,
+      status: 200,
+      result: {
+        items: url.startsWith('/api/agent_orchestrator/eval-cases')
+          ? [
+              { id: CASE_ID, name: 'Refund within 30 days' },
+              { id: '55555555-4444-4444-8444-444444444444', name: null },
+            ]
+          : [],
+      },
+    }))
+    renderWithProviders(
+      <RunEvaluationDrawer open onOpenChange={jest.fn()} agentId={AGENT_ID} agentLabel="Deal health" onStarted={jest.fn()} />,
+      { dict },
+    )
+    await screen.findByLabelText(dict['agent_orchestrator.agentDetail.evaluation.run.minPassScore'])
+    const trigger = screen.getAllByRole('combobox')[0]
+    trigger.focus()
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    const optionTexts = (await screen.findAllByRole('option')).map((option) => option.textContent)
+    expect(optionTexts).toEqual(expect.arrayContaining(['Refund within 30 days44444444', 'Unnamed case55555555']))
   })
 })
 
