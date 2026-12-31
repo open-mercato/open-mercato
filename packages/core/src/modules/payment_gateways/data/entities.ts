@@ -44,7 +44,7 @@ export class GatewayTransaction {
   @Property({ name: 'captured_amount', type: 'numeric', precision: 18, scale: 4, default: '0' })
   capturedAmount: string = '0'
 
-  @Property({ name: 'refunded_amount', type: ExactDecimalType, columnType: 'numeric', default: '0' })
+  @Property({ name: 'refunded_amount', type: 'numeric', columnType: 'numeric', default: '0' })
   refundedAmount: string = '0'
 
   @Property({ name: 'currency_code', type: 'text' })

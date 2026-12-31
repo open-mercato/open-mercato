@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
@@ -11,8 +11,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import {
   cancelWorkflowInstanceIfExists,
   createWorkflowDefinitionFixture,
@@ -53,6 +52,37 @@ function callApiDefinition() {
         ],
       },
     ],
+  }
+}
+
+async function createMultiOrgAdmin(request: APIRequestContext, input: { label: string; features: string[] }) {
+  const superadmin = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId: homeOrgId } = getTokenScope(await getAuthToken(request, 'admin'))
+  const suffix = randomUUID()
+  const email = `qa-${input.label}-${suffix}@acme.com`
+  const password = `QaPass!${suffix}`
+  let otherOrgId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+  const cleanup = async () => {
+    await deleteUserIfExists(request, superadmin, userId)
+    await deleteRoleIfExists(request, superadmin, roleId)
+    await deleteOrganizationIfExists(request, superadmin, otherOrgId)
+  }
+  try {
+    otherOrgId = await createOrganizationFixture(request, superadmin, { name: `QA ${input.label} ${suffix}`, tenantId })
+    roleId = await createRoleFixture(request, superadmin, { name: `qa-${input.label}-${suffix}`, tenantId })
+    await setRoleAclFeatures(request, superadmin, { roleId, features: input.features, organizations: [homeOrgId, otherOrgId] })
+    userId = await createUserFixture(request, superadmin, { email, password, organizationId: homeOrgId, roles: [roleId] })
+    return {
+      token: await getAuthToken(request, email, password),
+      otherOrgId,
+      selectedOrgHeaders: { Cookie: `om_selected_org=${otherOrgId}` },
+      cleanup,
+    }
+  } catch (error) {
+    await cleanup()
+    throw error
   }
 }
 
@@ -231,7 +261,7 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
         await cancelWorkflowInstanceIfExists(request, admin, instanceId)
         await deleteDefinitionIfExists(request, admin, processId)
         await deleteWorkflowDefinitionIfExists(request, admin, workflowDefinitionId)
-        await deletePersonIfExists(request, admin, personId)
+        await deleteEntityIfExists(request, admin, '/api/customers/people', personId)
         for (const id of userIds) await deleteUserIfExists(provisioning, superadmin, id)
         for (const id of roleIds) await deleteRoleIfExists(provisioning, superadmin, id)
       }
