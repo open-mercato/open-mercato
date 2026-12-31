@@ -1182,6 +1182,7 @@
   "customers.deals.create.fields.datePlaceholder": "Pick a date",
   "customers.deals.create.fields.expectedCloseAt": "Expected close date",
   "customers.deals.create.fields.probability": "Probability",
+  "customers.deals.create.fields.required": "Required",
   "customers.deals.create.fields.title": "Deal title",
   "customers.deals.create.fields.valueAmount": "Deal value",
   "customers.deals.create.noOpenStages": "This pipeline has no open stages. The deal will be saved without a stage.",
