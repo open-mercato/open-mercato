@@ -5,6 +5,10 @@
 import { renderHook } from '@testing-library/react'
 import {
   buildReplyAllExternalEmails,
+  commitExternalEmailTokens,
+  formatExternalEmailsValidationError,
+  isValidEmailAddress,
+  MAX_EXTERNAL_EMAILS,
   useComposeDraftOperation,
   useComposeSendOperation,
   useReplySubmitOperation,
@@ -22,7 +26,10 @@ const messageType: MessageTypeItem = {
   allowForward: true,
 }
 
-const t = (_key: string, fallback: string) => fallback
+const t = (_key: string, fallback: string, params?: Record<string, string | number>) => {
+  if (!params) return fallback
+  return fallback.replace(/\{(\w+)\}/g, (_match, name: string) => String(params[name] ?? `{${name}}`))
+}
 
 function buildParams(overrides: Partial<Parameters<typeof useComposeSendOperation>[0]> = {}) {
   return {
@@ -182,7 +189,125 @@ describe('draft operations external addresses', () => {
       ...buildParams({ ...publicDraft, externalEmails: ['a@example.com', 'not-an-address'] }),
       messageId: 'draft-1',
     }))
-    expect(invalid.result.current.validate()).toBe('Please enter a valid external email.')
+    expect(invalid.result.current.validate()).toBe('Invalid email address: not-an-address')
+  })
+})
+
+describe('external email input parsing, validation, and limits (#15024)', () => {
+  it('validates email addresses consistently with backend email rules', () => {
+    expect(isValidEmailAddress('klient1@example.com')).toBe(true)
+    expect(isValidEmailAddress('user+tag@sub.example.test')).toBe(true)
+    expect(isValidEmailAddress('jan.kowalski@firma')).toBe(false)
+    expect(isValidEmailAddress('a@b.c')).toBe(false)
+    expect(isValidEmailAddress('.a@example.com')).toBe(false)
+    expect(isValidEmailAddress('a..b@example.com')).toBe(false)
+    expect(isValidEmailAddress('a@x_y.com')).toBe(false)
+  })
+
+  it('keeps invalid addresses in remainingInput and reports them without dropping valid ones', () => {
+    const result = commitExternalEmailTokens(['klient1@example.com'], 'jan.kowalski@firma')
+    expect(result).toEqual({
+      externalEmails: ['klient1@example.com'],
+      remainingInput: 'jan.kowalski@firma',
+      invalidAddresses: ['jan.kowalski@firma'],
+      overflowAddresses: [],
+    })
+    expect(formatExternalEmailsValidationError(result, t)).toBe('Invalid email address: jan.kowalski@firma')
+  })
+
+  it('splits pasted lists, caps at 50 unique recipients, and reports rejected overflow addresses', () => {
+    const fiftyTwo = Array.from({ length: 52 }, (_, index) => `user${index + 1}@example.com`).join(', ')
+    const result = commitExternalEmailTokens([], fiftyTwo)
+
+    expect(result.externalEmails).toHaveLength(MAX_EXTERNAL_EMAILS)
+    expect(result.overflowAddresses).toEqual(['user51@example.com', 'user52@example.com'])
+    expect(result.remainingInput).toBe('user51@example.com, user52@example.com')
+    expect(formatExternalEmailsValidationError(result, t)).toBe(
+      'You can add up to 50 recipients. Not added: user51@example.com, user52@example.com',
+    )
+  })
+
+  it('truncates long rejected lists with a +N more summary', () => {
+    const fiftyEight = Array.from({ length: 58 }, (_, index) => `u${index + 1}@example.com`).join('; ')
+    const result = commitExternalEmailTokens([], fiftyEight)
+
+    expect(result.externalEmails).toHaveLength(MAX_EXTERNAL_EMAILS)
+    expect(result.overflowAddresses).toHaveLength(8)
+    expect(formatExternalEmailsValidationError(result, t)).toBe(
+      'You can add up to 50 recipients. Not added: u51@example.com, u52@example.com, u53@example.com, u54@example.com, u55@example.com (+3 more)',
+    )
+  })
+
+  it('ignores case-insensitive duplicates at the 50-recipient cap instead of reporting overflow', () => {
+    const existing = Array.from({ length: 50 }, (_, index) => `user${index + 1}@example.com`)
+    const result = commitExternalEmailTokens(existing, 'USER1@example.com')
+
+    expect(result.externalEmails).toHaveLength(50)
+    expect(result.overflowAddresses).toEqual([])
+    expect(result.remainingInput).toBe('')
+  })
+
+  it('blocks compose send, draft save, and reply-all when uncommitted input has an invalid or over-limit address', () => {
+    const composeInvalid = renderHook(() =>
+      useComposeSendOperation(buildParams({
+        visibility: 'public',
+        externalEmails: ['klient1@example.com'],
+        externalEmailInput: 'jan.kowalski@firma',
+      })),
+    )
+    expect(composeInvalid.result.current.validate()).toBe('Invalid email address: jan.kowalski@firma')
+
+    const draftInvalid = renderHook(() =>
+      useComposeDraftOperation(buildParams({
+        visibility: 'public',
+        externalEmails: ['klient1@example.com'],
+        externalEmailInput: 'jan.kowalski@firma',
+      })),
+    )
+    expect(draftInvalid.result.current.validate()).toBe('Invalid email address: jan.kowalski@firma')
+
+    const fifty = Array.from({ length: 50 }, (_, index) => `user${index + 1}@example.com`)
+    const composeOverflow = renderHook(() =>
+      useComposeSendOperation(buildParams({
+        visibility: 'public',
+        externalEmails: fifty,
+        externalEmailInput: 'user51@example.com',
+      })),
+    )
+    expect(composeOverflow.result.current.validate()).toBe(
+      'You can add up to 50 recipients. Not added: user51@example.com',
+    )
+
+    const replyInvalid = renderHook(() =>
+      useReplySubmitOperation({
+        t,
+        messageId: 'msg-1',
+        body: 'Thanks',
+        bodyFormat: 'text',
+        replyAll: true,
+        recipientIds: [],
+        sendViaEmail: true,
+        externalEmails: ['klient1@example.com'],
+        externalEmailInput: 'jan.kowalski@firma',
+        sendSeparately: false,
+      }),
+    )
+    expect(replyInvalid.result.current.validate()).toBe('Invalid email address: jan.kowalski@firma')
+  })
+
+  it('includes a valid uncommitted address in the compose payload so Ctrl+Enter never drops it', () => {
+    const { result } = renderHook(() =>
+      useComposeSendOperation(buildParams({
+        visibility: 'public',
+        externalEmails: ['klient1@example.com'],
+        externalEmailInput: 'klient2@example.com',
+      })),
+    )
+    expect(result.current.validate()).toBeNull()
+    expect(result.current.buildRequest({ attachmentIds: [] }).payload.externalEmails).toEqual([
+      'klient1@example.com',
+      'klient2@example.com',
+    ])
   })
 })
 
