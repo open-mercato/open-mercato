@@ -1,0 +1,131 @@
+import { NextResponse } from 'next/server'
+import type { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  isAllOrganizationsSelection,
+  SELECTED_ORGANIZATION_COOKIE,
+} from '@open-mercato/core/modules/directory/constants'
+import {
+  getSelectedOrganizationFromRequest,
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { localizeSecurityApiBody } from '../i18n'
+
+type RequestContainer = Awaited<ReturnType<typeof createRequestContainer>>
+type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+
+export type ResolvedProfileOrganizationScope = {
+  organizationId: string | null
+  organizationScope: OrganizationScope
+  tenantId: string | null
+  scopedAuth: Auth
+}
+
+async function createInvalidOrganizationSelectionError(req: Request): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  const headers = (req.method ?? 'GET').toUpperCase() === 'GET'
+    ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+    : undefined
+  return new CrudHttpError(
+    422,
+    {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    headers ? { headers } : undefined,
+  )
+}
+
+export async function resolveProfileOrganizationScope(
+  container: RequestContainer,
+  auth: Auth,
+  req: Request,
+): Promise<ResolvedProfileOrganizationScope> {
+  if (isSuperAdminAuth(auth)) {
+    const selectedFromCookie = getSelectedOrganizationFromRequest(req)
+    const tenantId = auth.tenantId ?? null
+    if (selectedFromCookie && isAllOrganizationsSelection(selectedFromCookie)) {
+      return {
+        organizationId: null,
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+        tenantId,
+        scopedAuth: { ...auth, tenantId, orgId: null },
+      }
+    }
+    if (selectedFromCookie) {
+      const scope = await resolveOrganizationScopeForRequest({
+        container,
+        auth,
+        request: req,
+        tenantId,
+      })
+      if (scope.selectionRejected) {
+        throw await createInvalidOrganizationSelectionError(req)
+      }
+      const resolvedTenantId = scope.tenantId ?? tenantId
+      return {
+        organizationId: scope.selectedId,
+        organizationScope: scope,
+        tenantId: resolvedTenantId,
+        scopedAuth: { ...auth, tenantId: resolvedTenantId, orgId: scope.selectedId },
+      }
+    }
+    const hasSwitchedTenantWithoutOrgOverride = 'actorTenantId' in auth
+      && (auth.actorTenantId ?? null) !== tenantId
+      && !('actorOrgId' in auth)
+    const organizationId = hasSwitchedTenantWithoutOrgOverride
+      ? null
+      : await resolveAuthorizedOrganizationIdForRequest({
+        container,
+        auth,
+        request: req,
+        allowAllOrganizations: true,
+      })
+    return {
+      organizationId,
+      organizationScope: {
+        selectedId: organizationId,
+        filterIds: organizationId ? [organizationId] : null,
+        allowedIds: null,
+        tenantId,
+      },
+      tenantId,
+      scopedAuth: { ...auth, tenantId, orgId: organizationId },
+    }
+  }
+
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const tenantId = organizationScope.tenantId ?? auth.tenantId ?? null
+  return {
+    organizationId,
+    organizationScope,
+    tenantId,
+    scopedAuth: { ...auth, tenantId, orgId: organizationId },
+  }
+}
+
+export async function mapProfileScopeError(error: unknown): Promise<NextResponse | null> {
+  if (!isCrudHttpError(error)) return null
+  return NextResponse.json(await localizeSecurityApiBody(error.body), {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
+}

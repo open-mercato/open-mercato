@@ -16,7 +16,7 @@ export const metadata = {
 }
 
 export async function POST(req: Request) {
-  const context = await resolveSudoContext(req)
+  const context = await resolveSudoContext(req, { validateSuperAdminSelection: false })
   if (context instanceof NextResponse) return context
 
   const rateLimitPrincipal = { tenantId: context.auth.tenantId, userId: context.auth.sub }
@@ -43,7 +43,7 @@ export async function POST(req: Request) {
       {
         expectedUserId: context.auth.sub,
         tenantId: context.auth.tenantId,
-        organizationId: context.auth.orgId,
+        organizationId: context.organizationId,
         targetIdentifier: parsed.data.targetIdentifier,
       },
       req,
@@ -73,6 +73,8 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized or verification failed', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
         { status: 429, description: 'Too many verification attempts', schema: securityErrorSchema },
       ],
     },

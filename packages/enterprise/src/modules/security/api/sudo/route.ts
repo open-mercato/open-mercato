@@ -51,7 +51,7 @@ export async function POST(req: Request) {
   try {
     const result = await context.sudoChallengeService.initiate(context.auth.sub, parsed.data.targetIdentifier, {
       tenantId: context.auth.tenantId,
-      organizationId: context.auth.orgId,
+      organizationId: context.organizationId,
     })
     return NextResponse.json({
       ...result,
@@ -83,6 +83,8 @@ export const openApi: OpenApiRouteDoc = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid payload', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

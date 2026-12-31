@@ -3,12 +3,24 @@ import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@ope
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveIsSuperAdmin } from '@open-mercato/core/modules/auth/lib/tenantAccess'
+import {
+  isAllOrganizationsSelection,
+  SELECTED_ORGANIZATION_COOKIE,
+} from '@open-mercato/core/modules/directory/constants'
+import {
+  getSelectedOrganizationFromRequest,
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { buildSudoAuthScopeFromAuth } from '../../commands/sudoConfig.shared'
 import type { SudoChallengeConfig } from '../../data/entities'
 import { resolveAllowedFeatureOrganizationIds } from '../../lib/feature-organization-scope'
@@ -26,10 +38,16 @@ type Auth = NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
 
 export type SudoRequestContext = {
   auth: Auth
+  organizationId: string | null
+  organizationScope: OrganizationScope | null
   container: RequestContainer
   commandContext: CommandRuntimeContext
   sudoChallengeService: SudoChallengeService
   scope: SudoAuthScope
+}
+
+export type ResolveSudoContextOptions = {
+  validateSuperAdminSelection?: boolean
 }
 
 const SUDO_VIEW_FEATURE_SETS = [['security.sudo.view']] as const
@@ -105,24 +123,138 @@ export async function attachSudoConfigScopeNames(
   return attachTenantAndOrganizationNames(container, configs.map(toSudoConfigResponse))
 }
 
-export async function resolveSudoContext(req: Request): Promise<SudoRequestContext | NextResponse> {
+async function createInvalidOrganizationSelectionError(req: Request): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  const headers = (req.method ?? 'GET').toUpperCase() === 'GET'
+    ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+    : undefined
+  return new CrudHttpError(
+    422,
+    {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    headers ? { headers } : undefined,
+  )
+}
+
+async function resolveSudoAuthorizedOrganizationScope(
+  container: RequestContainer,
+  auth: Auth,
+  req: Request,
+  options?: ResolveSudoContextOptions,
+): Promise<{
+  organizationId: string | null
+  organizationScope: OrganizationScope
+  tenantId: string | null
+}> {
+  if (isSuperAdminAuth(auth)) {
+    const selectedFromCookie = getSelectedOrganizationFromRequest(req)
+    const tenantId = auth.tenantId ?? null
+    if (selectedFromCookie && isAllOrganizationsSelection(selectedFromCookie)) {
+      return {
+        organizationId: null,
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+        tenantId,
+      }
+    }
+    if (selectedFromCookie && options?.validateSuperAdminSelection !== false) {
+      const scope = await resolveOrganizationScopeForRequest({
+        container,
+        auth,
+        request: req,
+        tenantId,
+      })
+      if (scope.selectionRejected) {
+        throw await createInvalidOrganizationSelectionError(req)
+      }
+      return {
+        organizationId: scope.selectedId,
+        organizationScope: scope,
+        tenantId: scope.tenantId ?? tenantId,
+      }
+    }
+    const hasSwitchedTenantWithoutOrgOverride = 'actorTenantId' in auth
+      && (auth.actorTenantId ?? null) !== tenantId
+      && !('actorOrgId' in auth)
+    const organizationId = hasSwitchedTenantWithoutOrgOverride
+      ? null
+      : await resolveAuthorizedOrganizationIdForRequest({
+        container,
+        auth,
+        request: req,
+        allowAllOrganizations: true,
+      })
+    return {
+      organizationId,
+      organizationScope: {
+        selectedId: organizationId,
+        filterIds: organizationId ? [organizationId] : null,
+        allowedIds: null,
+        tenantId,
+      },
+      tenantId,
+    }
+  }
+
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  return {
+    organizationId,
+    organizationScope,
+    tenantId: organizationScope.tenantId ?? auth.tenantId ?? null,
+  }
+}
+
+export async function resolveSudoContext(
+  req: Request,
+  options?: ResolveSudoContextOptions,
+): Promise<SudoRequestContext | NextResponse> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return securityApiError(401, 'Unauthorized')
   }
 
   const container = await createRequestContainer()
-  const scope = buildSudoAuthScope(auth)
-  const organizationId = scope.organizationId ?? null
+  let resolvedScope: Awaited<ReturnType<typeof resolveSudoAuthorizedOrganizationScope>>
+  try {
+    resolvedScope = await resolveSudoAuthorizedOrganizationScope(container, auth, req, options)
+  } catch (error) {
+    return await mapSudoError(error)
+  }
+
+  const scopedAuth: Auth = {
+    ...auth,
+    tenantId: resolvedScope.tenantId,
+    orgId: resolvedScope.organizationId,
+  }
+  const scope = buildSudoAuthScope(scopedAuth)
+  const organizationIds = resolvedScope.organizationId
+    ? [resolvedScope.organizationId]
+    : (resolvedScope.organizationScope.filterIds ?? null)
   return {
-    auth,
+    auth: scopedAuth,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     container,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: organizationId,
-      organizationIds: organizationId ? [organizationId] : null,
+      auth: scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.organizationId,
+      organizationIds,
       request: req,
     },
     sudoChallengeService: container.resolve<SudoChallengeService>('sudoChallengeService'),
@@ -143,7 +275,7 @@ export async function executeSudoConfigMutation(
   status: 200 | 201 = 200,
 ): Promise<NextResponse> {
   try {
-    await requireSudo(req, 'security.sudo.manage')
+    await requireSudo(req, 'security.sudo.manage', context.commandContext)
     const operation = commandId === 'security.sudo.config.create' ? 'create'
       : commandId === 'security.sudo.config.update' ? 'update' : 'delete'
     const expectedUpdatedAt = readSudoConfigExpectedVersion(req, operation)
@@ -157,9 +289,12 @@ export async function executeSudoConfigMutation(
 }
 
 export async function mapSudoError(error: unknown): Promise<NextResponse> {
-  if (error instanceof CrudHttpError) {
+  if (isCrudHttpError(error)) {
     const body = error.body.code === OPTIMISTIC_LOCK_CONFLICT_CODE ? error.body : await localizeSecurityApiBody(error.body)
-    return NextResponse.json(body, { status: error.status })
+    return NextResponse.json(body, {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {

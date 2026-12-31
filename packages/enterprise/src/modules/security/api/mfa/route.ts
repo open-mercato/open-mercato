@@ -35,7 +35,7 @@ export async function GET(req: Request) {
 
     const [methods, providers] = await Promise.all([
       context.mfaService.getUserMethods(context.auth.sub),
-      context.mfaService.getAvailableProviders(context.auth.tenantId, context.auth.orgId ?? undefined),
+      context.mfaService.getAvailableProviders(context.auth.tenantId, context.organizationId ?? undefined),
     ])
 
     return NextResponse.json({
@@ -65,6 +65,8 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Missing tenant scope', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

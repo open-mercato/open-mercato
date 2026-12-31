@@ -28,12 +28,13 @@ const ATTEMPTS = 50
 function buildContext(userId: string) {
   return {
     auth: { sub: userId, tenantId: 'tenant-1', orgId: 'org-1' },
+    organizationId: 'org-1',
     sudoChallengeService: {
       verify: jest.fn(async () => {
         throw Object.assign(new Error('Sudo verification failed'), { statusCode: 401 })
       }),
     },
-  } as never as { auth: { sub: string }; sudoChallengeService: { verify: jest.Mock } }
+  } as never as { auth: { sub: string }; organizationId: string | null; sudoChallengeService: { verify: jest.Mock } }
 }
 
 function buildVerifyRequest(password: string) {

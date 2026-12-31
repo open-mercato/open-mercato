@@ -3,11 +3,23 @@ import { NextResponse } from 'next/server'
 import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import { z } from 'zod'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import '../../lib/mfaCompletionRoutes'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import {
+  isAllOrganizationsSelection,
+  SELECTED_ORGANIZATION_COOKIE,
+} from '@open-mercato/core/modules/directory/constants'
+import {
+  getSelectedOrganizationFromRequest,
+  resolveAuthorizedOrganizationIdForRequest,
+  resolveOrganizationScopeForRequest,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { MfaService, MfaServiceError } from '../../services/MfaService'
 import type { MfaVerificationService, MfaVerificationServiceError } from '../../services/MfaVerificationService'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
@@ -30,10 +42,16 @@ const jsonRecordSchema = z.record(z.string(), z.unknown())
 
 export type MfaRequestContext = {
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
+  organizationId: string | null
+  organizationScope: OrganizationScope | null
   container: Awaited<ReturnType<typeof createRequestContainer>>
   commandContext: CommandRuntimeContext
   mfaService: MfaService
   mfaVerificationService: MfaVerificationService
+}
+
+export type ResolveMfaRequestContextOptions = {
+  pendingMfaCompletion?: boolean
 }
 
 type MfaEnrollmentRbacService = {
@@ -51,22 +69,156 @@ type MfaEnrollmentEnforcementService = {
   }>
 }
 
-export async function resolveMfaRequestContext(req: Request): Promise<MfaRequestContext | NextResponse> {
+async function createInvalidOrganizationSelectionError(req: Request): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  const headers = (req.method ?? 'GET').toUpperCase() === 'GET'
+    ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+    : undefined
+  return new CrudHttpError(
+    422,
+    {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    headers ? { headers } : undefined,
+  )
+}
+
+async function resolveMfaAuthorizedOrganizationScope(
+  container: MfaRequestContext['container'],
+  auth: MfaRequestContext['auth'],
+  req: Request,
+): Promise<{
+  organizationId: string | null
+  organizationScope: OrganizationScope
+  tenantId: string | null
+}> {
+  if (isSuperAdminAuth(auth)) {
+    const selectedFromCookie = getSelectedOrganizationFromRequest(req)
+    const tenantId = auth.tenantId ?? null
+    if (selectedFromCookie && isAllOrganizationsSelection(selectedFromCookie)) {
+      return {
+        organizationId: null,
+        organizationScope: { selectedId: null, filterIds: null, allowedIds: null, tenantId },
+        tenantId,
+      }
+    }
+    if (selectedFromCookie) {
+      const scope = await resolveOrganizationScopeForRequest({
+        container,
+        auth,
+        request: req,
+        tenantId,
+      })
+      if (scope.selectionRejected) {
+        throw await createInvalidOrganizationSelectionError(req)
+      }
+      return {
+        organizationId: scope.selectedId,
+        organizationScope: scope,
+        tenantId: scope.tenantId ?? tenantId,
+      }
+    }
+    const hasSwitchedTenantWithoutOrgOverride = 'actorTenantId' in auth
+      && (auth.actorTenantId ?? null) !== tenantId
+      && !('actorOrgId' in auth)
+    const organizationId = hasSwitchedTenantWithoutOrgOverride
+      ? null
+      : await resolveAuthorizedOrganizationIdForRequest({
+        container,
+        auth,
+        request: req,
+        allowAllOrganizations: true,
+      })
+    return {
+      organizationId,
+      organizationScope: {
+        selectedId: organizationId,
+        filterIds: organizationId ? [organizationId] : null,
+        allowedIds: null,
+        tenantId,
+      },
+      tenantId,
+    }
+  }
+
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  return {
+    organizationId,
+    organizationScope,
+    tenantId: organizationScope.tenantId ?? auth.tenantId ?? null,
+  }
+}
+
+export async function resolveMfaRequestContext(
+  req: Request,
+  options?: ResolveMfaRequestContextOptions,
+): Promise<MfaRequestContext | NextResponse> {
   const auth = await getAuthFromRequest(req)
   if (!auth?.sub) {
     return securityApiError(401, 'Unauthorized')
   }
 
   const container = await createRequestContainer()
+  if (options?.pendingMfaCompletion === true && auth.mfa_pending === true) {
+    return {
+      auth,
+      organizationId: null,
+      organizationScope: null,
+      container,
+      commandContext: {
+        container,
+        auth,
+        organizationScope: null,
+        selectedOrganizationId: null,
+        organizationIds: null,
+        request: req,
+      },
+      mfaService: container.resolve<MfaService>('mfaService'),
+      mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
+    }
+  }
+
+  let resolvedScope: Awaited<ReturnType<typeof resolveMfaAuthorizedOrganizationScope>>
+  try {
+    resolvedScope = await resolveMfaAuthorizedOrganizationScope(container, auth, req)
+  } catch (error) {
+    return await mapMfaError(error)
+  }
+
+  const scopedAuth: MfaRequestContext['auth'] = {
+    ...auth,
+    tenantId: resolvedScope.tenantId,
+    orgId: resolvedScope.organizationId,
+  }
+  const organizationIds = resolvedScope.organizationId
+    ? [resolvedScope.organizationId]
+    : (resolvedScope.organizationScope.filterIds ?? null)
+
   return {
-    auth,
+    auth: scopedAuth,
+    organizationId: resolvedScope.organizationId,
+    organizationScope: resolvedScope.organizationScope,
     container,
     commandContext: {
       container,
-      auth,
-      organizationScope: null,
-      selectedOrganizationId: auth.orgId ?? null,
-      organizationIds: auth.orgId ? [auth.orgId] : null,
+      auth: scopedAuth,
+      organizationScope: resolvedScope.organizationScope,
+      selectedOrganizationId: resolvedScope.organizationId,
+      organizationIds,
       request: req,
     },
     mfaService: container.resolve<MfaService>('mfaService'),
@@ -75,13 +227,13 @@ export async function resolveMfaRequestContext(req: Request): Promise<MfaRequest
 }
 
 export async function authorizeMfaEnrollmentMutation(
-  context: Pick<MfaRequestContext, 'auth' | 'container'>,
+  context: Pick<MfaRequestContext, 'auth' | 'container' | 'organizationId'>,
 ): Promise<NextResponse | null> {
   const tenantId = typeof context.auth.tenantId === 'string' && context.auth.tenantId.trim().length > 0
     ? context.auth.tenantId.trim()
     : null
-  const organizationId = typeof context.auth.orgId === 'string' && context.auth.orgId.trim().length > 0
-    ? context.auth.orgId.trim()
+  const organizationId = typeof context.organizationId === 'string' && context.organizationId.trim().length > 0
+    ? context.organizationId.trim()
     : null
   const rbacService = context.container.resolve<MfaEnrollmentRbacService>('rbacService')
   const canManageMfa = await rbacService.userHasAllFeatures(

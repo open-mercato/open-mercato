@@ -14,15 +14,18 @@ jest.mock('../../i18n', () => ({
 import type { MfaRequestContext } from '../_shared'
 import { authorizeMfaEnrollmentMutation } from '../_shared'
 
-type AuthorizationContext = Pick<MfaRequestContext, 'auth' | 'container'>
+type AuthorizationContext = Pick<MfaRequestContext, 'auth' | 'container' | 'organizationId'>
 
 function buildContext(options: {
   compliance?: { compliant: boolean; enforced: boolean } | Error
   hasManageFeature?: boolean
   tenantId?: string | null
+  organizationId?: string | null
+  authOrgId?: string | null
+  userHasAllFeatures?: jest.Mock
 } = {}): AuthorizationContext {
   const rbacService = {
-    userHasAllFeatures: async () => options.hasManageFeature ?? false,
+    userHasAllFeatures: options.userHasAllFeatures ?? (async () => options.hasManageFeature ?? false),
   }
   const enforcementService = {
     checkUserCompliance: async () => {
@@ -42,9 +45,10 @@ function buildContext(options: {
     auth: {
       sub: 'user-1',
       tenantId: options.tenantId === undefined ? 'tenant-1' : options.tenantId,
-      orgId: 'org-1',
+      orgId: options.authOrgId === undefined ? 'org-1' : options.authOrgId,
       roles: ['employee'],
     },
+    organizationId: options.organizationId === undefined ? 'org-1' : options.organizationId,
     container,
   }
 }
@@ -52,6 +56,20 @@ function buildContext(options: {
 describe('authorizeMfaEnrollmentMutation', () => {
   beforeEach(() => {
     mockLoggerError.mockClear()
+  })
+
+  test('allows callers granted security.mfa.manage in the resolved authorized organization rather than home auth.orgId', async () => {
+    const userHasAllFeatures = jest.fn(async () => true)
+    await expect(authorizeMfaEnrollmentMutation(buildContext({
+      authOrgId: 'home-org-a',
+      organizationId: 'selected-org-b',
+      userHasAllFeatures,
+    }))).resolves.toBeNull()
+    expect(userHasAllFeatures).toHaveBeenCalledWith(
+      'user-1',
+      ['security.mfa.manage'],
+      { tenantId: 'tenant-1', organizationId: 'selected-org-b' },
+    )
   })
 
   test('allows callers granted security.mfa.manage', async () => {

@@ -9,6 +9,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { buildSecurityOpenApi, securityErrorSchema } from '../openapi'
 import type { MfaService } from '../../services/MfaService'
+import { mapProfileScopeError, resolveProfileOrganizationScope } from './_shared'
 
 const profileResponseSchema = z.object({
   userId: z.string().uuid(),
@@ -41,6 +42,15 @@ export async function GET(req: Request) {
   }
 
   const container = await createRequestContainer()
+  let resolvedScope: Awaited<ReturnType<typeof resolveProfileOrganizationScope>>
+  try {
+    resolvedScope = await resolveProfileOrganizationScope(container, auth, req)
+  } catch (error) {
+    const mapped = await mapProfileScopeError(error)
+    if (mapped) return mapped
+    throw error
+  }
+
   const em = container.resolve<EntityManager>('em')
   const mfaService = container.resolve<MfaService>('mfaService')
   const user = await findOneWithDecryption(
@@ -48,7 +58,7 @@ export async function GET(req: Request) {
     User,
     { id: auth.sub, deletedAt: null },
     undefined,
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: resolvedScope.tenantId, organizationId: resolvedScope.organizationId },
   )
 
   if (!user) {
@@ -83,7 +93,9 @@ export const openApi = buildSecurityOpenApi({
       ],
       errors: [
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
         { status: 404, description: 'User not found', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

@@ -24,7 +24,7 @@ export const metadata = {
 }
 
 export async function GET(req: Request) {
-  const context = await resolveMfaRequestContext(req)
+  const context = await resolveMfaRequestContext(req, { pendingMfaCompletion: true })
   if (context instanceof NextResponse) return context
 
   if (context.auth.mfa_pending !== true) {

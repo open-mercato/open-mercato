@@ -34,7 +34,7 @@ export async function GET(req: Request) {
   try {
     const providers = await context.mfaService.getAvailableProviders(
       context.auth.tenantId,
-      context.auth.orgId ?? undefined,
+      context.organizationId ?? undefined,
     )
     return NextResponse.json({ providers })
   } catch (error) {
@@ -51,6 +51,8 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Missing tenant context', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

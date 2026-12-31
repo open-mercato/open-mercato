@@ -28,6 +28,7 @@ function buildContext() {
       tenantId: 'tenant-1',
       orgId: 'org-1',
     },
+    organizationId: 'org-1',
     sudoChallengeService: {
       prepare: jest.fn(async () => ({ clientData: { sent: true } })),
       verify: jest.fn(async () => ({

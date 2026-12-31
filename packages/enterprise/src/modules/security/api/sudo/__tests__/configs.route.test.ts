@@ -98,7 +98,11 @@ beforeEach(() => {
 test.each(cases)('$method checks sudo before dispatching the scoped command', async ({ method, command, run, body, input, result, status }) => {
   const request = new Request(endpoint, { method, body: JSON.stringify(body) })
   execute.mockImplementation(async () => {
-    expect(requireSudo).toHaveBeenCalledWith(request, 'security.sudo.manage')
+    expect(requireSudo).toHaveBeenCalledWith(
+      request,
+      'security.sudo.manage',
+      expect.objectContaining({ auth, request, selectedOrganizationId: orgId, organizationIds: [orgId] }),
+    )
     return { result }
   })
 
@@ -177,7 +181,7 @@ test('list and item GET routes pass per-feature allowedOrganizationIds for an or
 })
 
 test('list route skips organization narrowing for a superadmin', async () => {
-  loadAcl.mockResolvedValueOnce({ isSuperAdmin: true, organizations: null })
+  loadAcl.mockResolvedValue({ isSuperAdmin: true, organizations: null })
 
   const listResponse = await listConfigsRoute(new Request(endpoint, { method: 'GET' }))
   expect(listResponse.status).toBe(200)
