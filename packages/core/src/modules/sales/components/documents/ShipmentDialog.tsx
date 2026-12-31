@@ -12,7 +12,9 @@ import { Textarea } from '@open-mercato/ui/primitives/textarea'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Switch } from '@open-mercato/ui/primitives/switch'
 import { CrudForm, type CrudCustomFieldRenderProps, type CrudField, type CrudFormGroup } from '@open-mercato/ui/backend/CrudForm'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { LookupSelect, type LookupSelectItem } from '@open-mercato/ui/backend/inputs'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { createCrud, updateCrud } from '@open-mercato/ui/backend/utils/crud'
@@ -316,6 +318,9 @@ export function ShipmentDialog({
 }: ShipmentDialogProps) {
   const t = useT()
   const locale = useLocale()
+  const { state: chromePolicyState, features } = useBackendChromePolicy()
+  const canManageOrders = chromePolicyState === 'ready' && hasFeature(features, 'sales.orders.manage')
+  const canChangeOrderStatus = mode === 'create' && canManageOrders
   const [formResetKey, setFormResetKey] = React.useState(0)
   const [shippingMethods, setShippingMethods] = React.useState<ShippingMethodOption[]>([])
   const [shippingMethodLoading, setShippingMethodLoading] = React.useState(false)
@@ -919,28 +924,32 @@ export function ShipmentDialog({
     if (!shipmentStatuses.length) {
       void loadShipmentStatuses()
     }
-    if (!documentStatuses.length && mode === 'create') {
-      void loadDocumentStatuses()
-    }
-    if (!lineStatuses.length && mode === 'create') {
-      void loadLineStatuses()
-    }
   }, [
     baseAddressOptions,
-    documentStatuses.length,
     loadAddressOptions,
-    loadDocumentStatuses,
     loadShipmentStatuses,
-    loadLineStatuses,
     loadShippingMethods,
     mode,
     open,
     orderId,
     shipment?.id,
-    lineStatuses.length,
     shipmentStatuses.length,
     shippingMethods.length,
   ])
+
+  React.useEffect(() => {
+    if (!open || !canChangeOrderStatus) return
+    if (!documentStatuses.length) {
+      void loadDocumentStatuses()
+    }
+  }, [canChangeOrderStatus, documentStatuses.length, loadDocumentStatuses, open])
+
+  React.useEffect(() => {
+    if (!open || !canChangeOrderStatus) return
+    if (!lineStatuses.length) {
+      void loadLineStatuses()
+    }
+  }, [canChangeOrderStatus, lineStatuses.length, loadLineStatuses, open])
 
   React.useEffect(() => {
     if (shipment?.shippingMethodId) {
@@ -1215,7 +1224,7 @@ export function ShipmentDialog({
       if (Object.keys(customFields).length) {
         payload.customFields = customFields
       }
-      if (mode === 'create') {
+      if (canChangeOrderStatus) {
         const documentStatusEntryId =
           typeof values.documentStatusEntryId === 'string' && values.documentStatusEntryId.trim().length
             ? values.documentStatusEntryId
@@ -1377,6 +1386,7 @@ export function ShipmentDialog({
       }
     },
     [
+      canChangeOrderStatus,
       currencyCode,
       documentUpdatedAt,
       lines,
@@ -1605,7 +1615,7 @@ export function ShipmentDialog({
           )
         },
       },
-      ...(mode === 'create'
+      ...(canChangeOrderStatus
         ? ([
             {
               id: 'documentStatusEntryId',
@@ -1790,6 +1800,7 @@ export function ShipmentDialog({
     addressError,
     addressLoading,
     addressOptions,
+    canChangeOrderStatus,
     computeAvailable,
     documentStatusLoading,
     fetchAddressItems,
@@ -1820,7 +1831,7 @@ export function ShipmentDialog({
           fields: ['shipmentNumber', 'carrierName', 'shippingMethodId', 'statusEntryId', 'shipmentAddressId'],
         },
       ]
-      if (mode === 'create') {
+      if (canChangeOrderStatus) {
         base.push({
           id: 'statusChanges',
           title: t('sales.documents.status.sectionTitle', 'Status changes'),
@@ -1849,7 +1860,7 @@ export function ShipmentDialog({
       )
       return base
     },
-    [mode, t],
+    [canChangeOrderStatus, mode, t],
   )
 
   return (
