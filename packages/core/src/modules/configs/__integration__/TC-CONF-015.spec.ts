@@ -97,10 +97,11 @@ test.describe('TC-CONF-015: Tenant date settings isolation', () => {
       expect(foreignQueryRead.status()).toBe(403)
 
       const cookieRead = await apiRequest(request, 'GET', SETTINGS_PATH, { token: firstToken, headers: foreignHeaders })
-      expect([200, 403]).toContain(cookieRead.status())
-      if (cookieRead.status() === 200) {
-        expect((await readJsonSafe<SettingsResponse>(cookieRead))?.settings.timeZone).toBe('Asia/Tokyo')
-      }
+      expect(cookieRead.status()).toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(cookieRead)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
+      expect(cookieRead.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
       const bodyWrite = await apiRequest(request, 'PUT', SETTINGS_PATH, {
         token: firstToken,
@@ -120,10 +121,11 @@ test.describe('TC-CONF-015: Tenant date settings isolation', () => {
         headers: foreignHeaders,
         data: { timeZone: 'Pacific/Kiritimati' },
       })
-      expect([200, 403]).toContain(cookieWrite.status())
-      if (cookieWrite.status() === 200) {
-        expect((await readJsonSafe<SettingsResponse>(cookieWrite))?.settings.timeZone).toBe('Pacific/Kiritimati')
-      }
+      expect(cookieWrite.status()).toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(cookieWrite)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
+      expect(cookieWrite.headers()['set-cookie']).toBeUndefined()
 
       const foreignRead = await apiRequest(request, 'GET', SETTINGS_PATH, {
         token: secondToken,
@@ -133,7 +135,7 @@ test.describe('TC-CONF-015: Tenant date settings isolation', () => {
       expect((await readJsonSafe<SettingsResponse>(foreignRead))?.settings.timeZone).toBe('Europe/Warsaw')
       const ownRead = await apiRequest(request, 'GET', SETTINGS_PATH, { token: firstToken, headers: { Cookie: '' } })
       expect(ownRead.status()).toBe(200)
-      expect((await readJsonSafe<SettingsResponse>(ownRead))?.settings.timeZone).toBe(cookieWrite.status() === 200 ? 'Pacific/Kiritimati' : 'Asia/Tokyo')
+      expect((await readJsonSafe<SettingsResponse>(ownRead))?.settings.timeZone).toBe('Asia/Tokyo')
     } finally {
       for (const fixture of fixtures.reverse()) {
         await deleteUserIfExists(request, superadminToken, fixture.userId ?? null)

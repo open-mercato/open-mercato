@@ -632,5 +632,78 @@ describe('configs date-locale route', () => {
       expect(commandBusExecuteMock).not.toHaveBeenCalled()
       expect(setValueMock).not.toHaveBeenCalled()
     })
+
+    it('derives single allowed organization from allowedIds when selectedId and filterIds are null', async () => {
+      const allowedOnlyScope = {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+      }
+      resolveOrganizationScopeForRequestMock.mockResolvedValue(allowedOnlyScope)
+
+      const putRes = await put(makePut({ timeZone: 'UTC' }))
+      expect(putRes.status).toBe(200)
+      expect(guardValidateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ organizationId: secondaryOrganizationId }),
+      )
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'configs.date_locale.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            auth: expect.objectContaining({ orgId: secondaryOrganizationId }),
+            selectedOrganizationId: secondaryOrganizationId,
+            organizationIds: [secondaryOrganizationId],
+          }),
+        }),
+      )
+    })
+
+    it('enforces selectionRejected and authorized selected organization for API-key callers', async () => {
+      const keyId = '55555555-5555-4555-8555-555555555555'
+      const ownerId = '66666666-6666-4666-8666-666666666666'
+      authValue = { tenantId, sub: `api_key:${keyId}`, orgId: organizationId, isApiKey: true, keyId, userId: ownerId }
+
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        selectedId: null,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+        selectionRejected: true,
+      })
+
+      const rejectedGet = await get(new Request('http://localhost/api/configs/date-locale'))
+      expect(rejectedGet.status).toBe(422)
+      expect(rejectedGet.headers.get('set-cookie')).toContain('om_selected_org=;')
+
+      const rejectedPut = await put(makePut({ timeZone: 'UTC' }))
+      expect(rejectedPut.status).toBe(422)
+      expect(rejectedPut.headers.get('set-cookie')).toBeNull()
+      expect(commandBusExecuteMock).not.toHaveBeenCalled()
+
+      resolveOrganizationScopeForRequestMock.mockResolvedValue({
+        selectedId: secondaryOrganizationId,
+        filterIds: [secondaryOrganizationId],
+        allowedIds: [secondaryOrganizationId],
+        tenantId,
+      })
+
+      const allowedPut = await put(makePut({ timeZone: 'UTC' }))
+      expect(allowedPut.status).toBe(200)
+      expect(getGrantedFeaturesMock).toHaveBeenCalledWith(`api_key:${keyId}`, {
+        tenantId,
+        organizationId: secondaryOrganizationId,
+      })
+      expect(commandBusExecuteMock).toHaveBeenCalledWith(
+        'configs.date_locale.update',
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            auth: expect.objectContaining({ sub: `api_key:${keyId}`, orgId: secondaryOrganizationId }),
+            selectedOrganizationId: secondaryOrganizationId,
+            organizationIds: [secondaryOrganizationId],
+          }),
+        }),
+      )
+    })
   })
 })

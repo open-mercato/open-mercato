@@ -123,7 +123,7 @@ async function resolveValidatedOrganizationScope(
     if (isSelectionRejectedByFeatureScope(organizationScope)) {
       throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
     }
-    const headers = req.method.toUpperCase() === 'GET'
+    const headers = req.method?.toUpperCase() === 'GET'
       ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
       : undefined
     throw new CrudHttpError(
@@ -244,7 +244,7 @@ async function PUT(req: Request, handlerContext?: HandlerContext) {
     const context = await resolveRouteContext(req, handlerContext?.auth ?? null)
     await requireTenantWideWriteAccess({
       container: context.container,
-      userId: context.auth.sub,
+      userId: context.actorId,
       tenantId: context.tenantId,
       features: ['configs.date_locale.manage'],
     })
@@ -293,7 +293,12 @@ async function PUT(req: Request, handlerContext?: HandlerContext) {
 
     const ctx: CommandRuntimeContext = {
       container: context.container,
-      auth: { ...context.auth, orgId: context.organizationId },
+      auth: {
+        ...context.auth,
+        sub: context.actorId,
+        tenantId: context.tenantId,
+        orgId: context.organizationId,
+      },
       organizationScope: context.organizationScope,
       selectedOrganizationId: context.organizationId,
       organizationIds: context.organizationIds,

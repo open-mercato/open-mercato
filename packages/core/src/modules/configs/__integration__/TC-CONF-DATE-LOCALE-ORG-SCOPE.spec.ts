@@ -326,6 +326,9 @@ test.describe('TC-CONF-DATE-LOCALE-ORG-SCOPE: authorized organization scope in /
         selectedOrgId: nonexistentOrgId,
       })
       expect(superadminStaleGet.status(), 'superadmin GET with nonexistent selected org must fail closed with 422').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(superadminStaleGet)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
       expect(superadminStaleGet.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
       const superadminStalePut = await apiRequestWithSelectedOrg(request, 'PUT', PATH, {
@@ -334,28 +337,63 @@ test.describe('TC-CONF-DATE-LOCALE-ORG-SCOPE: authorized organization scope in /
         data: { ...originalSettings, timeZone: 'Asia/Tokyo' },
       })
       expect(superadminStalePut.status(), 'superadmin PUT with nonexistent selected org must fail closed with 422').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(superadminStalePut)).toMatchObject({
+        code: 'organization_selection_invalid',
+      })
       expect(superadminStalePut.headers()['set-cookie']).toBeUndefined()
 
       //    - Superadmin with __all__ succeeds on GET and PUT with organization_id = null.
+      expect(superadminContext.userId, 'superadmin token must include userId (sub)').toBeTruthy()
+      const superadminTenantId = superadminContext.tenantId || tenantId
+
       const superadminGetAll = await apiRequestWithSelectedOrg(request, 'GET', PATH, {
         token: superadminToken,
         selectedOrgId: ALL_ORGS,
       })
       expect(superadminGetAll.status(), 'superadmin GET under __all__ must succeed').toBe(200)
 
-      const beforeSuperadminWrite = new Date(Date.now() - 1000)
+      const beforeSuperadminAllWrite = new Date(Date.now() - 1000)
       const superadminPutAll = await apiRequestWithSelectedOrg(request, 'PUT', PATH, {
         token: superadminToken,
         selectedOrgId: ALL_ORGS,
         data: { ...originalSettings, timeZone: 'Europe/Berlin' },
       })
       expect(superadminPutAll.status(), 'superadmin PUT under __all__ must succeed').toBe(200)
-      if (superadminContext.userId) {
-        const superadminLog = await findLatestDateLocaleActionLog(tenantId, superadminContext.userId, beforeSuperadminWrite, createdActionLogIds)
-        expect(superadminLog, 'action log entry must be recorded for superadmin __all__ PUT').not.toBeNull()
-        expect(superadminLog?.organization_id).toBeNull()
-        if (superadminLog?.id) createdActionLogIds.push(superadminLog.id)
-      }
+      const superadminAllLog = await findLatestDateLocaleActionLog(
+        superadminTenantId,
+        superadminContext.userId,
+        beforeSuperadminAllWrite,
+        createdActionLogIds,
+      )
+      expect(superadminAllLog, 'action log entry must be recorded for superadmin __all__ PUT').not.toBeNull()
+      expect(superadminAllLog?.organization_id).toBeNull()
+      if (superadminAllLog?.id) createdActionLogIds.push(superadminAllLog.id)
+
+      //    - Superadmin with no organization cookie succeeds on GET and PUT with organization_id = null.
+      const beforeSuperadminNoCookieWrite = new Date(Date.now() - 1000)
+      const superadminNoCookie = await withCredentialIsolatedRequest(async (isolated) => {
+        const getRes = await apiRequest(isolated, 'GET', PATH, {
+          token: superadminToken,
+          headers: { Cookie: '' },
+        })
+        const putRes = await apiRequest(isolated, 'PUT', PATH, {
+          token: superadminToken,
+          headers: { Cookie: '' },
+          data: { ...originalSettings, timeZone: 'Europe/London' },
+        })
+        return { getStatus: getRes.status(), putStatus: putRes.status() }
+      })
+      expect(superadminNoCookie.getStatus, 'superadmin GET with no org cookie must succeed').toBe(200)
+      expect(superadminNoCookie.putStatus, 'superadmin PUT with no org cookie must succeed').toBe(200)
+      const superadminNoCookieLog = await findLatestDateLocaleActionLog(
+        superadminTenantId,
+        superadminContext.userId,
+        beforeSuperadminNoCookieWrite,
+        createdActionLogIds,
+      )
+      expect(superadminNoCookieLog, 'action log entry must be recorded for superadmin no-cookie PUT').not.toBeNull()
+      expect(superadminNoCookieLog?.organization_id).toBeNull()
+      if (superadminNoCookieLog?.id) createdActionLogIds.push(superadminNoCookieLog.id)
     } finally {
       if (adminToken && originalSettings) {
         await apiRequest(request, 'PUT', PATH, { token: adminToken, data: originalSettings }).catch(() => undefined)
