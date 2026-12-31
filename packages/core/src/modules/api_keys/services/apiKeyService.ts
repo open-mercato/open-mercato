@@ -8,6 +8,7 @@ import { ApiKey } from '../data/entities'
 import { createKmsService, resolveEncryptionMode } from '@open-mercato/shared/lib/encryption/kms'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
+import { isSessionOwnerEligibleByCheckers } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -427,7 +428,99 @@ export async function findSessionApiKeyWithSecret(
     isActive: true,
     deletedAt: null,
   }, { refresh: true }, scope)
+<<<<<<< HEAD
   if (!tenant) return null
+=======
+  if (!tenant) return false
+  return isSessionOwnerEligibleByCheckers(em, {
+    userId: ownerId,
+    tenantId,
+    organizationId: scope.organizationId,
+  })
+}
+
+/**
+ * `key-unavailable`: the tenant key needed to open the stored secret is not reachable, so retrying
+ * later can work. `secret-missing`: the key carries no stored secret and the tenant key is still not
+ * reachable; this session cannot recover and a new one is needed once encryption is back.
+ */
+export type SessionApiKeyUnavailableReason = 'key-unavailable' | 'secret-missing'
+
+export type SessionApiKeyLookup =
+  | { status: 'ok'; key: ApiKey; secret: string }
+  | { status: 'rejected' }
+  | { status: 'unavailable'; reason: SessionApiKeyUnavailableReason }
+
+/**
+ * The KMS a session-secret read uses: `kms` (or the process KMS) that also counts the current key the
+ * process holds in the encryption service's process-wide key maps, which can outlive the KMS key
+ * cache (for example a caller-supplied `kms`, or a key cached before the KMS was rebuilt).
+ */
+function sessionSecretReadKms(em: EntityManager, options: SessionSecretOptions, kms?: KmsService): KmsService {
+  const source = options.encryptionService?.getHeldCurrentDek
+    ? options.encryptionService
+    : resolveTenantEncryptionService(em)
+  return withHeldCurrentDek(kms ?? createKmsService(), source)
+}
+
+function shouldRetryWithDefaultKms(options: SessionSecretOptions): boolean {
+  return Boolean(options.kms && options.retryWithFreshKms && createKmsService() !== options.kms)
+}
+
+async function lookupWithoutStoredSecret(
+  em: EntityManager,
+  record: ApiKey,
+  options: SessionSecretOptions,
+): Promise<SessionApiKeyLookup> {
+  const tenantId = record.tenantId ?? null
+  if (!tenantId) return { status: 'rejected' }
+  let unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options, options.kms))
+  if (unavailable && shouldRetryWithDefaultKms(options)) {
+    unavailable = await isSessionSecretKeyUnavailable(tenantId, sessionSecretReadKms(em, options))
+  }
+  if (!unavailable) return { status: 'rejected' }
+  try {
+    if (!await isSessionOwnerEligible(em, record)) return { status: 'rejected' }
+  } catch (err) {
+    logger.warn('Cannot check the owner of a session key without a stored secret', { apiKeyId: record.id, err })
+    reportTelemetryError(err, { module: 'api_keys', code: 'api_keys.session_owner_check_failed', attributes: { tenantId } })
+    if (!isKmsUnavailableError(err)) return { status: 'rejected' }
+  }
+  return { status: 'unavailable', reason: 'secret-missing' }
+}
+
+/**
+ * Find a session API key with its decrypted secret, saying why when there is none to return.
+ * `rejected` means the key, its live owner/scope, or its secret is not valid; `unavailable` means
+ * tenant encryption could not be used. Neither grants access.
+ */
+export async function lookupSessionApiKeyWithSecret(
+  em: EntityManager,
+  sessionToken: string,
+  options: SessionSecretOptions = {},
+): Promise<SessionApiKeyLookup> {
+  return resolveSessionApiKeySecret(em, sessionToken, options, true)
+}
+
+async function resolveSessionApiKeySecret(
+  em: EntityManager,
+  sessionToken: string,
+  options: SessionSecretOptions,
+  diagnoseMissingSecret: boolean,
+): Promise<SessionApiKeyLookup> {
+  const record = await findApiKeyBySessionToken(em, sessionToken)
+  if (!record) return { status: 'rejected' }
+
+  // If no encrypted secret stored, cannot recover
+  const storedSecret = record.sessionSecretEncrypted
+  if (!storedSecret) {
+    logger.warn('Session key has no encrypted secret', { apiKeyId: record.id })
+    return diagnoseMissingSecret ? lookupWithoutStoredSecret(em, record, options) : { status: 'rejected' }
+  }
+
+  const tenantId = record.tenantId ?? null
+  if (!tenantId || !await isSessionOwnerEligible(em, record)) return { status: 'rejected' }
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
 
   // Decrypt the secret
   const secret = await decryptSessionSecret(record.sessionSecretEncrypted, tenantId)

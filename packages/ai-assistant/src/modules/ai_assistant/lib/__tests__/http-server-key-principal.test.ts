@@ -83,3 +83,91 @@ describe('HTTP MCP server key principal', () => {
     expect(context).not.toHaveProperty('apiKeyUserId')
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('HTTP MCP server transport authentication', () => {
+  const handler = createMcpHttpRequestHandler({
+    config: { name: 'test-mcp', version: '0.0.0' },
+    container: baseContext.container,
+    exposureConfig: DEFAULT_MCP_EXPOSURE_CONFIG,
+  })
+
+  async function sendRequest(key?: string, body?: Buffer) {
+    const request = Object.assign(Readable.from(body ? [body] : []), {
+      url: '/mcp',
+      method: 'POST',
+      headers: key ? { 'x-api-key': key } : {},
+    })
+    const response = { writeHead: jest.fn(), end: jest.fn(), on: jest.fn(), headersSent: false }
+    await handler(request as unknown as IncomingMessage, response as unknown as ServerResponse)
+    return response
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    jest.mocked(findApiKeyBySecret).mockReset().mockResolvedValue(sessionKey)
+    jest.mocked(isStaffTenantActive).mockReset().mockResolvedValue(true)
+    resolveVerifiedSessionKeyUserId.mockReset().mockResolvedValue('user-1')
+  })
+
+  it.each([
+    ['API-key lookup', () => jest.mocked(findApiKeyBySecret)],
+    ['active-tenant check', () => jest.mocked(isStaffTenantActive)],
+  ] as const)('fails closed when the %s fails and accepts a later request', async (_dependency, getMock) => {
+    const dependency = getMock()
+    dependency.mockRejectedValueOnce(new Error('private database failure details'))
+
+    const failed = await sendRequest(baseContext.apiKeySecret)
+    expect(failed.writeHead).toHaveBeenCalledWith(503, {
+      'Content-Type': 'application/json',
+      'Retry-After': '1',
+    })
+    expect(failed.end).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(failed.end.mock.calls[0][0])).toEqual({
+      jsonrpc: '2.0',
+      error: { code: -32603, message: 'Service temporarily unavailable' },
+      id: null,
+    })
+    expect(mockHandleRequest).not.toHaveBeenCalled()
+
+    const recovered = await sendRequest(baseContext.apiKeySecret)
+    expect(recovered.writeHead).toHaveBeenCalledWith(200)
+    expect(dependency).toHaveBeenCalledTimes(2)
+    expect(mockHandleRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['missing', 'invalid', 'inactive tenant', 'deactivated session owner'] as const)('rejects a %s key with 401', async (scenario) => {
+    if (scenario === 'invalid') jest.mocked(findApiKeyBySecret).mockResolvedValueOnce(null)
+    if (scenario === 'inactive tenant') jest.mocked(isStaffTenantActive).mockResolvedValueOnce(false)
+    if (scenario === 'deactivated session owner') resolveVerifiedSessionKeyUserId.mockResolvedValueOnce(null)
+
+    const response = await sendRequest(scenario === 'missing' ? undefined : baseContext.apiKeySecret)
+    expect(response.writeHead).toHaveBeenCalledWith(401, { 'Content-Type': 'application/json' })
+    expect(mockHandleRequest).not.toHaveBeenCalled()
+  })
+
+  it('returns retryable 429 with verification-throttle marker when API-key verification is rate limited', async () => {
+    jest.mocked(findApiKeyBySecret).mockRejectedValueOnce(new ApiKeyVerificationRateLimitError(1200))
+
+    const throttled = await sendRequest(baseContext.apiKeySecret)
+    expect(throttled.writeHead).toHaveBeenCalledWith(429, {
+      'Content-Type': 'application/json',
+      'Retry-After': '2',
+      'x-om-api-key-verification-throttled': '1',
+    })
+    expect(mockHandleRequest).not.toHaveBeenCalled()
+
+    const recovered = await sendRequest(baseContext.apiKeySecret)
+    expect(recovered.writeHead).toHaveBeenCalledWith(200)
+    expect(mockHandleRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects an oversized request with 413 after authenticating the key', async () => {
+    const response = await sendRequest(baseContext.apiKeySecret, Buffer.alloc((1024 * 1024) + 1))
+
+    expect(response.writeHead).toHaveBeenCalledWith(413, { 'Content-Type': 'application/json' })
+    expect(mockHandleRequest).not.toHaveBeenCalled()
+  })
+})
+>>>>>>> 78ef1aba6c (fix(sso): revoke session-bound API keys on SCIM deactivation (#14412))
