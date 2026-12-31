@@ -1,5 +1,29 @@
 /** @jest-environment node */
 
+const mockReportError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  }),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => mockReportError(...args) }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => ({
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    child: function child() { return this },
+  }),
+}))
+
 const createRequestContainer = jest.fn()
 const resolveRuntimePrincipal = jest.fn()
 const parseUploadBody = jest.fn()
@@ -339,5 +363,46 @@ describe('Forms public attachment routes', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox")
     expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+  })
+
+  it('masks unexpected upload and download errors without leaking marker text while logging and reporting', async () => {
+    const uploadMarker = 'INTERNAL_MARKER_PUBLIC_UPLOAD_13957_blob_store'
+    const uploadError = new Error(`blob store failed: ${uploadMarker}`)
+    storeUpload.mockRejectedValueOnce(uploadError)
+
+    const uploadRes = await uploadAttachment(uploadRequest() as never, { params: { id: 'sub-1' } })
+    const uploadBody = await uploadRes.json()
+
+    expect(uploadRes.status).toBe(500)
+    expect(uploadBody).toEqual({
+      error: 'INTERNAL_ERROR',
+      message: 'Something went wrong. Please try again.',
+    })
+    expect(JSON.stringify(uploadBody)).not.toContain(uploadMarker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Form attachment request failed', { err: uploadError })
+    expect(mockReportError).toHaveBeenCalledWith(uploadError, {
+      module: 'forms',
+      code: 'forms.attachment_request_failed',
+    })
+
+    const downloadMarker = 'INTERNAL_MARKER_PUBLIC_DOWNLOAD_13957_kms_key'
+    const downloadError = new Error(`decrypt failed: ${downloadMarker}`)
+    readUpload.mockRejectedValueOnce(downloadError)
+
+    const downloadRes = await downloadAttachment(downloadRequest() as never, {
+      params: { id: 'sub-1', attachmentId: 'attachment-1' },
+    })
+    const downloadBody = await downloadRes.json()
+
+    expect(downloadRes.status).toBe(500)
+    expect(downloadBody).toEqual({
+      error: 'INTERNAL_ERROR',
+      message: 'Something went wrong. Please try again.',
+    })
+    expect(JSON.stringify(downloadBody)).not.toContain(downloadMarker)
+    expect(mockReportError).toHaveBeenCalledWith(downloadError, {
+      module: 'forms',
+      code: 'forms.attachment_request_failed',
+    })
   })
 })

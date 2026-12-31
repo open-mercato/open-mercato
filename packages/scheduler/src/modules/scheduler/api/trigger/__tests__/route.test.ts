@@ -9,6 +9,21 @@ const organizationId = '22222222-2222-4222-8222-222222222222'
 
 const commandBusExecuteMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
+<<<<<<< HEAD
+=======
+const resolveScopeForRequestMock = jest.fn()
+const reportErrorMock = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+const mockLogger = {
+  debug: jest.fn(),
+  info: jest.fn(),
+  warn: (...args: unknown[]) => mockLoggerWarn(...args),
+  error: (...args: unknown[]) => mockLoggerError(...args),
+  child: () => mockLogger,
+}
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 
 const container = {
   resolve: jest.fn((token: string) => {
@@ -31,6 +46,17 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   }),
 }))
 
+<<<<<<< HEAD
+=======
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => mockLogger,
+}))
+
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 import { POST } from '../route'
 
 function request(body: unknown = { id: scheduleId }): NextRequest {
@@ -158,12 +184,145 @@ describe('POST /api/scheduler/trigger', () => {
     expect(await response.json()).toEqual({ error: 'Blocked' })
   })
 
+<<<<<<< HEAD
   it('answers 400 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
     commandBusExecuteMock.mockRejectedValue(new Error('action log write failed'))
+=======
+  it('answers 500 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
+    const marker = 'INTERNAL_MARKER_SCHED_13957_pg_dsn_secret'
+    const unexpectedError = new Error(`action log write failed: ${marker}`)
+    commandBusExecuteMock.mockRejectedValue(unexpectedError)
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
+
+    const response = await POST(request())
+    const body = await response.json()
+
+<<<<<<< HEAD
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'action log write failed' })
+=======
+    expect(response.status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Manual trigger failed', { err: unexpectedError })
+    expect(reportErrorMock).toHaveBeenCalledWith(unexpectedError, {
+      module: 'scheduler',
+      code: 'scheduler.trigger_failed',
+    })
+  })
+
+  it('still returns a masked 500 when telemetry reporting throws', async () => {
+    const marker = 'INTERNAL_MARKER_SCHED_TELEM_13957'
+    commandBusExecuteMock.mockRejectedValueOnce(new Error(`boom ${marker}`))
+    reportErrorMock.mockImplementationOnce(() => {
+      throw new Error('telemetry sink offline')
+    })
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      'Failed to report manual trigger error to telemetry',
+      expect.objectContaining({ err: expect.any(Error) }),
+    )
+  })
+
+  it('resolves organization scope for the request and passes it into the command context', async () => {
+    const resolvedScope = {
+      tenantId,
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+    }
+    resolveScopeForRequestMock.mockResolvedValueOnce(resolvedScope)
+    commandBusExecuteMock.mockResolvedValue({
+      result: outcome({ outcome: 'enqueued', queueJobId: 'job-2' }),
+    })
+
+    const req = request()
+    const response = await POST(req)
+
+    expect(response.status).toBe(200)
+    expect(resolveScopeForRequestMock).toHaveBeenCalledWith({
+      auth: { sub: userId, tenantId, orgId: organizationId },
+      request: req,
+    })
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'scheduler.jobs.trigger',
+      expect.objectContaining({
+        input: { id: scheduleId },
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({ sub: userId, tenantId, orgId: secondaryOrganizationId }),
+          organizationScope: resolvedScope,
+          selectedOrganizationId: secondaryOrganizationId,
+          organizationIds: [secondaryOrganizationId],
+        }),
+      }),
+    )
+  })
+
+  it('passes null organizationIds for an explicit unrestricted All organizations scope', async () => {
+    const allOrgsScope = {
+      tenantId,
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+    }
+    resolveScopeForRequestMock.mockResolvedValueOnce(allOrgsScope)
+    commandBusExecuteMock.mockResolvedValue({
+      result: outcome({ outcome: 'enqueued', queueJobId: 'job-3' }),
+    })
 
     const response = await POST(request())
 
-    expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'action log write failed' })
+    expect(response.status).toBe(200)
+    expect(commandBusExecuteMock).toHaveBeenCalledWith(
+      'scheduler.jobs.trigger',
+      expect.objectContaining({
+        ctx: expect.objectContaining({
+          auth: expect.objectContaining({ orgId: null }),
+          organizationScope: allOrgsScope,
+          selectedOrganizationId: null,
+          organizationIds: null,
+        }),
+      }),
+    )
+  })
+
+  it('fails closed with 500 without dispatching the command when organizationScopeService fails', async () => {
+    const scopeError = new Error('private scope backend connection error')
+    resolveScopeForRequestMock.mockRejectedValueOnce(scopeError)
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+    expect(reportErrorMock).toHaveBeenCalledWith(scopeError, {
+      module: 'scheduler',
+      code: 'scheduler.trigger_scope_resolution_failed',
+    })
+  })
+
+  it('rejects a rejected organization selection with 422 before dispatching the trigger command', async () => {
+    resolveScopeForRequestMock.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      selectionRejected: true,
+    })
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(422)
+    expect(body).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
   })
 })
