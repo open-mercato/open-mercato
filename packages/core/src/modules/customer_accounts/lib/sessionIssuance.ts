@@ -1,7 +1,17 @@
 import { NextResponse } from 'next/server'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+<<<<<<< HEAD
 import { getClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+=======
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { getRawClientIp } from '@open-mercato/shared/lib/ratelimit/helpers'
+import {
+  buildSessionCookieOptions,
+  getCustomerAuthCookieName,
+  getCustomerSessionCookieName,
+} from '@open-mercato/shared/lib/auth/cookies'
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
 import type { CustomerUser } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import type { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
@@ -56,7 +66,7 @@ export async function issueCustomerSessionResponse(input: IssueCustomerSessionRe
     organizationId: user.organizationId,
   })
 
-  const ip = getClientIp(request, 0)
+  const ip = getRawClientIp(request, 0)
   const userAgent = request.headers.get('user-agent') || null
   const session = await customerSessionService.createSession(user, resolvedFeatures, ip, userAgent)
 

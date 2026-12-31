@@ -71,6 +71,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
   rateLimitErrorSchema: {},
   getClientIp: jest.fn(() => '127.0.0.1'),
+  getRawClientIp: jest.fn(() => '127.0.0.1'),
 }))
 
 jest.mock('@open-mercato/core/modules/customer_accounts/lib/rateLimiter', () => ({
