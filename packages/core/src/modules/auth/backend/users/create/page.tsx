@@ -208,6 +208,7 @@ export default function CreateUserPage() {
         id: 'password',
         label: t('auth.users.form.field.password', 'Password'),
         type: 'password' as const,
+        autoComplete: 'new-password' as const,
         required: true,
         description: passwordDescription,
       }] : []),
