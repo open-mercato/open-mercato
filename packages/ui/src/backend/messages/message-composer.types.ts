@@ -1,5 +1,6 @@
 import type * as React from 'react'
 import type { ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
+import type { TagsInputOption } from '../inputs/TagsInput'
 import type { MessagePriority } from './message-priority'
 
 export type MessageTypeItem = {
@@ -104,6 +105,8 @@ export type MessageComposerProps = {
   defaultValues?: {
     type?: string
     recipients?: string[]
+    /** Pre-resolved display labels for `recipients` so edit dialogs show emails immediately. */
+    recipientOptions?: TagsInputOption[]
     subject?: string
     body?: string
     bodyFormat?: 'text' | 'markdown'

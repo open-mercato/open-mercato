@@ -957,4 +957,68 @@ describe('MessageComposer draft flow', () => {
     expect(row).not.toBeNull()
     expect(row?.querySelector('.flex-1')).toBeNull()
   })
+
+  it('shows recipient email immediately instead of UUID when editing a draft with recipientOptions (#15023)', async () => {
+    const recipientId = '73e275c2-c263-4e52-a297-03d4334074e4'
+    renderWithProviders(
+      <MessageComposer
+        inline
+        variant="compose"
+        messageId="draft-15023"
+        defaultValues={{
+          recipients: [recipientId],
+          recipientOptions: [{ value: recipientId, label: 'employee@acme.com', description: 'Employee' }],
+          subject: 'Draft subject',
+          body: 'Draft body',
+        }}
+      />,
+      { dict: {} },
+    )
+
+    expect(await screen.findByText('employee@acme.com')).toBeInTheDocument()
+    expect(screen.queryByText(recipientId)).not.toBeInTheDocument()
+    expect((apiCall as jest.Mock).mock.calls.some(
+      (call) => typeof call[0] === 'string' && call[0].startsWith('/api/auth/users?'),
+    )).toBe(false)
+  })
+
+  it('hydrates recipient email automatically when reopened without pre-resolved recipientOptions (#15023)', async () => {
+    const recipientId = '73e275c2-c263-4e52-a297-03d4334074e4'
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url.startsWith('/api/auth/users?')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          result: {
+            items: [{ id: recipientId, email: 'scheduled-user@acme.com', name: 'Scheduled User' }],
+          },
+          response: { status: 200 },
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        result: { items: [] },
+        response: { status: 200 },
+      })
+    })
+
+    renderWithProviders(
+      <MessageComposer
+        inline
+        variant="compose"
+        messageId="scheduled-15023"
+        defaultValues={{
+          recipients: [recipientId],
+          scheduledAt: '2030-01-01T10:00:00.000Z',
+          subject: 'Scheduled subject',
+          body: 'Scheduled body',
+        }}
+      />,
+      { dict: {} },
+    )
+
+    expect(await screen.findByText('scheduled-user@acme.com')).toBeInTheDocument()
+    expect(screen.queryByText(recipientId)).not.toBeInTheDocument()
+  })
 })

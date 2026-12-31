@@ -198,6 +198,32 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     : null
   const senderEmail = senderUser?.email ?? null
 
+  // Blind copies stay visible only to the sender and to that BCC recipient themselves.
+  const visibleRecipients = allRecipients.filter(
+    (item) => item.recipientType !== 'bcc' || readAccess.isSender || item.recipientUserId === scope.userId,
+  )
+  const recipientUserMap = new Map<string, User>(threadSenderMap)
+  if (senderUser) {
+    recipientUserMap.set(senderUser.id, senderUser)
+  }
+  const missingRecipientUserIds = Array.from(new Set(
+    visibleRecipients
+      .map((item) => item.recipientUserId)
+      .filter((id) => typeof id === 'string' && id.length > 0 && !recipientUserMap.has(id)),
+  ))
+  if (missingRecipientUserIds.length > 0) {
+    const recipientUsers = (await findWithDecryption(
+      em,
+      User,
+      { id: { $in: missingRecipientUserIds }, tenantId: scope.tenantId },
+      undefined,
+      { tenantId: scope.tenantId, organizationId: scope.organizationId },
+    )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
+    for (const user of recipientUsers) {
+      recipientUserMap.set(user.id, user)
+    }
+  }
+
   const messageType = getMessageTypeOrDefault(message.type)
   const resolvedActionData = buildResolvedMessageActions(message, objects, {
     visibleObjectIds,
@@ -293,14 +319,23 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,
     // Blind copies stay visible only to the sender and to that BCC recipient themselves.
-    recipients: allRecipients
-      .filter((item) => item.recipientType !== 'bcc' || readAccess.isSender || item.recipientUserId === scope.userId)
-      .map((item) => ({
+    recipients: visibleRecipients.map((item) => {
+      const recipientUser = recipientUserMap.get(item.recipientUserId)
+      const recipientEmail = typeof recipientUser?.email === 'string' && recipientUser.email.trim().length > 0
+        ? recipientUser.email.trim()
+        : null
+      const recipientName = typeof recipientUser?.name === 'string' && recipientUser.name.trim().length > 0
+        ? recipientUser.name.trim()
+        : null
+      return {
         userId: item.recipientUserId,
+        email: recipientEmail,
+        name: recipientName,
         type: item.recipientType,
         status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
         readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
-      })),
+      }
+    }),
     objects: objects.map((item, index) => ({
       id: item.id,
       entityModule: item.entityModule,

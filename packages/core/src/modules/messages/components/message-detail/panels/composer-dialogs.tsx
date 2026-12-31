@@ -26,6 +26,25 @@ export function MessageDetailComposerDialogs(props: ComposerDialogsProps) {
     [props.id, queryClient],
   )
 
+  const recipientOptions = React.useMemo(
+    () => props.detail.recipients.flatMap((recipient) => {
+      const email = typeof recipient.email === 'string' && recipient.email.trim().length > 0
+        ? recipient.email.trim()
+        : null
+      const name = typeof recipient.name === 'string' && recipient.name.trim().length > 0
+        ? recipient.name.trim()
+        : undefined
+      const label = email ?? name
+      if (!label) return []
+      return [{
+        value: recipient.userId,
+        label,
+        description: email ? name : undefined,
+      }]
+    }),
+    [props.detail.recipients],
+  )
+
   return (
     <MessageComposer
       variant="compose"
@@ -41,6 +60,7 @@ export function MessageDetailComposerDialogs(props: ComposerDialogsProps) {
       defaultValues={{
         type: props.detail.type,
         recipients: props.detail.recipients.map((recipient) => recipient.userId),
+        recipientOptions,
         subject: props.detail.subject,
         body: props.detail.body,
         bodyFormat: props.detail.bodyFormat,

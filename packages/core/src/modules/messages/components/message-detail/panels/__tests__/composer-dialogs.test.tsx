@@ -101,4 +101,23 @@ describe('MessageDetailComposerDialogs', () => {
     act(() => (props().onOpenChange as (next: boolean) => void)(false))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['messages', 'detail', 'message-1'] })
   })
+
+  it('passes pre-resolved recipientOptions from detail recipients for draft and scheduled edits (#15023)', () => {
+    const withRecipients = {
+      ...detail,
+      recipients: [
+        { userId: 'u-email-and-name', email: 'employee@acme.com', name: 'Employee', type: 'to', status: 'unread' },
+        { userId: 'u-name-only', email: null, name: 'No Email User', type: 'cc', status: 'unread' },
+        { userId: 'u-unresolved', email: null, name: null, type: 'bcc', status: 'unread' },
+      ],
+    } as MessageDetail
+    const { props } = setup(withRecipients, 'scheduled-1')
+    expect(props().defaultValues).toMatchObject({
+      recipients: ['u-email-and-name', 'u-name-only', 'u-unresolved'],
+      recipientOptions: [
+        { value: 'u-email-and-name', label: 'employee@acme.com', description: 'Employee' },
+        { value: 'u-name-only', label: 'No Email User', description: undefined },
+      ],
+    })
+  })
 })
