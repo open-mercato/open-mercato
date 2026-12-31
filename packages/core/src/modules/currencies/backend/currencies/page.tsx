@@ -14,6 +14,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Plus, Star } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -23,6 +25,7 @@ import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
+import { surfaceForbiddenMutationError } from '../../lib/mutationErrors'
 
 type CurrencyRow = {
   id: string
@@ -49,6 +52,8 @@ type ResponsePayload = {
 export default function CurrenciesPage() {
   const t = useT()
   const locale = useLocale()
+  const { state: policyState, features } = useBackendChromePolicy()
+  const canManage = policyState === 'ready' && hasFeature(features, 'currencies.manage')
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<CurrencyRow[]>([])
   const [page, setPage] = React.useState(1)
@@ -120,6 +125,7 @@ export default function CurrenciesPage() {
 
   const handleSetBase = React.useCallback(
     async (row: CurrencyRow) => {
+      if (!canManage) return
       try {
         await runMutation({
           operation: async () => {
@@ -152,14 +158,16 @@ export default function CurrenciesPage() {
         setReloadToken((token) => token + 1)
       } catch (error) {
         if (extractOptimisticLockConflict(error)) return
+        if (surfaceForbiddenMutationError(error, t)) return
         flash(t('currencies.flash.baseSetError'), 'error')
       }
     },
-    [mutationContextId, retryLastMutation, runMutation, t]
+    [canManage, mutationContextId, retryLastMutation, runMutation, t]
   )
 
   const handleDelete = React.useCallback(
     async (row: CurrencyRow) => {
+      if (!canManage) return
       const confirmed = await confirmDialog({
         title: t('currencies.list.confirmDelete', { code: row.code }),
         variant: 'destructive',
@@ -198,10 +206,11 @@ export default function CurrenciesPage() {
         setReloadToken((token) => token + 1)
       } catch (error) {
         if (surfaceRecordConflict(error, t, { onRefresh: () => setReloadToken((token) => token + 1) })) return
+        if (surfaceForbiddenMutationError(error, t)) return
         flash(t('currencies.flash.deleteError'), 'error')
       }
     },
-    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation]
+    [canManage, t, confirmDialog, mutationContextId, retryLastMutation, runMutation]
   )
 
   const columns = React.useMemo<ColumnDef<CurrencyRow>[]>(
@@ -306,48 +315,54 @@ export default function CurrenciesPage() {
             setPage(1)
           }}
           actions={
-            <Button asChild>
-              <Link href="/backend/currencies/create">
-                <Plus className="mr-2 h-4 w-4" />
-                {t('currencies.list.actions.create')}
-              </Link>
-            </Button>
+            canManage ? (
+              <Button asChild>
+                <Link href="/backend/currencies/create">
+                  <Plus className="mr-2 h-4 w-4" />
+                  {t('currencies.list.actions.create')}
+                </Link>
+              </Button>
+            ) : undefined
           }
-          rowActions={(row) => (
-            <RowActions
-              items={[
-                {
-                  id: 'edit',
-                  label: t('common.edit'),
-                  href: `/backend/currencies/${row.id}`,
-                },
-                ...(!row.isBase
-                  ? [
+          rowActions={
+            canManage
+              ? (row) => (
+                  <RowActions
+                    items={[
                       {
-                        id: 'set-base',
-                        label: t('currencies.list.actions.setBase'),
-                        onSelect: () => handleSetBase(row),
+                        id: 'edit',
+                        label: t('common.edit'),
+                        href: `/backend/currencies/${row.id}`,
                       },
-                    ]
-                  : []),
-                ...(!row.isBase
-                  ? [
-                      {
-                        id: 'delete',
-                        label: t('common.delete'),
-                        destructive: true,
-                        onSelect: () => handleDelete(row),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          )}
+                      ...(!row.isBase
+                        ? [
+                            {
+                              id: 'set-base',
+                              label: t('currencies.list.actions.setBase'),
+                              onSelect: () => handleSetBase(row),
+                            },
+                          ]
+                        : []),
+                      ...(!row.isBase
+                        ? [
+                            {
+                              id: 'delete',
+                              label: t('common.delete'),
+                              destructive: true,
+                              onSelect: () => handleDelete(row),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                )
+              : undefined
+          }
           emptyState={(
             <ListEmptyState
               entityName={t('currencies.list.title')}
-              createHref="/backend/currencies/create"
-              createLabel={t('currencies.list.actions.create')}
+              createHref={canManage ? '/backend/currencies/create' : undefined}
+              createLabel={canManage ? t('currencies.list.actions.create') : undefined}
             />
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
