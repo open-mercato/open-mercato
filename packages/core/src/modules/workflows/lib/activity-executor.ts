@@ -1931,26 +1931,15 @@ export async function executeCallApi(
   //   SECURITY.md changelog entry for this fix.
   //
   //   The resolution strategy is:
-<<<<<<< HEAD
-  //     1. Use the workflow instance's `metadata.initiatedBy` user (whoever
-=======
   //     1. Honor the workflow definition's explicit grant. Unattended
   //        instances with a trigger/error-handler/process marker require this grant.
   //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   //        manually started the instance), when available. Only this user's
   //        current active roles are used — we never fall back to the author
   //        when the initiator is known, because that would escalate the
   //        initiator's privileges.
-<<<<<<< HEAD
-  //     2. Fall back to the workflow definition's `createdBy` (author) only
-  //        when the instance was started by an event trigger with no user.
-  //     3. If no traceable principal exists, the activity refuses to run —
-  //        there is no "system" fallback that bypasses RBAC.
-=======
   //     3. If no traceable principal exists, the activity refuses to run —
   //        there is no author or "system" fallback that bypasses RBAC.
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
 
   if (resolvedRoleIds.length === 0) {
@@ -2124,28 +2113,15 @@ export async function resolveCallApiRoleIds(
   //    CALL_API never exceeds the initiator's permissions. Refuse if the
   //    initiator has no active scoped roles — do not fall back to the
   //    definition author, which would escalate the initiator's privileges.
-<<<<<<< HEAD
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-=======
   const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
   if (initiatorUserId) {
     return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
   }
 
-<<<<<<< HEAD
-  // 2. Event-triggered instance with no human initiator: fall back to the
-  //    definition author. Soft-deleted definitions must not mint keys.
-  const authorUserId = definition?.deletedAt ? null : definition?.createdBy
-  if (!authorUserId) return []
-
-  return resolveActiveRoleIdsForUser(em, authorUserId, scope)
-=======
   // 2. No recorded initiator: refuse. Falling back to the definition author
   //    would let error handlers and process triggers run with the author's
   //    roles. Soft-deleted definitions are already excluded by the grant path.
   return []
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 }
 
 /**

@@ -10,6 +10,11 @@ import {
 import type { TokenSearchStrategy } from '../strategies/token.strategy'
 
 const mockSearchRankedCandidates = jest.fn()
+const mockCreateFulltextDriver = jest.fn()
+
+jest.mock('../fulltext/drivers', () => ({
+  createFulltextDriver: (...args: unknown[]) => mockCreateFulltextDriver(...args),
+}))
 
 jest.mock('@open-mercato/shared/lib/search/tokenProvider', () => ({
   getActiveSearchTokenProvider: () => ({
@@ -154,34 +159,15 @@ describe('search module read-replica routing', () => {
       registerSearchModule(container as never, {
         skipVector: true,
         skipTokens: true,
-        fulltextProvider: {
-          driver: {
-            id: 'mock-fulltext',
-            isHealthy: async () => true,
-            ensureReady: async () => undefined,
-            search: async () => [],
-            index: async () => undefined,
-            bulkIndex: async () => undefined,
-            delete: async () => undefined,
-            deleteByQuery: async () => undefined,
-            purge: async () => undefined,
-            getStats: async () => ({ documentCount: 0 }),
-          } as never,
-          definition: { id: 'mock', label: 'Mock', capabilities: {} } as never,
-          probe: async () => ({ status: 'ready' }),
-        } as never,
         moduleConfigs: [],
       })
 
       const indexer = container.resolve('searchIndexer') as unknown as {
         encryptedCustomFieldKeysResolver: (entityId: string, tenantId?: string | null) => Promise<Set<string>>
       }
-      const strategies = container.resolve('searchStrategies') as Array<{
-        id: string
-        projection?: { encryptionMapResolver?: (entityId: string) => Promise<unknown[]> }
-      }>
-      const fulltext = strategies.find((s) => s.id === 'fulltext')
-      const encryptionMapResolver = fulltext?.projection?.encryptionMapResolver
+      const { encryptionMapResolver } = mockCreateFulltextDriver.mock.calls[0][0] as {
+        encryptionMapResolver?: (entityId: string) => Promise<unknown[]>
+      }
       expect(encryptionMapResolver).toBeDefined()
       expect(em.getKysely).not.toHaveBeenCalled()
 

@@ -119,16 +119,11 @@ describe('SSO configuration authority', () => {
     expect(authorization.assertConfiguration).toHaveBeenCalledWith(em, expect.objectContaining({
       tenantId: scope.tenantId, organizationId: scope.organizationId, appRoleMappings: createInput.appRoleMappings,
     }), scope.actorUserId)
-<<<<<<< HEAD
-    expect(em.create).toHaveBeenCalledWith(SsoConfig, expect.objectContaining({ authorizationUserId: scope.actorUserId }))
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }))
-=======
     expect(em.create).toHaveBeenCalledWith(SsoConfig, expect.objectContaining({
       authorizationUserId: scope.actorUserId,
       clientSecretEnc: createInput.clientSecret,
     }))
-    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }), { tenantId: 'tenant-1', organizationId: 'org-1' })
->>>>>>> d9737973f9 (fix(sso): encrypt OIDC client secrets at rest (#13932) (#14300))
+    expect(emitSsoEvent).toHaveBeenCalledWith('sso.config.created', expect.objectContaining({ id: 'config-1' }))
   })
 
   it('rejects denied mappings on update without changing the managed config', async () => {
