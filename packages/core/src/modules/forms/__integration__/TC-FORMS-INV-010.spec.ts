@@ -9,6 +9,11 @@ import {
   deleteFormIfExists,
   listInvitations,
 } from '@open-mercato/core/helpers/integration/formsFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
+
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
 
 /**
  * TC-FORMS-INV-010: bulk invitation creation returns each raw token exactly once.
@@ -26,6 +31,7 @@ import {
  * `findWithDecryption` on `FormInvitation`.
  */
 test.describe('TC-FORMS-INV-010: bulk invitation creation', () => {
+  useRaisedExternalEmailBudget()
   test('mints one raw token per recipient and never echoes it again', async ({ request }) => {
     test.slow()
 

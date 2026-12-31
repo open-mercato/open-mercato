@@ -201,6 +201,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Invalid payload', schema: errorSchema },
         { status: 404, description: 'Distribution not found', schema: errorSchema },
+        { status: 429, description: 'External email budget exhausted', schema: errorSchema },
+        { status: 503, description: 'External email budget unavailable', schema: errorSchema },
       ],
     },
   },
