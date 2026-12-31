@@ -132,6 +132,65 @@ test('the shipped allowlist parses and covers the documented image-size exceptio
   assert.equal(allowlist.get('GHSA-5P2G-FCMC-QVQQ')?.package, 'image-size')
 })
 
+test('the shipped allowlist covers the documented domutils docs-build exceptions and does not suppress new advisories', async () => {
+  const allowlist = loadAllowlist(ALLOWLIST_PATH)
+  for (const id of ['GHSA-42H4-GPJH-8XHF', 'GHSA-67QX-9G9R-35QR']) {
+    const entry = allowlist.get(id)
+    assert.equal(entry?.package, 'domutils', `expected ${id} allowlist entry for domutils`)
+    assert.equal(typeof entry?.reason, 'string')
+    assert.ok(entry.reason.length > 0, `expected non-empty justification for ${id}`)
+    assert.match(entry?.addedAt ?? '', /^\d{4}-\d{2}-\d{2}$/)
+  }
+
+  const repoLockPath = path.resolve(import.meta.dirname, '..', '..', 'yarn.lock')
+  const allowlistedOnlyFetch = async (_endpoint, init) => {
+    const requested = JSON.parse(init.body)
+    const body = {}
+    if (requested.domutils) {
+      body.domutils = [
+        {
+          severity: 'high',
+          title: 'domutils removeSubsets excessive CPU',
+          vulnerable_versions: '>=1.3.0 <=4.0.2',
+          url: 'https://github.com/advisories/GHSA-42h4-gpjh-8xhf',
+        },
+        {
+          severity: 'high',
+          title: 'domutils getFeed media amplification',
+          vulnerable_versions: '>=2.8.0 <=4.0.2',
+          url: 'https://github.com/advisories/GHSA-67qx-9g9r-35qr',
+        },
+      ]
+    }
+    return { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(body)) }
+  }
+
+  const passResult = await runMain(['--severity', 'high', repoLockPath], allowlistedOnlyFetch, ALLOWLIST_PATH)
+  assert.equal(passResult.exitCode, 0, passResult.output)
+  assert.match(passResult.output, /2 advisory\(ies\) allowlisted/)
+  assert.match(passResult.output, /no advisories at or above threshold/)
+
+  const unallowlistedFetch = async (_endpoint, init) => {
+    const requested = JSON.parse(init.body)
+    const body = {}
+    if (requested.domutils) {
+      body.domutils = [
+        {
+          severity: 'high',
+          title: 'hypothetical unallowlisted domutils advisory',
+          vulnerable_versions: '<=4.1.2',
+          url: 'https://github.com/advisories/GHSA-0000-0000-0000',
+        },
+      ]
+    }
+    return { ok: true, arrayBuffer: async () => Buffer.from(JSON.stringify(body)) }
+  }
+
+  const failResult = await runMain(['--severity', 'high', repoLockPath], unallowlistedFetch, ALLOWLIST_PATH)
+  assert.equal(failResult.exitCode, 1, failResult.output)
+  assert.match(failResult.output, /1 advisory\(ies\) at or above high/)
+})
+
 test('loadAllowlist returns an empty map when the file is missing', () => {
   const missingPath = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'audit-ci-')), 'missing.json')
   assert.deepEqual(loadAllowlist(missingPath), new Map())

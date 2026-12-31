@@ -10,6 +10,16 @@
       "package": "image-size",
       "reason": "image-size <=2.0.2 JXL/HEIF parser DoS (CVE-2025-71329). Same archived, unpatched image-size <=2.0.2 as GHSA-w3rx-r6r6-pgpr, reachable only via the docs build — see that entry for the full justification.",
       "addedAt": "2026-08-10"
+    },
+    "GHSA-42h4-gpjh-8xhf": {
+      "package": "domutils",
+      "reason": "domutils >=1.3.0 <=4.0.2 removeSubsets() excessive CPU DoS. Patched in domutils >=4.1.0, which dropped the isTag/isText/isComment/isCDATA/isDocument/hasChildren re-exports from 2.x/3.x with no backport. All htmlparser2 consumers in production (sanitize-html, html-to-text, @react-email/render) are pinned to domutils@4.1.2 via htmlparser2/domutils; node-html-parser and svgo pass custom css-select adapters and never call domutils.removeSubsets(). The only remaining domutils <=4.0.2 copies (2.8.0 via renderkid/css-select@4.3.0 and 3.2.2 via cheerio/cheerio-select@2.1.0/css-select@5.2.2) have no domutils@4-compatible upstream release (cheerio-select@2.1.0 and renderkid@3.0.0 crash with adapter.isTag is not a function) and are used strictly at CI/dev time in apps/docs on trusted repo-controlled content. Re-check once cheerio-select and Docusaurus drop domutils <4.",
+      "addedAt": "2026-12-27"
+    },
+    "GHSA-67qx-9g9r-35qr": {
+      "package": "domutils",
+      "reason": "domutils >=2.8.0 <=4.0.2 getFeed() media-object amplification DoS. Every htmlparser2 consumer (the only caller of getFeed()) is pinned to patched domutils@4.1.2 via htmlparser2/domutils. The remaining domutils@2.8.0/3.2.2 copies exist solely for cheerio/cheerio-select/css-select/renderkid in apps/docs (which never invoke getFeed()) because no domutils@4-compatible upstream release exists — see GHSA-42h4-gpjh-8xhf for full details.",
+      "addedAt": "2026-12-27"
     }
   }
 }
