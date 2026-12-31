@@ -368,6 +368,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
           displayName: editDisplayName.trim() || prev.displayName,
           personEntityId: editPersonEntityId,
           customerEntityId: editCustomerEntityId,
+          sessions: editActive === false ? [] : prev.sessions,
           updatedAt: call.result?.updatedAt ?? prev.updatedAt,
         } : prev)
       }, { displayName: editDisplayName, isActive: editActive, roleIds: selectedRoleIds, personEntityId: editPersonEntityId, customerEntityId: editCustomerEntityId })
@@ -801,8 +802,8 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
         ) : (
           <div className="divide-y">
             {data.sessions.map((session) => (
-              <div key={session.id} className="flex items-center justify-between py-2 text-sm">
-                <div className="space-y-0.5">
+              <div key={session.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-medium">
                     {session.ipAddress || t('customer_accounts.admin.detail.unknownIp', 'Unknown IP')}
                   </p>
@@ -813,6 +814,7 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                     {t('customer_accounts.admin.detail.fields.lastUsed', 'Last used')}: {formatDate(session.lastUsedAt, '-')}
                   </p>
                 </div>
+<<<<<<< HEAD
                 <Button
                   variant="outline"
                   size="sm"
@@ -820,6 +822,19 @@ export function PortalUserDetailPageClient({ params, portalOrigin }: PortalUserD
                 >
                   {t('customer_accounts.admin.detail.actions.revoke', 'Revoke')}
                 </Button>
+=======
+                {canManage && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="shrink-0"
+                    onClick={() => { void handleRevokeSession(session.id) }}
+                  >
+                    {t('customer_accounts.admin.detail.actions.revoke', 'Revoke')}
+                  </Button>
+                )}
+>>>>>>> 46a387feec (fix(customer_accounts): revoke portal sessions when deactivating a customer user (#14965) (#14992))
               </div>
             ))}
           </div>
