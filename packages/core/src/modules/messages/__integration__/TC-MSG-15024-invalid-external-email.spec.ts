@@ -1,4 +1,4 @@
-import { expect, test, type Request } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 import { apiRequest, getAuthToken } from '@open-mercato/core/modules/core/__integration__/helpers/api'
 import { acknowledgeGlobalNotices, login } from '@open-mercato/core/modules/core/__integration__/helpers/auth'
 import { deleteMessageIfExists, expectFlashMessage } from './helpers'
@@ -6,6 +6,21 @@ import { useRaisedExternalEmailBudget } from './scheduledSendFixtures'
 
 function isComposePost(request: Request) {
   return request.method() === 'POST' && new URL(request.url()).pathname === '/api/messages'
+}
+
+async function openPublicCompose(page: Page) {
+  await Promise.all([
+    page.waitForResponse((response) =>
+      response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/messages/types'
+      && response.ok(),
+    ),
+    page.goto('/backend/messages/compose', { waitUntil: 'domcontentloaded' }),
+  ])
+
+  const publicRadio = page.getByRole('radio', { name: 'Public', exact: true })
+  await publicRadio.click()
+  await expect(publicRadio).toHaveAttribute('aria-checked', 'true')
 }
 
 test.describe('TC-MSG-15024: Invalid and over-limit external recipients in public compose', () => {
@@ -24,9 +39,7 @@ test.describe('TC-MSG-15024: Invalid and over-limit external recipients in publi
     try {
       await login(page, 'admin')
       await acknowledgeGlobalNotices(page)
-      await page.goto('/backend/messages/compose', { waitUntil: 'domcontentloaded' })
-
-      await page.getByRole('radio', { name: 'Public', exact: true }).click()
+      await openPublicCompose(page)
 
       const emailInput = page.getByPlaceholder('Type an email address and press Enter', { exact: true })
       const subjectInput = page.getByRole('textbox', { name: 'Subject', exact: true })
@@ -101,9 +114,7 @@ test.describe('TC-MSG-15024: Invalid and over-limit external recipients in publi
     try {
       await login(page, 'admin')
       await acknowledgeGlobalNotices(page)
-      await page.goto('/backend/messages/compose', { waitUntil: 'domcontentloaded' })
-
-      await page.getByRole('radio', { name: 'Public', exact: true }).click()
+      await openPublicCompose(page)
 
       const emailInput = page.getByPlaceholder('Type an email address and press Enter', { exact: true })
       const subjectInput = page.getByRole('textbox', { name: 'Subject', exact: true })
