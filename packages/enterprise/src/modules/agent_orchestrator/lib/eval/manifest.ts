@@ -23,6 +23,7 @@ import {
 } from './rubrics'
 import { parseScorerConfig, resolveScorerKey } from './registry'
 import type { Json } from './types'
+import type { StoredCaseMocks } from './caseMocks'
 
 export const EVAL_SET_FORMAT = 'open-mercato.agent-eval-set' as const
 export const EVAL_SET_FORMAT_VERSION = 1 as const
@@ -217,7 +218,7 @@ function manifestAssertionFrom(
 }
 
 function manifestCaseFrom(evalCase: AgentEvalCase): EvalSetManifestCase {
-  return {
+  const manifestCase: EvalSetManifestCase = {
     id: evalCase.id,
     key: evalCase.id,
     name: evalCase.name ?? null,
@@ -232,6 +233,11 @@ function manifestCaseFrom(evalCase: AgentEvalCase): EvalSetManifestCase {
             disabled: ref.disabled === true,
           })),
   }
+  // The key is absent (never null) without mocks, so hashes of existing sets do not change.
+  if (evalCase.mocks) {
+    manifestCase.mocks = { tools: (evalCase.mocks as StoredCaseMocks).tools as EvalSetManifestToolMock[] }
+  }
+  return manifestCase
 }
 
 export async function freezeManifest(

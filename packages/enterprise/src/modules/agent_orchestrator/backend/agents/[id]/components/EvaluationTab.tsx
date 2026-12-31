@@ -40,6 +40,7 @@ import {
   type EvalRunRow,
 } from '../../../../components/evalRunTypes'
 import { AssertionFormDrawer } from './AssertionFormDrawer'
+import { Badge } from '@open-mercato/ui/primitives/badge'
 import { EvalCaseDrawer } from './EvalCaseDrawer'
 import { RunEvaluationDrawer } from './RunEvaluationDrawer'
 import { EvalResultsDrawer } from './EvalResultsDrawer'
@@ -85,6 +86,7 @@ type EvalCaseRow = {
   name: string | null
   status: EvalCaseStatus
   processType: string | null
+  mockCount: number
   createdAt: string | null
   updatedAt: string | null
 }
@@ -262,6 +264,7 @@ function mapCase(item: Record<string, unknown>): EvalCaseRow | null {
     name: readString(item, 'name') || null,
     status: statusRaw === 'approved' ? 'approved' : statusRaw === 'archived' ? 'archived' : 'draft',
     processType: readString(item, 'process_type', 'processType') || null,
+    mockCount: Number(item.mock_count ?? item.mockCount ?? 0) || 0,
     createdAt: readString(item, 'created_at', 'createdAt') || null,
     updatedAt: readString(item, 'updated_at', 'updatedAt') || null,
   }
@@ -553,6 +556,17 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
           {t(`agent_orchestrator.evalCases.status.${row.original.status}`)}
         </StatusBadge>
       ),
+    },
+    {
+      accessorKey: 'mockCount',
+      header: t('agent_orchestrator.evalCases.mocks.section'),
+      enableSorting: false,
+      cell: ({ row }) =>
+        row.original.mockCount > 0 ? (
+          <Badge variant="secondary" data-testid="eval-case-mock-count">{row.original.mockCount}</Badge>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
     },
     {
       accessorKey: 'processType',

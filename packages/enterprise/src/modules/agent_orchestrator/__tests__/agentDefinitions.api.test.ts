@@ -751,6 +751,60 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     expect(authorBody.instructionsRedacted).toBeUndefined()
   })
 
+  it('GET /agents/:id returns effectiveTools for a UI agent and a file agent with skills and sub-agents', async () => {
+    const base = {
+      moduleId: 'agent_orchestrator',
+      resultKind: 'research' as const,
+      runtime: 'native' as const,
+      subAgents: [] as string[],
+      skills: [] as string[],
+      label: 'Agent',
+      description: '',
+      instructions: '',
+    }
+    mockSkillsList.push({ id: 'effective.skill', label: 'Skill', description: '', instructions: '', tools: ['customers.analyze_deals'] })
+    const entries: Record<string, unknown> = {
+      'custom.ui': { ...base, id: 'custom.ui', definitionSource: 'ui', tools: ['customers.get_deal'] },
+      'file.agent': {
+        ...base,
+        id: 'file.agent',
+        definitionSource: 'file',
+        tools: ['customers.get_deal'],
+        skills: ['effective.skill'],
+        subAgents: ['other.agent'],
+      },
+    }
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => {
+        if (token === 'em') return { fork: () => ({ find: async () => [], findOne: async () => null }) }
+        if (token === AGENT_REGISTRY_DI_KEY) {
+          return { get: async (id: string) => entries[id], list: jest.fn(), getDraft: jest.fn(), invalidate: jest.fn() }
+        }
+        if (token === 'rbacService') {
+          return { loadAcl: async () => ({ isSuperAdmin: false, features: ['agent_orchestrator.agents.view'] }) }
+        }
+        return null
+      },
+    })
+    const effectiveTools = async (id: string) => {
+      const response = await getAgentDetail(new Request(`http://localhost/api/agent_orchestrator/agents/${id}`), {
+        params: Promise.resolve({ id }),
+        auth: AUTH,
+      })
+      expect(response.status).toBe(200)
+      return ((await response.json()) as { effectiveTools: string[] }).effectiveTools
+    }
+
+    try {
+      expect(await effectiveTools('custom.ui')).toEqual(['customers.get_deal'])
+      expect(await effectiveTools('file.agent')).toEqual(
+        expect.arrayContaining(['customers.get_deal', 'customers.analyze_deals', 'agent_orchestrator.delegate_agent']),
+      )
+    } finally {
+      mockSkillsList.pop()
+    }
+  })
+
   it('enforces draft run ACL on staff route, rejects draft on token route (403), rejects draft rerun (409), and maps stale references to 503', async () => {
     const runMock = jest.fn(async () => ({ kind: 'research', data: { ok: true } }))
     mockCreateRequestContainer.mockResolvedValue({
