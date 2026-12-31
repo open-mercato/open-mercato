@@ -50,4 +50,51 @@ describe('authenticated runtime resume', () => {
 
     await expect(client.loadSubmissionDetail(submission.id, formId)).rejects.toMatchObject({ code: 'NOT_FOUND' })
   })
+
+  it('downloads the participant-scoped PDF from the public endpoint and maps 401/404 errors', async () => {
+    const originalWindow = (globalThis as { window?: unknown }).window
+    const originalFetch = globalThis.fetch
+    const click = jest.fn()
+    const appendChild = jest.fn()
+    const remove = jest.fn()
+    const createObjectURL = jest.fn(() => 'blob:test')
+    const revokeObjectURL = jest.fn()
+    const fetchMock = jest.fn<Promise<Response>, [RequestInfo | URL, RequestInit?]>()
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        URL: { createObjectURL, revokeObjectURL },
+        document: {
+          createElement: () => ({ href: '', download: '', click, remove }),
+          body: { appendChild },
+        },
+      },
+    })
+    globalThis.fetch = fetchMock as unknown as typeof fetch
+
+    try {
+      fetchMock.mockResolvedValueOnce(
+        new Response('pdf-bytes', {
+          status: 200,
+          headers: { 'content-disposition': 'attachment; filename="submission-participant.pdf"' },
+        }),
+      )
+      await client.downloadPdf('sub/1')
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/forms/public/submissions/sub%2F1/pdf',
+        { headers: undefined, credentials: 'include' },
+      )
+      expect(click).toHaveBeenCalledTimes(1)
+
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      await expect(client.downloadPdf('sub-1')).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+      await expect(client.downloadPdf('sub-1')).rejects.toMatchObject({ code: 'NOT_FOUND' })
+    } finally {
+      Object.defineProperty(globalThis, 'window', { configurable: true, value: originalWindow })
+      globalThis.fetch = originalFetch
+    }
+  })
 })
