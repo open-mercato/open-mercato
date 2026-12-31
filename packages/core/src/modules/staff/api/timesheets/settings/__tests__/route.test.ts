@@ -70,6 +70,21 @@ const container = {
 }
 
 let authValue: Record<string, unknown> | null = { tenantId: tenantA, sub: userId, orgId: organizationId }
+let organizationScopeOverride: Record<string, unknown> | null = null
+let featureRejectedScope = false
+
+const resolveOrganizationScopeForRequestMock = jest.fn(async ({ auth }: { auth: { tenantId?: string | null; orgId?: string | null } | null }) => {
+  if (organizationScopeOverride) return organizationScopeOverride
+  const orgId = auth?.orgId ?? null
+  return {
+    tenantId: auth?.tenantId ?? null,
+    selectedId: orgId,
+    filterIds: orgId ? [orgId] : null,
+    allowedIds: orgId ? [orgId] : null,
+  }
+})
+const isSelectionRejectedByFeatureScopeMock = jest.fn(() => featureRejectedScope)
+const emitStaffEventMock = jest.fn(async () => {})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -77,6 +92,16 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => authValue),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: (args: { auth: { tenantId?: string | null; orgId?: string | null } | null }) =>
+    resolveOrganizationScopeForRequestMock(args),
+  isSelectionRejectedByFeatureScope: () => isSelectionRejectedByFeatureScopeMock(),
+}))
+
+jest.mock('../../../../events', () => ({
+  emitStaffEvent: (...args: unknown[]) => emitStaffEventMock(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
@@ -137,6 +162,11 @@ describe('staff time tracking settings route', () => {
     registerApiInterceptors([])
     grantedFeatures = ['staff.timesheets.view', 'staff.timesheets.settings.manage']
     authValue = { tenantId: tenantA, sub: userId, orgId: organizationId }
+    organizationScopeOverride = null
+    featureRejectedScope = false
+    resolveOrganizationScopeForRequestMock.mockClear()
+    isSelectionRejectedByFeatureScopeMock.mockClear()
+    emitStaffEventMock.mockClear()
   })
 
   afterAll(() => {
@@ -556,5 +586,284 @@ describe('staff time tracking settings route', () => {
 
     expect(response.status).toBe(200)
     expect(validate).not.toHaveBeenCalled()
+  })
+
+  describe('authorized organization scope (GHSA-gc7f-6wj9-chc2)', () => {
+    const selectedOrgB = '44444444-4444-4444-8444-444444444444'
+
+    it('evaluates GET feature check and interceptors against authorized selected organization instead of raw auth.orgId', async () => {
+      const userHasAllFeatures = jest.fn(async () => true)
+      const getGrantedFeatures = jest.fn(async () => ['staff.timesheets.view'])
+      const beforeInterceptor = jest.fn(async () => ({ ok: true as const }))
+      registerApiInterceptors([
+        {
+          moduleId: 'test',
+          interceptors: [
+            {
+              id: 'test.staff.settings.get-scope',
+              targetRoute: 'staff/timesheets/settings',
+              methods: ['GET'],
+              before: beforeInterceptor,
+            },
+          ],
+        },
+      ])
+      container.resolve.mockImplementation((name: string) => {
+        if (name === 'moduleConfigService') return activeConfigService
+        if (name === 'em') return {}
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures,
+            getGrantedFeatures,
+            resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+          }
+        }
+        throw new Error(`[internal] Unexpected container resolve: ${name}`)
+      })
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: selectedOrgB,
+        filterIds: [selectedOrgB],
+        allowedIds: [organizationId, selectedOrgB],
+      }
+
+      const response = await GET(getRequest())
+
+      expect(response.status).toBe(200)
+      expect(userHasAllFeatures).toHaveBeenCalledWith(userId, ['staff.timesheets.view'], {
+        tenantId: tenantA,
+        organizationId: selectedOrgB,
+      })
+      expect(beforeInterceptor).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tenantId: tenantA, organizationId: selectedOrgB }),
+      )
+    })
+
+    it('denies GET with 403 when caller lacks staff.timesheets.view in the selected organization', async () => {
+      const userHasAllFeatures = jest.fn(
+        async (_u: string, _req: string[], scope: { organizationId: string | null }) =>
+          scope.organizationId === organizationId,
+      )
+      container.resolve.mockImplementation((name: string) => {
+        if (name === 'moduleConfigService') return activeConfigService
+        if (name === 'em') return {}
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures,
+            getGrantedFeatures: async () => [],
+            resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+          }
+        }
+        throw new Error(`[internal] Unexpected container resolve: ${name}`)
+      })
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: selectedOrgB,
+        filterIds: [selectedOrgB],
+        allowedIds: [organizationId, selectedOrgB],
+      }
+
+      const response = await GET(getRequest())
+
+      expect(response.status).toBe(403)
+      expect(userHasAllFeatures).toHaveBeenCalledWith(userId, ['staff.timesheets.view'], {
+        tenantId: tenantA,
+        organizationId: selectedOrgB,
+      })
+    })
+
+    it('passes authorized selected organization (not raw home auth.orgId) to PUT RBAC, interceptors, guards, and events', async () => {
+      const userHasAllFeatures = jest.fn(async () => true)
+      const beforeInterceptor = jest.fn(async () => ({ ok: true as const }))
+      const validate = jest.fn(async () => ({ ok: true as const }))
+      registerApiInterceptors([
+        {
+          moduleId: 'test',
+          interceptors: [
+            {
+              id: 'test.staff.settings.put-scope',
+              targetRoute: 'staff/timesheets/settings',
+              methods: ['PUT'],
+              before: beforeInterceptor,
+            },
+          ],
+        },
+      ])
+      registerMutationGuards([
+        {
+          moduleId: 'test',
+          guards: [
+            {
+              id: 'test.staff.settings.put-guard-scope',
+              targetEntity: 'staff.timesheets.settings',
+              operations: ['update'],
+              validate,
+            },
+          ],
+        },
+      ])
+      container.resolve.mockImplementation((name: string) => {
+        if (name === 'moduleConfigService') return activeConfigService
+        if (name === 'em') return {}
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures,
+            getGrantedFeatures: async () => grantedFeatures,
+            resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+          }
+        }
+        throw new Error(`[internal] Unexpected container resolve: ${name}`)
+      })
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: selectedOrgB,
+        filterIds: [selectedOrgB],
+        allowedIds: [organizationId, selectedOrgB],
+      }
+
+      const response = await PUT(putRequest(fullSettings))
+
+      expect(response.status).toBe(200)
+      expect(userHasAllFeatures).toHaveBeenCalledWith(userId, ['staff.timesheets.settings.manage'], {
+        tenantId: tenantA,
+        organizationId: selectedOrgB,
+      })
+      expect(beforeInterceptor).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tenantId: tenantA, organizationId: selectedOrgB }),
+      )
+      expect(validate).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: tenantA, organizationId: selectedOrgB }),
+      )
+      expect(emitStaffEventMock).toHaveBeenCalledWith(
+        'staff.timesheets.time_tracking.settings_updated',
+        expect.objectContaining({ tenantId: tenantA, organizationId: selectedOrgB }),
+        expect.objectContaining({ tenantId: tenantA, organizationId: selectedOrgB }),
+      )
+    })
+
+    it('uses null organizationId under "All organizations" instead of leaking raw home auth.orgId', async () => {
+      const userHasAllFeatures = jest.fn(async () => true)
+      const validate = jest.fn(async () => ({ ok: true as const }))
+      registerMutationGuards([
+        {
+          moduleId: 'test',
+          guards: [
+            {
+              id: 'test.staff.settings.all-orgs-guard',
+              targetEntity: 'staff.timesheets.settings',
+              operations: ['update'],
+              validate,
+            },
+          ],
+        },
+      ])
+      container.resolve.mockImplementation((name: string) => {
+        if (name === 'moduleConfigService') return activeConfigService
+        if (name === 'em') return {}
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures,
+            getGrantedFeatures: async () => grantedFeatures,
+            resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
+          }
+        }
+        throw new Error(`[internal] Unexpected container resolve: ${name}`)
+      })
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+      }
+
+      const response = await PUT(putRequest(fullSettings))
+
+      expect(response.status).toBe(200)
+      expect(userHasAllFeatures).toHaveBeenCalledWith(userId, ['staff.timesheets.settings.manage'], {
+        tenantId: tenantA,
+        organizationId: null,
+      })
+      expect(validate).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: tenantA, organizationId: null }),
+      )
+      expect(emitStaffEventMock).toHaveBeenCalledWith(
+        'staff.timesheets.time_tracking.settings_updated',
+        expect.objectContaining({ tenantId: tenantA, organizationId: null }),
+        expect.anything(),
+      )
+    })
+
+    it('returns 422 organization_selection_invalid and expires om_selected_org on GET when selectionRejected', async () => {
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        selectionRejected: true,
+      }
+
+      const response = await GET(getRequest())
+
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBe('om_selected_org=; Path=/; Max-Age=0; SameSite=Lax')
+    })
+
+    it('returns 422 organization_selection_invalid without clearing om_selected_org on PUT when selectionRejected', async () => {
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+        selectionRejected: true,
+      }
+
+      const response = await PUT(putRequest(fullSettings))
+
+      expect(response.status).toBe(422)
+      await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+      expect(response.headers.get('set-cookie')).toBeNull()
+      expect(setValueSpy).not.toHaveBeenCalled()
+      expect(setTenantValuesSpy).not.toHaveBeenCalled()
+    })
+
+    it('returns 403 without clearing om_selected_org when selectionRejected is caused by feature scope', async () => {
+      organizationScopeOverride = {
+        tenantId: tenantA,
+        selectedId: null,
+        filterIds: [],
+        allowedIds: [organizationId],
+        selectionRejected: true,
+      }
+      featureRejectedScope = true
+
+      const getRes = await GET(getRequest())
+      const putRes = await PUT(putRequest(fullSettings))
+
+      expect(getRes.status).toBe(403)
+      expect(getRes.headers.get('set-cookie')).toBeNull()
+      expect(putRes.status).toBe(403)
+      expect(putRes.headers.get('set-cookie')).toBeNull()
+      expect(setValueSpy).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['empty allowedIds', { tenantId: tenantA, selectedId: null, filterIds: [], allowedIds: [] }],
+      ['empty filterIds', { tenantId: tenantA, selectedId: null, filterIds: [], allowedIds: [organizationId] }],
+      ['cross-tenant mismatch', { tenantId: tenantB, selectedId: organizationId, filterIds: [organizationId], allowedIds: [organizationId] }],
+      ['missing scope tenant', { tenantId: null, selectedId: null, filterIds: null, allowedIds: null }],
+    ])('rejects GET and PUT with 403 on %s', async (_label, scope) => {
+      organizationScopeOverride = scope
+
+      const getRes = await GET(getRequest())
+      const putRes = await PUT(putRequest(fullSettings))
+
+      expect(getRes.status).toBe(403)
+      expect(putRes.status).toBe(403)
+      expect(setValueSpy).not.toHaveBeenCalled()
+      expect(setTenantValuesSpy).not.toHaveBeenCalled()
+    })
   })
 })

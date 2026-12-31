@@ -502,5 +502,15 @@ describe('agent_orchestrator.autoApprovalPolicy.update', () => {
         logEntry,
       }),
     ).resolves.toBeUndefined()
+
+    const partialOrg = makeContainer({ store, features: MANAGE, grantedOrganizationIds: [ORG] })
+    await expect(
+      updateAutoApprovalPolicyCommand.authorizeReplay!({
+        operation: 'undo',
+        input,
+        ctx: commandCtx(partialOrg.container),
+        logEntry,
+      }),
+    ).rejects.toMatchObject({ status: 403 })
   })
 })

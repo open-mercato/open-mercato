@@ -19,6 +19,7 @@ export const commandId = 'security.sudo.config.create'
 registerCommand({
   id: commandId,
   isUndoable: false,
+  replayAuthorization: { deny: true },
   authorizeReplay: denySudoConfigReplay,
 
   async execute(rawInput, ctx) {

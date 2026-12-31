@@ -176,6 +176,7 @@ function harness() {
     salesDocumentNumberGenerator: asValue({ generate: async () => ({ number: 'DOC-1' }) }),
     currencyPrecisionService: asValue({ getDecimalPlaces: async () => 2 }),
     customerPurchaseApprovalService: asValue({ getApproval }),
+    rbacService: asValue({ userHasAllFeaturesWithEntityManager: jest.fn(async () => true) }),
   })
   const base = { container, organizationScope: null, selectedOrganizationId: organizationId, organizationIds: [organizationId] }
   const trusted: CommandRuntimeContext = { ...base, auth: null, systemActor: true }

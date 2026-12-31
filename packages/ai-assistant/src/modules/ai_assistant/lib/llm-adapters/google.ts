@@ -25,17 +25,19 @@ const DEFAULT_MODELS: readonly LlmModelInfo[] = [
     name: 'Gemini 3 Flash (Preview)',
     contextWindow: 1048576,
     tags: ['budget'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
   {
     id: 'gemini-3.1-pro-preview',
     name: 'Gemini 3.1 Pro (Preview)',
     contextWindow: 1048576,
     tags: ['flagship'],
+    inputModalities: ['text', 'image', 'pdf'],
   },
 ] as const
 
 export function createGoogleAdapter(): LlmProvider {
-  const envKeys = ['GOOGLE_GENERATIVE_AI_API_KEY', 'OPENCODE_GOOGLE_API_KEY'] as const
+  const envKeys = ['GOOGLE_GENERATIVE_AI_API_KEY'] as const
 
   function resolveApiKey(env?: EnvLookup): string | null {
     const lookup = env ?? process.env

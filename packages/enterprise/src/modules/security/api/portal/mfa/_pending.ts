@@ -12,8 +12,8 @@ import { issueCustomerSessionResponse } from '@open-mercato/core/modules/custome
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { runWithDatabaseExecutionContext } from '@open-mercato/shared/lib/db/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { PrincipalType } from '../../../data/constants'
-import type { MfaChallenge } from '../../../data/entities'
+import { EnforcementAudience, PrincipalType } from '../../../data/constants'
+import type { MfaChallenge, MfaEnforcementPolicy, UserMfaMethod } from '../../../data/entities'
 import type { MfaPrincipal } from '../../../lib/mfa-principal'
 import {
   createPortalMfaFailureLimiter,
@@ -38,10 +38,12 @@ import type { CustomerMfaPrincipalResolver } from '../../../services/CustomerMfa
 import type { MfaEnforcementService } from '../../../services/MfaEnforcementService'
 import type { MfaService } from '../../../services/MfaService'
 import type { MfaVerificationService } from '../../../services/MfaVerificationService'
+import { filterMethodsByPolicy } from '../../../services/PortalMfaGate'
 import { securityApiError } from '../../i18n'
 import { mapMfaError } from '../../mfa/_shared'
 import {
   buildPortalMfaCustomerContext,
+  listPortalActiveMethods,
   resolvePortalMfaBaseContext,
   type PortalMfaBaseContext,
   type PortalMfaCustomerContext,
@@ -208,6 +210,34 @@ export async function loadPortalPendingChallenge(
   }
   if (isPortalChallengeSpent(challenge)) return portalMfaChallengeGone({ attemptsRemaining: 0 })
   return challenge
+}
+
+export type PortalMfaPendingEnrollmentState = {
+  challenge: MfaChallenge
+  policy: MfaEnforcementPolicy | null
+  existingMethods: UserMfaMethod[]
+}
+
+export async function loadPortalPendingEnrollment(
+  context: PortalMfaPendingContext,
+): Promise<PortalMfaPendingEnrollmentState | NextResponse> {
+  const challenge = await loadPortalPendingChallenge(context)
+  if (challenge instanceof NextResponse) return challenge
+
+  const policy = await context.mfaEnforcementService.resolveEffectivePolicy(
+    context.tenantId,
+    context.organizationId ?? undefined,
+    EnforcementAudience.PORTAL,
+  )
+  const existingMethods = await listPortalActiveMethods(context)
+  if (filterMethodsByPolicy(existingMethods, policy).length > 0) {
+    await context.mfaVerificationService.expirePendingEnrollmentChallenges(context.principal, {
+      tenantId: context.tenantId,
+    })
+    return portalMfaChallengeGone()
+  }
+
+  return { challenge, policy, existingMethods }
 }
 
 export async function readPortalAttemptsRemaining(context: PortalMfaPendingContext): Promise<number> {

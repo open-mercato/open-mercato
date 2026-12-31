@@ -1,4 +1,5 @@
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { POST } from '@open-mercato/core/modules/messages/api/[id]/reply/route'
 
 const resolveMessageContextMock = jest.fn()
@@ -164,6 +165,32 @@ describe('messages /api/messages/[id]/reply', () => {
 
     expect(response.status).toBe(409)
     await expect(response.json()).resolves.toEqual({ error: 'No recipients available for reply' })
+  })
+
+  it('returns 400 when command throws CrudHttpError for invalid recipients (#14638)', async () => {
+    commandBus.execute.mockRejectedValueOnce(
+      new CrudHttpError(400, {
+        error: 'One or more recipients are invalid.',
+        fieldErrors: { recipients: 'One or more recipients are invalid.' },
+      }),
+    )
+
+    const response = await POST(
+      new Request('http://localhost', {
+        method: 'POST',
+        body: JSON.stringify({
+          body: 'Hi',
+          recipients: [{ userId: '11111111-1111-4111-8111-111111111111', type: 'to' }],
+        }),
+      }),
+      { params: { id: 'message-1' } },
+    )
+
+    expect(response.status).toBe(400)
+    await expect(response.json()).resolves.toEqual({
+      error: 'One or more recipients are invalid.',
+      fieldErrors: { recipients: 'One or more recipients are invalid.' },
+    })
   })
 
   it('rethrows unexpected errors', async () => {

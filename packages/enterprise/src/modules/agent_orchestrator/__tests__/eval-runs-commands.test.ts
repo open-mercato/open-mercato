@@ -202,6 +202,40 @@ describe('evalRuns.start', () => {
       ),
     ).resolves.toBeDefined()
   })
+
+  it.each([
+    ['0', 0, 0],
+    ['0.85', 0.85, 0.85],
+    ['1', 1, 1],
+    ['null', null, null],
+    ['omitted', undefined, null],
+  ])('persists minPassScore when %s', async (_label, minPassScore, expected) => {
+    const { em, storeFor } = createFakeEm({ cases: [evalCase(CASE_A)] })
+    await startEvalRunCommand.execute(
+      {
+        ...SCOPE,
+        agentDefinitionId: 'deals.health_check',
+        evalCaseIds: [CASE_A],
+        repeatCount: 1,
+        ...(minPassScore !== undefined ? { minPassScore } : {}),
+      },
+      ctxFor(em),
+    )
+    expect(storeFor(AgentEvalSuiteRun)[0].minPassScore).toBe(expected)
+  })
+
+  it.each([-0.01, 1.01, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects out-of-range or non-finite minPassScore (%s)',
+    async (minPassScore) => {
+      const { em } = createFakeEm({ cases: [evalCase(CASE_A)] })
+      await expect(
+        startEvalRunCommand.execute(
+          { ...SCOPE, agentDefinitionId: 'deals.health_check', evalCaseIds: [CASE_A], repeatCount: 1, minPassScore },
+          ctxFor(em),
+        ),
+      ).rejects.toThrow()
+    },
+  )
 })
 
 describe('evalRuns.complete — outcome', () => {
@@ -269,6 +303,91 @@ describe('evalRuns.complete — outcome', () => {
     })
     const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
     expect(result).toMatchObject({ status: 'completed', outcome: 'advisory' })
+  })
+
+  it('fails a pinned run when passScore is below minPassScore', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1', minPassScore: 0.8 })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('fails an unpinned run when passScore is below minPassScore', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: 0.75 })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('failed')
+  })
+
+  it.each([
+    ['at exact boundary', 0.5],
+    ['above threshold', 0.25],
+  ])('passes a pinned run when passScore meets minPassScore (%s)', async (_label, minPassScore) => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1', minPassScore })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('passed')
+  })
+
+  it('keeps an unpinned run advisory when passScore meets minPassScore', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: 0.5 })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBe(0.5)
+    expect(result.outcome).toBe('advisory')
+  })
+
+  it('fails an unpinned run when minPassScore is set and passScore is null (all cases errored/skipped)', async () => {
+    const { em } = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: 0.8 })],
+      caseRuns: [{ id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'error', score: null }],
+    })
+    const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
+    expect(result.passScore).toBeNull()
+    expect(result.outcome).toBe('failed')
+  })
+
+  it('preserves existing behavior when minPassScore is explicitly null', async () => {
+    const pinned = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: 'v1', minPassScore: null })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    expect((await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(pinned.em))).outcome).toBe('passed')
+
+    const unpinned = createFakeEm({
+      suiteRuns: [suite({ evalSetVersion: null, minPassScore: null })],
+      caseRuns: [
+        { id: 'cr-1', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        { id: 'cr-2', suiteRunId: CASE_A, ...SCOPE, status: 'failed', score: 0 },
+      ],
+    })
+    expect((await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(unpinned.em))).outcome).toBe('advisory')
   })
 })
 
@@ -439,7 +558,7 @@ describe('evalRuns.complete — case runs still in flight', () => {
 
 describe('evalRuns.complete — case runs abandoned by a dead worker', () => {
   const MINUTE = 60_000
-  const envKeys = ['OM_AGENT_RUN_TIMEOUT_MS', 'OM_OPENCODE_RUN_TIMEOUT_MS'] as const
+  const envKeys = ['OM_AGENT_RUN_TIMEOUT_MS'] as const
   const savedEnv: Record<string, string | undefined> = {}
   const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * MINUTE)
 
@@ -508,12 +627,11 @@ describe('evalRuns.complete — case runs abandoned by a dead worker', () => {
     expect(result).toMatchObject({ status: 'completed', errorCount: 1 })
   })
 
-  it('uses the longer of the native and OpenCode run timeouts, defaulting to 15 minutes', () => {
+  it('derives the abandoned-run limit from OM_AGENT_RUN_TIMEOUT_MS, defaulting to 15 minutes', () => {
     expect(resolveAbandonedCaseRunLimitMs()).toBe(15 * MINUTE)
     process.env.OM_AGENT_RUN_TIMEOUT_MS = String(MINUTE)
-    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(2 * MINUTE)
-    expect(resolveAbandonedCaseRunLimitMs()).toBe(6 * MINUTE)
-    process.env.OM_OPENCODE_RUN_TIMEOUT_MS = String(10 * MINUTE)
+    expect(resolveAbandonedCaseRunLimitMs()).toBe(3 * MINUTE)
+    process.env.OM_AGENT_RUN_TIMEOUT_MS = String(10 * MINUTE)
     expect(resolveAbandonedCaseRunLimitMs()).toBe(30 * MINUTE)
   })
 
@@ -586,6 +704,51 @@ describe('evalRuns.complete — baseline and safety regressions', () => {
     const result = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(em))
     expect(result.outcome).toBe('passed')
     expect(result.safetyRegressions).toEqual([])
+  })
+
+  it('flags a regressed gate judge assertion only when suiteRun.judgeMayGate is true', async () => {
+    const runWithJudgePolicy = (judgeMayGate: boolean) =>
+      createFakeEm({
+        suiteRuns: [
+          {
+            id: BASE,
+            ...SCOPE,
+            agentDefinitionId: 'deals.health_check',
+            status: 'completed',
+            errorCount: 0,
+            passScore: 1,
+            evalSetVersion: 'v1',
+            judgeMayGate,
+            createdAt: new Date('2026-07-01'),
+          },
+          {
+            id: CASE_A,
+            ...SCOPE,
+            agentDefinitionId: 'deals.health_check',
+            status: 'running',
+            evalSetVersion: 'v1',
+            judgeMayGate,
+            createdAt: new Date('2026-07-02'),
+          },
+        ],
+        caseRuns: [
+          { id: 'base-cr', suiteRunId: BASE, ...SCOPE, status: 'passed', score: 1 },
+          { id: 'cur-cr', suiteRunId: CASE_A, ...SCOPE, status: 'passed', score: 1 },
+        ],
+        results: [
+          { id: 'r-base', evalCaseRunId: 'base-cr', ...SCOPE, assertionId: 'a-judge', assertionKey: 'faithfulness', passed: true, severity: 'gate' },
+          { id: 'r-cur', evalCaseRunId: 'cur-cr', ...SCOPE, assertionId: 'a-judge', assertionKey: 'faithfulness', passed: false, severity: 'gate' },
+        ],
+        assertions: [{ id: 'a-judge', ...SCOPE, type: 'llm_judge' }],
+      })
+
+    const gated = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(runWithJudgePolicy(true).em))
+    expect(gated.safetyRegressions).toEqual(['faithfulness'])
+    expect(gated.outcome).toBe('failed')
+
+    const nonGated = await completeEvalRunCommand.execute({ ...SCOPE, suiteRunId: CASE_A }, ctxFor(runWithJudgePolicy(false).em))
+    expect(nonGated.safetyRegressions).toEqual([])
+    expect(nonGated.outcome).toBe('passed')
   })
 
   it('skips a newer completed run with errored cases and falls back to the latest clean run', async () => {

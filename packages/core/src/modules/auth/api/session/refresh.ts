@@ -121,6 +121,18 @@ function buildStaffJwtClaims({ user, roles, session }: RefreshedSession) {
   }
 }
 
+const DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 60 * 60 * 8
+
+function resolveRefreshAccessTokenTtlSeconds(ctx: RefreshedSession): number {
+  const expiresAt = ctx.session?.expiresAt
+  if (!(expiresAt instanceof Date) || Number.isNaN(expiresAt.getTime())) {
+    return DEFAULT_ACCESS_TOKEN_TTL_SECONDS
+  }
+  const remainingSeconds = Math.floor((expiresAt.getTime() - Date.now()) / 1000)
+  if (remainingSeconds <= 0) return 0
+  return Math.min(DEFAULT_ACCESS_TOKEN_TTL_SECONDS, remainingSeconds)
+}
+
 function clearStaffAuthCookies(response: NextResponse) {
   const clearOptions = buildClearSessionCookieOptions()
   response.cookies.set(getStaffAuthCookieName(), '', clearOptions)
@@ -156,9 +168,15 @@ export async function GET(req: Request) {
       buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
     )
   }
-  const jwt = signJwt(buildStaffJwtClaims(ctx))
+  const ttlSeconds = resolveRefreshAccessTokenTtlSeconds(ctx)
+  if (ttlSeconds <= 0) {
+    return clearStaffAuthCookies(
+      buildSafeRedirectResponse(req, '/login?redirect=' + encodeURIComponent(redirectTo))
+    )
+  }
+  const jwt = signJwt(buildStaffJwtClaims(ctx), undefined, ttlSeconds)
   const res = buildSafeRedirectResponse(req, redirectTo)
-  res.cookies.set(getStaffAuthCookieName(), jwt, buildSessionCookieOptions({ maxAge: 60 * 60 * 8 }))
+  res.cookies.set(getStaffAuthCookieName(), jwt, buildSessionCookieOptions({ maxAge: ttlSeconds }))
   return res
 }
 
@@ -224,18 +242,28 @@ export async function POST(req: Request) {
     )
   }
 
-  const jwt = signJwt(buildStaffJwtClaims(ctx))
+  const ttlSeconds = resolveRefreshAccessTokenTtlSeconds(ctx)
+  if (ttlSeconds <= 0) {
+    return clearStaffAuthCookies(
+      NextResponse.json({
+        ok: false,
+        error: translate('auth.session.refresh.errors.invalidToken', 'Invalid or expired refresh token'),
+      }, { status: 401 })
+    )
+  }
+
+  const jwt = signJwt(buildStaffJwtClaims(ctx), undefined, ttlSeconds)
 
   const res = NextResponse.json({
     ok: true,
     accessToken: jwt,
-    expiresIn: 60 * 60 * 8,
+    expiresIn: ttlSeconds,
   })
 
   res.cookies.set(
     getStaffAuthCookieName(),
     jwt,
-    buildSessionCookieOptions({ maxAge: 60 * 60 * 8 }),
+    buildSessionCookieOptions({ maxAge: ttlSeconds }),
   )
 
   return res

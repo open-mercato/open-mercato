@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { FilterQuery } from '@mikro-orm/core'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import { ProgressJob } from '../../data/entities'
 import { createProgressJobSchema, listProgressJobsSchema } from '../../data/validators'
 import {
@@ -17,10 +18,33 @@ import { buildProgressOrganizationFilter } from '../../lib/organizationScope'
 import {
   hasReadableProgressScope,
   hasWritableProgressScope,
+  resolveProgressCreateScope,
   resolveProgressRequestScope,
 } from '../requestScope'
 
 const logger = createLogger('progress').child({ component: 'jobs' })
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+
+function hasDeniedOrEmptyAllowedScope(scope: { tenantId: string | null; allowedIds?: readonly string[] | null }): boolean {
+  return scope.tenantId === null || (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+}
+
+async function createInvalidOrganizationSelectionResponse(options: { clearCookie: boolean }): Promise<NextResponse> {
+  const { translate } = await resolveTranslations()
+  const headers = options.clearCookie
+    ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+    : undefined
+  return NextResponse.json(
+    {
+      error: translate(
+        'directory.errors.organizationSelectionInvalid',
+        'Your selected organization is no longer available. Please re-select an organization and try again.',
+      ),
+      code: 'organization_selection_invalid',
+    },
+    { status: 422, ...(headers ? { headers } : {}) },
+  )
+}
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['progress.view'] },
@@ -97,6 +121,14 @@ export async function GET(req: Request) {
   const scope = await resolveProgressRequestScope(container, auth, req)
   const { status, jobType, parentJobId, includeCompleted, completedSince, page, pageSize, search, sortField, sortDir } = parsed.data
 
+  if (hasDeniedOrEmptyAllowedScope(scope)) {
+    return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 1 })
+  }
+
+  if (scope.selectionRejected === true) {
+    return createInvalidOrganizationSelectionResponse({ clearCookie: true })
+  }
+
   if (!hasReadableProgressScope(scope)) {
     return NextResponse.json({ items: [], total: 0, page, pageSize, totalPages: 1 })
   }
@@ -166,15 +198,25 @@ export async function POST(req: Request) {
 
     const container = await createRequestContainer()
     const progressService = container.resolve('progressService') as import('../../lib/progressService').ProgressService
-    const scope = await resolveProgressRequestScope(container, auth, req)
+    const scope = await resolveProgressCreateScope(container, auth, req)
+    if (hasDeniedOrEmptyAllowedScope(scope)) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    }
+    if (scope.selectionRejected === true) {
+      return createInvalidOrganizationSelectionResponse({ clearCookie: false })
+    }
     const hasConcreteCreateTarget = scope.selectedId !== null || scope.filterIds === null
-    if (!hasWritableProgressScope(scope) || !hasConcreteCreateTarget) {
+    const selectedIdOutsideAuthorizedScope = scope.selectedId !== null && (
+      (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(scope.selectedId))
+      || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(scope.selectedId))
+    )
+    if (!hasWritableProgressScope(scope) || !hasConcreteCreateTarget || selectedIdOutsideAuthorizedScope) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
 
     const job = await progressService.createJob(parsed.data, {
       tenantId: scope.tenantId,
-      organizationId: scope.selectedId ?? auth.orgId ?? null,
+      organizationId: scope.selectedId ?? null,
       organizationIds: scope.filterIds,
       userId: auth.sub,
     })

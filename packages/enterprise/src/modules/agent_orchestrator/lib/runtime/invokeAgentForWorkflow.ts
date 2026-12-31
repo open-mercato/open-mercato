@@ -362,6 +362,9 @@ export class AgentWorkflowBridgeService implements AgentWorkflowBridge {
         : await listStaticAgents()
     const contracts: AgentOutcomeContractSnapshot[] = []
     for (const entry of entries) {
+      // Stale UI-defined agents (referencing removed tools/skills) are omitted
+      // from Workflow Studio contracts so one broken agent never pollutes the picker.
+      if (entry.stale) continue
       // An artifact agent has no per-agent OUTCOME to type, so it contributes no
       // contract rather than a fixed one dressed up as its own.
       if (entry.resultKind === 'artifact') continue
