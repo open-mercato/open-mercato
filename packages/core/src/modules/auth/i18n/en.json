@@ -40,6 +40,7 @@
   "auth.acl.features.agent_orchestrator.processes.run": "Start a process run",
   "auth.acl.features.agent_orchestrator.processes.view": "View agent processes, process definitions and run history",
   "auth.acl.features.agent_orchestrator.proposals.dispose": "Dispose proposals (approve/edit/reject)",
+  "auth.acl.features.agent_orchestrator.proposals.dispose_override": "Override named reviewer when disposing proposals",
   "auth.acl.features.agent_orchestrator.proposals.view": "View proposals",
   "auth.acl.features.agent_orchestrator.trace.correct": "Record agent corrections",
   "auth.acl.features.agent_orchestrator.trace.view": "View agent run traces",

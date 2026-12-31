@@ -40,6 +40,7 @@
   "auth.acl.features.agent_orchestrator.processes.run": "Iniciar una ejecución de proceso",
   "auth.acl.features.agent_orchestrator.processes.view": "Ver procesos de agentes, definiciones de proceso e historial de ejecuciones",
   "auth.acl.features.agent_orchestrator.proposals.dispose": "Resolver propuestas (aprobar/editar/rechazar)",
+  "auth.acl.features.agent_orchestrator.proposals.dispose_override": "Anular al revisor asignado al resolver propuestas",
   "auth.acl.features.agent_orchestrator.proposals.view": "Ver propuestas",
   "auth.acl.features.agent_orchestrator.trace.correct": "Registrar correcciones de agentes",
   "auth.acl.features.agent_orchestrator.trace.view": "Ver trazas de ejecución de agentes",

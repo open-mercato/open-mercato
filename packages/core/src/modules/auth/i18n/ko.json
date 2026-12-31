@@ -40,6 +40,7 @@
   "auth.acl.features.agent_orchestrator.processes.run": "Start a process run",
   "auth.acl.features.agent_orchestrator.processes.view": "View agent processes, process definitions and run history",
   "auth.acl.features.agent_orchestrator.proposals.dispose": "Dispose proposals (approve/edit/reject)",
+  "auth.acl.features.agent_orchestrator.proposals.dispose_override": "제안 처리 시 지정된 검토자 재정의",
   "auth.acl.features.agent_orchestrator.proposals.view": "View proposals",
   "auth.acl.features.agent_orchestrator.trace.correct": "Record agent corrections",
   "auth.acl.features.agent_orchestrator.trace.view": "View agent run traces",
