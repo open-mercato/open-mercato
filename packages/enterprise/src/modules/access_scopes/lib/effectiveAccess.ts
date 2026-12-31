@@ -2,6 +2,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { ACCESS_SCOPE_ALL } from '../data/validators'
 import type {
   AccessScopeDimensionItem,
   AccessScopeEffectiveAccessGrant,
@@ -110,10 +111,37 @@ function subjectLabel(grant: ResolvedGrant, labels: RoleLabels, userLabel: strin
   return labels.byRole.get(subjectId) ?? null
 }
 
+type CallerOrganizationView = {
+  callerOrgSet: ReadonlySet<string> | null
+  organizations: readonly OrganizationEntry[]
+}
+
+/** The grant's companies the caller may see; a company outside the caller's scope is replaced by the visible descendants it reaches. */
+function visibleGrantOrganizationIds(grant: ResolvedGrant, view: CallerOrganizationView): string[] | null {
+  if (grant.organizationIds === null) return null
+  const { callerOrgSet } = view
+  if (callerOrgSet === null) return [...grant.organizationIds]
+  const visible = new Set(grant.organizationIds.filter((id) => id === ACCESS_SCOPE_ALL || callerOrgSet.has(id)))
+  if (grant.includeDescendants) {
+    const concealed = new Set(grant.organizationIds.filter((id) => !visible.has(id)))
+    for (const organization of view.organizations) {
+      if (callerOrgSet.has(organization.id) && organization.ancestorIds.some((id) => concealed.has(id))) visible.add(organization.id)
+    }
+  }
+  return [...visible]
+}
+
+function isGrantVisible(grant: ResolvedGrant, view: CallerOrganizationView): boolean {
+  return grant.organizationIds === null
+    || grant.organizationIds.length === 0
+    || visibleGrantOrganizationIds(grant, view)?.length !== 0
+}
+
 function toReportGrant(
   entry: FeatureAccessGrantExplanation,
   labels: RoleLabels,
   userLabel: string,
+  view: CallerOrganizationView,
 ): AccessScopeEffectiveAccessGrant {
   const { grant } = entry
   return {
@@ -122,7 +150,7 @@ function toReportGrant(
     subjectId: grant.subjectId ?? null,
     subjectLabel: subjectLabel(grant, labels, userLabel),
     featurePatterns: grant.featurePatterns ? [...grant.featurePatterns] : null,
-    organizationIds: grant.organizationIds ? [...grant.organizationIds] : null,
+    organizationIds: visibleGrantOrganizationIds(grant, view),
     includeDescendants: grant.includeDescendants,
     replacesGeneral: grant.replacesGeneral,
     applies: entry.applies,
@@ -141,6 +169,7 @@ function buildRestrictionsLayer(
   dimensions: ReadonlyMap<string, AccessScopeDimensionItem>,
   labels: RoleLabels,
   userLabel: string,
+  view: CallerOrganizationView,
 ): AccessScopeEffectiveAccessRestrictionsLayer {
   if (!explanation.featureGranted) return { status: 'not_applicable', dimensions: [] }
   const entries = explanation.restrictions?.dimensions ?? []
@@ -153,7 +182,7 @@ function buildRestrictionsLayer(
         labelKey: dimension?.labelKey ?? null,
         unrestricted: entry.unrestricted,
         values: [...entry.values].sort(compareCodeUnits),
-        grants: entry.contributors.map((contribution) => ({
+        grants: entry.contributors.filter((contribution) => isGrantVisible(contribution.grant, view)).map((contribution) => ({
           grantId: contribution.grant.grantId ?? null,
           origin: contribution.grant.origin,
           subjectId: contribution.grant.subjectId ?? null,
@@ -224,6 +253,7 @@ export async function buildEffectiveAccessReport(input: {
   const userLabel = (typeof user.name === 'string' && user.name.trim().length > 0 ? user.name.trim() : null)
     ?? (typeof user.email === 'string' && user.email.length > 0 ? user.email : user.id)
 
+  const organizationView: CallerOrganizationView = { callerOrgSet, organizations }
   const callerVisibleOrganizations = callerOrgSet === null
     ? organizations
     : organizations.filter((organization) => callerOrgSet.has(organization.id))
@@ -280,9 +310,11 @@ export async function buildEffectiveAccessReport(input: {
           replacingApplied: explanation.replacingApplied,
           organizationIds: explanation.organizationIds === null ? null : visibleOrganizationIds,
           organizations: listedOrganizations,
-          grants: explanation.grants.map((entry) => toReportGrant(entry, labels, userLabel)),
+          grants: explanation.grants
+            .filter((entry) => isGrantVisible(entry.grant, organizationView))
+            .map((entry) => toReportGrant(entry, labels, userLabel, organizationView)),
         },
-        restrictions: buildRestrictionsLayer(explanation, await loadDimensionIndex(em, tenantId, explanation), labels, userLabel),
+        restrictions: buildRestrictionsLayer(explanation, await loadDimensionIndex(em, tenantId, explanation), labels, userLabel, organizationView),
         relationship,
         fields,
       },

@@ -1,6 +1,7 @@
 import type { Kysely } from 'kysely'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import { compileRowAccessTermSql, type RowAccessTerm } from '@open-mercato/shared/lib/access'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -205,9 +206,14 @@ export async function explainRelationshipLayer(
   const rules = stored ?? resolveVisibilityPolicyRules(null)
   const readFeature = binding.broadGrant?.read ?? null
   const writeFeature = binding.broadGrant?.write ?? null
+  const callerOrgs = input.callerOrganizationIds ?? null
+  const visibleBroadScope = async (feature: string | null): Promise<OrganizationScope> => {
+    const scope = await deps.resolveBroadScope(input.userId, feature, input.tenantId)
+    return scope === null || callerOrgs === null ? scope : scope.filter((id) => callerOrgs.includes(id))
+  }
   const broadGrant = {
-    read: describeBroadScope(readFeature, await deps.resolveBroadScope(input.userId, readFeature, input.tenantId)),
-    write: describeBroadScope(writeFeature, await deps.resolveBroadScope(input.userId, writeFeature, input.tenantId)),
+    read: describeBroadScope(readFeature, await visibleBroadScope(readFeature)),
+    write: describeBroadScope(writeFeature, await visibleBroadScope(writeFeature)),
   }
   const staffTable = binding.team ? deps.tableOf(STAFF_TEAM_MEMBER_ENTITY_ID) : null
   const caps = await deps.readCaps(input.tenantId)
@@ -234,7 +240,6 @@ export async function explainRelationshipLayer(
     const rawMatch: RecordMatchResult = table
       ? await deps.matchRecord({ table, tenantId: input.tenantId, recordId, terms })
       : { found: false, organizationId: null, matches: [] }
-    const callerOrgs = input.callerOrganizationIds ?? null
     const inCallerScope = !rawMatch.found
       || callerOrgs === null
       || (rawMatch.organizationId !== null && callerOrgs.includes(rawMatch.organizationId))
@@ -442,6 +447,7 @@ export function createRelationshipExplainerDeps(container: SoftResolver): Relati
       depth: { $lte: depthCap },
     }),
     matchRecord: async ({ table, tenantId, recordId, terms }) => {
+      if (!isGuidShape(recordId)) return { found: false, organizationId: null, matches: [] }
       const em = requireEm()
       const database = kyselyOf(em)
       const options = { alias: RECORD_ALIAS }

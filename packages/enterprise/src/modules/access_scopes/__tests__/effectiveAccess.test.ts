@@ -8,6 +8,7 @@ import { accessScopeEffectiveAccessQuerySchema, accessScopeEffectiveAccessRespon
 import { compareCodeUnits } from '../lib/resolution'
 import {
   ORG_A,
+  ORG_A_CHILD,
   ORG_B,
   ORG_C,
   TENANT,
@@ -252,5 +253,40 @@ describe('effective access report', () => {
     expect(accessScopeEffectiveAccessQuerySchema.safeParse({ userId, feature: '' }).success).toBe(false)
     expect(accessScopeEffectiveAccessQuerySchema.safeParse({ userId: 'not-a-uuid', feature: 'sales.view' }).success).toBe(false)
     expect(accessScopeEffectiveAccessQuerySchema.safeParse({ userId, feature: 'sales view; drop' }).success).toBe(false)
+  })
+})
+
+describe('effective access report for a company-limited caller', () => {
+  it('conceals companies outside the caller scope and grants that only target them', async () => {
+    const data = withGrantIds(transportDataset())
+    const em = createEm(data)
+    const result = await buildEffectiveAccessReport({
+      em,
+      explainer: new EnterpriseRbacService(em, createMemoryStrategy(), createHierarchy(data)),
+      tenantId: TENANT,
+      callerOrganizationIds: [ORG_A],
+      query: { userId: 'u-coord', feature: 'transport.tours.view' },
+    })
+    if (!result.ok) throw new Error(`[internal] ${result.reason}`)
+    const grants = result.report.layers.companies.grants
+    expect(grants.find((entry) => entry.grantId === 'grant-0')?.organizationIds).toEqual([ORG_A])
+    expect(grants.some((entry) => entry.grantId === 'grant-1')).toBe(false)
+    expect(JSON.stringify(result.report)).not.toContain(ORG_B)
+    expect(JSON.stringify(result.report)).not.toContain(ORG_C)
+  })
+
+  it('reports the visible descendants of a concealed parent company', async () => {
+    const data = withGrantIds(transportDataset())
+    data.grants[0] = { ...data.grants[0], organizationIds: [ORG_A], includeDescendants: true }
+    const em = createEm(data)
+    const result = await buildEffectiveAccessReport({
+      em,
+      explainer: new EnterpriseRbacService(em, createMemoryStrategy(), createHierarchy(data)),
+      tenantId: TENANT,
+      callerOrganizationIds: [ORG_A_CHILD],
+      query: { userId: 'u-coord', feature: 'transport.tours.view' },
+    })
+    if (!result.ok) throw new Error(`[internal] ${result.reason}`)
+    expect(result.report.layers.companies.grants.find((entry) => entry.grantId === 'grant-0')?.organizationIds).toEqual([ORG_A_CHILD])
   })
 })

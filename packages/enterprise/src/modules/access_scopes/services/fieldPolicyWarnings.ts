@@ -96,15 +96,20 @@ export function eventsOfEntity(entityId: string, events: readonly DeclaredEventR
  * Admin warnings for channels that field policies do not filter (spec: documented, not filtered): active webhook
  * subscriptions whose events carry a record type with a stored field policy. The webhooks module is read
  * soft-optionally; without it the list is empty and `sources.webhooks` is false. No module stores admin-configured
- * notification templates, so `sources.notificationTemplates` is always false.
+ * notification templates, so `sources.notificationTemplates` is always false. `callerOrganizationIds` (null = every
+ * company) hides webhooks of companies outside the caller's scope; tenant-wide webhooks stay listed.
  */
 export async function listFieldPolicyWarnings(
   container: AwilixContainer,
   tenantId: string,
   deps: FieldPolicyWarningDeps = defaultFieldPolicyWarningDeps,
+  callerOrganizationIds: readonly string[] | null = null,
 ): Promise<AccessScopeFieldPolicyWarningsResponse> {
   const entityIds = Array.from(new Set(listEligibleFields().map((item) => item.entityId))).sort(compareCodeUnits)
-  const webhooks = await deps.loadWebhooks(container, tenantId)
+  const loaded = await deps.loadWebhooks(container, tenantId)
+  const webhooks = loaded && callerOrganizationIds
+    ? loaded.filter(({ organizationId }) => organizationId === null || callerOrganizationIds.includes(organizationId))
+    : loaded
   const sources = { webhooks: webhooks !== null, notificationTemplates: false }
   if (entityIds.length === 0 || !webhooks || webhooks.length === 0) return { items: [], sources }
   const policies = await deps.loadPolicies(container, tenantId, entityIds)

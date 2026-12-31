@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
+import { isUuid } from '@open-mercato/shared/lib/crud/ids'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { badRequest } from '@open-mercato/shared/lib/crud/errors'
@@ -55,7 +56,7 @@ function readDeleteId(parsed: unknown, request: Request | undefined): string | n
   const body = record.body && typeof record.body === 'object' ? record.body as Record<string, unknown> : {}
   const query = record.query && typeof record.query === 'object' ? record.query as Record<string, unknown> : {}
   const candidate = record.id ?? body.id ?? query.id ?? (request ? new URL(request.url).searchParams.get('id') : null)
-  return typeof candidate === 'string' && candidate.length > 0 ? candidate : null
+  return isUuid(candidate) ? candidate : null
 }
 
 const crud = makeCrudRoute<Record<string, unknown>, Record<string, unknown>, Record<string, unknown>>({

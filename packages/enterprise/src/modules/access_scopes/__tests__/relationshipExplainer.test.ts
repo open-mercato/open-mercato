@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { describe, it, expect, jest } from '@jest/globals'
+import type { AwilixContainer } from 'awilix'
 import type { RowAccessTerm } from '@open-mercato/shared/lib/access'
 import { accessScopeEffectiveAccessRelationshipLayerSchema } from '../data/validators'
 import type { AccessScopeRelationshipBinding } from '../lib/declarations'
@@ -8,11 +9,13 @@ import type { AccessScopeEntityBindings } from '../lib/registry'
 import { presetToRule, type VisibilityPolicyRules } from '../lib/visibility'
 import {
   buildRecordRelationTerms,
+  createRelationshipExplainerDeps,
   explainRecordShares,
   explainRelationshipLayer,
   relationshipAllows,
   type RelationshipExplainerDeps,
 } from '../services/relationshipExplainer'
+import { createFieldExplainerDeps } from '../services/fieldExplainer'
 
 const TENANT = '10000000-0000-4000-8000-000000000001'
 const USER = '30000000-0000-4000-8000-000000000001'
@@ -226,5 +229,37 @@ describe('checker shares layer', () => {
     })))
     expect(missing).toMatchObject({ record: { found: false, shares: null } })
     expect(loadRecordShares).not.toHaveBeenCalled()
+  })
+})
+
+describe('checker input scope', () => {
+  const ORG_B = '20000000-0000-4000-8000-0000000000b1'
+
+  it('reports broad-grant companies only inside the caller scope', async () => {
+    const layer = parse(await explainRelationshipLayer({
+      tenantId: TENANT,
+      userId: USER,
+      entityId: DEAL,
+      recordId: RECORD,
+      callerOrganizationIds: [ORG_A],
+    }, createDeps({ resolveBroadScope: async (_userId, feature) => (feature === 'customers.deals.view_all' ? [ORG_A, ORG_B] : [ORG_B]) })))
+    expect(layer).toMatchObject({
+      broadGrant: {
+        read: { scope: 'some', organizationIds: [ORG_A] },
+        write: { scope: 'none', organizationIds: [] },
+      },
+      record: { read: true, write: false },
+    })
+  })
+
+  it('reports a record id that is not a uuid as not found without querying', async () => {
+    const getKysely = jest.fn()
+    const em = { fork: () => em, getKysely, getMetadata: () => ({ find: () => undefined }) }
+    const deps = createRelationshipExplainerDeps({ resolve: () => em } as unknown as AwilixContainer)
+    await expect(deps.matchRecord({ table: 'customer_deals', tenantId: TENANT, recordId: 'abc', terms: [] }))
+      .resolves.toEqual({ found: false, organizationId: null, matches: [] })
+    const fieldDeps = createFieldExplainerDeps({ resolve: () => em } as unknown as AwilixContainer)
+    await expect(fieldDeps.loadOrganization(DEAL, 'abc', TENANT)).resolves.toEqual({ found: false, organizationId: null })
+    expect(getKysely).not.toHaveBeenCalled()
   })
 })

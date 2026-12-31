@@ -5,7 +5,16 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { accessScopeFieldPolicyWarningsResponseSchema } from '../../../data/validators'
-import { listFieldPolicyWarnings } from '../../../services/fieldPolicyWarnings'
+import { resolveAccessSubjectPrincipalId } from '../../../lib/principal'
+import { defaultFieldPolicyWarningDeps, listFieldPolicyWarnings } from '../../../services/fieldPolicyWarnings'
+
+type OrganizationScopeRbac = {
+  resolveFeatureOrganizationScope?: (
+    principalId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ organizations: string[] | null }>
+}
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.fields.view'] },
@@ -18,7 +27,19 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: translate('access_scopes.errors.tenantRequired', 'Tenant context is required.') }, { status: 400 })
   }
   const container = await createRequestContainer()
-  return NextResponse.json(await listFieldPolicyWarnings(container, auth.tenantId))
+  const rbac = container.resolve<OrganizationScopeRbac>('rbacService')
+  const callerOrganizationIds = typeof rbac.resolveFeatureOrganizationScope === 'function'
+    ? (await rbac.resolveFeatureOrganizationScope(
+      resolveAccessSubjectPrincipalId({ userId: auth.sub, apiKeyId: auth.isApiKey === true ? (auth.keyId ?? null) : null }),
+      ['access_scopes.fields.view'],
+      { tenantId: auth.tenantId },
+    )).organizations
+    : null
+  if (callerOrganizationIds?.length === 0) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json({ error: translate('api.errors.forbidden', 'Access denied.') }, { status: 403 })
+  }
+  return NextResponse.json(await listFieldPolicyWarnings(container, auth.tenantId, defaultFieldPolicyWarningDeps, callerOrganizationIds))
 }
 
 const errorSchema = z.object({ error: z.string() })
@@ -36,7 +57,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Missing tenant context', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 403, description: 'Missing access_scopes.fields.view', schema: errorSchema },
+        { status: 403, description: 'Missing access_scopes.fields.view, or no company in its scope', schema: errorSchema },
       ],
     },
   },

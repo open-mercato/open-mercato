@@ -1,4 +1,5 @@
 import type { AwilixContainer } from 'awilix'
+import { isGuidShape } from '@open-mercato/shared/lib/crud/ids'
 import type { PrincipalAccessSubject } from '@open-mercato/shared/lib/access'
 import type {
   AccessScopeEffectiveAccessField,
@@ -45,6 +46,7 @@ export function createFieldExplainerDeps(
     bindingsOf: getAccessScopeEntityBindings,
     resolveFieldAccess: (entityId, tenantId, subject) => resolveFieldAccess(container, entityId, tenantId, subject),
     loadOrganization: async (entityId, recordId, tenantId) => {
+      if (!isGuidShape(recordId)) return { found: false, organizationId: null }
       const target = (await loadTargets(container, { entityId, ids: [recordId], tenantId, fields: [] })).get(recordId)
       return target ? { found: true, organizationId: target.organizationId } : { found: false, organizationId: null }
     },

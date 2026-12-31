@@ -1,6 +1,6 @@
 /** @jest-environment node */
 
-import { beforeEach, describe, expect, it, jest } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals'
 import { createOptimisticLockGuardService } from '@open-mercato/shared/lib/crud/optimistic-lock'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import type { EntityManager } from '@mikro-orm/postgresql'
@@ -64,6 +64,8 @@ import { GET as getRecordAssignments } from '../api/record-assignments/route'
 import { GET as getGrants, PUT as putGrant, DELETE as deleteGrant } from '../api/grants/route'
 import { GET as getDimensions, PUT as putDimension, DELETE as deleteDimension } from '../api/dimensions/route'
 import { GET as getFieldPolicies } from '../api/field-policies/route'
+import { GET as getFieldPolicyWarnings } from '../api/field-policies/warnings/route'
+import { registerEventModuleConfigs } from '@open-mercato/shared/modules/events'
 import { ACCESS_SCOPE_FIELD_HOOK_DI_KEY } from '@open-mercato/shared/lib/access'
 import { createAccessScopeFieldHook } from '../services/accessScopeFieldHook'
 import { createFieldPolicyLoader } from '../services/fieldPolicies'
@@ -563,6 +565,54 @@ describe('409 Optimistic Locking on grants and dimensions PUT/DELETE', () => {
     )
     expect(dimDel.status).toBe(409)
 
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('field policy warnings company scope', () => {
+  function warningsContainer(organizations: string[] | null) {
+    const rows = [
+      { id: 'wh-a', name: 'North', organization_id: ORG_A, subscribed_events: ['customers.deal.*'] },
+      { id: 'wh-b', name: 'South', organization_id: ORG_B, subscribed_events: ['customers.deal.*'] },
+      { id: 'wh-t', name: 'Tenant', organization_id: null, subscribed_events: ['customers.deal.*'] },
+    ]
+    const query: Record<string, unknown> = { execute: async () => rows }
+    for (const method of ['selectFrom', 'select', 'where']) query[method] = () => query
+    const em = makeFakeEm({ fieldPolicies: [{ id: 'p-1', tenantId: TENANT_A, entityId: DEAL_ENTITY, field: 'value_amount', deletedAt: null }] })
+    em.getKysely = () => query
+    const resolveFeatureOrganizationScope = jest.fn(async () => ({ subjectId: USER_ALICE, organizations }))
+    return { container: makeContainer({ em, rbacService: { resolveFeatureOrganizationScope } }), resolveFeatureOrganizationScope }
+  }
+
+  const webhookIds = async (response: Response) => ((await response.json()) as { items: Array<{ id: string }> }).items.map((item) => item.id).sort()
+
+  beforeEach(() => {
+    registerEventModuleConfigs([{ moduleId: 'customers', events: [{ id: 'customers.deal.updated', label: 'Deal updated', entity: 'deal', module: 'customers' }] }])
+  })
+
+  afterEach(() => registerEventModuleConfigs([]))
+
+  it('lists only tenant-wide webhooks and webhooks of the caller companies', async () => {
+    const limited = warningsContainer([ORG_A])
+    currentContainer = limited.container
+    expect(await webhookIds(await getFieldPolicyWarnings(new Request('http://localhost/api/access_scopes/field-policies/warnings')))).toEqual(['wh-a', 'wh-t'])
+    expect(limited.resolveFeatureOrganizationScope).toHaveBeenCalledWith(USER_ALICE, ['access_scopes.fields.view'], { tenantId: TENANT_A })
+    currentContainer = warningsContainer(null).container
+    expect(await webhookIds(await getFieldPolicyWarnings(new Request('http://localhost/api/access_scopes/field-policies/warnings')))).toEqual(['wh-a', 'wh-b', 'wh-t'])
+  })
+
+  it('answers 403 when the feature reaches no company', async () => {
+    currentContainer = warningsContainer([]).container
+    expect((await getFieldPolicyWarnings(new Request('http://localhost/api/access_scopes/field-policies/warnings'))).status).toBe(403)
+  })
+})
+
+describe('delete id validation', () => {
+  it('answers 400 to a delete id that is not a uuid', async () => {
+    const commandBus = { execute: jest.fn() }
+    currentContainer = makeContainer({ em: makeFakeEm({}), commandBus })
+    expect((await deleteGrant(new Request('http://localhost/api/access_scopes/grants?id=abc', { method: 'DELETE' }))).status).toBe(400)
+    expect((await deleteDimension(new Request('http://localhost/api/access_scopes/dimensions?id=abc', { method: 'DELETE' }))).status).toBe(400)
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
 })
