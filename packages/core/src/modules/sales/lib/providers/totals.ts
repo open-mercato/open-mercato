@@ -5,6 +5,10 @@ import {
   getShippingProvider,
   normalizeProviderSettings,
 } from './registry'
+import {
+  sanitizeProviderAdjustmentMetadata,
+  sanitizeProviderSettings,
+} from './sanitization'
 import type {
   PaymentMethodContext,
   ProviderAdjustment,
@@ -109,6 +113,7 @@ function normalizeAdjustments(params: {
   currencyCode: string
   defaultKind: SalesAdjustmentDraft['kind']
 }) {
+<<<<<<< HEAD
   return params.adjustments.map<SalesAdjustmentDraft>((adj, index) => ({
     scope: 'order',
     kind: adj.kind ?? params.defaultKind,
@@ -126,6 +131,31 @@ function normalizeAdjustments(params: {
     metadata: adj.metadata ?? null,
     position: 10_000 + index,
   }))
+=======
+  return params.adjustments.map<SalesAdjustmentDraft>((adj, index) => {
+    const amountNet = exactOrZero(adj.amountNetExact, adj.amountNet)
+    const hasGross =
+      (adj.amountGross !== undefined && adj.amountGross !== null) ||
+      (adj.amountGrossExact !== undefined && adj.amountGrossExact !== null)
+    const amountGross = hasGross ? exactOrZero(adj.amountGrossExact, adj.amountGross) : amountNet
+    return {
+      scope: 'order',
+      kind: adj.kind ?? params.defaultKind,
+      code: adj.code ?? params.providerKey,
+      label: adj.label ?? params.providerKey,
+      calculatorKey: params.calculatorKey,
+      promotionId: null,
+      rate: null,
+      amountNet: decimalToNumber(amountNet),
+      amountNetExact: decimalToString(amountNet),
+      amountGross: decimalToNumber(amountGross),
+      amountGrossExact: decimalToString(amountGross),
+      currencyCode: (adj.currencyCode || params.currencyCode || '').toUpperCase() || params.currencyCode,
+      metadata: sanitizeProviderAdjustmentMetadata(params.calculatorKey, adj.metadata),
+      position: 10_000 + index,
+    }
+  })
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
 }
 
 function mergeMetadata(
@@ -171,7 +201,10 @@ function applyProviderResult(
     metadata: current.metadata,
   })
   if (result.metadata) {
-    next.metadata = mergeMetadata(next.metadata, calculatorKey, result.metadata)
+    const sanitizedResultMetadata = sanitizeProviderAdjustmentMetadata(calculatorKey, result.metadata)
+    if (sanitizedResultMetadata) {
+      next.metadata = mergeMetadata(next.metadata, calculatorKey, sanitizedResultMetadata)
+    }
   }
   return next
 }
@@ -213,9 +246,10 @@ export function ensureProviderTotalsCalculator() {
             metadata: working.metadata,
           })
         } else {
-          const rawSettings = extractProviderSettings(shippingMethod)
-          const settings =
+          const rawSettings = sanitizeProviderSettings('shipping', provider.key, extractProviderSettings(shippingMethod))
+          const normalizedSettings =
             normalizeProviderSettings('shipping', provider.key, rawSettings) ?? rawSettings ?? {}
+          const settings = sanitizeProviderSettings('shipping', provider.key, normalizedSettings) ?? {}
           const metrics = computeMetrics(working.lines)
           let result = await provider.calculate({
             method: shippingMethod,
@@ -296,9 +330,10 @@ export function ensureProviderTotalsCalculator() {
           })
         } else {
           runningAdjustments = withoutPrefix(runningAdjustments, PAYMENT_PREFIX)
-          const rawSettings = extractProviderSettings(paymentMethod)
-          const settings =
+          const rawSettings = sanitizeProviderSettings('payment', provider.key, extractProviderSettings(paymentMethod))
+          const normalizedSettings =
             normalizeProviderSettings('payment', provider.key, rawSettings) ?? rawSettings ?? {}
+          const settings = sanitizeProviderSettings('payment', provider.key, normalizedSettings) ?? {}
           let result = await provider.calculate({
             method: paymentMethod,
             settings,

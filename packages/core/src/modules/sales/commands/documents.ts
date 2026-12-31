@@ -1,5 +1,17 @@
 // @ts-nocheck
 
+<<<<<<< HEAD
+=======
+import { calculateDocumentTotalsInCurrency } from '../lib/documentCurrency'
+import {
+  buildPaymentMethodSnapshotFromEntity,
+  buildShippingMethodSnapshotFromEntity,
+  sanitizeDocumentCommandInput,
+  sanitizeMethodSnapshot,
+  sanitizeProviderAdjustmentMetadata,
+} from '../lib/providers/sanitization'
+
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
 import { randomUUID } from "crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
@@ -1432,6 +1444,7 @@ async function applyDocumentUpdate({
     (entity as any).shippingMethodCode =
       input.shippingMethodCode ?? shippingMethod?.code ?? null;
     if (input.shippingMethodSnapshot !== undefined) {
+<<<<<<< HEAD
       (entity as any).shippingMethodSnapshot =
         input.shippingMethodSnapshot ?? null;
     } else {
@@ -1460,7 +1473,14 @@ async function applyDocumentUpdate({
                   )
                 : null,
           }
+=======
+      (entity as any).shippingMethodSnapshot = input.shippingMethodSnapshot
+        ? sanitizeMethodSnapshot("shipping", input.shippingMethodSnapshot)
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
         : null;
+    } else if (input.shippingMethodId !== undefined) {
+      (entity as any).shippingMethodSnapshot =
+        buildShippingMethodSnapshotFromEntity(shippingMethod);
     }
   }
   if (
@@ -1490,6 +1510,7 @@ async function applyDocumentUpdate({
     (entity as any).paymentMethodCode =
       input.paymentMethodCode ?? paymentMethod?.code ?? null;
     if (input.paymentMethodSnapshot !== undefined) {
+<<<<<<< HEAD
       (entity as any).paymentMethodSnapshot =
         input.paymentMethodSnapshot ?? null;
     } else {
@@ -1513,7 +1534,14 @@ async function applyDocumentUpdate({
                   )
                 : null,
           }
+=======
+      (entity as any).paymentMethodSnapshot = input.paymentMethodSnapshot
+        ? sanitizeMethodSnapshot("payment", input.paymentMethodSnapshot)
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
         : null;
+    } else if (input.paymentMethodId !== undefined) {
+      (entity as any).paymentMethodSnapshot =
+        buildPaymentMethodSnapshotFromEntity(paymentMethod);
     }
   }
 
@@ -1730,13 +1758,13 @@ async function loadQuoteSnapshot(
       paymentMethodCode: quote.paymentMethodCode ?? null,
       channelId: quote.channelId ?? null,
       shippingMethodSnapshot: quote.shippingMethodSnapshot
-        ? cloneJson(quote.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", quote.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: quote.deliveryWindowSnapshot
         ? cloneJson(quote.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: quote.paymentMethodSnapshot
-        ? cloneJson(quote.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", quote.paymentMethodSnapshot)
         : null,
       metadata: quote.metadata ? cloneJson(quote.metadata) : null,
       customFieldSetId: quote.customFieldSetId ?? null,
@@ -1805,7 +1833,9 @@ async function loadQuoteSnapshot(
       amountNet: adj.amountNet,
       amountGross: adj.amountGross,
       currencyCode: adj.currencyCode ?? null,
-      metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+      metadata: adj.metadata
+        ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+        : null,
       position: adj.position,
       quoteLineId:
         typeof adj.quoteLine === "string"
@@ -2026,13 +2056,13 @@ async function loadOrderSnapshot(
       comments: order.comments ?? null,
       internalNotes: order.internalNotes ?? null,
       shippingMethodSnapshot: order.shippingMethodSnapshot
-        ? cloneJson(order.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", order.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: order.deliveryWindowSnapshot
         ? cloneJson(order.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: order.paymentMethodSnapshot
-        ? cloneJson(order.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", order.paymentMethodSnapshot)
         : null,
       metadata: order.metadata ? cloneJson(order.metadata) : null,
       customFieldSetId: order.customFieldSetId ?? null,
@@ -2111,7 +2141,9 @@ async function loadOrderSnapshot(
       amountNet: adj.amountNet,
       amountGross: adj.amountGross,
       currencyCode: adj.currencyCode ?? null,
-      metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+      metadata: adj.metadata
+        ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+        : null,
       position: adj.position,
       orderLineId:
         typeof adj.orderLine === "string"
@@ -2851,52 +2883,51 @@ function normalizeShippingMethodContext(
   code?: string | null,
   currencyCode?: string,
 ): ShippingMethodContext | null {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const metadata = (snapshot as Record<string, unknown>).metadata;
-  const providerSettings =
-    (snapshot as Record<string, unknown>).providerSettings ??
-    (metadata && typeof metadata === "object"
-      ? ((metadata as Record<string, unknown>).providerSettings ?? null)
-      : null);
+  const sanitized = sanitizeMethodSnapshot("shipping", snapshot);
+  if (!sanitized) return null;
+  const providerSettings = sanitized.providerSettings ?? null;
   return {
-    id:
-      ((snapshot as Record<string, unknown>).id as string | undefined) ??
-      id ??
-      null,
-    code:
-      typeof (snapshot as Record<string, unknown>).code === "string"
-        ? ((snapshot as Record<string, unknown>).code as string)
-        : (code ?? null),
-    name:
-      typeof (snapshot as Record<string, unknown>).name === "string"
-        ? ((snapshot as Record<string, unknown>).name as string)
-        : null,
+    id: (sanitized.id as string | undefined) ?? id ?? null,
+    code: typeof sanitized.code === "string" ? sanitized.code : (code ?? null),
+    name: typeof sanitized.name === "string" ? sanitized.name : null,
     providerKey:
-      typeof (snapshot as Record<string, unknown>).providerKey === "string"
-        ? ((snapshot as Record<string, unknown>).providerKey as string)
-        : null,
+      typeof sanitized.providerKey === "string" ? sanitized.providerKey : null,
     currencyCode:
-      typeof (snapshot as Record<string, unknown>).currencyCode === "string"
-        ? ((snapshot as Record<string, unknown>).currencyCode as string)
+      typeof sanitized.currencyCode === "string"
+        ? sanitized.currencyCode
         : (currencyCode ?? null),
     baseRateNet: toNumeric(
-      ((snapshot as Record<string, unknown>).baseRateNet ??
-        (snapshot as Record<string, unknown>).base_rate_net) as
+      (sanitized.baseRateNet ?? sanitized.base_rate_net) as
         | string
         | number
         | null,
     ),
     baseRateGross: toNumeric(
-      ((snapshot as Record<string, unknown>).baseRateGross ??
-        (snapshot as Record<string, unknown>).base_rate_gross) as
+      (sanitized.baseRateGross ?? sanitized.base_rate_gross) as
         | string
         | number
         | null,
     ),
+<<<<<<< HEAD
     metadata:
       metadata && typeof metadata === "object"
         ? cloneJson(metadata as Record<string, unknown>)
         : null,
+=======
+    baseRateNetExact: toNumericString(
+      (sanitized.baseRateNet ?? sanitized.base_rate_net) as
+        | string
+        | number
+        | null,
+    ),
+    baseRateGrossExact: toNumericString(
+      (sanitized.baseRateGross ?? sanitized.base_rate_gross) as
+        | string
+        | number
+        | null,
+    ),
+    metadata: null,
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     providerSettings:
       providerSettings && typeof providerSettings === "object"
         ? cloneJson(providerSettings as Record<string, unknown>)
@@ -2909,38 +2940,17 @@ function normalizePaymentMethodContext(
   id?: string | null,
   code?: string | null,
 ): PaymentMethodContext | null {
-  if (!snapshot || typeof snapshot !== "object") return null;
-  const metadata = (snapshot as Record<string, unknown>).metadata;
-  const providerSettings =
-    (snapshot as Record<string, unknown>).providerSettings ??
-    (metadata && typeof metadata === "object"
-      ? ((metadata as Record<string, unknown>).providerSettings ?? null)
-      : null);
+  const sanitized = sanitizeMethodSnapshot("payment", snapshot);
+  if (!sanitized) return null;
+  const providerSettings = sanitized.providerSettings ?? null;
   return {
-    id:
-      ((snapshot as Record<string, unknown>).id as string | undefined) ??
-      id ??
-      null,
-    code:
-      typeof (snapshot as Record<string, unknown>).code === "string"
-        ? ((snapshot as Record<string, unknown>).code as string)
-        : (code ?? null),
-    name:
-      typeof (snapshot as Record<string, unknown>).name === "string"
-        ? ((snapshot as Record<string, unknown>).name as string)
-        : null,
+    id: (sanitized.id as string | undefined) ?? id ?? null,
+    code: typeof sanitized.code === "string" ? sanitized.code : (code ?? null),
+    name: typeof sanitized.name === "string" ? sanitized.name : null,
     providerKey:
-      typeof (snapshot as Record<string, unknown>).providerKey === "string"
-        ? ((snapshot as Record<string, unknown>).providerKey as string)
-        : null,
-    terms:
-      typeof (snapshot as Record<string, unknown>).terms === "string"
-        ? ((snapshot as Record<string, unknown>).terms as string)
-        : null,
-    metadata:
-      metadata && typeof metadata === "object"
-        ? cloneJson(metadata as Record<string, unknown>)
-        : null,
+      typeof sanitized.providerKey === "string" ? sanitized.providerKey : null,
+    terms: typeof sanitized.terms === "string" ? sanitized.terms : null,
+    metadata: null,
     providerSettings:
       providerSettings && typeof providerSettings === "object"
         ? cloneJson(providerSettings as Record<string, unknown>)
@@ -3014,7 +3024,9 @@ function mapOrderAdjustmentToDraft(
     amountNet: toNumeric(adjustment.amountNet),
     amountGross: toNumeric(adjustment.amountGross),
     currencyCode: adjustment.currencyCode ?? null,
-    metadata: adjustment.metadata ? cloneJson(adjustment.metadata) : null,
+    metadata: adjustment.metadata
+      ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+      : null,
     position: adjustment.position ?? 0,
   };
 }
@@ -3034,7 +3046,9 @@ function mapQuoteAdjustmentToDraft(
     amountNet: toNumeric(adjustment.amountNet),
     amountGross: toNumeric(adjustment.amountGross),
     currencyCode: adjustment.currencyCode ?? null,
-    metadata: adjustment.metadata ? cloneJson(adjustment.metadata) : null,
+    metadata: adjustment.metadata
+      ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+      : null,
     position: adjustment.position ?? 0,
   };
 }
@@ -3231,7 +3245,9 @@ function convertAdjustmentResultToEntityInput(
   document: { organizationId: string; tenantId: string },
   index: number,
 ) {
-  const metadata = adjustment.metadata ? cloneJson(adjustment.metadata) : null;
+  const metadata = adjustment.metadata
+    ? sanitizeProviderAdjustmentMetadata(adjustment.calculatorKey ?? null, cloneJson(adjustment.metadata))
+    : null;
   const resolvedPosition =
     sourceAdjustment?.position ??
     (adjustment.position !== null && adjustment.position !== undefined
@@ -4003,13 +4019,13 @@ function applyQuoteSnapshot(
   quote.paymentMethodId = snapshot.paymentMethodId ?? null;
   quote.paymentMethodCode = snapshot.paymentMethodCode ?? null;
   quote.shippingMethodSnapshot = snapshot.shippingMethodSnapshot
-    ? cloneJson(snapshot.shippingMethodSnapshot)
+    ? sanitizeMethodSnapshot("shipping", snapshot.shippingMethodSnapshot)
     : null;
   quote.deliveryWindowSnapshot = snapshot.deliveryWindowSnapshot
     ? cloneJson(snapshot.deliveryWindowSnapshot)
     : null;
   quote.paymentMethodSnapshot = snapshot.paymentMethodSnapshot
-    ? cloneJson(snapshot.paymentMethodSnapshot)
+    ? sanitizeMethodSnapshot("payment", snapshot.paymentMethodSnapshot)
     : null;
   quote.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
   quote.channelId = snapshot.channelId ?? null;
@@ -4072,13 +4088,13 @@ function applyOrderSnapshot(
   order.comments = snapshot.comments ?? null;
   order.internalNotes = snapshot.internalNotes ?? null;
   order.shippingMethodSnapshot = snapshot.shippingMethodSnapshot
-    ? cloneJson(snapshot.shippingMethodSnapshot)
+    ? sanitizeMethodSnapshot("shipping", snapshot.shippingMethodSnapshot)
     : null;
   order.deliveryWindowSnapshot = snapshot.deliveryWindowSnapshot
     ? cloneJson(snapshot.deliveryWindowSnapshot)
     : null;
   order.paymentMethodSnapshot = snapshot.paymentMethodSnapshot
-    ? cloneJson(snapshot.paymentMethodSnapshot)
+    ? sanitizeMethodSnapshot("payment", snapshot.paymentMethodSnapshot)
     : null;
   order.metadata = snapshot.metadata ? cloneJson(snapshot.metadata) : null;
   order.customFieldSetId = snapshot.customFieldSetId ?? null;
@@ -4209,13 +4225,13 @@ async function restoreQuoteGraph(
       paymentMethodId: snapshot.quote.paymentMethodId ?? null,
       paymentMethodCode: snapshot.quote.paymentMethodCode ?? null,
       shippingMethodSnapshot: snapshot.quote.shippingMethodSnapshot
-        ? cloneJson(snapshot.quote.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", snapshot.quote.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: snapshot.quote.deliveryWindowSnapshot
         ? cloneJson(snapshot.quote.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: snapshot.quote.paymentMethodSnapshot
-        ? cloneJson(snapshot.quote.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", snapshot.quote.paymentMethodSnapshot)
         : null,
       metadata: snapshot.quote.metadata
         ? cloneJson(snapshot.quote.metadata)
@@ -4749,13 +4765,13 @@ async function restoreOrderGraph(
       comments: snapshot.order.comments ?? null,
       internalNotes: snapshot.order.internalNotes ?? null,
       shippingMethodSnapshot: snapshot.order.shippingMethodSnapshot
-        ? cloneJson(snapshot.order.shippingMethodSnapshot)
+        ? sanitizeMethodSnapshot("shipping", snapshot.order.shippingMethodSnapshot)
         : null,
       deliveryWindowSnapshot: snapshot.order.deliveryWindowSnapshot
         ? cloneJson(snapshot.order.deliveryWindowSnapshot)
         : null,
       paymentMethodSnapshot: snapshot.order.paymentMethodSnapshot
-        ? cloneJson(snapshot.order.paymentMethodSnapshot)
+        ? sanitizeMethodSnapshot("payment", snapshot.order.paymentMethodSnapshot)
         : null,
       metadata: snapshot.order.metadata
         ? cloneJson(snapshot.order.metadata)
@@ -5099,33 +5115,8 @@ const createQuoteCommand: CommandHandler<
       paymentMethodCode:
         parsed.paymentMethodCode ?? paymentMethod?.code ?? null,
       shippingMethodSnapshot: parsed.shippingMethodSnapshot
-        ? cloneJson(parsed.shippingMethodSnapshot)
-        : shippingMethod
-          ? {
-              id: shippingMethod.id,
-              code: shippingMethod.code,
-              name: shippingMethod.name,
-              description: shippingMethod.description ?? null,
-              carrierCode: shippingMethod.carrierCode ?? null,
-              providerKey: shippingMethod.providerKey ?? null,
-              serviceLevel: shippingMethod.serviceLevel ?? null,
-              estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-              baseRateNet: shippingMethod.baseRateNet,
-              baseRateGross: shippingMethod.baseRateGross,
-              currencyCode: shippingMethod.currencyCode ?? null,
-              metadata: shippingMethod.metadata
-                ? cloneJson(shippingMethod.metadata)
-                : null,
-              providerSettings:
-                shippingMethod.metadata &&
-                typeof shippingMethod.metadata === "object"
-                  ? cloneJson(
-                      (shippingMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("shipping", parsed.shippingMethodSnapshot)
+        : buildShippingMethodSnapshotFromEntity(shippingMethod),
       deliveryWindowSnapshot: parsed.deliveryWindowSnapshot
         ? cloneJson(parsed.deliveryWindowSnapshot)
         : deliveryWindow
@@ -5140,28 +5131,8 @@ const createQuoteCommand: CommandHandler<
             }
           : null,
       paymentMethodSnapshot: parsed.paymentMethodSnapshot
-        ? cloneJson(parsed.paymentMethodSnapshot)
-        : paymentMethod
-          ? {
-              id: paymentMethod.id,
-              code: paymentMethod.code,
-              name: paymentMethod.name,
-              description: paymentMethod.description ?? null,
-              providerKey: paymentMethod.providerKey ?? null,
-              terms: paymentMethod.terms ?? null,
-              metadata: paymentMethod.metadata
-                ? cloneJson(paymentMethod.metadata)
-                : null,
-              providerSettings:
-                paymentMethod.metadata &&
-                typeof paymentMethod.metadata === "object"
-                  ? cloneJson(
-                      (paymentMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("payment", parsed.paymentMethodSnapshot)
+        : buildPaymentMethodSnapshotFromEntity(paymentMethod),
       metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       channelId: parsed.channelId ?? null,
       customFieldSetId: parsed.customFieldSetId ?? null,
@@ -5369,7 +5340,14 @@ const createQuoteCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadQuoteSnapshot(em, result.quoteId);
   },
+<<<<<<< HEAD
   buildLog: async ({ result, snapshots }) => {
+=======
+  captureAfter: async (_input, result, ctx) =>
+    result.duplicate ? null : captureLockedQuoteGraphAfter(ctx, result, result.quoteId, result.recurrence ?? null),
+  buildLog: async ({ input, result, snapshots }) => {
+    if (result?.duplicate) return { skipLog: true };
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -5380,6 +5358,7 @@ const createQuoteCommand: CommandHandler<
       tenantId: after.quote.tenantId,
       organizationId: after.quote.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       payload: {
         undo: {
           after,
@@ -5769,6 +5748,7 @@ const updateQuoteCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       changes: Object.keys(changes).length ? changes : null,
       payload: {
         undo: {
@@ -6073,6 +6053,7 @@ const updateOrderCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       changes: Object.keys(changes).length ? changes : null,
       payload: {
         undo: {
@@ -6186,33 +6167,8 @@ const createOrderCommand: CommandHandler<
       comments: parsed.comments ?? null,
       internalNotes: parsed.internalNotes ?? null,
       shippingMethodSnapshot: parsed.shippingMethodSnapshot
-        ? cloneJson(parsed.shippingMethodSnapshot)
-        : shippingMethod
-          ? {
-              id: shippingMethod.id,
-              code: shippingMethod.code,
-              name: shippingMethod.name,
-              description: shippingMethod.description ?? null,
-              carrierCode: shippingMethod.carrierCode ?? null,
-              providerKey: shippingMethod.providerKey ?? null,
-              serviceLevel: shippingMethod.serviceLevel ?? null,
-              estimatedTransitDays: shippingMethod.estimatedTransitDays ?? null,
-              baseRateNet: shippingMethod.baseRateNet,
-              baseRateGross: shippingMethod.baseRateGross,
-              currencyCode: shippingMethod.currencyCode ?? null,
-              metadata: shippingMethod.metadata
-                ? cloneJson(shippingMethod.metadata)
-                : null,
-              providerSettings:
-                shippingMethod.metadata &&
-                typeof shippingMethod.metadata === "object"
-                  ? cloneJson(
-                      (shippingMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("shipping", parsed.shippingMethodSnapshot)
+        : buildShippingMethodSnapshotFromEntity(shippingMethod),
       deliveryWindowSnapshot: parsed.deliveryWindowSnapshot
         ? cloneJson(parsed.deliveryWindowSnapshot)
         : deliveryWindow
@@ -6227,28 +6183,8 @@ const createOrderCommand: CommandHandler<
             }
           : null,
       paymentMethodSnapshot: parsed.paymentMethodSnapshot
-        ? cloneJson(parsed.paymentMethodSnapshot)
-        : paymentMethod
-          ? {
-              id: paymentMethod.id,
-              code: paymentMethod.code,
-              name: paymentMethod.name,
-              description: paymentMethod.description ?? null,
-              providerKey: paymentMethod.providerKey ?? null,
-              terms: paymentMethod.terms ?? null,
-              metadata: paymentMethod.metadata
-                ? cloneJson(paymentMethod.metadata)
-                : null,
-              providerSettings:
-                paymentMethod.metadata &&
-                typeof paymentMethod.metadata === "object"
-                  ? cloneJson(
-                      (paymentMethod.metadata as Record<string, unknown>)
-                        .providerSettings ?? null,
-                    )
-                  : null,
-            }
-          : null,
+        ? sanitizeMethodSnapshot("payment", parsed.paymentMethodSnapshot)
+        : buildPaymentMethodSnapshotFromEntity(paymentMethod),
       metadata: parsed.metadata ? cloneJson(parsed.metadata) : null,
       customFieldSetId: parsed.customFieldSetId ?? null,
       subtotalNetAmount: "0",
@@ -6474,11 +6410,18 @@ const createOrderCommand: CommandHandler<
         : {}),
     };
   },
+<<<<<<< HEAD
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadOrderSnapshot(em, result.orderId);
   },
   buildLog: async ({ result, snapshots }) => {
+=======
+  captureAfter: async (_input, result, ctx) =>
+    result.duplicate ? null : captureLockedOrderGraphAfter(ctx, result, result.orderId, result.recurrence ?? null),
+  buildLog: async ({ input, result, snapshots }) => {
+    if (result?.duplicate) return { skipLog: true };
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -6489,6 +6432,7 @@ const createOrderCommand: CommandHandler<
       tenantId: after.order.tenantId,
       organizationId: after.order.organizationId,
       snapshotAfter: after,
+      redoInput: sanitizeDocumentCommandInput(input),
       payload: {
         undo: {
           after,
@@ -6873,13 +6817,13 @@ const convertQuoteToOrderCommand: CommandHandler<
         comments: snapshot.quote.comments ?? null,
         internalNotes: null,
         shippingMethodSnapshot: snapshot.quote.shippingMethodSnapshot
-          ? cloneJson(snapshot.quote.shippingMethodSnapshot)
+          ? sanitizeMethodSnapshot("shipping", snapshot.quote.shippingMethodSnapshot)
           : null,
         deliveryWindowSnapshot: snapshot.quote.deliveryWindowSnapshot
           ? cloneJson(snapshot.quote.deliveryWindowSnapshot)
           : null,
         paymentMethodSnapshot: snapshot.quote.paymentMethodSnapshot
-          ? cloneJson(snapshot.quote.paymentMethodSnapshot)
+          ? sanitizeMethodSnapshot("payment", snapshot.quote.paymentMethodSnapshot)
           : null,
         metadata: snapshot.quote.metadata
           ? cloneJson(snapshot.quote.metadata)
@@ -6982,7 +6926,9 @@ const convertQuoteToOrderCommand: CommandHandler<
           amountNet: adj.amountNet,
           amountGross: adj.amountGross,
           currencyCode: adj.currencyCode ?? null,
-          metadata: adj.metadata ? cloneJson(adj.metadata) : null,
+          metadata: adj.metadata
+            ? sanitizeProviderAdjustmentMetadata(adj.calculatorKey ?? null, cloneJson(adj.metadata))
+            : null,
           position: adj.position ?? index,
           createdAt: new Date(),
           updatedAt: new Date(),
@@ -8459,6 +8405,7 @@ const orderAdjustmentUpsertCommand: CommandHandler<
     const parsed = orderAdjustmentUpsertSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
+<<<<<<< HEAD
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const order = await findOneWithDecryption(em, SalesOrder, {
       id: parsed.orderId,
@@ -8471,6 +8418,136 @@ const orderAdjustmentUpsertCommand: CommandHandler<
     if (parsed.scope === "line") {
       throw new CrudHttpError(400, {
         error: "Line-scoped adjustments are not supported yet.",
+=======
+    return writeLockedOrderGraph(input, ctx, parsed.orderId, "Sales order not found", async (em, order) => {
+      await assertOrderRecurrenceUnlocked(em, order);
+      if (isExternalAmountsMode(order.totalsMode ?? "computed")) await refuseOnExternalOrder();
+      if (parsed.scope === "line") {
+        throw new CrudHttpError(400, {
+          error: "Line-scoped adjustments are not supported yet.",
+        });
+      }
+
+      const [existingLines, existingAdjustments] = await Promise.all([
+        em.find(SalesOrderLine, { order }, { orderBy: { lineNumber: "asc" } }),
+        em.find(
+          SalesOrderAdjustment,
+          { order },
+          { orderBy: { position: "asc" } },
+        ),
+      ]);
+      const lineSnapshots = existingLines.map(mapOrderLineEntityToSnapshot);
+      const adjustmentDrafts = existingAdjustments.map(mapOrderAdjustmentToDraft);
+      const existingSnapshot = parsed.id
+        ? (adjustmentDrafts.find((adj) => adj.id === parsed.id) ?? null)
+        : null;
+      const adjustmentId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
+      const calculatorKey =
+        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+      let metadata = sanitizeProviderAdjustmentMetadata(
+        calculatorKey,
+        typeof parsed.metadata === "object" && parsed.metadata
+          ? cloneJson(parsed.metadata)
+          : existingSnapshot?.metadata
+            ? cloneJson(existingSnapshot.metadata)
+            : null,
+      );
+      if (
+        parsed.id &&
+        calculatorKey &&
+        (calculatorKey.startsWith("shipping-provider:") ||
+          calculatorKey.startsWith("payment-provider:"))
+      ) {
+        metadata = { ...(metadata ?? {}), manualOverride: true };
+      }
+      let nextAdjustments = parsed.id
+        ? adjustmentDrafts.map((adj) =>
+            adj.id === parsed.id
+              ? {
+                  ...adj,
+                  id: adjustmentId,
+                  scope: parsed.scope ?? adj.scope ?? "order",
+                  kind: parsed.kind ?? adj.kind ?? "custom",
+                  code: parsed.code ?? adj.code ?? null,
+                  label: parsed.label ?? adj.label ?? null,
+                  calculatorKey:
+                    parsed.calculatorKey ?? adj.calculatorKey ?? null,
+                  promotionId: parsed.promotionId ?? adj.promotionId ?? null,
+                  rate: parsed.rate ?? adj.rate ?? null,
+                  amountNet: parsed.amountNet ?? adj.amountNet ?? null,
+                  amountNetExact:
+                    parsed.amountNet !== undefined && parsed.amountNet !== null
+                      ? parsed.amountNetExact
+                      : (adj.amountNetExact ?? null),
+                  amountGross: parsed.amountGross ?? adj.amountGross ?? null,
+                  amountGrossExact:
+                    parsed.amountGross !== undefined && parsed.amountGross !== null
+                      ? parsed.amountGrossExact
+                      : (adj.amountGrossExact ?? null),
+                  currencyCode:
+                    parsed.currencyCode ?? adj.currencyCode ?? order.currencyCode,
+                  metadata,
+                  customFields:
+                    parsed.customFields !== undefined
+                      ? parsed.customFields
+                      : ((adj as any).customFields ?? null),
+                  position:
+                    parsed.position ?? adj.position ?? adjustmentDrafts.length,
+                }
+              : adj,
+          )
+        : [
+            ...adjustmentDrafts,
+            {
+              id: adjustmentId,
+              scope: parsed.scope ?? "order",
+              kind: parsed.kind ?? "custom",
+              code: parsed.code ?? null,
+              label: parsed.label ?? null,
+              calculatorKey: parsed.calculatorKey ?? null,
+              promotionId: parsed.promotionId ?? null,
+              rate: parsed.rate ?? null,
+              amountNet: parsed.amountNet ?? null,
+              amountNetExact: parsed.amountNetExact ?? null,
+              amountGross: parsed.amountGross ?? null,
+              amountGrossExact: parsed.amountGrossExact ?? null,
+              currencyCode: parsed.currencyCode ?? order.currencyCode,
+              metadata,
+              customFields: parsed.customFields ?? null,
+              position: parsed.position ?? adjustmentDrafts.length,
+            },
+          ];
+
+      nextAdjustments = nextAdjustments
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+        .map((adj, index) => ({ ...adj, position: adj.position ?? index }));
+
+      const sourceLines = lineSnapshots.map((line, index) => ({
+        ...line,
+        statusEntryId: (line as any).statusEntryId ?? null,
+        catalogSnapshot: (line as any).catalogSnapshot ?? null,
+        promotionSnapshot: (line as any).promotionSnapshot ?? null,
+        organizationId: order.organizationId,
+        tenantId: order.tenantId,
+        orderId: order.id,
+        lineNumber: line.lineNumber ?? index + 1,
+      }));
+      const calcLines = sourceLines.map((line, index) =>
+        createLineSnapshotFromInput(line, line.lineNumber ?? index + 1),
+      );
+      const salesCalculationService =
+        ctx.container.resolve<SalesCalculationService>("salesCalculationService");
+      const calculationContext = buildCalculationContext({
+        tenantId: order.tenantId,
+        organizationId: order.organizationId,
+        currencyCode: order.currencyCode,
+        shippingSnapshot: order.shippingMethodSnapshot,
+        paymentSnapshot: order.paymentMethodSnapshot,
+        shippingMethodId: order.shippingMethodId ?? null,
+        paymentMethodId: order.paymentMethodId ?? null,
+        shippingMethodCode: order.shippingMethodCode ?? null,
+        paymentMethodCode: order.paymentMethodCode ?? null,
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
       });
     }
 
@@ -8698,8 +8775,15 @@ const orderAdjustmentUpsertCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadOrderSnapshot(em, result.orderId);
   },
+<<<<<<< HEAD
   buildLog: async ({ snapshots, result }) => {
     const before = snapshots.before as OrderGraphSnapshot | undefined;
+=======
+  captureAfter: async (_input, result, ctx) =>
+    captureLockedOrderGraphAfter(ctx, result, result.orderId),
+  buildLog: async ({ input, snapshots, result }) => {
+    const before = resolveLockedOrderGraphBefore(result, snapshots.before);
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     const after = snapshots.after as OrderGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -8714,9 +8798,13 @@ const orderAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.order.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+<<<<<<< HEAD
       payload: {
         undo: { before, after } satisfies OrderUndoPayload,
       },
+=======
+      redoInput: sanitizeDocumentCommandInput(input),
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     };
   },
   undo: async ({ logEntry, ctx }) => {
@@ -8912,6 +9000,7 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
     const parsed = quoteAdjustmentUpsertSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
+<<<<<<< HEAD
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const quote = await findOneWithDecryption(em, SalesQuote, {
       id: parsed.quoteId,
@@ -8924,6 +9013,134 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
     if (parsed.scope === "line") {
       throw new CrudHttpError(400, {
         error: "Line-scoped adjustments are not supported yet.",
+=======
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+      if (parsed.scope === "line") {
+        throw new CrudHttpError(400, {
+          error: "Line-scoped adjustments are not supported yet.",
+        });
+      }
+
+      const [existingLines, existingAdjustments] = await Promise.all([
+        em.find(SalesQuoteLine, { quote }, { orderBy: { lineNumber: "asc" } }),
+        em.find(
+          SalesQuoteAdjustment,
+          { quote },
+          { orderBy: { position: "asc" } },
+        ),
+      ]);
+      const lineSnapshots = existingLines.map(mapQuoteLineEntityToSnapshot);
+      const adjustmentDrafts = existingAdjustments.map(mapQuoteAdjustmentToDraft);
+      const existingSnapshot = parsed.id
+        ? (adjustmentDrafts.find((adj) => adj.id === parsed.id) ?? null)
+        : null;
+      const adjustmentId = parsed.id ?? existingSnapshot?.id ?? randomUUID();
+      const calculatorKey =
+        parsed.calculatorKey ?? existingSnapshot?.calculatorKey ?? null;
+      let metadata = sanitizeProviderAdjustmentMetadata(
+        calculatorKey,
+        typeof parsed.metadata === "object" && parsed.metadata
+          ? cloneJson(parsed.metadata)
+          : existingSnapshot?.metadata
+            ? cloneJson(existingSnapshot.metadata)
+            : null,
+      );
+      if (
+        parsed.id &&
+        calculatorKey &&
+        (calculatorKey.startsWith("shipping-provider:") ||
+          calculatorKey.startsWith("payment-provider:"))
+      ) {
+        metadata = { ...(metadata ?? {}), manualOverride: true };
+      }
+      let nextAdjustments = parsed.id
+        ? adjustmentDrafts.map((adj) =>
+            adj.id === parsed.id
+              ? {
+                  ...adj,
+                  id: adjustmentId,
+                  scope: parsed.scope ?? adj.scope ?? "order",
+                  kind: parsed.kind ?? adj.kind ?? "custom",
+                  code: parsed.code ?? adj.code ?? null,
+                  label: parsed.label ?? adj.label ?? null,
+                  calculatorKey:
+                    parsed.calculatorKey ?? adj.calculatorKey ?? null,
+                  promotionId: parsed.promotionId ?? adj.promotionId ?? null,
+                  rate: parsed.rate ?? adj.rate ?? null,
+                  amountNet: parsed.amountNet ?? adj.amountNet ?? null,
+                  amountNetExact:
+                    parsed.amountNet !== undefined && parsed.amountNet !== null
+                      ? parsed.amountNetExact
+                      : (adj.amountNetExact ?? null),
+                  amountGross: parsed.amountGross ?? adj.amountGross ?? null,
+                  amountGrossExact:
+                    parsed.amountGross !== undefined && parsed.amountGross !== null
+                      ? parsed.amountGrossExact
+                      : (adj.amountGrossExact ?? null),
+                  currencyCode:
+                    parsed.currencyCode ?? adj.currencyCode ?? quote.currencyCode,
+                  metadata,
+                  customFields:
+                    parsed.customFields !== undefined
+                      ? parsed.customFields
+                      : ((adj as any).customFields ?? null),
+                  position:
+                    parsed.position ?? adj.position ?? adjustmentDrafts.length,
+                }
+              : adj,
+          )
+        : [
+            ...adjustmentDrafts,
+            {
+              id: adjustmentId,
+              scope: parsed.scope ?? "order",
+              kind: parsed.kind ?? "custom",
+              code: parsed.code ?? null,
+              label: parsed.label ?? null,
+              calculatorKey: parsed.calculatorKey ?? null,
+              promotionId: parsed.promotionId ?? null,
+              rate: parsed.rate ?? null,
+              amountNet: parsed.amountNet ?? null,
+              amountNetExact: parsed.amountNetExact ?? null,
+              amountGross: parsed.amountGross ?? null,
+              amountGrossExact: parsed.amountGrossExact ?? null,
+              currencyCode: parsed.currencyCode ?? quote.currencyCode,
+              metadata,
+              customFields: parsed.customFields ?? null,
+              position: parsed.position ?? adjustmentDrafts.length,
+            },
+          ];
+
+      nextAdjustments = nextAdjustments
+        .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
+        .map((adj, index) => ({ ...adj, position: adj.position ?? index }));
+
+      const sourceLines = lineSnapshots.map((line, index) => ({
+        ...line,
+        statusEntryId: (line as any).statusEntryId ?? null,
+        catalogSnapshot: (line as any).catalogSnapshot ?? null,
+        promotionSnapshot: (line as any).promotionSnapshot ?? null,
+        organizationId: quote.organizationId,
+        tenantId: quote.tenantId,
+        quoteId: quote.id,
+        lineNumber: line.lineNumber ?? index + 1,
+      }));
+      const calcLines = sourceLines.map((line, index) =>
+        createLineSnapshotFromInput(line, line.lineNumber ?? index + 1),
+      );
+      const salesCalculationService =
+        ctx.container.resolve<SalesCalculationService>("salesCalculationService");
+      const calculationContext = buildCalculationContext({
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        currencyCode: quote.currencyCode,
+        shippingSnapshot: quote.shippingMethodSnapshot,
+        paymentSnapshot: quote.paymentMethodSnapshot,
+        shippingMethodId: quote.shippingMethodId ?? null,
+        paymentMethodId: quote.paymentMethodId ?? null,
+        shippingMethodCode: quote.shippingMethodCode ?? null,
+        paymentMethodCode: quote.paymentMethodCode ?? null,
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
       });
     }
 
@@ -9149,8 +9366,15 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadQuoteSnapshot(em, result.quoteId);
   },
+<<<<<<< HEAD
   buildLog: async ({ snapshots, result }) => {
     const before = snapshots.before as QuoteGraphSnapshot | undefined;
+=======
+  captureAfter: async (_input, result, ctx) =>
+    captureLockedQuoteGraphAfter(ctx, result, result.quoteId),
+  buildLog: async ({ input, snapshots, result }) => {
+    const before = resolveLockedQuoteGraphBefore(result, snapshots.before);
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     const after = snapshots.after as QuoteGraphSnapshot | undefined;
     if (!after) return null;
     const { translate } = await resolveTranslations();
@@ -9165,9 +9389,13 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
       organizationId: after.quote.organizationId,
       snapshotBefore: before ?? null,
       snapshotAfter: after,
+<<<<<<< HEAD
       payload: {
         undo: { before, after } satisfies QuoteUndoPayload,
       },
+=======
+      redoInput: sanitizeDocumentCommandInput(input),
+>>>>>>> 0ff7f66c8e (fix(sales): strip payment and shipping provider secrets from snapshots and audit logs (#13924) (#14248))
     };
   },
   undo: async ({ logEntry, ctx }) => {
