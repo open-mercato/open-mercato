@@ -4,7 +4,10 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import {
+  resolveFeatureScopedOrganizationIds,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
@@ -561,6 +564,7 @@ async function loadStageLaneDefinitions(
   pipelineIds: string[],
   decryptionScope: { tenantId: string; organizationId: string | undefined },
 ): Promise<StageLaneDefinition[]> {
+  if (scope.organizationIds?.length === 0) return []
   const orgFilter = scope.organizationIds ? { organizationId: { $in: scope.organizationIds } } : {}
   const pipelineWhere = {
     tenantId: scope.tenantId,
@@ -616,22 +620,78 @@ async function loadStageLaneDefinitions(
   return definitions
 }
 
-async function userHasPipelinesView(
+type PipelinesViewScope =
+  | { allowed: false }
+  | { allowed: true; organizationIds: string[] | undefined }
+
+async function resolvePipelinesViewScope(
   container: AwilixContainer,
+  em: EntityManager,
   userId: string | undefined,
-  scope: { tenantId: string; organizationId: string | null },
-): Promise<boolean> {
-  if (!userId) return false
+  tenantId: string,
+  orgScopeIds: string[] | null,
+): Promise<PipelinesViewScope> {
+  if (!userId) return { allowed: false }
   try {
     const rbac = container.resolve<RbacService>('rbacService')
-    return await rbac.userHasAllFeatures(userId, [PIPELINES_VIEW_FEATURE], scope)
+    if (orgScopeIds !== null && orgScopeIds.length === 1) {
+      const allowed = await rbac.userHasAllFeatures(userId, [PIPELINES_VIEW_FEATURE], {
+        tenantId,
+        organizationId: orgScopeIds[0],
+      })
+      return allowed ? { allowed: true, organizationIds: orgScopeIds } : { allowed: false }
+    }
+
+    if (
+      typeof resolveFeatureScopedOrganizationIds === 'function'
+      && typeof rbac.resolveFeatureOrganizationAccess === 'function'
+      && typeof em.find === 'function'
+    ) {
+      const approvedIds = await resolveFeatureScopedOrganizationIds({
+        em,
+        rbac,
+        subject: userId,
+        tenantId,
+        organizationIds: orgScopeIds,
+        requiredFeatures: [PIPELINES_VIEW_FEATURE],
+      })
+      if (approvedIds === null) {
+        return { allowed: true, organizationIds: orgScopeIds ?? undefined }
+      }
+      const permittedOrgIds = orgScopeIds === null
+        ? approvedIds
+        : approvedIds.filter((id) => orgScopeIds.includes(id))
+      return permittedOrgIds.length > 0
+        ? { allowed: true, organizationIds: permittedOrgIds }
+        : { allowed: false }
+    }
+
+    if (orgScopeIds !== null) {
+      const checks = await Promise.all(
+        orgScopeIds.map(async (organizationId) => ({
+          organizationId,
+          allowed: await rbac.userHasAllFeatures(userId, [PIPELINES_VIEW_FEATURE], {
+            tenantId,
+            organizationId,
+          }),
+        })),
+      )
+      const permittedOrgIds = checks
+        .filter((entry) => entry.allowed)
+        .map((entry) => entry.organizationId)
+      return permittedOrgIds.length > 0
+        ? { allowed: true, organizationIds: permittedOrgIds }
+        : { allowed: false }
+    }
+
+    return { allowed: false }
   } catch (error) {
     logger.warn('Pipelines view check failed; stage lanes fall back to the restricted layout', { err: error })
     getTelemetryRuntime()?.reportError(error, {
       module: 'customers',
       code: 'customers.timeline_rbac_check_failed',
     })
-    return false
+    return { allowed: false }
   }
 }
 
@@ -904,14 +964,24 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       laneDefinitions.push({ key, owner: key === DEAL_TIMELINE_UNASSIGNED_LANE ? null : { id: key }, stage: null })
     }
   } else {
-    const canViewPipelines = await userHasPipelinesView(container, auth.sub, {
-      tenantId: effectiveTenantId,
-      organizationId: fallbackOrgId ?? auth.orgId ?? null,
-    })
+    const pipelinesViewScope = await resolvePipelinesViewScope(
+      container,
+      em,
+      auth.sub,
+      effectiveTenantId,
+      orgScopeIds,
+    )
     const seen = new Set<string>()
-    if (canViewPipelines) {
+    if (pipelinesViewScope.allowed) {
       const selectedPipelineIds = normalizeIdList(query.pipelineId === undefined ? undefined : ([] as string[]).concat(query.pipelineId))
-      const definitions = await loadStageLaneDefinitions(em, queryScope, selectedPipelineIds, decryptionScope)
+      const permittedOrgIds = pipelinesViewScope.organizationIds
+      const pipelineOrgId = permittedOrgIds?.length === 1 ? permittedOrgIds[0] : undefined
+      const definitions = await loadStageLaneDefinitions(
+        em,
+        { ...queryScope, organizationId: pipelineOrgId, organizationIds: permittedOrgIds },
+        selectedPipelineIds,
+        { tenantId: effectiveTenantId, organizationId: pipelineOrgId },
+      )
       const pipelineNames = new Map<string, string | null>()
       definitions.forEach((definition) => pipelineNames.set(definition.stage.pipelineId ?? '', definition.stage.pipelineName ?? null))
       const pipelineOrder = Array.from(pipelineNames.keys())

@@ -6,10 +6,16 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY } from '@open-mercato/shared/lib/ratelimit/helpers'
+import { RATE_LIMIT_ERROR_FALLBACK, RATE_LIMIT_ERROR_KEY, type RateLimiterContainer } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
+import {
+  acquireUntrustedAdmission,
+  buildPublicRequestFingerprint,
+  chargeUnverifiedFailure,
+  rewardUntrustedAdmission,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import { ELEVENLABS_INTEGRATION_ID } from '../../../../lib/constants'
 import type { ElevenLabsCredentialsStore } from '../../../../lib/credentials'
 import { isElevenLabsEnterpriseEnabled } from '../../../../lib/enterprise'
@@ -17,10 +23,17 @@ import { jsonError, readRouteParam, type RouteParams } from '../../../../lib/rou
 import { POST_CALL_MAX_BODY_BYTES } from '../../../../lib/postCall/constants'
 import { receivePostCallWebhook } from '../../../../lib/postCall/intake'
 import { findPostCallRouteKey, POST_CALL_ROUTE_KEY_PATTERN } from '../../../../lib/postCall/route-key-registry'
-import { ELEVENLABS_RATE_LIMITS, enforceElevenLabsRateLimits } from '../../../../lib/rate-limit'
+import {
+  buildElevenLabsScopedBucketKey,
+  ELEVENLABS_POST_CALL_ADMISSION_SCOPE,
+  ELEVENLABS_RATE_LIMITS,
+  enforceElevenLabsExplicitRateLimit,
+  enforceElevenLabsTrustedIpRateLimit,
+  enforceElevenLabsVerifiedRateLimit,
+} from '../../../../lib/rate-limit'
 import type { ServiceResolver } from '../../../../lib/conversation-service'
 import { enqueuePostCallJob } from '../../../../lib/postCall/queue'
-import { ELEVENLABS_SIGNATURE_HEADER } from '../../../../lib/postCall/signature'
+import { ELEVENLABS_SIGNATURE_HEADER, isPostCallSignatureHeaderPlausible } from '../../../../lib/postCall/signature'
 import { ELEVENLABS_OPENAPI_TAG, errorResponseSchema } from '../../../openapi'
 
 const logger = createLogger('elevenlabs').child({ component: 'post-call-webhook' })
@@ -42,77 +55,157 @@ export async function POST(req: Request, routeCtx: RouteParams) {
   if (!routeKey || !POST_CALL_ROUTE_KEY_PATTERN.test(routeKey)) return unverified()
 
   const container = (await createRequestContainer()) as AwilixContainer
-  const limited = await enforceElevenLabsRateLimits(
-    container as unknown as ServiceResolver,
+  const serviceResolver = container as unknown as ServiceResolver
+  const rateLimitContainer = container as unknown as RateLimiterContainer
+  const rateLimitMessage = translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK)
+  const limited = await enforceElevenLabsTrustedIpRateLimit(
+    serviceResolver,
     req,
-    [
-      { config: ELEVENLABS_RATE_LIMITS.postCallPerIp, key: 'ip' },
-      { config: ELEVENLABS_RATE_LIMITS.postCallGlobal, key: 'global' },
-    ],
-    translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK),
+    ELEVENLABS_RATE_LIMITS.postCallPerIp,
+    rateLimitMessage,
+    'elevenlabs.post_call_rate_limit_failed',
   )
   if (limited) return limited
+
+  const signatureHeader = req.headers.get(ELEVENLABS_SIGNATURE_HEADER)
+  if (!isPostCallSignatureHeaderPlausible(signatureHeader)) {
+    logger.warn('post-call webhook rejected', { reason: 'invalid_signature_header' })
+    const unverifiedLimited = await chargeUnverifiedFailure(
+      rateLimitContainer,
+      req,
+      ELEVENLABS_POST_CALL_ADMISSION_SCOPE,
+      null,
+    )
+    if (unverifiedLimited) return unverifiedLimited
+    return unverified()
+  }
+
+  const requestFingerprint = buildPublicRequestFingerprint('elevenlabs:post-call', [
+    routeKey,
+    signatureHeader!.trim(),
+  ])
+  const admission = await acquireUntrustedAdmission(
+    rateLimitContainer,
+    req,
+    ELEVENLABS_POST_CALL_ADMISSION_SCOPE,
+    requestFingerprint,
+  )
+  if (!admission.allowed) return admission.response
 
   const failed = (error: unknown) => {
     logger.error('post-call webhook failed', { err: error })
     getTelemetryRuntime()?.reportError(error, { module: 'elevenlabs', code: 'elevenlabs.post_call_webhook_failed' })
     return jsonError(500, 'internal_error', translate('elevenlabs.errors.internal', 'Something went wrong. Try again.'))
   }
-  const em = (container.resolve('em') as EntityManager).fork()
-  let registration: Awaited<ReturnType<typeof findPostCallRouteKey>>
+
+  let shouldChargeUnverified = false
+  let response: Response | null = null
   try {
-    registration = await findPostCallRouteKey(em, routeKey)
-  } catch (error) {
-    return failed(error)
+    let em: EntityManager
+    let registration: Awaited<ReturnType<typeof findPostCallRouteKey>>
+    try {
+      // Forked EntityManager isolates unauthenticated webhook lookup and receipt writes.
+      em = (container.resolve('em') as EntityManager).fork()
+      registration = await findPostCallRouteKey(em, routeKey)
+    } catch (error) {
+      response = failed(error)
+      return response
+    }
+    if (!registration) {
+      logger.warn('post-call webhook rejected', { reason: 'unknown_route_key' })
+      shouldChargeUnverified = true
+    } else {
+      let rawBody: string
+      try {
+        rawBody = await readBoundedRequestBody(req, { maxBytes: POST_CALL_MAX_BODY_BYTES })
+      } catch (error) {
+        if (error instanceof WebhookBodyTooLargeError) {
+          response = jsonError(413, 'payload_too_large', translate('elevenlabs.errors.webhookTooLarge', 'Webhook payload too large.'))
+          return response
+        }
+        response = failed(error)
+        return response
+      }
+
+      try {
+        const stateService = container.resolve('integrationStateService') as IntegrationStateServiceLike
+        const outcome = await receivePostCallWebhook(
+          {
+            em,
+            credentialsService: container.resolve('integrationCredentialsService') as ElevenLabsCredentialsStore,
+            isIntegrationEnabled: (scope) => stateService.isEnabled(ELEVENLABS_INTEGRATION_ID, scope),
+            enqueue: enqueuePostCallJob,
+            onVerified: async (verifiedScope) => {
+              admission.release()
+              await rewardUntrustedAdmission(rateLimitContainer, ELEVENLABS_POST_CALL_ADMISSION_SCOPE, admission)
+              const verifiedLimited = await enforceElevenLabsVerifiedRateLimit(
+                serviceResolver,
+                req,
+                ELEVENLABS_RATE_LIMITS.postCallVerified,
+                buildElevenLabsScopedBucketKey([verifiedScope.tenantId, verifiedScope.organizationId, routeKey]),
+                rateLimitMessage,
+                'elevenlabs.post_call_rate_limit_failed',
+              )
+              if (verifiedLimited) return verifiedLimited
+              return enforceElevenLabsExplicitRateLimit(
+                serviceResolver,
+                req,
+                ELEVENLABS_RATE_LIMITS.postCallGlobal,
+                'all',
+                rateLimitMessage,
+                'elevenlabs.post_call_rate_limit_failed',
+              )
+            },
+          },
+          {
+            routeKey,
+            routeScope: { tenantId: registration.tenantId, organizationId: registration.organizationId },
+            rawBody,
+            signatureHeader,
+          },
+        )
+        switch (outcome.kind) {
+          case 'accepted':
+            response = NextResponse.json({ ok: true, status: 'accepted' })
+            break
+          case 'duplicate':
+            response = NextResponse.json({ ok: true, status: 'duplicate' })
+            break
+          case 'ignored':
+            logger.info('post-call webhook ignored', { reason: outcome.reason })
+            response = NextResponse.json({ ok: true, status: 'ignored' })
+            break
+          case 'invalid_payload':
+            response = jsonError(400, 'invalid_payload', translate('elevenlabs.errors.webhookInvalidPayload', 'Invalid webhook payload.'))
+            break
+          case 'rate_limited':
+            response = outcome.response
+            break
+          case 'unverified':
+            logger.warn('post-call webhook rejected', { reason: outcome.reason })
+            shouldChargeUnverified = true
+            break
+        }
+      } catch (error) {
+        response = failed(error)
+      }
+    }
+  } finally {
+    admission.release()
   }
-  if (!registration) {
-    logger.warn('post-call webhook rejected', { reason: 'unknown_route_key' })
+
+  if (shouldChargeUnverified) {
+    const unverifiedLimited = await chargeUnverifiedFailure(
+      rateLimitContainer,
+      req,
+      ELEVENLABS_POST_CALL_ADMISSION_SCOPE,
+      requestFingerprint,
+    )
+    if (unverifiedLimited) return unverifiedLimited
     return unverified()
   }
 
-  let rawBody: string
-  try {
-    rawBody = await readBoundedRequestBody(req, { maxBytes: POST_CALL_MAX_BODY_BYTES })
-  } catch (error) {
-    if (error instanceof WebhookBodyTooLargeError) {
-      return jsonError(413, 'payload_too_large', translate('elevenlabs.errors.webhookTooLarge', 'Webhook payload too large.'))
-    }
-    return failed(error)
-  }
-
-  try {
-    const stateService = container.resolve('integrationStateService') as IntegrationStateServiceLike
-    const outcome = await receivePostCallWebhook(
-      {
-        em,
-        credentialsService: container.resolve('integrationCredentialsService') as ElevenLabsCredentialsStore,
-        isIntegrationEnabled: (scope) => stateService.isEnabled(ELEVENLABS_INTEGRATION_ID, scope),
-        enqueue: enqueuePostCallJob,
-      },
-      {
-        routeKey,
-        routeScope: { tenantId: registration.tenantId, organizationId: registration.organizationId },
-        rawBody,
-        signatureHeader: req.headers.get(ELEVENLABS_SIGNATURE_HEADER),
-      },
-    )
-    switch (outcome.kind) {
-      case 'accepted':
-        return NextResponse.json({ ok: true, status: 'accepted' })
-      case 'duplicate':
-        return NextResponse.json({ ok: true, status: 'duplicate' })
-      case 'ignored':
-        logger.info('post-call webhook ignored', { reason: outcome.reason })
-        return NextResponse.json({ ok: true, status: 'ignored' })
-      case 'invalid_payload':
-        return jsonError(400, 'invalid_payload', translate('elevenlabs.errors.webhookInvalidPayload', 'Invalid webhook payload.'))
-      case 'unverified':
-        logger.warn('post-call webhook rejected', { reason: outcome.reason })
-        return unverified()
-    }
-  } catch (error) {
-    return failed(error)
-  }
+  return response ?? unverified()
 }
 
 const okSchema = z.object({ ok: z.literal(true), status: z.enum(['accepted', 'duplicate', 'ignored']) })

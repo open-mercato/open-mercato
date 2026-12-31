@@ -33,12 +33,38 @@ describe('customer account requests', () => {
   it('returns only to an address on this site after sign-in', () => {
     expect(safeNextPath('/cart')).toBe('/cart')
     expect(safeNextPath('/products?sort=newest')).toBe('/products?sort=newest')
+    expect(safeNextPath('/products/coffee?sort=newest#reviews')).toBe('/products/coffee?sort=newest#reviews')
+    expect(safeNextPath('/foo/../cart?from=login#top')).toBe('/cart?from=login#top')
+    expect(safeNextPath('/products/%C5%82%C3%B3d%C5%BA')).toBe('/products/%C5%82%C3%B3d%C5%BA')
     expect(safeNextPath('//evil.test')).toBe('/account')
     expect(safeNextPath('https://evil.test')).toBe('/account')
     expect(safeNextPath('/\\evil.test')).toBe('/account')
     expect(safeNextPath(undefined)).toBe('/account')
     for (const control of ['\t', '\r', '\n', '\u0000', '\u007f']) {
       expect(safeNextPath(`/${control}/elsewhere.example`)).toBe('/account')
+    }
+    for (const malicious of [
+      '/..//evil.test',
+      '/..//evil.test/%',
+      '/./..//evil.test',
+      '/./..//evil.test/%',
+      '/foo/..//evil.test',
+      '/foo/..//evil.test/%',
+      '/%2e%2e//evil.test',
+      '/%2e%2e//evil.test/%',
+      '/.%2e//evil.test',
+      '/%2e%2e%2f%2fevil.test',
+      '/%2e%2e%2f/evil.test',
+      '/..%2f/evil.test',
+      '/..%2f%2fevil.test/%',
+      '/%2f/evil.test',
+      '/%5cevil.test',
+      '/%09/evil.test',
+      '/products/%',
+      '/products/%ZZ',
+      '/foo//bar',
+    ]) {
+      expect(safeNextPath(malicious)).toBe('/account')
     }
   })
 })
