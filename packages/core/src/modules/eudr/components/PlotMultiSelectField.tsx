@@ -12,6 +12,7 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { PICKER_PAGE_SIZE } from './formConfig'
 import { translatePlural } from '../lib/plural'
+import { loadLinkedRecords } from '../lib/linked-records'
 
 type PlotOption = {
   id: string
@@ -92,16 +93,10 @@ export function PlotMultiSelectField({
   React.useEffect(() => {
     const missing = selectedPlotIds.filter((plotId) => !(plotId in plotNames))
     if (!missing.length) return
-    let cancelled = false
+    const controller = new AbortController()
     async function resolveNames() {
-      const params = new URLSearchParams({ ids: missing.join(','), pageSize: '100' })
-      const call = await apiCall<PlotListResponse>(
-        `/api/eudr/plots?${params.toString()}`,
-        undefined,
-        { fallback: { items: [] } },
-      )
-      if (cancelled) return
-      const items = Array.isArray(call.result?.items) ? call.result.items : []
+      const items = await loadLinkedRecords<unknown>('plots', missing, controller.signal)
+      if (controller.signal.aborted) return
       const resolved: Record<string, string | null> = {}
       for (const plotId of missing) resolved[plotId] = null
       for (const item of items) {
@@ -110,11 +105,11 @@ export function PlotMultiSelectField({
       }
       setPlotNames((current) => ({ ...current, ...resolved }))
     }
-    resolveNames().catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [plotNames, selectedPlotIds])
+    resolveNames().catch(() => {
+      if (!controller.signal.aborted) flash(translate('eudr.evidenceSubmissions.form.plotsLoadError'), 'error')
+    })
+    return () => controller.abort()
+  }, [plotNames, selectedPlotIds, translate])
 
   const plotSubtitle = React.useCallback((plot: PlotOption): string => {
     const country = plot.originCountry

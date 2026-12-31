@@ -10,11 +10,8 @@ import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/d
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { EudrDueDiligenceStatement } from '../../../../data/entities'
 import { EUDR_STATEMENT_STATUSES } from '../../../../data/validators'
-import { evaluateSubmissionGate } from '../../../../lib/statement-lifecycle'
-import {
-  loadLatestAssessmentForGate,
-  loadStatementSubmissionsForGate,
-} from '../../../../commands/statements'
+import { readPacket } from '../../../../lib/statement-packet'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['eudr.statements.view'] },
@@ -68,29 +65,17 @@ export async function GET(
     }
   }
 
-  const statement = await em.findOne(EudrDueDiligenceStatement, statementFilter)
+  const statement = await findOneWithDecryption(em, EudrDueDiligenceStatement, statementFilter, undefined, { tenantId: auth.tenantId })
   if (!statement) {
     return Response.json({ error: translate('eudr.errors.statement_not_found', 'Statement not found') }, { status: 404 })
   }
 
-  const referencedStatements = Array.isArray(statement.referencedStatements)
-    ? statement.referencedStatements
-    : []
-  const [submissions, latestAssessment] = await Promise.all([
-    loadStatementSubmissionsForGate(em.fork(), statement),
-    loadLatestAssessmentForGate(em.fork(), statement),
-  ])
-  const gate = evaluateSubmissionGate({
-    actorRole: statement.actorRole ?? null,
-    referencedStatementsCount: referencedStatements.length,
-    submissions,
-    latestAssessment,
-  })
+  const { readiness } = await readPacket(em, statement)
 
   return Response.json({
     status: statement.status,
-    allowed: gate.allowed,
-    reasons: gate.reasons.map((reason) => `eudr.gate.${reason}`),
+    allowed: readiness.ready,
+    reasons: readiness.reasons,
   })
 }
 

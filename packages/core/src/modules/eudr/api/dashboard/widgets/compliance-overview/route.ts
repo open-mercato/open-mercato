@@ -14,8 +14,8 @@ import {
   EudrEvidenceSubmission,
   EudrPlot,
   EudrProductMapping,
-  EudrRiskAssessment,
 } from '../../../../data/entities'
+import { fetchReviewsDueQueue } from '../../../../lib/review-queue'
 import { EUDR_APPLICATION_DATES } from '../../../../lib/reference-data'
 import { EUDR_AMEND_WINDOW_MS, isAmendWindowOpen } from '../../../../lib/statement-lifecycle'
 import {
@@ -173,45 +173,6 @@ async function fetchIncompleteSubmissionsQueue(
   })
 }
 
-async function fetchReviewsDueQueue(
-  em: EntityManager,
-  scope: QueueScope,
-  now: Date,
-): Promise<ReviewDueQueueItem[]> {
-  const reviewWindowEnd = new Date(now.getTime() + 30 * DAY_MS)
-  const assessments = await em.find(EudrRiskAssessment, {
-    ...scope,
-    deletedAt: null,
-    reviewDueAt: { $ne: null, $lte: reviewWindowEnd },
-  } as FilterQuery<EudrRiskAssessment>, {
-    fields: ['id', 'statementId', 'conclusion', 'reviewDueAt'],
-    orderBy: { reviewDueAt: 'asc' },
-    limit: QUEUE_LIMIT,
-  })
-  const statementIds = [...new Set(assessments.map((assessment) => assessment.statementId))]
-  const statements = statementIds.length > 0
-    ? await em.find(EudrDueDiligenceStatement, {
-        ...scope,
-        deletedAt: null,
-        id: { $in: statementIds },
-      } as FilterQuery<EudrDueDiligenceStatement>, { fields: ['id', 'title'] })
-    : []
-  const statementTitleById = new Map(statements.map((statement) => [statement.id, statement.title]))
-  return assessments.flatMap((assessment) => {
-    const dueAt = assessment.reviewDueAt
-    if (!dueAt) return []
-    const statementTitle = statementTitleById.get(assessment.statementId) ?? null
-    return [{
-      id: assessment.id,
-      label: statementTitle,
-      dueAt: dueAt.toISOString(),
-      url: statementTitle !== null
-        ? `/backend/eudr/statements/${assessment.statementId}`
-        : `/backend/eudr/risk-assessments/${assessment.id}`,
-    }]
-  })
-}
-
 async function fetchAmendWindowQueue(
   em: EntityManager,
   scope: QueueScope,
@@ -297,7 +258,6 @@ export async function GET(req: Request) {
     const ctx = await resolveRequestContext(req)
     const scope = { tenantId: ctx.tenantId, organizationId: ctx.organizationId }
     const now = new Date()
-    const reviewWindowEnd = new Date(now.getTime() + 30 * DAY_MS)
 
     const [
       canViewMappingsRollup,
@@ -323,7 +283,6 @@ export async function GET(req: Request) {
       statementsByStatus,
       notReady,
       missingReference,
-      riskReviewsDueSoon,
       incompleteSubmissionsQueue,
       reviewsDueQueue,
       amendWindowQueue,
@@ -352,17 +311,8 @@ export async function GET(req: Request) {
         status: { $in: ['submitted', 'available'] },
         referenceNumber: null,
       } as FilterQuery<EudrDueDiligenceStatement>),
-      canViewRiskQueue
-        ? ctx.em.count(EudrRiskAssessment, {
-            ...scope,
-            deletedAt: null,
-            // Same predicate as fetchReviewsDueQueue: overdue reviews are still
-            // due, so the headline count and the queue list cannot disagree.
-            reviewDueAt: { $ne: null, $lte: reviewWindowEnd },
-          } as FilterQuery<EudrRiskAssessment>)
-        : Promise.resolve(null),
       canViewSubmissionsQueue ? fetchIncompleteSubmissionsQueue(ctx.em, scope) : Promise.resolve(null),
-      canViewRiskQueue ? fetchReviewsDueQueue(ctx.em, scope, now) : Promise.resolve(null),
+      canViewRiskQueue ? fetchReviewsDueQueue(ctx.em, scope, now, QUEUE_LIMIT) : Promise.resolve(null),
       canViewStatementsQueue ? fetchAmendWindowQueue(ctx.em, scope, now) : Promise.resolve(null),
       canViewPlotsQueue ? fetchPlotsWithWarningsQueue(ctx.em, scope) : Promise.resolve(null),
       canViewPlotsQueue ? fetchPlotCounts(ctx.em, scope) : Promise.resolve(null),
@@ -370,7 +320,7 @@ export async function GET(req: Request) {
 
     const queues: ComplianceQueues = {}
     if (incompleteSubmissionsQueue !== null) queues.incompleteSubmissions = incompleteSubmissionsQueue
-    if (reviewsDueQueue !== null) queues.reviewsDue = reviewsDueQueue
+    if (reviewsDueQueue !== null) queues.reviewsDue = reviewsDueQueue.items
     if (amendWindowQueue !== null) queues.amendWindow = amendWindowQueue
     if (plotsWithWarningsQueue !== null) queues.plotsWithWarnings = plotsWithWarningsQueue
 
@@ -396,7 +346,7 @@ export async function GET(req: Request) {
         notReady,
         missingReference,
       },
-      ...(riskReviewsDueSoon !== null ? { riskReviewsDueSoon } : {}),
+      ...(reviewsDueQueue !== null ? { riskReviewsDueSoon: reviewsDueQueue.total } : {}),
       ...(plotCounts !== null ? { plots: plotCounts } : {}),
       queues,
     })

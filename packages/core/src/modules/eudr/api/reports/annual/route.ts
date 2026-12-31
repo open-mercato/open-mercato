@@ -36,6 +36,7 @@ type AnnualReportDatabase = {
     tenant_id: string
     organization_id: string
     submitted_at: Date | null
+    filed_risk: Record<string, unknown> | null
     status: string
     commodity: string
     quantity_kg: string | number | null
@@ -80,7 +81,7 @@ type RequestContext = ReportScope & {
   hasFeature: (feature: string) => Promise<boolean>
 }
 
-type StatusCountRow = { status: string; count: unknown }
+type StatusCountRow = { status: string; count: unknown; legacy: unknown }
 type CommodityAggregateRow = {
   commodity: string
   count: unknown
@@ -91,7 +92,7 @@ type SupplementaryAggregateRow = {
   unit: string | null
   quantity: unknown
 }
-type CountryAggregateRow = { country: string | null; submission_count: unknown }
+type CountryAggregateRow = { country: string | null; tier?: string | null; submission_count: unknown }
 type RiskAggregateRow = {
   assessments: unknown
   negligible: unknown
@@ -177,7 +178,8 @@ function buildLatestAssessments(
     .select(['id', 'statement_id', 'conclusion', 'is_simplified'])
     .where('tenant_id', '=', scope.tenantId)
     .where('deleted_at', 'is', null)
-    .where('statement_id', 'in', buildStatementBucket(db, scope, start, end).select('id'))
+    .where('statement_id', 'in', buildStatementBucket(db, scope, start, end).where('filed_risk', 'is', null).select('id'))
+    .where('assessed_at', '<', end)
     .orderBy('statement_id', 'asc')
     .orderBy('assessed_at', 'desc')
     .orderBy('created_at', 'desc')
@@ -206,10 +208,10 @@ async function fetchStatementAggregates(
   scope: ReportScope,
   start: Date,
   end: Date,
-): Promise<AnnualReport['statements']> {
+): Promise<AnnualReport['statements'] & { legacyStatements: number }> {
   const [rawStatusRows, rawCommodityRows, rawSupplementaryRows] = await Promise.all([
     buildStatementBucket(db, scope, start, end)
-      .select(['status', sql<string>`count(*)`.as('count')])
+      .select(['status', sql<string>`count(*)`.as('count'), sql<string>`count(*) filter (where filed_risk is null)`.as('legacy')])
       .groupBy('status')
       .orderBy('status', 'asc')
       .execute(),
@@ -250,6 +252,7 @@ async function fetchStatementAggregates(
   }
 
   return {
+    legacyStatements: statusRows.reduce((total, row) => total + normalizeCount(row.legacy), 0),
     total: Object.values(byStatus).reduce((total, count) => total + count, 0),
     byStatus,
     byCommodity: commodityRows.map((row) => ({
@@ -286,7 +289,7 @@ async function fetchCountryAggregates(
     .where('deleted_at', 'is', null)
     .where('origin_country', 'is not', null)
     .where(sql<boolean>`trim(origin_country) != ''`)
-    .where('statement_id', 'in', buildStatementBucket(db, scope, start, end).select('id'))
+    .where('statement_id', 'in', buildStatementBucket(db, scope, start, end).where('filed_risk', 'is', null).select('id'))
     .groupBy('origin_country')
     .orderBy('origin_country', 'asc')
 
@@ -294,16 +297,34 @@ async function fetchCountryAggregates(
     query = query.where('organization_id', 'in', scope.organizationIds)
   }
 
-  const rows = await query.execute() as CountryAggregateRow[]
-  return rows.flatMap((row) => {
-    const country = row.country?.trim().toUpperCase() ?? ''
-    if (country.length === 0) return []
-    return [{
-      country,
-      tier: getCountryRiskTier(country),
-      submissionCount: normalizeCount(row.submission_count),
-    }]
-  })
+  const origins = buildStatementBucket(db, scope, start, end)
+    .where('filed_risk', 'is not', null)
+    .select([
+      sql<string>`jsonb_array_elements_text(filed_risk -> 'originCountries')`.as('country'),
+      sql<unknown>`filed_risk -> 'countryRisks'`.as('tiers'),
+    ])
+  const [legacy, filed] = await Promise.all([
+    query.execute(),
+    db.selectFrom(origins.as('origins'))
+      .select([
+        'country',
+        sql<string>`(select r ->> 'tier' from jsonb_array_elements(tiers) r where r ->> 'country' = origins.country limit 1)`.as('tier'),
+        sql<string>`count(*)`.as('submission_count'),
+      ])
+      .groupBy(['country', 'tiers'])
+      .execute(),
+  ])
+  const rows: CountryAggregateRow[] = [...legacy, ...filed]
+  const grouped = new Map<string, NonNullable<AnnualReport['countries']>[number]>()
+  for (const row of rows) {
+    const country = row.country?.trim().toUpperCase()
+    if (!country) continue
+    const tier = row.tier ?? getCountryRiskTier(country)
+    const key = country + '/' + tier
+    const submissionCount = (grouped.get(key)?.submissionCount ?? 0) + normalizeCount(row.submission_count)
+    grouped.set(key, { country, tier, submissionCount })
+  }
+  return [...grouped.values()].sort((a, b) => a.country.localeCompare(b.country) || a.tier.localeCompare(b.tier))
 }
 
 async function fetchRiskAggregates(
@@ -334,7 +355,7 @@ async function fetchRiskAggregates(
     mitigationQuery = mitigationQuery.where('organization_id', 'in', scope.organizationIds)
   }
 
-  const [rawRisk, rawMitigation] = await Promise.all([
+  const [rawRisk, rawMitigation, filed] = await Promise.all([
     db
       .selectFrom(latestAssessments.as('latest_assessment'))
       .select([
@@ -345,20 +366,32 @@ async function fetchRiskAggregates(
       ])
       .executeTakeFirst(),
     mitigationQuery.executeTakeFirst(),
+    buildStatementBucket(db, scope, start, end)
+      .where('filed_risk', 'is not', null)
+      .select([
+        sql<string>`count(filed_risk ->> 'conclusion')`.as('assessments'),
+        sql<string>`count(*) filter (where filed_risk ->> 'conclusion' = 'negligible')`.as('negligible'),
+        sql<string>`count(*) filter (where filed_risk ->> 'conclusion' = 'non_negligible')`.as('non_negligible'),
+        sql<string>`count(*) filter (where filed_risk ->> 'isSimplified' = 'true')`.as('simplified'),
+        sql<string>`sum(jsonb_array_length(filed_risk -> 'mitigationActions'))`.as('total'),
+        sql<string>`sum((select count(*) from jsonb_array_elements(filed_risk -> 'mitigationActions') m
+          where m ->> 'status' = 'completed'))`.as('completed'),
+      ])
+      .executeTakeFirst(),
   ])
   const riskRow = (rawRisk ?? {}) as Partial<RiskAggregateRow>
   const mitigationRow = (rawMitigation ?? {}) as Partial<MitigationAggregateRow>
 
   return {
     risk: {
-      assessments: normalizeCount(riskRow.assessments),
-      negligible: normalizeCount(riskRow.negligible),
-      nonNegligible: normalizeCount(riskRow.non_negligible),
-      simplified: normalizeCount(riskRow.simplified),
+      assessments: normalizeCount(riskRow.assessments) + normalizeCount(filed?.assessments),
+      negligible: normalizeCount(riskRow.negligible) + normalizeCount(filed?.negligible),
+      nonNegligible: normalizeCount(riskRow.non_negligible) + normalizeCount(filed?.non_negligible),
+      simplified: normalizeCount(riskRow.simplified) + normalizeCount(filed?.simplified),
     },
     mitigation: {
-      total: normalizeCount(mitigationRow.total),
-      completed: normalizeCount(mitigationRow.completed),
+      total: normalizeCount(mitigationRow.total) + normalizeCount(filed?.total),
+      completed: normalizeCount(mitigationRow.completed) + normalizeCount(filed?.completed),
     },
   }
 }
@@ -386,7 +419,7 @@ export async function GET(request: Request) {
       context.hasFeature('eudr.risk.view'),
     ])
 
-    const [statements, countries, riskBlocks] = await Promise.all([
+    const [{ legacyStatements, ...statements }, countries, riskBlocks] = await Promise.all([
       fetchStatementAggregates(context.db, scope, start, end),
       canViewCountries
         ? fetchCountryAggregates(context.db, scope, start, end)
@@ -399,6 +432,12 @@ export async function GET(request: Request) {
     const report = annualReportSchema.parse({
       year: parsedQuery.data.year,
       generatedAt: new Date().toISOString(),
+      disclosure: {
+        kind: 'summary',
+        omittedBlocks: [...(canViewCountries ? [] : ['countries']), ...(canViewRisk ? [] : ['risk', 'mitigation'])],
+        narrativeRequiredWhereApplicable: ['dueDiligenceSystem', 'riskAssessmentEvidence', 'mitigationMeasures', 'consultation'],
+        legacyStatements,
+      },
       statements,
       ...(countries !== null ? { countries } : {}),
       ...(riskBlocks !== null ? riskBlocks : {}),
@@ -410,6 +449,7 @@ export async function GET(request: Request) {
         status: 200,
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',
+          'X-EUDR-Report-Scope': 'commodity-summary',
           'Content-Disposition': `attachment; filename="eudr-annual-report-${report.year}.csv"`,
         },
       })
@@ -440,7 +480,7 @@ export const openApi: OpenApiRouteDoc = {
   methods: {
     GET: {
       summary: 'Generate an annual EUDR due diligence report',
-      description: 'Returns aggregate-only annual statement metrics. Country, risk, and mitigation blocks are omitted unless the caller holds their corresponding view features. Use format=csv for a statement-derived commodity export.',
+      description: 'Returns aggregate-only annual statement metrics. Country, risk, and mitigation blocks are omitted unless the caller holds their corresponding view features. The disclosure lists exclusions and applicable narrative still required. CSV contains commodity totals only. Count and mass appear on the first row per commodity, with blank cells for additional units.',
       query: querySchema,
       responses: [
         {

@@ -3,7 +3,6 @@ import {
   canTransition,
   evaluateSubmissionGate,
   isAmendWindowOpen,
-  isStatementReadOnly,
 } from '../statement-lifecycle'
 import { EUDR_STATEMENT_STATUSES } from '../../data/validators'
 
@@ -17,18 +16,9 @@ describe('canTransition', () => {
 })
 
 describe('canDeleteStatement', () => {
-  it('refuses deletion for archived statements only', () => {
-    expect(canDeleteStatement('archived')).toBe(false)
-
+  it('only offers deletion for drafts', () => {
     for (const status of EUDR_STATEMENT_STATUSES) {
-      if (status === 'archived') continue
-      expect(canDeleteStatement(status)).toBe(true)
-    }
-  })
-
-  it('agrees with the read-only predicate the update guard uses', () => {
-    for (const status of EUDR_STATEMENT_STATUSES) {
-      expect(canDeleteStatement(status)).toBe(!isStatementReadOnly(status))
+      expect(canDeleteStatement(status)).toBe(status === 'draft')
     }
   })
 
@@ -50,31 +40,36 @@ describe('isAmendWindowOpen', () => {
 })
 
 describe('evaluateSubmissionGate', () => {
-  it('requires referenced statements only for SME traders', () => {
-    expect(evaluateSubmissionGate({
-      actorRole: 'sme_trader',
-      referencedStatementsCount: 0,
-      submissions: [],
-      latestAssessment: null,
-    })).toEqual({
-      allowed: false,
-      reasons: ['referencedStatementsRequired'],
+  it.each(['sme_trader', 'non_sme_trader', null])('requires manual verification even with upstream references for %s', (actorRole) => {
+    const gate = evaluateSubmissionGate({
+      actorRole, referencedStatementsCount: 1, submissions: [], latestAssessment: null,
     })
-
-    expect(evaluateSubmissionGate({
-      actorRole: 'sme_trader',
-      referencedStatementsCount: 1,
-      submissions: [],
-      latestAssessment: null,
-    })).toEqual({
-      allowed: true,
-      reasons: [],
-    })
+    expect(gate.allowed).toBe(false)
+    expect(gate.reasons).toContain('manualReview')
   })
 
-  it('allows non-SME submissions from low-risk countries without an assessment', () => {
+  it.each(['domestic_production', 'trade', null])('requires manual review for operator activity %s', (activityType) => {
     expect(evaluateSubmissionGate({
-      actorRole: 'operator',
+      actorRole: 'operator', activityType, referencedStatementsCount: 0, submissions: [], latestAssessment: null,
+    }).reasons).toContain('manualReview')
+  })
+
+  it('never clears a low-risk origin over an adverse decision or unresolved risk', () => {
+    const result = evaluateSubmissionGate({
+      actorRole: 'operator', activityType: 'import', quantityKg: 20, referencedStatementsCount: 0,
+      submissions: [{ status: 'verified', completenessScore: 100, originCountry: 'PL' }],
+      latestAssessment: {
+        conclusion: 'non_negligible', countryRisks: [{ country: 'PL', tier: 'low' }],
+        reviewDueAt: null, documented: true, current: true, unresolved: true,
+        hasConcernAnswers: true, hasCompletedMitigation: true,
+      },
+    })
+    expect(result.reasons).toEqual(['riskConclusionMissing', 'riskReviewOverdue', 'mitigationIncomplete'])
+  })
+
+  it('blocks submissions from low-risk countries without an assessment', () => {
+    expect(evaluateSubmissionGate({
+      actorRole: 'operator', activityType: 'import', quantityKg: 20,
       referencedStatementsCount: 0,
       submissions: [
         { status: 'verified', completenessScore: 100, originCountry: 'PL' },
@@ -82,14 +77,14 @@ describe('evaluateSubmissionGate', () => {
       ],
       latestAssessment: null,
     })).toEqual({
-      allowed: true,
-      reasons: [],
+      allowed: false,
+      reasons: ['riskConclusionMissing'],
     })
   })
 
   it('requires a negligible risk conclusion for non-low countries', () => {
     expect(evaluateSubmissionGate({
-      actorRole: 'operator',
+      actorRole: 'operator', activityType: 'import', quantityKg: 20,
       referencedStatementsCount: 0,
       submissions: [
         { status: 'verified', completenessScore: 100, originCountry: 'BR' },
@@ -103,13 +98,13 @@ describe('evaluateSubmissionGate', () => {
 
   it('detects stale, overdue, and incomplete mitigation assessment blockers', () => {
     const result = evaluateSubmissionGate({
-      actorRole: 'operator',
+      actorRole: 'operator', activityType: 'import', quantityKg: 20,
       referencedStatementsCount: 0,
       submissions: [
         { status: 'verified', completenessScore: 100, originCountry: 'BR' },
       ],
       latestAssessment: {
-        conclusion: 'negligible',
+        documented: true, current: true, unresolved: false, conclusion: 'negligible',
         countryRisks: [{ country: 'US', tier: 'low' }],
         reviewDueAt: '2026-07-01',
         hasConcernAnswers: true,
@@ -126,7 +121,7 @@ describe('evaluateSubmissionGate', () => {
 
   it('reports evidence readiness blockers', () => {
     const result = evaluateSubmissionGate({
-      actorRole: 'operator',
+      actorRole: 'operator', activityType: 'import', quantityKg: 20,
       referencedStatementsCount: 0,
       submissions: [
         { status: 'submitted', completenessScore: 80, originCountry: null },

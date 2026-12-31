@@ -1,3 +1,4 @@
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -211,7 +212,7 @@ test.describe('TC-EUDR-006: Risk assessments + mitigation API', () => {
         token,
         data: {
           statementId,
-          criteria: { land_title_permits: { answer: 'concern', note: 'x' } },
+          criteria: { ...documentedCriteria, land_title_permits: { answer: 'concern', note: 'x' } },
           conclusion: 'negligible',
         },
       })
@@ -222,7 +223,7 @@ test.describe('TC-EUDR-006: Risk assessments + mitigation API', () => {
         token,
         data: {
           statementId,
-          criteria: { land_title_permits: { answer: 'concern', note: 'x' } },
+          criteria: { ...documentedCriteria, land_title_permits: { answer: 'concern', note: 'x' } },
           conclusion: 'non_negligible',
         },
       })

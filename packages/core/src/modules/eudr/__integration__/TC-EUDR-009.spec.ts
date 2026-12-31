@@ -1,3 +1,4 @@
+import { documentedCriteria } from './filingFixtures'
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -103,7 +104,7 @@ async function createRiskAssessment(
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', RISK_ASSESSMENTS_PATH, {
     token,
-    data: { statementId, criteria: {}, conclusion: 'negligible' },
+    data: { statementId, criteria: documentedCriteria, conclusion: 'negligible' },
   })
   expect(response.status(), `create risk assessment failed: ${response.status()}`).toBe(201)
   const body = await readJsonSafe<{ id?: string }>(response)

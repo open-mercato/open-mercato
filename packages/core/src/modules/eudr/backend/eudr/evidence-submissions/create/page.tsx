@@ -9,7 +9,8 @@ import { createCrud } from '@open-mercato/ui/backend/utils/crud'
 import { createCrudFormError } from '@open-mercato/ui/backend/utils/serverErrors'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { parseLocaleNumber } from '@open-mercato/shared/lib/number'
 import {
   CompanySelectField,
   CountrySelectField,
@@ -52,11 +53,11 @@ function optionalUpperText(value: unknown): string | null {
   return text ? text.toUpperCase() : null
 }
 
-function optionalNumber(value: unknown, translate: ReturnType<typeof useT>): number | null {
+function optionalNumber(value: unknown, translate: ReturnType<typeof useT>, locale: string): number | null {
   const text = optionalText(value)
   if (!text) return null
-  const parsedNumber = Number(text)
-  if (!Number.isFinite(parsedNumber)) {
+  const parsedNumber = parseLocaleNumber(text, locale)
+  if (parsedNumber === null) {
     const message = translate('eudr.evidenceSubmissions.form.quantityKgInvalid')
     throw createCrudFormError(message, { quantityKg: message })
   }
@@ -104,6 +105,7 @@ function EvidenceAdvancedFields({
 
 export default function CreateEudrEvidenceSubmissionPage() {
   const translate = useT()
+  const locale = useLocale()
   const router = useRouter()
   const searchParams = useSearchParams()
   const prefilledStatementId = searchParams.get('statementId') ?? ''
@@ -356,7 +358,7 @@ export default function CreateEudrEvidenceSubmissionPage() {
               plotIds: stringArray(values.plotIds),
               originCountry: optionalUpperText(values.originCountry),
               geolocation: parseGeolocationInput(typeof values.geolocation === 'string' ? values.geolocation : '', translate),
-              quantityKg: optionalNumber(values.quantityKg, translate),
+              quantityKg: optionalNumber(values.quantityKg, translate, locale),
               batchNumber: optionalText(values.batchNumber),
               harvestFrom: optionalText(values.harvestFrom),
               harvestTo: optionalText(values.harvestTo),

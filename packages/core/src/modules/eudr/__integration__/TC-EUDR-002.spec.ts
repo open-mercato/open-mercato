@@ -1,3 +1,4 @@
+import { uploadEvidence } from './filingFixtures'
 import { expect, test, type APIRequestContext } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
@@ -5,7 +6,7 @@ import { createCompanyFixture, deleteEntityIfExists } from '@open-mercato/core/h
 import { expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['eudr', 'customers'],
+  dependsOnModules: ['attachments', 'eudr', 'customers'],
 }
 
 const EVIDENCE_SUBMISSIONS_PATH = '/api/eudr/evidence-submissions'
@@ -120,7 +121,7 @@ test.describe('TC-EUDR-002: Evidence submissions + completeness scoring', () => 
       const producerName = `TC-EUDR-002 Producer ${stamp}`
       const harvestFrom = isoDaysAgo(90)
       const harvestTo = isoDaysAgo(30)
-      const attachmentId = randomUUID()
+      const attachmentId = await uploadEvidence(request, token, submissionId)
       const updateResponse = await apiRequest(request, 'PUT', EVIDENCE_SUBMISSIONS_PATH, {
         token,
         data: {

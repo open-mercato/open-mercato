@@ -1,3 +1,4 @@
+import { validatedGeolocations } from '../lib/geometry'
 import { z } from 'zod'
 
 import { EUDR_RISK_CRITERIA_KEYS } from '../lib/reference-data'
@@ -53,9 +54,9 @@ const geoJsonSizeLimit = 1_048_576
 // dropped from the create schema, so it is stripped rather than rejected (#5508).
 const serverComputedSubmissionFields = ['completenessScore', 'missingFields'] as const
 const serverComputedPlotFields = ['validationWarnings', 'computedArea'] as const
-const serverComputedRiskAssessmentFields = ['countryRisks', 'overallTier', 'isSimplified', 'assessedByName'] as const
+const serverComputedRiskAssessmentFields = ['evidenceDigest', 'countryRisks', 'overallTier', 'isSimplified', 'assessedByName'] as const
 const serverComputedMitigationActionFields = ['completedAt'] as const
-const serverComputedStatementFields = ['submittedAt'] as const
+const serverComputedStatementFields = ['submittedAt', 'filedPacket', 'filedRisk', 'filedDocumentIds'] as const
 const riskCriteriaKeySet = new Set(EUDR_RISK_CRITERIA_KEYS)
 
 const productSnapshotSchema = z.object({
@@ -173,7 +174,10 @@ export const geoJsonSchema = z
   .superRefine((value, context) => {
     try {
       const serialized = JSON.stringify(value)
-      if (serialized.length <= geoJsonSizeLimit) return
+      if (serialized.length <= geoJsonSizeLimit) {
+        if (!validatedGeolocations(value).length) context.addIssue({ code: z.ZodIssueCode.custom, message: 'eudr.errors.geometryInvalid' })
+        return
+      }
     } catch {
       context.addIssue({
         code: z.ZodIssueCode.custom,
