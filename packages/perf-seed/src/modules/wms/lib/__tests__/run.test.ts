@@ -54,7 +54,7 @@ describe('wms perfSeed run orchestrator', () => {
       writeError: (line) => errors.push(line),
     })
     expect(code).toBe(SEED_PERF_EXIT.usage)
-    expect(errors.join('\n')).toContain('Usage: mercato wms seed-perf')
+    expect(errors.join('\n')).toContain('Usage: yarn perf:seed wms')
   })
 
   it('exits with code 2 when catalog flags are passed without --link-existing', async () => {

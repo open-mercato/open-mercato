@@ -19,7 +19,7 @@ import type {
   PutawayTaskStatus,
   ReceivingLineQcStatus,
   WarehouseLocationType,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/wms/data/entities'
 
 export type { PerfTier, SeedScope, SqlRow, SqlValue }
 

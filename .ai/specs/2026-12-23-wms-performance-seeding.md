@@ -5,11 +5,11 @@
 ## TLDR
 
 **Key Points:**
-- `mercato wms seed-perf` generates deterministic, reconciliation-clean Warehouse Management System (WMS) datasets across all 12 `wms_*` tables in dedicated performance-test organizations for `open-mercato/performance-testing`.
+- `yarn perf:seed wms` generates deterministic, reconciliation-clean Warehouse Management System (WMS) datasets across all 12 `wms_*` tables in dedicated performance-test organizations for `open-mercato/performance-testing`.
 - Built on `@open-mercato/shared/lib/perfSeed`, supporting standalone synthetic seeding by default and optional `--link-existing` integration with real Catalog, Sales, and Customers records, emitting `seed-state.json`, `manifest.json`, and `catalog.json`.
 
 **Scope:**
-- Additive CLI command `seed-perf` in `packages/core/src/modules/wms/cli.ts` delegating to `packages/core/src/modules/wms/lib/perfSeed/`.
+- Additive CLI command `seed-perf` in `packages/core/src/modules/wms/cli.ts` delegating to `packages/perf-seed/src/modules/wms/lib/`.
 - Frozen `perf-v1` tier profile (`XS`/`S`/`M`/`L`), resumable chunked Kysely bulk inserts, fail-closed tenant encryption (including `jsonb`), bidirectional post-seed reconciliation, and unit + PostgreSQL integration tests.
 - Zero database migrations, zero HTTP API/UI/ACL/event changes, and zero static imports from `catalog`, `sales`, `customers`, `wms_sales`, or `wms_customers`.
 
@@ -21,7 +21,7 @@
 
 ## Overview
 
-`mercato wms seed-perf` provides repeatable, realistic high-volume WMS fixtures for k6 load testing and query-plan profiling. Every run with identical inputs (`tenant`, `org`, `profile`, `tier`, `seed`, `anchor`, `scale`, and linked reference pools) produces identical UUIDv5 primary keys, movement histories, balance states, reservations, and k6 catalogs, with crash-safe `--resume` support and strict reconciliation parity.
+`yarn perf:seed wms` provides repeatable, realistic high-volume WMS fixtures for k6 load testing and query-plan profiling. Every run with identical inputs (`tenant`, `org`, `profile`, `tier`, `seed`, `anchor`, `scale`, and linked reference pools) produces identical UUIDv5 primary keys, movement histories, balance states, reservations, and k6 catalogs, with crash-safe `--resume` support and strict reconciliation parity.
 
 ## Problem Statement
 
@@ -29,7 +29,7 @@ WMS queries — inventory balance lookups, availability aggregation (`availabili
 
 ## Proposed Solution
 
-Implement `mercato wms seed-perf` in `packages/core/src/modules/wms/lib/perfSeed/` on top of `@open-mercato/shared/lib/perfSeed`, reusing its PRNG/UUIDv5 helpers, PostgreSQL session advisory locks, chunked Kysely inserter, atomic `seed-state.json` checkpointing, `PerfManifestBase`, and fail-closed `RowEncryptor`.
+Implement `yarn perf:seed wms` in `packages/perf-seed/src/modules/wms/lib/` on top of `@open-mercato/shared/lib/perfSeed`, reusing its PRNG/UUIDv5 helpers, PostgreSQL session advisory locks, chunked Kysely inserter, atomic `seed-state.json` checkpointing, `PerfManifestBase`, and fail-closed `RowEncryptor`.
 
 Two reference modes are supported:
 1. **Standalone mode (default):** generates deterministic UUIDv5 cross-module IDs (`catalog_product_id`, `catalog_variant_id`, `sales_order_id`, `vendor_id`) with zero cross-module DB prerequisites.
@@ -50,7 +50,7 @@ Two reference modes are supported:
 
 ### Command-Pattern Exception
 
-Per `packages/core/AGENTS.md`, normal domain mutations must flow through commands. Consistent with `customers`, `sales`, and `catalog` `perfSeed`, `mercato wms seed-perf` uses direct chunked Kysely bulk inserts as an **explicit performance-seeding exception** restricted to CLI fixture generation in dedicated performance-test organizations.
+Per `packages/core/AGENTS.md`, normal domain mutations must flow through commands. Consistent with `customers`, `sales`, and `catalog` `perfSeed`, `yarn perf:seed wms` uses direct chunked Kysely bulk inserts as an **explicit performance-seeding exception** restricted to CLI fixture generation in dedicated performance-test organizations.
 
 Bypassed side effects and mitigations:
 - **Audit logs & undo history:** intentionally skipped; perf fixtures are disposable benchmark datasets.
@@ -168,10 +168,10 @@ Every `wms_inventory_movements` row populates `NOT NULL` columns `reference_type
 
 ### CLI Contract
 
-Register `seed-perf` in `packages/core/src/modules/wms/cli.ts` (`databaseAccess: 'tenant-or-maintenance'`) delegating to `packages/core/src/modules/wms/lib/perfSeed/run.ts`:
+Register `seed-perf` in `packages/core/src/modules/wms/cli.ts` (`databaseAccess: 'tenant-or-maintenance'`) delegating to `packages/perf-seed/src/modules/wms/lib/run.ts`:
 
 ```text
-mercato wms seed-perf --tenant <uuid> --org <uuid> --tier XS|S|M|L
+yarn perf:seed wms --tenant <uuid> --org <uuid> --tier XS|S|M|L
   [--profile perf-v1] [--owners-file <path>] [--out-dir <dir>]
   [--seed 42] [--anchor YYYY-MM-DD] [--batch 1000] [--resume]
   [--scale <float>] [--dry-run] [--allow-non-empty]
@@ -205,8 +205,8 @@ Each phase leaves the repository compiling and passing its scoped tests.
 | File | Action | Purpose |
 |---|---|---|
 | `packages/core/src/modules/wms/cli.ts` | Modify | Register `seed-perf` (`databaseAccess: 'tenant-or-maintenance'`) |
-| `packages/core/src/modules/wms/lib/perfSeed/{types,options,profile,setup,links,generator,insert,encryption,state,catalog,verify,run}.ts` | Create | Modular perfSeed implementation reusing `@open-mercato/shared/lib/perfSeed` |
-| `packages/core/src/modules/wms/lib/perfSeed/__tests__/{options,generator,setup,state,encryption,catalog,run,verify}.test.ts` | Create | Unit coverage for all invariants, guards, and error codes |
+| `packages/perf-seed/src/modules/wms/lib/{types,options,profile,setup,links,generator,insert,encryption,state,catalog,verify,run}.ts` | Create | Modular perfSeed implementation reusing `@open-mercato/shared/lib/perfSeed` |
+| `packages/perf-seed/src/modules/wms/lib/__tests__/{options,generator,setup,state,encryption,catalog,run,verify}.test.ts` | Create | Unit coverage for all invariants, guards, and error codes |
 | `packages/core/src/modules/wms/__integration__/TC-WMS-SEED-PERF-001.spec.ts` | Create | Self-contained PostgreSQL + CLI + KMS + API read-back integration suite |
 
 ### Requirement Traceability & Testing Strategy
@@ -291,4 +291,10 @@ Following `.ai/qa/AGENTS.md` and `packages/core/src/modules/customers/__integrat
 
 - **2026-12-28**: Keep full movement, reservation, available-quantity and orphan reconciliation for encrypted serial numbers through scoped decrypted keyset pages; cover encrypted serial fixture round-trips and bounded reconciliation regressions.
 
-- **2026-12-23**: Authored specification for `mercato wms seed-perf` deterministic performance fixtures (spec-only), aligned with `@open-mercato/shared/lib/perfSeed` (PR #14210), `unitResolution.ts` UoM dictionary resolution, full 9-type movement/ASN parity, bidirectional SQL reconciliation, and phased implementation plan.
+- **2026-12-23**: Authored specification for `yarn perf:seed wms` deterministic performance fixtures (spec-only), aligned with `@open-mercato/shared/lib/perfSeed` (PR #14210), `unitResolution.ts` UoM dictionary resolution, full 9-type movement/ASN parity, bidirectional SQL reconciliation, and phased implementation plan.
+
+## Migration & Backward Compatibility (move to perf-seed)
+
+The seeder moved from `core` to the private `@open-mercato/perf-seed` package and `mercato wms seed-perf` was
+removed without a deprecation bridge: it never shipped in a tagged release or a published npm build.
+Maintainer-approved exception to `BACKWARD_COMPATIBILITY.md` category 13.

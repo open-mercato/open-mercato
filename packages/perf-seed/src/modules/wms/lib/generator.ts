@@ -13,8 +13,8 @@ import type {
   InventoryStrategy,
   PutawayTaskStatus,
   WarehouseLocationType,
-} from '../../data/entities'
-import { startOfUtcDay } from '../expiry'
+} from '@open-mercato/core/modules/wms/data/entities'
+import { startOfUtcDay } from '@open-mercato/core/modules/wms/lib/expiry'
 import {
   QC_REJECTION_REASONS,
   resolveWmsTargets,

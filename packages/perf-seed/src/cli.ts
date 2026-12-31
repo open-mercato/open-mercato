@@ -4,9 +4,10 @@ import customersSeeder from './modules/customers/command'
 import salesSeeder from './modules/sales/command'
 import staffSeeder from './modules/staff/command'
 import warrantyClaimsSeeder from './modules/warranty_claims/command'
+import wmsSeeder from './modules/wms/command'
 import { runSeeder } from './lib/runSeeder'
 
-const seeders = { messages: messagesSeeder, catalog: catalogSeeder, customers: customersSeeder, sales: salesSeeder, staff: staffSeeder, warranty_claims: warrantyClaimsSeeder }
+const seeders = { messages: messagesSeeder, catalog: catalogSeeder, customers: customersSeeder, sales: salesSeeder, staff: staffSeeder, warranty_claims: warrantyClaimsSeeder, wms: wmsSeeder }
 
 const [suite, ...argv] = process.argv.slice(2)
 const seeder = Object.hasOwn(seeders, suite ?? '') ? seeders[suite as keyof typeof seeders] : null

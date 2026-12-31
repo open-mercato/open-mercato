@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseDecryptedFieldValue, type TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import type { SeedScope } from '@open-mercato/shared/lib/perfSeed'
-import { InventoryBalance, InventoryMovement, InventoryReservation } from '../../data/entities'
+import { InventoryBalance, InventoryMovement, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
 
 const CHUNK_SIZE = 1_000
 const TOLERANCE = 0.000001

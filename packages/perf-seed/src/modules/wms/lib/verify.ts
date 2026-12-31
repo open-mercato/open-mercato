@@ -25,8 +25,8 @@ import {
   Warehouse,
   WarehouseLocation,
   WarehouseZone,
-} from '../../data/entities'
-import { verifyBalances } from '../inventoryReconciliation'
+} from '@open-mercato/core/modules/wms/data/entities'
+import { verifyBalances } from '@open-mercato/core/modules/wms/lib/inventoryReconciliation'
 import { verifyEncryptedWmsInventory } from './reconcileEncrypted'
 import {
   buildAsnRows,

@@ -112,7 +112,7 @@ describe('wms perfSeed options', () => {
   })
 
   it('includes WMS extra catalog flags in usage string', () => {
-    expect(WMS_SEED_PERF_USAGE).toContain('mercato wms seed-perf')
+    expect(WMS_SEED_PERF_USAGE).toContain('yarn perf:seed wms')
     expect(WMS_SEED_PERF_USAGE).toContain('--link-existing')
     expect(WMS_SEED_PERF_USAGE).toContain('--catalog-catalog')
     expect(WMS_SEED_PERF_USAGE).toContain('--sales-catalog')

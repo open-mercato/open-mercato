@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
-import { InventoryBalance, InventoryMovement, InventoryReservation } from '../../../data/entities'
+import { InventoryBalance, InventoryMovement, InventoryReservation } from '@open-mercato/core/modules/wms/data/entities'
 import { verifyEncryptedWmsInventory } from '../reconcileEncrypted'
 
 const mockFindWithDecryption = jest.fn()

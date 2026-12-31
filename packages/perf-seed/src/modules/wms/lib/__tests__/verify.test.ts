@@ -6,11 +6,11 @@ import { WMS_PERF_PROFILE_DEFS } from '../profile'
 import { emptyWmsManifestCounts, WMS_SEED_TABLES } from '../types'
 import { compareWmsCounts, FULL_RECONCILER_MOVEMENT_THRESHOLD, verifyWmsSeed } from '../verify'
 
-jest.mock('../../inventoryReconciliation', () => ({
+jest.mock('@open-mercato/core/modules/wms/lib/inventoryReconciliation', () => ({
   verifyBalances: jest.fn(async () => []),
 }))
 
-import { verifyBalances } from '../../inventoryReconciliation'
+import { verifyBalances } from '@open-mercato/core/modules/wms/lib/inventoryReconciliation'
 import { verifyEncryptedWmsInventory } from '../reconcileEncrypted'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 
