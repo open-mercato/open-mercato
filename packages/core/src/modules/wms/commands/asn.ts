@@ -313,7 +313,11 @@ async function requireStagingLocation(
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
+<<<<<<< HEAD
     { id: locationId, deletedAt: null },
+=======
+    { id: locationId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
+>>>>>>> 9316f11f55 (fix(wms): enforce organization scope on ASN receive lookups (#14946) (#14985))
     undefined,
     scope,
   )
@@ -1574,7 +1578,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         const asn = await findOneWithDecryption(
           trx,
           Asn,
-          { id: input.asnId, deletedAt: null },
+          { id: input.asnId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
@@ -1592,7 +1596,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         const line = await findOneWithDecryption(
           trx,
           ReceivingLine,
-          { id: input.lineId, deletedAt: null },
+          { id: input.lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
@@ -1715,7 +1719,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       const asn = await findOneWithDecryption(
         trx,
         Asn,
-        { id: input.asnId, deletedAt: null },
+        { id: input.asnId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
@@ -1733,7 +1737,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       const line = await findOneWithDecryption(
         trx,
         ReceivingLine,
-        { id: input.lineId, deletedAt: null },
+        { id: input.lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
