@@ -1,4 +1,11 @@
 import { POST } from '@open-mercato/core/modules/customer_accounts/api/signup'
+<<<<<<< HEAD
+=======
+import { customerSignupEmailBudgetConfig } from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmailBudget'
+import type { KmsService } from '@open-mercato/shared/lib/encryption/kms'
+import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
+import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
+>>>>>>> 77c37752a6 (fix(customer_accounts): enforce hourly per-recipient email budget on portal signup (#14634) (#14738))
 
 const mockCheckAuthRateLimit = jest.fn()
 const mockResolveTranslations = jest.fn()
@@ -34,8 +41,38 @@ const mockEm = {
   persist: mockPersist,
 }
 
+<<<<<<< HEAD
+=======
+let mockEncryptionService: TenantDataEncryptionService | null = null
+let mockRateLimiterService: unknown = null
+const mockReportError = jest.fn()
+const mockReportTelemetryError = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+jest.mock('../../lib/defaultCustomerRoles', () => ({
+  provisionDefaultCustomerRoles: (...args: unknown[]) => mockProvisionDefaults(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => {
+  const logger = {
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    info: jest.fn(),
+    debug: jest.fn(),
+    child: () => logger,
+  }
+  return { createLogger: () => logger }
+})
+
+>>>>>>> 77c37752a6 (fix(customer_accounts): enforce hourly per-recipient email budget on portal signup (#14634) (#14738))
 const mockContainer = {
   resolve: jest.fn((token: string) => {
+<<<<<<< HEAD
+=======
+    if (token === 'tenantEncryptionService') return mockEncryptionService
+    if (token === 'rateLimiterService') return mockRateLimiterService
+>>>>>>> 77c37752a6 (fix(customer_accounts): enforce hourly per-recipient email budget on portal signup (#14634) (#14738))
     if (token === 'customerUserService') return mockCustomerUserService
     if (token === 'customerTokenService') return mockCustomerTokenService
     if (token === 'em') return mockEm
@@ -48,6 +85,7 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/ratelimit/helpers', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/ratelimit/helpers'),
   rateLimitErrorSchema: {},
 }))
 
@@ -61,6 +99,18 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => mockResolveTranslations()),
 }))
 
+<<<<<<< HEAD
+=======
+jest.mock('@open-mercato/telemetry', () => ({
+  reportError: (...args: unknown[]) => mockReportError(...args),
+}))
+
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
+>>>>>>> 77c37752a6 (fix(customer_accounts): enforce hourly per-recipient email budget on portal signup (#14634) (#14738))
 jest.mock('@open-mercato/shared/lib/email/send', () => ({
   sendEmail: jest.fn((args: unknown) => mockSendEmail(args)),
 }))
@@ -96,6 +146,7 @@ function makeRequest(body: Record<string, unknown>) {
 describe('POST /api/customer_accounts/signup', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockRateLimiterService = null
     mockCheckAuthRateLimit.mockResolvedValue({ error: null })
     mockResolveTranslations.mockReturnValue({
       translate: (_key: string, fallback: string) => fallback,
@@ -172,5 +223,171 @@ describe('POST /api/customer_accounts/signup', () => {
       organizationId,
     })
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
+  })
+
+  describe('hourly per-recipient signup email budget (#14634)', () => {
+    const originalEnv = { ...process.env }
+
+    beforeEach(() => {
+      process.env = {
+        ...originalEnv,
+        OM_INTEGRATION_TEST: 'false',
+        RATE_LIMIT_ENABLED: 'true',
+        RATE_LIMIT_STRATEGY: 'memory',
+      }
+      delete process.env.OM_RATE_LIMIT_PROVIDER
+    })
+
+    afterEach(() => {
+      mockRateLimiterService = null
+      process.env = { ...originalEnv }
+    })
+
+    test('returns 202 without lookup, account creation, or sendEmail once exhausted for both existing and new addresses', async () => {
+      const service = new RateLimiterService({
+        enabled: true,
+        strategy: 'memory',
+        keyPrefix: 'signup-route-budget-test',
+        trustProxyDepth: 1,
+      })
+      mockRateLimiterService = service
+      try {
+        const existingAddress = 'existing-capped@example.com'
+        const newAddress = 'new-capped@example.com'
+
+        // Exhaust the hourly signup budget for both addresses.
+        mockFindByEmail.mockImplementation(async (email: string) =>
+          email === existingAddress
+            ? { id: existingUserId, email, organizationId, displayName: 'Existing User' }
+            : null,
+        )
+        for (let i = 0; i < customerSignupEmailBudgetConfig.points; i += 1) {
+          const existingRes = await POST(makeRequest({
+            email: existingAddress,
+            displayName: 'Probe Existing',
+            tenantId,
+            organizationId,
+          }))
+          expect(existingRes.status).toBe(202)
+          expect(await existingRes.json()).toEqual({ ok: true })
+        }
+        // Exhaust budget for newAddress via existing-like or repeat calls, then verify a fresh lookup-less call creates nothing.
+        for (let i = 0; i < customerSignupEmailBudgetConfig.points; i += 1) {
+          const newRes = await POST(makeRequest({
+            email: newAddress,
+            displayName: 'Probe New',
+            tenantId,
+            organizationId,
+          }))
+          expect(newRes.status).toBe(202)
+          expect(await newRes.json()).toEqual({ ok: true })
+        }
+
+        jest.clearAllMocks()
+        mockFindByEmail.mockImplementation(async (email: string) =>
+          email === existingAddress
+            ? { id: existingUserId, email, organizationId, displayName: 'Existing User' }
+            : null,
+        )
+
+        const blockedExisting = await POST(makeRequest({
+          email: existingAddress,
+          displayName: 'Blocked Existing',
+          tenantId,
+          organizationId,
+        }))
+        const blockedNew = await POST(makeRequest({
+          email: newAddress,
+          displayName: 'Blocked New',
+          tenantId,
+          organizationId,
+        }))
+
+        expect(blockedExisting.status).toBe(202)
+        expect(await blockedExisting.json()).toEqual({ ok: true })
+        expect(blockedNew.status).toBe(202)
+        expect(await blockedNew.json()).toEqual({ ok: true })
+        expect(mockFindByEmail).not.toHaveBeenCalled()
+        expect(mockCreateUser).not.toHaveBeenCalled()
+        expect(mockCreateEmailVerification).not.toHaveBeenCalled()
+        expect(mockEmitCustomerAccountsEvent).not.toHaveBeenCalled()
+        expect(mockSendEmail).not.toHaveBeenCalled()
+        expect(mockLoggerWarn).toHaveBeenCalledWith(
+          'Customer signup email budget exhausted',
+          expect.objectContaining({
+            code: 'customer_accounts.signup_email_budget_exhausted',
+            tenantId,
+          }),
+        )
+
+        // A different recipient in the same tenant is unaffected and still sends an email.
+        const freshRes = await POST(makeRequest({
+          email: 'other-recipient@example.com',
+          displayName: 'Fresh Recipient',
+          tenantId,
+          organizationId,
+        }))
+        expect(freshRes.status).toBe(202)
+        expect(mockCreateUser).toHaveBeenCalledTimes(1)
+        expect(mockSendEmail).toHaveBeenCalledTimes(1)
+      } finally {
+        await service.destroy()
+      }
+    })
+
+    test('fails closed with identical 503 for existing and new addresses when required shared counter is degraded', async () => {
+      const degradedConsume = jest.fn().mockResolvedValue({
+        allowed: true,
+        remainingPoints: 5,
+        msBeforeNext: 0,
+        consumedPoints: 0,
+        degraded: true,
+      })
+      mockRateLimiterService = { consume: degradedConsume, sharedEnabled: true }
+      mockFindByEmail.mockImplementation(async (email: string) =>
+        email === 'existing@example.com'
+          ? { id: existingUserId, email, organizationId, displayName: 'Existing User' }
+          : null,
+      )
+
+      const existingRes = await POST(makeRequest({
+        email: 'existing@example.com',
+        displayName: 'Existing Probe',
+        tenantId,
+        organizationId,
+      }))
+      const newRes = await POST(makeRequest({
+        email: 'new@example.com',
+        displayName: 'New Probe',
+        tenantId,
+        organizationId,
+      }))
+
+      const existingBody = await existingRes.json()
+      const newBody = await newRes.json()
+      expect(existingRes.status).toBe(503)
+      expect(newRes.status).toBe(503)
+      expect(existingBody).toEqual({ ok: false, error: 'Service temporarily unavailable. Please try again later.' })
+      expect(newBody).toEqual(existingBody)
+      expect(mockFindByEmail).not.toHaveBeenCalled()
+      expect(mockCreateUser).not.toHaveBeenCalled()
+      expect(mockSendEmail).not.toHaveBeenCalled()
+      expect(mockLoggerError).toHaveBeenCalledWith(
+        'Customer signup email budget unavailable',
+        expect.objectContaining({
+          code: 'customer_accounts.signup_email_budget_unavailable',
+          tenantId,
+        }),
+      )
+      expect(mockReportTelemetryError).toHaveBeenCalledTimes(2)
+      expect(mockReportTelemetryError).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'CustomerAuthLinkEmailBudgetUnavailableError' }),
+        expect.objectContaining({
+          module: 'customer_accounts',
+          code: 'customer_accounts.signup_email_budget_unavailable',
+          attributes: { scope: 'customer_accounts.signup', tenantId },
+        }),
+      )
+    })
   })
 })
