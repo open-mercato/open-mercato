@@ -77,7 +77,18 @@ function readableConfigCriteria(scope?: SudoAuthScope) {
   const authority = configAuthority(scope)
   if (authority.kind === 'unselected') return null
   if (authority.kind === 'platform') return {}
-  return { $or: [{ tenantId: authority.tenantId }, { tenantId: null }] }
+  if (authority.allowedOrganizationIds === null) {
+    return { $or: [{ tenantId: authority.tenantId }, { tenantId: null }] }
+  }
+  return {
+    $or: [
+      { tenantId: null, organizationId: null },
+      { tenantId: authority.tenantId, organizationId: null },
+      ...(authority.allowedOrganizationIds.length > 0
+        ? [{ tenantId: authority.tenantId, organizationId: { $in: [...authority.allowedOrganizationIds] } }]
+        : []),
+    ],
+  }
 }
 
 type DeveloperDefaultPayload = {
