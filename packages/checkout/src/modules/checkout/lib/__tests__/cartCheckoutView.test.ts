@@ -62,6 +62,25 @@ describe('cart checkout view reader', () => {
     await expect(readCartCheckoutView(container, { cartId: 'cart-1', ...scope })).rejects.toEqual(expected)
   })
 
+  it.each([
+    ['the sales module is absent', {}],
+    ['salesDocumentLookupService has no findDocumentByCreationKey', { salesDocumentLookupService: { resolveOrderStatusEntryId: jest.fn() } }],
+  ])('answers 503 checkout_sessions_unavailable when %s (§3.4)', (_label, registrations) => {
+    const container = containerWith({ cartService: { getCheckoutView: jest.fn() }, ...registrations })
+    expect(() => assertCartCheckoutViewAvailable(container)).toThrow(expect.objectContaining({
+      status: 503,
+      body: expect.objectContaining({ code: 'checkout_sessions_unavailable' }),
+    }))
+  })
+
+  it('passes with cart and sales present', () => {
+    const container = containerWith({
+      cartService: { getCheckoutView: jest.fn() },
+      salesDocumentLookupService: { findDocumentByCreationKey: jest.fn() },
+    })
+    expect(() => assertCartCheckoutViewAvailable(container)).not.toThrow()
+  })
+
   it('reads the scoped view through the cart service and keeps its receiver', async () => {
     class FakeCartService {
       readonly views = new Map([['cart-1', view()]])

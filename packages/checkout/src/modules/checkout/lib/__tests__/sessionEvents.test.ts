@@ -1,5 +1,5 @@
 import { CheckoutSessionEvent } from '../../data/entities'
-import { redactSessionEventPayload, writeSessionEvent } from '../sessionEvents'
+import { redactSessionEventPayload, restrictSessionEventPayload, writeSessionEvent } from '../sessionEvents'
 
 describe('redactSessionEventPayload', () => {
   it('drops PII-named keys recursively and keeps ids, codes, amounts and statuses', () => {
@@ -69,5 +69,42 @@ describe('writeSessionEvent', () => {
     })
     expect(em.persist).toHaveBeenCalledTimes(1)
     expect(em.flush).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('restrictSessionEventPayload', () => {
+  it('keeps only the allowlisted keys of a submit-path kind', () => {
+    expect(restrictSessionEventPayload('failure', {
+      attempt: 2,
+      failureCode: 'totals_mismatch',
+      atStep: '5c',
+      totals: { grandTotalGrossAmount: '10.00' },
+      reference: 'free text',
+    })).toEqual({ attempt: 2, failureCode: 'totals_mismatch', atStep: '5c' })
+    expect(restrictSessionEventPayload('compensation', { actions: ['unlock'], cartId: 'cart-1' })).toEqual({ actions: ['unlock'] })
+  })
+
+  it('leaves the kinds without a list to the name-based redaction', () => {
+    expect(restrictSessionEventPayload('field_updated', { changedKeys: ['email'] })).toEqual({ changedKeys: ['email'] })
+    expect(restrictSessionEventPayload('recovery', null)).toBeNull()
+  })
+
+  it('applies the list when a row is written', async () => {
+    const em = {
+      create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({ ...data })),
+      persist: jest.fn(),
+      flush: jest.fn(async () => undefined),
+    }
+    await writeSessionEvent(em as never, {
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      sessionId: 'session-1',
+      kind: 'recovery',
+      actor: 'system',
+      payload: { holderSessionId: 'session-0', holderAttempt: 1, reason: 'stale_holder', note: 'x' },
+    })
+    expect(em.create).toHaveBeenCalledWith(CheckoutSessionEvent, expect.objectContaining({
+      payload: { holderSessionId: 'session-0', holderAttempt: 1, reason: 'stale_holder' },
+    }))
   })
 })

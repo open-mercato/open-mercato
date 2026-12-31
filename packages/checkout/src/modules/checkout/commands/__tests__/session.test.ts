@@ -139,7 +139,7 @@ function makeCtx(
   registrations: { cartService?: unknown; storeContextService?: unknown } = {},
   request?: Request,
 ): CommandRuntimeContext {
-  const registry: Record<string, unknown> = { em, ...registrations }
+  const registry: Record<string, unknown> = { em, salesDocumentLookupService: { findDocumentByCreationKey: jest.fn(async () => null) }, ...registrations }
   return {
     container: { resolve: (name: string) => registry[name] } as never,
     auth: null,

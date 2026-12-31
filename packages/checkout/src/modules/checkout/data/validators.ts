@@ -549,6 +549,38 @@ export const checkoutSessionListQuerySchema = z.object({
   status: checkoutSessionStatusSchema.optional(),
 })
 
+export const CHECKOUT_SUBMIT_IDEMPOTENCY_KEY_MIN = 16
+export const CHECKOUT_SUBMIT_IDEMPOTENCY_KEY_MAX = 128
+
+/** §9.2 `idempotency_key_required`: the submit's `Idempotency-Key`, 16–128 characters. */
+export const checkoutSubmitIdempotencyKeySchema = z
+  .string()
+  .trim()
+  .min(CHECKOUT_SUBMIT_IDEMPOTENCY_KEY_MIN)
+  .max(CHECKOUT_SUBMIT_IDEMPOTENCY_KEY_MAX)
+
+/**
+ * The input of the B.4 submit saga (§7, §11 `checkout.session.lock`). `request` is the buyer's
+ * request, passed to `cart.lock` for a storefront cart; it never reaches an audit log, a
+ * snapshot or an event payload.
+ */
+export const checkoutSessionSubmitInputSchema = z.object({
+  sessionId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  idempotencyKey: checkoutSubmitIdempotencyKeySchema,
+  expectedUpdatedAt: z.union([z.string().min(1), z.date()]),
+  request: z.custom<Request>((value) => typeof Request !== 'undefined' && value instanceof Request).nullable().optional(),
+})
+
+/** The attempt a step command acts on (§11): the orchestrator and recovery pass the same pair. */
+export const checkoutSubmitStepInputSchema = z.object({
+  sessionId: z.string().uuid(),
+  tenantId: z.string().uuid(),
+  organizationId: z.string().uuid(),
+  attempt: z.number().int().min(1),
+})
+
 export type CheckoutSessionAddress = z.infer<typeof checkoutSessionAddressSchema>
 export type CheckoutSessionCreateInput = z.infer<typeof checkoutSessionCreateSchema>
 export type CheckoutSessionUpdateInput = z.infer<typeof checkoutSessionUpdateSchema>
@@ -570,3 +602,5 @@ export type CartTemplateLinesReorderInput = z.infer<typeof cartTemplateLinesReor
 export type CreateTransactionInput = z.infer<typeof transactionCreateSchema>
 export type UpdateTransactionStatusInput = z.infer<typeof transactionUpdateStatusSchema>
 export type PublicSubmitInput = z.infer<typeof publicSubmitSchema>
+export type CheckoutSessionSubmitInput = z.infer<typeof checkoutSessionSubmitInputSchema>
+export type CheckoutSubmitStepInput = z.infer<typeof checkoutSubmitStepInputSchema>

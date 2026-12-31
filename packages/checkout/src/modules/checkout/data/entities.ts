@@ -675,4 +675,58 @@ export class CheckoutSessionEvent {
   createdAt: Date = new Date()
 }
 
-export default [CheckoutLinkTemplate, CheckoutLink, CheckoutLinkCartTemplate, CheckoutTransaction, CheckoutSession, CheckoutSessionEvent]
+export type CheckoutSessionAttemptOutcome = 'in_flight' | 'awaiting_payment' | 'completed' | 'failed' | 'interrupted'
+
+/**
+ * The replay record of one submit attempt (§4.5): inserted `in_flight` with the step 0 CAS, and
+ * given its outcome and PII-free `terminal_result` in the transaction that ends or hands off the
+ * attempt. Ownership stays on the session's attempt-pinned checkpoint writes.
+ */
+@Entity({ tableName: 'checkout_session_attempts' })
+@Unique({
+  name: 'checkout_session_attempts_idempotency_key_unique',
+  properties: ['tenantId', 'organizationId', 'sessionId', 'idempotencyKey'],
+})
+@Unique({ name: 'checkout_session_attempts_attempt_unique', properties: ['tenantId', 'sessionId', 'attempt'] })
+export class CheckoutSessionAttempt {
+  [OptionalProps]?: 'outcome' | 'salesOrderId' | 'salesQuoteId' | 'terminalResult' | 'createdAt' | 'updatedAt'
+
+  @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
+  id!: string
+
+  @Property({ name: 'organization_id', type: 'uuid' })
+  organizationId!: string
+
+  @Property({ name: 'tenant_id', type: 'uuid' })
+  tenantId!: string
+
+  @Property({ name: 'session_id', type: 'uuid' })
+  sessionId!: string
+
+  @Property({ type: 'integer' })
+  attempt!: number
+
+  @Property({ name: 'idempotency_key', type: 'text' })
+  idempotencyKey!: string
+
+  @Property({ type: 'text', default: 'in_flight' })
+  outcome: CheckoutSessionAttemptOutcome = 'in_flight'
+
+  @Property({ name: 'sales_order_id', type: 'uuid', nullable: true })
+  salesOrderId?: string | null
+
+  @Property({ name: 'sales_quote_id', type: 'uuid', nullable: true })
+  salesQuoteId?: string | null
+
+  /** The `SubmitResponse` or the definitive failure (code, HTTP status, details); no PII, no `clientSecret`. */
+  @Property({ name: 'terminal_result', type: 'jsonb', nullable: true })
+  terminalResult?: Record<string, unknown> | null
+
+  @Property({ name: 'created_at', type: Date, onCreate: () => new Date() })
+  createdAt: Date = new Date()
+
+  @Property({ name: 'updated_at', type: Date, onCreate: () => new Date(), onUpdate: () => new Date() })
+  updatedAt: Date = new Date()
+}
+
+export default [CheckoutLinkTemplate, CheckoutLink, CheckoutLinkCartTemplate, CheckoutTransaction, CheckoutSession, CheckoutSessionEvent, CheckoutSessionAttempt]

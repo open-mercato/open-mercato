@@ -87,7 +87,7 @@ function containerWith(options: { view?: ViewOverrides | null; cartService?: unk
     }
   })
   const cartService = options.cartService === undefined ? { getCheckoutView } : options.cartService
-  const registrations: Record<string, unknown> = { em, cartService, storeContextService: options.storeContextService }
+  const registrations: Record<string, unknown> = { em, cartService, storeContextService: options.storeContextService, salesDocumentLookupService: { findDocumentByCreationKey: jest.fn(async () => null) } }
   return {
     em,
     getCheckoutView,

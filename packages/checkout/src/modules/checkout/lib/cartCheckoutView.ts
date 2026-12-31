@@ -46,12 +46,23 @@ export function checkoutSessionsUnavailableError(reason: string): CrudHttpError 
   })
 }
 
+type SalesDocumentCreationKeyReader = {
+  findDocumentByCreationKey?: (...args: never[]) => unknown
+}
+
 /**
  * §3.4: without `cartService`, or with a `cartService` that does not offer `getCheckoutView` yet,
- * every session operation answers `503 checkout_sessions_unavailable`.
+ * every session operation answers `503 checkout_sessions_unavailable`. The same holds without
+ * `sales`: no `salesDocumentLookupService`, or one without `findDocumentByCreationKey`, means no
+ * document can be created for a session.
  */
 export function assertCartCheckoutViewAvailable(container: SoftResolver): void {
   resolveCartCheckoutViewService(container)
+  const lookup = tryResolve<SalesDocumentCreationKeyReader>(container, 'salesDocumentLookupService')
+  if (!lookup) throw checkoutSessionsUnavailableError('the sales module is not available')
+  if (typeof lookup.findDocumentByCreationKey !== 'function') {
+    throw checkoutSessionsUnavailableError('salesDocumentLookupService does not provide findDocumentByCreationKey')
+  }
 }
 
 function resolveCartCheckoutViewService(container: SoftResolver): Required<CartCheckoutViewService> {

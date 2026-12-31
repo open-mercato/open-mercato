@@ -108,6 +108,7 @@ function cartView(overrides: Partial<CartCheckoutView> = {}): CartCheckoutView {
 function makeCtx(): CommandRuntimeContext {
   const registry: Record<string, unknown> = {
     em: makeEm(),
+    salesDocumentLookupService: { findDocumentByCreationKey: jest.fn(async () => null) },
     cartService: { getCheckoutView: async ({ cartId }: { cartId: string }) => carts.get(cartId) ?? null },
     commandBus: {
       execute: async (id: string, options: { input: Row }) => {
