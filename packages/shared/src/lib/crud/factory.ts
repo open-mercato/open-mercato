@@ -2238,6 +2238,20 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return Array.from(values)
   }
 
+  function explicitlyNullsScopeField(
+    payload: unknown,
+    primaryField: string | null | undefined,
+    camelKey: string,
+    snakeKey: string,
+  ): boolean {
+    if (!isRecord(payload)) return false
+    const inspect = (target: Record<string, unknown>) => {
+      const primary = primaryField ? target[primaryField] : undefined
+      return primary === null || target[camelKey] === null || target[snakeKey] === null
+    }
+    return inspect(payload) || (isRecord(payload.body) && inspect(payload.body))
+  }
+
   function collectExplicitOrganizationIds(payload: unknown): string[] {
     return collectExplicitScopeValues(payload, ormCfg.orgField, 'organizationId', 'organization_id')
   }
@@ -2260,29 +2274,63 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     if (!ormCfg.orgField || !ctx.auth) return previouslyValidated ?? null
     const isSuperAdmin = ctx.auth.isSuperAdmin === true
     const scope = ctx.organizationScope
-    const inputOrganizationIds = collectExplicitOrganizationIds(input)
-    const candidateOrganizationIds = inputOrganizationIds.length > 0
-      ? inputOrganizationIds
-      : Array.from(new Set([
-          ...collectExplicitOrganizationIds(interceptedBody),
-          ...collectExplicitOrganizationIds(body),
-        ]))
-    if (candidateOrganizationIds.length === 0) return previouslyValidated ?? null
 
+    const inputTenantIds = collectExplicitTenantIds(input)
+    const explicitTenantIds = inputTenantIds.length > 0
+      || explicitlyNullsScopeField(input, ormCfg.tenantField, 'tenantId', 'tenant_id')
+      ? inputTenantIds
+      : Array.from(new Set([
+          ...collectExplicitTenantIds(interceptedBody),
+          ...collectExplicitTenantIds(body),
+        ]))
     const actorTenantId = scope?.tenantId ?? ctx.auth.tenantId ?? null
-    const explicitTenantIds = collectExplicitTenantIds(input)
     let targetTenantId: string | null
     if (!isSuperAdmin) {
-      if (!actorTenantId) throw forbidden()
-      if (explicitTenantIds.some((id) => id !== actorTenantId)) {
+      if (explicitTenantIds.length > 0 && (!actorTenantId || explicitTenantIds.some((id) => id !== actorTenantId))) {
         throw forbidden()
       }
       targetTenantId = actorTenantId
     } else {
       if (explicitTenantIds.length > 1) throw forbidden()
       targetTenantId = explicitTenantIds[0] ?? actorTenantId
-      if (!targetTenantId) throw forbidden()
     }
+
+    const inputOrganizationIds = collectExplicitOrganizationIds(input)
+    const explicitNullOrganization = explicitlyNullsScopeField(input, ormCfg.orgField, 'organizationId', 'organization_id')
+    const candidateOrganizationIds = inputOrganizationIds.length > 0 || explicitNullOrganization
+      ? inputOrganizationIds
+      : Array.from(new Set([
+          ...collectExplicitOrganizationIds(interceptedBody),
+          ...collectExplicitOrganizationIds(body),
+        ]))
+
+    if (candidateOrganizationIds.length === 0) {
+      if (
+        isSuperAdmin
+        && explicitTenantIds.length === 1
+        && explicitTenantIds[0] !== scope?.tenantId
+        && !explicitNullOrganization
+      ) {
+        const implicitOrgId = ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null
+        if (implicitOrgId) {
+          if (!targetTenantId) throw forbidden()
+          const validated = new Set<string>(previouslyValidated ?? [])
+          const pairKey = `${targetTenantId}|${implicitOrgId}`
+          if (!validated.has(pairKey)) {
+            const em = ctx.container.resolve('em') as EntityManager
+            await ensureOrganizationBelongsToTenant(em, {
+              tenantId: targetTenantId,
+              organizationId: implicitOrgId,
+            })
+            validated.add(pairKey)
+          }
+          return validated
+        }
+      }
+      return previouslyValidated ?? null
+    }
+
+    if (!targetTenantId) throw forbidden()
 
     if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds: scope?.allowedIds })) {
       for (const targetOrganizationId of candidateOrganizationIds) {

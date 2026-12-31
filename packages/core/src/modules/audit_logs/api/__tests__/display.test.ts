@@ -318,4 +318,21 @@ describe('loadAuditLogDisplayMaps', () => {
     })
     expect(maps.organizationsByEntry?.['corrupted-t1-entry']).toBeUndefined()
   })
+
+  it('ignores soft-deleted organizations even when returned by a mock em', async () => {
+    const tenantId = '66666666-6666-4666-8666-666666666663'
+    const deletedOrgId = '99999999-9999-4999-8999-999999999993'
+    const em = makeEm({
+      organizations: [
+        { id: deletedOrgId, name: 'Deleted Org', tenant: { id: tenantId }, deletedAt: new Date('2025-01-01T00:00:00.000Z') },
+      ],
+    })
+
+    const maps = await loadAuditLogDisplayMaps(em, [
+      { id: 'deleted-org-entry', actorUserId: null, contextJson: null, tenantId, organizationId: deletedOrgId },
+    ])
+
+    expect(maps.organizations).toEqual({})
+    expect(maps.organizationsByEntry).toEqual({})
+  })
 })

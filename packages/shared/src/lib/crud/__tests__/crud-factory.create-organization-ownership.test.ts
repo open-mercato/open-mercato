@@ -454,4 +454,97 @@ describe('makeCrudRoute POST organization-tenant ownership enforcement (#14963)'
     expect(em.findOne).not.toHaveBeenCalled()
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
+
+  it('enforces tenant pinning and superadmin implicit-org validation on raw routes omitting organizationId', async () => {
+    const rawRoute = makeCrudRoute({
+      metadata: { POST: { requireAuth: true } },
+      orm: {
+        entity: SampleEntity,
+        idField: 'id',
+        orgField: 'organizationId',
+        tenantField: 'tenantId',
+        softDeleteField: 'deletedAt',
+      },
+      indexer: { entityType: 'sales:sample_item' },
+      actions: {
+        create: {
+          commandId: 'sales.sample_items.create',
+          schema: z.object({}).passthrough(),
+          response: ({ result }) => ({ id: (result as { id: string }).id }),
+          status: 201,
+        },
+      },
+    })
+
+    // Non-superadmin sending foreign tenantId without organizationId -> 403
+    const nonSuper = buildHarness({ isSuperAdmin: false })
+    const nonSuperRes = await rawRoute.POST(makePostRequest({ name: 'NoOrgForeignTenant', tenantId: tenantTwoId }))
+    expect(nonSuperRes.status).toBe(403)
+    expect(nonSuper.em.findOne).not.toHaveBeenCalled()
+    expect(nonSuper.commandBus.execute).not.toHaveBeenCalled()
+
+    // Superadmin sending foreign tenantId without organizationId while selected in tenant 1 org -> 403
+    const superAdmin = buildHarness({ isSuperAdmin: true })
+    const superRes = await rawRoute.POST(makePostRequest({ name: 'SuperNoOrgForeignTenant', tenantId: tenantTwoId }))
+    expect(superRes.status).toBe(403)
+    expect(superAdmin.em.findOne).toHaveBeenCalledWith(
+      Organization,
+      { id: selectedOrgId, tenant: tenantTwoId, deletedAt: null },
+      { fields: ['id'] },
+    )
+    expect(superAdmin.commandBus.execute).not.toHaveBeenCalled()
+
+    // Superadmin explicitly targeting organizationId: null in foreign tenant -> 201 (tenant-level create preserved)
+    const superNullOrg = buildHarness({ isSuperAdmin: true })
+    const superNullOrgRes = await rawRoute.POST(makePostRequest({
+      name: 'SuperTenantLevel',
+      tenantId: tenantTwoId,
+      organizationId: null,
+    }))
+    expect(superNullOrgRes.status).toBe(201)
+    expect(superNullOrg.commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('falls back symmetrically to body tenantId when mapInput nests payload under a non-body key', async () => {
+    const customNestedRoute = makeCrudRoute({
+      metadata: { POST: { requireAuth: true } },
+      orm: {
+        entity: SampleEntity,
+        idField: 'id',
+        orgField: 'organizationId',
+        tenantField: 'tenantId',
+        softDeleteField: 'deletedAt',
+      },
+      indexer: { entityType: 'sales:sample_item' },
+      actions: {
+        create: {
+          commandId: 'sales.sample_items.create',
+          schema: z.object({}).passthrough(),
+          mapInput: async ({ raw }) => ({ payload: raw }),
+          response: ({ result }) => ({ id: (result as { id: string }).id }),
+          status: 201,
+        },
+      },
+    })
+
+    // Superadmin valid (tenantTwoId, foreignOrgId) -> 201
+    const superAdmin = buildHarness({ isSuperAdmin: true })
+    const superOk = await customNestedRoute.POST(makePostRequest({
+      name: 'NestedSuper',
+      tenantId: tenantTwoId,
+      organizationId: foreignOrgId,
+    }))
+    expect(superOk.status).toBe(201)
+    expect(superAdmin.commandBus.execute).toHaveBeenCalledTimes(1)
+
+    // Non-superadmin foreign tenantId with own orgId -> 403
+    const nonSuper = buildHarness({ isSuperAdmin: false })
+    const nonSuperRes = await customNestedRoute.POST(makePostRequest({
+      name: 'NestedSpoof',
+      tenantId: tenantTwoId,
+      organizationId: selectedOrgId,
+    }))
+    expect(nonSuperRes.status).toBe(403)
+    expect(nonSuper.commandBus.execute).not.toHaveBeenCalled()
+  })
 })

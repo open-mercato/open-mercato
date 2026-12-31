@@ -162,6 +162,7 @@ export async function loadAuditLogDisplayMaps(
 
   const organizationNamesByTenantPair = new Map<string, string>()
   const organizationsMap = organizations.reduce<Record<string, string>>((acc, organization) => {
+    if (organization.deletedAt) return acc
     const id = String(organization.id)
     const orgTenantId = readOrganizationTenantId(organization)
     if (!orgTenantId || !orgIdsByTenant.get(orgTenantId)?.has(id)) return acc
