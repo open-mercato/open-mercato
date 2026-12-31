@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+const mockFindOneWithDecryption = jest.fn()
 const mockFindWithDecryption = jest.fn()
 const mockCreateRequestContainer = jest.fn()
 const mockRegistryGet = jest.fn()
@@ -23,6 +24,7 @@ const mockContainer = {
 }
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOneWithDecryption(...args),
   findWithDecryption: (...args: unknown[]) => mockFindWithDecryption(...args),
 }))
 
@@ -159,6 +161,37 @@ describe('POST /api/communication_channels/webhook/[provider]', () => {
         scope: { tenantId: 'tenant-060', organizationId: null },
       }),
     )
+  })
+
+  it('drops webhook events without enqueuing when the personal channel owner is deactivated (#13938)', async () => {
+    mockFindWithDecryption.mockResolvedValue([
+      {
+        id: 'channel-personal',
+        providerKey: 'test',
+        channelType: 'email',
+        tenantId: 'tenant-1',
+        organizationId: 'org-1',
+        userId: 'user-deactivated',
+        credentialsRef: null,
+      },
+    ])
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+    mockRegistryGet.mockReturnValue({
+      verifyWebhook: jest.fn(async () => ({ eventType: 'message', raw: { ok: true } })),
+    })
+
+    const response = await POST(
+      new Request('http://localhost/api/communication_channels/webhook/test', {
+        method: 'POST',
+        body: '{"ok":true}',
+      }),
+      { params: Promise.resolve({ provider: 'test' }) },
+    )
+
+    expect(response.status).toBe(202)
+    expect(await response.json()).toEqual({ received: true, queued: false })
+    expect(mockEnqueue).not.toHaveBeenCalled()
+    expect(mockEmitEvent).not.toHaveBeenCalled()
   })
 
   describe('delivery status updates', () => {

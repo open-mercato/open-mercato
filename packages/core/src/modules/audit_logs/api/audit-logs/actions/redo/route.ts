@@ -1,8 +1,9 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import { NextResponse } from 'next/server'
-import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveFeatureCheckContext, resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CommandBus } from '@open-mercato/shared/lib/commands/command-bus'
 import { isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
@@ -10,18 +11,22 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services/actionLogService'
 import type { CommandRuntimeContext, CommandLogMetadata } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
-import type { AwilixContainer } from 'awilix'
 import type { ActionLog } from '@open-mercato/core/modules/audit_logs/data/entities'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
-import { authorizeAuditReplayWithEntityManager, isAuditReplayOrganizationAllowed } from '@open-mercato/core/modules/audit_logs/lib/replayAuthorization'
+import {
+  authorizeAuditReplayWithEntityManager,
+  isAuditReplayScopeAuthorized,
+  resolveAuditReplayTargetScope,
+} from '@open-mercato/core/modules/audit_logs/lib/replayAuthorization'
 import {
   actionLogBelongsToAuth,
   resolveCanonicalAuthSubject,
   resolveActionLogActorSubject,
-} from '@open-mercato/core/modules/audit_logs/lib/actorSubject'
+} from '@open-mercato/shared/lib/commands/actor-subject'
 
 const logger = createLogger('audit_logs').child({ component: 'redo' })
 
@@ -51,6 +56,30 @@ const coded409ErrorSchema = errorSchema.extend({
   code: z.string().optional(),
 })
 
+function isGenericOrInternalForbiddenMessage(message: unknown): boolean {
+  if (typeof message !== 'string') return true
+  const trimmed = message.trim()
+  return trimmed.length === 0 || trimmed.toLowerCase() === 'forbidden' || trimmed.startsWith('[internal]')
+}
+
+async function formatRedoCrudErrorBody(
+  status: number,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const { translate } = await resolveTranslations()
+  const translated = translateCrudErrorBody(body, translate)
+  if (status === 403 && isGenericOrInternalForbiddenMessage(translated.error)) {
+    return {
+      ...translated,
+      error: translate(
+        'audit_logs.error.redo_forbidden',
+        "You don't have permission to redo this change.",
+      ),
+    }
+  }
+  return translated
+}
+
 export async function POST(req: Request) {
   const auth = await getAuthFromRequest(req)
   if (!auth) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
@@ -70,6 +99,12 @@ export async function POST(req: Request) {
   } catch {
     rbac = null
   }
+  let em: EntityManager | null = null
+  try {
+    em = (container.resolve('em') as EntityManager | null | undefined) ?? null
+  } catch {
+    em = null
+  }
 
   const { organizationId, scope } = await resolveFeatureCheckContext({ container, auth, request: req })
   let singleOrganizationId: string | null
@@ -87,7 +122,13 @@ export async function POST(req: Request) {
       })
     : false
 
-  const scopedOrgId = canRedoTenant ? organizationId ?? null : singleOrganizationId
+  const selectedOrganizationId = scope.selectedId !== undefined
+    ? scope.selectedId
+    : (organizationId ?? null)
+  const allOrganizationsSelected = selectedOrganizationId === null && Boolean(organizationId)
+  const scopedOrgId = canRedoTenant
+    ? selectedOrganizationId
+    : (allOrganizationsSelected ? null : singleOrganizationId)
   const log = await logs.findById(logId)
 
   if (!log || log.executionState !== 'undone') {
@@ -108,15 +149,83 @@ export async function POST(req: Request) {
   // bound to that same tenant. A caller whose tenantId is null (tenant-less global
   // account or unscoped API key) must never redo a tenant-scoped row. Mirrors the
   // hardened undo route (issue #2685, ported in #2931).
-  if (log.tenantId && log.tenantId !== (auth.tenantId ?? null)) {
+  const actorTenantId = typeof auth.tenantId === 'string' && auth.tenantId.trim().length > 0
+    ? auth.tenantId.trim()
+    : null
+  if (log.tenantId && log.tenantId !== actorTenantId) {
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
-  if (!isAuditReplayOrganizationAllowed({
-    scope,
-    organizationId: scopedOrgId,
-    targetOrganizationId: log.organizationId,
-    canReplayTenant: canRedoTenant,
-  })) {
+  const preflightCtx: CommandRuntimeContext = {
+    container,
+    auth,
+    organizationScope: scope,
+    selectedOrganizationId,
+    organizationIds: scope.filterIds ?? null,
+    request: req,
+  }
+  let scopeAllowed = false
+  let sameTenantGlobalTargetDenied = false
+  try {
+    const { resolvedScope } = await resolveAuditReplayTargetScope({
+      commandId: log.commandId,
+      operation: 'redo',
+      ctx: preflightCtx,
+      logEntry: log,
+      em,
+    })
+    if (resolvedScope.tenantId !== null && resolvedScope.tenantId !== actorTenantId) {
+      scopeAllowed = false
+    } else {
+      scopeAllowed = rbac
+        ? await isAuditReplayScopeAuthorized({
+            em,
+            rbac,
+            auth,
+            log,
+            scope,
+            organizationId: scopedOrgId,
+            allOrganizationsSelected,
+            canReplayTenant: canRedoTenant,
+            selfFeature: 'audit_logs.redo_self',
+            tenantFeature: 'audit_logs.redo_tenant',
+            targetTenantId: resolvedScope.tenantId,
+            targetOrganizationId: resolvedScope.organizationId,
+            isTenantWide: resolvedScope.isTenantWide,
+            personalNullOrgSelfReplay: resolvedScope.personalNullOrgSelfReplay,
+            includeDeletedOrganization: resolvedScope.includeDeletedOrganization,
+            recordedParentOrganizationId: resolvedScope.recordedParentOrganizationId,
+            useEntityManager: false,
+          })
+        : false
+      const logTenantId = typeof log.tenantId === 'string' && log.tenantId.trim().length > 0
+        ? log.tenantId.trim()
+        : null
+      if (!scopeAllowed && rbac && resolvedScope.tenantId === null && logTenantId !== null && logTenantId === actorTenantId) {
+        sameTenantGlobalTargetDenied = true
+      }
+    }
+  } catch (err) {
+    if (isCrudHttpError(err)) {
+      logger.warn('Redo preflight rejected', { err, logId: log.id })
+      return NextResponse.json(await formatRedoCrudErrorBody(err.status, err.body), { status: err.status })
+    }
+    logger.warn('Redo preflight scope resolution failed', {
+      err,
+      logId: log.id,
+      commandId: log.commandId,
+    })
+    reportTelemetryError(err, {
+      module: 'audit_logs',
+      code: 'audit_logs.redo_preflight_scope_failed',
+      attributes: { commandId: log.commandId },
+    })
+    scopeAllowed = false
+    sameTenantGlobalTargetDenied = false
+  }
+  if (!scopeAllowed) {
+    if (sameTenantGlobalTargetDenied) {
+      return NextResponse.json(await formatRedoCrudErrorBody(403, { error: 'Forbidden' }), { status: 403 })
+    }
     return NextResponse.json({ error: 'Redo target not available' }, { status: 400 })
   }
 
@@ -134,9 +243,10 @@ export async function POST(req: Request) {
   const lookupActorId = canRedoTenant
     ? (logActorSubject ?? (isLegacyApiKeyOwner ? authSubject.subject : auth.sub))
     : authSubject.subject
+  const latestUndoneTenantId = log.tenantId ?? null
   const latestUndoneOrganizationId = log.organizationId ?? null
   const latestUndone = await logs.latestUndoneForActor(lookupActorId, {
-    tenantId: auth.tenantId ?? null,
+    tenantId: latestUndoneTenantId,
     organizationId: latestUndoneOrganizationId,
   })
   if (!latestUndone || latestUndone.id !== log.id) {
@@ -146,15 +256,31 @@ export async function POST(req: Request) {
   const replayRbac = rbac
 
   try {
-    const ctx = await createRuntimeContext(container, auth, req)
-    ctx.replayTransactionGuard = ({ logEntry, transactionalEm }) =>
-      authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
+    const ctx = { ...preflightCtx }
+    ctx.replayTransactionGuard = async ({ operation, logEntry, transactionalEm }) => {
+      const { resolvedScope: txScope } = await resolveAuditReplayTargetScope({
+        commandId: logEntry.commandId,
+        operation,
+        ctx,
+        logEntry,
+        em: transactionalEm,
+      })
+      await authorizeAuditReplayWithEntityManager(transactionalEm, replayRbac, logEntry, {
         auth,
         organizationId,
+        selectedOrganizationId,
         selfFeature: 'audit_logs.redo_self',
         tenantFeature: 'audit_logs.redo_tenant',
         unavailableMessage: 'Redo target not available',
+        targetTenantId: txScope.tenantId,
+        targetOrganizationId: txScope.organizationId,
+        isTenantWide: txScope.isTenantWide,
+        personalNullOrgSelfReplay: txScope.personalNullOrgSelfReplay,
+        includeDeletedOrganization: txScope.includeDeletedOrganization,
+        recordedParentOrganizationId: txScope.recordedParentOrganizationId,
       })
+      return { resolvedScope: txScope }
+    }
     const contextRecord = log.contextJson && typeof log.contextJson === 'object' ? (log.contextJson as Record<string, unknown>) : null
     const cacheAliasesRaw = Array.isArray(contextRecord?.cacheAliases as unknown[])
       ? (contextRecord!.cacheAliases as unknown[])
@@ -213,8 +339,7 @@ export async function POST(req: Request) {
   } catch (err) {
     if (isCrudHttpError(err)) {
       logger.warn('Redo rejected', { err })
-      const { translate } = await resolveTranslations()
-      return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+      return NextResponse.json(await formatRedoCrudErrorBody(err.status, err.body), { status: err.status })
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -226,17 +351,6 @@ export async function POST(req: Request) {
   }
 }
 
-async function createRuntimeContext(container: AwilixContainer, auth: AuthContext, request: Request): Promise<CommandRuntimeContext> {
-  const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
-  return {
-    container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: scope.selectedId,
-    organizationIds: scope.filterIds,
-    request,
-  }
-}
 
 function asActionLog(entry: unknown): ActionLog | null {
   if (!entry || typeof entry !== 'object') return null
@@ -288,7 +402,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Log not eligible for redo', schema: errorSchema },
         { status: 401, description: 'Authentication required', schema: errorSchema },
-        { status: 403, description: 'Redo blocked by scope checks', schema: errorSchema },
+        { status: 403, description: 'Forbidden — caller lacks required command replay permissions, superadmin privileges, or organization/tenant scope', schema: errorSchema },
         {
           status: 404,
           description: 'The record the action targets no longer exists. The body carries a translated message.',

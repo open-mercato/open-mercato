@@ -10,9 +10,6 @@
     "@deprecated Use `loop.maxSteps` instead. Honored as alias when `loop` is omitted. When both `maxSteps` and `loop.maxSteps` are specified, `loop.maxSteps` wins. This field will be removed in a future minor release. Phase 0 of spec `2026-04-28-ai-agents-agentic-loop-controls`.",
     "@deprecated Use `appendSuggestions` for new code. Preserved as the original append-only field for backward compatibility."
   ],
-  "packages/ai-assistant/src/modules/ai_assistant/lib/mcp-exposure.ts": [
-    "@deprecated An invalid `OM_MCP_MUTATION_MODE` is now a startup error; use `findMcpExposureConfigError` / `assertValidMcpExposureConfig`."
-  ],
   "packages/ai-assistant/src/modules/ai_assistant/lib/model-factory.ts": [
     "@deprecated Use `allowRuntimeOverride` instead. Phase 4a of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`."
   ],

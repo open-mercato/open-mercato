@@ -137,6 +137,7 @@ const importDefaultChartOfAccountsCommand: CommandHandler<
 > = {
   id: 'ledger.importDefaultChartOfAccounts',
   isUndoable: true,
+  replayAuthorization: { features: ['ledger.accounts.manage'] },
   async execute(rawInput, ctx) {
     const parsed = importDefaultChartOfAccountsSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)

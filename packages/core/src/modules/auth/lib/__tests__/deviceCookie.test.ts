@@ -6,6 +6,7 @@ import {
   AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
   buildAuthDeviceCookieOptions,
   createAuthDeviceToken,
+  expireLegacyAuthDeviceCookie,
   resolveOrCreateLoginDevice,
   resolveVerifiedDeviceId,
 } from '../deviceCookie'
@@ -66,6 +67,24 @@ describe('deviceCookie', () => {
       maxAge: AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
     })
     expect(AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS).toBe(60 * 60 * 24 * 365)
+  })
+
+  it('prefixes cookie paths with OM_BASE_PATH when configured', () => {
+    const prevBase = process.env.OM_BASE_PATH
+    const prevPublic = process.env.NEXT_PUBLIC_OM_BASE_PATH
+    delete process.env.NEXT_PUBLIC_OM_BASE_PATH
+    process.env.OM_BASE_PATH = '/app'
+    try {
+      expect(buildAuthDeviceCookieOptions().path).toBe('/app/api')
+      const res = new Response(null)
+      expireLegacyAuthDeviceCookie(res)
+      expect(res.headers.get('set-cookie')).toContain('Path=/app/api/auth;')
+    } finally {
+      if (prevBase === undefined) delete process.env.OM_BASE_PATH
+      else process.env.OM_BASE_PATH = prevBase
+      if (prevPublic === undefined) delete process.env.NEXT_PUBLIC_OM_BASE_PATH
+      else process.env.NEXT_PUBLIC_OM_BASE_PATH = prevPublic
+    }
   })
 
   it('reports sanitized telemetry on operational minting and verification failures while preserving null fallback', () => {

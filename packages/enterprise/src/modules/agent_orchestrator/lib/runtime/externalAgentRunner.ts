@@ -6,7 +6,7 @@ import type { AgentResult } from '../../data/validators'
 import type { AgentRegistryEntry } from '../sdk/defineAgent'
 import { resolveAgentDefinitionHash } from '../trace/definitionHash'
 import { withAuditedCommand } from '../identity/agentWriteScope'
-import { extractFileInput } from './fileInput'
+import { parseFileInputStrict } from './fileInput'
 import {
   buildCommandContext,
   createRun,
@@ -14,7 +14,7 @@ import {
   withRunAuditCorrelation,
   type AgentRunCtx,
 } from './persistence'
-import { ExternalRunnerUnavailableError } from './errors'
+import { AgentAttachmentError, ExternalRunnerUnavailableError } from './errors'
 import {
   getAgentRuntimeRunner,
   type AgentRunnerStartResult,
@@ -97,7 +97,13 @@ export class ExternalAgentRunDispatcher {
     const runner = runnerKey ? getAgentRuntimeRunner(runnerKey) : undefined
     if (!runner) throw new ExternalRunnerUnavailableError(entry.id, runnerKey)
 
-    const { input } = extractFileInput(rawInput)
+    const { input, files } = parseFileInputStrict(rawInput)
+    if (files && files.attachments.length > 0) {
+      throw new AgentAttachmentError(
+        'agent_attachment_not_accepted',
+        `External runtime agent "${entry.id}" does not accept input attachments`,
+      )
+    }
     const baseCommandCtx = buildCommandContext(this.container, ctx)
     const runId = await createRun(this.commandBus, baseCommandCtx, {
       source: ctx.source,

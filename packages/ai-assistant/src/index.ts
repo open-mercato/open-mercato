@@ -47,9 +47,14 @@ export {
 } from './modules/ai_assistant/lib/ai-agent-definition'
 
 export {
+  AI_AGENT_REASONING_EFFORTS,
+  aiAgentReasoningEffortSchema,
   mergeCallSettings,
   aiAgentCallSettingsSchema,
+  resolveReasoningEffortProviderOptions,
+  type AiAgentReasoningEffort,
   type AiAgentCallSettings,
+  type SdkCallSettingsContext,
   type AiAgentRunChannel,
   type AiAgentRunTraceOptions,
   type AiAgentCallObserver,
@@ -73,6 +78,8 @@ export {
   type AiAgentRunDispatchUsage,
   type AiAgentRunDispatchVia,
   type AiAgentDispatchDeniedCode,
+  type AiAgentDispatchAttachmentHttpStatus,
+  type AiAgentDispatchDeniedOptions,
 } from './modules/ai_assistant/lib/agent-run-dispatcher'
 
 // Additive AI tool builder
@@ -142,6 +149,35 @@ export {
   type ExternalRuntimeToolDescriptor,
   type ExternalRuntimeToolFilter,
 } from './modules/ai_assistant/lib/external-runtime-tools'
+
+// Per-tool MCP mutation policies & external-runtime resolver
+export {
+  resolveToolMutationMode,
+  resolveClampedDeploymentMutationMode,
+  isMutationModeWithinCeiling,
+  mutationModeRank,
+  type McpMutationMode,
+  type McpMutationModeSource,
+  type McpMaxMutationModeSource,
+  type McpToolMutationModeSource,
+  type McpToolPolicyOverridesMap,
+  type McpEffectivePolicyContext,
+  type ResolvedToolMutationMode,
+} from './modules/ai_assistant/lib/mcp-exposure'
+
+export {
+  loadTenantMcpPolicySet,
+  loadToolPolicyLive,
+  loadEffectiveMcpPolicyContext,
+  resolveLiveToolMutationMode,
+  resolveExternalRuntimeToolMutationMode,
+  invalidateMcpToolPolicyCache,
+  isToolStaticallyDestructive,
+  type LoadTenantMcpPolicySetResult,
+  type LoadToolPolicyLiveResult,
+  type LiveToolMutationModeResolution,
+  type ExternalRuntimeToolMutationModeResult,
+} from './modules/ai_assistant/lib/mcp-tool-policies'
 
 // MCP server (stdio)
 export { createMcpServer, runMcpServer } from './modules/ai_assistant/lib/mcp-server'
@@ -257,6 +293,7 @@ export {
   runAiAgentText,
   runAiAgentObject,
   composeSystemPrompt,
+  resolveAgentTargetModelMetadata,
   type RunAiAgentTextInput,
   type RunAiAgentObjectInput,
   type RunAiAgentObjectOutputOverride,
@@ -264,6 +301,9 @@ export {
   type RunAiAgentObjectGenerateResult,
   type RunAiAgentObjectStreamResult,
   type AgentRequestPageContext,
+  type AiPreResolvedAttachmentPart,
+  type ResolveAgentTargetModelMetadataInput,
+  type ResolvedAgentTargetModelMetadata,
 } from './modules/ai_assistant/lib/agent-runtime'
 
 export {
@@ -345,6 +385,7 @@ export {
   AiModelFactoryError,
   type AiModelFactory,
   type AiModelFactoryInput,
+  type AiRuntimeModelOverride,
   type AiModelResolution,
   type AiModelFactoryErrorCode,
   type AiModelInstance,

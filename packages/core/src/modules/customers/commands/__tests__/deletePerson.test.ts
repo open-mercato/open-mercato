@@ -1,15 +1,19 @@
+const defaultTranslate = (_key: string, fallback?: string, params?: Record<string, unknown>) => {
+  const template = fallback ?? _key
+  if (!params) return template
+  return template.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (match, doubleKey, singleKey) => {
+    const key = doubleKey ?? singleKey
+    if (!key) return match
+    const value = params[key]
+    return value === undefined ? match : String(value)
+  })
+}
+
+const mockTranslate = jest.fn(defaultTranslate)
+
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
-    translate: (_key: string, fallback?: string, params?: Record<string, unknown>) => {
-      const template = fallback ?? _key
-      if (!params) return template
-      return template.replace(/\{\{(\w+)\}\}|\{(\w+)\}/g, (match, doubleKey, singleKey) => {
-        const key = doubleKey ?? singleKey
-        if (!key) return match
-        const value = params[key]
-        return value === undefined ? match : String(value)
-      })
-    },
+    translate: mockTranslate,
   }),
 }))
 
@@ -395,5 +399,50 @@ describe('customers.people.delete — row lock (issue #7613)', () => {
     expect(em.nativeDelete).not.toHaveBeenCalled()
     expect(em.commit).not.toHaveBeenCalled()
     expect(em.rollback).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('customers.people.delete & update — localized not-found error (#12620)', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    mockTranslate.mockImplementation(defaultTranslate)
+  })
+
+  it.each([
+    ['English', 'Person not found'],
+    ['Polish', 'Nie znaleziono osoby'],
+  ])('returns the translated person_not_found error from customers.people.delete in %s', async (_label, localized) => {
+    mockTranslate.mockImplementation((key: string, fallback?: string) =>
+      key === 'customers.errors.person_not_found' ? localized : fallback ?? key,
+    )
+    const em = makeEm(null as unknown as CustomerEntity, 0)
+    const ctx = makeCtx(em)
+    const handler = commandRegistry.get('customers.people.delete') as CommandHandler
+
+    await expect(handler.execute({ body: { id: PERSON_ID } }, ctx)).rejects.toMatchObject({
+      status: 404,
+      body: { error: localized },
+    })
+    expect(mockTranslate).toHaveBeenCalledWith('customers.errors.person_not_found', 'Person not found')
+  })
+
+  it.each([
+    ['English', 'Person not found'],
+    ['Polish', 'Nie znaleziono osoby'],
+  ])('returns the translated person_not_found error from customers.people.update in %s', async (_label, localized) => {
+    mockTranslate.mockImplementation((key: string, fallback?: string) =>
+      key === 'customers.errors.person_not_found' ? localized : fallback ?? key,
+    )
+    const em = makeEm(null as unknown as CustomerEntity, 0)
+    const ctx = makeCtx(em)
+    const handler = commandRegistry.get('customers.people.update') as CommandHandler
+
+    await expect(
+      handler.execute({ id: '11111111-1111-4111-8111-111111111111', firstName: 'Jane' }, ctx),
+    ).rejects.toMatchObject({
+      status: 404,
+      body: { error: localized },
+    })
+    expect(mockTranslate).toHaveBeenCalledWith('customers.errors.person_not_found', 'Person not found')
   })
 })

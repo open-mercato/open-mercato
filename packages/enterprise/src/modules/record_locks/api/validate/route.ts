@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -10,7 +9,13 @@ import { getAllOptimisticLockReaders } from '@open-mercato/shared/lib/crud/optim
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RecordLockMutationValidationInput, RecordLockValidationResult } from '../../lib/recordLockService'
 import { recordLockErrorSchema, recordLockValidateResponseSchema } from '../../data/validators'
-import { jsonError, resolveRecordLocksApiContext, type RecordLocksApiContext } from '../utils'
+import {
+  jsonError,
+  redactLockPersonalData,
+  resolveRecordLocksApiContext,
+  type RecordLocksApiContext,
+  type RedactableLockPayload,
+} from '../utils'
 
 const validateSchema = z.object({
   resourceKind: z.string().trim().min(1),
@@ -22,87 +27,6 @@ const validateSchema = z.object({
   resolution: z.enum(['normal', 'accept_mine', 'merged']).default('normal'),
   mutationPayload: z.record(z.string(), z.unknown()).nullable().optional(),
 })
-
-type LockPayload = {
-  lockedByUserId?: string
-  lockedByIp?: string | null
-  lockedByName?: string | null
-  lockedByEmail?: string | null
-  participants?: Array<{
-    userId: string
-    lockedByIp?: string | null
-    lockedByName?: string | null
-    lockedByEmail?: string | null
-    lockedAt: string
-    lastHeartbeatAt: string
-    expiresAt: string
-  }>
-  activeParticipantCount?: number
-}
-
-function maskEmail(email: string | null | undefined): string | null {
-  if (typeof email !== 'string') return null
-  const normalized = email.trim().toLowerCase()
-  const atIndex = normalized.indexOf('@')
-  if (atIndex <= 0 || atIndex === normalized.length - 1) return null
-  const local = normalized.slice(0, atIndex)
-  const domain = normalized.slice(atIndex + 1)
-  const dotIndex = domain.indexOf('.')
-  if (dotIndex <= 0 || dotIndex === domain.length - 1) return null
-  const domainName = domain.slice(0, dotIndex)
-  const domainSuffix = domain.slice(dotIndex)
-  const localPrefix = local.slice(0, Math.min(2, local.length))
-  const domainPrefix = domainName.slice(0, Math.min(4, domainName.length))
-  return `${localPrefix}**@${domainPrefix}**${domainSuffix}`
-}
-
-async function redactPersonalData(
-  em: EntityManager,
-  lock: LockPayload | null | undefined,
-  scope: { tenantId: string; organizationId: string | null },
-): Promise<LockPayload | null> {
-  if (!lock) return null
-  const userIds = new Set<string>()
-  if (typeof lock.lockedByUserId === 'string' && lock.lockedByUserId.trim().length > 0) {
-    userIds.add(lock.lockedByUserId)
-  }
-  for (const participant of lock.participants ?? []) {
-    if (typeof participant.userId === 'string' && participant.userId.trim().length > 0) {
-      userIds.add(participant.userId)
-    }
-  }
-  const users = userIds.size
-    ? await em.find(User, {
-      id: { $in: Array.from(userIds) },
-      deletedAt: null,
-      tenantId: scope.tenantId,
-      organizationId: scope.organizationId,
-    })
-    : []
-  const userById = new Map(users.map((user) => [user.id, user]))
-
-  const participants = (lock.participants ?? []).map((participant) => {
-    const { lockedByIp, lockedByName, lockedByEmail, ...rest } = participant
-    const maskedEmail = maskEmail(userById.get(participant.userId)?.email ?? null)
-    return {
-      ...rest,
-      ...(maskedEmail ? { lockedByEmail: maskedEmail } : {}),
-    }
-  })
-
-  const { lockedByIp, lockedByName, lockedByEmail, lockedByUserId, ...rest } = lock
-  const maskedOwnerEmail = maskEmail(
-    lockedByUserId ? (userById.get(lockedByUserId)?.email ?? null) : null,
-  )
-  return {
-    ...rest,
-    lockedByIp: null,
-    lockedByName: null,
-    lockedByEmail: maskedOwnerEmail,
-    participants,
-    activeParticipantCount: lock.activeParticipantCount ?? participants.length,
-  }
-}
 
 async function resolveReviewedSalesVersion(
   context: RecordLocksApiContext,
@@ -196,7 +120,7 @@ export async function POST(req: Request) {
   const result = await ctxOrResponse.recordLockService.validateMutation(input)
 
   const em = ctxOrResponse.container.resolve<EntityManager>('em').fork()
-  const lock = await redactPersonalData(em, (result as { lock?: LockPayload | null }).lock ?? null, {
+  const lock = await redactLockPersonalData(em, (result as { lock?: RedactableLockPayload | null }).lock ?? null, {
     tenantId: ctxOrResponse.auth.tenantId,
     organizationId: ctxOrResponse.organizationId ?? null,
   })
