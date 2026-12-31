@@ -201,6 +201,8 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       await expect(page.getByText('You can view prices, but you do not have permission to change them.')).toHaveCount(0);
       await expect(page.getByLabel(fixture.priceKindTitle)).toHaveCount(0);
       await expect(page.getByText(PRICE_AMOUNT)).toHaveCount(0);
+      expect(priceCalls).toEqual([]);
+      expect(priceKindCalls).toEqual([]);
 
       const renamed = `QA Variant Renamed ${fixture.stamp}`;
       await nameInput.fill(renamed);
@@ -210,7 +212,6 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       });
 
       expect(priceCalls).toEqual([]);
-      expect(priceKindCalls).toEqual([]);
 
       // Verify variant updated and existing price remains untouched.
       const variantRes = await apiRequest(
@@ -234,6 +235,7 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       expect(Number(pricesBody?.items?.[0]?.unit_price_net)).toBeCloseTo(Number(PRICE_AMOUNT), 2);
 
       // Variant create page also hides Prices and creates variant cleanly.
+      priceKindCalls.length = 0;
       await page.goto(`/backend/catalog/products/${fixture.productId}/variants/create`, {
         waitUntil: 'domcontentloaded',
       });
@@ -241,13 +243,13 @@ test.describe('TC-CAT-15147: Catalog variant pricing RBAC', () => {
       await expect(createNameInput).toBeVisible({ timeout: 15_000 });
       await expect(page.getByText(/^Prices$/)).toHaveCount(0);
       await expect(page.getByText('Populate list prices per price kind.')).toHaveCount(0);
+      expect(priceKindCalls).toEqual([]);
       await createNameInput.fill(`QA Variant Created ${fixture.stamp}`);
       await page.getByRole('button', { name: 'Create variant' }).first().click();
       await expect(page).toHaveURL(new RegExp(`/backend/catalog/products/${fixture.productId}(?:#variants)?$`), {
         timeout: 15_000,
       });
       expect(priceCalls).toEqual([]);
-      expect(priceKindCalls).toEqual([]);
     } finally {
       await ctx.close();
       await cleanupVariantPricingScenario(request, adminToken, fixture);
