@@ -16,7 +16,8 @@ import {
   type ScimRouteAuthScope,
 } from '@open-mercato/shared/modules/api-auth'
 import type { CustomerAuthContext } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
-import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isAccessFieldQueryDeniedError, resolveAccessFieldQueryDeniedCode } from '@open-mercato/shared/lib/access/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { ENCRYPTION_UNAVAILABLE_ERROR_KEY, isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { resolveEncryptionWriteHttpError } from '@open-mercato/shared/lib/encryption/encryptionWriteHttpError'
 import {
@@ -1260,7 +1261,12 @@ async function routeAdmittedRequest(
       // throw and the caller sees a 500 with a leaked stack, hiding the real
       // decision — so it is answered with its own status and body here rather than
       // funnelled through the 5xx path below.
-      const httpError = resolveEncryptionWriteHttpError(error, method) ?? error
+      const httpError = resolveEncryptionWriteHttpError(error, method) ?? (isAccessFieldQueryDeniedError(error)
+        ? new CrudHttpError(403, {
+          error: t('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'),
+          code: resolveAccessFieldQueryDeniedCode(error),
+        })
+        : error)
       if (isCrudHttpError(httpError)) {
         const response = isEncryptionUnavailableError(httpError)
           ? NextResponse.json(
