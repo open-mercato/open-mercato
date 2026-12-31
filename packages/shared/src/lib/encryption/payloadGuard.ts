@@ -15,6 +15,8 @@ const DEFAULT_MAX_NODES = 20_000
 const MAX_NESTED_JSON_PARSE_DEPTH = 4
 
 const ESCAPED_SEQUENCE_REGEX = /\\u[0-9a-f]{4}|\\\/|%[0-9a-f]{2}/i
+const HTTP_TOKEN_NAME_REGEX = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const HTTP_QUOTED_VALUE_REGEX = /^[\t\x20-\x7e\x80-\xff]*$/
 
 function isBase64CharCode(code: number): boolean {
   return (
@@ -450,7 +452,7 @@ function extractMultipartBoundary(contentTypeHeader: string | null): string | nu
     while (pos < len && contentTypeHeader[pos] !== '=' && contentTypeHeader[pos] !== ';') {
       pos += 1
     }
-    const name = contentTypeHeader.slice(nameStart, pos).trim().toLowerCase()
+    const name = contentTypeHeader.slice(nameStart, pos).toLowerCase()
 
     if (pos >= len || contentTypeHeader[pos] === ';') {
       pos += 1
@@ -500,6 +502,7 @@ function extractMultipartBoundary(contentTypeHeader: string | null): string | nu
     if (pos < len && contentTypeHeader[pos] === ';') pos += 1
 
     if (!wasQuoted && value.length === 0) continue
+    if (!HTTP_TOKEN_NAME_REGEX.test(name) || !HTTP_QUOTED_VALUE_REGEX.test(value)) continue
     if (name === 'boundary' && recordedBoundary === undefined) {
       recordedBoundary = value
     }
@@ -517,18 +520,10 @@ function extractMultipartBoundary(contentTypeHeader: string | null): string | nu
  */
 function isMultipartFilePart(headerBlock: string): boolean {
   const lines = headerBlock.split(/\r?\n/)
-  const unfolded: string[] = []
-  for (const line of lines) {
-    if ((line.startsWith(' ') || line.startsWith('\t')) && unfolded.length > 0) {
-      unfolded[unfolded.length - 1] += ` ${line.trim()}`
-    } else {
-      unfolded.push(line)
-    }
-  }
 
   let dispositionValue: string | null = null
   let dispositionCount = 0
-  for (const line of unfolded) {
+  for (const line of lines) {
     const colonIdx = line.indexOf(':')
     if (colonIdx === -1) continue
     if (line.slice(0, colonIdx).trim().toLowerCase() !== 'content-disposition') continue
@@ -558,8 +553,11 @@ function isMultipartFilePart(headerBlock: string): boolean {
       pos += 1
       continue
     }
-    // Skip '='
+    // Skip '=' and any following SP/HTAB before checking for quoted-string (matches Undici FormData)
     pos += 1
+    while (pos < len && (dispositionValue[pos] === ' ' || dispositionValue[pos] === '\t')) {
+      pos += 1
+    }
 
     if (pos < len && dispositionValue[pos] === '"') {
       pos += 1

@@ -321,6 +321,31 @@ describe('Encrypted payload request guard (#14953)', () => {
         body: backslashQuoteBody,
       }), 'POST')).resolves.toBe(true)
 
+      // WHATWG token validation, non-obs-fold headers, and SP/HTAB after '=' in Content-Disposition
+      for (const ct of [
+        `multipart/form-data; boundary =fake; boundary=${realBoundary}`,
+        `multipart/form-data; boundary\t=fake; boundary=${realBoundary}`,
+        `multipart/form-data; boundary="a\x7fb"; boundary=${realBoundary}`,
+      ]) {
+        await expect(inspectRequestForEncryptedPayload(new Request('http://localhost/api/upload', {
+          method: 'POST',
+          headers: { 'content-type': ct },
+          body: decoyBoundaryBody,
+        }), 'POST')).resolves.toBe(true)
+      }
+
+      for (const body of [
+        `--${realBoundary}\r\nContent-Disposition: form-data; name="email"\r\n X-Foo: ; filename="a.txt"\r\n\r\n${v1Envelope}\r\n--${realBoundary}--\r\n`,
+        `--${realBoundary}\r\nContent-Disposition: form-data; name="email"; filename="a.txt"\r\n Content-Disposition: form-data; name="email"\r\n\r\n${v1Envelope}\r\n--${realBoundary}--\r\n`,
+        `--${realBoundary}\r\nContent-Disposition: form-data; name="email"; x= "a; filename=b"\r\n\r\n${v1Envelope}\r\n--${realBoundary}--\r\n`,
+      ]) {
+        await expect(inspectRequestForEncryptedPayload(new Request('http://localhost/api/upload', {
+          method: 'POST',
+          headers: { 'content-type': `multipart/form-data; boundary=${realBoundary}` },
+          body,
+        }), 'POST')).resolves.toBe(true)
+      }
+
       // Multipart with fake filename= inside an unrelated header or quoted parameter value
       const fakeFilenameBody =
         `--${realBoundary}\r\n` +
