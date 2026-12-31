@@ -183,6 +183,7 @@ export function useMessageCompose({
   const recipientSuggestionsCacheRef = React.useRef<TagsInputOption[] | null>(null)
   const recipientSuggestionsPromiseRef = React.useRef<Promise<TagsInputOption[]> | null>(null)
   const recipientHydrationAttemptedRef = React.useRef(false)
+  const recipientRequestSessionRef = React.useRef(0)
   const isMountedRef = React.useRef(true)
 
   const [recipientIds, setRecipientIds] = React.useState<string[]>([])
@@ -554,6 +555,7 @@ export function useMessageCompose({
 
   React.useEffect(() => {
     if (isOpen) return
+    recipientRequestSessionRef.current += 1
     recipientSuggestionsCacheRef.current = null
     recipientSuggestionsPromiseRef.current = null
     recipientHydrationAttemptedRef.current = false
@@ -577,6 +579,7 @@ export function useMessageCompose({
       return inFlight
     }
 
+    const requestSession = recipientRequestSessionRef.current
     const requestPromise = (async () => {
       const params = new URLSearchParams()
       params.set('page', '1')
@@ -616,7 +619,11 @@ export function useMessageCompose({
         })
       }
 
-      if (options.length && isMountedRef.current) {
+      if (!isMountedRef.current || recipientRequestSessionRef.current !== requestSession) {
+        return options
+      }
+
+      if (options.length) {
         setRecipientMap((prev) => {
           const next = { ...prev }
           for (const option of options) {

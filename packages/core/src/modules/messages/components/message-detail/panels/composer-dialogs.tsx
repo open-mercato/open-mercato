@@ -39,7 +39,7 @@ export function MessageDetailComposerDialogs(props: ComposerDialogsProps) {
       return [{
         value: recipient.userId,
         label,
-        description: email ? name : undefined,
+        description: email && name && name !== email ? name : undefined,
       }]
     }),
     [props.detail.recipients],

@@ -130,6 +130,51 @@ describe('useMessageCompose recipient suggestions', () => {
     )
     expect(authUsersCalls).toHaveLength(1)
   })
+
+  it('ignores a stale in-flight recipient suggestions response after the composer closes', async () => {
+    const recipientId = '73e275c2-c263-4e52-a297-03d4334074e4'
+    let resolveUsers: ((value: unknown) => void) | null = null
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url.startsWith('/api/auth/users')) {
+        return new Promise((resolve) => {
+          resolveUsers = resolve
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        result: { items: [] },
+        response: { status: 200 },
+      })
+    })
+
+    const { result, rerender } = renderHook(
+      ({ open }: { open: boolean }) => useMessageCompose({
+        variant: 'compose',
+        open,
+        messageId: 'draft-stale',
+        defaultValues: { recipients: [recipientId] },
+      }),
+      { initialProps: { open: true }, wrapper: createWrapper() },
+    )
+
+    await waitFor(() => {
+      expect(resolveUsers).not.toBeNull()
+    })
+
+    rerender({ open: false })
+
+    await act(async () => {
+      resolveUsers?.({
+        ok: true,
+        status: 200,
+        result: { items: [{ id: recipientId, email: 'stale@acme.com', name: 'Stale' }] },
+        response: { status: 200 },
+      })
+    })
+
+    expect(result.current.resolveRecipientLabel(recipientId)).toBe(recipientId)
+  })
 })
 
 describe('useMessageCompose Escape handling', () => {
