@@ -561,9 +561,9 @@ describe('CRUD factory field access', () => {
   })
 
   test.each([
-    ['object', (value: string) => ({ margin: value })],
-    ['entry list', (value: string) => [{ key: 'margin', value }]],
-  ])('exportScope=full masks custom-field containers once, and again after afterList overwrites them (%s)', async (_name, container) => {
+    ['customValues', { margin: '0.77' }],
+    ['customFields', [{ key: 'margin', value: '0.77' }]],
+  ])('exportScope=full masks custom-field containers once, and again when afterList overwrites only %s', async (containerKey, plainContainer) => {
     const maskOnce = (row: Record<string, unknown>) => {
       const levels = (row[RECORD_ACCESS_META_KEY] as { fields?: Record<string, string> } | undefined)?.fields ?? {}
       const mask = (value: unknown) => (levels.cf_margin === 'masked' ? value : `MASK(${String(value)})`)
@@ -593,7 +593,7 @@ describe('CRUD factory field access', () => {
         ...(afterList ? { hooks: { afterList: async (payload: { items: unknown[] }) => afterList(payload.items as Array<Record<string, unknown>>) } } : {}),
       })
       queryEngine.query.mockImplementationOnce(async () => ({
-        items: [{ id: 'todo-1', customFields: container('0.31') }] as never[], total: 1, page: 1, pageSize: 50,
+        items: [{ id: 'todo-1', customValues: { margin: '0.31' }, customFields: [{ key: 'margin', value: '0.31' }] }] as never[], total: 1, page: 1, pageSize: 50,
       }))
       const response = await route.GET(new Request('http://x/api/example/todos?format=json&exportScope=full'))
       expect(response.status).toBe(200)
@@ -604,7 +604,7 @@ describe('CRUD factory field access', () => {
     expect(untouched).toContain('MASK(0.31)')
     expect(untouched).not.toContain('MASK(MASK(')
     const overwritten = await exportRows((items) => {
-      for (const item of items) item.customFields = container('0.77')
+      for (const item of items) item[containerKey] = plainContainer
     })
     expect(overwritten).toContain('MASK(0.77)')
     expect(overwritten.replaceAll('MASK(0.77)', '')).not.toContain('0.77')
