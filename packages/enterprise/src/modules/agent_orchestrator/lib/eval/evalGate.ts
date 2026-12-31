@@ -49,6 +49,17 @@ export type EvalGateInput = {
    */
   callSettings?: AiAgentCallSettings
   /**
+   * Optional per-suite minimum pass score threshold (0..1). Omitted/null leaves
+   * threshold gating disabled so existing callers keep their own policy.
+   */
+  minPassScore?: number | null
+  /**
+   * Opt-in: lets `llm_judge` assertions with `severity: 'gate'` participate in
+   * case pass/fail, suite `passScore`, and baseline `safetyRegressions`.
+   * Defaults to `false` so CI gates stay deterministic unless explicitly opted in.
+   */
+  allowJudgeGate?: boolean
+  /**
    * In-process tool record/replay for every case run (CLI `--record`/`--replay`).
    * The resulting tool mode is stored in the suite run's `tool_summary`.
    */
@@ -80,8 +91,9 @@ export type EvalGateResult = {
  * **`outcome` is authoritative.** A caller MUST NOT promote on `'failed'`; its
  * own threshold may only narrow the verdict further, never widen it.
  *
- * Runs with `judgeMayGate: false`: a judge verdict is stochastic, so it is
- * reported but can never move a promotion decision.
+ * Defaults to `judgeMayGate: false` so stochastic judge verdicts are reported
+ * without moving a CI promotion decision unless the caller opts in with
+ * `allowJudgeGate: true`.
  */
 export async function runEvalGate(
   container: AwilixContainer,
@@ -128,11 +140,12 @@ export async function runEvalGate(
         ...(input.cases ? { evalSet: input.cases } : {}),
         repeatCount: input.repeatCount ?? 1,
         trigger: 'ci',
-        // CI never lets a judge gate — see the doc comment.
-        judgeMayGate: false,
+        // CI stays deterministic unless the caller opts in via `allowJudgeGate: true`.
+        judgeMayGate: input.allowJudgeGate === true,
         releaseId: input.releaseId ?? null,
         evalSetVersion: input.evalSetVersion ?? null,
         triggeredBy,
+        ...(input.minPassScore !== undefined ? { minPassScore: input.minPassScore } : {}),
         ...(input.callSettings ? { callSettings: input.callSettings } : {}),
       },
       ctx: commandCtx,

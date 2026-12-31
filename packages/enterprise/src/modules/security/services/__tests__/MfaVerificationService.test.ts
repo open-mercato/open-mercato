@@ -1,5 +1,6 @@
 import { ZodError } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import * as telemetryRuntime from '@open-mercato/shared/lib/telemetry/runtime'
 import { MfaChallenge, MfaVerificationState } from '../../data/entities'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { emitSecurityEvent } from '../../events'
@@ -107,9 +108,13 @@ function createServiceContext(
       return []
     }
     if (sql.startsWith('UPDATE mfa_challenges SET verified_at')) {
-      const [verifiedAt, methodType, id, userId, principalType] = params as [Date, string | null, string, string, string]
+      const [verifiedAt, methodType, id, userId, principalType, now] = params as [Date, string | null, string, string, string, Date?]
       const challenge = challenges.find((item) =>
-        item.id === id && item.userId === userId && item.principalType === principalType && !item.verifiedAt)
+        item.id === id
+        && item.userId === userId
+        && item.principalType === principalType
+        && !item.verifiedAt
+        && (!now || item.expiresAt.getTime() > now.getTime()))
       if (!challenge) return []
       challenge.verifiedAt = verifiedAt
       if (methodType) challenge.methodType = methodType
@@ -120,7 +125,11 @@ function createServiceContext(
 
   const states: MfaVerificationState[] = []
   const em = {
-    execute: jest.fn(async () => [{ locked: true }]),
+    execute: jest.fn(async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('pg_try_advisory_xact_lock')) return [{ locked: true }]
+      if (sql.includes('pg_advisory_xact_lock')) return []
+      return execute(sql, params)
+    }),
     transactional: jest.fn(async (callback: (em: unknown) => Promise<unknown>) => {
       const result = await callback(em)
       await em.flush()
@@ -147,6 +156,24 @@ function createServiceContext(
     }),
     flush: jest.fn().mockResolvedValue(undefined),
     getConnection: jest.fn(() => ({ execute })),
+    nativeUpdate: jest.fn(async (entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+      if (entity !== MfaChallenge) return 0
+      let updated = 0
+      const idFilter = where.id as { $ne?: string } | undefined
+      const expiresFilter = where.expiresAt as { $gt?: Date } | undefined
+      for (const item of challenges) {
+        if (where.userId !== undefined && item.userId !== where.userId) continue
+        if (where.principalType !== undefined && item.principalType !== where.principalType) continue
+        if (where.tenantId !== undefined && item.tenantId !== where.tenantId) continue
+        if (where.step !== undefined && item.step !== where.step) continue
+        if (where.verifiedAt === null && item.verifiedAt !== null) continue
+        if (idFilter?.$ne !== undefined && item.id === idFilter.$ne) continue
+        if (expiresFilter?.$gt !== undefined && item.expiresAt.getTime() <= expiresFilter.$gt.getTime()) continue
+        if (data.expiresAt instanceof Date) item.expiresAt = data.expiresAt
+        updated += 1
+      }
+      return updated
+    }),
     find: jest.fn(async (_entity: unknown, query: Record<string, unknown>) => methods.filter((item) =>
       item.userId === query.userId && (item.principalType ?? 'user') === query.principalType)),
     findOne: jest.fn(async (entity: unknown, query: Record<string, unknown>) => {
@@ -167,6 +194,17 @@ function createServiceContext(
         ) ?? null
       }
       if ('signInAttemptId' in query) {
+        if (query.signInAttemptId === null) {
+          return [...challenges].reverse().find((item) =>
+            (item.signInAttemptId ?? null) === null
+            && (!('tenantId' in query) || item.tenantId === query.tenantId)
+            && item.userId === query.userId
+            && (!('principalType' in query) || item.principalType === query.principalType)
+            && (!('step' in query) || item.step === query.step)
+            && (!('verifiedAt' in query) || item.verifiedAt === query.verifiedAt)
+            && (!('expiresAt' in query) || item.expiresAt > ((query.expiresAt as { $gt: Date }).$gt)),
+          ) ?? null
+        }
         return challenges.find((item) =>
           item.signInAttemptId === query.signInAttemptId && item.tenantId === query.tenantId && item.userId === query.userId,
         ) ?? null
@@ -196,6 +234,8 @@ function createServiceContext(
 
   const mfaService = {
     verifyRecoveryCode: jest.fn(async () => true),
+    claimRecoveryCode: jest.fn(async () => true),
+    emitRecoveryCodeUsed: jest.fn(async () => undefined),
   }
 
   const mfaEnforcementService = {
@@ -770,12 +810,255 @@ describe('MfaVerificationService', () => {
     expect(mfaService.verifyRecoveryCode).toHaveBeenCalledWith({ type: 'customer_user', id: 'customer-1' }, 'AABBCCDDEE')
   })
 
-  test('markChallengeVerified is single-use', async () => {
-    const { service } = createServiceContext()
+  test('verifyStaffRecoveryChallenge ends the challenge and locks verification state after maxAttempts failures', async () => {
+    const { service, mfaService, challenges, states } = createServiceContext({
+      ...defaultSecurityModuleConfig,
+      mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 3 },
+    })
+    const created = await service.createChallenge('user-1')
+    mfaService.claimRecoveryCode.mockResolvedValue(false)
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ab cd', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 2 })
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 1 })
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+
+    expect(challenges[0].attempts).toBe(3)
+    expect(challenges[0].expiresAt.getTime()).toBeLessThanOrEqual(Date.now())
+    expect(states[0].attempts).toBe(3)
+    expect(states[0].lockedUntil?.getTime()).toBeGreaterThan(Date.now())
+    expect(mockedEmitSecurityEvent).toHaveBeenCalledWith(
+      'security.mfa.verification_locked',
+      expect.objectContaining({ userId: 'user-1', principalType: 'user', tenantId: 'tenant-1' }),
+    )
+
+    mfaService.claimRecoveryCode.mockClear()
+    mfaService.claimRecoveryCode.mockResolvedValue(true)
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'gone' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+
+    const freshChallenge = await service.createChallenge('user-1')
+    const lockedUntilBefore = states[0].lockedUntil
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: freshChallenge.challengeId,
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'locked' })
+    expect(states[0].lockedUntil).toBe(lockedUntilBefore)
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+  })
+
+  test('verifyStaffRecoveryChallenge verifies once, resets failure state, and refuses replay', async () => {
+    const { service, mfaService, challenges, states } = createServiceContext({
+      ...defaultSecurityModuleConfig,
+      mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 5 },
+    })
+    const created = await service.createChallenge('user-1')
+    challenges[0].signInAttemptId = 'session-1'
+    mfaService.claimRecoveryCode.mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 4 })
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'verified' })
+
+    expect(challenges[0].verifiedAt).toBeInstanceOf(Date)
+    expect(challenges[0].methodType).toBe('recovery_code')
+    expect(states[0].attempts).toBe(0)
+    expect(states[0].lockedUntil).toBeNull()
+    expect(mfaService.emitRecoveryCodeUsed).toHaveBeenCalledWith({ type: 'user', id: 'user-1' })
+
+    mfaService.claimRecoveryCode.mockClear()
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'FEDCBA9876', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'gone' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+  })
+
+  test('verifyStaffRecoveryChallenge rejects concurrent contention and mismatched session binding before hashing', async () => {
+    const { service, em, mfaService, challenges } = createServiceContext()
+    const created = await service.createChallenge('user-1')
+    challenges[0].signInAttemptId = 'session-1'
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'other-session',
+    })).resolves.toEqual({ status: 'gone' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+
+    em.execute.mockResolvedValueOnce([{ locked: false }])
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      challengeId: created.challengeId,
+      tenantId: 'tenant-1',
+      sessionId: 'session-1',
+    })).resolves.toEqual({ status: 'locked' })
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+  })
+
+  test('verifyStaffRecoveryChallenge legacy fallback inspects only the latest challenge and never hops past a spent one', async () => {
+    const { service, mfaService, challenges } = createServiceContext()
+    await service.createChallenge('user-1')
+    await service.createChallenge('user-1')
+    challenges[1].verifiedAt = new Date()
+
+    await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+      tenantId: 'tenant-1',
+    })).resolves.toEqual({ status: 'gone' })
+
+    expect(mfaService.claimRecoveryCode).not.toHaveBeenCalled()
+    expect(challenges[0].verifiedAt).toBeNull()
+  })
+
+  test('verifyStaffRecoveryChallenge preserves committed verification and lockout when post-commit event emission fails', async () => {
+    const reportError = jest.fn()
+    const telemetrySpy = jest.spyOn(telemetryRuntime, 'getTelemetryRuntime').mockReturnValue({
+      reportError,
+    } as never)
+    try {
+      const { service, mfaService } = createServiceContext({
+        ...defaultSecurityModuleConfig,
+        mfa: { ...defaultSecurityModuleConfig.mfa, maxAttempts: 1 },
+      })
+      const verifiedChallenge = await service.createChallenge('user-1')
+      const recoveryEventError = new Error('event bus down')
+      const verifiedEventError = new Error('verified event bus down')
+      mfaService.claimRecoveryCode.mockResolvedValueOnce(true)
+      mfaService.emitRecoveryCodeUsed.mockRejectedValueOnce(recoveryEventError)
+      mockedEmitSecurityEvent.mockRejectedValueOnce(verifiedEventError)
+
+      await expect(service.verifyStaffRecoveryChallenge('user-1', 'ABCDE12345', {
+        challengeId: verifiedChallenge.challengeId,
+        tenantId: 'tenant-1',
+      })).resolves.toEqual({ status: 'verified' })
+
+      expect(reportError).toHaveBeenCalledWith(recoveryEventError, {
+        module: 'security',
+        code: 'security.mfa_recovery_used_event_failed',
+      })
+      expect(reportError).toHaveBeenCalledWith(verifiedEventError, {
+        module: 'security',
+        code: 'security.mfa_verified_event_failed',
+      })
+
+      const lockedChallenge = await service.createChallenge('user-1')
+      const lockEventError = new Error('lock event failed')
+      mfaService.claimRecoveryCode.mockResolvedValueOnce(false)
+      mockedEmitSecurityEvent.mockRejectedValueOnce(lockEventError)
+
+      await expect(service.verifyStaffRecoveryChallenge('user-1', '0123456789', {
+        challengeId: lockedChallenge.challengeId,
+        tenantId: 'tenant-1',
+      })).resolves.toEqual({ status: 'invalid', attemptsRemaining: 0 })
+
+      expect(reportError).toHaveBeenCalledWith(lockEventError, {
+        module: 'security',
+        code: 'security.mfa_verification_locked_event_failed',
+      })
+    } finally {
+      telemetrySpy.mockRestore()
+    }
+  })
+
+  test('markChallengeVerified is single-use and rejects expired challenges', async () => {
+    const { service, challenges } = createServiceContext()
     const created = await service.createChallenge('user-1')
 
     await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(true)
     await expect(service.markChallengeVerified(created.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+
+    const expired = await service.createChallenge('user-1')
+    challenges[1].expiresAt = new Date(Date.now() - 1000)
+    await expect(service.markChallengeVerified(expired.challengeId, 'user-1', 'totp')).resolves.toBe(false)
+  })
+
+  test('expirePendingEnrollmentChallenges expires only unverified enroll challenges for the matching principal and tenant', async () => {
+    const { service, challenges, methods } = createServiceContext()
+    const customerPrincipal = { type: 'customer_user' as const, id: 'customer-1' }
+    const otherPrincipal = { type: 'customer_user' as const, id: 'customer-2' }
+    methods.push({
+      id: 'customer-method-1',
+      principalType: 'customer_user',
+      userId: 'customer-1',
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      type: 'totp',
+      isActive: true,
+      secret: 'SECRET',
+      providerMetadata: {},
+      deletedAt: null,
+      createdAt: new Date(),
+      lastUsedAt: null,
+    })
+
+    const enrollA = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const enrollB = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const enrollOtherTenant = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-2' })
+    const enrollOtherPrincipal = await service.createChallenge(otherPrincipal, { step: MfaChallengeStep.ENROLL, tenantId: 'tenant-1' })
+    const regularChallenge = await service.createChallenge(customerPrincipal, { step: MfaChallengeStep.CHALLENGE, tenantId: 'tenant-1' })
+
+    const expiredCount = await service.expirePendingEnrollmentChallenges(customerPrincipal, {
+      tenantId: 'tenant-1',
+      excludeChallengeId: enrollA.challengeId,
+    })
+
+    expect(expiredCount).toBe(1)
+    expect(challenges.find((item) => item.id === enrollA.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === enrollB.challengeId)?.expiresAt.getTime()).toBeLessThanOrEqual(Date.now())
+    expect(challenges.find((item) => item.id === enrollOtherTenant.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === enrollOtherPrincipal.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(challenges.find((item) => item.id === regularChallenge.challengeId)?.expiresAt.getTime()).toBeGreaterThan(Date.now())
+    await expect(service.markChallengeVerified(enrollB.challengeId, customerPrincipal, 'totp')).resolves.toBe(false)
+  })
+
+  test('runWithEnrollmentConfirmationLock runs work when lock is acquired, supports wait mode, and skips when busy', async () => {
+    const { service, em } = createServiceContext()
+    const principal = { type: 'customer_user' as const, id: 'customer-1' }
+    const work = jest.fn(async () => 'done')
+
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(1)
+
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work, { mode: 'wait' })).resolves.toEqual({
+      acquired: true,
+      value: 'done',
+    })
+    expect(work).toHaveBeenCalledTimes(2)
+    expect(em.execute).toHaveBeenCalledWith(
+      'select pg_advisory_xact_lock(hashtextextended(?::text, 0))',
+      ['security:mfa:enrollment:customer_user:customer-1:tenant-1:confirm'],
+    )
+
+    em.execute.mockResolvedValueOnce([{ locked: false }])
+    await expect(service.runWithEnrollmentConfirmationLock(principal, 'tenant-1', work)).resolves.toEqual({
+      acquired: false,
+    })
+    expect(work).toHaveBeenCalledTimes(2)
   })
 
   describe('customer_user principal', () => {

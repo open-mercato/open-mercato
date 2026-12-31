@@ -64,6 +64,7 @@ The generator aggregates every module's agents into `apps/mercato/.mercato/gener
 | `requiredFeatures` | no | ACL features gated at the dispatcher route. |
 | `acceptedMediaTypes` | no | Subset of `image` \| `pdf` \| `file`. |
 | `executionMode` | no (default `chat`) | `chat` or `object`. See below. |
+| `showInLauncher` | no (default `true`) | Controls whether this agent appears in the global topbar `AiAssistantLauncher` (`Cmd/Ctrl+L`) picker. Set `false` for editor-bound or surface-specific assistants; direct `<AiChat>` mounts, `/backend/config/ai-assistant/agents`, Playground, `POST /api/ai_assistant/ai/chat`, and `openAiConversation` deep links remain available. |
 | `output` | no | Structured-output schema when `executionMode === 'object'`. |
 | `mcpTool` | no | Publishes an object-mode agent (with `output`) as one tool for chat, MCP and `/tools/execute`. Fields `name` (default `<agentId>.run`), `description`, `inputSchema` (default `{ input: string }`), `toPrompt`, `requiredFeatures` (default the agent's own, must cover them) and `expose`. See [Agent tools](#agent-tools). |
 | `defaultProvider` | no | Provider id this agent prefers (e.g. `'openai'`, `'anthropic'`). Must match a registered provider id. Omit for generic shipped agents so `OM_AI_PROVIDER` controls the runtime default. Set this only when an agent's `defaultModel` intentionally requires a specific provider; paired provider/model defaults fail closed if the provider is not configured. Phase 1 of spec `2026-04-27-ai-agents-provider-model-baseurl-overrides`. |
@@ -73,7 +74,7 @@ The generator aggregates every module's agents into `apps/mercato/.mercato/gener
 | `executionEngine` | no (default `stream-text`) | `'stream-text'` (default `streamText` dispatch) or `'tool-loop-agent'` (opt into Vercel `Experimental_Agent`). See [Choosing an execution engine](#choosing-an-execution-engine). |
 | `allowRuntimeOverride` | no (default `true`) | Permit per-call `<ModelPicker>` + `?provider=&model=&loopBudget=...` overrides. Renamed from `allowRuntimeModelOverride`. |
 | `taskPlan` | no | `{ enabled: true }` opts the agent into the visible planning helper. The registry exposes `meta.update_task_plan` automatically; omit it from `allowedTools`. CRM/customer agents enable this by default, other shipped agents do not. |
-| `resolvePageContext` | no | Async callback invoked when the request carries `{ entityType, recordId }`. Returns extra prompt text appended to `systemPrompt`. Its input also carries `tenantId`, `organizationId` and the authenticated caller's `userId` — see [Page context](./developer-guide#page-context). |
+| `resolvePageContext` | no | Async callback invoked when the request carries `{ entityType, recordId }`. Returns extra prompt text appended to `systemPrompt`. Its input also carries `tenantId`, `organizationId`, the authenticated caller's `userId`, and an optional server-supplied `conversationId` on chat turns — see [Page context](./developer-guide#page-context). |
 | `suggestions` | no | Starter prompts shown by generic chat launchers before the first message. |
 | `keywords` / `domain` / `dataCapabilities` | no | Metadata for the agent picker and search. |
 | `version` | no | Author-declared version string recorded on every run trace, so a past answer can be tied to the definition that produced it. The runtime also records a definition hash computed at registry load. |
@@ -361,7 +362,7 @@ When the runtime invokes a tool handler it injects the matching `AiToolDefinitio
 | Input | Purpose |
 |-------|---------|
 | `callSettings` | Per-call `AiAgentCallSettings`. Merged over the agent's `modelSettings` key by key; `providerOptions` merge per provider. |
-| `observe` | `AiAgentCallObserver` receiving `onPromptResolved` (composed system prompt, prompt-override `{ id, version }`, provider/model) and one `onModelCallStart` / `onModelCallEnd` pair per model call (settings, messages, finish reason, usage, timings). |
+| `observe` | `AiAgentCallObserver` receiving `onPromptResolved` (composed system prompt, prompt-override `{ id, version }`, provider/model) and one `onModelCallStart` / `onModelCallEnd` pair per model call (settings, messages with binary/file parts summarized pre-clone as `{ type: 'file', mediaType, bytes, sha256 }` `FilePartSummary`, finish reason, usage, timings). |
 | `trace` | `{ persist?, channel?, correlationId? }`. `persist: false` skips the run record; `channel` is one of `chat`, `playground`, `run-object`, `mcp`, `tools-api`, `internal`. |
 | `runId` | Pins the run id (defaults to a fresh UUID). |
 
@@ -378,7 +379,7 @@ Agent Orchestrator agents accept the same HTTP contract (strict keys, capped val
 | `POST /api/agent_orchestrator/runs/{id}/rerun` | Optional body `{ callSettings }`; without it the new run uses the agent's current settings. | `422` |
 | Workflow `INVOKE_AGENT` | `config.callSettings` on the activity (static values). | The step fails |
 
-File-defined agents (`agents/<id>/`) run on the native runtime by default and accept `callSettings` like code agents. OpenCode cannot apply per-call settings, so for an agent that runs there these doors refuse non-empty `callSettings` with `422` and `code: "agent_call_settings_unsupported"` instead of running on the agent's defaults. The ai-assistant dispatcher path refuses them too: `agent_call_settings_unsupported` for MCP agent tools, `422 dispatch_option_unsupported` on `run-object`.
+File-defined agents (`agents/<id>/`) run on the native runtime and accept `callSettings` like code agents. External runtimes (`runtime: 'external'`) cannot apply per-call settings, so for an external agent these doors refuse non-empty `callSettings` with `422` and `code: "agent_call_settings_unsupported"` instead of running on the agent's defaults. The ai-assistant dispatcher path refuses them too: `agent_call_settings_unsupported` for MCP agent tools, `422 dispatch_option_unsupported` on `run-object`.
 
 `defineAgent` accepts `allowRuntimeOverride` (and the deprecated `allowRuntimeModelOverride` alias) and forwards it to the projected ai-assistant definition. An agent that sets `allowRuntimeOverride: false` runs only on its own `modelSettings`: the three HTTP doors above refuse non-empty `callSettings` with `400` and `code: "runtime_override_disabled"`.
 
@@ -399,18 +400,17 @@ Observer hooks are isolated: a hook that throws (or rejects) is logged and ignor
 
 ### Which runtime a file agent uses
 
-The loader picks the runtime for each file agent when it registers it:
+Every file-defined agent (`agents/<id>/`) runs on the **`native`** in-process runtime (`agent_runs.runtime = 'native'`). It gets a read-only ai-assistant definition: mutation tools are stripped, and the model receives a strict variant of the OUTCOME schema while answers are still validated against the authored schema.
 
-| Runtime | Applies to |
-|---------|------------|
-| `native` (default) | Every file agent with a `proposal` or `research` outcome. It gets a read-only ai-assistant definition: mutation tools are stripped, and the model gets a strict variant of the OUTCOME schema while answers are still validated against the authored schema. |
-| `opencode` | Agents with an `artifact` outcome; every file agent when `OM_AGENT_FILE_AGENT_RUNTIME=opencode`; an agent whose native definition could not be built or registered (a warning names it). |
+`kind: artifact` and `files.enabled` are not supported for file-defined agents (`yarn generate` rejects them, and the loader/dispatcher fail closed). Native file-agent runs are bounded by `OM_AGENT_RUN_TIMEOUT_MS` (default 5 minutes).
 
-| Env | Default | Effect |
-|-----|---------|--------|
-| `OM_AGENT_FILE_AGENT_RUNTIME` | unset (native) | `opencode` sends every file agent back to the OpenCode container and logs a deprecation warning once per process. Any other value keeps the native default. This is a deprecated bridge: it lasts one minor version and is removed together with the OpenCode runtime. |
+### Native input attachments (`__files`)
 
-The file plane (attachments in, artifacts out) exists only on OpenCode. The manifest generated from `agents/<id>/` does not carry a `files` config, so an agent loaded from it runs natively even if its `AGENT.md` opts into files. The native runner drops a `__files` input envelope and logs a warning. Native file-agent runs are bounded by `OM_AGENT_RUN_TIMEOUT_MS` (default 5 minutes), not `OM_OPENCODE_RUN_TIMEOUT_MS`, and their `agent_runs.runtime` is `native`.
+Native `agent_orchestrator` agents opt into input attachments by declaring `acceptedMediaTypes` (`('image' | 'pdf' | 'file')[]`, where `'file'` accepts validated UTF-8 text MIME types) in `defineAgent` or `AGENT.md`, and code-defined agents (`defineAgent`) may also declare optional narrowing `attachmentLimits`. Omitting `acceptedMediaTypes` (or targeting a `runtime: 'external'` agent or a nested `delegate_agent` sub-run) rejects non-empty `__files` fail-closed with `422 agent_attachment_not_accepted`.
+
+Callers pass existing platform attachment IDs inside the reserved top-level `__files: { attachments: [{ attachmentId, as? }] }` envelope on `/agents/{id}/run`, `/agent-api/agents/{id}/run`, workflows (`INVOKE_AGENT` with `inputFromWorkflowContext: true`), and `ProcessDefinition` executions (`/runs/{id}/rerun` automatically reconstructs `__files` from persisted `inputAttachments` and re-authorizes them live). Every attachment is authorized through `attachmentService` (`describeManyAuthorized` / bounded streaming `readAuthorized`): under `OM_AGENT_TOOL_ACL_MODE=intersect`, both the invoker and the bound `AgentPrincipal` must hold `attachments.view`, while tenant/org scoping, owner-policy resolvers, and parent-entity ACLs are evaluated as the invoker. Images and PDFs are delivered as AI SDK `FilePart`s (`Uint8Array`), and text files are screened by `GuardrailService.checkInput()` (`sourceKind: 'document'`) and framed inside escaped nonce-delimited `<untrusted_attachment>` user-message blocks.
+
+Limits are configurable via `OM_AGENT_NATIVE_ATTACHMENT_MAX_COUNT` (default `5`, ceiling `20`), `OM_AGENT_NATIVE_ATTACHMENT_MAX_IMAGE_BYTES` (`5 MiB`), `OM_AGENT_NATIVE_ATTACHMENT_MAX_PDF_BYTES` (`10 MiB`), `OM_AGENT_NATIVE_ATTACHMENT_MAX_TEXT_BYTES` (`512 KiB`), `OM_AGENT_NATIVE_ATTACHMENT_MAX_TEXT_CHARS` (`128000`), and `OM_AGENT_NATIVE_ATTACHMENT_MAX_TOTAL_BYTES` (`20 MiB`). Failures return explicit typed errors without silent `metadata-only` fallback or shadow OCR: `403 agent_attachment_access_denied`, `404 agent_attachment_not_found`, `422` (`agent_attachment_envelope_invalid`, `agent_attachment_not_accepted`, `agent_attachment_limit_exceeded`, `agent_attachment_unsupported_type`, `agent_attachment_empty_content`, `agent_attachment_model_unsupported`, `agent_attachment_unreadable`), `503` (`agent_attachment_service_unavailable`, `agent_attachment_bounded_read_unsupported`, or `ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), and `504 agent_attachment_access_timeout`. Verified provenance is stored encrypted on `agent_runs.input_attachments` and live-filtered per viewer on `GET /api/agent_orchestrator/runs/{id}`.
 
 ### What a run trace stores
 

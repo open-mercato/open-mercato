@@ -1,5 +1,7 @@
 import {
+  AI_AGENT_REASONING_EFFORTS,
   aiAgentCallSettingsSchema,
+  aiAgentReasoningEffortSchema,
   mergeCallSettings,
   type AiAgentCallSettings,
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
@@ -61,8 +63,13 @@ function parseCliNumber(raw: string): number | null {
   return raw.trim() === '' || !Number.isFinite(value) ? null : value
 }
 
-/** Parses the eval CLI `--temperature`/`--seed` flags into eval-run call settings. */
-export function parseEvalCliCallSettings(args: { temperature?: string; seed?: string }): EvalCliCallSettingsResult {
+/** Parses the eval CLI `--temperature`/`--seed`/`--max-output-tokens`/`--reasoning-effort` flags into eval-run call settings. */
+export function parseEvalCliCallSettings(args: {
+  temperature?: string
+  seed?: string
+  maxOutputTokens?: string
+  reasoningEffort?: string
+}): EvalCliCallSettingsResult {
   const settings: AiAgentCallSettings = {}
   if (args.temperature !== undefined) {
     const temperature = parseCliNumber(args.temperature)
@@ -78,8 +85,25 @@ export function parseEvalCliCallSettings(args: { temperature?: string; seed?: st
     }
     settings.seed = seed
   }
+  if (args.maxOutputTokens !== undefined) {
+    const maxOutputTokens = parseCliNumber(args.maxOutputTokens)
+    if (maxOutputTokens === null || !Number.isInteger(maxOutputTokens) || maxOutputTokens < 1) {
+      return { ok: false, message: '--max-output-tokens must be a positive integer' }
+    }
+    settings.maxOutputTokens = maxOutputTokens
+  }
+  if (args.reasoningEffort !== undefined) {
+    const parsedEffort = aiAgentReasoningEffortSchema.safeParse(args.reasoningEffort.trim())
+    if (!parsedEffort.success) {
+      return {
+        ok: false,
+        message: `--reasoning-effort must be one of: ${AI_AGENT_REASONING_EFFORTS.join(', ')}`,
+      }
+    }
+    settings.reasoningEffort = parsedEffort.data
+  }
   const parsed = aiAgentCallSettingsSchema.safeParse(settings)
-  if (!parsed.success) return { ok: false, message: '--temperature/--seed are invalid' }
+  if (!parsed.success) return { ok: false, message: '--temperature/--seed/--max-output-tokens/--reasoning-effort are invalid' }
   return { ok: true, value: normalizeEvalRunCallSettings(parsed.data) }
 }
 

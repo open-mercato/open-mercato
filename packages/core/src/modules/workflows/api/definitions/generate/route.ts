@@ -65,7 +65,7 @@ import {
 import { resolveWorkflowDraftRunner } from '../../../lib/ai-draft-runner'
 import {
   computeDefinitionContextLedger,
-  warmContextLedgerResolvers,
+  loadContextLedgerContracts,
 } from '../../../lib/definition-context-schema'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { evaluateWorkflowDefinition } from '../../../lib/definition-evaluation'
@@ -73,6 +73,7 @@ import { listWorkflowFunctions } from '../../../lib/workflow-function-registry'
 import { listWorkflowSafeCommands } from '../../../lib/workflow-safe-commands'
 import { workflowsTag, workflowErrorSchema } from '../../openapi'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('workflows')
 
@@ -101,7 +102,9 @@ const generateDefinitionResponseSchema = z.object({
 })
 
 type DraftAgentBridgeLike = {
-  listAgentOutcomeContracts?: () => Promise<Array<{ agentId?: unknown }>>
+  listAgentOutcomeContracts?: (
+    scope?: { tenantId?: string | null; organizationId?: string | null } | null,
+  ) => Promise<Array<{ agentId?: unknown }>>
 }
 
 /**
@@ -113,6 +116,7 @@ type DraftAgentBridgeLike = {
  */
 async function resolveDraftAgents(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
+  scope?: { tenantId?: string | null; organizationId?: string | null } | null,
 ): Promise<{ id: string }[]> {
   let bridge: DraftAgentBridgeLike | undefined
   try {
@@ -121,8 +125,14 @@ async function resolveDraftAgents(
     return []
   }
   if (!bridge || typeof bridge.listAgentOutcomeContracts !== 'function') return []
+  const effectiveScope =
+    scope?.tenantId && scope?.organizationId
+      ? { tenantId: scope.tenantId, organizationId: scope.organizationId }
+      : undefined
   try {
-    const snapshots = await bridge.listAgentOutcomeContracts()
+    const snapshots = effectiveScope
+      ? await bridge.listAgentOutcomeContracts(effectiveScope)
+      : await bridge.listAgentOutcomeContracts()
     return snapshots
       .map((snapshot) => (typeof snapshot.agentId === 'string' ? { id: snapshot.agentId } : null))
       .filter((entry): entry is { id: string } => entry !== null)
@@ -135,10 +145,11 @@ async function resolveDraftAgents(
 async function tryComputeLedger(
   container: Awaited<ReturnType<typeof createRequestContainer>>,
   definition: WorkflowDefinitionData,
+  scope?: { tenantId?: string | null; organizationId?: string | null } | null,
 ) {
   try {
-    await warmContextLedgerResolvers(container)
-    return computeDefinitionContextLedger(definition)
+    const agentOutcomeContracts = await loadContextLedgerContracts(container, scope)
+    return computeDefinitionContextLedger(definition, { agentOutcomeContracts })
   } catch {
     return null
   }
@@ -212,7 +223,7 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
       events: getDeclaredEvents()
         .filter((event) => !event.excludeFromTriggers)
         .map((event) => ({ id: event.id })),
-      agents: await resolveDraftAgents(container),
+      agents: await resolveDraftAgents(container, organizationId ? { tenantId, organizationId } : undefined),
     })
 
     const acl = (await rbacService.loadAcl?.(auth.sub, { tenantId, organizationId })) ?? null
@@ -258,7 +269,7 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
         })
       } catch (error) {
         const kind = classifyWorkflowDraftFailure(error)
-        reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.draft_generation_failed' })
         logger.warn('Workflow draft generation failed', { err: error, kind, attempt })
         return NextResponse.json({
           ok: false,
@@ -292,7 +303,11 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
       })
     }
 
-    const ledger = await tryComputeLedger(container, interpreted.definition)
+    const ledger = await tryComputeLedger(
+      container,
+      interpreted.definition,
+      organizationId ? { tenantId, organizationId } : undefined,
+    )
     const { translate } = await resolveTranslations()
     const evaluation = evaluateWorkflowDefinition(interpreted.definition, { ledger, translate })
 
@@ -308,10 +323,21 @@ export async function POST(request: NextRequest, context?: WorkflowRouteAuth) {
       warningCount: evaluation.warningCount,
     })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return await crudHttpErrorResponse(error)
     logger.error('Error generating workflow definition draft', { err: error })
-    reportErrorSafely(error, { module: 'workflows', code: 'workflows.api.definitions_generate.post' })
-    return NextResponse.json({ error: 'Failed to generate workflow draft' }, { status: 500 })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.draft_route_failed' })
+    let errorMessage = 'Failed to generate workflow draft'
+    try {
+      const { translate } = await resolveTranslations()
+      errorMessage = translate('workflows.aiDraft.serverError', errorMessage)
+    } catch (translationError) {
+      logger.warn('Failed to resolve translations for workflow draft error', { err: translationError })
+      reportErrorSafely(translationError, {
+        module: 'workflows',
+        code: 'workflows.draft_error_translation_failed',
+      })
+    }
+    return NextResponse.json({ error: errorMessage }, { status: 500 })
   }
 }
 

@@ -8,6 +8,7 @@ import {
 import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/shared/lib/scope/cookies'
 import {
   resolveAuthorizedOrganizationIdForRequest,
   resolveOrganizationScopeForRequest,
@@ -106,12 +107,16 @@ export async function resolveBusinessRulesListScope(input: {
     request: input.request,
   })
 
-  if (isExplicitlyEmptyOrganizationScope(scope)) {
-    return { ok: false, response: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
+    const { translate } = await resolveTranslations()
+    return { ok: false, response: NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 }) }
   }
 
   if (scope.selectionRejected) {
     const { translate } = await resolveTranslations()
+    const headers = input.request.method === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
     return {
       ok: false,
       response: NextResponse.json(
@@ -122,9 +127,14 @@ export async function resolveBusinessRulesListScope(input: {
           ),
           code: 'organization_selection_invalid',
         },
-        { status: 422 },
+        { status: 422, ...(headers ? { headers } : {}) },
       ),
     }
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    const { translate } = await resolveTranslations()
+    return { ok: false, response: NextResponse.json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 }) }
   }
 
   const tenantId = scope.tenantId

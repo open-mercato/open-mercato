@@ -382,6 +382,7 @@ async function restoreCreatePersonCompanyLink(
 
 const createPersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkCreateInput, PersonCompanyLinkCreateResult> = {
   id: 'customers.personCompanyLinks.create',
+  replayAuthorization: { features: ['customers.people.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkCreateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -680,6 +681,7 @@ async function lockPersonForCompanyLinkUpdate(
 
 const updatePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkUpdateInput, PersonCompanyLinkUpdateResult> = {
   id: 'customers.personCompanyLinks.update',
+  replayAuthorization: { features: ['customers.people.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1047,6 +1049,7 @@ async function restoreProfileOnlyCompany(
 
 const deletePersonCompanyLinkCommand: CommandHandler<PersonCompanyLinkDeleteInput, PersonCompanyLinkDeleteResult> = {
   id: 'customers.personCompanyLinks.delete',
+  replayAuthorization: { features: ['customers.people.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = personCompanyLinkDeleteSchema.parse(rawInput)
@@ -1359,6 +1362,7 @@ const endEmploymentCommand: CommandHandler<
   Awaited<ReturnType<typeof endEmployment>>
 > = {
   id: 'customers.personCompanyLinks.endEmployment',
+  replayAuthorization: { features: ['customers.people.manage'] },
   atomicReplay: true,
   execute: (input, ctx) => endEmployment(input, ctx),
   async buildLog({ result }) {

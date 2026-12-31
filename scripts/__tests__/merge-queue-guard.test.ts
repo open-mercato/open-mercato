@@ -313,7 +313,7 @@ test('GITHUB_TOKEN stays read-only and the app token is scoped to issues and pul
   assert.equal(workflow.jobs.guard.environment, 'release-automation')
   const tokenStep = workflow.jobs.guard.steps.find((step) => step.uses?.startsWith('actions/create-github-app-token@'))
   assert.ok(tokenStep, 'the job mints the release app token')
-  assert.equal(tokenStep.with?.['private-key'], '${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}')
+  assert.equal(tokenStep.with?.['private-key'], '${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}')
   assert.equal(tokenStep.with?.['permission-issues'], 'write')
   assert.equal(tokenStep.with?.['permission-pull-requests'], 'write')
   const scopes = Object.keys(tokenStep.with ?? {}).filter((key) => key.startsWith('permission-'))

@@ -1,5 +1,12 @@
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler, type CommandReplayAuthorizationArgs, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayScope,
+  type CommandReplayScopeResolver,
+  type CommandRuntimeContext,
+} from '@open-mercato/shared/lib/commands'
 import { buildChanges, emitCrudSideEffects, emitCrudUndoSideEffects, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
@@ -161,11 +168,57 @@ async function authorizeLegalDocumentReplay(
   }
 }
 
+function createLegalDocumentReplayScopeResolver(
+  commandKind: 'create' | 'update' | 'delete',
+): CommandReplayScopeResolver {
+  return async ({ ctx, logEntry, em }): Promise<CommandReplayScope> => {
+    const undoPayload = extractUndoPayload(logEntry)
+    const snapshotBefore = undoPayload?.before
+      ?? (isLegalDocumentSnapshot(logEntry?.snapshotBefore) ? logEntry.snapshotBefore : null)
+    const snapshotAfter = undoPayload?.after
+      ?? (isLegalDocumentSnapshot(logEntry?.snapshotAfter) ? logEntry.snapshotAfter : null)
+    const primarySnapshot = commandKind === 'create' ? snapshotAfter : snapshotBefore
+    const candidateSnapshots = [primarySnapshot, snapshotBefore, snapshotAfter].filter(
+      (snap): snap is LegalDocumentSnapshot => Boolean(snap),
+    )
+
+    const docId = primarySnapshot?.id ?? snapshotBefore?.id ?? snapshotAfter?.id ?? logEntry?.resourceId ?? null
+    const resolvedEm = (em && typeof (em as Partial<EntityManager>).findOne === 'function')
+      ? (em as EntityManager)
+      : (ctx.transactionalEm ?? (() => {
+          const base = tryResolve<EntityManager>(ctx.container, 'em')
+          return base && typeof base.fork === 'function' ? base.fork() : base
+        })())
+    const existing = docId && resolvedEm ? await resolvedEm.findOne(LegalDocument, { id: docId }) : null
+
+    const observedTenantIds: Array<string | null> = []
+    if (existing) observedTenantIds.push(existing.tenantId ?? null)
+    for (const snap of candidateSnapshots) {
+      observedTenantIds.push(snap.tenantId ?? null)
+    }
+
+    if (observedTenantIds.length === 0 || observedTenantIds.some((tid) => tid === null)) {
+      return { tenantId: null, organizationId: null, tenantWide: true }
+    }
+    const uniqueTenants = Array.from(new Set(observedTenantIds))
+    return {
+      tenantId: uniqueTenants.length === 1 ? uniqueTenants[0] : null,
+      organizationId: null,
+      tenantWide: true,
+    }
+  }
+}
+
 const createLegalDocumentCommand: CommandHandler<
   LegalDocumentCreateInput & { tenantId?: string | null },
   { id: string; version: number }
 > = {
   id: 'content.legal_documents.create',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+    resolveScope: createLegalDocumentReplayScopeResolver('create'),
+  },
   authorizeReplay: (params) => authorizeLegalDocumentReplay('create', params),
   async execute(rawInput, ctx) {
     const explicitTenantId =
@@ -290,6 +343,11 @@ const createLegalDocumentCommand: CommandHandler<
 
 const updateLegalDocumentCommand: CommandHandler<LegalDocumentUpdateInput, { id: string }> = {
   id: 'content.legal_documents.update',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+    resolveScope: createLegalDocumentReplayScopeResolver('update'),
+  },
   authorizeReplay: (params) => authorizeLegalDocumentReplay('update', params),
   async prepare(rawInput, ctx) {
     const parsed = legalDocumentUpdateSchema.parse(rawInput)
@@ -418,6 +476,11 @@ const deleteLegalDocumentCommand: CommandHandler<
   { id: string }
 > = {
   id: 'content.legal_documents.delete',
+  replayAuthorization: {
+    features: ['content.legal_documents.manage'],
+    tenantWide: true,
+    resolveScope: createLegalDocumentReplayScopeResolver('delete'),
+  },
   authorizeReplay: (params) => authorizeLegalDocumentReplay('delete', params),
   async prepare(input, ctx) {
     const id = requireId(input, 'Legal document id required')

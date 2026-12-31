@@ -33,6 +33,7 @@ export const features = [
     dependsOn: ['auth.users.list', 'auth.roles.list'],
   },
   { id: 'auth.sidebar.manage', title: 'Manage sidebar presets', module: 'auth' },
+  { id: 'auth.login_tokens.issue', title: 'Issue one-time login tokens', module: 'auth' },
 ]
 
 export default features

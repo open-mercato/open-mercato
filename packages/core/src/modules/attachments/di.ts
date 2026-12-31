@@ -1,5 +1,7 @@
 import { defineProcessDiRegistrar, asScopedService } from '@open-mercato/shared/lib/di/process-registrar'
+import { registerDefaultCoreAccessLogResourceKinds } from '@open-mercato/shared/lib/db/accessLogCoreKinds'
 import { relationOptionAccessKey, type RelationOptionAccess } from '@open-mercato/shared/lib/query/relationOptionAccess'
+import { ATTACHMENT_AUDIT_RESOURCE_KIND } from './lib/audit'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { scanAuthorizedAttachments } from './lib/access-query'
@@ -62,6 +64,7 @@ const attachmentRelationAccess: RelationOptionAccess = async ({ auth, container,
 }
 
 export function register(container: AppContainer) {
+  registerDefaultCoreAccessLogResourceKinds([ATTACHMENT_AUDIT_RESOURCE_KIND])
   container.register({
     [relationOptionAccessKey('attachments:attachment')]: asValue(attachmentRelationAccess),
     attachmentQuotaRecoveryScheduler: asValue(scheduleAttachmentQuotaRecovery),

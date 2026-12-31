@@ -1,16 +1,15 @@
 # Agent Orchestrator — File Agents, DI, API, Cockpit & Module Layout
 
 Reference extracted from `packages/enterprise/src/modules/agent_orchestrator/AGENTS.md`.
-Spec: `.ai/specs/2026-06-22-opencode-file-defined-agents.md`.
 
 ## File Agents — the `agents/<id>/` convention
 
-Author file agents under `packages/<pkg>/src/modules/<module>/agents/<agent_id>/` (or an app module). To scaffold end-to-end use the **`om-create-opencode-agent`** skill (`.ai/skills/om-create-opencode-agent/SKILL.md`, symlinked from this module).
+Author file agents under `packages/<pkg>/src/modules/<module>/agents/<agent_id>/` (or an app module). To scaffold end-to-end use the **`om-create-file-agent`** skill (`.ai/skills/om-create-file-agent/SKILL.md`, symlinked from this module).
 
 ```text
 agents/<agent_id>/
 ├── AGENT.md            # frontmatter (id,label,description,provider?,model?,tools?,skills?,subAgents?,requiredFeatures?,maxSteps?) + body = instructions
-├── OUTCOME.md          # frontmatter `kind: research|proposal|artifact` + FIRST fenced ```json block = JSON-Schema; trailing prose = guidance
+├── OUTCOME.md          # frontmatter `kind: research|proposal` + FIRST fenced ```json block = JSON-Schema; trailing prose = guidance
 ├── SAMPLE.json         # optional example input — Playground "Insert sample" button
 ├── FACTS.json          # optional Caseload fact declarations (see below)
 ├── GOVERNANCE.json     # optional principal / integrity / untrustedInputs / modelSettings (same keys as defineAgent)
@@ -20,8 +19,8 @@ agents/<agent_id>/
 └── tools/*.ts          # `// @ref <defineAiTool id>` (preferred, ACL-gated) OR a sandboxed `run(args)` local tool
 ```
 
-- **OUTCOME.md:** frontmatter carries ONLY `kind`; the result JSON-Schema is the FIRST fenced ` ```json ` block. `research` ⇒ schema describes `data`; `proposal` ⇒ schema describes the `proposal` envelope; `artifact` uses the fixed file-plane envelope (no JSON block). Compiles to the same `z.object({ kind, data|proposal })` the in-process path uses.
-- **GOVERNANCE.json** (optional, primaries and sub-agents): `{ principal?, integrity?, untrustedInputs?, modelSettings? }`, parsed by the same validators as `defineAgent`. Invalid → the agent is NOT registered. OpenCode cannot enforce `untrustedInputs`, `modelSettings`, a principal in `intersect` mode (declared or via `OM_AGENT_TOOL_ACL_MODE`), or `enforce: 'prepare_step'`, so an agent declaring them that would run there (artifact kind, `OM_AGENT_FILE_AGENT_RUNTIME=opencode`, or a native fallback) is NOT registered. Its content is part of the agent version hash. Call-time `callSettings` sent to an OpenCode agent are refused (`agent_call_settings_unsupported`; run-object → 422 `dispatch_option_unsupported`).
+- **OUTCOME.md:** frontmatter carries ONLY `kind`; the result JSON-Schema is the FIRST fenced ` ```json ` block. `research` ⇒ schema describes `data`; `proposal` ⇒ schema describes the `proposal` envelope (`kind: artifact` and `files.enabled` are rejected for file-defined agents at `yarn generate` and runtime). Compiles to the same `z.object({ kind, data|proposal })` the in-process path uses.
+- **GOVERNANCE.json** (optional, primaries and sub-agents): `{ principal?, integrity?, untrustedInputs?, modelSettings? }`, parsed by the same validators as `defineAgent`. Invalid → the agent is NOT registered. Its content is part of the agent version hash. Call-time `callSettings` sent to `runtime: 'external'` agents are refused (`agent_call_settings_unsupported`; run-object → 422 `dispatch_option_unsupported`).
 - **rubrics/<key>.json** (optional, primaries and sub-agents): one judge rubric per file, file name = key. The generator checks shape and key; the loader validates with `parseAgentEvalRubrics` and registers via `registerAgentRubrics`. Invalid → the agent is NOT registered. Not in context and not in the version hash (eval manifests freeze the resolved rubric).
 - **Skills** inject instructions + union read-only tools into the agent's allowlist (deduped); read-only by construction.
 - **FACTS.json** (optional): declares the labelled facts the Caseload decision panel shows for this agent's proposals — `{ "facts": [{ "label", "source": "input"|"payload"|"output", "path", "format"?: "text"|"number"|"boolean"|"percent" }] }` where `path` is a dot-path (array indexes allowed) into the run input / proposal payload / run output. Agents without it get a generic derivation (input primitives + summarized upstream findings). In-process agents pass the same shape as `facts` to `defineAgent`. Rendering lives in `components/ProposalFacts.tsx`; resolution helpers in `components/proposalFactsData.ts`.
@@ -31,10 +30,9 @@ agents/<agent_id>/
 
 | Token | When to use |
 |---|---|
-| `agentRuntime` | Run an agent (dispatches in-process vs opencode) |
+| `agentRuntime` | Run an agent (dispatches native in-process or external runtimes) |
 | `dispositionService` | Gate a proposal (auto-approve vs `user_task`) |
 | `guardrailService` | Pre/post-call schema + injection (+ grounding) checks |
-| `agentRunSessionStore` | Cross-process run↔session outcome handoff |
 | `agentContextResolver` | Assemble per-run TDCR context bundle |
 | `agentDocumentIngestService` / `agentDocumentOcrProvider` | Document OCR → field extraction |
 | `agentWorkflowBridge` | Bridge the `workflows` `INVOKE_AGENT` activity (runs + dispositions proposals; `listAgentOutcomeContracts()` also projects every agent's OUTCOME schema so the workflows context ledger can type `outputMapping` targets — core reads it duck-typed, never imported) |
@@ -174,8 +172,8 @@ Agents are code/file-defined and global, so a tenant's own taxonomy lives in `ag
 
 - **Registry + `runtime` field:** `lib/sdk/defineAgent.ts` (`registerFileAgent`, `ensureAgentsLoaded`, load-time propose-only mutation gate).
 - **Parsers + loader:** `lib/sdk/agentMarkdown.ts`, `lib/sdk/outcomeSchema.ts`, `lib/sdk/skillMarkdown.ts`, `lib/sdk/defineFileAgent.ts` (`loadFileAgentDir`).
-- **Generator:** `packages/cli/src/lib/generators/extensions/agent-files.ts` (scans `agents/<id>/`, fails on malformed dirs, emits the manifest + `docker/opencode/{agents,skills}/`). The CLI cannot import `@open-mercato/core`, so it reimplements the tiny parsers — keep them in sync.
-- **Runner + dispatch:** `lib/runtime/agentRuntime.ts`, `lib/runtime/openCodeAgentRunner.ts` (per-run session token, `agent: <name>`, poll/SSE-idle, one corrective nudge then fail-closed), `lib/runtime/agentRunSessionStore.ts`, `lib/runtime/persistence.ts`, `lib/runtime/executeProposal.ts` (effector), `lib/runtime/invokeAgentForWorkflow.ts` (workflow bridge), `lib/runtime/runContext.ts` (AsyncLocalStorage parent-run trace).
+- **Generator:** `packages/cli/src/lib/generators/extensions/agent-files.ts` (scans `agents/<id>/`, fails on malformed dirs or unsupported `artifact`/`files`, emits `generated/file-agents.generated.ts`). The CLI cannot import `@open-mercato/core`, so it reimplements the tiny parsers — keep them in sync.
+- **Runner + dispatch:** `lib/runtime/agentRuntime.ts`, `lib/runtime/nativeAgentRunner.ts`, `lib/runtime/persistence.ts`, `lib/runtime/executeProposal.ts` (effector), `lib/runtime/invokeAgentForWorkflow.ts` (workflow bridge), `lib/runtime/runContext.ts` (AsyncLocalStorage parent-run trace).
 - **Sandbox:** `lib/runtime/sandboxedScript.ts` reuses the ai-assistant `isolated-vm` sandbox (no fs/net/require/process, 30s cap).
 - **Overlays:** `lib/disposition/` (incl. the auto-approval POLICY), `lib/identity/`, `lib/guardrails/`, `lib/context/`, `lib/trace/`, `lib/eval/`, `lib/metrics/`.
 - **Business process:** `lib/processes/materializeAgentWorkflow.ts` (the generated single-agent workflow), `lib/processes/processProjection.ts` (the execution read model), `lib/tasks/{triggers,milestones,outcome,outcomeLink,schedule}.ts` (client-safe readers), `commands/processes.ts` (the one start command), `workers/process-execution-starter.ts` (starts the one durable execution).
@@ -200,6 +198,4 @@ agent_orchestrator/
 
 ## Known Follow-Ups
 
-- OpenCode-native `task` sub-agent delegation runs sub-agents inside OpenCode (not our runner), so per-sub-agent `AgentRun` rows exist only for the in-process `delegate_agent` path today (`agent_runs.parent_run_id` is wired for that path). Native nested-run recording is a follow-up.
-- The pinned `OPENCODE_VERSION` and installer version-pin env var are ASSUMPTION-to-verify against the running image (phase-0 findings §6); confirm in an end-to-end smoke test.
-- Native-skill bundling of `TEMPLATE.md`/`examples`/`scripts` is unconfirmed; the `load_skill` / `run_skill_script` MCP path is the authoritative carrier regardless.
+- `load_skill` / `run_skill_script` are the authoritative carrier for `TEMPLATE.md`/`examples`/`scripts` on native file agents.

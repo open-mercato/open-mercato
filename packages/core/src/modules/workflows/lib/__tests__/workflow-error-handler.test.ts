@@ -8,7 +8,7 @@
  */
 
 import { describe, test, expect, jest, beforeEach } from '@jest/globals'
-import type { EntityManager } from '@mikro-orm/core'
+import { LockMode, type EntityManager } from '@mikro-orm/core'
 import type { AwilixContainer } from 'awilix'
 import {
   WORKFLOW_MAX_ERROR_HANDLER_DEPTH,
@@ -23,7 +23,7 @@ import * as stepHandler from '../step-handler'
 import * as ruleEvaluator from '../../../business_rules/lib/rule-evaluator'
 import { compensateWorkflow } from '../compensation-handler'
 import type { WorkflowActivityJobErrorHandler } from '../activity-queue-types'
-import type { WorkflowDefinition, WorkflowInstance } from '../../data/entities'
+import { WorkflowInstance, type WorkflowDefinition } from '../../data/entities'
 
 const enqueue = jest.fn<(job: unknown) => Promise<string>>()
 
@@ -271,7 +271,7 @@ describe('workflow-level error handler — execution', () => {
       }),
       container,
     )
-    expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId)
+    expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId, { initialExecutionOnly: true })
     expect(createdEvents(em).map((event) => event.eventType)).toContain('ERROR_HANDLER_STARTED')
 
     startWorkflowSpy.mockRestore()
@@ -349,7 +349,7 @@ describe('workflow-level error handler — execution', () => {
       }),
       container,
     )
-    expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId)
+    expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId, { initialExecutionOnly: true })
 
     startWorkflowSpy.mockRestore()
     executeWorkflowSpy.mockRestore()
@@ -408,6 +408,99 @@ describe('workflow-level error handler — execution', () => {
     expect(startWorkflowSpy).not.toHaveBeenCalled()
 
     startWorkflowSpy.mockRestore()
+  })
+
+  test('locks the failed instance with PESSIMISTIC_WRITE and deduplicates repeated deliveries for the same retryCount', async () => {
+    const definition = makeDefinition({ workflowId: 'oops-handler' })
+    const instance = makeInstance({ retryCount: 0 })
+    const em = makeEm(definition, instance)
+    const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
+
+    const startWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValue({ id: handlerInstanceId } as WorkflowInstance)
+    const executeWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'executeWorkflow')
+      .mockResolvedValue({ status: 'COMPLETED', events: [], executionTime: 0 } as never)
+
+    const payload: WorkflowActivityJobErrorHandler = {
+      kind: 'workflow_error_handler',
+      workflowInstanceId: testInstanceId,
+      handlerWorkflowId: 'oops-handler',
+      failedStepId: 'risky',
+      error: 'boom',
+      contextSnapshot: { orderId: 'ord-1' },
+      depth: 1,
+      retryCount: 0,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    }
+
+    const firstId = await runWorkflowErrorHandler(em, container, payload)
+    const secondId = await runWorkflowErrorHandler(em, container, payload)
+
+    expect(firstId).toBe(handlerInstanceId)
+    expect(secondId).toBe(handlerInstanceId)
+    expect(startWorkflowSpy).toHaveBeenCalledTimes(1)
+    expect(createdEvents(em).filter((event) => event.eventType === 'ERROR_HANDLER_STARTED')).toHaveLength(1)
+    expect(instance.metadata?.errorHandlerRuns).toEqual({ '0': handlerInstanceId })
+    expect(em.findOne).toHaveBeenCalledWith(
+      WorkflowInstance,
+      { id: testInstanceId, tenantId: testTenantId, organizationId: testOrgId },
+      expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true }),
+    )
+    expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId, { initialExecutionOnly: true })
+
+    startWorkflowSpy.mockRestore()
+    executeWorkflowSpy.mockRestore()
+  })
+
+  test('starts a new error handler after retryCount increments while still ignoring stale attempt 0 deliveries', async () => {
+    const secondHandlerId = '66666666-6666-4666-8666-666666666666'
+    const definition = makeDefinition({ workflowId: 'oops-handler' })
+    const instance = makeInstance({ retryCount: 0 })
+    const em = makeEm(definition, instance)
+    const container = { resolve: jest.fn() } as unknown as jest.Mocked<AwilixContainer>
+
+    const startWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'startWorkflow')
+      .mockResolvedValueOnce({ id: handlerInstanceId } as WorkflowInstance)
+      .mockResolvedValueOnce({ id: secondHandlerId } as WorkflowInstance)
+    const executeWorkflowSpy = jest
+      .spyOn(workflowExecutor, 'executeWorkflow')
+      .mockResolvedValue({ status: 'COMPLETED', events: [], executionTime: 0 } as never)
+
+    const basePayload: WorkflowActivityJobErrorHandler = {
+      kind: 'workflow_error_handler',
+      workflowInstanceId: testInstanceId,
+      handlerWorkflowId: 'oops-handler',
+      failedStepId: 'risky',
+      error: 'boom',
+      contextSnapshot: {},
+      depth: 1,
+      retryCount: 0,
+      tenantId: testTenantId,
+      organizationId: testOrgId,
+    }
+
+    expect(await runWorkflowErrorHandler(em, container, basePayload)).toBe(handlerInstanceId)
+
+    // Operator retries the failed instance -> retryCount increments to 1.
+    instance.retryCount = 1
+    // Stale duplicate of attempt 0 still resolves to handler 1 and does not start a new handler.
+    expect(await runWorkflowErrorHandler(em, container, basePayload)).toBe(handlerInstanceId)
+    expect(startWorkflowSpy).toHaveBeenCalledTimes(1)
+
+    // Failure on attempt 1 starts handler 2.
+    expect(await runWorkflowErrorHandler(em, container, { ...basePayload, retryCount: 1 })).toBe(secondHandlerId)
+    expect(startWorkflowSpy).toHaveBeenCalledTimes(2)
+    expect(instance.metadata?.errorHandlerRuns).toEqual({
+      '0': handlerInstanceId,
+      '1': secondHandlerId,
+    })
+
+    startWorkflowSpy.mockRestore()
+    executeWorkflowSpy.mockRestore()
   })
 })
 
