@@ -1,9 +1,13 @@
 /** @jest-environment node */
 import {
+  applyLoginCookies,
+  applyPreparingCookies,
   redirectToLogin,
   redirectToPreparing,
+  redirectToVerify,
   redirectWithStatus,
 } from '../modules/onboarding/lib/verify-redirects'
+import { NextResponse } from 'next/server'
 
 const AUTH_COOKIES = ['auth_token', 'session_token', 'om_login_tenant'] as const
 const SCOPE_COOKIES = ['om_selected_org', 'om_selected_tenant'] as const
@@ -33,6 +37,31 @@ describe('onboarding verify redirect helpers', () => {
     it('does not mutate cookies even for an attacker-supplied error path', () => {
       const response = redirectWithStatus('https://app.example.com', 'error')
       expect(response.cookies.getAll()).toHaveLength(0)
+    })
+  })
+
+  describe('redirectToVerify (pending verification handoff)', () => {
+    it('redirects to /onboarding/verify with no-store and no-referrer headers without mutating auth cookies', () => {
+      const response = redirectToVerify('https://app.example.com', 'token-123')
+      expect(response.headers.get('location')).toBe(
+        'https://app.example.com/onboarding/verify?token=token-123',
+      )
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+      expect(response.cookies.getAll()).toHaveLength(0)
+    })
+  })
+
+  describe('applyPreparingCookies / applyLoginCookies (JSON verify responses)', () => {
+    it('applies tenant and status cookies while clearing prior auth and scope cookies', () => {
+      const response = applyPreparingCookies(NextResponse.json({ ok: true }), 'tenant-123')
+      expect(getCookie(response, 'om_login_tenant')?.value).toBe('tenant-123')
+      expect(getCookie(response, 'auth_token')?.maxAge).toBe(0)
+      expect(getCookie(response, 'om_selected_tenant')?.maxAge).toBe(0)
+
+      const loginResponse = applyLoginCookies(NextResponse.json({ ok: true }), 'tenant-456')
+      expect(getCookie(loginResponse, 'om_login_tenant')?.value).toBe('tenant-456')
+      expect(getCookie(loginResponse, 'session_token')?.maxAge).toBe(0)
     })
   })
 
