@@ -246,21 +246,22 @@ export function isShareCleanupPlan(value: unknown): value is ShareCleanupPlan {
 
 export type ShareCleanupRunner = (container: AwilixContainer, plan: ShareCleanupPlan) => Promise<string[]>
 
-export const revokeManualShares: ShareCleanupRunner = async (container, plan) => {
-  const em = requireEm(container).fork()
-  const revoked: AccessScopeRecordShare[] = []
+/** Soft-deletes the planned manual shares on the caller's EntityManager; the caller flushes and commits. */
+export async function markManualSharesRevoked(em: EntityManager, plan: ShareCleanupPlan): Promise<AccessScopeRecordShare[]> {
   const plannedIds = plan.shareIds ? new Set(plan.shareIds) : null
-  await withAtomicFlush(em, [
-    async () => {
-      const rows = await findLiveRecordShares(em, plan.tenantId, plan.entityId, plan.recordIds, { source: 'manual' })
-      const now = new Date()
-      for (const row of rows) {
-        if (plannedIds && !plannedIds.has(row.id)) continue
-        row.deletedAt = now
-        revoked.push(row)
-      }
-    },
-  ], { transaction: true, label: 'access_scopes.record_shares.owner_transfer' })
+  const rows = (await findLiveRecordShares(em, plan.tenantId, plan.entityId, plan.recordIds, { source: 'manual' }))
+    .filter((row) => !plannedIds || plannedIds.has(row.id))
+  const now = new Date()
+  for (const row of rows) row.deletedAt = now
+  return rows
+}
+
+/** Post-commit events and cache invalidation of shares revoked by `markManualSharesRevoked`. */
+export async function announceRevokedShares(
+  container: AwilixContainer,
+  plan: Pick<ShareCleanupPlan, 'tenantId' | 'entityId'>,
+  revoked: readonly AccessScopeRecordShare[],
+): Promise<void> {
   for (const row of revoked) await emitRecordShareChange(container, row, 'deleted')
   const byRecord = new Map<string, AccessScopeRecordShare[]>()
   for (const row of revoked) byRecord.set(row.recordId, [...(byRecord.get(row.recordId) ?? []), row])
@@ -274,37 +275,50 @@ export const revokeManualShares: ShareCleanupRunner = async (container, plan) =>
       grantees: rows,
     })
   }
+}
+
+export const revokeManualShares: ShareCleanupRunner = async (container, plan) => {
+  const em = requireEm(container).fork()
+  let revoked: AccessScopeRecordShare[] = []
+  await withAtomicFlush(em, [
+    async () => {
+      revoked = await markManualSharesRevoked(em, plan)
+    },
+  ], { transaction: true, label: 'access_scopes.record_shares.owner_transfer' })
+  await announceRevokedShares(container, plan, revoked)
   return revoked.map((row) => row.id)
 }
 
-export async function restoreRecordShares(container: AwilixContainer, tenantId: string, ids: readonly string[]): Promise<void> {
-  if (ids.length === 0) return
-  const em = requireEm(container).fork()
+/** Restores soft-deleted shares on the caller's EntityManager; the caller flushes and commits. */
+export async function markSharesRestored(
+  em: EntityManager,
+  tenantId: string,
+  ids: readonly string[],
+): Promise<AccessScopeRecordShare[]> {
   const candidates: AccessScopeRecordShare[] = []
-  const restored: AccessScopeRecordShare[] = []
-  await withAtomicFlush(em, [
-    async () => {
-      const seenGrantees = new Set<string>()
-      for (const id of ids) {
-        const row = await loadRecordShareById(em, tenantId, id)
-        if (!row || !row.deletedAt) continue
-        const key = `${row.entityId}:${row.recordId}:${row.granteeKind}:${row.granteeId}`
-        if (seenGrantees.has(key)) continue
-        const live = await findLiveRecordShares(em, tenantId, row.entityId, [row.recordId], {
-          grantee: { granteeKind: row.granteeKind, granteeId: row.granteeId },
-        })
-        if (live.length > 0) continue
-        seenGrantees.add(key)
-        candidates.push(row)
-      }
-    },
-    () => {
-      for (const row of candidates) {
-        row.deletedAt = null
-        restored.push(row)
-      }
-    },
-  ], { transaction: true, label: 'access_scopes.record_shares.restore' })
+  const seenGrantees = new Set<string>()
+  for (const id of ids) {
+    const row = await loadRecordShareById(em, tenantId, id)
+    if (!row || !row.deletedAt) continue
+    const key = `${row.entityId}:${row.recordId}:${row.granteeKind}:${row.granteeId}`
+    if (seenGrantees.has(key)) continue
+    const live = await findLiveRecordShares(em, tenantId, row.entityId, [row.recordId], {
+      grantee: { granteeKind: row.granteeKind, granteeId: row.granteeId },
+    })
+    if (live.length > 0) continue
+    seenGrantees.add(key)
+    candidates.push(row)
+  }
+  for (const row of candidates) row.deletedAt = null
+  return candidates
+}
+
+/** Post-commit events and cache invalidation of shares restored by `markSharesRestored`. */
+export async function announceRestoredShares(
+  container: AwilixContainer,
+  tenantId: string,
+  restored: readonly AccessScopeRecordShare[],
+): Promise<void> {
   for (const row of restored) {
     await emitRecordShareChange(container, row, 'created', true)
     await invalidateRecordShareCaches(container, {
@@ -315,4 +329,16 @@ export async function restoreRecordShares(container: AwilixContainer, tenantId: 
       grantees: [row],
     })
   }
+}
+
+export async function restoreRecordShares(container: AwilixContainer, tenantId: string, ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return
+  const em = requireEm(container).fork()
+  let restored: AccessScopeRecordShare[] = []
+  await withAtomicFlush(em, [
+    async () => {
+      restored = await markSharesRestored(em, tenantId, ids)
+    },
+  ], { transaction: true, label: 'access_scopes.record_shares.restore' })
+  await announceRestoredShares(container, tenantId, restored)
 }

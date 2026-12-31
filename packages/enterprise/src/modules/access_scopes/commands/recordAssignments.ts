@@ -12,7 +12,11 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { isUniqueViolation } from '@open-mercato/shared/lib/db/pg-errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-import { AccessScopeRecordAssignment, type AccessScopeRecordAssignmentRelation } from '../data/entities'
+import {
+  AccessScopeRecordAssignment,
+  type AccessScopeRecordAssignmentRelation,
+  type AccessScopeRecordShare,
+} from '../data/entities'
 import {
   accessScopeRecordAssignmentCreateSchema,
   accessScopeRecordAssignmentDeleteSchema,
@@ -40,10 +44,12 @@ import {
   resolveSharePermissions,
 } from '../services/recordShares'
 import {
+  announceRestoredShares,
+  announceRevokedShares,
   loadRecordShareById,
+  markManualSharesRevoked,
+  markSharesRestored,
   readKeepSharesFlag,
-  restoreRecordShares,
-  revokeManualShares,
 } from '../services/recordShareStore'
 
 export const ACCESS_SCOPE_RECORD_ASSIGNMENT_RESOURCE_KIND = 'access_scopes.record_assignment'
@@ -274,6 +280,9 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
       let created: AccessScopeRecordAssignment | null = null
       let existing: AccessScopeRecordAssignment | null = null
       const displaced: AccessScopeRecordAssignment[] = []
+      const keepShares = input.keepShares === true || readKeepSharesFlag(ctx.request)
+      const shareCleanup = { entityId: input.entityId, tenantId, recordIds: [input.recordId] }
+      let revokedShares: AccessScopeRecordShare[] = []
       await withOwnerConflictAsHttp(() => withAtomicFlush(em, [
         async () => {
           const live = await findLiveRecordAssignments(em, tenantId, input.entityId, input.recordId)
@@ -310,6 +319,11 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
           })
           em.persist(created)
         },
+        async () => {
+          const transferred = displaced.some((previous) => previous.userId !== target.userId || previous.teamId !== target.teamId)
+          if (!binding.sharing || !transferred || keepShares) return
+          revokedShares = await markManualSharesRevoked(em, shareCleanup)
+        },
       ], { transaction: true, label: 'access_scopes.record_assignments.create' }))
       const kept = existing as AccessScopeRecordAssignment | null
       if (kept) return resultOf(kept, false, [])
@@ -324,12 +338,11 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
         recordId: input.recordId,
         userIds: [row.userId, ...displaced.map((previous) => previous.userId)],
       })
-      const transferred = displaced.some((previous) => previous.userId !== row.userId || previous.teamId !== row.teamId)
-      const keepShares = input.keepShares === true || readKeepSharesFlag(ctx.request)
-      const revokedShareIds = binding.sharing && transferred && !keepShares
-        ? await revokeManualShares(ctx.container, { entityId: input.entityId, tenantId, recordIds: [input.recordId] })
-        : []
-      return { ...resultOf(row, true, displaced.map((previous) => previous.id)), revokedShareIds }
+      await announceRevokedShares(ctx.container, shareCleanup, revokedShares)
+      return {
+        ...resultOf(row, true, displaced.map((previous) => previous.id)),
+        revokedShareIds: revokedShares.map((share) => share.id),
+      }
     },
     captureAfter: async (_input, result, ctx) => {
       const tenantId = commandTenantId(ctx)
@@ -595,6 +608,7 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
   const em = forkEm(ctx)
   const removed: AccessScopeRecordAssignment[] = []
   const restored: AccessScopeRecordAssignment[] = []
+  let restoredShares: AccessScopeRecordShare[] = []
   await withOwnerConflictAsHttp(() => withAtomicFlush(em, [
     async () => {
       if (payload.created) {
@@ -631,6 +645,9 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
         restored.push(row)
       }
     },
+    async () => {
+      restoredShares = await markSharesRestored(em, tenantId, payload.revokedShares ?? [])
+    },
   ], { transaction: true, label: 'access_scopes.record_assignments.undo' }))
   for (const row of removed) await emitAssignmentChange(ctx, row, 'deleted', true)
   for (const row of restored) await emitAssignmentChange(ctx, row, 'created', true)
@@ -643,7 +660,7 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
       userIds: [row.userId],
     })
   }
-  await restoreRecordShares(ctx.container, tenantId, payload.revokedShares ?? [])
+  await announceRestoredShares(ctx.container, tenantId, restoredShares)
 }
 
 const { assign: createRecordAssignmentCommand, revoke: deleteRecordAssignmentCommand } = createRecordAssignmentCommands()
