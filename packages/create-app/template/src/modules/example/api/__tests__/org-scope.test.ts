@@ -234,7 +234,32 @@ describe('example API _orgScope helper', () => {
     expect(mockResolveAuthorizedOrganizationIdForRequest).not.toHaveBeenCalled()
   })
 
-  it('fails closed with 403 if authorized organization id falls outside scope.allowedIds', async () => {
+  it('returns null organizationId for superadmin switched to a foreign tenant even when actorTenantId is omitted', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_B,
+    })
+
+    const result = await resolveExampleRequestScope({
+      container: fakeContainer,
+      auth: {
+        sub: USER_A,
+        tenantId: TENANT_A,
+        orgId: ORG_A,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      },
+      request: new Request('http://localhost/api/example/todos/summary'),
+    })
+
+    expect(result.tenantId).toBe(TENANT_B)
+    expect(result.organizationId).toBeNull()
+    expect(mockResolveAuthorizedOrganizationIdForRequest).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 if authorized organization id falls outside scope.allowedIds or scope.filterIds', async () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValue({
       selectedId: null,
       filterIds: [ORG_B],
@@ -243,7 +268,7 @@ describe('example API _orgScope helper', () => {
     })
     mockResolveAuthorizedOrganizationIdForRequest.mockResolvedValue(ORG_A)
 
-    let caught: unknown
+    let caughtAllowed: unknown
     try {
       await resolveExampleRequestScope({
         container: fakeContainer,
@@ -251,10 +276,30 @@ describe('example API _orgScope helper', () => {
         request: new Request('http://localhost/api/example/todos/summary'),
       })
     } catch (error) {
-      caught = error
+      caughtAllowed = error
     }
 
-    const response = await mapExampleScopeError(caught)
-    expect(response?.status).toBe(403)
+    expect((await mapExampleScopeError(caughtAllowed))?.status).toBe(403)
+
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: [ORG_B],
+      allowedIds: [ORG_A, ORG_B],
+      tenantId: TENANT_A,
+    })
+    mockResolveAuthorizedOrganizationIdForRequest.mockResolvedValue(ORG_A)
+
+    let caughtFilter: unknown
+    try {
+      await resolveExampleRequestScope({
+        container: fakeContainer,
+        auth: { sub: USER_A, tenantId: TENANT_A, orgId: ORG_A },
+        request: new Request('http://localhost/api/example/todos/summary'),
+      })
+    } catch (error) {
+      caughtFilter = error
+    }
+
+    expect((await mapExampleScopeError(caughtFilter))?.status).toBe(403)
   })
 })

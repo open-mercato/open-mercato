@@ -143,9 +143,17 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
       const superadminToken = await getAuthToken(request, 'superadmin')
       cleanup.superadminToken = superadminToken
       const adminToken = await getAuthToken(request, 'admin')
-      const { tenantId, organizationId: orgA } = getTokenContext(adminToken)
+      const { tenantId } = getTokenContext(adminToken)
 
       const stamp = randomUUID().replaceAll('-', '').slice(0, 10)
+      // Use two dedicated fixture organizations so parallel Playwright workers (e.g. TC-EXAMPLE-003
+      // clearing qa-events in the default seeded org) can never race with our summary or qa-events assertions.
+      const orgA = await createOrganizationFixture(request, superadminToken, {
+        name: `TC-EXAMPLE-ORG-SCOPE Org A ${stamp}`,
+        tenantId,
+      })
+      cleanup.organizationIds.push(orgA)
+
       const orgB = await createOrganizationFixture(request, superadminToken, {
         name: `TC-EXAMPLE-ORG-SCOPE Org B ${stamp}`,
         tenantId,

@@ -51,9 +51,9 @@ function isSuperAdminForeignTenantWithoutSelectedOrg(
   selectedId: string | null,
 ): boolean {
   if (!isSuperAdminAuth(auth) || selectedId) return false
-  if (!('actorTenantId' in auth)) return false
-  const actorTenantId = typeof auth.actorTenantId === 'string' && auth.actorTenantId.trim().length > 0
-    ? auth.actorTenantId.trim()
+  const rawActorTenantId = 'actorTenantId' in auth ? auth.actorTenantId : auth.tenantId
+  const actorTenantId = typeof rawActorTenantId === 'string' && rawActorTenantId.trim().length > 0
+    ? rawActorTenantId.trim()
     : null
   return actorTenantId !== effectiveTenantId
 }
@@ -109,8 +109,10 @@ export async function resolveExampleRequestScope({
 
   if (
     organizationId
-    && Array.isArray(scope.allowedIds)
-    && !scope.allowedIds.includes(organizationId)
+    && (
+      (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(organizationId))
+      || (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId))
+    )
   ) {
     throw forbidden()
   }
