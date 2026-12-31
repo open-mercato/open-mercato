@@ -499,7 +499,7 @@ export function sanitizeDisplayText(value) {
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     // Neutralize fenced code block closers and HTML comment closers inside tracking issue reports.
     .replace(/```+/g, "'''")
-    .replace(/-->/g, '-- >')
+    .replace(/--!?>/g, '-- >')
     .replace(/\s+/g, ' ')
     .trim()
 }

@@ -7,7 +7,9 @@ import zlib from 'node:zlib'
 
 import {
   ALLOWLIST_PATH,
+  ENDPOINT,
   EXTRA_ADVISORY_REPOS,
+  GITHUB_API_BASE,
   collectFlaggedAdvisories,
   collectRepoFlaggedAdvisories,
   compareSemver,
@@ -427,10 +429,11 @@ test('main with --include-repo-advisories flags vercel/next.js advisories missin
 
     let githubCalls = 0
     const fetchImpl = async (url, init) => {
-      if (String(url).includes('registry.npmjs.org')) {
+      if (String(url) === ENDPOINT) {
         return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('{}') }
       }
-      if (String(url).includes('/repos/vercel/next.js/security-advisories')) {
+      const parsedUrl = new URL(String(url))
+      if (parsedUrl.origin === GITHUB_API_BASE && parsedUrl.pathname === '/repos/vercel/next.js/security-advisories') {
         githubCalls += 1
         assert.equal(init.method, 'GET')
         return {
@@ -509,7 +512,7 @@ test('deduplicates repo advisories already present in the npm feed and supports 
     ]
 
     const fetchImpl = async (url) => {
-      if (String(url).includes('registry.npmjs.org')) {
+      if (String(url) === ENDPOINT) {
         return { ok: true, status: 200, arrayBuffer: async () => Buffer.from(JSON.stringify(npmPayload)) }
       }
       return {
@@ -600,7 +603,7 @@ test('fails closed on GitHub repo advisory fetch failure, supports pagination, a
       allowlistPath,
       retryDelayMs: 0,
       fetchImpl: async (url) => {
-        if (String(url).includes('registry.npmjs.org')) {
+        if (String(url) === ENDPOINT) {
           return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('{}') }
         }
         return { ok: false, status: 503, headers: new Headers(), arrayBuffer: async () => Buffer.from('') }
@@ -638,7 +641,7 @@ test('mergeAdvisories upgrades to higher upstream severity when npm feed lags be
     fs.writeFileSync(allowlistPath, JSON.stringify({ advisories: {} }))
     const lockPath = writeLock(directory, 'next', { next: '16.4.5' })
     const fetchImpl = async (url) => {
-      if (String(url).includes('registry.npmjs.org')) {
+      if (String(url) === ENDPOINT) {
         return {
           ok: true,
           status: 200,
@@ -848,6 +851,7 @@ test('fetchRepoAdvisories enforces redirect:error, pathname/cycle/truncation/tim
 
 test('sanitizes untrusted advisory fields, handles withdrawn_at, null severity with CVSS, and ghsa_id fallback', async () => {
   assert.equal(sanitizeDisplayText('hello\n::error::bad\r\n```text\n<!-- report:end -->'), "hello ::error::bad '''text <!-- report:end -- >")
+  assert.equal(sanitizeDisplayText('<!-- report:end --!>'), '<!-- report:end -- >')
   assert.equal(normalizeGitHubSeverity(null, 8.2), 'high')
   assert.equal(normalizeGitHubSeverity(null, 9.8), 'critical')
 
@@ -860,7 +864,7 @@ test('sanitizes untrusted advisory fields, handles withdrawn_at, null severity w
     const lockPath = writeLock(directory, 'next', { next: '16.4.5' })
 
     const fetchImpl = async (url) => {
-      if (String(url).includes('registry.npmjs.org')) {
+      if (String(url) === ENDPOINT) {
         return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('{}') }
       }
       return {
@@ -964,7 +968,7 @@ test('main caches GitHub repo advisories across head and --baseline lockfiles (#
     const headLock = writeLock(directory, 'head', { next: '16.4.5', 'left-pad': '1.3.0' })
     let githubFetches = 0
     const fetchImpl = async (url) => {
-      if (String(url).includes('registry.npmjs.org')) {
+      if (String(url) === ENDPOINT) {
         return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('{}') }
       }
       githubFetches += 1
