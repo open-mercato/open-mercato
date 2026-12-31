@@ -2,6 +2,7 @@ import { IsolationLevel } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { User, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { lockAuthorizationUserRows } from '@open-mercato/core/modules/auth/lib/authorizationStateLocks'
+import { isUserEffectivelySuperAdmin } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { AuthSessionRejectedError, capturePasswordSessionProof } from '@open-mercato/core/modules/auth/lib/sessionEligibility'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -11,6 +12,7 @@ import type { SsoAuthorizationService } from '../ssoAuthorizationService'
 import { SsoAuthService } from '../ssoAuthService'
 
 jest.mock('@open-mercato/core/modules/auth/lib/authorizationStateLocks', () => ({ lockAuthorizationUserRows: jest.fn() }))
+jest.mock('@open-mercato/core/modules/auth/lib/grantChecks', () => ({ isUserEffectivelySuperAdmin: jest.fn(async () => false) }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 
 const user = { id: 'user-1', tenantId: 'tenant-1', organizationId: 'org-1' } as User
@@ -64,6 +66,7 @@ describe('atomic SSO-aware session issuance', () => {
   beforeEach(() => {
     jest.mocked(lockAuthorizationUserRows).mockReset()
     jest.mocked(findOneWithDecryption).mockReset()
+    jest.mocked(isUserEffectivelySuperAdmin).mockReset().mockResolvedValue(false)
   })
 
   it('holds the shared user lock while checking eligibility and inserting through the transaction manager', async () => {
@@ -235,5 +238,53 @@ describe('atomic SSO-aware session issuance', () => {
     })).rejects.toBeInstanceOf(AuthSessionRejectedError)
 
     expect(txEm.create).not.toHaveBeenCalled()
+  })
+
+  describe('login_token proof', () => {
+    it('issues a session for an eligible human staff user with login_token proof', async () => {
+      const { service, txEm, managedUser } = fixture()
+      managedUser.isConfirmed = true
+      managedUser.kind = 'human'
+
+      const result = await service.createSession(user, expiresAt, { kind: 'login_token', disallowSuperAdmin: true })
+
+      expect(result.session.id).toBe('session-1')
+      expect(isUserEffectivelySuperAdmin).toHaveBeenCalledWith(txEm, 'user-1')
+      expect(txEm.create).toHaveBeenCalledTimes(1)
+    })
+
+    it('rejects unconfirmed or non-human users under login_token proof', async () => {
+      const { service, txEm, managedUser } = fixture()
+      managedUser.isConfirmed = false
+
+      await expect(service.createSession(user, expiresAt, { kind: 'login_token' }))
+        .rejects.toBeInstanceOf(AuthSessionRejectedError)
+      expect(txEm.create).not.toHaveBeenCalled()
+
+      managedUser.isConfirmed = true
+      managedUser.kind = 'agent'
+      await expect(service.createSession(user, expiresAt, { kind: 'login_token' }))
+        .rejects.toBeInstanceOf(AuthSessionRejectedError)
+      expect(txEm.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects super-admin targets by default under login_token proof', async () => {
+      const { service, txEm, managedUser } = fixture()
+      managedUser.isConfirmed = true
+      jest.mocked(isUserEffectivelySuperAdmin).mockResolvedValueOnce(true)
+
+      await expect(service.createSession(user, expiresAt, { kind: 'login_token' }))
+        .rejects.toBeInstanceOf(AuthSessionRejectedError)
+      expect(txEm.create).not.toHaveBeenCalled()
+    })
+
+    it('rejects SSO-deactivated users under login_token proof', async () => {
+      const { service, txEm, managedUser } = fixture('config-1')
+      managedUser.isConfirmed = true
+
+      await expect(service.createSession(user, expiresAt, { kind: 'login_token' }))
+        .rejects.toBeInstanceOf(AuthSessionRejectedError)
+      expect(txEm.create).not.toHaveBeenCalled()
+    })
   })
 })

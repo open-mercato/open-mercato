@@ -73,7 +73,7 @@ import {
   seedAgentRegistryForTests,
 } from '../agent-registry'
 import { toolRegistry, registerMcpTool } from '../tool-registry'
-import { runAiAgentText, composeSystemPrompt } from '../agent-runtime'
+import { runAiAgentText, composeSystemPrompt, composeSystemPromptWithMeta } from '../agent-runtime'
 
 function makeAgent(
   overrides: Partial<AiAgentDefinition> & Pick<AiAgentDefinition, 'id' | 'moduleId'>,
@@ -584,6 +584,51 @@ describe('composeSystemPrompt', () => {
     expect(result).toBe('base\n\nhydrated')
     expect(resolvePageContext).toHaveBeenCalledWith(
       expect.objectContaining({ userId: null }),
+    )
+  })
+
+  it('forwards conversationId into resolvePageContext via composeSystemPromptWithMeta and runAiAgentText', async () => {
+    const resolvePageContext = jest.fn(async (_input: AiAgentPageContextInput) => 'hydrated')
+    const agent = makeAgent({
+      id: 'x.author',
+      moduleId: 'x',
+      resolvePageContext,
+    })
+
+    await composeSystemPromptWithMeta(
+      agent,
+      { entityType: 'agent_orchestrator:agent_definition', recordId: '__new__' },
+      {} as never,
+      'tenant-1',
+      'org-1',
+      'user-1',
+      { conversationId: 'conv-42' },
+    )
+
+    expect(resolvePageContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        entityType: 'agent_orchestrator:agent_definition',
+        recordId: '__new__',
+        conversationId: 'conv-42',
+      }),
+    )
+
+    resolvePageContext.mockClear()
+    seedAgentRegistryForTests([agent])
+
+    await runAiAgentText({
+      agentId: 'x.author',
+      messages: baseMessages as never,
+      authContext: baseAuth,
+      pageContext: { entityType: 'agent_orchestrator:agent_definition', recordId: '__new__' },
+      container: {} as never,
+      conversationId: 'conv-99',
+    })
+
+    expect(resolvePageContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: 'conv-99',
+      }),
     )
   })
 })

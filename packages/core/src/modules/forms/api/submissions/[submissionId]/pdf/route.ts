@@ -25,6 +25,7 @@ import {
   PdfSnapshotService,
   isPdfSnapshotServiceError,
 } from '../../../../services/pdf-snapshot-service'
+import { resolveTrustedFormsClientIp } from '../../../runtime-helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -101,7 +102,7 @@ export async function GET(
     submissionId,
     accessedBy: resolveAccessAuditActorId(auth),
     accessPurpose: 'export',
-    ip: req.headers.get('x-forwarded-for') ?? null,
+    ip: resolveTrustedFormsClientIp(req, { container }),
     ua: req.headers.get('user-agent') ?? null,
   })
 

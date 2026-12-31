@@ -16,7 +16,10 @@ describe('traces list page (backend/traces/page.tsx)', () => {
   const source = sourceOf('backend/traces/page.tsx')
 
   it('is server-paginated — the pageSize=100 client slice is gone', () => {
-    expect(source).not.toContain("pageSize: '100'")
+    const listParams = source.match(/const listParams = new URLSearchParams\(\{([\s\S]*?)\n\s*\}\)/)?.[1]
+    expect(listParams).toBeDefined()
+    expect(listParams).not.toContain("pageSize: '100'")
+    expect(listParams).toContain('pageSize: String(pageSize)')
     expect(source).toContain('SORT_PARAMS')
     expect(source).toContain('page: String(page)')
   })
