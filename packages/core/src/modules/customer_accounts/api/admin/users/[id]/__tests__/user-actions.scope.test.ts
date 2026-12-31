@@ -162,6 +162,137 @@ describe('admin customer-user actions — target organization scope', () => {
     expect(mockEmit).not.toHaveBeenCalled()
   })
 
+<<<<<<< HEAD
+=======
+  it('creates a reset link for a user of another organization selected in the switcher (#5577)', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+
+    const res = await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })
+
+    expect(res.status).toBe(200)
+    expect(mockCreatePasswordReset).toHaveBeenCalledWith(userId, tenantId)
+  })
+
+  it('verifies the email of a user from any tenant organization under "All organizations" (#5577)', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
+
+    const res = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
+
+    expect(res.status).toBe(200)
+    expect(mockEmNativeUpdate).toHaveBeenCalledWith(
+      expect.anything(),
+      { id: userId, tenantId, organizationId: foreignOrgId },
+      expect.objectContaining({ emailVerifiedAt: expect.any(Date) }),
+    )
+  })
+
+  it('returns 403 before creating a reset token when the caller lacks customer_accounts.manage in the target user organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+    mockUserHasAllFeatures.mockImplementation(grantFeaturesOnlyIn(orgId))
+
+    const res = await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })
+
+    expect(res.status).toBe(403)
+    expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith(
+      adminId,
+      ['customer_accounts.manage'],
+      { tenantId, organizationId: foreignOrgId },
+    )
+    expect(mockCreatePasswordReset).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 before verifying the email when the caller lacks customer_accounts.manage in the target user organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope(null))
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === orgId,
+    )
+
+    const res = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
+
+    expect(res.status).toBe(403)
+    expect(mockUserHasAllFeatures).toHaveBeenLastCalledWith(
+      adminId,
+      ['customer_accounts.manage'],
+      { tenantId, organizationId: foreignOrgId },
+    )
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without expiring cookie before creating a reset token when the organization selection was rejected', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([foreignOrgId]), selectionRejected: true })
+
+    const res = await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockCreatePasswordReset).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 422 without expiring cookie before verifying the email when the organization selection was rejected', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({ ...organizationScope([foreignOrgId]), selectionRejected: true })
+
+    const res = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
+
+    expect(res.status).toBe(422)
+    expect(await res.json()).toMatchObject({ ok: false, code: 'organization_selection_invalid' })
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 for both actions when the organization scope is explicitly empty', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([]))
+
+    expect((await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })).status).toBe(403)
+    expect((await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })).status).toBe(403)
+    expect(mockEmFindOne).not.toHaveBeenCalled()
+    expect(mockCreatePasswordReset).not.toHaveBeenCalled()
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+  })
+
+  it('allows both actions when manage is granted only in the selected non-home organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue(organizationScope([foreignOrgId]))
+    mockUserHasAllFeatures.mockImplementation(grantFeaturesOnlyIn(foreignOrgId))
+
+    const resetRes = await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })
+    expect(resetRes.status).toBe(200)
+
+    const verifyRes = await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })
+    expect(verifyRes.status).toBe(200)
+    expect(mockUserHasAllFeatures).not.toHaveBeenCalledWith(
+      adminId,
+      expect.anything(),
+      expect.objectContaining({ organizationId: orgId }),
+    )
+  })
+
+  it('returns 403 for a home-org user under All organizations when manage is only granted in another organization', async () => {
+    mockResolveOrganizationScope.mockResolvedValue({
+      selectedId: null,
+      filterIds: [orgId, foreignOrgId],
+      allowedIds: [orgId, foreignOrgId],
+      tenantId,
+    })
+    mockEmFindOne.mockResolvedValue(localUser)
+    mockUserHasAllFeatures.mockImplementation(
+      async (_sub: string, _features: string[], scope: { organizationId?: string | null }) =>
+        scope.organizationId === null || scope.organizationId === foreignOrgId,
+    )
+
+    expect((await sendResetLink(buildRequest('send-reset-link'), { params: { id: userId } })).status).toBe(403)
+    expect((await verifyEmail(buildRequest('verify-email'), { params: { id: userId } })).status).toBe(403)
+    expect(mockCreatePasswordReset).not.toHaveBeenCalled()
+    expect(mockEmNativeUpdate).not.toHaveBeenCalled()
+  })
+
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
   it('clears the pending password and revokes sessions when staff verifies a local account', async () => {
     mockEmFindOne.mockResolvedValueOnce({
       ...foreignUser, organizationId: orgId, isActive: true, createdAt: new Date(),

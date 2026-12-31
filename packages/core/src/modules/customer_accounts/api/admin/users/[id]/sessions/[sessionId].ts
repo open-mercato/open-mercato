@@ -5,9 +5,15 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+<<<<<<< HEAD
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerUser, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
+=======
+import { CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { CustomerSessionService } from '@open-mercato/core/modules/customer_accounts/services/customerSessionService'
+import { resolveAuthorizedAdminCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
 
 export const metadata = {}
 
@@ -29,13 +35,8 @@ export async function DELETE(req: Request, { params }: { params: { id: string; s
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as EntityManager
+<<<<<<< HEAD
   const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
 
   const user = await findOneWithDecryption(
@@ -48,6 +49,19 @@ export async function DELETE(req: Request, { params }: { params: { id: string; s
   if (!user) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
+=======
+  const lookup = await resolveAuthorizedAdminCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId,
+    requiredFeatures: ['customer_accounts.manage'],
+  })
+  if (!lookup.ok) return lookup.response
+  const user = lookup.user
+  const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
 
   const session = await findOneWithDecryption(
     em,
@@ -67,7 +81,7 @@ export async function DELETE(req: Request, { params }: { params: { id: string; s
 }
 
 const successSchema = z.object({ ok: z.literal(true) })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Revoke a customer user session (admin)',
@@ -79,6 +93,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User or session not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

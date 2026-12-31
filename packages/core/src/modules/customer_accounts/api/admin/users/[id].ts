@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+<<<<<<< HEAD
 import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { CustomerUser, CustomerUserRole, CustomerRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
 import { CustomerUserService } from '@open-mercato/core/modules/customer_accounts/services/customerUserService'
@@ -15,6 +16,17 @@ import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/
 import { isCustomerEntityRegistered, isOwnedCompanyEntity, isOwnedPersonEntity } from '@open-mercato/core/modules/customer_accounts/lib/customerEntityOwnership'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import { CustomerUserRole, CustomerUserSession } from '@open-mercato/core/modules/customer_accounts/data/entities'
+import { adminUpdateUserSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
+import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runAdminMutation } from '@open-mercato/core/modules/customer_accounts/lib/adminMutation'
+import {
+  authorizeAdminUserRequest,
+  findAuthorizedAdminCustomerUser,
+  resolveAuthorizedAdminCustomerUser,
+} from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
 
 export const metadata = {}
 
@@ -31,15 +43,16 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.view'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
+<<<<<<< HEAD
   const user = await findOneWithDecryption(
+=======
+  const lookup = await resolveAuthorizedAdminCustomerUser({
+    container,
+    auth,
+    request: req,
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
     em,
     CustomerUser,
     { id: params.id, tenantId: auth.tenantId, organizationId: auth.orgId, deletedAt: null } as any,
@@ -111,11 +124,13 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  const authorization = await authorizeAdminUserRequest({
+    container,
+    auth,
+    request: req,
+    requiredFeatures: ['customer_accounts.manage'],
+  })
+  if (!authorization.ok) return authorization.response
 
   let body: unknown
   try {
@@ -131,6 +146,7 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
 
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
+<<<<<<< HEAD
   const user = await findOneWithDecryption(
     em,
     CustomerUser,
@@ -141,6 +157,16 @@ export async function PUT(req: Request, { params }: { params: { id: string } }) 
   if (!user) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
+=======
+  const lookup = await findAuthorizedAdminCustomerUser({
+    authorized: authorization.authorized,
+    auth,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+  })
+  if (!lookup.ok) return lookup.response
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
 
   // Optimistic lock: refuse a stale overwrite so two admins editing the same
   // customer user in parallel cannot silently clobber each other (#2055). The
@@ -259,14 +285,9 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
 
+<<<<<<< HEAD
   const user = await findOneWithDecryption(
     em,
     CustomerUser,
@@ -277,6 +298,18 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
   if (!user) {
     return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
   }
+=======
+  const lookup = await resolveAuthorizedAdminCustomerUser({
+    container,
+    auth,
+    request: req,
+    em,
+    userId: params.id,
+    requiredFeatures: ['customer_accounts.manage'],
+    includePendingDeletionCleanup: true,
+  })
+  if (!lookup.ok) return lookup.response
+>>>>>>> ff8ed438d8 (fix(customer_accounts): enforce authorized organization scope in admin domain-mappings and user routes (#14876) (#14880))
 
   // Optimistic lock: refuse a stale delete (e.g. deleting a record another admin
   // already modified). Strictly additive — a no-op without the expected-version header.
@@ -331,7 +364,7 @@ const userDetailSchema = z.object({
 })
 
 const successSchema = z.object({ ok: z.literal(true) })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const getMethodDoc: OpenApiMethodDoc = {
   summary: 'Get customer user detail (admin)',
@@ -346,6 +379,7 @@ const getMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
@@ -360,6 +394,7 @@ const putMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
@@ -372,6 +407,7 @@ const deleteMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 
