@@ -9,7 +9,7 @@ import { ChallengeMethod, type SudoChallengeConfig } from '../../../data/entitie
 import { requireSudo } from '../../../lib/sudo-middleware'
 import { attachSudoConfigScopeNames } from '../_shared'
 import { DELETE, GET, PUT } from '../configs/[id]/route'
-import { POST } from '../configs/route'
+import { GET as listConfigsRoute, POST } from '../configs/route'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
@@ -28,6 +28,7 @@ jest.mock('../../../lib/sudo-middleware', () => ({
 const id = '11111111-1111-4111-8111-111111111111'
 const tenantId = '22222222-2222-4222-8222-222222222222'
 const orgId = '33333333-3333-4333-8333-333333333333'
+const otherOrgId = '44444444-4444-4444-8444-444444444444'
 const auth = { sub: 'user-1', tenantId, orgId }
 const endpoint = 'https://example.test/api/security/sudo/configs'
 
@@ -64,14 +65,32 @@ const cases = [
 
 const execute = jest.fn()
 const getConfigById = jest.fn()
+const listConfigs = jest.fn()
+const loadAcl = jest.fn()
+const resolveFeatureOrganizationAccess = jest.fn()
+const find = jest.fn()
 
 beforeEach(() => {
   jest.resetAllMocks()
+  jest.mocked(findWithDecryption).mockImplementation(((em: EntityManager, entity: unknown, where: unknown, options: unknown) =>
+    em.find(entity as never, where as never, options as never)) as typeof findWithDecryption)
   jest.mocked(getAuthFromRequest).mockResolvedValue(auth)
+  loadAcl.mockResolvedValue({ isSuperAdmin: false, organizations: null })
+  resolveFeatureOrganizationAccess.mockResolvedValue({
+    unrestricted: true,
+    filterOrganizationIds: (organizations: readonly { id: string }[]) => organizations.map((item) => item.id),
+  })
+  find.mockResolvedValue([
+    { id: orgId, ancestorIds: [] },
+    { id: otherOrgId, ancestorIds: [] },
+  ])
+  listConfigs.mockResolvedValue([])
   const container = createContainer()
   container.register({
     commandBus: asValue({ execute }),
-    sudoChallengeService: asValue({ getConfigById }),
+    sudoChallengeService: asValue({ getConfigById, listConfigs }),
+    rbacService: asValue({ loadAcl, resolveFeatureOrganizationAccess }),
+    em: asValue({ find }),
   })
   jest.mocked(createRequestContainer).mockResolvedValue(container as Awaited<ReturnType<typeof createRequestContainer>>)
 })
@@ -116,12 +135,82 @@ test('a rejected sudo check never dispatches the update', async () => {
   expect(execute).not.toHaveBeenCalled()
 })
 
-test('the item route passes the authenticated scope and keeps missing rows indistinguishable', async () => {
+test('the item route passes the resolved read scope and keeps missing rows indistinguishable', async () => {
   getConfigById.mockResolvedValueOnce(null)
   const response = await GET(new Request(endpoint), params)
 
   expect(response.status).toBe(404)
-  expect(getConfigById).toHaveBeenCalledWith(id, { tenantId, organizationId: orgId, isSuperAdmin: false })
+  expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith('user-1', ['security.sudo.view'], { tenantId })
+  expect(getConfigById).toHaveBeenCalledWith(id, {
+    tenantId,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: null,
+  })
+})
+
+test('list and item GET routes pass per-feature allowedOrganizationIds for an org-restricted admin', async () => {
+  resolveFeatureOrganizationAccess.mockResolvedValue({
+    unrestricted: false,
+    filterOrganizationIds: (organizations: readonly { id: string }[]) =>
+      organizations.filter((item) => item.id === orgId).map((item) => item.id),
+  })
+  getConfigById.mockResolvedValueOnce(null)
+
+  const listResponse = await listConfigsRoute(new Request(endpoint, { method: 'GET' }))
+  expect(listResponse.status).toBe(200)
+  expect(listConfigs).toHaveBeenCalledWith({
+    tenantId,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: [orgId],
+  })
+
+  const itemResponse = await GET(new Request(`${endpoint}/${id}`, { method: 'GET' }), params)
+  expect(itemResponse.status).toBe(404)
+  expect(getConfigById).toHaveBeenCalledWith(id, {
+    tenantId,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: [orgId],
+  })
+})
+
+test('list route skips organization narrowing for a superadmin', async () => {
+  loadAcl.mockResolvedValueOnce({ isSuperAdmin: true, organizations: null })
+
+  const listResponse = await listConfigsRoute(new Request(endpoint, { method: 'GET' }))
+  expect(listResponse.status).toBe(200)
+  expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+  expect(listConfigs).toHaveBeenCalledWith({
+    tenantId,
+    organizationId: orgId,
+    isSuperAdmin: true,
+  })
+})
+
+test('list and item GET routes fail closed when a non-superadmin has no tenantId', async () => {
+  jest.mocked(getAuthFromRequest).mockResolvedValue({ sub: 'user-1', tenantId: null, orgId: null })
+  getConfigById.mockResolvedValueOnce(null)
+
+  const listResponse = await listConfigsRoute(new Request(endpoint, { method: 'GET' }))
+  expect(listResponse.status).toBe(200)
+  expect(resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
+  expect(listConfigs).toHaveBeenCalledWith({
+    tenantId: null,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: [],
+  })
+
+  const itemResponse = await GET(new Request(`${endpoint}/${id}`, { method: 'GET' }), params)
+  expect(itemResponse.status).toBe(404)
+  expect(getConfigById).toHaveBeenCalledWith(id, {
+    tenantId: null,
+    organizationId: null,
+    isSuperAdmin: false,
+    allowedOrganizationIds: [],
+  })
 })
 
 describe('attachSudoConfigScopeNames', () => {

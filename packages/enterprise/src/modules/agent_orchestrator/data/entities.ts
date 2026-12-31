@@ -2782,6 +2782,8 @@ export class AgentDefinition {
     | 'maxSteps'
     | 'sampleInput'
     | 'requiredFeatures'
+    | 'acceptedMediaTypes'
+    | 'attachmentLimits'
     | 'createdByUserId'
     | 'publishedByUserId'
     | 'publishedAt'
@@ -2860,6 +2862,12 @@ export class AgentDefinition {
 
   @Property({ name: 'required_features', type: 'jsonb' })
   requiredFeatures: string[] = ['agent_orchestrator.agents.run']
+
+  @Property({ name: 'accepted_media_types', type: 'jsonb', nullable: true })
+  acceptedMediaTypes?: string[] | null
+
+  @Property({ name: 'attachment_limits', type: 'jsonb', nullable: true })
+  attachmentLimits?: Record<string, number> | null
 
   @Property({ name: 'created_by_user_id', type: 'uuid', nullable: true })
   createdByUserId?: string | null

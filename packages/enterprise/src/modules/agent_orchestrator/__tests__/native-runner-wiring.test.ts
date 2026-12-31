@@ -2012,6 +2012,35 @@ describe('native file agents (A-1)', () => {
     expect(runAiAgentObjectMock).toHaveBeenCalledTimes(1)
   })
 
+  it('passes UI-agent acceptedMediaTypes to the model call and enforces its attachmentLimits before creating a run', async () => {
+    registerFileAgent({
+      ...registerNativeAgentShape('native.ui_attachment_agent'),
+      definitionSource: 'ui',
+      acceptedMediaTypes: ['pdf'],
+      attachmentLimits: { maxCount: 1 },
+    })
+    runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)
+
+    await expect(
+      makeService().run(
+        'native.ui_attachment_agent',
+        {
+          __files: {
+            attachments: [
+              { attachmentId: '11111111-1111-4111-8111-111111111111' },
+              { attachmentId: '22222222-2222-4222-8222-222222222222' },
+            ],
+          },
+        },
+        runCtx,
+      ),
+    ).rejects.toMatchObject({ code: 'agent_attachment_limit_exceeded' })
+    expect(createRunMock).not.toHaveBeenCalled()
+
+    await makeService().run('native.ui_attachment_agent', { question: 'q' }, runCtx)
+    expect(runAiAgentObjectMock.mock.calls[0][0].agentDefinition).toMatchObject({ acceptedMediaTypes: ['pdf'] })
+  })
+
   it('rejects non-empty __files when acceptedMediaTypes is not declared and strips empty __files before persisting or prompting', async () => {
     registerNativeAgent('native.files_envelope_agent')
     runAiAgentObjectMock.mockResolvedValue(VALID_MODEL_OUTPUT)

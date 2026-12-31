@@ -234,3 +234,8 @@ export function buildCheckoutSessionScopedRateLimitKey(namespace: string, tokenH
 export function buildCheckoutCartScopedRateLimitKey(namespace: string, cartToken: string): string {
   return `${namespace}:cart:${createHash('sha256').update(cartToken).digest('hex')}`
 }
+
+/** A per-link bucket for session create when no client IP is known; keyed by the slug's hash. */
+export function buildCheckoutLinkScopedRateLimitKey(namespace: string, slug: string): string {
+  return `${namespace}:link:${createHash('sha256').update(slug).digest('hex')}`
+}
