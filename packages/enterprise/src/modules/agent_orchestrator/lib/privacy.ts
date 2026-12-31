@@ -409,6 +409,7 @@ export function createAgentOrchestratorPrivacyHandler(
             agentId: run.agentId,
             status: run.status,
             input: run.input ?? null,
+            inputAttachments: run.inputAttachments ?? null,
             output: run.output ?? null,
             createdAt: toIso(run.createdAt),
             completedAt: toIso(run.completedAt),

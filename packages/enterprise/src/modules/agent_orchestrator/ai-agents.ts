@@ -4,6 +4,7 @@ import type { AiAgentDefinition } from '@open-mercato/ai-assistant/modules/ai_as
 import './ai-skills'
 import { defineAgent } from './lib/sdk/defineAgent'
 import { dealHealthCheckResult } from './data/validators'
+import { agentAuthorDefinition } from './lib/authoring/authoringAgent'
 
 // `deals.health_check` is the demo agent for the MVP end-to-end flow (area 05).
 // Authoring is code (here), not a DB seed: the ai_assistant generator discovers
@@ -66,6 +67,10 @@ export const aiAgents: AiAgentDefinition[] = [
       },
     },
   }),
+  // Built-in conversational authoring assistant (`defineAiAgent`, NOT `defineAgent`),
+  // so it is registered in `ai-agents.generated.ts` while staying excluded from
+  // Agent Orchestrator's production `/backend/agents` roster.
+  agentAuthorDefinition,
 ]
 
 export default aiAgents

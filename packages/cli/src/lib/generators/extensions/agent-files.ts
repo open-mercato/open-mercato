@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { z } from 'zod'
 import { countTokens } from '@open-mercato/shared/lib/ai/token-count'
 import type { GeneratorExtension, ModuleScanContext } from '../extension'
 import { resolveStandaloneSourceMirrorBase } from '../scanner'
@@ -69,6 +70,8 @@ type DiscoveredAgent = {
   subAgents: string[]
   /** Invoker ACL features from AGENT.md `requiredFeatures` (deduped; empty when undeclared). */
   requiredFeatures: string[]
+  /** Opt-in native input attachment classes from AGENT.md `acceptedMediaTypes` (`image | pdf | file`). */
+  acceptedMediaTypes: ('image' | 'pdf' | 'file')[]
   /** Resolved agent-local skill content (Phase 3). */
   skillsContent: DiscoveredSkill[]
   /**
@@ -80,6 +83,8 @@ type DiscoveredAgent = {
   maxSteps?: number
   provider?: string
   model?: string
+  /** Optional `modelSettings` declared in AGENT.md frontmatter (validated against HTTP call settings). */
+  modelSettings?: Record<string, unknown>
   /** Optional `SAMPLE.json` example input for the Playground "Insert sample" button. */
   sampleInput?: unknown
   /** Optional `FACTS.json` declarations driving the Caseload facts panel. */
@@ -145,13 +150,73 @@ type DiscoveredFact = {
 
 const FRONTMATTER_RE = /^---\s*\n([\s\S]*?)\n---\s*\n?([\s\S]*)$/
 const JSON_FENCE_RE = /```json\s*\n([\s\S]*?)\n```/
-const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures'] as const
+const LIST_KEYS = ['tools', 'skills', 'subAgents', 'requiredFeatures', 'acceptedMediaTypes'] as const
+const ACCEPTED_MEDIA_TYPE_SET = new Set(['image', 'pdf', 'file'])
 const REQUIRED_FEATURE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.*:-]*$/
 /** Exact truthy tokens from `agent_orchestrator/lib/sdk/agentMarkdown.ts`. */
 const TRUTHY_TOKENS = new Set(['enabled', 'true', 'yes', '1', 'on'])
 
+/**
+ * MIRRORS `aiAgentHttpCallSettingsSchema` in `@open-mercato/ai-assistant`
+ * (`agent-call-contract.ts`). The CLI cannot depend on `@open-mercato/ai-assistant`,
+ * so the schema is mirrored here and validated again at load time.
+ */
+const AGENT_MD_MODEL_SETTINGS_SCHEMA = z
+  .object({
+    temperature: z.number().min(0).max(2).optional(),
+    topP: z.number().min(0).max(1).optional(),
+    topK: z.number().int().min(1).max(1000).optional(),
+    maxOutputTokens: z.number().int().min(1).max(32_768).optional(),
+    seed: z.number().int().optional(),
+    stopSequences: z.array(z.string().min(1).max(64)).max(4).optional(),
+    presencePenalty: z.number().min(-2).max(2).optional(),
+    frequencyPenalty: z.number().min(-2).max(2).optional(),
+    reasoningEffort: z.enum(['none', 'low', 'medium', 'high']).optional(),
+  })
+  .strict()
+
 function stripQuotes(value: string): string {
   return value.trim().replace(/^['"]/, '').replace(/['"]$/, '').trim()
+}
+
+function isQuoteStartBoundary(prev: string | undefined): boolean {
+  return prev === undefined || /\s/.test(prev) || prev === '[' || prev === '{' || prev === ',' || prev === ':'
+}
+
+function stripInlineComment(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  let quote: '\'' | '"' | null = null
+  let escaped = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]
+    if (quote) {
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (quote === '"' && ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (quote === '\'' && ch === '\'' && trimmed[i + 1] === '\'') {
+        i += 1
+        continue
+      }
+      if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if ((ch === '"' || ch === '\'') && isQuoteStartBoundary(trimmed[i - 1])) {
+      quote = ch
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(trimmed[i - 1]))) {
+      return trimmed.slice(0, i).trimEnd()
+    }
+  }
+  return trimmed
 }
 
 function parseInlineList(rawValue: string): string[] {
@@ -163,16 +228,191 @@ function parseInlineList(rawValue: string): string[] {
     .filter(Boolean)
 }
 
+function splitTopLevelComma(inner: string): string[] {
+  const parts: string[] = []
+  let current = ''
+  let quote: string | null = null
+  let bracketDepth = 0
+  let braceDepth = 0
+  let escaped = false
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]
+    if (escaped) {
+      current += ch
+      escaped = false
+      continue
+    }
+    if (quote) {
+      current += ch
+      if (quote === '"' && ch === '\\') {
+        escaped = true
+      } else if (quote === '\'' && ch === '\'' && inner[i + 1] === '\'') {
+        current += inner[i + 1]
+        i += 1
+      } else if (ch === quote) {
+        quote = null
+      }
+      continue
+    }
+    if ((ch === '"' || ch === '\'') && isQuoteStartBoundary(inner[i - 1])) {
+      quote = ch
+      current += ch
+      continue
+    }
+    if (ch === '[') bracketDepth += 1
+    else if (ch === ']') bracketDepth = Math.max(0, bracketDepth - 1)
+    else if (ch === '{') braceDepth += 1
+    else if (ch === '}') braceDepth = Math.max(0, braceDepth - 1)
+    if (ch === ',' && bracketDepth === 0 && braceDepth === 0) {
+      parts.push(current)
+      current = ''
+      continue
+    }
+    current += ch
+  }
+  if (current.trim().length > 0) parts.push(current)
+  return parts
+}
+
+function parseModelSettingsInlineList(raw: string): unknown[] {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (Array.isArray(parsed)) return parsed
+  } catch {
+    // Fall back to YAML flow-list splitting below.
+  }
+  const inner = raw.slice(1, -1).trim()
+  if (!inner) return []
+  return splitTopLevelComma(inner).map((item) => stripQuotes(item))
+}
+
+function parseModelSettingsScalar(raw: string): unknown {
+  const cleaned = stripInlineComment(raw)
+  if (!cleaned) return ''
+  if (cleaned.startsWith('[') && cleaned.endsWith(']')) return parseModelSettingsInlineList(cleaned)
+  if (cleaned.startsWith('{') && cleaned.endsWith('}')) {
+    try {
+      return JSON.parse(cleaned)
+    } catch {
+      return parseInlineObject(cleaned)
+    }
+  }
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith('\'') && cleaned.endsWith('\''))
+  ) {
+    return stripQuotes(cleaned)
+  }
+  if (cleaned === 'true') return true
+  if (cleaned === 'false') return false
+  if (cleaned === 'null') return null
+  if (/^-?(?:\d+\.?\d*|\.\d+)$/.test(cleaned)) {
+    const parsed = Number(cleaned)
+    if (Number.isFinite(parsed)) return parsed
+  }
+  return cleaned
+}
+
+function parseInlineObject(raw: string): Record<string, unknown> {
+  const trimmed = stripInlineComment(raw)
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    throw new Error('[internal] invalid modelSettings in AGENT.md: expected an object')
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('[internal] invalid modelSettings')) throw err
+  }
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    throw new Error('[internal] invalid modelSettings in AGENT.md: expected a YAML mapping or inline object')
+  }
+  const inner = trimmed.slice(1, -1).trim()
+  if (!inner) return {}
+  const result: Record<string, unknown> = {}
+  for (const entry of splitTopLevelComma(inner)) {
+    const colonIndex = entry.indexOf(':')
+    if (colonIndex <= 0) {
+      throw new Error(`[internal] invalid modelSettings entry in AGENT.md: "${entry.trim()}"`)
+    }
+    const key = stripQuotes(entry.slice(0, colonIndex))
+    const valueRaw = entry.slice(colonIndex + 1).trim()
+    if (!key) {
+      throw new Error(`[internal] invalid modelSettings entry in AGENT.md: "${entry.trim()}"`)
+    }
+    result[key] = parseModelSettingsScalar(valueRaw)
+  }
+  return result
+}
+
+function parseModelSettingsBlock(
+  lines: string[],
+  startIndex: number,
+  rawInlineValue: string,
+): { rawSettings: Record<string, unknown>; nextIndex: number } {
+  const cleanedInline = stripInlineComment(rawInlineValue)
+  if (cleanedInline) {
+    return { rawSettings: parseInlineObject(cleanedInline), nextIndex: startIndex + 1 }
+  }
+  const result: Record<string, unknown> = {}
+  let index = startIndex + 1
+  while (index < lines.length) {
+    const line = lines[index]
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) {
+      index += 1
+      continue
+    }
+    const indentMatch = /^(\s+)(.*)$/.exec(line)
+    if (!indentMatch) break
+    const baseIndent = indentMatch[1].length
+    const entryMatch = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(indentMatch[2])
+    if (!entryMatch) {
+      throw new Error(`[internal] invalid modelSettings line in AGENT.md: "${trimmed}"`)
+    }
+    const entryKey = entryMatch[1]
+    const entryValue = stripInlineComment(entryMatch[2])
+    if (!entryValue) {
+      const listItems: string[] = []
+      let sawNestedMapping = false
+      index += 1
+      while (index < lines.length) {
+        const subLine = lines[index]
+        const subTrimmed = subLine.trim()
+        if (!subTrimmed || subTrimmed.startsWith('#')) {
+          index += 1
+          continue
+        }
+        const subIndentMatch = /^(\s+)(.*)$/.exec(subLine)
+        if (!subIndentMatch || subIndentMatch[1].length <= baseIndent) break
+        if (/^-\s+/.test(subIndentMatch[2])) {
+          listItems.push(stripQuotes(stripInlineComment(subIndentMatch[2].replace(/^-\s+/, ''))))
+        } else {
+          sawNestedMapping = true
+        }
+        index += 1
+      }
+      result[entryKey] = sawNestedMapping ? {} : listItems
+      continue
+    }
+    result[entryKey] = parseModelSettingsScalar(entryValue)
+    index += 1
+  }
+  return { rawSettings: result, nextIndex: index }
+}
+
 type AgentFrontmatter = {
   id?: string
   label?: string
   description?: string
   provider?: string
   model?: string
+  modelSettings?: Record<string, unknown>
   tools: string[]
   skills: string[]
   subAgents: string[]
   requiredFeatures: string[]
+  acceptedMediaTypes: string[]
   maxSteps?: number
   filesEnabled?: boolean
   instructions: string
@@ -187,6 +427,7 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
     skills: [],
     subAgents: [],
     requiredFeatures: [],
+    acceptedMediaTypes: [],
     instructions: body.trim(),
   }
   const lines = frontmatterBlock.split('\n')
@@ -204,6 +445,21 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
     }
     const key = lineMatch[1]
     const rawValue = lineMatch[2].trim()
+    if (key === 'modelSettings') {
+      const { rawSettings, nextIndex } = parseModelSettingsBlock(lines, index, rawValue)
+      const parsed = AGENT_MD_MODEL_SETTINGS_SCHEMA.safeParse(rawSettings)
+      if (!parsed.success) {
+        const issues = parsed.error.issues.map(
+          (issue) => `${issue.path.join('.') || 'modelSettings'}: ${issue.message}`,
+        )
+        throw new Error(`[internal] invalid modelSettings in AGENT.md: ${issues.join('; ')}`)
+      }
+      if (Object.keys(parsed.data).length > 0) {
+        meta.modelSettings = parsed.data
+      }
+      index = nextIndex
+      continue
+    }
     if ((LIST_KEYS as readonly string[]).includes(key)) {
       const listKey = key as (typeof LIST_KEYS)[number]
       if (rawValue.startsWith('[')) {
@@ -238,7 +494,18 @@ function parseAgentMarkdown(raw: string): AgentFrontmatter | null {
   }
   if (!meta.id || !meta.label || !meta.description) return null
   meta.requiredFeatures = Array.from(new Set(meta.requiredFeatures))
+  meta.acceptedMediaTypes = Array.from(new Set(meta.acceptedMediaTypes))
   return meta
+}
+
+function assertAcceptedMediaTypesValid(mediaTypes: string[], dir: string): ('image' | 'pdf' | 'file')[] {
+  const invalid = mediaTypes.find((entry) => !ACCEPTED_MEDIA_TYPE_SET.has(entry))
+  if (invalid !== undefined) {
+    throw new Error(
+      `[internal] invalid acceptedMediaTypes entry "${invalid}" in AGENT.md at ${dir}; expected one of: image, pdf, file`,
+    )
+  }
+  return mediaTypes as ('image' | 'pdf' | 'file')[]
 }
 
 function assertRequiredFeaturesValid(features: string[], dir: string): void {
@@ -763,6 +1030,7 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
     }
     assertRequiredFeaturesValid(agent.requiredFeatures, dir)
+    const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
     if (agent.filesEnabled) {
       throw new Error(
         `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,
@@ -822,11 +1090,13 @@ function discoverSubAgents(agentDir: string): DiscoveredAgent[] {
       skills: agent.skills,
       subAgents: [],
       requiredFeatures: agent.requiredFeatures,
+      acceptedMediaTypes,
       skillsContent: effectiveSkillsContent,
       subAgentsContent: [],
       maxSteps: agent.maxSteps,
       provider: agent.provider,
       model: agent.model,
+      ...(agent.modelSettings ? { modelSettings: agent.modelSettings } : {}),
       sampleInput: discoverSampleInput(dir),
       facts: discoverFacts(dir),
       governance: discoverGovernance(dir),
@@ -1081,9 +1351,15 @@ function renderDescriptor(agent: DiscoveredAgent, indent: string): string {
   if (agent.requiredFeatures.length > 0) {
     optional.push(`${indent}  requiredFeatures: ${JSON.stringify(agent.requiredFeatures)},`)
   }
+  if (agent.acceptedMediaTypes.length > 0) {
+    optional.push(`${indent}  acceptedMediaTypes: ${JSON.stringify(agent.acceptedMediaTypes)},`)
+  }
   if (agent.maxSteps != null) optional.push(`${indent}  maxSteps: ${agent.maxSteps},`)
   if (agent.provider != null) optional.push(`${indent}  provider: ${JSON.stringify(agent.provider)},`)
   if (agent.model != null) optional.push(`${indent}  model: ${JSON.stringify(agent.model)},`)
+  if (agent.modelSettings !== undefined) {
+    optional.push(`${indent}  modelSettings: ${JSON.stringify(agent.modelSettings)},`)
+  }
   if (agent.sampleInput !== undefined) {
     optional.push(`${indent}  sampleInput: ${JSON.stringify(agent.sampleInput)},`)
   }
@@ -1249,9 +1525,19 @@ export type FileAgentDescriptor = {
    * \`requiredFeatures\`. Absent when the agent declares none.
    */
   requiredFeatures?: string[]
+  /**
+   * Opt-in native input attachment media-type classes from AGENT.md
+   * \`acceptedMediaTypes\` (\`image | pdf | file\`). Absent when undeclared.
+   */
+  acceptedMediaTypes?: ('image' | 'pdf' | 'file')[]
   maxSteps?: number
   provider?: string
   model?: string
+  /**
+   * Optional HTTP-safe model call settings declared in AGENT.md \`modelSettings\`
+   * frontmatter (\`temperature\`, \`maxOutputTokens\`, \`seed\`, \`reasoningEffort\`, …).
+   */
+  modelSettings?: Record<string, unknown>
   /**
    * Optional example \`input\` for the Playground "Insert sample" button, read
    * from \`agents/<id>/SAMPLE.json\`. Any JSON value the agent accepts as input.
@@ -1309,6 +1595,7 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         throw new Error(`[internal] malformed AGENT.md at ${dir}: missing id/label/description`)
       }
       assertRequiredFeaturesValid(agent.requiredFeatures, dir)
+      const acceptedMediaTypes = assertAcceptedMediaTypesValid(agent.acceptedMediaTypes, dir)
       if (agent.filesEnabled) {
         throw new Error(
           `[internal] unsupported AGENT.md at ${dir}: "files" workspace mode is not supported by the native file-agent runtime. Remove the "files" frontmatter key or set "files: false".`,
@@ -1379,11 +1666,13 @@ export function createAgentFilesExtension(resolver?: AgentFilesResolver): Genera
         skills: agent.skills,
         subAgents: agent.subAgents,
         requiredFeatures: agent.requiredFeatures,
+        acceptedMediaTypes,
         skillsContent: effectiveSkillsContent,
         subAgentsContent,
         maxSteps: agent.maxSteps,
         provider: agent.provider,
         model: agent.model,
+        ...(agent.modelSettings ? { modelSettings: agent.modelSettings } : {}),
         sampleInput: discoverSampleInput(dir),
         facts: discoverFacts(dir),
         governance: discoverGovernance(dir),
