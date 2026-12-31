@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CatalogProductCategory } from '../data/entities'
+import { nextCatalogVersion } from './recordVersion'
 
 export type ComputedCategoryNode = {
   id: string
@@ -213,6 +214,51 @@ export async function lockCategoryHierarchyForOrganization(
   ])
 }
 
+type DerivedCategoryHierarchyFields = {
+  parentId: string | null
+  rootId: string
+  treePath: string
+  depth: number
+  ancestorIds: string[]
+  childIds: string[]
+  descendantIds: string[]
+}
+
+function sameStringArray(current: unknown, next: readonly string[]): boolean {
+  if (!Array.isArray(current) || current.length !== next.length) return false
+  for (let index = 0; index < next.length; index += 1) {
+    if (current[index] !== next[index]) return false
+  }
+  return true
+}
+
+function applyCategoryHierarchyFields(
+  category: CatalogProductCategory,
+  next: DerivedCategoryHierarchyFields,
+  now: Date,
+): boolean {
+  const unchanged =
+    (category.parentId ?? null) === next.parentId &&
+    (category.rootId ?? null) === next.rootId &&
+    (category.treePath ?? null) === next.treePath &&
+    category.depth === next.depth &&
+    sameStringArray(category.ancestorIds, next.ancestorIds) &&
+    sameStringArray(category.childIds, next.childIds) &&
+    sameStringArray(category.descendantIds, next.descendantIds)
+
+  if (unchanged) return false
+
+  category.parentId = next.parentId
+  category.rootId = next.rootId
+  category.treePath = next.treePath
+  category.depth = next.depth
+  category.ancestorIds = next.ancestorIds
+  category.childIds = next.childIds
+  category.descendantIds = next.descendantIds
+  category.updatedAt = category.updatedAt instanceof Date ? nextCatalogVersion(category.updatedAt) : now
+  return true
+}
+
 export async function rebuildCategoryHierarchyForOrganization(
   em: EntityManager,
   organizationId: string,
@@ -225,28 +271,34 @@ export async function rebuildCategoryHierarchyForOrganization(
   )
   const hierarchy = computeHierarchyForCategories(categories)
   const now = new Date()
+  let dirty = false
   for (const category of categories) {
     const computed = hierarchy.map.get(String(category.id))
-    if (!computed) {
-      category.parentId = null
-      category.rootId = String(category.id)
-      category.treePath = String(category.id)
-      category.depth = 0
-      category.ancestorIds = []
-      category.childIds = []
-      category.descendantIds = []
-      category.updatedAt = now
-      continue
+    const next: DerivedCategoryHierarchyFields = computed
+      ? {
+          parentId: computed.parentId,
+          rootId: computed.rootId,
+          treePath: computed.treePath,
+          depth: computed.depth,
+          ancestorIds: computed.ancestorIds,
+          childIds: computed.childIds,
+          descendantIds: computed.descendantIds,
+        }
+      : {
+          parentId: null,
+          rootId: String(category.id),
+          treePath: String(category.id),
+          depth: 0,
+          ancestorIds: [],
+          childIds: [],
+          descendantIds: [],
+        }
+    if (applyCategoryHierarchyFields(category, next, now)) {
+      dirty = true
     }
-    category.parentId = computed.parentId
-    category.rootId = computed.rootId
-    category.treePath = computed.treePath
-    category.depth = computed.depth
-    category.ancestorIds = computed.ancestorIds
-    category.childIds = computed.childIds
-    category.descendantIds = computed.descendantIds
-    category.updatedAt = now
   }
-  await em.flush()
+  if (dirty) {
+    await em.flush()
+  }
   return hierarchy
 }

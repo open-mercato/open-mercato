@@ -10,14 +10,26 @@ const ORG_A = '33333333-3333-4333-8333-333333333333'
 const DOMAIN_ID = '44444444-4444-4444-8444-444444444444'
 const DOC_ID = '55555555-5555-4555-8555-555555555555'
 
-type ActorKind = 'tenantAdmin' | 'spoofedSuperadminRole' | 'otherTenantAdmin' | 'superadminWithTenant' | 'superadminGlobal' | 'unauthenticated'
+type ActorKind =
+  | 'tenantAdmin'
+  | 'orgRestrictedAdmin'
+  | 'spoofedSuperadminRole'
+  | 'revokedSuperadmin'
+  | 'otherTenantAdmin'
+  | 'superadminWithTenant'
+  | 'superadminGlobal'
+  | 'unauthenticated'
 
 function makeActorAuth(kind: ActorKind) {
   switch (kind) {
     case 'tenantAdmin':
       return { sub: 'tenant-admin-a', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false, roles: ['admin'] }
+    case 'orgRestrictedAdmin':
+      return { sub: 'org-restricted-admin', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false, roles: ['admin'] }
     case 'spoofedSuperadminRole':
       return { sub: 'spoofed-admin', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: false, roles: ['superadmin'] }
+    case 'revokedSuperadmin':
+      return { sub: 'revoked-superadmin', tenantId: TENANT_A, orgId: ORG_A, isSuperAdmin: true, roles: ['superadmin'] }
     case 'otherTenantAdmin':
       return { sub: 'tenant-admin-b', tenantId: TENANT_B, orgId: null, isSuperAdmin: false, roles: ['admin'] }
     case 'superadminWithTenant':
@@ -44,13 +56,23 @@ function makeEm(row: unknown) {
 
 function makeCtx(actor: ActorKind, em: Record<string, unknown>): CommandRuntimeContext {
   const auth = makeActorAuth(actor)
+  const liveIsSuperAdmin = actor === 'superadminWithTenant' || actor === 'superadminGlobal'
+  const unrestrictedTenantWrite = actor !== 'orgRestrictedAdmin' && actor !== 'unauthenticated'
   return {
     auth,
     selectedOrganizationId: auth?.orgId ?? null,
     container: {
       resolve: (name: string) => {
         if (name === 'em') return em
-        if (name === 'rbacService') return { loadAcl: async () => ({ isSuperAdmin: auth?.isSuperAdmin === true }) }
+        if (name === 'rbacService') {
+          return {
+            loadAcl: async () => ({ isSuperAdmin: liveIsSuperAdmin }),
+            resolveFeatureOrganizationAccess: async () => ({
+              unrestricted: unrestrictedTenantWrite,
+              filterOrganizationIds: () => (unrestrictedTenantWrite ? [] : [ORG_A]),
+            }),
+          }
+        }
         throw new Error(`missing ${name}`)
       },
     },
@@ -379,6 +401,40 @@ describe('content command replay authorization (issue #13903)', () => {
           logEntry,
         } as CommandReplayAuthorizationArgs<unknown>),
       ).rejects.toMatchObject({ status: 401 })
+
+      await expect(
+        handler.authorizeReplay!({
+          operation: 'undo',
+          input: logEntry.commandPayload.__redoInput,
+          ctx: makeCtx('revokedSuperadmin', em),
+          logEntry,
+        } as CommandReplayAuthorizationArgs<unknown>),
+      ).rejects.toMatchObject({ status: 403 })
+    })
+
+    it.each(operations)('rejects org-restricted admin with 403 on %s of a tenant-scoped document', async (operation) => {
+      const handler = commandRegistry.get(commandId)!
+      const liveRow = Object.assign(new LegalDocument(), {
+        id: DOC_ID,
+        tenantId: TENANT_A,
+        kind: 'privacy',
+        version: 1,
+        status: 'draft',
+        locales: { en: { title: 'Privacy', markdown: 'Body' } },
+      })
+      const em = makeEm(liveRow)
+      const ctx = makeCtx('orgRestrictedAdmin', em)
+      const logEntry = legalDocLogEntry(kind, TENANT_A)
+
+      await expect(
+        handler.authorizeReplay!({
+          operation,
+          input: logEntry.commandPayload.__redoInput,
+          ctx,
+          logEntry,
+        } as CommandReplayAuthorizationArgs<unknown>),
+      ).rejects.toMatchObject({ status: 403 })
+      expect(em.flush).not.toHaveBeenCalled()
     })
 
     it('evaluateCommandReplayAuthorization resolves instance-scoped document tenantId: null and denies tenant admin in preview and enforce', async () => {

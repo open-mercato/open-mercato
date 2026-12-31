@@ -1,6 +1,7 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import { BasicQueryEngine } from '../engine'
 import { queryExportContinuation } from '../export-continuation'
+import { ensureColumns, serializeExport } from '../../crud/exporters'
 import { SortDir, type QueryOptions } from '../types'
 import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { encryptWithAesGcm, generateDek } from '../../encryption/aes'
@@ -3738,5 +3739,96 @@ describe('BasicQueryEngine $accentSearch and preferredSearchOrder (#13726)', () 
         filters: { $accentSearch: { columns: ['title"); drop table users; --'], term: 'abc' } },
       }),
     ).rejects.toThrow(TypeError)
+  })
+
+  test('includeCustomFields hides keys defined only in another organization', async () => {
+    const fakeDb = createFakeKysely({
+      custom_field_defs: [
+        { key: 'shared_note', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: null, tenant_id: 't1' },
+        { key: 'org_a_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { key: 'org_b_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      users: [{
+        id: 'u1',
+        tenant_id: 't1',
+        organization_id: 'org-a',
+        cf_shared_note: null,
+        cf_org_a_only: null,
+        cf_org_b_only: null,
+      }],
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const res = await engine.query('auth:user', {
+      includeCustomFields: true,
+      fields: ['id'],
+      organizationId: 'org-a',
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(res.items).toHaveLength(1)
+    expect(res.items[0]).toEqual(expect.objectContaining({ id: 'u1', cf_shared_note: null, cf_org_a_only: null }))
+    expect(res.items[0]).not.toHaveProperty('cf_org_b_only')
+    expect(Array.from(res.customFieldDefinitions!.index.keys()).sort()).toEqual(['org_a_only', 'shared_note'])
+
+    const listRows = res.items as Array<Record<string, unknown>>
+    const csv = serializeExport({ columns: ensureColumns(listRows), rows: listRows }, 'csv').body
+    expect(csv.split('\n')[0]).toContain('Org A Only')
+    expect(csv.split('\n')[0]).not.toContain('Org B Only')
+  })
+
+  test('multi-org includeCustomFields drops cf keys the record organization cannot see', async () => {
+    const fakeDb = createFakeKysely({
+      custom_field_defs: [
+        { key: 'org_a_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { key: 'org_b_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      users: [
+        { id: 'a', tenant_id: 't1', organization_id: 'org-a', cf_org_a_only: null, cf_org_b_only: null },
+        { id: 'b', tenant_id: 't1', organization_id: 'org-b', cf_org_a_only: null, cf_org_b_only: null },
+      ],
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const res = await engine.query('auth:user', {
+      includeCustomFields: true,
+      fields: ['id', 'organization_id'],
+      organizationIds: ['org-a', 'org-b'],
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    const byId = Object.fromEntries((res.items as Array<Record<string, unknown>>).map((item) => [String(item.id), item]))
+    expect(byId.a).toHaveProperty('cf_org_a_only')
+    expect(byId.a).not.toHaveProperty('cf_org_b_only')
+    expect(byId.b).toHaveProperty('cf_org_b_only')
+    expect(byId.b).not.toHaveProperty('cf_org_a_only')
+  })
+
+  test('explicit empty organizationIds fails closed to shared custom fields only', async () => {
+    const fakeDb = createFakeKysely({
+      custom_field_defs: [
+        { key: 'shared_note', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: null, tenant_id: 't1' },
+        { key: 'org_a_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+      ],
+      users: [{
+        id: 'u1',
+        tenant_id: 't1',
+        organization_id: null,
+        cf_shared_note: null,
+        cf_org_a_only: null,
+      }],
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const res = await engine.query('auth:user', {
+      includeCustomFields: true,
+      fields: ['id'],
+      organizationIds: [],
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(Array.from(res.customFieldDefinitions!.index.keys())).toEqual(['shared_note'])
+    expect(res.customFieldDefinitions!.organizationIds).toEqual([])
+    if (res.items.length > 0) {
+      expect(res.items[0]).toHaveProperty('cf_shared_note')
+      expect(res.items[0]).not.toHaveProperty('cf_org_a_only')
+    }
   })
 })
