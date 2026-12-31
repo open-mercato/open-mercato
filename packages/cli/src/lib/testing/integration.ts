@@ -371,6 +371,11 @@ export function buildResendStubEnvironment(baseUrl: string, env: NodeJS.ProcessE
 
 const PUBLISHED_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
 const DEFAULT_EPHEMERAL_JWT_SECRET = randomBytes(32).toString('hex')
+const EPHEMERAL_OPTIONAL_AUTH_SECRET_KEYS = [
+  'AUTH_TOKEN_SECRET',
+  'AUTH_SECRET',
+  'NEXTAUTH_SECRET',
+] as const
 const PUBLISHED_PREVIEW_JWT_SECRETS = new Set([
   PUBLISHED_EPHEMERAL_JWT_SECRET,
   'ci-ephemeral-test-jwt-secret-32-chars-min',
@@ -381,6 +386,24 @@ const PREVIEW_GENERATED_SECRETS = new Map<string, string>()
 
 export function isPreviewDeploymentEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
   return parseBooleanToken(env.OM_PREVIEW_DEPLOYMENT ?? '') === true
+}
+
+export function resolveEphemeralAuthSecretOverrides(
+  env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (isPreviewDeploymentEnvironment(env)) {
+    return {}
+  }
+  const overrides: NodeJS.ProcessEnv = {}
+  for (const key of EPHEMERAL_OPTIONAL_AUTH_SECRET_KEYS) {
+    const inherited = env[key]?.trim()
+    if (!inherited || isUnsafeJwtSecret(inherited)) {
+      // Pin to empty string so child processes running dotenv against a developer's
+      // apps/mercato/.env do not re-inject published placeholders like change-me-dev-auth-secret.
+      overrides[key] = ''
+    }
+  }
+  return overrides
 }
 
 export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env): string {
@@ -3132,6 +3155,7 @@ function buildReusableEnvironment(
       // stale CRUD response until the TTL (TC-CRM-028/079, TC-SX-001).
       CACHE_STRATEGY: 'sqlite',
       CACHE_SQLITE_PATH: EPHEMERAL_CACHE_DB_PATH,
+      ...resolveEphemeralAuthSecretOverrides(),
       JWT_SECRET: !isPreview && jwtSecret ? jwtSecret : resolveEphemeralJwtSecret(),
       OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
         'OM_SECURITY_MFA_SETUP_SECRET',
@@ -4901,6 +4925,7 @@ export async function startEphemeralEnvironment(options: EphemeralRuntimeOptions
         APP_URL: applicationBaseUrl,
         NEXT_PUBLIC_APP_URL: applicationBaseUrl,
         PLATFORM_PORTAL_BASE_URL: applicationBaseUrl,
+        ...resolveEphemeralAuthSecretOverrides(),
         JWT_SECRET: resolveEphemeralJwtSecret(),
         OM_SECURITY_MFA_SETUP_SECRET: resolveEphemeralSecretValue(
           'OM_SECURITY_MFA_SETUP_SECRET',

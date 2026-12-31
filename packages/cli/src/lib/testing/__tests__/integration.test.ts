@@ -18,6 +18,7 @@ import {
   resolveEphemeralPostgresImage,
   isPreviewDeploymentEnvironment,
   resolveEphemeralDerivedPassword,
+  resolveEphemeralAuthSecretOverrides,
   resolveEphemeralJwtSecret,
   buildEphemeralInitializationEnvironment,
   resolveEphemeralSecretValue,
@@ -613,6 +614,28 @@ describe('integration cache and options', () => {
       'operator-custom-jwt-secret-value-not-published',
     )
     expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' })).toBe(fallback)
+  })
+
+  it('clears unset or unsafe inherited AUTH_SECRET variants in disposable mode while keeping safe values and leaving preview mode untouched', () => {
+    expect(resolveEphemeralAuthSecretOverrides({
+      AUTH_SECRET: 'change-me-dev-auth-secret',
+      AUTH_TOKEN_SECRET: 'short',
+    })).toEqual({
+      AUTH_TOKEN_SECRET: '',
+      AUTH_SECRET: '',
+      NEXTAUTH_SECRET: '',
+    })
+    const safeSecret = 'a'.repeat(40)
+    expect(resolveEphemeralAuthSecretOverrides({
+      AUTH_SECRET: safeSecret,
+    })).toEqual({
+      AUTH_TOKEN_SECRET: '',
+      NEXTAUTH_SECRET: '',
+    })
+    expect(resolveEphemeralAuthSecretOverrides({
+      OM_PREVIEW_DEPLOYMENT: '1',
+      AUTH_SECRET: 'change-me-dev-auth-secret',
+    })).toEqual({})
   })
 
   it('supplies a production-valid superadmin password when the inherited one is missing or a placeholder', () => {
