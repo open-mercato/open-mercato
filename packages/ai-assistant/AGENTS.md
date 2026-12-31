@@ -129,7 +129,7 @@ APIs are automatically available via the Code Mode `search` tool (reads the Open
 Typed AI agents live in each module's root `ai-agents.ts`. The generator auto-discovers the file and aggregates it into `apps/mercato/.mercato/generated/ai-agents.generated.ts`. Reference implementations: `packages/core/src/modules/customers/ai-agents.ts` and `packages/core/src/modules/catalog/ai-agents.ts`.
 
 1. Create `<module>/ai-agents.ts` and export `aiAgents: AiAgentDefinition[]` (default export optional).
-2. Declare the agent with `defineAiAgent({ ... })` from `@open-mercato/ai-assistant`. Required fields: `id`, `moduleId`, `label`, `description`, `systemPrompt`, `allowedTools`. Useful optional fields: `executionMode` (`'chat'` — default — or `'object'`), `executionEngine` (`'stream-text'` — default — or `'tool-loop-agent'`; see §"Loop controls and execution engines" below), `defaultProvider` (registered provider id the agent prefers; when paired with `defaultModel`, the pair fails closed if the provider is unconfigured; Phase 1 of `2026-04-27-ai-agents-provider-model-baseurl-overrides`), `defaultModel` (plain model id or slash-qualified `<provider>/<model>` shorthand, e.g. `openai/gpt-5-mini`), `acceptedMediaTypes`, `requiredFeatures`, `uiParts`, `readOnly`, `mutationPolicy` (`'read-only'` | `'confirm-required'` | `'destructive-confirm-required'`), `maxSteps`, `loop` (Phase 0–5 of spec `2026-04-28-ai-agents-agentic-loop-controls`), `output` (Zod schema for `'object'` mode), `resolvePageContext`, `keywords`, `suggestions`, `domain`, `dataCapabilities`.
+2. Declare the agent with `defineAiAgent({ ... })` from `@open-mercato/ai-assistant`. Required fields: `id`, `moduleId`, `label`, `description`, `systemPrompt`, `allowedTools`. Useful optional fields: `executionMode` (`'chat'` — default — or `'object'`), `executionEngine` (`'stream-text'` — default — or `'tool-loop-agent'`; see §"Loop controls and execution engines" below), `defaultProvider` (registered provider id the agent prefers; when paired with `defaultModel`, the pair fails closed if the provider is unconfigured; Phase 1 of `2026-04-27-ai-agents-provider-model-baseurl-overrides`), `defaultModel` (plain model id or slash-qualified `<provider>/<model>` shorthand, e.g. `openai/gpt-5.4-mini`), `acceptedMediaTypes`, `requiredFeatures`, `uiParts`, `readOnly`, `mutationPolicy` (`'read-only'` | `'confirm-required'` | `'destructive-confirm-required'`), `maxSteps`, `loop` (Phase 0–5 of spec `2026-04-28-ai-agents-agentic-loop-controls`), `output` (Zod schema for `'object'` mode), `resolvePageContext`, `keywords`, `suggestions`, `domain`, `dataCapabilities`.
 3. Add the feature(s) you list in `requiredFeatures` to the module's `acl.ts` and grant them in `setup.ts` `defaultRoleFeatures`.
 4. Put the agent's tool allowlist behind the narrowest set possible. Start from the general-purpose packs (`search.hybrid_search`, `search.get_record_context`, `attachments.list_record_attachments`, `attachments.read_attachment`, `meta.describe_agent`) and add your module's own `defineAiTool`-registered tools. Do not list `meta.update_task_plan` manually; set `taskPlan: { enabled: true }` when the agent should expose the visible planning helper.
 5. For mutation-capable agents, keep `readOnly: true` + `mutationPolicy: 'read-only'` on the agent and light up writes only via the per-tenant mutation-policy override table (spec Phase 3 WS-C §5.4). The runtime filters out any `isMutation: true` tool when the override is still read-only.
@@ -344,7 +344,7 @@ The unified AI runtime picks the first configured provider from `llmProviderRegi
 | Variable | Provider | Default model | Base URL override |
 |----------|----------|---------------|-------------------|
 | `ANTHROPIC_API_KEY` | Anthropic (Claude) | `claude-haiku-4-5-20251001` | N/A (Messages-protocol relays only — set `baseURL` on the agent or pass `baseUrlOverride` to `runAiAgentText`) |
-| `OPENAI_API_KEY` | OpenAI | `gpt-5-mini` | `OPENAI_BASE_URL` |
+| `OPENAI_API_KEY` | OpenAI | `gpt-5.4-mini` | `OPENAI_BASE_URL` |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | Google | `gemini-3-flash-preview` | N/A (Vertex AI proxy: pass `baseUrlOverride` to `runAiAgentText`) |
 | `DEEPINFRA_API_KEY` | DeepInfra | `zai-org/GLM-5.1` | `DEEPINFRA_BASE_URL` |
 | `ATLASCLOUD_API_KEY` | Atlas Cloud | `qwen/qwen3.7-plus` | `ATLASCLOUD_BASE_URL` |
@@ -371,8 +371,13 @@ Process-wide defaults (Phase 0 of spec
 
 | Variable | Purpose |
 |----------|---------|
+<<<<<<< HEAD
 | `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`. The legacy `OPENCODE_PROVIDER` env is read as a backward-compatibility fallback. |
 | `OM_AI_MODEL` | Optional. Process-wide model id used when neither caller override, `OM_AI_<MODULE>_MODEL`, nor `agentDefaultModel` applies. Slash-qualified ids (e.g. `openai/gpt-5-mini`) consume the provider axis at the same step — DeepInfra ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. The legacy `OPENCODE_MODEL` env is read as a backward-compatibility fallback. |
+=======
+| `OM_AI_PROVIDER` | Optional. Names the registered provider id to prefer when multiple are configured. Provider-only preferences can fall through when unconfigured; when paired with `OM_AI_MODEL`, the named provider must be configured. Built-in ids: `anthropic`, `google`, `openai`, `deepinfra`, `atlas-cloud`, `groq`, `together`, `fireworks`, `azure`, `litellm`, `ollama`, `openrouter`, `lm-studio`, `cheaperinference`. |
+| `OM_AI_MODEL` | Optional. Process-wide model id used when neither caller override, `OM_AI_<MODULE>_MODEL`, nor `agentDefaultModel` applies. Slash-qualified ids (e.g. `openai/gpt-5.4-mini`) consume the provider axis at the same step — DeepInfra ids that already contain slashes (`meta-llama/Llama-3.3-70B-Instruct-Turbo`) stay intact via the registry-membership guard. |
+>>>>>>> 9aa1fe49a7 (fix(ai-assistant): replace the deprecated gpt-5-mini default with gpt-5.4-mini (#15149))
 
 `OM_AI_*` are the canonical names; the legacy `OPENCODE_PROVIDER` / `OPENCODE_MODEL` envs stay bound to the OpenCode Code Mode stack and are also honored here as backward-compatibility fallbacks — see "Coexistence with OpenCode Code Mode" below.
 
@@ -394,7 +399,7 @@ Operator-defined allowlist (Phase 1780-5) — the ULTIMATE constraint that clips
 | `OM_AI_AVAILABLE_PROVIDERS` | Optional, comma-separated provider id list. Unset / empty → no provider restriction. Whitespace-tolerant; provider id comparison is case-insensitive. |
 | `OM_AI_AVAILABLE_MODELS_<PROVIDER>` | Optional, comma-separated model id list per provider. `<PROVIDER>` is uppercased from the registry id (`openai` → `OM_AI_AVAILABLE_MODELS_OPENAI`). Model id comparison is case-sensitive (model ids are vendor strings). Unset / empty → no model restriction for that provider. |
 | `OM_AI_AGENT_<AGENT_ID>_AVAILABLE_PROVIDERS` | Optional, comma-separated provider id list that narrows only chat-footer runtime overrides for one agent. `<AGENT_ID>` is the full id uppercased with non-alphanumerics replaced by `_` (`catalog.catalog_assistant` → `OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_PROVIDERS`). |
-| `OM_AI_AGENT_<AGENT_ID>_AVAILABLE_MODELS_<PROVIDER>` | Optional, comma-separated model id list that narrows chat-footer runtime overrides for one agent/provider pair. Example: `OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_MODELS_OPENAI=gpt-5-mini,gpt-4o`. |
+| `OM_AI_AGENT_<AGENT_ID>_AVAILABLE_MODELS_<PROVIDER>` | Optional, comma-separated model id list that narrows chat-footer runtime overrides for one agent/provider pair. Example: `OM_AI_AGENT_CATALOG_CATALOG_ASSISTANT_AVAILABLE_MODELS_OPENAI=gpt-5.4-mini,gpt-4o`. |
 
 When a higher-priority override (request, caller, tenant, module env, agent default) resolves to a blocked combination, the factory falls back in this order:
 
@@ -605,10 +610,16 @@ Resolution order (highest precedence first):
 3. `agentDefaultModel` (typically `AiAgentDefinition.defaultModel`).
 4. `OM_AI_MODEL` env (Phase 0 of spec
    `2026-04-27-ai-agents-provider-model-baseurl-overrides`). Plain id
+<<<<<<< HEAD
    uses the resolved provider; slash-qualified id (`openai/gpt-5-mini`)
    consumes the provider axis at the same step. Legacy `OPENCODE_MODEL` is
    read as a backward-compatibility fallback.
 5. The configured provider's own default (`llmProvider.defaultModel`).
+=======
+   uses the resolved provider; slash-qualified id (`openai/gpt-5.4-mini`)
+   consumes the provider axis at the same step.
+8. The configured provider's own default (`llmProvider.defaultModel`).
+>>>>>>> 9aa1fe49a7 (fix(ai-assistant): replace the deprecated gpt-5-mini default with gpt-5.4-mini (#15149))
 
 The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigured`. Phase 1 generalizes the seed walk so every model-axis source contributes a slash hint and plain-provider sources sit between them (highest priority first):
 
@@ -623,7 +634,7 @@ The provider axis is resolved through `llmProviderRegistry.resolveFirstConfigure
 
 Provider-only preferences can fall through when the named provider is registered but unconfigured. Provider/model pairs are atomic: slash-qualified model ids and same-source provider/model settings fail closed when their provider is unconfigured, instead of sending a provider-specific model id to a different provider.
 
-**Vendor-prefix gateways (OpenRouter, Requesty, LiteLLM).** These OpenAI-compatible gateways use `vendor/model` model ids (e.g. `anthropic/claude-sonnet-4.5`), which collide with the slash-shorthand provider pin. Each such preset sets `usesVendorPrefixedModelIds: true` (surfaced on the `LlmProvider` port). Rule: **within a single resolution tier**, when that tier's explicit provider hint selects a *configured* vendor-prefix gateway, the tier's model token is NOT slash-split — the leading `vendor/` is part of the gateway model id (at most one leading `${gateway}/` is stripped, so the legacy `openrouter/anthropic/…` form still resolves without doubling). So `OM_AI_PROVIDER=openrouter` + `OM_AI_MODEL=anthropic/claude-sonnet-4.5` routes the full id to OpenRouter. The suppression is **intra-tier and gateway-configured only**: a higher-tier slash pin (e.g. a caller `openai/gpt-5-mini`) still wins, an *unconfigured* gateway hint still falls through to the native split, and a native provider hint (`OM_AI_PROVIDER=anthropic`) still pins natively. A caller-tier `modelOverride: 'anthropic/…'` under a *global* `OM_AI_PROVIDER=openrouter` still pins native anthropic — the caller tier carries no gateway provider hint. The persisted `provider/model` label is composed with `joinProviderModel(...)` (`@open-mercato/shared/lib/ai/model-id`), which never doubles an existing prefix.
+**Vendor-prefix gateways (OpenRouter, Requesty, LiteLLM).** These OpenAI-compatible gateways use `vendor/model` model ids (e.g. `anthropic/claude-sonnet-4.5`), which collide with the slash-shorthand provider pin. Each such preset sets `usesVendorPrefixedModelIds: true` (surfaced on the `LlmProvider` port). Rule: **within a single resolution tier**, when that tier's explicit provider hint selects a *configured* vendor-prefix gateway, the tier's model token is NOT slash-split — the leading `vendor/` is part of the gateway model id (at most one leading `${gateway}/` is stripped, so the legacy `openrouter/anthropic/…` form still resolves without doubling). So `OM_AI_PROVIDER=openrouter` + `OM_AI_MODEL=anthropic/claude-sonnet-4.5` routes the full id to OpenRouter. The suppression is **intra-tier and gateway-configured only**: a higher-tier slash pin (e.g. a caller `openai/gpt-5.4-mini`) still wins, an *unconfigured* gateway hint still falls through to the native split, and a native provider hint (`OM_AI_PROVIDER=anthropic`) still pins natively. A caller-tier `modelOverride: 'anthropic/…'` under a *global* `OM_AI_PROVIDER=openrouter` still pins native anthropic — the caller tier carries no gateway provider hint. The persisted `provider/model` label is composed with `joinProviderModel(...)` (`@open-mercato/shared/lib/ai/model-id`), which never doubles an existing prefix.
 
 The factory throws `AiModelFactoryError` with `code: 'no_provider_configured'`
 when the registry has no configured provider and `code: 'api_key_missing'`
