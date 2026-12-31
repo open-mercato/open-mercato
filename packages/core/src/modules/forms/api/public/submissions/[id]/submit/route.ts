@@ -4,12 +4,13 @@
  * Finalizes an anonymous (token) or customer-session submission.
  *
  * For token-authorized submits the order is load-bearing for atomic cap
- * enforcement (R-2d-5): FIRST reserve a response slot on the distribution
- * (derived from the invitation), and only if that succeeds proceed to submit,
- * then mark the invitation submitted. A capped distribution returns 410 BEFORE
- * any submission state changes. Customer-session submits skip the
- * reserve/mark-invitation steps — those are anonymous-distribution concerns.
- * A customer-session submit of a submission the caller started themselves
+ * enforcement (R-2d-5): reserve a response slot on the distribution (derived
+ * from the invitation) INSIDE the submit transaction after submission checks
+ * succeed, then mark the invitation submitted. A capped distribution returns
+ * 410 without mutating the submission, and rejected submits (409 STALE_BASE,
+ * 422 INVALID_STATUS, etc.) never consume a response slot. Customer-session
+ * submits skip the reserve/mark-invitation steps — those are anonymous-distribution
+ * concerns. A customer-session submit of a submission the caller started themselves
  * must carry their own subject (`lib/portal-subject-policy.ts`).
  */
 
@@ -92,13 +93,21 @@ export async function POST(
       })
 
       const distributionService = container.resolve('formsDistributionService') as DistributionService
+<<<<<<< HEAD
       // Reserve BEFORE submitting — a capped distribution must 410 without
       // mutating the submission.
       await distributionService.reserveResponseSlot({
+=======
+      // Reserve inside the submit transaction after submission checks succeed —
+      // a capped distribution returns 410 without mutating the submission, and
+      // rejected submits (409 STALE_BASE, 422 INVALID_STATUS, etc.) roll back
+      // or never touch the response counter.
+      ctx.beforeSubmissionCommit = (trx) => distributionService.reserveResponseSlot({
+>>>>>>> 0a5ed3be54 (fix(forms): reserve distribution response slot inside submit transaction (#13995) (#14482))
         distributionId: invitation.distributionId,
         organizationId: principal.organizationId,
         tenantId: principal.tenantId,
-      })
+      }, trx)
     }
 
     const submission = await service.submit({
@@ -144,7 +153,7 @@ const responseSchema = z.object({
 
 const postMethodDoc: OpenApiMethodDoc = {
   summary: 'Submit a public submission',
-  description: 'Finalizes the submission named in the access token / session, enforcing the distribution response cap atomically before submitting.',
+  description: 'Finalizes the submission named in the access token / session, enforcing the distribution response cap atomically inside the submit transaction.',
   tags: ['Forms Public Runtime'],
   requestBody: { schema: submissionSubmitInputSchema },
   responses: [{ status: 200, description: 'Submission submitted', schema: responseSchema }],

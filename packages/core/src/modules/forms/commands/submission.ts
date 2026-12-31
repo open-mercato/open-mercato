@@ -126,9 +126,19 @@ const saveHandler: CommandHandler<SaveInput, { revisionId: string; coalesced: bo
 const submitHandler: CommandHandler<SubmitInput, { submissionId: string }> = {
   id: 'forms.submission.submit',
   isUndoable: true,
+<<<<<<< HEAD
   async execute(input, ctx) {
     const service = resolveSubmissionService(ctx)
     const submission = await service.submit(input)
+=======
+  async execute(input, ctx: SubmissionCommandContext) {
+    const service = resolveSubmissionService(ctx, input)
+    await ctx.beforeSubmissionWrite?.()
+    const submission = ctx.beforeSubmissionCommit
+      ? await service.submit(input, { beforeCommit: ctx.beforeSubmissionCommit })
+      : await service.submit(input)
+    if (ctx.submissionResults) ctx.submissionResults.submit = submission
+>>>>>>> 0a5ed3be54 (fix(forms): reserve distribution response slot inside submit transaction (#13995) (#14482))
     return { submissionId: submission.id }
   },
   async buildLog({ input }) {
