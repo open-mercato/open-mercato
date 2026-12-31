@@ -155,57 +155,161 @@ function parseDateFromBlock(block: string): string {
   return new Date().toISOString()
 }
 
-function parseInlineHeaders(block: string): {
+const FORWARDED_SEPARATOR_PATTERN = /^-{3,}\s*(?:Original Message|Forwarded message)\s*-{3,}$/
+const STRICT_DATE_VALUE_PATTERN = /^[A-Za-z0-9,:\-+/. ]{4,64}$/
+
+function isThreadSeparatorLine(line: string): boolean {
+  const trimmed = line.trim()
+  if (!trimmed) return false
+  if (FORWARDED_SEPARATOR_PATTERN.test(trimmed)) return true
+  return trimmed.startsWith('On ') && trimmed.endsWith(' wrote:') && trimmed.length >= 11
+}
+
+function parseAddressListPreservingAll(rawValue: string): {
+  addresses: { name?: string; email: string }[]
+  complete: boolean
+} {
+  const trimmed = rawValue.trim()
+  if (!trimmed || trimmed.length > MAX_ADDRESS_FIELD_LENGTH) {
+    return { addresses: [], complete: false }
+  }
+  const addresses = parseAddressListField(trimmed)
+  if (addresses.length === 0) {
+    return { addresses: [], complete: false }
+  }
+  let quoted = false
+  let start = 0
+  let nonEmptySegments = 0
+  for (let index = 0; index <= trimmed.length; index++) {
+    if (index < trimmed.length) {
+      if (quoted && trimmed[index] === '\\') {
+        index++
+        continue
+      }
+      if (trimmed[index] === '"') {
+        quoted = !quoted
+        continue
+      }
+      if (trimmed[index] !== ',' || quoted) continue
+    }
+    if (trimmed.slice(start, index).trim().length > 0) nonEmptySegments++
+    start = index + 1
+  }
+  return { addresses, complete: addresses.length === nonEmptySegments }
+}
+
+function parseInlineHeaders(lines: string[]): {
   from: { name?: string; email: string }
   to: { name?: string; email: string }[]
+  cc: { name?: string; email: string }[]
   subject?: string
+  date?: string
+  preservedLines: string[]
   bodyStart: number
 } {
-  const lines = block.split('\n')
   let from: { name?: string; email: string } = { email: '' }
-  let to: { name?: string; email: string }[] = []
+  let hasFrom = false
+  const to: { name?: string; email: string }[] = []
+  const cc: { name?: string; email: string }[] = []
   let subject: string | undefined
+  let hasSubject = false
+  let date: string | undefined
+  let hasDate = false
+  const preservedLines: string[] = []
   let lastHeaderLine = -1
 
-  for (let i = 0; i < lines.length && i < 10; i++) {
-    const line = lines[i]
+  for (let index = 0; index < lines.length && index < 10; index++) {
+    const line = lines[index]
     const fromMatch = line.match(/^From:\s*(.+)$/i)
     if (fromMatch) {
-      from = parseAddressField(fromMatch[1].trim())
-      lastHeaderLine = i
+      const parsed = parseAddressField(fromMatch[1].trim())
+      if (!hasFrom && parsed.email) {
+        from = parsed
+        hasFrom = true
+      } else {
+        preservedLines.push(line)
+      }
+      lastHeaderLine = index
       continue
     }
     const toMatch = line.match(/^To:\s*(.+)$/i)
     if (toMatch) {
-      to = parseAddressListField(toMatch[1].trim())
-      lastHeaderLine = i
+      const parsed = parseAddressListPreservingAll(toMatch[1])
+      if (parsed.addresses.length > 0) to.push(...parsed.addresses)
+      if (!parsed.complete) preservedLines.push(line)
+      lastHeaderLine = index
+      continue
+    }
+    const ccMatch = line.match(/^CC:\s*(.+)$/i)
+    if (ccMatch) {
+      const parsed = parseAddressListPreservingAll(ccMatch[1])
+      if (parsed.addresses.length > 0) cc.push(...parsed.addresses)
+      if (!parsed.complete) preservedLines.push(line)
+      lastHeaderLine = index
       continue
     }
     const subjectMatch = line.match(/^Subject:\s*(.+)$/i)
     if (subjectMatch) {
-      subject = subjectMatch[1].trim()
-      lastHeaderLine = i
+      const value = subjectMatch[1].trim()
+      if (!hasSubject && value) {
+        subject = value
+        hasSubject = true
+      } else {
+        preservedLines.push(line)
+      }
+      lastHeaderLine = index
       continue
     }
-    if (line.match(/^Date:\s/i) || line.match(/^CC:\s/i)) {
-      lastHeaderLine = i
+    const dateMatch = line.match(/^Date:\s*(.+)$/i)
+    if (dateMatch) {
+      const rawDate = dateMatch[1].trim()
+      const parsedDate = STRICT_DATE_VALUE_PATTERN.test(rawDate) ? new Date(rawDate) : null
+      if (!hasDate && parsedDate && !Number.isNaN(parsedDate.getTime())) {
+        date = parsedDate.toISOString()
+        hasDate = true
+      } else {
+        preservedLines.push(line)
+      }
+      lastHeaderLine = index
       continue
     }
     if (lastHeaderLine >= 0 && line.trim() === '') {
-      lastHeaderLine = i
+      lastHeaderLine = index
       break
     }
     if (lastHeaderLine >= 0) break
+    if (line.trim() !== '') {
+      preservedLines.push(line)
+    }
   }
 
-  return { from, to, subject, bodyStart: lastHeaderLine + 1 }
+  if (lastHeaderLine < 0) {
+    return { from, to, cc, subject, date, preservedLines: [], bodyStart: 0 }
+  }
+
+  return { from, to, cc, subject, date, preservedLines, bodyStart: lastHeaderLine + 1 }
 }
 
 function splitThread(text: string): ThreadMessage[] {
-  const separator = /(?:^|\n)(?:-{3,}\s*(?:Original Message|Forwarded message)\s*-{3,}|(?:On .+ wrote:))\s*\n/gm
-  const parts = text.split(separator).filter((p) => p.trim())
+  const lines = text.split('\n')
+  const leadLines: string[] = []
+  const forwardedSegments: { separatorLine: string; lines: string[] }[] = []
+  let currentSegment: { separatorLine: string; lines: string[] } | null = null
 
-  if (parts.length <= 1) {
+  for (const line of lines) {
+    if (isThreadSeparatorLine(line)) {
+      currentSegment = { separatorLine: line, lines: [] }
+      forwardedSegments.push(currentSegment)
+      continue
+    }
+    if (currentSegment) {
+      currentSegment.lines.push(line)
+    } else {
+      leadLines.push(line)
+    }
+  }
+
+  if (forwardedSegments.length === 0) {
     return [{
       from: { email: '' },
       to: [],
@@ -216,30 +320,40 @@ function splitThread(text: string): ThreadMessage[] {
     }]
   }
 
-  return parts.map((part, index) => {
-    if (index === 0) {
-      return {
-        from: { email: '' } as { name?: string; email: string },
-        to: [] as { name?: string; email: string }[],
-        date: parseDateFromBlock(part),
-        body: normalizeText(part),
-        contentType: 'text' as const,
-        isForwarded: false,
-      }
-    }
+  const messages: ThreadMessage[] = []
+  const leadText = leadLines.join('\n')
+  if (leadText.trim()) {
+    messages.push({
+      from: { email: '' },
+      to: [],
+      date: parseDateFromBlock(leadText),
+      body: normalizeText(leadText),
+      contentType: 'text',
+      isForwarded: false,
+    })
+  }
 
-    const headers = parseInlineHeaders(part)
-    const bodyLines = part.split('\n').slice(headers.bodyStart)
-    return {
+  for (const segment of forwardedSegments) {
+    const headers = parseInlineHeaders(segment.lines)
+    const bodyLines = [
+      segment.separatorLine,
+      ...headers.preservedLines,
+      ...segment.lines.slice(headers.bodyStart),
+    ]
+    const rawSegment = segment.lines.join('\n')
+    messages.push({
       from: headers.from,
       to: headers.to,
+      ...(headers.cc.length > 0 ? { cc: headers.cc } : {}),
       subject: headers.subject,
-      date: parseDateFromBlock(part),
+      date: headers.date ?? parseDateFromBlock(rawSegment),
       body: normalizeText(bodyLines.join('\n')),
-      contentType: 'text' as const,
+      contentType: 'text',
       isForwarded: true,
-    }
-  })
+    })
+  }
+
+  return messages
 }
 
 export function parseInboundEmail(payload: {
@@ -270,9 +384,9 @@ export function parseInboundEmail(payload: {
   const cleanedText = stripQuotedReplies(withoutSignature)
 
   const threadMessages = splitThread(normalized)
-  if (threadMessages.length > 0 && fromParsed.email) {
-    threadMessages[0].from = fromParsed
-    threadMessages[0].to = toParsed
+  if (threadMessages.length > 0 && !threadMessages[0].isForwarded) {
+    if (fromParsed.email) threadMessages[0].from = fromParsed
+    if (toParsed.length > 0) threadMessages[0].to = toParsed
     threadMessages[0].subject = subject
   }
 
