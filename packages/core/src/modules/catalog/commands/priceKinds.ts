@@ -4,11 +4,7 @@ import { buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpe
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
-<<<<<<< HEAD
-=======
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
-import { E } from '#generated/entities.ids.generated'
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import { CatalogPriceKind, CatalogProductPrice } from '../data/entities'
 import {
   priceKindCreateSchema,

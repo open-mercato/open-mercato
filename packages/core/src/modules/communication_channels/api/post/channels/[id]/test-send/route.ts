@@ -3,19 +3,15 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import {
-  EXTERNAL_EMAIL_BUDGET_SERVICE,
-  type ExternalEmailBudgetService,
-} from '@open-mercato/core/helpers/email/externalEmailBudget'
 import {
   RATE_LIMIT_UNAVAILABLE_FALLBACK,
   RATE_LIMIT_UNAVAILABLE_KEY,
 } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
+import { checkExternalEmailBudget } from '@open-mercato/core/modules/messages/lib/externalEmailBudget'
 import { CommunicationChannel } from '../../../../../data/entities'
 import { getChannelAdapter } from '../../../../../lib/adapter-registry-singleton'
 import {
@@ -28,13 +24,9 @@ import {
   MAX_OUTBOUND_RECIPIENT_LENGTH,
   validateOutboundRecipient,
 } from '../../../../../lib/outbound-recipient'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { validateRouteMutationGuard } from '../../../../../lib/route-mutation-guard'
-<<<<<<< HEAD
-=======
-import { resolveChannelCredentials } from '../../../../../lib/channel-credentials'
-import { isChannelEmailDeliveryDisabled } from '../../../../../lib/email-delivery-policy'
 import { isOperatorEmailCredentials } from '../../../../../lib/system-email-provider-config'
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 
 type RbacServiceLike = {
   loadAcl: (
@@ -332,10 +324,9 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       }
     }
 
-    const budget = tryResolve<ExternalEmailBudgetService>(container, EXTERNAL_EMAIL_BUDGET_SERVICE)
     const rawBudgetSubject = auth.isApiKey ? (auth.userId ?? auth.keyId) : auth.sub
     const parsedBudgetSubject = budgetSubjectSchema.safeParse(rawBudgetSubject)
-    if (!budget || !parsedBudgetSubject.success) {
+    if (!parsedBudgetSubject.success) {
       const { t } = await resolveTranslations()
       return NextResponse.json(
         { error: t(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
@@ -345,7 +336,8 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
 
     let budgetResponse: Response | null
     try {
-      budgetResponse = await budget.reserve(
+      budgetResponse = await checkExternalEmailBudget(
+        container,
         { tenantId: auth.tenantId as string, userId: parsedBudgetSubject.data },
         recipientEmail,
       )
@@ -416,10 +408,7 @@ export const openApi = {
         { status: 422, description: 'Invalid request body' },
         { status: 429, description: 'External email budget exhausted' },
         { status: 502, description: 'Provider error' },
-<<<<<<< HEAD
-=======
         { status: 503, description: 'Email delivery or external email budget unavailable' },
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
       ],
     },
   },

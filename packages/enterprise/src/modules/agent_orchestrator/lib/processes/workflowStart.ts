@@ -3,7 +3,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { isWorkflowExecutorAvailable } from './workflowsAvailability'
 
 const logger = createLogger('agent_orchestrator').child({ component: 'process-workflow-start' })
 
@@ -133,7 +132,7 @@ export async function authorizeProcessWorkflowStart(
     return null
   }
 
-  if (!isWorkflowExecutorAvailable(ctx.container)) {
+  if (!ctx.container.hasRegistration('workflowExecutor')) {
     logger.warn('workflows module unavailable; refusing process workflow bind')
     return {
       status: 503,
