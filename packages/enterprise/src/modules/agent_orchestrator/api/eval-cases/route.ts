@@ -10,7 +10,8 @@ import {
   type EvalCaseUpdateInput,
 } from '../../data/validators'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { canonicalInputKey } from '../../lib/eval/canonicalInputKey'
+import { canonicalInputKey, canonicalJson } from '../../lib/eval/canonicalInputKey'
+import { toStoredCaseMocks } from '../../lib/eval/caseMocks'
 import {
   createAgentOrchestratorCrudOpenApi,
   createPagedListResponseSchema,
@@ -31,6 +32,7 @@ export const EVAL_CASE_LIST_FIELDS = [
   'source_id',
   'external_key',
   'agent_definition_id',
+  'mock_count',
   'created_at',
   'updated_at',
 ] as const
@@ -72,13 +74,17 @@ export function buildManualEvalCase(
     inputKey: canonicalInputKey(input.input ?? {}),
     expected: input.expected ?? null,
     assertions: input.assertions ?? null,
+    ...toStoredCaseMocks(input.mocks),
     status: 'draft' as const,
   }
 }
 
 /** Applies an edit; a new `input` recomputes the golden-match key in the same write. */
 export function applyEvalCaseUpdate(row: AgentEvalCase, input: EvalCaseUpdateInput): void {
+  const storedMocks = input.mocks === undefined ? null : toStoredCaseMocks(input.mocks)
+  const mocksChanged = storedMocks !== null && canonicalJson(storedMocks.mocks) !== canonicalJson(row.mocks ?? null)
   const contentChanged =
+    mocksChanged ||
     (input.agentDefinitionId !== undefined && input.agentDefinitionId !== row.agentDefinitionId) ||
     (input.input !== undefined && JSON.stringify(input.input ?? null) !== JSON.stringify(row.input ?? null)) ||
     (input.expected !== undefined && JSON.stringify(input.expected ?? null) !== JSON.stringify(row.expected ?? null)) ||
@@ -93,6 +99,10 @@ export function applyEvalCaseUpdate(row: AgentEvalCase, input: EvalCaseUpdateInp
   }
   if (input.expected !== undefined) row.expected = input.expected ?? null
   if (input.assertions !== undefined) row.assertions = input.assertions ?? null
+  if (storedMocks && mocksChanged) {
+    row.mocks = storedMocks.mocks
+    row.mockCount = storedMocks.mockCount
+  }
 
   // Rewriting what an APPROVED case asserts demotes it back to draft. Without
   // this, someone whose change is failing the gate could edit the blocking
@@ -173,6 +183,7 @@ const evalCaseListItemSchema = z.object({
   source_id: z.string().uuid().nullable().optional(),
   external_key: z.string().nullable().optional(),
   agent_definition_id: z.string(),
+  mock_count: z.number().int(),
   created_at: z.string().nullable().optional(),
   updated_at: z.string().nullable().optional(),
 })

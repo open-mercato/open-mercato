@@ -14,12 +14,13 @@ describe('GET /api/agent_orchestrator/eval-cases — gate', () => {
 })
 
 describe('eval-cases list — metadata-only projection', () => {
-  it('selects exactly the nine metadata columns', () => {
+  it('selects exactly the ten metadata columns', () => {
     expect([...EVAL_CASE_LIST_FIELDS].sort()).toEqual(
       [
         'agent_definition_id',
         'created_at',
         'external_key',
+        'mock_count',
         'id',
         'name',
         'source_id',
@@ -32,7 +33,7 @@ describe('eval-cases list — metadata-only projection', () => {
 
   it('never selects the encrypted payload columns', () => {
     const fields = EVAL_CASE_LIST_FIELDS as readonly string[]
-    for (const forbidden of ['input', 'expected', 'assertions', 'process_type', 'approved_by_user_id']) {
+    for (const forbidden of ['input', 'expected', 'assertions', 'mocks', 'process_type', 'approved_by_user_id']) {
       expect(fields).not.toContain(forbidden)
     }
   })
