@@ -2,7 +2,9 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql } from 'kysely'
 import { TERMINAL_INTERACTION_STATUS_LIST } from './interactionStatus'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encryption/customFieldValues'
+import { isEncryptedReadEnabled } from '@open-mercato/shared/lib/encryption/readGate'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { CustomerInteraction } from '../data/entities'
@@ -74,7 +76,7 @@ export async function recomputeNextInteraction(
     const isPrivateEmail = candidate.interaction_type === 'email' && candidate.visibility === 'private'
 
     let plainTitle: string | null = typeof candidate.title === 'string' ? candidate.title : null
-    if (!isPrivateEmail && plainTitle && encryption?.isEnabled()) {
+    if (!isPrivateEmail && plainTitle && encryption && isEncryptedReadEnabled(encryption)) {
       const decrypted = await encryption.decryptEntityPayload(
         'customers:customer_interaction',
         { id: String(candidate.id), title: plainTitle },
@@ -87,6 +89,11 @@ export async function recomputeNextInteraction(
       }
     }
 
+    // Never copy or re-seal an unopened ciphertext from customer_interactions into customer_entities.
+    if (plainTitle && isEncryptedPayloadShape(plainTitle)) {
+      plainTitle = null
+    }
+
     const plainInteractionName = isPrivateEmail
       ? null
       : plainTitle && plainTitle.trim() !== ''
@@ -94,7 +101,7 @@ export async function recomputeNextInteraction(
         : candidate.interaction_type
 
     let storedInteractionName = plainInteractionName
-    if (typeof plainInteractionName === 'string' && encryption?.isEnabled()) {
+    if (typeof plainInteractionName === 'string' && encryption && isTenantDataEncryptionEnabled()) {
       const sealed = await encryption.encryptEntityPayload(
         'customers:customer_entity',
         { id: entityId, next_interaction_name: plainInteractionName },

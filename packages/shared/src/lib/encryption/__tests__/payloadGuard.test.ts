@@ -383,21 +383,46 @@ describe('Encrypted payload request guard (#14953)', () => {
       await expect(inspectRequestForEncryptedPayload(bmCsvReq, 'POST')).resolves.toBe(true)
     })
 
-    it('leaves oversize multipart streams untouched for route-level 413 Content-Length guards', async () => {
-      const boundary = '----OversizeBoundary'
-      const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\n\r\nhello\r\n--${boundary}--\r\n`
-      const req = new Request('http://localhost/api/upload', {
+    it('scans preamble for boundary-spoofed JSON smuggling and streams >26MB multipart uploads to EOF without skipping trailing text parts', async () => {
+      const boundary = '----RealMultipartBoundary'
+      // 1. Spoofed multipart Content-Type with a non-matching boundary wrapping JSON body
+      const spoofedJsonReq = new Request('http://localhost/api/checkout/links', {
+        method: 'POST',
+        headers: {
+          'content-type': `multipart/form-data; boundary=never-matches`,
+        },
+        body: JSON.stringify({ cf_note: v1Envelope }),
+      })
+      await expect(inspectRequestForEncryptedPayload(spoofedJsonReq, 'POST')).resolves.toBe(true)
+
+      // 2. Spoofed Content-Type with oversize Content-Length header must NOT bypass scanning
+      const spoofedOversizeHeaderReq = new Request('http://localhost/api/checkout/links', {
+        method: 'POST',
+        headers: {
+          'content-type': 'multipart/form-data',
+          'content-length': String(30 * 1024 * 1024),
+        },
+        body: JSON.stringify({ cf_note: v1Envelope }),
+      })
+      await expect(inspectRequestForEncryptedPayload(spoofedOversizeHeaderReq, 'POST')).resolves.toBe(true)
+
+      // 3. Large >26MB multipart file upload followed by an attacker-supplied encrypted text field is still caught
+      const prefix = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+      )
+      const suffix = Buffer.from(
+        `\r\n--${boundary}\r\nContent-Disposition: form-data; name="cf_note"\r\n\r\n${v1Envelope}\r\n--${boundary}--\r\n`,
+      )
+      const largeMultipart = Buffer.concat([prefix, Buffer.alloc(27 * 1024 * 1024, 0x61), suffix])
+      const largeReq = new Request('http://localhost/api/attachments', {
         method: 'POST',
         headers: {
           'content-type': `multipart/form-data; boundary=${boundary}`,
-          'content-length': String(27 * 1024 * 1024),
+          'content-length': String(largeMultipart.length),
         },
-        body,
+        body: largeMultipart,
       })
-      const cloneSpy = jest.spyOn(req, 'clone')
-      await expect(inspectRequestForEncryptedPayload(req, 'POST')).resolves.toBe(false)
-      expect(cloneSpy).not.toHaveBeenCalled()
-      expect(req.bodyUsed).toBe(false)
+      await expect(inspectRequestForEncryptedPayload(largeReq, 'POST')).resolves.toBe(true)
     })
   })
 })
