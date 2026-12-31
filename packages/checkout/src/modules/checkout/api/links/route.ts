@@ -88,6 +88,43 @@ export async function POST(req: Request) {
 
 export const openApi = {
   tags: [checkoutTag],
+<<<<<<< HEAD
+=======
+  methods: {
+    GET: {
+      summary: 'List checkout links',
+      responses: [{
+        status: 200,
+        description: 'Paginated checkout links',
+        schema: z.object({
+          items: z.array(linkResponseSchema),
+          total: z.number(),
+          page: z.number(),
+          pageSize: z.number(),
+          totalPages: z.number(),
+        }),
+      }],
+    },
+    POST: {
+      summary: 'Create a checkout link',
+      responses: [{
+        status: 201,
+        description: 'Created checkout link',
+        schema: z.object({
+          id: z.string().uuid(),
+          slug: z.string(),
+          roundedAmounts: z.array(z.object({
+            field: z.string(),
+            from: z.string(),
+            to: z.string(),
+            currencyCode: z.string().nullable(),
+            decimalPlaces: z.number().int(),
+          })).optional(),
+        }),
+      }],
+    },
+  },
+>>>>>>> cb35389d15 (fix(money): resolve precision follow-ups from #7324 (#9429) (#13752))
 }
 
 export default { GET, POST }

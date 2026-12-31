@@ -74,7 +74,8 @@ const ADDRESS_SNAPSHOT_KEY = 'shipmentAddressSnapshot'
  * Whether `amount` settles `grandTotal`. Rows written by the old float math can be
  * one unit of the last amount decimal short, so a total that close still counts as
  * settled. `amountDecimalPlaces` is the order currency's amount precision (4 for
- * fiat); the tolerance shrinks further when either amount carries more decimals.
+ * fiat); the tolerance shrinks further when `grandTotal` carries more decimals,
+ * but never with `amount`'s decimals so coverage stays monotonic in `amount`.
  */
 export function coversGrandTotal(
   amount: DecimalInput,
@@ -83,7 +84,7 @@ export function coversGrandTotal(
 ): boolean {
   const total = toDecimal(grandTotal)
   const covered = toDecimal(amount)
-  const scale = Math.max(amountDecimalPlaces, countDecimalPlaces(total), countDecimalPlaces(covered))
+  const scale = Math.max(amountDecimalPlaces, countDecimalPlaces(total))
   return covered.gte(total.minus(toDecimal(`1e-${scale}`)))
 }
 

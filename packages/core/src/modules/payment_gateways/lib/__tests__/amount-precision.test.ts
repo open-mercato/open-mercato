@@ -118,4 +118,36 @@ describe('payment amount precision', () => {
       details: { fieldErrors: { amount: ['Kwota musi być większa od zera'] } },
     })
   })
+
+  it.each([
+    '10,25',
+    `1${'0'.repeat(400)}`,
+    '1e-400',
+    'abc',
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    null,
+    {},
+  ])('reports invalid/out-of-range amount %s with amountInvalid instead of amountMustBePositive', async (amount) => {
+    mockResolveTranslations.mockResolvedValue({ translate: createFallbackTranslator(plDictionary) })
+    const parsed = createSessionSchema.safeParse({ providerKey: 'mock', amount, currencyCode: 'USD' })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) return
+
+    const body = await buildInvalidPayloadBody(parsed.error)
+
+    expect(body).toMatchObject({
+      error: 'Invalid payload',
+      details: { fieldErrors: { amount: [plDictionary['payment_gateways.errors.amountInvalid']] } },
+    })
+  })
+
+  it.each([0, '0', -5, '-0.01'])('reports non-positive numeric amount %s with amountMustBePositive', (amount) => {
+    const parsed = createSessionSchema.safeParse({ providerKey: 'mock', amount, currencyCode: 'USD' })
+    expect(parsed.success).toBe(false)
+    if (parsed.success) return
+
+    expect(parsed.error.flatten().fieldErrors.amount).toEqual(['payment_gateways.errors.amountMustBePositive'])
+  })
 })
