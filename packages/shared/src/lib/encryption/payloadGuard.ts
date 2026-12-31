@@ -422,13 +422,55 @@ function inspectStringField(value: string): boolean {
   return false
 }
 
+function splitHeaderParameters(value: string): string[] {
+  let inQuotes = false
+  let escaped = false
+  let segmentStart = 0
+  const segments: string[] = []
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (inQuotes && ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes
+      continue
+    }
+    if (!inQuotes && ch === ';') {
+      segments.push(value.slice(segmentStart, i))
+      segmentStart = i + 1
+    }
+  }
+  segments.push(value.slice(segmentStart))
+  return segments
+}
+
+function unquoteHeaderParamValue(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(.)/g, '$1').trim()
+  }
+  return trimmed
+}
+
 function extractMultipartBoundary(contentTypeHeader: string | null): string | null {
   if (!contentTypeHeader) return null
-  const match = /(?:^|;\s*)boundary=(?:"([^"]*)"|([^;\s]+))/i.exec(contentTypeHeader)
-  if (!match) return null
-  const raw = match[1] !== undefined ? match[1] : match[2]
-  const trimmed = raw?.trim() ?? ''
-  return trimmed.length > 0 ? trimmed : null
+  const segments = splitHeaderParameters(contentTypeHeader)
+  for (let i = 1; i < segments.length; i += 1) {
+    const param = segments[i]!.trim()
+    const eqIdx = param.indexOf('=')
+    if (eqIdx === -1) continue
+    const paramName = param.slice(0, eqIdx).trim().toLowerCase()
+    if (paramName !== 'boundary') continue
+    const value = unquoteHeaderParamValue(param.slice(eqIdx + 1))
+    return value.length > 0 ? value : null
+  }
+  return null
 }
 
 function isMultipartFilePart(headerBlock: string): boolean {
@@ -445,32 +487,7 @@ function isMultipartFilePart(headerBlock: string): boolean {
     const colonIdx = line.indexOf(':')
     if (colonIdx === -1) continue
     if (line.slice(0, colonIdx).trim().toLowerCase() !== 'content-disposition') continue
-    const value = line.slice(colonIdx + 1)
-    // Split parameters on top-level ';' outside quoted strings
-    let inQuotes = false
-    let escaped = false
-    let segmentStart = 0
-    const segments: string[] = []
-    for (let i = 0; i < value.length; i += 1) {
-      const ch = value[i]
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (inQuotes && ch === '\\') {
-        escaped = true
-        continue
-      }
-      if (ch === '"') {
-        inQuotes = !inQuotes
-        continue
-      }
-      if (!inQuotes && ch === ';') {
-        segments.push(value.slice(segmentStart, i))
-        segmentStart = i + 1
-      }
-    }
-    segments.push(value.slice(segmentStart))
+    const segments = splitHeaderParameters(line.slice(colonIdx + 1))
     for (let i = 1; i < segments.length; i += 1) {
       const param = segments[i]!.trim()
       const eqIdx = param.indexOf('=')

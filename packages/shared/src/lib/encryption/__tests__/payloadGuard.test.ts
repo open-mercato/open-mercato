@@ -268,6 +268,13 @@ describe('Encrypted payload request guard (#14953)', () => {
       })
       await expect(inspectRequestForEncryptedPayload(decoyBoundaryReq, 'POST')).resolves.toBe(true)
 
+      const quotedDecoyBoundaryReq = new Request('http://localhost/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': `multipart/form-data; x-note="; boundary=fake"; boundary=${realBoundary}` },
+        body: decoyBoundaryBody,
+      })
+      await expect(inspectRequestForEncryptedPayload(quotedDecoyBoundaryReq, 'POST')).resolves.toBe(true)
+
       // Multipart with fake filename= inside an unrelated header or quoted parameter value
       const fakeFilenameBody =
         `--${realBoundary}\r\n` +
