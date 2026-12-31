@@ -553,6 +553,10 @@ test('TC-PRIVACY-009: /backend/privacy settings UI enforces 90-day floor, sends 
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   })
   page.on('pageerror', (err) => consoleErrors.push(String(err)))
+  let settingsPutCount = 0
+  page.on('request', (req) => {
+    if (req.method() === 'PUT' && req.url().includes('/api/privacy/settings')) settingsPutCount += 1
+  })
 
   try {
     const tenant = await createIsolatedTenantFixture(request, superToken, cleanup, 2)
@@ -598,7 +602,8 @@ test('TC-PRIVACY-009: /backend/privacy settings UI enforces 90-day floor, sends 
     const saveButton = page.locator('#privacy-retention-settings').getByRole('button', { name: /Save retention settings/i })
     await actionLogInput.fill('89')
     await saveButton.click()
-    await expect(page.getByText(/at least 90 days/i).first()).toBeVisible()
+    await expect(page.getByText(/must be at least 90 days/i).first()).toBeVisible()
+    expect(settingsPutCount).toBe(0)
 
     // 2. Entering 365 sends PUT with version-zero optimistic-lock header and persists
     await actionLogInput.fill('365')
@@ -611,6 +616,7 @@ test('TC-PRIVACY-009: /backend/privacy settings UI enforces 90-day floor, sends 
     expect(firstPut.status()).toBe(200)
     const firstSaved = (await firstPut.json()) as RetentionSettingsBody
     expect(firstSaved.updatedAt).toBeTruthy()
+    expect(settingsPutCount).toBe(1)
 
     // 3. Reloading reflects persisted 365 days; entering 0 persists explicit opt-off; clearing unsets to inherit
     await page.reload()
