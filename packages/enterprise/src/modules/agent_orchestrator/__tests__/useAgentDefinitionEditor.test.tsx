@@ -794,6 +794,23 @@ describe('useAgentDefinitionEditor', () => {
       expect(result.current.testState).toEqual({ phase: 'error', message: expect.stringMatching(message) })
     })
 
+    it('does not start the run when the test is cancelled while the draft is still saving', async () => {
+      const result = await renderEditor(async () => respond({ kind: 'research', data: {}, runId: 'cancelled' }))
+      let finishSave: (value: unknown) => void = () => undefined
+      apiCallOrThrowMock.mockImplementationOnce(() => new Promise((resolve) => { finishSave = resolve }))
+      act(() => result.current.updateField('label', 'Dirty'))
+      let pending!: Promise<void>
+      await act(async () => { pending = result.current.handleSaveAndTest() })
+      expect(result.current.testState).toEqual({ phase: 'saving' })
+      act(() => result.current.handleCancelTest())
+      await act(async () => {
+        finishSave({ ok: true, result: { item: { ...DETAIL.draft, label: 'Dirty' } } })
+        await pending
+      })
+      expect(runCalls()).toHaveLength(0)
+      expect(result.current.testState).toEqual({ phase: 'idle' })
+    })
+
     it('aborts the request on cancel and ignores its late result', async () => {
       let finish: (value: unknown) => void = () => undefined
       let signal: AbortSignal | null | undefined

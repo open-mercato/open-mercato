@@ -53,6 +53,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   const loadedScopeKeyRef = React.useRef<string | null>(null)
   const scopeGenerationRef = React.useRef(0)
   const testAbortRef = React.useRef<AbortController | null>(null)
+  const testAttemptRef = React.useRef(0)
 
   const [createdAgentId, setCreatedAgentId] = React.useState<string | null>(null)
   const effectiveMode: 'create' | 'edit' = mode === 'edit' || createdAgentId ? 'edit' : 'create'
@@ -491,6 +492,7 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
   }
 
   const handleCancelTest = React.useCallback(() => {
+    testAttemptRef.current += 1
     testAbortRef.current?.abort()
     testAbortRef.current = null
     setTestState({ phase: 'idle' })
@@ -508,13 +510,15 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     const parsedInput: unknown = parsedSampleResult.value ?? {}
 
     const startGeneration = scopeGenerationRef.current
+    testAttemptRef.current += 1
+    const attempt = testAttemptRef.current
     const needsSave = effectiveMode === 'create' || hasUnsavedChanges || !detail?.draft
     let targetAgentId = effectiveAgentId
     let savedFirst = false
     if (needsSave) {
       setTestState({ phase: 'saving' })
       const saved = await performSave()
-      if (scopeGenerationRef.current !== startGeneration) {
+      if (scopeGenerationRef.current !== startGeneration || testAttemptRef.current !== attempt) {
         return
       }
       if (!saved.ok || !saved.savedAgentId) {
