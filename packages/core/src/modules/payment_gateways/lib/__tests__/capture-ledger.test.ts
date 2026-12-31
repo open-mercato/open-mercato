@@ -2,7 +2,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { GatewayPaymentOperation, GatewayTransaction } from '../../data/entities'
 import {
   alignCapturedAmountWithStatus,
-<<<<<<< HEAD
+  alignRefundedAmountWithStatus,
   assertCaptureWithinRemaining,
   releaseCaptureAmount,
   reserveCaptureAmount,
@@ -11,12 +11,7 @@ import {
   assertCaptureWithinRemainingExact,
   formatAmountUnits,
   parseAmountUnits,
-=======
-  alignRefundedAmountWithStatus,
-  assertNothingCapturedBeforeCancel,
-  assertCaptureWithinRemainingExact,
   assertRefundWithinRemainingExact,
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
   releaseCaptureAmountExact,
   releaseRefundAmountExact,
   reserveCaptureAmountExact,
@@ -24,11 +19,8 @@ import {
   resolveCaptureAmountsExact,
   resolveRefundAmountsExact,
   settleCapturedAmountExact,
-<<<<<<< HEAD
-  type CaptureAmounts,
-=======
   settleRefundedAmountExact,
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
+  type CaptureAmounts,
 } from '../capture-ledger'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({

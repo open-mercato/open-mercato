@@ -22,24 +22,13 @@ class ChannelAccessDeniedErrorMock extends Error {}
 
 const em = { fork: () => em }
 
-<<<<<<< HEAD
 let credentialsService: { resolve: jest.Mock } | null = null
-=======
-let credentialsService: { resolve: jest.Mock; resolveById?: jest.Mock } | null = null
-let externalEmailBudgetService: { reserve: jest.Mock } | null = {
-  reserve: reserveExternalEmailBudgetMock,
-}
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 
 const container = {
-  resolve: jest.fn((name: string, options?: { allowUnregistered?: boolean }) => {
+  resolve: jest.fn((name: string) => {
     if (name === 'em') return em
     if (name === 'rbacService') return { loadAcl: loadAclMock }
     if (name === 'integrationCredentialsService' && credentialsService) return credentialsService
-    if (name === 'externalEmailBudget') {
-      if (externalEmailBudgetService) return externalEmailBudgetService
-      if (options?.allowUnregistered) return undefined
-    }
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -54,6 +43,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryptionMock(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/messages/lib/externalEmailBudget', () => ({
+  checkExternalEmailBudget: (_container: unknown, ...args: unknown[]) => reserveExternalEmailBudgetMock(...args),
 }))
 
 jest.mock('../../../../../../lib/access-control', () => ({
@@ -74,8 +67,6 @@ jest.mock('../../../../../../lib/route-mutation-guard', () => ({
   validateRouteMutationGuard: (...args: unknown[]) => validateRouteMutationGuardMock(...args),
 }))
 
-<<<<<<< HEAD
-=======
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: jest.fn(async () => ({
     t: (_key: string, fallback: string) => fallback,
@@ -87,8 +78,6 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import polish from '../../../../../../i18n/pl.json'
 import { registerSystemEmailProviderConfigResolver } from '../../../../../../lib/system-email-provider-config'
-import { TEST_SEED_PROVIDER_KEY } from '../../../../../../lib/test-seed'
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
 import { POST } from '../route'
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111'
@@ -96,6 +85,17 @@ const ORGANIZATION_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const CHANNEL_ID = '44444444-4444-4444-8444-444444444444'
 const DISCORD_SNOWFLAKE = '1534331920463433771'
+
+const emailChannel = {
+  id: CHANNEL_ID,
+  providerKey: 'imap',
+  channelType: 'email',
+  organizationId: ORGANIZATION_ID,
+  userId: USER_ID,
+  isActive: true,
+  status: 'connected',
+  credentialsRef: null,
+}
 
 function buildAdapter(recipientFormat: 'email' | 'provider-native' | undefined) {
   return {
@@ -128,7 +128,6 @@ describe('POST /api/communication_channels/channels/[id]/test-send — recipient
   beforeEach(() => {
     jest.clearAllMocks()
     credentialsService = null
-    externalEmailBudgetService = { reserve: reserveExternalEmailBudgetMock }
     reserveExternalEmailBudgetMock.mockResolvedValue(null)
     getAuthFromRequestMock.mockResolvedValue({
       sub: USER_ID,
@@ -264,12 +263,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
 
   beforeEach(() => {
     jest.clearAllMocks()
-<<<<<<< HEAD
     credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS) }
-    getAuthFromRequestMock.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORGANIZATION_ID })
-=======
-    credentialsService = { resolve: jest.fn(async () => SMTP_CREDENTIALS), resolveById: jest.fn(async () => SMTP_CREDENTIALS) }
-    externalEmailBudgetService = { reserve: reserveExternalEmailBudgetMock }
     reserveExternalEmailBudgetMock.mockResolvedValue(null)
     getAuthFromRequestMock.mockResolvedValue({
       sub: USER_ID,
@@ -277,7 +271,6 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
       orgId: ORGANIZATION_ID,
       email: 'caller@example.com',
     })
->>>>>>> 849875fc14 (fix(communication_channels): enforce external email budget on channel test-send (#13919) (#14203))
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
     assertCanManageChannelMock.mockImplementation(() => {})
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
@@ -370,7 +363,6 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
     registry?.clear()
 
     credentialsService = null
-    externalEmailBudgetService = { reserve: reserveExternalEmailBudgetMock }
     reserveExternalEmailBudgetMock.mockResolvedValue(null)
     jest.mocked(resolveTranslations).mockResolvedValue({
       t: (_key: string, fallback: string) => fallback,
@@ -440,7 +432,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
   })
 
   it('fails closed with 503 when externalEmailBudget is unavailable on an email channel', async () => {
-    externalEmailBudgetService = null
+    reserveExternalEmailBudgetMock.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
     const adapter = buildAdapter('email')
     getChannelAdapterMock.mockReturnValue(adapter)
 
@@ -451,7 +443,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
     expect(afterSuccessMock).not.toHaveBeenCalled()
   })
 
-  it('fails closed with 503 when externalEmailBudget.reserve throws unexpectedly', async () => {
+  it('fails closed with 503 when the external email budget check throws unexpectedly', async () => {
     const adapter = buildAdapter('email')
     getChannelAdapterMock.mockReturnValue(adapter)
     reserveExternalEmailBudgetMock.mockRejectedValueOnce(new Error('db connection dropped'))
@@ -495,7 +487,6 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
   })
 
   it('skips externalEmailBudget for provider-native non-email channels', async () => {
-    externalEmailBudgetService = null
     findOneWithDecryptionMock.mockResolvedValue({
       ...emailChannel,
       providerKey: 'discord',
@@ -508,6 +499,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
 
     expect(response.status).toBe(200)
     expect(adapter.sendMessage).toHaveBeenCalledTimes(1)
+    expect(reserveExternalEmailBudgetMock).not.toHaveBeenCalled()
   })
 
   it('rejects third-party recipients with 403 on operator-credential channels before charging budget', async () => {

@@ -13,18 +13,7 @@ import { FeatureTogglesService } from '../lib/feature-flag-check'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { badRequest, conflict, CrudHttpError, isUniqueViolation, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-<<<<<<< HEAD
-=======
-import {
-  enforceCommandOptimisticLockWithGuards,
-  optimisticLockConflictFromUniqueViolation,
-  readOptimisticLockExpected,
-} from '@open-mercato/shared/lib/crud/optimistic-lock-command'
-import { isNotYetSavedVersion } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
-import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 
 type OverrideSnapshot = {
   id: string | null

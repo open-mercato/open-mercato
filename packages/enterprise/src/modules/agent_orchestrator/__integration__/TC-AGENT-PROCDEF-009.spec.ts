@@ -11,7 +11,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
+import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 import {
   cancelWorkflowInstanceIfExists,
@@ -231,7 +231,7 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
         await cancelWorkflowInstanceIfExists(request, admin, instanceId)
         await deleteDefinitionIfExists(request, admin, processId)
         await deleteWorkflowDefinitionIfExists(request, admin, workflowDefinitionId)
-        await deletePersonIfExists(request, admin, personId)
+        await deleteEntityIfExists(request, admin, '/api/customers/people', personId)
         for (const id of userIds) await deleteUserIfExists(provisioning, superadmin, id)
         for (const id of roleIds) await deleteRoleIfExists(provisioning, superadmin, id)
       }
