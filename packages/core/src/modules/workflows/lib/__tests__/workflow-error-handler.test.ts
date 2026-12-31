@@ -307,7 +307,6 @@ describe('workflow-level error handler — execution', () => {
       expect.objectContaining({
         metadata: expect.objectContaining({ initiatedBy: 'starter-user' }),
       }),
-      container,
     )
 
     startWorkflowSpy.mockRestore()
@@ -346,7 +345,6 @@ describe('workflow-level error handler — execution', () => {
       expect.objectContaining({
         metadata: expect.objectContaining({ initiatedBy: 'trigger:deal-created' }),
       }),
-      container,
     )
     expect(executeWorkflowSpy).toHaveBeenCalledWith(em, container, handlerInstanceId)
 

@@ -281,40 +281,35 @@ export async function releaseCaptureAmount(em: EntityManager, input: {
   }
 }
 
-function resolveRefundableCapturedAmount(transaction: GatewayTransaction): DecimalValue {
-  const capturedAmount = toLedgerAmount(transaction.capturedAmount)
-  if (capturedAmount.gt(0)) return capturedAmount
-  return toLedgerAmount(transaction.amount)
+function resolveRefundableCapturedUnits(transaction: GatewayTransaction): bigint {
+  const capturedUnits = parseAmountUnits(transaction.capturedAmount)
+  return capturedUnits > 0n ? capturedUnits : parseAmountUnits(transaction.amount)
 }
 
 function readRefundedAmount(transaction: GatewayTransaction): string {
   return transaction.refundedAmount ?? '0'
 }
 
-/** Exact decimal amounts of a refund request against the captured-to-date total. */
-export type ExactRefundAmounts = {
-  capturedAmount: DecimalValue
-  refundedAmount: DecimalValue
-  remainingAmount: DecimalValue
-  requestedAmount: DecimalValue
+export type RefundAmounts = {
+  capturedUnits: bigint
+  refundedUnits: bigint
+  remainingUnits: bigint
+  requestedUnits: bigint
 }
 
 /**
  * Resolves what a refund request means for the transaction's running total. An omitted
  * amount refunds everything that is still captured, not the original full capture.
  */
-export function resolveRefundAmountsExact(
-  transaction: GatewayTransaction,
-  amount: number | string | undefined,
-): ExactRefundAmounts {
-  const capturedAmount = resolveRefundableCapturedAmount(transaction)
-  const refundedAmount = toLedgerAmount(transaction.refundedAmount ?? '0')
-  const remainingAmount = nonNegative(capturedAmount.minus(refundedAmount))
+export function resolveRefundAmounts(transaction: GatewayTransaction, amount: number | undefined): RefundAmounts {
+  const capturedUnits = resolveRefundableCapturedUnits(transaction)
+  const refundedUnits = parseAmountUnits(readRefundedAmount(transaction))
+  const remainingUnits = capturedUnits > refundedUnits ? capturedUnits - refundedUnits : 0n
   return {
-    capturedAmount,
-    refundedAmount,
-    remainingAmount,
-    requestedAmount: amount === undefined ? remainingAmount : toLedgerAmount(amount),
+    capturedUnits,
+    refundedUnits,
+    remainingUnits,
+    requestedUnits: amount === undefined ? remainingUnits : parseAmountUnits(amount),
   }
 }
 
@@ -323,24 +318,24 @@ export function resolveRefundAmountsExact(
  * amount. This is the cumulative ceiling: each individual request may look small, but the
  * sum of all refunds against one capture can never exceed it (#13996).
  */
-export function assertRefundWithinRemainingExact(
+export function assertRefundWithinRemaining(
   transaction: GatewayTransaction,
-  amount: number | string | undefined,
-): ExactRefundAmounts {
-  const amounts = resolveRefundAmountsExact(transaction, amount)
-  if (amounts.remainingAmount.lte(0)) {
+  amount: number | undefined,
+): RefundAmounts {
+  const amounts = resolveRefundAmounts(transaction, amount)
+  if (amounts.remainingUnits <= 0n) {
     throw captureConflict(
       'payment_refund_ceiling_exceeded',
-      `Transaction is already fully refunded (${formatAmountLabel(amounts.refundedAmount)} of ${formatAmountLabel(amounts.capturedAmount)})`,
+      `Transaction is already fully refunded (${formatAmountLabel(amounts.refundedUnits)} of ${formatAmountLabel(amounts.capturedUnits)})`,
     )
   }
-  if (amounts.requestedAmount.lte(0)) {
+  if (amounts.requestedUnits <= 0n) {
     throw captureConflict('payment_refund_amount_invalid', 'Refund amount must be greater than zero')
   }
-  if (amounts.requestedAmount.gt(amounts.remainingAmount)) {
+  if (amounts.requestedUnits > amounts.remainingUnits) {
     throw captureConflict(
       'payment_refund_ceiling_exceeded',
-      `Refund amount ${formatAmountLabel(amounts.requestedAmount)} exceeds the ${formatAmountLabel(amounts.remainingAmount)} still refundable on captured amount ${formatAmountLabel(amounts.capturedAmount)} (already refunded ${formatAmountLabel(amounts.refundedAmount)})`,
+      `Refund amount ${formatAmountLabel(amounts.requestedUnits)} exceeds the ${formatAmountLabel(amounts.remainingUnits)} still refundable on captured amount ${formatAmountLabel(amounts.capturedUnits)} (already refunded ${formatAmountLabel(amounts.refundedUnits)})`,
     )
   }
   return amounts
@@ -351,22 +346,21 @@ export function assertRefundWithinRemainingExact(
  * concurrent refunds can never both return money. The increment is a compare-and-swap on the
  * previous refunded-to-date value: whoever loses it never reaches the adapter. The reserved
  * amount is stamped on the operation row in the same transaction, so a retry of the same
- * operation id reuses its reservation instead of reserving twice. Returns the reserved amount
- * as an exact decimal string.
+ * operation id reuses its reservation instead of reserving twice.
  */
-export async function reserveRefundAmountExact(em: EntityManager, input: {
+export async function reserveRefundAmount(em: EntityManager, input: {
   transaction: GatewayTransaction
   operation: GatewayPaymentOperation
-  amount: number | string | undefined
+  amount: number | undefined
   scope: Scope
-}): Promise<string> {
+}): Promise<bigint> {
   if (input.operation.reservedAmount !== null && input.operation.reservedAmount !== undefined) {
-    return decimalToString(toLedgerAmount(input.operation.reservedAmount))
+    return parseAmountUnits(input.operation.reservedAmount)
   }
-  const amounts = assertRefundWithinRemainingExact(input.transaction, input.amount)
+  const amounts = assertRefundWithinRemaining(input.transaction, input.amount)
   const previousRefundedAmount = readRefundedAmount(input.transaction)
-  const reservedAmount = decimalToString(amounts.requestedAmount)
-  const nextRefundedAmount = decimalToString(amounts.refundedAmount.plus(amounts.requestedAmount))
+  const reservedAmount = formatAmountUnits(amounts.requestedUnits)
+  const nextRefundedAmount = formatAmountUnits(amounts.refundedUnits + amounts.requestedUnits)
 
   await em.transactional(async (tx) => {
     const reserved = await tx.nativeUpdate(
@@ -406,7 +400,7 @@ export async function reserveRefundAmountExact(em: EntityManager, input: {
   })
 
   Object.assign(input.operation, { reservedAmount })
-  return reservedAmount
+  return amounts.requestedUnits
 }
 
 /**
@@ -414,17 +408,17 @@ export async function reserveRefundAmountExact(em: EntityManager, input: {
  * instance loaded inside the completion transaction, so the adjustment commits together with
  * the operation result.
  */
-export function settleRefundedAmountExact(
+export function settleRefundedAmount(
   transaction: GatewayTransaction,
-  reservedAmount: string,
-  refundedAmount: number | string | undefined,
+  reservedUnits: bigint,
+  refundedAmount: number | undefined,
 ): void {
-  const reserved = toLedgerAmount(reservedAmount)
-  const reported = refundedAmount === undefined ? null : parseDecimal(refundedAmount)
-  const actual = reported && reported.gte(0) ? reported : reserved
-  if (actual.eq(reserved)) return
-  const settled = toLedgerAmount(transaction.refundedAmount ?? '0').minus(reserved).plus(actual)
-  transaction.refundedAmount = decimalToString(nonNegative(settled))
+  const actualUnits = typeof refundedAmount === 'number' && Number.isFinite(refundedAmount) && refundedAmount >= 0
+    ? parseAmountUnits(refundedAmount)
+    : reservedUnits
+  if (actualUnits === reservedUnits) return
+  const settledUnits = parseAmountUnits(readRefundedAmount(transaction)) - reservedUnits + actualUnits
+  transaction.refundedAmount = formatAmountUnits(settledUnits < 0n ? 0n : settledUnits)
 }
 
 /**
@@ -437,9 +431,9 @@ export function alignRefundedAmountWithStatus(
   status: UnifiedPaymentStatus,
 ): void {
   if (status !== 'refunded') return
-  const capturedAmount = resolveRefundableCapturedAmount(transaction)
-  if (toLedgerAmount(transaction.refundedAmount ?? '0').gte(capturedAmount)) return
-  transaction.refundedAmount = decimalToString(capturedAmount)
+  const capturedUnits = resolveRefundableCapturedUnits(transaction)
+  if (parseAmountUnits(readRefundedAmount(transaction)) >= capturedUnits) return
+  transaction.refundedAmount = formatAmountUnits(capturedUnits)
 }
 
 /**
@@ -448,13 +442,13 @@ export function alignRefundedAmountWithStatus(
  * is still held — the conservative outcome when it is unknown whether the provider moved
  * the money.
  */
-export async function releaseRefundAmountExact(em: EntityManager, input: {
+export async function releaseRefundAmount(em: EntityManager, input: {
   transactionId: string
   operation: GatewayPaymentOperation
-  reservedAmount: string
+  reservedUnits: bigint
   scope: Scope
 }): Promise<boolean> {
-  const reservedAmount = decimalToString(toLedgerAmount(input.reservedAmount))
+  const reservedAmount = formatAmountUnits(input.reservedUnits)
   try {
     return await em.transactional(async (tx) => {
       const current = await findOneWithDecryption(
@@ -470,7 +464,7 @@ export async function releaseRefundAmountExact(em: EntityManager, input: {
       )
       if (!current) return false
       const previousRefundedAmount = readRefundedAmount(current)
-      const released = toLedgerAmount(previousRefundedAmount).minus(reservedAmount)
+      const releasedUnits = parseAmountUnits(previousRefundedAmount) - input.reservedUnits
       const updated = await tx.nativeUpdate(
         GatewayTransaction,
         {
@@ -479,7 +473,7 @@ export async function releaseRefundAmountExact(em: EntityManager, input: {
           tenantId: input.scope.tenantId,
           refundedAmount: previousRefundedAmount,
         },
-        { refundedAmount: decimalToString(nonNegative(released)), updatedAt: new Date() },
+        { refundedAmount: formatAmountUnits(releasedUnits < 0n ? 0n : releasedUnits), updatedAt: new Date() },
       )
       if (updated !== 1) return false
       const cleared = await tx.nativeUpdate(

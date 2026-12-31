@@ -3,29 +3,20 @@ import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translat
 import type { GatewayPaymentOperation, GatewayTransaction } from '../../data/entities'
 import {
   alignCapturedAmountWithStatus,
-<<<<<<< HEAD
+  alignRefundedAmountWithStatus,
   assertCaptureWithinRemaining,
   assertNothingCapturedBeforeCancel,
+  assertRefundWithinRemaining,
   formatAmountUnits,
   parseAmountUnits,
   releaseCaptureAmount,
+  releaseRefundAmount,
   reserveCaptureAmount,
+  reserveRefundAmount,
   resolveCaptureAmounts,
+  resolveRefundAmounts,
   settleCapturedAmount,
-=======
-  alignRefundedAmountWithStatus,
-  assertNothingCapturedBeforeCancel,
-  assertCaptureWithinRemainingExact,
-  assertRefundWithinRemainingExact,
-  releaseCaptureAmountExact,
-  releaseRefundAmountExact,
-  reserveCaptureAmountExact,
-  reserveRefundAmountExact,
-  resolveCaptureAmountsExact,
-  resolveRefundAmountsExact,
-  settleCapturedAmountExact,
-  settleRefundedAmountExact,
->>>>>>> ca5dc03bfd (fix(payment_gateways): cap refunds at the captured amount (#13996) (#14302))
+  settleRefundedAmount,
 } from '../capture-ledger'
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
@@ -296,61 +287,61 @@ describe('assertNothingCapturedBeforeCancel', () => {
   })
 })
 
-describe('assertRefundWithinRemainingExact', () => {
+describe('assertRefundWithinRemaining', () => {
   it('treats an omitted amount as the amount still refundable', () => {
-    const amounts = resolveRefundAmountsExact(makeTransaction('100.0000', '100.0000', '60.0000'), undefined)
+    const amounts = resolveRefundAmounts(makeTransaction('100.0000', '100.0000', '60.0000'), undefined)
 
-    expect(amounts.remainingAmount.toFixed()).toBe('40')
-    expect(amounts.requestedAmount.toFixed()).toBe('40')
+    expect(amounts.remainingUnits).toBe(400000n)
+    expect(amounts.requestedUnits).toBe(400000n)
   })
 
   it('accepts a partial refund that fits under the running total', () => {
-    const amounts = assertRefundWithinRemainingExact(makeTransaction('100.0000', '100.0000', '60.0000'), 40)
+    const amounts = assertRefundWithinRemaining(makeTransaction('100.0000', '100.0000', '60.0000'), 40)
 
-    expect(amounts.requestedAmount.toFixed()).toBe('40')
+    expect(amounts.requestedUnits).toBe(400000n)
   })
 
   it('rejects the cumulative overrun that a per-refund check would have allowed', () => {
-    expect(() => assertRefundWithinRemainingExact(makeTransaction('100.0000', '100.0000', '60.0000'), 61))
+    expect(() => assertRefundWithinRemaining(makeTransaction('100.0000', '100.0000', '60.0000'), 61))
       .toThrow(/exceeds the 40 still refundable/)
   })
 
   it('rejects any refund on a fully refunded transaction', () => {
-    expect(() => assertRefundWithinRemainingExact(makeTransaction('100.0000', '100.0000', '100.0000'), 1))
+    expect(() => assertRefundWithinRemaining(makeTransaction('100.0000', '100.0000', '100.0000'), 1))
       .toThrow(/already fully refunded/)
   })
 
   it('falls back to the authorized amount when the captured ledger is still empty', () => {
-    const amounts = assertRefundWithinRemainingExact(makeTransaction('100.0000', '0.0000', '0'), 40)
+    const amounts = assertRefundWithinRemaining(makeTransaction('100.0000', '0.0000', '0'), 40)
 
-    expect(amounts.capturedAmount.toFixed()).toBe('100')
-    expect(amounts.requestedAmount.toFixed()).toBe('40')
+    expect(amounts.capturedUnits).toBe(1000000n)
+    expect(amounts.requestedUnits).toBe(400000n)
   })
 })
 
-describe('reserveRefundAmountExact', () => {
+describe('reserveRefundAmount', () => {
   it('claims the requested slice and stamps it on the operation', async () => {
     const transaction = makeTransaction('100.0000', '100.0000', '60.0000')
     const operation = makeOperation(null)
     const { em, nativeUpdate } = makeEm([1, 1])
 
-    const reserved = await reserveRefundAmountExact(em as never, { transaction, operation, amount: 40, scope })
+    const reserved = await reserveRefundAmount(em as never, { transaction, operation, amount: 40, scope })
 
-    expect(reserved).toBe('40')
-    expect(operation.reservedAmount).toBe('40')
+    expect(reserved).toBe(400000n)
+    expect(operation.reservedAmount).toBe('40.0000')
     expect(nativeUpdate.mock.calls[0]?.[1]).toMatchObject({
       refundedAmount: '60.0000',
       unifiedStatus: 'authorized',
       deletedAt: null,
       ...scope,
     })
-    expect(nativeUpdate.mock.calls[0]?.[2]).toMatchObject({ refundedAmount: '100' })
+    expect(nativeUpdate.mock.calls[0]?.[2]).toMatchObject({ refundedAmount: '100.0000' })
   })
 
   it('rejects a refund that lost the compare-and-swap to a concurrent refund', async () => {
     const { em } = makeEm([0])
 
-    await expect(reserveRefundAmountExact(em as never, {
+    await expect(reserveRefundAmount(em as never, {
       transaction: makeTransaction('100.0000', '100.0000', '0'),
       operation: makeOperation(null),
       amount: 60,
@@ -359,13 +350,13 @@ describe('reserveRefundAmountExact', () => {
   })
 })
 
-describe('settleRefundedAmountExact', () => {
+describe('settleRefundedAmount', () => {
   it('adjusts the ledger down when the provider refunded less than reserved', () => {
     const transaction = makeTransaction('100.0000', '100.0000', '60.0000')
 
-    settleRefundedAmountExact(transaction, '60', 45)
+    settleRefundedAmount(transaction, 600000n, 45)
 
-    expect(transaction.refundedAmount).toBe('45')
+    expect(transaction.refundedAmount).toBe('45.0000')
   })
 })
 
@@ -375,25 +366,25 @@ describe('alignRefundedAmountWithStatus', () => {
 
     alignRefundedAmountWithStatus(transaction, 'refunded')
 
-    expect(transaction.refundedAmount).toBe('100')
+    expect(transaction.refundedAmount).toBe('100.0000')
   })
 })
 
-describe('releaseRefundAmountExact', () => {
+describe('releaseRefundAmount', () => {
   it('gives the reserved slice back and stops the operation holding it', async () => {
     const transaction = makeTransaction('100.0000', '100.0000', '60.0000')
     const operation = makeOperation('60.0000')
     findOneMock.mockResolvedValue(transaction as never)
     const { em, nativeUpdate } = makeEm([1, 1])
 
-    await expect(releaseRefundAmountExact(em as never, {
+    await expect(releaseRefundAmount(em as never, {
       transactionId: transaction.id,
       operation,
-      reservedAmount: '60',
+      reservedUnits: 600000n,
       scope,
     })).resolves.toBe(true)
 
-    expect(nativeUpdate.mock.calls[0]?.[2]).toMatchObject({ refundedAmount: '0' })
+    expect(nativeUpdate.mock.calls[0]?.[2]).toMatchObject({ refundedAmount: '0.0000' })
     expect(operation.reservedAmount).toBeNull()
   })
 })

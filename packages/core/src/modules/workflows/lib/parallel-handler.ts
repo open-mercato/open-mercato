@@ -30,15 +30,7 @@ import {
   WorkflowEvent,
 } from '../data/entities'
 import { logWorkflowEvent } from './event-logger'
-<<<<<<< HEAD
-=======
 import { normalizeWorkflowUserId } from './unattended-initiator'
-import {
-  ASYNC_ACTIVITY_OUTCOME_EVENT_TYPES,
-  readPendingAsyncJobIds,
-  resolveAsyncActivityWait,
-} from './async-activity-wait'
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 import * as stepHandler from './step-handler'
 import { branchToken, mergeTokenContext, type ExecutionToken } from './execution-token'
 import { WORKFLOW_ERROR_CONTEXT_KEY, buildErrorContextEntry } from './error-routing'
@@ -114,27 +106,8 @@ interface ParallelContext {
   userId?: string
 }
 
-<<<<<<< HEAD
-function normalizeWorkflowUserId(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.startsWith('trigger:')) return null
-  return trimmed
-}
-
 function getNestedValue(obj: any, path: string): any {
   return path.split('.').reduce((current, key) => (current == null ? undefined : current[key]), obj)
-=======
-export function applyParallelJoinOutputMapping(
-  context: Record<string, unknown>,
-  outputMapping: Record<string, string>,
-): void {
-  for (const [topKey, sourcePath] of Object.entries(outputMapping)) {
-    if (topKey === 'branches' || !isSafeMappingTargetPath(topKey)) continue
-    const value = safeGetNestedValue(context, sourcePath)
-    if (value !== undefined) context[topKey] = value
-  }
->>>>>>> 5947c7b06f (fix(workflows): refuse unattended CALL_API author-role fallback (#13891) (#14298))
 }
 
 /**

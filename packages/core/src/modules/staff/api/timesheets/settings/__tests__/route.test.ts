@@ -98,13 +98,9 @@ describe('staff time tracking settings route', () => {
   beforeEach(() => {
     configStore.clear()
     setValueSpy.mockClear()
-<<<<<<< HEAD
-    container.resolve.mockClear()
-=======
-    setTenantValuesSpy.mockClear()
     container.resolve.mockReset()
     container.resolve.mockImplementation((name: string) => {
-      if (name === 'moduleConfigService') return activeConfigService
+      if (name === 'moduleConfigService') return moduleConfigService
       if (name === 'em') return {}
       if (name === 'rbacService') {
         return {
@@ -120,7 +116,6 @@ describe('staff time tracking settings route', () => {
       }
       throw new Error(`[internal] Unexpected container resolve: ${name}`)
     })
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
     registerMutationGuards([])
     grantedFeatures = ['staff.timesheets.view', 'staff.timesheets.settings.manage']
     authValue = { tenantId: tenantA, sub: userId, orgId: organizationId }
@@ -167,7 +162,7 @@ describe('staff time tracking settings route', () => {
 
   it('rejects a caller limited to some organizations', async () => {
     container.resolve.mockImplementation((name: string) => {
-      if (name === 'moduleConfigService') return activeConfigService
+      if (name === 'moduleConfigService') return moduleConfigService
       if (name === 'em') return {}
       if (name === 'rbacService') {
         return {
@@ -180,7 +175,6 @@ describe('staff time tracking settings route', () => {
     })
     const response = await PUT(putRequest(fullSettings))
     expect(response.status).toBe(403)
-    expect(setTenantValuesSpy).not.toHaveBeenCalled()
     expect(setValueSpy).not.toHaveBeenCalled()
   })
 

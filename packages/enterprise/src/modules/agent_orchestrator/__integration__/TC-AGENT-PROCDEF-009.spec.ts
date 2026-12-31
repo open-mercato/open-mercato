@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { expect, test, type APIRequestContext } from '@playwright/test'
 import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   createOrganizationFixture,
@@ -11,8 +11,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { deleteGeneralEntityIfExists, expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
-import { createPersonFixture, deletePersonIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
-import { createMultiOrgAdmin } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
+import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import {
   cancelWorkflowInstanceIfExists,
   createWorkflowDefinitionFixture,
@@ -56,6 +55,37 @@ function callApiDefinition() {
   }
 }
 
+async function createMultiOrgAdmin(request: APIRequestContext, input: { label: string; features: string[] }) {
+  const superadmin = await getAuthToken(request, 'superadmin')
+  const { tenantId, organizationId: homeOrgId } = getTokenScope(await getAuthToken(request, 'admin'))
+  const suffix = randomUUID()
+  const email = `qa-${input.label}-${suffix}@acme.com`
+  const password = `QaPass!${suffix}`
+  let otherOrgId: string | null = null
+  let roleId: string | null = null
+  let userId: string | null = null
+  const cleanup = async () => {
+    await deleteUserIfExists(request, superadmin, userId)
+    await deleteRoleIfExists(request, superadmin, roleId)
+    await deleteOrganizationIfExists(request, superadmin, otherOrgId)
+  }
+  try {
+    otherOrgId = await createOrganizationFixture(request, superadmin, { name: `QA ${input.label} ${suffix}`, tenantId })
+    roleId = await createRoleFixture(request, superadmin, { name: `qa-${input.label}-${suffix}`, tenantId })
+    await setRoleAclFeatures(request, superadmin, { roleId, features: input.features, organizations: [homeOrgId, otherOrgId] })
+    userId = await createUserFixture(request, superadmin, { email, password, organizationId: homeOrgId, roles: [roleId] })
+    return {
+      token: await getAuthToken(request, email, password),
+      otherOrgId,
+      selectedOrgHeaders: { Cookie: `om_selected_org=${otherOrgId}` },
+      cleanup,
+    }
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
+}
+
 function contextContainsUserList(context: Record<string, unknown> | undefined): boolean {
   const serialized = JSON.stringify(context ?? {})
   return serialized.includes('"email"') && serialized.includes('@')
@@ -92,6 +122,19 @@ async function readProcess(
   const body = await readJsonSafe<{ definition?: ProcessDetail }>(response)
   expect(body?.definition, 'process detail payload').toBeTruthy()
   return body!.definition as ProcessDetail
+}
+
+async function readListedProcess(
+  request: Parameters<typeof apiRequest>[0],
+  token: string,
+  id: string,
+  headers: Record<string, string>,
+): Promise<{ name: string; workflow_id: string }> {
+  const response = await apiRequest(request, 'GET', `${DEFINITIONS}?id=${encodeURIComponent(id)}`, { token, headers })
+  expect(response.status(), 'process list must be readable').toBe(200)
+  const body = await readJsonSafe<{ items?: Array<{ name: string; workflow_id: string }> }>(response)
+  expect(body?.items, 'process list payload').toHaveLength(1)
+  return body!.items![0]
 }
 
 function selectedScopeHeaders(scope: { tenantId?: string; organizationId: string }): Record<string, string> {
@@ -231,7 +274,7 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
         await cancelWorkflowInstanceIfExists(request, admin, instanceId)
         await deleteDefinitionIfExists(request, admin, processId)
         await deleteWorkflowDefinitionIfExists(request, admin, workflowDefinitionId)
-        await deletePersonIfExists(request, admin, personId)
+        await deleteEntityIfExists(request, admin, '/api/customers/people', personId)
         for (const id of userIds) await deleteUserIfExists(provisioning, superadmin, id)
         for (const id of roleIds) await deleteRoleIfExists(provisioning, superadmin, id)
       }
@@ -587,8 +630,8 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
       expect(otherBind.status(), 'selected-org workflow can be bound by a non-superadmin').toBe(201)
       processId = (await readJsonSafe<{ id?: string }>(otherBind))?.id ?? null
       expect(processId).toBeTruthy()
-      const before = await readProcess(request, actor.token, processId!, actor.selectedOrgHeaders)
-      expect(before.workflowId).toBe(otherWorkflowKey)
+      const before = await readListedProcess(request, actor.token, processId!, actor.selectedOrgHeaders)
+      expect(before.workflow_id).toBe(otherWorkflowKey)
 
       const reboundHome = await apiRequest(request, 'PUT', DEFINITIONS, {
         token: actor.token,
@@ -602,8 +645,8 @@ test.describe('TC-AGENT-PROCDEF-009: process triggers keep workflow identity', (
         },
       })
       expect(reboundHome.status(), 'rebinding to the home-org workflow from the selected organization is refused').toBe(400)
-      expect(await readProcess(request, actor.token, processId!, actor.selectedOrgHeaders)).toMatchObject({
-        workflowId: otherWorkflowKey,
+      expect(await readListedProcess(request, actor.token, processId!, actor.selectedOrgHeaders)).toMatchObject({
+        workflow_id: otherWorkflowKey,
       })
     } finally {
       await deleteDefinitionIfExists(request, actor.token, processId, actor.selectedOrgHeaders)

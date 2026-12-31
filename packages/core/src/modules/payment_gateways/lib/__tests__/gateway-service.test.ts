@@ -693,7 +693,7 @@ describe('payment gateway service — cumulative refund ceiling (#13996)', () =>
     })
 
     expect(refundFn).toHaveBeenCalledTimes(1)
-    expect(transaction.refundedAmount).toBe('60')
+    expect(transaction.refundedAmount).toBe('60.0000')
   })
 
   it('releases the reservation when the provider call fails so the amount stays refundable', async () => {
@@ -704,10 +704,10 @@ describe('payment gateway service — cumulative refund ceiling (#13996)', () =>
       .mockResolvedValueOnce({ status: 'refunded', refundedAmount: 100, refundId: 're_retry' })
 
     await expect(service.refundPayment(transaction.id, 60, 'return', scope, 'refund-fails')).rejects.toThrow('provider timeout')
-    expect(transaction.refundedAmount).toBe('0')
+    expect(transaction.refundedAmount).toBe('0.0000')
 
     await service.refundPayment(transaction.id, 100, 'return', scope, 'refund-retry')
-    expect(transaction.refundedAmount).toBe('100')
+    expect(transaction.refundedAmount).toBe('100.0000')
   })
 })
 

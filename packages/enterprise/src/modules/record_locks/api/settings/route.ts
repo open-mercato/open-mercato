@@ -1,11 +1,7 @@
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-<<<<<<< HEAD
-=======
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
-import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
 import {
   recordLockErrorSchema,
   recordLockSettingsResponseSchema,
@@ -36,10 +32,6 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Invalid settings payload', details: parsed.error.issues }, { status: 400 })
   }
 
-<<<<<<< HEAD
-  const settings = await ctxOrResponse.recordLockService.saveSettings(parsed.data)
-  return NextResponse.json({ settings })
-=======
   try {
     await requireTenantWideWriteAccess({
       container: ctxOrResponse.container,
@@ -52,22 +44,8 @@ export async function POST(req: Request) {
     throw err
   }
 
-  const tenantId = ctxOrResponse.auth.tenantId
-  try {
-    const { settings, updatedAt } = await ctxOrResponse.recordLockService.saveSettingsRecord(parsed.data, tenantId, {
-      assertCurrent: (currentUpdatedAt) => enforceCommandOptimisticLock({
-        resourceKind: RECORD_LOCK_SETTINGS_RESOURCE_KIND,
-        resourceId: tenantId,
-        current: currentUpdatedAt,
-        request: req,
-      }),
-    })
-    return NextResponse.json({ settings, updatedAt })
-  } catch (err) {
-    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-    throw err
-  }
->>>>>>> 6129772e7a (fix(auth): require all-organization access for tenant-wide settings writes (#13902) (#14303))
+  const settings = await ctxOrResponse.recordLockService.saveSettings(parsed.data)
+  return NextResponse.json({ settings })
 }
 
 export const openApi: OpenApiRouteDoc = {
