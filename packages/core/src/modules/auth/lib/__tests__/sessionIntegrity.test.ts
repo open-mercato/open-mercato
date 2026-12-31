@@ -185,6 +185,19 @@ describe('isAuthContextValid', () => {
     })).resolves.toMatchObject({ isSuperAdmin: false })
   })
 
+  it.each(['userAcl', 'roleAcl'] as const)('keeps an empty-organization deny-all %s out of the global staff auth context', async (grant) => {
+    mockFindOneByEntity({
+      session: validSession,
+      user: { id: userId, tenantId, organizationId },
+      [grant]: { isSuperAdmin: true, organizationsJson: [] },
+      links: [{ role: { id: adminRoleId, name: 'admin' } }],
+    })
+
+    await expect(resolveCanonicalStaffAuthContext(em, {
+      sub: userId, sid: sessionId, tenantId, orgId: organizationId, roles: [], isSuperAdmin: true,
+    })).resolves.toMatchObject({ isSuperAdmin: false })
+  })
+
   it('rejects an auth context when the user no longer exists', async () => {
     mockFindOneByEntity({ session: validSession, user: null })
 
