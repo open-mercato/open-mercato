@@ -2,7 +2,7 @@
 
 import { describe, it, expect, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
 import { AccessScopeGrant, AccessScopeReportingClosure, AccessScopeReportingLine } from '../data/entities'
 import {
   createRoleDeleteGrantRestoreInterceptor,
@@ -26,8 +26,6 @@ type GrantRow = {
   deletedAt: Date | null
   updatedAt: Date
 }
-
-type LinkRow = { id: string; user: string; role: string }
 
 type GrantFilter = {
   id?: { $in: string[] }
@@ -55,7 +53,7 @@ function matches(row: GrantRow, filter: GrantFilter): boolean {
   return row.deletedAt === null
 }
 
-function createEm(rows: GrantRow[], links: LinkRow[]) {
+function createEm(rows: GrantRow[]) {
   const em = {
     nativeUpdate: jest.fn(async (_entity: unknown, filter: GrantFilter, patch: Partial<GrantRow>) => {
       let count = 0
@@ -66,9 +64,8 @@ function createEm(rows: GrantRow[], links: LinkRow[]) {
       }
       return count
     }),
-    find: jest.fn(async (entity: unknown, filter: GrantFilter & { user?: { $in: string[] } }) => {
+    find: jest.fn(async (entity: unknown, filter: GrantFilter) => {
       if (entity === AccessScopeGrant) return rows.filter((row) => matches(row, filter))
-      if (entity === UserRole) return links.filter((link) => filter.user?.$in.includes(link.user)).map((link) => ({ ...link }))
       return []
     }),
     begin: jest.fn(async () => undefined),
@@ -90,34 +87,35 @@ function assignmentRow(id: string, userId: string, roleId: string, tenantId = 't
 }
 
 describe('pruneOrphanGrants', () => {
-  it('soft-deletes the deleted user grants and role assignment grants whose user no longer holds the role', async () => {
+  it('soft-deletes only the grants of the deleted user', async () => {
     const rows = [
       row('g1', 'user', 'user-1'),
-      assignmentRow('g2', 'user-3', 'role-gone'),
-      assignmentRow('g3', 'user-3', 'role-live'),
-      row('g4', 'user', 'user-2'),
-      assignmentRow('g5', 'user-3', 'role-gone', 'tenant-2'),
-      assignmentRow('g6', 'user-1', 'role-live'),
+      assignmentRow('g2', 'user-1', 'role-live'),
+      row('g3', 'user', 'user-2'),
+      assignmentRow('g4', 'user-1', 'role-live', 'tenant-2'),
     ]
-    const em = createEm(rows, [{ id: 'link-1', user: 'user-3', role: 'role-live' }, { id: 'link-2', user: 'user-1', role: 'role-live' }])
+    const em = createEm(rows)
     const pruned = await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', userId: 'user-1' })
-    expect(pruned).toBe(3)
-    expect(rows.filter((entry) => entry.deletedAt !== null).map((entry) => entry.id)).toEqual(['g1', 'g2', 'g6'])
+    expect(pruned).toBe(2)
+    expect(rows.filter((entry) => entry.deletedAt !== null).map((entry) => entry.id)).toEqual(['g1', 'g2'])
   })
 
-  it('keeps a role assignment grant when the user role link is deleted and recreated with a new id (undo of a user update)', async () => {
-    const rows = [assignmentRow('g1', 'user-1', 'role-1')]
-    const links: LinkRow[] = [{ id: 'link-original', user: 'user-1', role: 'role-1' }]
-    links.splice(0, 1, { id: 'link-recreated', user: 'user-1', role: 'role-1' })
-    const em = createEm(rows, links)
-    const pruned = await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', roleId: 'role-other' })
+  it.each([
+    ['user', { userId: 'user-deleted' }],
+    ['role', { roleId: 'role-deleted' }],
+  ])('keeps the limit of a role removed from another user when a %s is deleted, so an undo returns the role with it', async (_kind, deleted) => {
+    const rows = [assignmentRow('g1', 'user-3', 'role-removed')]
+    const execute = jest.fn(async () => [{ id: 'g1' }])
+    const em = { ...createEm(rows), getConnection: () => ({ execute }) }
+    const pruned = await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', ...deleted })
     expect(pruned).toBe(0)
     expect(rows[0].deletedAt).toBeNull()
+    expect(execute).not.toHaveBeenCalled()
   })
 
   it('soft-deletes role grants and role assignment grants of the deleted role', async () => {
     const rows = [row('g1', 'role', 'role-1'), row('g2', 'role', 'role-2'), assignmentRow('g3', 'user-1', 'role-1')]
-    const em = createEm(rows, [{ id: 'link-1', user: 'user-1', role: 'role-1' }])
+    const em = createEm(rows)
     await pruneOrphanGrants(em as unknown as EntityManager, { tenantId: 'tenant-1', roleId: 'role-1' })
     expect(rows.map((entry) => entry.deletedAt !== null)).toEqual([true, false, true])
   })
@@ -131,7 +129,7 @@ describe('orphan grant subscribers', () => {
 
   it('prunes grants and invalidates the tenant access scope cache', async () => {
     const rows = [row('g1', 'user', 'user-1')]
-    const em = createEm(rows, [])
+    const em = createEm(rows)
     const rbacService = {
       invalidateAccessScopeCache: jest.fn(async () => undefined),
       invalidateUserCache: jest.fn(async () => undefined),
@@ -145,7 +143,7 @@ describe('orphan grant subscribers', () => {
   })
 
   it('does nothing without a subject id', async () => {
-    const em = createEm([], [])
+    const em = createEm([])
     const resolve = ((name: string) => (name === 'em' ? em : undefined)) as <T = unknown>(name: string) => T
     expect(await handleSubjectDeleted('role', { tenantId: 'tenant-1' }, { resolve })).toBe(0)
     expect(em.nativeUpdate).not.toHaveBeenCalled()
@@ -153,7 +151,7 @@ describe('orphan grant subscribers', () => {
 
   it('M10: skips pruning when the deleted role is already live again and restores role grants on auth.roles.delete undo', async () => {
     const rows = [row('g1', 'role', 'role-1'), assignmentRow('g2', 'user-1', 'role-1')]
-    const baseEm = createEm(rows, [{ id: 'l1', user: 'user-1', role: 'role-1' }])
+    const baseEm = createEm(rows)
     const em = {
       ...baseEm,
       findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => {
@@ -194,10 +192,29 @@ describe('orphan grant subscribers', () => {
     expect(rows.every((entry) => entry.deletedAt === null)).toBe(true)
   })
 
+  it.each([
+    ['user', createUserDeleteGrantRestoreInterceptor, USER_DELETE_GRANT_IDS_LOG_KEY, 'user-1', 'auth.users.delete'],
+    ['role', createRoleDeleteGrantRestoreInterceptor, ROLE_DELETE_GRANT_IDS_LOG_KEY, 'role-1', 'auth.roles.delete'],
+  ] as const)('restores the grants before the undo of a %s deletion and blocks the undo when that fails', async (_kind, createInterceptor, logKey, subjectId, commandId) => {
+    const rows = [assignmentRow('g1', 'user-1', 'role-1'), assignmentRow('g2', 'user-1', 'role-1')]
+    rows.forEach((entry) => { entry.deletedAt = new Date() })
+    const em = createEm(rows)
+    const container = { resolve: (name: string) => (name === 'em' ? em : undefined) }
+    const undoContext = { input: { id: subjectId }, logEntry: { resourceId: subjectId, tenantId: 'tenant-1', contextJson: { [logKey]: ['g1'] } } } as never
+    const context = { commandId, container, auth: { sub: 'admin-1', tenantId: 'tenant-1' } } as never
+    const interceptor = createInterceptor()
+
+    em.nativeUpdate.mockRejectedValueOnce(new Error('database unavailable'))
+    await expect(interceptor.beforeUndo!(undoContext, context)).rejects.toThrow('database unavailable')
+
+    await interceptor.beforeUndo!(undoContext, context)
+    expect(rows.map((entry) => entry.deletedAt === null)).toEqual([true, false])
+  })
+
   it('M11 & M12: skips reporting-line prune for live restored users and resolves cross-tenant user delete target/tenant', async () => {
     const reportingLines = [{ id: 'rl-1', tenantId: 'tenant-1', userId: 'user-1', managerUserId: 'mgr-1', deletedAt: null }]
     const em = {
-      ...createEm([], []),
+      ...createEm([]),
       find: jest.fn(async (entity: unknown) => (entity === AccessScopeReportingLine ? reportingLines : [])),
       findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => {
         if (entity === User && filter.id === 'user-1') return { id: 'user-1', tenantId: 'tenant-target' }
@@ -211,7 +228,7 @@ describe('orphan grant subscribers', () => {
 
     const userGrants = [row('g-target', 'user', 'user-1', 'tenant-target')]
     const crossEm = {
-      ...createEm(userGrants, []),
+      ...createEm(userGrants),
       findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => (
         entity === User && filter.id === 'user-1' ? { id: 'user-1', tenantId: 'tenant-target' } : null
       )),
@@ -249,7 +266,7 @@ describe('orphan grant subscribers', () => {
       invalidateTenantCache: jest.fn(async () => undefined),
     }
     const em = {
-      ...createEm([], []),
+      ...createEm([]),
       execute: jest.fn(async () => []),
       findOne: jest.fn(async (entity: unknown, filter: { id?: string }) => {
         if (entity === User && filter.id === 'mgr-1') return { id: 'mgr-1', tenantId: 'tenant-1' }

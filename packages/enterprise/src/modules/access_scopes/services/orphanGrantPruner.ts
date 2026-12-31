@@ -7,7 +7,7 @@ import type {
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { tryResolve, type SoftResolver } from '@open-mercato/shared/lib/di/tryResolve'
-import { Role, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { Role, User } from '@open-mercato/core/modules/auth/data/entities'
 import { AccessScopeGrant, AccessScopeReportingLine } from '../data/entities'
 import { invalidateHierarchyCrudCaches } from '../lib/crudCacheResources'
 import { invalidateGrantCaches } from './grantAdministration'
@@ -22,8 +22,6 @@ export const USER_DELETE_GRANT_IDS_LOG_KEY = 'accessScopeUserGrantIds'
 export const USER_DELETE_REPORTING_LINE_IDS_LOG_KEY = 'accessScopeUserReportingLineIds'
 export const ROLE_DELETE_GRANT_IDS_LOG_KEY = 'accessScopeRoleGrantIds'
 
-const ORPHAN_IN_CHUNK_SIZE = 500
-
 export type OrphanGrantPruneInput = {
   tenantId: string | null
   userId?: string | null
@@ -34,19 +32,11 @@ async function softDelete(em: EntityManager, filter: FilterQuery<AccessScopeGran
   return em.nativeUpdate(AccessScopeGrant, filter, { deletedAt: now, updatedAt: now })
 }
 
-function readRelationId(value: unknown): string | null {
-  if (typeof value === 'string') return value
-  if (value && typeof value === 'object') {
-    const id = (value as { id?: unknown }).id
-    return typeof id === 'string' ? id : null
-  }
-  return null
-}
-
-function pairKey(userId: string, roleId: string): string {
-  return `${userId}:${roleId}`
-}
-
+/**
+ * Soft-deletes the grants of a deleted user or role only. A `role_assignment` grant whose user no longer
+ * holds the role is kept: it confers nothing while the link is gone, and the limit must apply again when
+ * the role comes back (undo of a user update, or the role assigned again).
+ */
 export async function pruneOrphanGrants(em: EntityManager, input: OrphanGrantPruneInput): Promise<number> {
   const now = new Date()
   const tenantFilter = input.tenantId ? { tenantId: input.tenantId } : {}
@@ -72,66 +62,6 @@ export async function pruneOrphanGrants(em: EntityManager, input: OrphanGrantPru
       pruned += await softDelete(em, { ...tenantFilter, subjectKind: 'role', subjectId: input.roleId, deletedAt: null }, now)
       pruned += await softDelete(em, { ...tenantFilter, subjectKind: 'role_assignment', roleId: input.roleId, deletedAt: null }, now)
     }
-  }
-  if (!input.tenantId) return pruned
-  if (typeof em.getConnection === 'function') {
-    const updated = await em.getConnection().execute<Array<{ id: string }>>(
-      `update "access_scope_grants" as g
-       set "deleted_at" = ?, "updated_at" = ?
-       where g."tenant_id" = ?
-         and g."subject_kind" = 'role_assignment'
-         and g."deleted_at" is null
-         and (
-           g."role_id" is null
-           or not exists (
-             select 1
-             from "user_roles" ur
-             inner join "roles" r on r."id" = ur."role_id"
-             where ur."user_id" = g."subject_id"
-               and ur."role_id" = g."role_id"
-               and ur."deleted_at" is null
-               and r."tenant_id" = g."tenant_id"
-               and r."deleted_at" is null
-           )
-         )
-       returning g."id"`,
-      [now, now, input.tenantId],
-    )
-    pruned += Array.isArray(updated) ? updated.length : 0
-    return pruned
-  }
-  const assignmentGrants = await em.find(
-    AccessScopeGrant,
-    { tenantId: input.tenantId, subjectKind: 'role_assignment', deletedAt: null },
-    { fields: ['id', 'subjectId', 'roleId'] },
-  )
-  if (!assignmentGrants.length) return pruned
-  const userIds = Array.from(new Set(assignmentGrants.map((grant) => grant.subjectId)))
-  const live = new Set<string>()
-  for (let offset = 0; offset < userIds.length; offset += ORPHAN_IN_CHUNK_SIZE) {
-    const chunk = userIds.slice(offset, offset + ORPHAN_IN_CHUNK_SIZE)
-    const liveLinks = await em.find(
-      UserRole,
-      { user: { $in: chunk }, deletedAt: null, role: { tenantId: input.tenantId, deletedAt: null } } as FilterQuery<UserRole>,
-      { fields: ['id', 'user', 'role'] },
-    )
-    for (const link of liveLinks) {
-      const userId = readRelationId(link.user)
-      const roleId = readRelationId(link.role)
-      if (userId && roleId) live.add(pairKey(userId, roleId))
-    }
-  }
-  const orphanIds = assignmentGrants
-    .filter((grant) => !grant.roleId || !live.has(pairKey(grant.subjectId, grant.roleId)))
-    .map((grant) => grant.id)
-  if (!orphanIds.length) return pruned
-  for (let offset = 0; offset < orphanIds.length; offset += ORPHAN_IN_CHUNK_SIZE) {
-    const chunk = orphanIds.slice(offset, offset + ORPHAN_IN_CHUNK_SIZE)
-    pruned += await softDelete(
-      em,
-      { tenantId: input.tenantId, subjectKind: 'role_assignment', id: { $in: chunk }, deletedAt: null },
-      now,
-    )
   }
   return pruned
 }
@@ -291,6 +221,40 @@ function readStringArray(value: unknown): string[] {
   return Array.from(new Set(value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)))
 }
 
+/**
+ * Restores the grants recorded when a user or role was deleted. Runs before the undo, so a failed restore
+ * blocks it instead of returning the subject without its limits (grants of a subject that is still deleted
+ * confer nothing), and again after it, in case the deletion event pruned them in between.
+ */
+async function restoreLoggedGrants(
+  kind: 'user' | 'role',
+  undoContext: CommandInterceptorUndoContext,
+  context: CommandInterceptorContext,
+): Promise<void> {
+  const logContext = readRecord(readRecord(undoContext.logEntry)?.contextJson)
+  const grantIds = readStringArray(logContext?.[kind === 'user' ? USER_DELETE_GRANT_IDS_LOG_KEY : ROLE_DELETE_GRANT_IDS_LOG_KEY])
+  if (grantIds.length === 0) return
+  const subjectId = readDeleteTargetId(undoContext.input, undoContext.logEntry)
+  const tenantId = readUndoTenantId(context, undoContext.logEntry)
+  if (!subjectId || !tenantId) return
+  const baseEm = tryResolve<EntityManager>(context.container, 'em')
+  if (!baseEm) return
+  const subjectFilter = kind === 'user'
+    ? { subjectKind: { $in: ['user', 'role_assignment'] }, subjectId }
+    : {
+      $or: [
+        { subjectKind: 'role', subjectId },
+        { subjectKind: 'role_assignment', roleId: subjectId },
+      ],
+    }
+  const restored = await baseEm.fork().nativeUpdate(
+    AccessScopeGrant,
+    { tenantId, id: { $in: grantIds }, deletedAt: { $ne: null }, ...subjectFilter } as FilterQuery<AccessScopeGrant>,
+    { deletedAt: null, updatedAt: new Date() },
+  )
+  if (restored > 0) await invalidateGrantCaches(context.container, { tenantId, userId: kind === 'user' ? subjectId : null })
+}
+
 async function restoreUserReportingLines(
   em: EntityManager,
   input: { tenantId: string; userId: string; reportingLineIds: readonly string[] },
@@ -396,44 +360,28 @@ export function createUserDeleteGrantRestoreInterceptor(): CommandInterceptor {
         },
       }
     },
+    async beforeUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
+      await restoreLoggedGrants('user', undoContext, context)
+    },
     async afterUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
+      await restoreLoggedGrants('user', undoContext, context)
       const log = readRecord(undoContext.logEntry)
       const logContext = readRecord(log?.contextJson)
-      const grantIds = readStringArray(logContext?.[USER_DELETE_GRANT_IDS_LOG_KEY])
       const reportingLineIds = readStringArray(logContext?.[USER_DELETE_REPORTING_LINE_IDS_LOG_KEY])
-      if (grantIds.length === 0 && reportingLineIds.length === 0) return
+      if (reportingLineIds.length === 0) return
       const userId = readDeleteTargetId(undoContext.input, undoContext.logEntry)
       const tenantId = readUndoTenantId(context, undoContext.logEntry)
       if (!userId || !tenantId) return
       const baseEm = tryResolve<EntityManager>(context.container, 'em')
       if (!baseEm) return
       const em = baseEm.fork()
-      if (grantIds.length > 0) {
-        const restored = await em.nativeUpdate(
-          AccessScopeGrant,
-          {
-            tenantId,
-            id: { $in: grantIds },
-            subjectKind: { $in: ['user', 'role_assignment'] },
-            subjectId: userId,
-            deletedAt: { $ne: null },
-          } as FilterQuery<AccessScopeGrant>,
-          { deletedAt: null, updatedAt: new Date() },
-        )
-        if (restored > 0) {
-          await invalidateGrantCaches(context.container, { tenantId, userId })
-        }
+      const reporting = await restoreUserReportingLines(em, { tenantId, userId, reportingLineIds }, resolveReportingConfig(context.container))
+      if (reporting.restored === 0) return
+      const usersToInvalidate = new Set([userId, ...reporting.affectedAncestorIds])
+      for (const targetUserId of usersToInvalidate) {
+        await invalidateGrantCaches(context.container, { tenantId, userId: targetUserId })
       }
-      if (reportingLineIds.length > 0) {
-        const reporting = await restoreUserReportingLines(em, { tenantId, userId, reportingLineIds }, resolveReportingConfig(context.container))
-        if (reporting.restored > 0) {
-          const usersToInvalidate = new Set([userId, ...reporting.affectedAncestorIds])
-          for (const targetUserId of usersToInvalidate) {
-            await invalidateGrantCaches(context.container, { tenantId, userId: targetUserId })
-          }
-          await invalidateHierarchyCrudCaches(context.container, tenantId)
-        }
-      }
+      await invalidateHierarchyCrudCaches(context.container, tenantId)
     },
   }
 }
@@ -479,33 +427,11 @@ export function createRoleDeleteGrantRestoreInterceptor(): CommandInterceptor {
         },
       }
     },
+    async beforeUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
+      await restoreLoggedGrants('role', undoContext, context)
+    },
     async afterUndo(undoContext: CommandInterceptorUndoContext, context: CommandInterceptorContext) {
-      const log = readRecord(undoContext.logEntry)
-      const logContext = readRecord(log?.contextJson)
-      const grantIds = readStringArray(logContext?.[ROLE_DELETE_GRANT_IDS_LOG_KEY])
-      if (grantIds.length === 0) return
-      const roleId = readDeleteTargetId(undoContext.input, undoContext.logEntry)
-      const tenantId = readUndoTenantId(context, undoContext.logEntry)
-      if (!roleId || !tenantId) return
-      const baseEm = tryResolve<EntityManager>(context.container, 'em')
-      if (!baseEm) return
-      const em = baseEm.fork()
-      const restored = await em.nativeUpdate(
-        AccessScopeGrant,
-        {
-          tenantId,
-          id: { $in: grantIds },
-          deletedAt: { $ne: null },
-          $or: [
-            { subjectKind: 'role', subjectId: roleId },
-            { subjectKind: 'role_assignment', roleId },
-          ],
-        } as FilterQuery<AccessScopeGrant>,
-        { deletedAt: null, updatedAt: new Date() },
-      )
-      if (restored > 0) {
-        await invalidateGrantCaches(context.container, { tenantId, userId: null })
-      }
+      await restoreLoggedGrants('role', undoContext, context)
     },
   }
 }
