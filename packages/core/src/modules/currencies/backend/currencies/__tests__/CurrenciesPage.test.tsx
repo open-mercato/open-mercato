@@ -22,8 +22,11 @@ const mockTranslate = (key: string, fallbackOrParams?: string | Record<string, u
     base,
   )
 }
-const mockRunMutation = jest.fn(({ operation }: { operation: () => unknown }) => operation())
+const mockRunMutation = jest.fn(({ operation }: { operation: () => unknown; isCurrent?: () => boolean }) => operation())
 const mockRetryLastMutation = jest.fn()
+const mockConfirm = jest.fn(() => new Promise<boolean>((resolve) => {
+  setTimeout(() => resolve(true), 0)
+}))
 
 jest.mock('@open-mercato/ui/backend/BackendChromeProvider', () => ({
   useBackendChromePolicy: () => ({ state: mockPolicyState, features: mockFeatures }),
@@ -150,9 +153,7 @@ jest.mock('@open-mercato/shared/lib/frontend/useOrganizationScope', () => ({
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
   useConfirmDialog: () => ({
-    confirm: jest.fn(() => new Promise<boolean>((resolve) => {
-      setTimeout(() => resolve(true), 0)
-    })),
+    confirm: (...args: unknown[]) => mockConfirm(...args),
     ConfirmDialogElement: null,
   }),
 }))
@@ -193,6 +194,9 @@ describe('CurrenciesPage', () => {
     jest.clearAllMocks()
     mockPolicyState = 'ready'
     mockFeatures = ['currencies.manage']
+    mockConfirm.mockImplementation(() => new Promise<boolean>((resolve) => {
+      setTimeout(() => resolve(true), 0)
+    }))
     recordedApiCalls = []
     scopedHeaderStack = {}
     ;(apiCall as jest.Mock).mockImplementation((url: string, init?: Record<string, unknown>) => {
@@ -421,6 +425,59 @@ describe('CurrenciesPage', () => {
       await Promise.allSettled(mockRunMutation.mock.results.map((entry) => entry.value))
       await Promise.resolve()
     })
+    expect(flash).not.toHaveBeenCalled()
+  })
+
+  it('aborts delete before mutating if manage permission is revoked while confirmation is pending (#15025)', async () => {
+    let resolveConfirm!: (value: boolean) => void
+    mockConfirm.mockImplementationOnce(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve }))
+
+    const { rerender } = render(<CurrenciesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1))
+
+    mockFeatures = ['currencies.view']
+    rerender(<CurrenciesPage />)
+
+    await act(async () => {
+      resolveConfirm(true)
+      await Promise.resolve()
+    })
+
+    expect(mockRunMutation).not.toHaveBeenCalled()
+    expect(apiCall).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidates isCurrent and suppresses stale flash when unmounted mid-delete (#15025)', async () => {
+    let resolveDelete!: (value: unknown) => void
+    ;(apiCall as jest.Mock).mockImplementation((url: string, init?: Record<string, unknown>) => {
+      if (init?.method === 'DELETE') {
+        return new Promise((resolve) => { resolveDelete = resolve })
+      }
+      return Promise.resolve(LIST_RESULT)
+    })
+
+    const { unmount } = render(<CurrenciesPage />)
+    await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('row-action-delete'))
+    await waitFor(() => expect(mockRunMutation).toHaveBeenCalledTimes(1))
+
+    const isCurrent = mockRunMutation.mock.calls[0]?.[0]?.isCurrent as (() => boolean) | undefined
+    expect(isCurrent?.()).toBe(true)
+
+    unmount()
+    expect(isCurrent?.()).toBe(false)
+
+    await act(async () => {
+      resolveDelete({ ok: false, status: 500, result: null })
+      await Promise.allSettled(mockRunMutation.mock.results.map((entry) => entry.value))
+      await Promise.resolve()
+    })
+
+    expect(surfaceRecordConflict).not.toHaveBeenCalled()
     expect(flash).not.toHaveBeenCalled()
   })
 })

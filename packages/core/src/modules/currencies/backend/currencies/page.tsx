@@ -23,6 +23,8 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useIsomorphicLayoutEffect } from '@open-mercato/ui/hooks/useIsomorphicLayoutEffect'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
 import { surfaceForbiddenMutationError } from '../../lib/mutationErrors'
@@ -66,8 +68,15 @@ export default function CurrenciesPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
+  const mountedRef = React.useRef(true)
   const scopeVersionRef = React.useRef(scopeVersion)
-  React.useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useIsomorphicLayoutEffect(() => {
     canManageRef.current = canManage
     scopeVersionRef.current = scopeVersion
   }, [canManage, scopeVersion])
@@ -131,9 +140,15 @@ export default function CurrenciesPage() {
 
   const handleSetBase = React.useCallback(
     async (row: CurrencyRow) => {
-      if (!canManageRef.current) return
+      if (!mountedRef.current || !canManageRef.current) return
       const requestScopeVersion = scopeVersion
-      const isCurrent = () => canManageRef.current && scopeVersionRef.current === requestScopeVersion
+      const requestLiveScopeVersion = getCurrentOrganizationScopeVersion()
+      const isCurrent = () => (
+        mountedRef.current
+        && canManageRef.current
+        && scopeVersionRef.current === requestScopeVersion
+        && getCurrentOrganizationScopeVersion() === requestLiveScopeVersion
+      )
       try {
         await runMutation({
           isCurrent,
@@ -178,9 +193,15 @@ export default function CurrenciesPage() {
 
   const handleDelete = React.useCallback(
     async (row: CurrencyRow) => {
-      if (!canManageRef.current) return
+      if (!mountedRef.current || !canManageRef.current) return
       const requestScopeVersion = scopeVersion
-      const isCurrent = () => canManageRef.current && scopeVersionRef.current === requestScopeVersion
+      const requestLiveScopeVersion = getCurrentOrganizationScopeVersion()
+      const isCurrent = () => (
+        mountedRef.current
+        && canManageRef.current
+        && scopeVersionRef.current === requestScopeVersion
+        && getCurrentOrganizationScopeVersion() === requestLiveScopeVersion
+      )
       const confirmed = await confirmDialog({
         title: t('currencies.list.confirmDelete', { code: row.code }),
         variant: 'destructive',
