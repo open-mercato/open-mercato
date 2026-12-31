@@ -9,7 +9,8 @@ import { createMessagesPrivacyHandler, createMessagesPrivacyService } from './li
 export function register(container: AppContainer) {
   container.register({
     [EXTERNAL_EMAIL_BUDGET_SERVICE]: asScopedService<ExternalEmailBudgetService>((scope) => ({
-      reserve: (recipientScope, recipients) => checkExternalEmailBudget(scope, recipientScope, recipients),
+      reserve: (recipientScope, recipients, options) =>
+        checkExternalEmailBudget(scope, recipientScope, recipients, options),
     })),
     'actionLogRedactionProvider.messages': asScopedService(createMessageAuditRedactionProvider),
     messagesPrivacyHandler: asScopedService((scope) =>

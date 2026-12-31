@@ -3,12 +3,17 @@ import { test } from './helpers/recurringStatusFixtures'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import {
   expectOperation,
   redoOk,
   skipIfUndoTestsDisabled,
   undoOk,
 } from '@open-mercato/core/helpers/integration/undoHarness'
+
+export const integrationMeta = {
+  dependsOnModules: ['messages', 'configs'],
+}
 
 /**
  * TC-SALES-053 — recurring order state integrity (spec 2026-10-21-sales-recurring-orders, R7/R10).
@@ -138,6 +143,7 @@ async function sendWhileAnotherWriterCommits(
 }
 
 test.describe('TC-SALES-053 recurring order state integrity', () => {
+  useRaisedExternalEmailBudget()
   test('refuses a stopped order carrying a new recurrence on create and update', async ({ request, recurringOrderStatuses }) => {
     const token = await getAuthToken(request, 'admin')
     const { id: onHold } = await recurringOrderStatuses.ensure('on_hold')

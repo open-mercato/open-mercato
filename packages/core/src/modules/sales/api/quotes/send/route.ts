@@ -5,6 +5,15 @@ import { normalizeQuoteValidityDays } from '../../../lib/quoteValidity'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
+import {
+  EXTERNAL_EMAIL_BUDGET_SERVICE,
+  type ExternalEmailBudgetService,
+} from '@open-mercato/core/helpers/email/externalEmailBudget'
+import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/helpers'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
@@ -34,12 +43,54 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('sales')
+const budgetSubjectSchema = z.string().uuid()
 
-function reportQuoteSendError(error: unknown, code: 'sales.quote_email_failed' | 'sales.quote_send_failed'): void {
+function reportQuoteSendError(error: unknown, code: 'sales.quote_email_failed' | 'sales.quote_send_failed' | 'sales.quote_email_budget_failed'): void {
   try {
     getTelemetryRuntime()?.reportError(error, { module: 'sales', code })
   } catch (reportFailure) {
     logger.warn('sales.quotes.send.reportFailed', { err: reportFailure })
+  }
+}
+
+async function reserveQuoteExternalEmailBudget(
+  container: CommandRuntimeContext['container'],
+  auth: CommandRuntimeContext['auth'],
+  tenantId: string,
+  recipients: readonly string[],
+): Promise<Response | null> {
+  const rawSubject = auth?.isApiKey ? (auth.userId ?? auth.keyId) : auth?.sub
+  const parsedSubject = budgetSubjectSchema.safeParse(rawSubject)
+  if (!parsedSubject.success) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+      { status: 503 },
+    )
+  }
+
+  try {
+    const budget = tryResolve<ExternalEmailBudgetService>(container, EXTERNAL_EMAIL_BUDGET_SERVICE)
+    if (!budget) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+        { status: 503 },
+      )
+    }
+    return await budget.reserve(
+      { tenantId, userId: parsedSubject.data },
+      recipients,
+      { windowCost: recipients.length },
+    )
+  } catch (err) {
+    logger.error('sales.quotes.send external email budget check failed', { err, tenantId })
+    reportQuoteSendError(err, 'sales.quote_email_budget_failed')
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+      { status: 503 },
+    )
   }
 }
 
@@ -274,49 +325,135 @@ export async function POST(req: Request) {
     }
 
     const rawAcceptanceToken = crypto.randomUUID()
+    const reservedRecipients = new Set<string>()
+    let budgetReserved = false
+
+    // Reserve the external email budget OUTSIDE the row-lock transaction so the
+    // advisory-lock transaction never nests inside an outer DB transaction.
+    if ((initialQuote.status ?? null) !== 'canceled') {
+      const initialEmail = resolveQuoteEmail(initialQuote)
+      if (initialEmail) {
+        const initialRecurrence = await loadQuoteRecurrenceSnapshot(em, initialQuote)
+        if (initialRecurrence) {
+          const initialLineCount = await em.count(SalesQuoteLine, {
+            quote: initialQuote.id,
+            tenantId: initialQuote.tenantId,
+            organizationId: initialQuote.organizationId,
+            deletedAt: null,
+          })
+          await assertRecurringQuoteConvertible(initialRecurrence, initialLineCount)
+        }
+        const initialRecipients = [initialEmail, ...resolveCcRecipients(input.cc, initialEmail)]
+        const budgetResponse = await reserveQuoteExternalEmailBudget(
+          ctx.container,
+          ctx.auth,
+          initialQuote.tenantId,
+          initialRecipients,
+        )
+        if (budgetResponse) {
+          return budgetResponse
+        }
+        budgetReserved = true
+        for (const recipient of initialRecipients) {
+          reservedRecipients.add(recipient.trim().toLowerCase())
+        }
+      }
+    }
 
     // Persist send state before delivering a link to the recipients of the committed quote.
-    const { quote, email, cc, recurrence, validUntil } = await em.transactional(async (tx) => {
-      const scope = { tenantId: initialQuote.tenantId, organizationId: initialQuote.organizationId }
-      if (!(await lockSalesDocumentRow(tx, 'sales_quotes', initialQuote.id, scope))) {
-        throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
-      }
-      const quote = await findOneWithDecryption(tx, SalesQuote, {
-        id: initialQuote.id, ...scope, deletedAt: null,
-      }, { refresh: true }, scope)
-      if (!quote) {
-        throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
-      }
-      if ((quote.status ?? null) === 'canceled') {
-        throw new CrudHttpError(400, { error: translate('sales.quotes.send.canceled', 'Canceled quotes cannot be sent.') })
-      }
-      const email = resolveQuoteEmail(quote)
-      if (!email) {
-        throw new CrudHttpError(400, { error: translate('sales.quotes.send.missingEmail', 'Customer email is required to send a quote.') })
-      }
-      const cc = resolveCcRecipients(input.cc, email)
-      const now = new Date()
-      const validUntil = new Date(now)
-      validUntil.setUTCDate(validUntil.getUTCDate() + input.validForDays)
-      const recurrence = await loadQuoteRecurrenceSnapshot(tx, quote)
-      if (recurrence) {
-        const lineCount = await tx.count(SalesQuoteLine, { quote: quote.id, ...scope, deletedAt: null })
-        await assertRecurringQuoteConvertible(recurrence, lineCount)
-      }
-      quote.validUntil = validUntil
-      quote.acceptanceToken = hashAuthToken(rawAcceptanceToken)
-      quote.sentAt = now
-      quote.status = 'sent'
-      quote.statusEntryId = await resolveStatusEntryIdByValue(tx, {
-        tenantId: quote.tenantId,
-        organizationId: quote.organizationId,
-        value: 'sent',
+    let committed: {
+      quote: SalesQuote
+      email: string
+      cc: string[]
+      recurrence: Awaited<ReturnType<typeof loadQuoteRecurrenceSnapshot>>
+      validUntil: Date
+    } | null = null
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const outcome = await em.transactional(async (tx) => {
+        const scope = { tenantId: initialQuote.tenantId, organizationId: initialQuote.organizationId }
+        if (!(await lockSalesDocumentRow(tx, 'sales_quotes', initialQuote.id, scope))) {
+          throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
+        }
+        const quote = await findOneWithDecryption(tx, SalesQuote, {
+          id: initialQuote.id, ...scope, deletedAt: null,
+        }, { refresh: true }, scope)
+        if (!quote) {
+          throw notFound(translate('sales.documents.detail.error', 'Document not found or inaccessible.'))
+        }
+        if ((quote.status ?? null) === 'canceled') {
+          throw new CrudHttpError(400, { error: translate('sales.quotes.send.canceled', 'Canceled quotes cannot be sent.') })
+        }
+        const email = resolveQuoteEmail(quote)
+        if (!email) {
+          throw new CrudHttpError(400, { error: translate('sales.quotes.send.missingEmail', 'Customer email is required to send a quote.') })
+        }
+        const cc = resolveCcRecipients(input.cc, email)
+        const now = new Date()
+        const validUntil = new Date(now)
+        validUntil.setUTCDate(validUntil.getUTCDate() + input.validForDays)
+        const recurrence = await loadQuoteRecurrenceSnapshot(tx, quote)
+        if (recurrence) {
+          const lineCount = await tx.count(SalesQuoteLine, { quote: quote.id, ...scope, deletedAt: null })
+          await assertRecurringQuoteConvertible(recurrence, lineCount)
+        }
+        const lockedRecipients = [email, ...cc]
+        const unreservedRecipients = lockedRecipients.filter(
+          (recipient) => !reservedRecipients.has(recipient.trim().toLowerCase()),
+        )
+        if (!budgetReserved || unreservedRecipients.length > 0) {
+          return {
+            kind: 'needsBudget' as const,
+            tenantId: quote.tenantId,
+            recipients: unreservedRecipients.length > 0 ? unreservedRecipients : lockedRecipients,
+          }
+        }
+        quote.validUntil = validUntil
+        quote.acceptanceToken = hashAuthToken(rawAcceptanceToken)
+        quote.sentAt = now
+        quote.status = 'sent'
+        quote.statusEntryId = await resolveStatusEntryIdByValue(tx, {
+          tenantId: quote.tenantId,
+          organizationId: quote.organizationId,
+          value: 'sent',
+        })
+        quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
+        quote.updatedAt = now
+        tx.persist(quote)
+        return { kind: 'committed' as const, quote, email, cc, recurrence, validUntil }
       })
-      quote.metadata = { ...(normalizeRecord(quote.metadata) ?? {}), recipients: { cc } }
-      quote.updatedAt = now
-      tx.persist(quote)
-      return { quote, email, cc, recurrence, validUntil }
-    })
+
+      if (outcome.kind === 'committed') {
+        committed = outcome
+        break
+      }
+
+      if (attempt + 1 >= 2) {
+        break
+      }
+
+      const budgetResponse = await reserveQuoteExternalEmailBudget(
+        ctx.container,
+        ctx.auth,
+        outcome.tenantId,
+        outcome.recipients,
+      )
+      if (budgetResponse) {
+        return budgetResponse
+      }
+      budgetReserved = true
+      for (const recipient of outcome.recipients) {
+        reservedRecipients.add(recipient.trim().toLowerCase())
+      }
+    }
+
+    if (!committed) {
+      throw new CrudHttpError(409, {
+        error: translate('sales.quotes.send.failed', 'Failed to send quote.'),
+        code: 'quote_recipients_changed',
+      })
+    }
+    const { quote, email, cc, recurrence, validUntil } = committed
 
     // Started alongside delivery instead of ahead of it: the primary e-mail never waits on
     // the cache backend, and a failed delivery still leaves the list flush under way.
@@ -426,6 +563,8 @@ export const openApi: OpenApiRouteDoc = {
           schema: recurringQuoteConversionErrorSchema,
         },
         { status: 423, description: 'Record locked', schema: z.object({ error: z.string(), code: z.string().optional() }) },
+        { status: 429, description: 'External email budget exhausted', schema: z.object({ error: z.string() }) },
+        { status: 503, description: 'External email budget unavailable', schema: z.object({ error: z.string() }) },
       ],
     },
   },
