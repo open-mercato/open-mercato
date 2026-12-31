@@ -39,7 +39,7 @@ Stored value, always normalized:
 - `args` only with `strict`. Exactly one of `output` or `error`.
 - `required`: the case fails if the mock is never used.
 - The case-level `match` shorthand stays valid in files and is resolved into each mock on save.
-- An empty `tools` list is saved as `null`.
+- An empty `tools` list is rejected (use `null` for no mocks).
 - Limit: 256 KB per case. All approved cases share one 5 MB snapshot limit.
 
 A JSON column fits because mocks are always read and written together with their case. A separate table would add joins and a second lock, with no query that needs it.
@@ -83,8 +83,8 @@ One effect of keeping mocks: a file cannot remove them (use the editor).
 |---|---|
 | Create case | Optional `mocks` |
 | Update case | Optional `mocks`: missing = no change, `null` = remove |
-| Case detail | Returns `mocks` and `mockCount` |
-| Case list | Returns `mockCount` only |
+| Case detail | Returns `mocks` and `mock_count` |
+| Case list | Returns `mock_count` only |
 | Import | Saves mocks; adds the warning code `mocks_kept` with `caseKeys`, in the existing `warnings` list |
 | `/eval-cases/export` | Optional `mocks` per case |
 

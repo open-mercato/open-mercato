@@ -1,6 +1,6 @@
 # Eval Case Mocks Persistence
 
-> **Status:** Draft · **Created:** 2026-12-31 · **Module:** `agent_orchestrator` (enterprise)
+> **Status:** Ready to implement · **Created:** 2026-12-31 · **Module:** `agent_orchestrator` (enterprise)
 > **Extends:** [`2026-11-17-eval-case-tool-mocks.md`](./2026-11-17-eval-case-tool-mocks.md) (A-4). It owns mock semantics, matching and the usage report. This spec replaces only its "file and CLI only" storage decision.
 > **Mockup:** [`.ai/prototypes/eval-case-mocks/`](../../../prototypes/eval-case-mocks/index.html)
 > **Paths:** `AO/` = `packages/enterprise/src/modules/agent_orchestrator/`. Verified against `main` at `524f05d14c5`.
@@ -83,7 +83,7 @@ Import ─ evalSets.import ──────┘                                
 
 New browser-safe file `AO/lib/eval/caseMocks.ts`:
 
-- Move `evalSetFileToolMockSchema`, `evalSetFileCaseMocksSchema`, the JSON value schema they use, `normalizeCaseMocks`, the related types and `EVAL_CASE_MAX_TOOL_MOCKS` (100) here. `evalSetFile.ts` and `toolMocks.ts` import them from it.
+- Move `evalSetFileToolMockSchema`, `evalSetFileCaseMocksSchema`, the JSON value schema they use, `normalizeCaseMocks`, the related types and `EVAL_CASE_MAX_TOOL_MOCKS` (100) here. `evalSetFile.ts` and `toolMocks.ts` import and re-export them from it so existing import paths keep working.
 - Add `EVAL_CASE_MOCKS_MAX_BYTES = 262144` (256 KB).
 - Move `canonicalJson` and its canonicalize helper from `canonicalInputKey.ts` to a new import-free `AO/lib/eval/canonicalJson.ts`. `canonicalInputKey.ts` imports `node:crypto`, so it re-exports `canonicalJson` for existing callers. Output must stay byte-identical, because hashes depend on it.
 - Measure size with `TextEncoder`, not `Buffer`.
@@ -165,7 +165,8 @@ Validation, unless noted taken over from A-4:
 
 ### CLI
 
-- The CLI prints its `mocks:` summary whenever the suite run has one. Today it does so only when the `--cases` file has mocks.
+- After `runEvalGate`, `cli.ts` reads the completed `suiteRun` regardless of whether `toolFixtures.options` was set, and prints its `mocks:` summary whenever `suiteRun.mockSummary` is present — for both `--cases` files and database runs (`--snapshot` / `--eval-set-version`). Today both the `suiteRun` lookup and the `mocks:` print are gated on `toolFixtures.options` and `casesFile`.
+- `--gate true` exits `1` on `errorCount > 0` whenever the suite ran with stored mocks (`suiteRun.mockSummary` present) and misses are not allowed to run live (neither `--record` nor `--on-fixture-miss live`). This check reads the suite run's mock summary rather than CLI flags alone, so a database run with an unmeasured mocked case cannot exit `0`.
 - `--on-fixture-miss live` still requires `--cases` or `--replay`. Other runs fail a call without a mock. `--record` is unchanged: it runs unmocked calls live and records them.
 
 ### Approval
@@ -202,6 +203,7 @@ Routes, guards, scoping and optimistic locking stay as they are. All routes keep
 | `POST /api/agent_orchestrator/eval-sets/import` | Stores mocks; see below |
 | `GET /api/agent_orchestrator/eval-sets/current/export` | Contains mocks through the manifest; no route change |
 | `GET /api/agent_orchestrator/eval-cases/export` | Items gain `mocks` when the case has them. Version stays `1`, because the envelope allows additions. |
+| `GET /api/agent_orchestrator/agents/:id` | Gains additive `effectiveTools` (`string[]`) from `resolveAgentEffectiveTools(entry)` (`AO/lib/sdk/defineAgent.ts`), covering own tools, skill tools, `agent_orchestrator.delegate_agent`, and file-agent `load_skill`/`run_skill_script`. |
 
 Import response:
 
@@ -229,12 +231,12 @@ The import dialog builds its result message from `omitted` and ignores `warnings
 Editor rules:
 
 - One collapsible row per mock: tool, when to answer (`strict`, `ordered`, `any`), arguments, result (output or error), required. Rows can be added, removed and moved. Order matters for `ordered` mocks and repeated `strict` mocks.
-- Tool choices come from `tools` in `GET /api/agent_orchestrator/agents/:id`. Another name is allowed, with a hint that the agent does not declare it.
+- Tool choices come from `effectiveTools` in `GET /api/agent_orchestrator/agents/:id`. Another name is allowed, with a hint that the agent does not declare it. If that request fails or returns `403` (for example a caller with `eval.manage` but without `agents.view`), the tool field stays free text and the unmocked-tools notice is hidden.
 - Arguments show only for `strict`. Switching mode keeps the typed text in the form, but only `strict` saves it.
 - Arguments and output are plain JSON text fields. `JsonBuilder` turns `null` into `{}`, so it cannot be used.
 - New ids must not collide with existing ones after a row is removed or moved.
 - JSON mode edits the whole `mocks` value. Invalid JSON blocks saving and switching back to visual mode.
-- A notice says that every tool call needs a mock once the case has one, and lists declared tools without a mock.
+- A notice says that every tool call needs a mock once the case has one, and lists tools from `effectiveTools` without a mock.
 - Keys matched by `isSecretKey` (`AO/lib/trace/redactToolSummary.ts`) show a warning. Saving stays possible.
 - Helper text says to use made-up data, not real customer data.
 - Editing an approved case shows that a content change returns it to draft.
@@ -263,7 +265,7 @@ New keys under `agent_orchestrator.evalCases.mocks.*` (section, fields, modes, h
 - `down` drops both columns, which deletes stored mocks. It leaves the encryption map entry in place, as earlier migrations do.
 - Update `AO/migrations/.snapshot-open-mercato.json`. Do not run `yarn db:migrate` without approval.
 - The module is Pre-GA, so `mocks_omitted` and `omitted.mocks` are removed without a bridge.
-- Upgrade note in `upgrade-notes/unreleased/`: import now stores mocks. Importing the same file again adds them to existing cases, and approved cases return to draft unless the import approves them.
+- Upgrade note in `upgrade-notes/unreleased/`: document that `POST /api/agent_orchestrator/eval-sets/import` now stores mocks (re-importing an older mocked file adds them to existing cases and returns approved cases to draft unless the import approves them), removes response field `omitted.mocks` and warning code `mocks_omitted`, and adds warning code `mocks_kept`.
 - Existing set hashes stay the same until someone adds mocks.
 - **Rolling deploy:** an old worker freezes manifests without mocks and would run a mocked case live. Finish the deploy before adding mocks.
 
@@ -272,25 +274,34 @@ New keys under `agent_orchestrator.evalCases.mocks.*` (section, fields, modes, h
 One PR. Each phase leaves the application working.
 
 ### Phase 1: Storage and runs
-1. Extract `canonicalJson.ts` and `caseMocks.ts`. The only behavior change is the wider id rule. Existing A-4 tests stay green.
+- **Depends on:** Nothing.
+1. Extract `canonicalJson.ts` and `caseMocks.ts` (re-exporting moved symbols from `evalSetFile.ts` and `toolMocks.ts`). The only behavior change is the wider id rule.
 2. Add the columns, encryption map entry, migration and snapshot.
 3. Add `mocks` to the create and update schemas, routes, detail, list and `/eval-cases/export`.
-4. Map mocks in `manifestCaseFrom`. Test that the hash of a set without mocks does not change.
+4. Map mocks in `manifestCaseFrom`.
+- **Exit gate:** Existing A-4 tests, new unit tests (normalization, 256 KB limit, browser-safe imports, unchanged manifest hash, encryption map backfill), `TC-AGENT-EVAL-MOCK-004` and `TC-AGENT-EVAL-MOCK-006` pass.
 
 ### Phase 2: Import and export
-1. Store, compare and undo mocks in `commands/evalSets.ts`. Add the size issue and `mocks_kept`; remove `mocks_omitted`.
-2. Update the import route schema, `AO/components/evalSetImport.ts` and the CLI mock summary in `cli.ts`.
-3. Test export followed by import.
+- **Depends on:** Phase 1.
+1. Store, compare and undo mocks in `commands/evalSets.ts`; add the size issue and `mocks_kept`; remove `mocks_omitted` and `omitted.mocks`.
+2. Update the import route schema, `AO/components/evalSetImport.ts`, and `cli.ts` (DB-run `mocks:` summary and `--gate true` exit-1 check per Behavior → CLI).
+3. Update existing import tests (`cli-eval-set.test.ts`, `eval-set-import-command.test.ts`, `eval-set-import-ui.test.ts`, `eval-set-routes.test.ts`) and add the CLI DB-mocks summary and gate tests to `cli-eval-exit-codes.test.ts`.
+- **Exit gate:** `TC-AGENT-EVAL-MOCK-003`, `TC-AGENT-EVAL-MOCK-005`, updated import tests and `cli-eval-exit-codes.test.ts` pass.
 
 ### Phase 3: UI
-1. Editor component with validation and JSON mode.
-2. Drawer create, view and edit, including the changed-fields fix.
-3. List column, detail card and import dialog.
-4. Translations.
+- **Depends on:** Phases 1 and 2.
+1. Return additive `effectiveTools` from `GET /api/agent_orchestrator/agents/:id`.
+2. Editor component with validation, JSON mode, `effectiveTools` choices/notice and graceful fallback when agent detail cannot be loaded.
+3. Drawer create, view and edit (including `initialEditing` and the changed-fields fix), list column, detail card and import dialog (`mocks_kept` result message).
+4. Translations across all shipped module locales.
+- **Exit gate:** `TC-AGENT-EVAL-MOCK-007` and `yarn build:app` pass.
 
 ### Phase 4: Documentation
-1. `apps/docs/docs/framework/ai-assistant/agent-eval-ci.mdx`: replace the statement that import does not store mocks.
-2. Upgrade note, and a link from A-4 to this spec.
+- **Depends on:** Phases 1 to 3.
+1. `apps/docs/docs/framework/ai-assistant/agent-eval-ci.mdx`: update exit-code gating for database-stored mocks (line 116), tool mocks persistence (line 177), and the import API response/behavior description (line 247).
+2. Update the `AgentEvalCase` entry in `.ai/docs/agent-orchestrator/data-model.md` for `mocks` and `mock_count`.
+3. Add the `upgrade-notes/unreleased/` fragment (covering import behavior, removed `omitted.mocks` / `mocks_omitted`, and new `mocks_kept`) and link from A-4 to this spec.
+- **Exit gate:** Docs reflect persisted mocks and DB-run gating with no stale `mocks_omitted` / "import drops mocks" claims; upgrade note lists all removed and added response fields.
 
 ## Integration Coverage
 
@@ -301,8 +312,8 @@ Tests create their own agent id and cases through the API and remove them in `fi
 | `TC-AGENT-EVAL-MOCK-003` (rewrite) | Import stores mocks; detail returns them; list returns `mock_count` and never `mocks`; both exports contain them; an invalid file returns 422 with the path |
 | `TC-AGENT-EVAL-MOCK-004` | Create, replace and remove through the API; approved case returns to draft on a mocks change and not on a rename; equal mocks keep approval; stale `updatedAt` gives 409; another organization gets 404; a user without `eval.manage` gets 403 |
 | `TC-AGENT-EVAL-MOCK-005` | Export then import changes nothing and keeps approval; a file without mocks keeps them and returns `mocks_kept`; undo restores mocks |
-| `TC-AGENT-EVAL-MOCK-006` | A case saved through the API is frozen and run through `runCase` with recorded model fixtures, as in `TC-AGENT-EVAL-MOCK-001`, so no live provider is needed. Database mocks answer; a call without a mock gives trial `error`; an unused required mock gives `failed`. |
-| `TC-AGENT-EVAL-MOCK-007` (UI) | Create with a mock; validation; JSON mode; secret warning does not block; edit returns the case to draft; list count; detail card; import preview |
+| `TC-AGENT-EVAL-MOCK-006` | Creates and approves a mocked case through the API, starts/freezes a suite run, and executes `replaySuiteRun` (`AO/lib/eval/evalReplayService.ts`) with `modelFixtures` in a bootstrapped request container (following `TC-AGENT-14897-judge-money.spec.ts`), so no live provider is needed. Database mocks answer; a call without a mock gives trial `error`; an unused required mock gives `failed`. |
+| `TC-AGENT-EVAL-MOCK-007` (UI) | Create with a mock; validation; JSON mode; secret warning does not block; edit mocks returns an approved case to draft; renaming an approved case that has no `expected` via the edit drawer keeps it `approved` (changed-fields-only save); list count; detail card; import preview and importing a file without mocks shows `mocks_kept` in the result message |
 
 Unit tests:
 
@@ -310,6 +321,7 @@ Unit tests:
 - Unchanged manifest hash for a case without mocks.
 - Undo of a log entry without `mocks` leaves current mocks alone.
 - The stored column is encrypted, including for a tenant whose encryption map existed before the migration.
+- `cli-eval-exit-codes.test.ts`: a database run (`--snapshot` / `--eval-set-version`) with `suiteRun.mockSummary` prints the `mocks:` summary line, and under `--gate true` exits `1` when `errorCount > 0` (while staying advisory when `--on-fixture-miss live` is set).
 
 ## Later: workflow cases
 
@@ -353,8 +365,8 @@ Not designed here and not built in this PR. This section only records why the sh
 - **Scenario**: An author mocks one tool and the agent calls another.
 - **Severity**: Low
 - **Affected area**: The case's trials
-- **Mitigation**: Notice in the editor with the tools that have no mock. The trial error is `tool_fixture_missing`.
-- **Residual risk**: Tools the agent does not declare in its definition cannot be listed.
+- **Mitigation**: Notice in the editor with the tools from `effectiveTools` that have no mock. The trial error is `tool_fixture_missing`, and `--gate true` exits `1` on unmeasured mocked database cases.
+- **Residual risk**: Runtime-dynamic or external-runner tools outside `effectiveTools` cannot be listed.
 
 #### Real personal data or secrets in mocks
 - **Scenario**: An author pastes a real tool response. Export writes it as plain text, and erasure does not find manual or imported cases.
@@ -382,7 +394,7 @@ A failed import writes nothing, because all writes run in one transaction. Query
 ## Final Compliance Report — 2026-12-31
 
 ### AGENTS.md files reviewed
-- Root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/enterprise/AGENTS.md`, `AO/AGENTS.md`
+- Root `AGENTS.md`, `.ai/specs/AGENTS.md`, `packages/core/AGENTS.md`, `packages/ui/AGENTS.md`, `packages/enterprise/AGENTS.md`, `AO/AGENTS.md`
 
 ### Compliance matrix
 
@@ -415,7 +427,8 @@ Ready for implementation.
 ## Changelog
 
 ### 2026-12-31
-- Initial specification. Personal data erasure for manual and imported cases is out of scope.
+- Initial specification (personal data erasure for manual and imported cases out of scope).
+- Readiness audit pass: set status to `Ready to implement`; added phase dependencies and exit gates; added CLI `--gate true` exit-1 rule and `mocks:` summary lookup for database-mocked runs; grounded `TC-AGENT-EVAL-MOCK-006` on `replaySuiteRun` in a bootstrapped container and added missing test oracles (`cli-eval-exit-codes.test.ts` and `TC-AGENT-EVAL-MOCK-007` drawer rename / `mocks_kept`); added additive `effectiveTools` on `GET /agents/:id` with 403/load-failure fallback in the editor; expanded upgrade note and Phase 4 docs list; aligned `concept.md` and compliance guide list.
 
 ### Review — 2026-12-31
 - **Reviewer**: Agent, fresh context
