@@ -27,6 +27,7 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+import { createRecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const DEAL_ID = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
@@ -118,6 +119,55 @@ describe('customers comments afterList deal enrichment scope (#2117)', () => {
       deal_title: 'Acme expansion',
       dealTitle: 'Acme expansion',
     })
+  })
+
+  it('reads each deal in the company of its note when no company is selected', async () => {
+    const otherDeal = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    mockFindWithDecryption.mockResolvedValue([
+      { id: DEAL_ID, organizationId: 'org-1', title: 'Acme expansion' },
+      { id: otherDeal, organizationId: 'org-2', title: 'Other company deal' },
+    ])
+    const em = { find: jest.fn() }
+    const payload = {
+      items: [
+        { id: 'c1', deal_id: DEAL_ID, organization_id: 'org-1' },
+        { id: 'c2', deal_id: otherDeal, organization_id: 'org-2' },
+        { id: 'c3', deal_id: otherDeal, organization_id: 'org-1' },
+      ] as Record<string, unknown>[],
+    }
+
+    const caught = await runAfterList(payload, {
+      auth: { tenantId: 'tenant-1', orgId: null },
+      selectedOrganizationId: null,
+      container: { resolve: (token) => (token === 'em' ? em : null) },
+    })
+
+    expect(caught).toBeUndefined()
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      { id: { $in: [DEAL_ID, otherDeal] }, tenantId: 'tenant-1', organizationId: { $in: ['org-1', 'org-2'] } },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+    expect(payload.items.map((item) => item.dealTitle)).toEqual(['Acme expansion', 'Other company deal', null])
+  })
+
+  it.each([['masked', '••••'], ['hidden', null]] as const)('applies a %s deal title rule to the note', async (level, expected) => {
+    mockFindWithDecryption.mockResolvedValue([{ id: DEAL_ID, organizationId: 'org-1', title: 'Secret deal' }])
+    const em = { find: jest.fn(async () => [{ id: DEAL_ID, organizationId: 'org-1' }]) }
+    const fixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_deal': { title: level } } })
+    const services: Record<string, unknown> = { em, accessScopeQueryHook: fixture.queryHook, accessScopeFieldHook: fixture.fieldHook }
+    const payload = { items: [{ id: 'c1', deal_id: DEAL_ID, organization_id: 'org-1' }] as Record<string, unknown>[] }
+
+    const caught = await runAfterList(payload, {
+      auth: { sub: 'user-1', tenantId: 'tenant-1', orgId: null } as never,
+      selectedOrganizationId: null,
+      container: { resolve: (token) => services[token] ?? null },
+    })
+
+    expect(caught).toBeUndefined()
+    expect(payload.items[0]).toMatchObject({ dealTitle: expected, deal_title: expected })
   })
 
   it('does not require scope when no item references a deal', async () => {
