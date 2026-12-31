@@ -30,6 +30,7 @@ import {
 } from '../lib/shipments/snapshots'
 import {
   cloneJson,
+  ensureOrderStatusWritePermission,
   ensureOrganizationScope,
   ensureSameScope,
   ensureTenantScope,
@@ -646,6 +647,9 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     const input = withExactAmounts(shipmentCreateSchema.parse(rawInput ?? {}), rawInput, SHIPMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
+    if (input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined) {
+      await ensureOrderStatusWritePermission(ctx, { tenantId: input.tenantId, organizationId: input.organizationId })
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
     let statusTransition = null as OrderStatusTransition | null
@@ -919,6 +923,16 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
   id: 'sales.shipments.update',
   async prepare(rawInput, ctx) {
     const parsed = shipmentUpdateSchema.parse(rawInput ?? {})
+    const requestsOrderStatusWrite =
+      parsed.documentStatusEntryId !== undefined || parsed.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && parsed.tenantId && parsed.organizationId) {
+      ensureTenantScope(ctx, parsed.tenantId, 'sales.shipments.not_found')
+      ensureOrganizationScope(ctx, parsed.organizationId)
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: parsed.tenantId,
+        organizationId: parsed.organizationId,
+      })
+    }
     if (!parsed.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadShipmentSnapshot(em, parsed.id)
@@ -932,6 +946,14 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     const input = withExactAmounts(shipmentUpdateSchema.parse(rawInput ?? {}), rawInput, SHIPMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
     ensureOrganizationScope(ctx, input.organizationId)
+    const requestsOrderStatusWrite =
+      input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined
+    if (requestsOrderStatusWrite && input.tenantId && input.organizationId) {
+      await ensureOrderStatusWritePermission(ctx, {
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      })
+    }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const { translate } = await resolveTranslations()
 
