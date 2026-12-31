@@ -5,6 +5,7 @@ import {
   registerCommand,
   type CommandHandler,
   type CommandReplayAuthorizationArgs,
+  type CommandReplayScopeResolver,
   type CommandRuntimeContext,
 } from '@open-mercato/shared/lib/commands'
 import { resolveOperationLookupScope } from '@open-mercato/shared/lib/commands/operation-recovery'
@@ -75,6 +76,12 @@ type ReplayRbac = {
     required: readonly string[],
     scope: { tenantId: string },
   ): Promise<{ unrestricted: boolean }>
+  resolveFeatureOrganizationAccessWithEntityManager?: (
+    em: EntityManager,
+    userId: string,
+    required: readonly string[],
+    scope: { tenantId: string },
+  ) => Promise<{ unrestricted: boolean }>
 }
 
 function collectChangedToolNames(
@@ -230,11 +237,18 @@ async function authorizeMcpToolPolicyReplay({
     if (!allowed) throw forbidden()
 
     if (organizationId === null) {
-      const access = await rbac.resolveFeatureOrganizationAccess(
-        actorId,
-        [MCP_TOOL_POLICY_MANAGE_FEATURE],
-        { tenantId },
-      )
+      const access = typeof rbac.resolveFeatureOrganizationAccessWithEntityManager === 'function'
+        ? await rbac.resolveFeatureOrganizationAccessWithEntityManager(
+            em,
+            actorId,
+            [MCP_TOOL_POLICY_MANAGE_FEATURE],
+            { tenantId },
+          )
+        : await rbac.resolveFeatureOrganizationAccess(
+            actorId,
+            [MCP_TOOL_POLICY_MANAGE_FEATURE],
+            { tenantId },
+          )
       if (!access?.unrestricted) {
         throw new CrudHttpError(403, {
           error: translate(
@@ -289,9 +303,26 @@ async function authorizeMcpToolPolicyReplay({
   }
 }
 
+const resolveMcpToolPolicyReplayScope: CommandReplayScopeResolver = ({ logEntry }) => {
+  const payload = extractUndoPayload<McpToolPolicyUndoPayload>(logEntry)
+  const tenantId = payload?.scope?.tenantId ?? logEntry.tenantId ?? null
+  const organizationId = payload?.scope
+    ? (payload.scope.organizationId ?? null)
+    : (logEntry.organizationId ?? null)
+  return {
+    tenantId,
+    organizationId,
+    tenantWide: organizationId === null,
+  }
+}
+
 export const saveMcpToolPolicyCommand: CommandHandler<SaveMcpToolPolicyInput, SaveMcpToolPolicyResult> = {
   id: MCP_TOOL_POLICY_SAVE_COMMAND_ID,
   atomicReplay: true,
+  replayAuthorization: {
+    features: [MCP_TOOL_POLICY_MANAGE_FEATURE],
+    resolveScope: resolveMcpToolPolicyReplayScope,
+  },
   authorizeReplay: authorizeMcpToolPolicyReplay,
 
   async execute(input, ctx) {

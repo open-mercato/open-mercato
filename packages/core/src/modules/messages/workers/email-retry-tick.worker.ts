@@ -1,8 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getEmailDeliveryRetryDelaySeconds } from '@open-mercato/shared/lib/email/delivery-config'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { User } from '../../auth/data/entities'
 import { Message, MessageExternalParticipant } from '../data/entities'
 import { MESSAGES_EMAIL_RETRY_QUEUE_NAME } from '../lib/emailRetrySchedule'
 import {
@@ -10,6 +11,7 @@ import {
   MESSAGE_DELETED_ERROR,
   MAILBOX_UNAVAILABLE_ERROR,
   planTransientRetry,
+  recordExternalDeliverySummary,
   settleExternalParticipants,
 } from '../lib/externalParticipants'
 import { SEND_AS_USER_SOURCE_ENTITY_TYPE } from '../lib/messageSourceEntityTypes'
@@ -65,6 +67,38 @@ async function retryStuckHandOff(
 ): Promise<void> {
   const senderChannelId = message.senderChannelId as string
   try {
+    // Isolate read per retried message so identity-map state never leaks across batch items.
+    const sender = message.senderUserId
+      ? await findOneWithDecryption(
+        em.fork(),
+        User,
+        {
+          id: message.senderUserId,
+          tenantId: scope.tenantId,
+          deletedAt: null,
+          isConfirmed: true,
+        },
+        { fields: ['id', 'isConfirmed'] },
+        scope,
+      )
+      : null
+    if (!sender || sender.isConfirmed === false) {
+      const pending = await findWithDecryption(
+        em.fork(),
+        MessageExternalParticipant,
+        { messageId: message.id, ...scope, deliveryStatus: 'pending' },
+        undefined,
+        scope,
+      )
+      await settleExternalParticipants(
+        em.fork(),
+        { messageId: message.id, ...scope },
+        { failed: pending.map((participant) => ({ id: participant.id, error: MAILBOX_UNAVAILABLE_ERROR })) },
+        { pendingOnly: true },
+      )
+      await recordExternalDeliverySummary(em.fork(), { messageId: message.id, ...scope }, { error: MAILBOX_UNAVAILABLE_ERROR })
+      return
+    }
     const result = await handOffMessageToSender(
       container,
       { userId: message.senderUserId, ...scope },

@@ -2695,6 +2695,21 @@ export const agentDefinitionSlugSchema = z
   .trim()
   .regex(/^[a-z][a-z0-9_-]{1,56}$/, 'Slug must start with a lowercase letter and be 2-57 characters (a-z, 0-9, _, -)')
 
+export const agentDefinitionAcceptedMediaTypeSchema = z.enum(['image', 'pdf', 'file'])
+export type AgentDefinitionAcceptedMediaTypeValue = z.infer<typeof agentDefinitionAcceptedMediaTypeSchema>
+
+export const agentDefinitionAttachmentLimitsSchema = z
+  .object({
+    maxCount: z.number().int().min(1).max(20).optional(),
+    maxImageBytes: z.number().int().min(1).max(20 * 1024 * 1024).optional(),
+    maxPdfBytes: z.number().int().min(1).max(25 * 1024 * 1024).optional(),
+    maxTextBytes: z.number().int().min(1).max(2 * 1024 * 1024).optional(),
+    maxTextChars: z.number().int().min(1).max(512_000).optional(),
+    maxTotalBytes: z.number().int().min(1).max(32 * 1024 * 1024).optional(),
+  })
+  .strict()
+export type AgentDefinitionAttachmentLimitsValue = z.infer<typeof agentDefinitionAttachmentLimitsSchema>
+
 export const agentDefinitionBaseFieldsSchema = z.object({
   label: z.string().trim().min(1, 'Label is required').max(160),
   description: z.string().trim().max(4000).default(''),
@@ -2712,6 +2727,8 @@ export const agentDefinitionBaseFieldsSchema = z.object({
   maxSteps: z.number().int().min(1).max(25).nullable().optional(),
   sampleInput: z.unknown().nullable().optional(),
   requiredFeatures: z.array(z.string().trim().min(1).max(160)).max(20).optional(),
+  acceptedMediaTypes: z.array(agentDefinitionAcceptedMediaTypeSchema).max(3).nullable().optional(),
+  attachmentLimits: agentDefinitionAttachmentLimitsSchema.nullable().optional(),
 })
 
 export const agentDefinitionCreateSchema = agentDefinitionBaseFieldsSchema.extend({

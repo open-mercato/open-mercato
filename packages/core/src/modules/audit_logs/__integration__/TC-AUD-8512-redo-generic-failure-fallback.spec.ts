@@ -33,7 +33,11 @@ async function setOwnedUndoneCommandId(logId: string, actorUserId: string, comma
   })
 }
 
-async function clickRedoAndExpectBanner(page: Page, redoName: RegExp, expectedBanner: string) {
+async function clickRedoAndExpectBanner(
+  page: Page,
+  redoName: RegExp,
+  expectedBanner: string,
+) {
   await page.goto(AUDIT_LOGS_PATH)
   const redoButton = page.getByRole('button', { name: redoName })
   await expect(redoButton).toHaveCount(1, { timeout: 30_000 })

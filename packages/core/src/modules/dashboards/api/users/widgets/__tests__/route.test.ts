@@ -20,7 +20,12 @@ const em = {
   flush: jest.fn(),
 }
 
-const rbac = { loadAcl: jest.fn(), userHasAllFeatures: jest.fn(), getGrantedFeatures: jest.fn() }
+const rbac = {
+  loadAcl: jest.fn(),
+  userHasAllFeatures: jest.fn(),
+  getGrantedFeatures: jest.fn(),
+  resolveFeatureOrganizationAccess: jest.fn(),
+}
 
 const mutationGuard = { validateMutation: jest.fn(), afterMutationSuccess: jest.fn() }
 
@@ -49,6 +54,7 @@ registerMutationGuards([{ moduleId: 'test', guards: [testGuard] }])
 
 const getAuthFromRequestMock = jest.fn()
 const resolveOrganizationScopeForRequestMock = jest.fn()
+const resolveDashboardOrganizationMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => container),
@@ -56,6 +62,10 @@ jest.mock('@open-mercato/shared/lib/di/container', () => ({
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => getAuthFromRequestMock(...args),
+}))
+
+jest.mock('@open-mercato/core/modules/dashboards/lib/layoutScope', () => ({
+  resolveDashboardOrganization: (...args: unknown[]) => resolveDashboardOrganizationMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -101,7 +111,9 @@ describe('dashboards user widgets route mutation guard', () => {
     rbac.loadAcl.mockResolvedValue({ isSuperAdmin: true, features: [] })
     rbac.userHasAllFeatures.mockResolvedValue(true)
     rbac.getGrantedFeatures.mockResolvedValue([assignFeature])
+    rbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
     getAuthFromRequestMock.mockResolvedValue({ sub: adminUserId, tenantId, orgId: organizationId })
+    resolveDashboardOrganizationMock.mockImplementation(async (_req: unknown, _container: unknown, auth: { orgId?: string | null }) => auth.orgId ?? null)
     mutationGuard.validateMutation.mockReset()
     mutationGuard.afterMutationSuccess.mockReset()
     guardValidateMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
@@ -321,6 +333,8 @@ describe('dashboards user widgets route tenant ownership', () => {
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     rbac.userHasAllFeatures.mockResolvedValue(true)
     rbac.getGrantedFeatures.mockResolvedValue([assignFeature])
+    rbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+    resolveDashboardOrganizationMock.mockImplementation(async (_req: unknown, _container: unknown, auth: { orgId?: string | null }) => auth.orgId ?? null)
     guardValidateMock.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
     guardAfterSuccessMock.mockResolvedValue(undefined)
   })
@@ -384,9 +398,11 @@ describe('dashboards user widgets route target record scope', () => {
     em.create.mockImplementation((_entity: unknown, payload: Record<string, unknown>) => ({ id: 'rec', ...payload }))
     rbac.userHasAllFeatures.mockResolvedValue(true)
     rbac.getGrantedFeatures.mockResolvedValue([assignFeature])
+    rbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
     guardValidateMock.mockResolvedValue({ ok: true })
     guardAfterSuccessMock.mockResolvedValue(undefined)
     resolveOrganizationScopeForRequestMock.mockResolvedValue({ selectedId: null, filterIds: null, allowedIds: null, tenantId })
+    resolveDashboardOrganizationMock.mockImplementation(async (_req: unknown, _container: unknown, auth: { orgId?: string | null }) => auth.orgId ?? null)
   })
 
   it('stores a tenant admin override under the target user organization', async () => {
@@ -551,6 +567,8 @@ describe('dashboards user widgets route target-organization feature grant', () =
       async (_userId: string, _required: string[], scope: { tenantId: string | null; organizationId: string | null }) =>
         scope.tenantId === tenantId && scope.organizationId === organizationId,
     )
+    rbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+    resolveDashboardOrganizationMock.mockImplementation(async (_req: unknown, _container: unknown, auth: { orgId?: string | null }) => auth.orgId ?? null)
     resolveOrganizationScopeForRequestMock.mockResolvedValue({
       selectedId: organizationId,
       filterIds: [organizationId, targetOrgId],
@@ -601,5 +619,60 @@ describe('dashboards user widgets route target-organization feature grant', () =
       expect.anything(),
       expect.objectContaining({ tenantId, organizationId }),
     )
+  })
+
+  it('authorizes GET and PUT against the selected org B even when home org A lacks the assign feature', async () => {
+    resolveDashboardOrganizationMock.mockResolvedValue(targetOrgId)
+    rbac.loadAcl.mockImplementation(async (_sub: string, scope: { organizationId: string | null }) => ({
+      isSuperAdmin: false,
+      features: scope.organizationId === targetOrgId ? [assignFeature] : [],
+      organizations: [targetOrgId],
+    }))
+    rbac.userHasAllFeatures.mockImplementation(
+      async (_sub: string, _required: string[], scope: { tenantId: string | null; organizationId: string | null }) =>
+        scope.tenantId === tenantId && scope.organizationId === targetOrgId,
+    )
+    em.find.mockResolvedValue([])
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: targetOrgId })
+    em.findOne.mockResolvedValueOnce(null)
+
+    const readResponse = await GET(buildGetRequest())
+    expect(readResponse.status).toBe(200)
+    expect(rbac.loadAcl).toHaveBeenCalledWith(adminUserId, { tenantId, organizationId: targetOrgId })
+
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: targetOrgId })
+    em.findOne.mockResolvedValueOnce(null)
+    const writeResponse = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
+    expect(writeResponse.status).toBe(200)
+    expect(em.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ userId: targetUserId, tenantId, organizationId: targetOrgId }),
+    )
+  })
+
+  it('rejects an org-restricted admin targeting an organization-less user when allowedIds is unrestricted', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValue({
+      selectedId: organizationId,
+      filterIds: null,
+      allowedIds: null,
+      tenantId,
+    })
+    rbac.resolveFeatureOrganizationAccess.mockResolvedValue({ unrestricted: false })
+    em.findOne.mockResolvedValueOnce({ id: targetUserId, tenantId, organizationId: null })
+
+    const writeResponse = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
+    expect(writeResponse.status).toBe(403)
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+
+  it('propagates rejected organization selection responses from resolveDashboardOrganization', async () => {
+    resolveDashboardOrganizationMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ code: 'organization_selection_invalid' }), { status: 422 }),
+    )
+
+    const response = await PUT(buildRequest({ userId: targetUserId, mode: 'override', widgetIds: ['sales-summary'] }))
+    expect(response.status).toBe(422)
+    expect(rbac.loadAcl).not.toHaveBeenCalled()
+    expect(em.persist).not.toHaveBeenCalled()
   })
 })

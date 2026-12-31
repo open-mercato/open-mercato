@@ -271,6 +271,7 @@ function mapInteractionFieldsFromEvent(
     interactionType: connection.importInteractionType || 'meeting',
     title: event.title?.trim().slice(0, 500) || null,
     body: normalizeEventDescription(event.description)?.slice(0, 10000) ?? null,
+    bodyFormat: 'text',
     status: initialStatus,
     scheduledAt: startDate.toISOString(),
     ...(initialStatus === 'done' ? { occurredAt: startDate.toISOString() } : {}),
@@ -2229,6 +2230,7 @@ async function applyUpdateToExistingInteractionLink(
   const updatePatch: Record<string, unknown> = {
     title: event.title?.trim().slice(0, 500) || null,
     body: normalizeEventDescription(event.description)?.slice(0, 10000) ?? null,
+    bodyFormat: 'text',
     scheduledAt: startDate.toISOString(),
     durationMinutes: computeDurationMinutes(startDate, endDate),
     allDay: event.allDay,
