@@ -50,6 +50,7 @@ export function OutcomeSchemaEditor({
 
   React.useEffect(() => {
     onVisualValidityChange(true)
+    return () => onVisualValidityChange(true)
   }, [onVisualValidityChange])
 
   React.useEffect(() => {

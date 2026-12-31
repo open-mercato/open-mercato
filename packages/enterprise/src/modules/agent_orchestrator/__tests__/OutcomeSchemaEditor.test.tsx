@@ -130,12 +130,14 @@ describe('OutcomeSchemaEditor', () => {
     expect(onValidityChange).toHaveBeenLastCalledWith(true)
   })
 
-  it('restores visual validity when the editor remounts after an incomplete row was left behind', () => {
+  it('restores visual validity when the editor unmounts and remounts after an incomplete row was left behind', () => {
     const onValidityChange = jest.fn()
     const first = render(<Editor onValidityChange={onValidityChange} />)
     fireEvent.change(screen.getByRole('textbox', { name: 'Field name' }), { target: { value: '' } })
     expect(onValidityChange).toHaveBeenLastCalledWith(false)
     first.unmount()
+    expect(onValidityChange).toHaveBeenLastCalledWith(true)
+    onValidityChange.mockClear()
     render(<Editor onValidityChange={onValidityChange} />)
     expect(onValidityChange).toHaveBeenLastCalledWith(true)
     expect(screen.queryByTestId('outcome-schema-errors')).toBeNull()
