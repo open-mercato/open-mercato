@@ -1,9 +1,24 @@
+import { hasFeature } from '../../security/features'
+
 export const WORKFLOW_SECRET_REF_PATTERN = /\{\{secret\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_.-]+)\}\}/g
 
 const SINGLE_SECRET_REF_TEST = /\{\{secret\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+\}\}/
 const ANCHORED_SECRET_REF_VALUE_RE = /^(?:(?:Bearer|Basic|Token|ApiKey)\s+)?\{\{secret\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_.-]+\}\}$/i
 
 const SENSITIVE_WEBHOOK_HEADER_RE = /^(?:authorization|proxy-authorization|cookie|set-cookie|token|x-auth|x-signature|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-webhook-secret|x-secret(?:-.+)?|.+-(?:token|secret|key|password|credential|signature))$/i
+
+const RESTRICTED_CALL_API_PREFIXES = [
+  '/api/webhooks',
+  '/api/api_keys',
+  '/api/ai_assistant/mcp-key',
+  '/api/entities/encryption',
+  '/api/integrations',
+  '/api/sso',
+  '/api/security',
+  '/api/data_exit',
+  '/api/inbox_ops',
+  '/api/storage-providers',
+] as const
 
 export function isSensitiveWebhookHeaderName(name: string): boolean {
   return SENSITIVE_WEBHOOK_HEADER_RE.test(name.trim())
@@ -15,6 +30,31 @@ export function containsSecretRefTemplate(value: string): boolean {
 
 export function isSecretRefTemplate(value: string): boolean {
   return ANCHORED_SECRET_REF_VALUE_RE.test(value.trim())
+}
+
+/**
+ * Checks whether a workflow definition's explicit `grantedFeatures` authorize
+ * resolving `{{secret.*}}` integration credential references at execution time.
+ */
+export function hasWebhookSecretResolutionFeature(
+  grantedFeatures: readonly string[] | null | undefined,
+): boolean {
+  return (
+    Array.isArray(grantedFeatures) &&
+    (hasFeature(grantedFeatures, 'integrations.credentials.manage') ||
+      hasFeature(grantedFeatures, 'integrations.manage'))
+  )
+}
+
+/**
+ * Identifies secret-bearing or credential-issuing platform endpoints that
+ * `CALL_API` refuses to invoke under implicit initiator permissions.
+ */
+export function isRestrictedCallApiEndpoint(pathname: string): boolean {
+  if (pathname.startsWith('/api/auth/')) return true
+  return RESTRICTED_CALL_API_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  )
 }
 
 /**

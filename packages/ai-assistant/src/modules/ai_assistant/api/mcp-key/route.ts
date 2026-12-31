@@ -9,6 +9,7 @@ import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { getUserRoleIds } from '../../lib/user-role-ids'
 
 const logger = createLogger('ai_assistant')
@@ -69,12 +70,9 @@ export async function POST(req: NextRequest) {
         const { t } = await resolveTranslations()
         return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
       } else if (user && !user.passwordHash) {
-        let sudoService: { validateToken?: (token: string, target: string, opts?: Record<string, unknown>) => Promise<boolean> } | null = null
-        try {
-          sudoService = container.resolve('sudoChallengeService')
-        } catch {
-          sudoService = null
-        }
+        const sudoService = tryResolve<{
+          validateToken?: (token: string, target: string, opts?: Record<string, unknown>) => Promise<boolean>
+        }>(container, 'sudoChallengeService')
         if (sudoService?.validateToken) {
           const sudoToken = req.headers.get('x-sudo-token') ?? ''
           const sudoValid = sudoToken

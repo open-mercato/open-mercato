@@ -54,7 +54,10 @@ import {
   resolveWebhookSecretHeaderRefs,
   type CredentialsResolverLike,
 } from './webhook-secret-refs'
-import { hasFeature } from '@open-mercato/shared/security/features'
+import {
+  hasWebhookSecretResolutionFeature,
+  isRestrictedCallApiEndpoint,
+} from '@open-mercato/shared/lib/webhooks/secret-headers'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   buildSetVariableContextPatch,
@@ -1703,8 +1706,7 @@ export async function executeCallWebhook(
         grantedFeatures = (definition as { grantedFeatures: string[] }).grantedFeatures
       }
     }
-    const canResolveSecrets = Array.isArray(grantedFeatures)
-      && (hasFeature(grantedFeatures, 'integrations.credentials.manage') || hasFeature(grantedFeatures, 'integrations.manage'))
+    const canResolveSecrets = hasWebhookSecretResolutionFeature(grantedFeatures)
     if (!canResolveSecrets) {
       throw new Error(
         'CALL_WEBHOOK {{secret.*}} references require an explicit workflow definition grant for integrations.credentials.manage',
@@ -2506,9 +2508,20 @@ export async function executeCallApi(
       try {
         decoded = decodeURIComponent(normalizedPath)
       } catch {
-        throw new CallApiRefusalError(
-          `[CALL_API] Refusing to invoke endpoint with malformed percent-encoding under initiator permissions.`,
-        )
+        if (decodePass === 0) {
+          throw new CallApiRefusalError(
+            `[CALL_API] Refusing to invoke endpoint with malformed percent-encoding under initiator permissions.`,
+          )
+        }
+        // A literal '%' decoded from a valid '%25' (for example '100%25%20cotton' -> '100% cotton')
+        // is not malformed input; only re-decode valid %XX octets on the second pass.
+        decoded = normalizedPath.replace(/%[0-9a-fA-F]{2}/g, (match) => {
+          try {
+            return decodeURIComponent(match)
+          } catch {
+            return match
+          }
+        })
       }
       if (decoded === normalizedPath) break
       normalizedPath = decoded
@@ -2516,29 +2529,7 @@ export async function executeCallApi(
     const collapsed = normalizedPath.replace(/\/+/g, '/').toLowerCase()
     const apiIdx = collapsed.indexOf('/api/')
     const pathname = apiIdx >= 0 ? collapsed.slice(apiIdx) : collapsed
-    const isRestrictedSecretEndpoint =
-      pathname === '/api/webhooks'
-      || pathname.startsWith('/api/webhooks/')
-      || pathname === '/api/api_keys'
-      || pathname.startsWith('/api/api_keys/')
-      || pathname === '/api/ai_assistant/mcp-key'
-      || pathname.startsWith('/api/ai_assistant/mcp-key/')
-      || pathname === '/api/entities/encryption'
-      || pathname.startsWith('/api/entities/encryption/')
-      || pathname === '/api/integrations'
-      || pathname.startsWith('/api/integrations/')
-      || pathname === '/api/sso'
-      || pathname.startsWith('/api/sso/')
-      || pathname === '/api/security'
-      || pathname.startsWith('/api/security/')
-      || pathname === '/api/data_exit'
-      || pathname.startsWith('/api/data_exit/')
-      || pathname === '/api/inbox_ops'
-      || pathname.startsWith('/api/inbox_ops/')
-      || pathname === '/api/storage-providers'
-      || pathname.startsWith('/api/storage-providers/')
-      || pathname.startsWith('/api/auth/')
-    if (isRestrictedSecretEndpoint) {
+    if (isRestrictedCallApiEndpoint(pathname)) {
       throw new CallApiRefusalError(
         `[CALL_API] Refusing to invoke sensitive endpoint "${pathname}" under initiator permissions. ` +
         `Declare explicit workflow definition grantedFeatures to authorize access.`,
