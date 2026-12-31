@@ -285,3 +285,14 @@ describe('reporting line commands', () => {
     expect(store.liveLines()).toEqual([])
   })
 })
+
+describe('reporting line removed since the form was opened', () => {
+  it('answers 409 to a set and a clear that carry the version of the removed line', async () => {
+    const store = createStore()
+    const updatedAt = '2026-12-10T00:00:00.000Z'
+    await expect(rejection(setReportingLineCommand.execute({ userId: BOB, managerUserId: ALICE, updatedAt }, store.ctx)))
+      .resolves.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    await expect(rejection(clearReportingLineCommand.execute({ userId: BOB, updatedAt }, store.ctx))).resolves.toMatchObject({ status: 409 })
+    expect(store.liveLines()).toEqual([])
+  })
+})

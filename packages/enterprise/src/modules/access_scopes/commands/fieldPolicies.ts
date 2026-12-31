@@ -8,6 +8,7 @@ import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tena
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
   optimisticLockConflictFromUniqueViolation,
   readOptimisticLockExpected,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -19,6 +20,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { AccessScopeFieldPolicy, type AccessScopeFieldPolicyAccess } from '../data/entities'
 import {
   accessScopeFieldPolicyDeleteSchema,
@@ -166,6 +168,11 @@ async function requestReindex(ctx: CommandRuntimeContext, tenantId: string, enti
       entityId,
       err: error,
     })
+    reportTelemetryError(error, {
+      module: 'access_scopes',
+      code: 'access_scopes.field_policy_reindex_failed',
+      attributes: { entityId },
+    })
   }
 }
 
@@ -284,6 +291,13 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
         expected: input.updatedAt ?? null,
         request: ctx.request ?? null,
       })
+    } else {
+      enforceRecordGoneIsConflict({
+        resourceKind: ACCESS_SCOPE_FIELD_POLICY_RESOURCE_KIND,
+        resourceId: `${input.entityId}:${input.field}`,
+        expected: input.updatedAt ?? null,
+        request: ctx.request ?? null,
+      })
     }
     let created: AccessScopeFieldPolicy | null = null
     try {
@@ -345,6 +359,12 @@ const deleteFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyDeleteInput
     const em = forkEm(ctx)
     const policy = await findFieldPolicy(em, tenantId, input.entityId, input.field)
     if (!policy) {
+      enforceRecordGoneIsConflict({
+        resourceKind: ACCESS_SCOPE_FIELD_POLICY_RESOURCE_KIND,
+        resourceId: `${input.entityId}:${input.field}`,
+        expected: input.updatedAt ?? null,
+        request: ctx.request ?? null,
+      })
       const { translate } = await resolveTranslations()
       throw notFound(translate('access_scopes.errors.fieldPolicyNotFound', 'Field policy not found.'))
     }

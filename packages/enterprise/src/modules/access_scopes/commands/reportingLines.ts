@@ -6,7 +6,7 @@ import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shar
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
+import { enforceCommandOptimisticLockWithGuards, enforceRecordGoneIsConflict } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
@@ -197,6 +197,14 @@ async function changeReportingLine(ctx: CommandRuntimeContext, input: ChangeInpu
           resourceKind: ACCESS_SCOPE_REPORTING_LINE_RESOURCE_KIND,
           resourceId: line.id,
           current: line.updatedAt,
+          expected: input.expectedUpdatedAt,
+          request: ctx.request ?? null,
+        })
+      }
+      if (!line && input.enforceLock) {
+        enforceRecordGoneIsConflict({
+          resourceKind: ACCESS_SCOPE_REPORTING_LINE_RESOURCE_KIND,
+          resourceId: input.userId,
           expected: input.expectedUpdatedAt,
           request: ctx.request ?? null,
         })

@@ -8,6 +8,14 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
+const encryptionFind = jest.requireActual<typeof import('@open-mercato/shared/lib/encryption/find')>('@open-mercato/shared/lib/encryption/find')
+const mockFindOne = jest.fn((...args: unknown[]) => Reflect.apply(encryptionFind.findOneWithDecryption, null, args))
+const mockFind = jest.fn((...args: unknown[]) => Reflect.apply(encryptionFind.findWithDecryption, null, args))
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
+  findOneWithDecryption: (...args: unknown[]) => mockFindOne(...args),
+  findWithDecryption: (...args: unknown[]) => mockFind(...args),
+}))
+
 const administration = {
   loadGrantSubject: jest.fn(),
   assertSubjectNotProtected: jest.fn(async () => undefined),
@@ -18,6 +26,7 @@ const administration = {
 
 jest.mock('../services/grantAdministration', () => administration)
 
+import { AccessScopeGrant } from '../data/entities'
 import { createGrantCommand, deleteGrantCommand, updateGrantCommand } from '../commands/grants'
 
 const TENANT = '10000000-0000-4000-8000-000000000001'
@@ -194,5 +203,17 @@ describe('access scope grant commands', () => {
     const { ctx } = createContext(null)
     const failure = await Promise.resolve(deleteGrantCommand.execute({ id: GRANT }, ctx)).catch((error) => error)
     expect((failure as CrudHttpError).status).toBe(404)
+  })
+})
+
+describe('grant reads', () => {
+  it('go through the decryption helpers with the tenant scope', async () => {
+    const { ctx, em } = createContext()
+    em.findOne.mockImplementationOnce(async () => storedGrant())
+    await deleteGrantCommand.execute({ id: GRANT }, ctx)
+    expect(mockFindOne).toHaveBeenCalledWith(
+      expect.anything(), AccessScopeGrant, { id: GRANT, tenantId: TENANT, deletedAt: null }, {}, { tenantId: TENANT, organizationId: null },
+    )
+    expect(mockFind).toHaveBeenCalledWith(expect.anything(), AccessScopeGrant, expect.anything(), {}, { tenantId: TENANT, organizationId: null })
   })
 })

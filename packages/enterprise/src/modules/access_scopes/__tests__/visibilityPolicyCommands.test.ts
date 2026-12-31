@@ -139,3 +139,12 @@ describe('visibility policy update command', () => {
       .rejects.toThrow()
   })
 })
+
+describe('visibility policy removed since the form was opened', () => {
+  it('answers 409 instead of recreating the policy', async () => {
+    const { ctx, em } = createContext()
+    const error = await rejection(updateVisibilityPolicyCommand.execute({ entityId: DEAL, readPreset: 'own', updatedAt: STORED_AT.toISOString() }, ctx))
+    expect(error).toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+})

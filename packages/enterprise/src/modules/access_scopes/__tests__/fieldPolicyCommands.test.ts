@@ -8,6 +8,12 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({ translate: (_key: string, fallback: string) => fallback }),
 }))
 
+const mockReportTelemetryError = jest.fn()
+jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
+  ...jest.requireActual<typeof import('@open-mercato/shared/lib/telemetry/runtime')>('@open-mercato/shared/lib/telemetry/runtime'),
+  reportTelemetryError: (...args: unknown[]) => mockReportTelemetryError(...args),
+}))
+
 const administration = {
   invalidateGrantCaches: jest.fn(async () => undefined),
 }
@@ -308,5 +314,31 @@ describe('field policy validation and listing', () => {
       updatedAt: STORED_AT.toISOString(),
     })
     expect(items[2]).toMatchObject({ configured: false, derivedFrom: ['value_amount', 'probability'], defaultAccess: null })
+  })
+})
+
+describe('field policy removed since the form was opened', () => {
+  it('answers 409 to an update and a delete that carry the version of the removed policy', async () => {
+    const target = { entityId: DEAL, field: 'value_amount', updatedAt: STORED_AT.toISOString() }
+    const { ctx, em } = createContext()
+    await expect(rejection(updateFieldPolicyCommand.execute({ ...target, defaultAccess: 'hidden' }, ctx)))
+      .resolves.toMatchObject({ status: 409, body: { code: 'optimistic_lock_conflict' } })
+    await expect(rejection(deleteFieldPolicyCommand.execute(target, ctx))).resolves.toMatchObject({ status: 409 })
+    expect(em.persist).not.toHaveBeenCalled()
+  })
+})
+
+describe('field policy reindex failure', () => {
+  it('keeps the policy change and reports the error', async () => {
+    const { ctx, eventBus, persisted } = createContext()
+    const failure = new Error('queue down')
+    eventBus.emitEvent.mockImplementationOnce(async () => { throw failure })
+    await updateFieldPolicyCommand.execute({ entityId: DEAL, field: 'value_amount', defaultAccess: 'hidden' }, ctx)
+    expect(persisted).toHaveLength(1)
+    expect(mockReportTelemetryError).toHaveBeenCalledWith(failure, {
+      module: 'access_scopes',
+      code: 'access_scopes.field_policy_reindex_failed',
+      attributes: { entityId: DEAL },
+    })
   })
 })

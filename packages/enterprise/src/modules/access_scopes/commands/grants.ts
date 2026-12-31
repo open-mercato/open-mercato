@@ -6,6 +6,7 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getConcreteFeatureIds } from '@open-mercato/shared/security/enabledModulesRegistry'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
@@ -182,21 +183,21 @@ async function restoredFallbackShapesOnDelete(
   const roleId = subject.roleIds[0] ?? deleted.roleId ?? (subject.kind === 'role' ? subject.id : null)
   if (!roleId) return []
   if (subject.kind === 'role_assignment') {
-    const remainingAssignment = await em.findOne(AccessScopeGrant, {
+    const remainingAssignment = await findOneWithDecryption(em, AccessScopeGrant, {
       tenantId: subject.tenantId,
       subjectKind: 'role_assignment',
       subjectId: subject.id,
       roleId,
       deletedAt: null,
       id: { $ne: deleted.id },
-    })
+    }, {}, { tenantId: subject.tenantId, organizationId: null })
     if (remainingAssignment) return []
-    const roleGrants = await em.find(AccessScopeGrant, {
+    const roleGrants = await findWithDecryption(em, AccessScopeGrant, {
       tenantId: subject.tenantId,
       subjectKind: 'role',
       subjectId: roleId,
       deletedAt: null,
-    })
+    }, {}, { tenantId: subject.tenantId, organizationId: null })
     if (roleGrants.length > 0) {
       return roleGrants.map((grant) => toShape(snapshotGrant(grant)))
     }
@@ -207,13 +208,13 @@ async function restoredFallbackShapesOnDelete(
       restrictions: {},
     }]
   }
-  const remainingRoleGrant = await em.findOne(AccessScopeGrant, {
+  const remainingRoleGrant = await findOneWithDecryption(em, AccessScopeGrant, {
     tenantId: subject.tenantId,
     subjectKind: 'role',
     subjectId: subject.id,
     deletedAt: null,
     id: { $ne: deleted.id },
-  })
+  }, {}, { tenantId: subject.tenantId, organizationId: null })
   if (remainingRoleGrant) return []
   return [{
     featurePatterns: null,
@@ -231,21 +232,21 @@ async function displacedRoleGrantShapesOnCreate(
   if (subject.kind !== 'role_assignment') return []
   const roleId = subject.roleIds[0] ?? created.roleId ?? null
   if (!roleId) return []
-  const existingAssignment = await em.findOne(AccessScopeGrant, {
+  const existingAssignment = await findOneWithDecryption(em, AccessScopeGrant, {
     tenantId: subject.tenantId,
     subjectKind: 'role_assignment',
     subjectId: subject.id,
     roleId,
     deletedAt: null,
     ...(created.id ? { id: { $ne: created.id } } : {}),
-  })
+  }, {}, { tenantId: subject.tenantId, organizationId: null })
   if (existingAssignment) return []
-  const roleGrants = await em.find(AccessScopeGrant, {
+  const roleGrants = await findWithDecryption(em, AccessScopeGrant, {
     tenantId: subject.tenantId,
     subjectKind: 'role',
     subjectId: roleId,
     deletedAt: null,
-  })
+  }, {}, { tenantId: subject.tenantId, organizationId: null })
   const shapes: GrantShape[] = []
   for (const roleGrant of roleGrants) {
     shapes.push(...releasedGrantShapes(subject, snapshotGrant(roleGrant), created))
@@ -306,7 +307,7 @@ async function authorizeGrantChange(
 }
 
 async function findLiveGrant(em: EntityManager, id: string, tenantId: string): Promise<AccessScopeGrant | null> {
-  return em.findOne(AccessScopeGrant, { id, tenantId, deletedAt: null })
+  return findOneWithDecryption(em, AccessScopeGrant, { id, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
 }
 
 async function emitGrantSideEffects(
@@ -550,7 +551,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     return { id: grant.id, updatedAt: grant.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
-    const grant = await forkEm(ctx).findOne(AccessScopeGrant, { id: result.id, ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}) })
+    const grant = await findOneWithDecryption(forkEm(ctx), AccessScopeGrant, { id: result.id, ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}) }, {}, { tenantId: ctx.auth?.tenantId ?? null, organizationId: null })
     return grant ? snapshotGrant(grant) : null
   },
   buildLog: async ({ snapshots }) => {
@@ -565,7 +566,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const tenantId = await requireTenantId(ctx)
     if (payload?.after?.tenantId && payload.after.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    const grant = await em.findOne(AccessScopeGrant, { id, tenantId, deletedAt: null })
+    const grant = await findOneWithDecryption(em, AccessScopeGrant, { id, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
     if (!grant) return
     if (payload?.after?.updatedAt && grant.updatedAt.toISOString() !== payload.after.updatedAt) {
       const { translate } = await resolveTranslations()
@@ -616,7 +617,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     return { id: grant.id, updatedAt: grant.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
-    const grant = await forkEm(ctx).findOne(AccessScopeGrant, { id: result.id, ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}) })
+    const grant = await findOneWithDecryption(forkEm(ctx), AccessScopeGrant, { id: result.id, ...(ctx.auth?.tenantId ? { tenantId: ctx.auth.tenantId } : {}) }, {}, { tenantId: ctx.auth?.tenantId ?? null, organizationId: null })
     return grant ? snapshotGrant(grant) : null
   },
   buildLog: async ({ snapshots }) => {
@@ -634,7 +635,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     if (before.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
     await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
-    const grant = await em.findOne(AccessScopeGrant, { id: before.id, tenantId, deletedAt: null })
+    const grant = await findOneWithDecryption(em, AccessScopeGrant, { id: before.id, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
     if (!grant || (after?.updatedAt && grant.updatedAt.toISOString() !== after.updatedAt)) {
       const { translate } = await resolveTranslations()
       throw new CrudHttpError(409, {
@@ -693,7 +694,7 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     if (before.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
     await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
-    const grant = await em.findOne(AccessScopeGrant, { id: before.id, tenantId })
+    const grant = await findOneWithDecryption(em, AccessScopeGrant, { id: before.id, tenantId }, {}, { tenantId, organizationId: null })
     if (!grant) return
     if (grant.deletedAt === null) {
       const { translate } = await resolveTranslations()

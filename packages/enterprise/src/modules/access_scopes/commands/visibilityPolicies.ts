@@ -7,6 +7,7 @@ import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tena
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import {
   enforceCommandOptimisticLockWithGuards,
+  enforceRecordGoneIsConflict,
   optimisticLockConflictFromUniqueViolation,
   readOptimisticLockExpected,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -188,6 +189,12 @@ const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyU
       })
       applySnapshot(policy, { ...snapshotVisibilityPolicy(policy), ...stored })
     } else {
+      enforceRecordGoneIsConflict({
+        resourceKind: ACCESS_SCOPE_VISIBILITY_POLICY_RESOURCE_KIND,
+        resourceId: input.entityId,
+        expected: input.updatedAt ?? null,
+        request: ctx.request ?? null,
+      })
       policy = em.create(AccessScopeVisibilityPolicy, { tenantId, entityId: input.entityId, ...stored })
       em.persist(policy)
     }
