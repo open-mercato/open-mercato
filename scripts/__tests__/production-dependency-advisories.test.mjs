@@ -14,7 +14,7 @@ const vulnerableRanges = {
   'brace-expansion': ['>=5.0.0 <5.0.6'],
   dompurify: ['<=3.4.10'],
   'ip-address': ['<=10.1.0'],
-  'js-yaml': ['<3.15.0', '>=4.0.0 <=4.1.1'],
+  'js-yaml': ['<3.15.3', '>=4.0.0 <4.3.3'],
   mermaid: ['>=11.0.0-alpha.1 <11.16.1'],
   postcss: ['<8.5.10'],
   qs: ['>=6.11.1 <=6.15.1'],
