@@ -1,6 +1,6 @@
 import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import { withRequiredFeatures } from './featureGuard'
+import { withRequiredFeatures, type CommandFeatureScope } from './featureGuard'
 import { emitCrudSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { LockMode } from '@mikro-orm/core'
@@ -41,7 +41,7 @@ import {
   assertPutawayCancellable,
   computeUncommittedPutawaySourceQuantity,
   hasUncommittedPutawaySourceQuantity,
-  assertPutawayCompleteAuthorized,
+  assertPutawayExecutionAuthorized,
   assertPutawayCompletable,
   assertPutawayConfirmedQuantity,
   assertPutawayDeletable,
@@ -49,6 +49,7 @@ import {
   assertPutawayStartable,
   assertPutawayTargetLocationType,
   buildPutawayCompleteReferenceId,
+  PUTAWAY_EXECUTION_FEATURES,
   putawayResidualQuantity,
 } from '../lib/putaway'
 import {
@@ -112,7 +113,7 @@ type RbacServiceLike = {
   ) => Promise<boolean>
 }
 
-async function resolvePutawayCompleteAuthorization(
+async function resolvePutawayExecutionAuthorization(
   ctx: CommandRuntimeContext,
   scope: Scope,
   assignedTo: string | null | undefined,
@@ -133,12 +134,33 @@ async function resolvePutawayCompleteAuthorization(
       // Fail closed when rbac is unavailable — do not fall back to raw auth feature tokens.
     }
   }
-  assertPutawayCompleteAuthorized({
-    canManagePutaway,
-    canAdjustInventory,
-    actorUserId,
-    assignedTo,
-  })
+  try {
+    assertPutawayExecutionAuthorized({
+      canManagePutaway,
+      canAdjustInventory,
+      actorUserId,
+      assignedTo,
+    })
+  } catch (error) {
+    if (error instanceof CrudHttpError && error.status === 403) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
+    }
+    throw error
+  }
+}
+
+function resolvePutawayExecutionFeatureScope(
+  input: { tenantId?: string | null; organizationId?: string | null } | undefined,
+  ctx: CommandRuntimeContext,
+): CommandFeatureScope {
+  const tenantId = input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
+  const organizationId = input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+  if (ctx.auth) {
+    if (input?.tenantId) ensureTenantScope(ctx, input.tenantId)
+    if (input?.organizationId) ensureOrganizationScope(ctx, input.organizationId)
+  }
+  return { tenantId, organizationId }
 }
 
 function toJsonValue(value: Record<string, unknown> | null | undefined): JsonValue | null | undefined {
@@ -202,18 +224,24 @@ async function withLockedPutawayTask<T>(
   id: string,
   scope: Scope,
   fn: (task: PutawayTask, trx: EntityManager) => Promise<T>,
+  options?: {
+    beforeOptimisticLock?: (task: PutawayTask, trx: EntityManager) => Promise<void>
+  },
 ): Promise<T> {
   return em.transactional(async (trx) => {
     const task = await findOneWithDecryption(
       trx,
       PutawayTask,
-      { id, deletedAt: null },
+      { id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
     if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
     ensureTenantScope(ctx, task.tenantId)
     ensureOrganizationScope(ctx, task.organizationId)
+    if (options?.beforeOptimisticLock) {
+      await options.beforeOptimisticLock(task, trx)
+    }
     await enforceCommandOptimisticLockWithGuards(ctx.container, {
       resourceKind: WMS_PUTAWAY_TASK_RESOURCE,
       resourceId: task.id,
@@ -894,12 +922,26 @@ const startPutawayTaskCommand: CommandHandler<PutawayTaskStartInput, { taskId: s
     ensureOrganizationScope(ctx, input.organizationId)
     const em = resolveEm(ctx)
     const scope = resolveScope(ctx, input)
-    const task = await withLockedPutawayTask(em, ctx, input.id, scope, async (locked, trx) => {
-      assertPutawayStartable(locked.status)
-      locked.status = 'in_progress'
-      await trx.flush()
-      return locked
-    })
+    const task = await withLockedPutawayTask(
+      em,
+      ctx,
+      input.id,
+      scope,
+      async (locked, trx) => {
+        assertPutawayStartable(locked.status)
+        locked.status = 'in_progress'
+        await trx.flush()
+        return locked
+      },
+      {
+        beforeOptimisticLock: (locked) =>
+          resolvePutawayExecutionAuthorization(
+            ctx,
+            { tenantId: locked.tenantId, organizationId: locked.organizationId },
+            locked.assignedTo,
+          ),
+      },
+    )
     await emitPutawaySideEffects(ctx, [{ entity: task, action: 'updated' }])
     void emitWmsEvent('wms.putaway.started', {
       id: task.id,
@@ -944,14 +986,18 @@ const completePutawayTaskCommand: CommandHandler<
       const task = await findOneWithDecryption(
         trx,
         PutawayTask,
-        { id: input.id, deletedAt: null },
+        { id: input.id, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
       if (!task) throw new CrudHttpError(404, { error: 'Putaway task not found.' })
       ensureTenantScope(ctx, task.tenantId)
       ensureOrganizationScope(ctx, task.organizationId)
-      await resolvePutawayCompleteAuthorization(ctx, scope, task.assignedTo)
+      await resolvePutawayExecutionAuthorization(
+        ctx,
+        { tenantId: task.tenantId, organizationId: task.organizationId },
+        task.assignedTo,
+      )
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_PUTAWAY_TASK_RESOURCE,
         resourceId: task.id,
@@ -1169,6 +1215,18 @@ registerCommand(withRequiredFeatures(updatePutawayTaskCommand, [['wms.manage_put
 registerCommand(withRequiredFeatures(deletePutawayTaskCommand, [['wms.manage_putaway']]))
 registerCommand(withRequiredFeatures(createPutawayTaskFromBalanceCommand, [['wms.manage_putaway']]))
 registerCommand(withRequiredFeatures(assignPutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(startPutawayTaskCommand, [['wms.manage_putaway']]))
-registerCommand(withRequiredFeatures(completePutawayTaskCommand, [['wms.adjust_inventory']]))
+registerCommand(
+  withRequiredFeatures(
+    startPutawayTaskCommand,
+    PUTAWAY_EXECUTION_FEATURES,
+    resolvePutawayExecutionFeatureScope,
+  ),
+)
+registerCommand(
+  withRequiredFeatures(
+    completePutawayTaskCommand,
+    PUTAWAY_EXECUTION_FEATURES,
+    resolvePutawayExecutionFeatureScope,
+  ),
+)
 registerCommand(withRequiredFeatures(cancelPutawayTaskCommand, [['wms.manage_putaway']]))

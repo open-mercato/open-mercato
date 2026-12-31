@@ -5,6 +5,7 @@ import {
   assertPutawayAssignable,
   assertPutawayCancellable,
   assertPutawayCompleteAuthorized,
+  assertPutawayExecutionAuthorized,
   assertPutawayCompletable,
   assertPutawayConfirmedQuantity,
   assertPutawayDeletable,
@@ -15,6 +16,7 @@ import {
   buildPutawayTaskStatusFilter,
   computeUncommittedPutawaySourceQuantity,
   hasUncommittedPutawaySourceQuantity,
+  PUTAWAY_EXECUTION_FEATURES,
   putawayResidualQuantity,
   selectCoveringOpenPutawayTask,
 } from '../putaway'
@@ -71,40 +73,72 @@ describe('putaway lifecycle guards', () => {
     }
   })
 
-  it('allows manage_putaway to complete any task; operators only when assigned', () => {
+  it('allows manage_putaway to start/complete any task; operators only when assigned', () => {
+    expect(PUTAWAY_EXECUTION_FEATURES).toEqual([['wms.manage_putaway'], ['wms.adjust_inventory']])
     const actor = '99999999-9999-4999-8999-999999999999'
-    expect(() =>
-      assertPutawayCompleteAuthorized({
-        canManagePutaway: true,
-        canAdjustInventory: false,
+    for (const assertFn of [assertPutawayExecutionAuthorized, assertPutawayCompleteAuthorized]) {
+      expect(() =>
+        assertFn({
+          canManagePutaway: true,
+          canAdjustInventory: false,
+          actorUserId: actor,
+          assignedTo: null,
+        }),
+      ).not.toThrow()
+      expect(() =>
+        assertFn({
+          canManagePutaway: true,
+          canAdjustInventory: false,
+          actorUserId: actor,
+          assignedTo: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        }),
+      ).not.toThrow()
+      expect(() =>
+        assertFn({
+          canManagePutaway: false,
+          canAdjustInventory: true,
+          actorUserId: actor,
+          assignedTo: actor,
+        }),
+      ).not.toThrow()
+      expect(() =>
+        assertFn({
+          canManagePutaway: false,
+          canAdjustInventory: true,
+          actorUserId: actor,
+          assignedTo: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        }),
+      ).toThrow(CrudHttpError)
+      expect(() =>
+        assertFn({
+          canManagePutaway: false,
+          canAdjustInventory: true,
+          actorUserId: actor,
+          assignedTo: null,
+        }),
+      ).toThrow(CrudHttpError)
+      expect(() =>
+        assertFn({
+          canManagePutaway: false,
+          canAdjustInventory: false,
+          actorUserId: actor,
+          assignedTo: actor,
+        }),
+      ).toThrow(CrudHttpError)
+    }
+    try {
+      assertPutawayExecutionAuthorized({
+        canManagePutaway: false,
+        canAdjustInventory: true,
         actorUserId: actor,
         assignedTo: null,
-      }),
-    ).not.toThrow()
-    expect(() =>
-      assertPutawayCompleteAuthorized({
-        canManagePutaway: false,
-        canAdjustInventory: true,
-        actorUserId: actor,
-        assignedTo: actor,
-      }),
-    ).not.toThrow()
-    expect(() =>
-      assertPutawayCompleteAuthorized({
-        canManagePutaway: false,
-        canAdjustInventory: true,
-        actorUserId: actor,
-        assignedTo: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-      }),
-    ).toThrow(CrudHttpError)
-    expect(() =>
-      assertPutawayCompleteAuthorized({
-        canManagePutaway: false,
-        canAdjustInventory: true,
-        actorUserId: actor,
-        assignedTo: null,
-      }),
-    ).toThrow(CrudHttpError)
+        forbiddenMessage: 'Brak dostępu',
+      })
+    } catch (error) {
+      expect(error).toBeInstanceOf(CrudHttpError)
+      expect((error as CrudHttpError).status).toBe(403)
+      expect((error as CrudHttpError).body).toEqual({ error: 'Brak dostępu' })
+    }
   })
 
   it('rejects over-complete quantities and computes residual for under', () => {
