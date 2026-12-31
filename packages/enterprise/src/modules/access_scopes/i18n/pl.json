@@ -226,6 +226,7 @@
   "access_scopes.errors.shareListFilterRequired": "Filtruj według rekordu, odbiorcy lub udostępnień dla Ciebie.",
   "access_scopes.errors.shareNotFound": "Nie znaleziono udostępnienia.",
   "access_scopes.errors.shareUnsupported": "Ten typ rekordu nie obsługuje udostępniania.",
+  "access_scopes.errors.subjectAccessDenied": "Nie możesz wyświetlić zakresu dostępu tego użytkownika ani tej roli.",
   "access_scopes.errors.subjectNotFound": "Nie znaleziono wybranego użytkownika ani roli.",
   "access_scopes.errors.subjectQuery": "Wybierz użytkownika albo rolę.",
   "access_scopes.errors.teamNotFound": "Nie znaleziono wybranego zespołu.",

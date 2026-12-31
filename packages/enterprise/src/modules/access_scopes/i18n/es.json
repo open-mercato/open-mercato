@@ -226,6 +226,7 @@
   "access_scopes.errors.shareListFilterRequired": "Filtra por registro, por destinatario o por lo compartido contigo.",
   "access_scopes.errors.shareNotFound": "No se encontró el registro compartido.",
   "access_scopes.errors.shareUnsupported": "Este tipo de registro no admite compartir.",
+  "access_scopes.errors.subjectAccessDenied": "No puede ver el alcance de acceso de este usuario o rol.",
   "access_scopes.errors.subjectNotFound": "No se encontró el usuario o rol seleccionado.",
   "access_scopes.errors.subjectQuery": "Elige un usuario o un rol.",
   "access_scopes.errors.teamNotFound": "No se encontró el equipo seleccionado.",

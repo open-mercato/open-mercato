@@ -62,6 +62,7 @@ jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => 
 import { GET as getRecordShares } from '../api/record-shares/route'
 import { GET as getRecordAssignments } from '../api/record-assignments/route'
 import { GET as getGrants, PUT as putGrant, DELETE as deleteGrant } from '../api/grants/route'
+import { GET as getSubjects } from '../api/subjects/route'
 import { GET as getDimensions, PUT as putDimension, DELETE as deleteDimension } from '../api/dimensions/route'
 import { GET as getFieldPolicies } from '../api/field-policies/route'
 import { GET as getFieldPolicyWarnings } from '../api/field-policies/warnings/route'
@@ -356,8 +357,10 @@ describe('H10c & Cross-Tenant Isolation — grants, dimensions, field-policies, 
           deletedAt: null,
         },
       ],
+      users: [{ id: USER_ALICE, tenantId: TENANT_A, organizationId: ORG_A, deletedAt: null }],
     })
-    currentContainer = makeContainer({ em })
+    const rbacService = { loadAcl: jest.fn(async () => ({ isSuperAdmin: true, features: ['*'], organizations: null })) }
+    currentContainer = makeContainer({ em, rbacService })
 
     const resA = await getGrants(
       new Request(`http://localhost/api/access_scopes/grants?subjectKind=user&subjectId=${USER_ALICE}`),
@@ -376,8 +379,7 @@ describe('H10c & Cross-Tenant Isolation — grants, dimensions, field-policies, 
     const resB = await getGrants(
       new Request(`http://localhost/api/access_scopes/grants?subjectKind=user&subjectId=${USER_ALICE}`),
     )
-    expect(resB.status).toBe(200)
-    expect((await resB.json() as { items: unknown[] }).items).toEqual([])
+    expect(resB.status).toBe(404)
   })
 
   it('isolates tenants on GET /dimensions, /field-policies, /visibility-policies, and /reporting-lines', async () => {
@@ -614,5 +616,49 @@ describe('delete id validation', () => {
     expect((await deleteGrant(new Request('http://localhost/api/access_scopes/grants?id=abc', { method: 'DELETE' }))).status).toBe(400)
     expect((await deleteDimension(new Request('http://localhost/api/access_scopes/dimensions?id=abc', { method: 'DELETE' }))).status).toBe(400)
     expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+})
+
+describe('grant and subject reads of a company-limited administrator', () => {
+  const ROLE_A = '50000000-0000-4000-8000-00000000000a'
+  const grantOf = (id: string, subjectKind: string, subjectId: string) => ({
+    id, tenantId: TENANT_A, subjectKind, subjectId, roleId: null, featurePatterns: ['customers.deals.view'],
+    organizationIds: [ORG_B], includeDescendants: false, replacesGeneral: false, restrictions: {}, source: 'manual',
+    note: 'secret note', updatedAt: new Date('2026-12-01T00:00:00Z'), deletedAt: null,
+  })
+  const readGrants = (kind: string, id: string) => getGrants(
+    new Request(`http://localhost/api/access_scopes/grants?subjectKind=${kind}&subjectId=${id}`),
+  )
+  const readSubjects = (query: string) => getSubjects(new Request(`http://localhost/api/access_scopes/subjects?${query}`))
+
+  beforeEach(() => {
+    const em = makeFakeEm({
+      grants: [grantOf(GRANT_A, 'user', USER_BOB), grantOf(DIM_A, 'role', ROLE_A), grantOf(SHARE_A, 'user', USER_ALICE)],
+      users: [
+        { id: USER_ALICE, tenantId: TENANT_A, organizationId: ORG_A, deletedAt: null },
+        { id: USER_BOB, tenantId: TENANT_A, organizationId: ORG_B, deletedAt: null },
+      ],
+    })
+    const rbacService = {
+      loadAcl: jest.fn(async () => ({ isSuperAdmin: false, features: ['access_scopes.grants.view'], organizations: [ORG_A] })),
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: false, filterOrganizationIds: () => [ORG_A] })),
+    }
+    currentContainer = makeContainer({ em, rbacService })
+  })
+
+  it('returns users of the administrator company only', async () => {
+    expect((await readGrants('user', USER_ALICE)).status).toBe(200)
+    expect((await readSubjects(`userId=${USER_ALICE}`)).status).toBe(200)
+    for (const response of [await readGrants('user', USER_BOB), await readGrants('role_assignment', `${USER_BOB}&roleId=${ROLE_A}`), await readSubjects(`userId=${USER_BOB}`)]) {
+      expect([403, 404]).toContain(response.status)
+      expect(JSON.stringify(await response.json())).not.toContain('secret note')
+    }
+  })
+
+  it('needs tenant-wide reach for a role and a live user', async () => {
+    expect((await readGrants('role', ROLE_A)).status).toBe(403)
+    expect((await readSubjects(`roleId=${ROLE_A}`)).status).toBe(403)
+    expect((await readGrants('user', DEAL_A)).status).toBe(404)
+    expect((await readSubjects(`userId=${DEAL_A}`)).status).toBe(404)
   })
 })

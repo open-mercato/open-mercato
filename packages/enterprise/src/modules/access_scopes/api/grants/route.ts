@@ -4,7 +4,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import { isUuid } from '@open-mercato/shared/lib/crud/ids'
 import { buildAccessSubject } from '@open-mercato/shared/lib/access'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { badRequest } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
@@ -29,7 +29,10 @@ import { accessScopeGrantCrudEvents, snapshotGrant, type AccessScopeGrantSnapsho
 import { resolveAccessScopeDimension } from '../../services/dimensionCatalog'
 import { resolveCallerDimensionReach } from '../../services/dimensionValues'
 import type { GrantorReach } from '../../lib/antiEscalation'
+import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import {
+  assertActorCanViewGrantSubject,
   buildGrantorReach,
   loadTenantOrganizations,
   resolveAccessScopeRbac,
@@ -277,7 +280,31 @@ export async function GET(req: Request) {
   }
   const container = await createRequestContainer()
   const em = container.resolve<EntityManager>('em').fork()
-  const grants = await em.find(
+  const rbacService = resolveAccessScopeRbac(container)
+  try {
+    const { subjectKind, subjectId } = parsed.data
+    await assertActorCanViewGrantSubject({
+      em,
+      rbacService,
+      actorUserId: auth.sub,
+      tenantId: auth.tenantId,
+      target: subjectKind === 'role' ? { roleId: subjectId } : { userId: subjectId },
+    })
+    if (subjectKind !== 'role') {
+      await assertActorCanModifySuperAdminUserTarget({
+        em,
+        rbacService: rbacService as RbacService,
+        actorUserId: auth.sub,
+        tenantId: auth.tenantId,
+        targetUserId: subjectId,
+      })
+    }
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
+  }
+  const grants = await findWithDecryption(
+    em,
     AccessScopeGrant,
     {
       tenantId: auth.tenantId,
@@ -287,6 +314,7 @@ export async function GET(req: Request) {
       deletedAt: null,
     },
     { orderBy: { createdAt: 'asc', id: 'asc' } },
+    { tenantId: auth.tenantId, organizationId: null },
   )
   const items = grants.map(snapshotGrant)
   const { dimensionLabels, restrictionValueLabels } = await resolveGrantRestrictionLabels(

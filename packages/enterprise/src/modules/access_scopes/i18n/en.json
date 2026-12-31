@@ -226,6 +226,7 @@
   "access_scopes.errors.shareListFilterRequired": "Filter by record, by grantee, or by shares with you.",
   "access_scopes.errors.shareNotFound": "Share not found.",
   "access_scopes.errors.shareUnsupported": "This record type does not support sharing.",
+  "access_scopes.errors.subjectAccessDenied": "You cannot view the access scope of this user or role.",
   "access_scopes.errors.subjectNotFound": "The selected user or role was not found.",
   "access_scopes.errors.subjectQuery": "Choose either a user or a role.",
   "access_scopes.errors.teamNotFound": "The selected team was not found.",

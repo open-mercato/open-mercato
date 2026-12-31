@@ -4,6 +4,7 @@ import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
@@ -15,6 +16,7 @@ import {
 } from '../../data/validators'
 import { expandViewFeatures } from '../../lib/scopeDraft'
 import { compareCodeUnits } from '../../lib/resolution'
+import { assertActorCanViewGrantSubject, resolveAccessScopeRbac } from '../../services/grantAdministration'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['access_scopes.grants.view'] },
@@ -85,6 +87,19 @@ export async function GET(req: Request) {
   const container = await createRequestContainer()
   const em = container.resolve<EntityManager>('em').fork()
 
+  try {
+    await assertActorCanViewGrantSubject({
+      em,
+      rbacService: resolveAccessScopeRbac(container),
+      actorUserId: auth.sub,
+      tenantId,
+      target: parsed.data.roleId ? { roleId: parsed.data.roleId } : { userId: parsed.data.userId as string },
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    throw error
+  }
+
   if (parsed.data.roleId) {
     const role = await findOneWithDecryption(
       em,
@@ -111,10 +126,12 @@ export async function GET(req: Request) {
     { populate: ['role'] },
     { tenantId, organizationId: null },
   )
-  const userAcl = await em.findOne(
+  const userAcl = await findOneWithDecryption(
+    em,
     UserAcl,
     { user: userId, tenantId, deletedAt: null } as FilterQuery<UserAcl>,
     { fields: ['id'] },
+    { tenantId, organizationId: null },
   )
   const assignmentsByRole = new Map<string, { id: string; roleId: string; roleName: string }>()
   for (const link of links) {
@@ -148,7 +165,8 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Missing tenant context or invalid query', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
-        { status: 404, description: 'Role not found', schema: errorSchema },
+        { status: 403, description: 'The user or role is outside the companies the caller can view', schema: errorSchema },
+        { status: 404, description: 'User or role not found', schema: errorSchema },
       ],
     },
   },

@@ -421,6 +421,55 @@ async function assertActorCanAccessGrantSubject(input: {
   }
 }
 
+async function viewDenied(): Promise<CrudHttpError> {
+  const { translate } = await resolveTranslations()
+  return new CrudHttpError(403, {
+    error: translate('access_scopes.errors.subjectAccessDenied', 'You cannot view the access scope of this user or role.'),
+  })
+}
+
+/**
+ * Read counterpart of `assertActorCanAccessGrantSubject`: a role applies in every company, so it needs
+ * tenant-wide `access_scopes.grants.view`; a user must be live and belong to a company the actor can view.
+ */
+export async function assertActorCanViewGrantSubject(input: {
+  em: EntityManager
+  rbacService: AccessScopeRbac
+  actorUserId: string | null | undefined
+  tenantId: string
+  target: { userId: string } | { roleId: string }
+}): Promise<void> {
+  if (!input.actorUserId) throw await viewDenied()
+  if ('userId' in input.target) {
+    const user = await findOneWithDecryption(
+      input.em,
+      User,
+      { id: input.target.userId, tenantId: input.tenantId, deletedAt: null } as FilterQuery<User>,
+      {},
+      { tenantId: input.tenantId, organizationId: null },
+    )
+    if (!user) return subjectNotFound()
+  }
+  const actorAcl = await input.rbacService.loadAcl(input.actorUserId, { tenantId: input.tenantId, organizationId: null })
+  if (actorAcl.isSuperAdmin) return
+  const access = await input.rbacService.resolveFeatureOrganizationAccess(
+    input.actorUserId,
+    ['access_scopes.grants.view'],
+    { tenantId: input.tenantId },
+  )
+  if (access.unrestricted) return
+  if ('roleId' in input.target) throw await viewDenied()
+  await assertActorCanAccessUserTarget({
+    em: input.em,
+    rbacService: input.rbacService as RbacService,
+    actorUserId: input.actorUserId,
+    tenantId: input.tenantId,
+    targetUserId: input.target.userId,
+    actorIsSuperAdmin: false,
+    organizationScope: { allowedIds: access.filterOrganizationIds(await loadTenantOrganizations(input.em, input.tenantId)) },
+  })
+}
+
 export async function assertGrantWithinReach(input: {
   em: EntityManager
   rbacService: AccessScopeRbac
