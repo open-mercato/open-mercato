@@ -1233,8 +1233,8 @@ describe('payment gateway webhook route security', () => {
       expect(verifiedThrottled.headers.get('x-ratelimit-remaining')).toBe('0')
     })
 
-    test('bounds pre-verification DB and credential work under distinct invalid floods and concurrent spikes at trustProxyDepth=0', async () => {
-      installStatefulRateLimiter(0)
+    test('bounds pre-verification DB and credential work under distinct invalid floods while keeping genuine callbacks admitted (#14974)', async () => {
+      const counts = installStatefulRateLimiter(0)
       const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
         return acceptedEvent
@@ -1257,35 +1257,98 @@ describe('payment gateway webhook route security', () => {
               tenantId: 'tenant_1',
             }]
           }
+          if (where.providerSessionId === 'sess_flooded') {
+            return [{
+              id: 'txn_flooded',
+              paymentId: '22222222-2222-4222-8222-222222222222',
+              providerSessionId: 'sess_flooded',
+              amount: '20.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_2',
+              tenantId: 'tenant_2',
+            }]
+          }
           return []
         },
       )
 
-      // 1. Exhaust unverified bucket with 60 distinct unknown session IDs.
+      // 1. Exhaust provider unverified bucket with 60 distinct unknown session IDs.
       for (let i = 0; i < 60; i += 1) {
         const res = await POST(createMockRequest(JSON.stringify({ session: `unknown_${i}` })), { params: { provider: 'stripe' } })
         expect(res.status).toBe(401)
       }
 
-      // 2. Valid callbacks retain capacity immediately after unverified exhaustion and refund admission.
-      const validDuringExhaustion = await POST(
-        createMockRequest('{"session":"sess_valid"}', { 'x-test-signature': 'valid-sig' }),
+      // 2. Replayed unknown probe is rejected BEFORE DB lookup.
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      handler.mockClear()
+      const replayedUnknown = await POST(
+        createMockRequest(JSON.stringify({ session: 'unknown_0' }), { 'x-forwarded-for': '203.0.113.99' }),
         { params: { provider: 'stripe' } },
       )
-      expect(validDuringExhaustion.status).toBe(202)
+      expect(replayedUnknown.status).toBe(429)
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(handler).not.toHaveBeenCalled()
 
-      // 3. Exhaust the bounded under-pressure admission bucket (10 novel invalid probes), then prove
-      //    further novel invalid requests are rejected BEFORE DB lookup, credentials, or verification.
+      // 3. Steady flow of novel unknown-reference callbacks returns 429 with zero credential or
+      //    signature work, zero per-reference key creation, and NEVER starves genuine callbacks.
+      for (let i = 0; i < 20; i += 1) {
+        const novelInvalid = await POST(
+          createMockRequest(JSON.stringify({ session: `novel_unknown_${i}` })),
+          { params: { provider: 'stripe' } },
+        )
+        expect(novelInvalid.status).toBe(429)
+      }
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(handler).not.toHaveBeenCalled()
+      expect(Array.from(counts.keys()).some((key) => key.includes(':ref:'))).toBe(false)
+
+      // Interleaved genuine signed callbacks for a stored payment MUST all be accepted (202).
       for (let i = 0; i < 10; i += 1) {
-        const res = await POST(createMockRequest(JSON.stringify({ session: `novel_${i}` })), { params: { provider: 'stripe' } })
+        const noise = await POST(
+          createMockRequest(JSON.stringify({ session: `steady_noise_${i}` })),
+          { params: { provider: 'stripe' } },
+        )
+        expect(noise.status).toBe(429)
+        const genuine = await POST(
+          createMockRequest(JSON.stringify({ session: 'sess_valid', seq: i }), { 'x-test-signature': 'valid-sig' }),
+          { params: { provider: 'stripe' } },
+        )
+        expect(genuine.status).toBe(202)
+      }
+
+      // No 401-vs-429 existence oracle: bad-signature probe on existing sess_valid also returns 429.
+      const existingBadSig = await POST(
+        createMockRequest(JSON.stringify({ session: 'sess_valid', probe: 'bad' }), { 'x-test-signature': 'wrong' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(existingBadSig.status).toBe(429)
+
+      // 4. Flooding a known reference (sess_flooded) with 60+ novel bad signatures bounds further
+      //    probes on sess_flooded BEFORE DB lookup, credentials, or verification — while sess_valid
+      //    stays completely isolated and accepted.
+      for (let i = 0; i < 60; i += 1) {
+        const res = await POST(
+          createMockRequest(JSON.stringify({ session: 'sess_flooded', bad: i }), { 'x-test-signature': `bad-${i}` }),
+          { params: { provider: 'stripe' } },
+        )
         expect(res.status).toBe(429)
       }
+      for (let i = 0; i < 10; i += 1) {
+        const res = await POST(
+          createMockRequest(JSON.stringify({ session: 'sess_flooded', novel: i }), { 'x-test-signature': `novel-${i}` }),
+          { params: { provider: 'stripe' } },
+        )
+        expect(res.status).toBe(429)
+      }
+
       ;(findWithDecryption as jest.Mock).mockClear()
       mockCredentialsService.resolve.mockClear()
       handler.mockClear()
       for (let i = 0; i < 5; i += 1) {
         const blocked = await POST(
-          createMockRequest(JSON.stringify({ session: `after_admission_${i}` })),
+          createMockRequest(JSON.stringify({ session: 'sess_flooded', after: i }), { 'x-test-signature': `after-${i}` }),
           { params: { provider: 'stripe' } },
         )
         expect(blocked.status).toBe(429)
@@ -1293,6 +1356,123 @@ describe('payment gateway webhook route security', () => {
       expect(findWithDecryption).not.toHaveBeenCalled()
       expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
       expect(handler).not.toHaveBeenCalled()
+
+      const validOnOtherTenant = await POST(
+        createMockRequest(JSON.stringify({ session: 'sess_valid', afterFlood: true }), { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(validOnOtherTenant.status).toBe(202)
+    })
+
+    test('isolates missing-reference floods and tightened per-reference concurrency from genuine callbacks (#14974)', async () => {
+      installStatefulRateLimiter(0)
+      const resolvers: Array<() => void> = []
+      const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.session === 'string' ? payload.session : null,
+      })
+
+      // 1. Missing-reference flood (65 empty payloads) never starves a genuine callback.
+      for (let i = 0; i < 65; i += 1) {
+        const res = await POST(createMockRequest(JSON.stringify({ noise: i })), { params: { provider: 'stripe' } })
+        expect(res.status).toBe(i < 60 ? 401 : 429)
+      }
+
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_flooded') {
+            return [{
+              id: 'txn_flooded',
+              paymentId: '22222222-2222-4222-8222-222222222222',
+              providerSessionId: 'sess_flooded',
+              amount: '20.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_2',
+              tenantId: 'tenant_2',
+            }]
+          }
+          if (where.providerSessionId === 'sess_valid') {
+            return [{
+              id: 'txn_valid',
+              paymentId: '11111111-1111-4111-8111-111111111111',
+              providerSessionId: 'sess_valid',
+              amount: '10.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_1',
+              tenantId: 'tenant_1',
+            }]
+          }
+          return []
+        },
+      )
+
+      const validAfterEmptyFlood = await POST(
+        createMockRequest('{"session":"sess_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(validAfterEmptyFlood.status).toBe(202)
+
+      // 2. Exhaust sess_flooded so its concurrency cap tightens to 2, then hold 2 in-flight lookups
+      //    for sess_flooded and verify a 3rd sess_flooded is rejected while sess_valid still passes.
+      for (let i = 0; i < 60; i += 1) {
+        await POST(
+          createMockRequest(JSON.stringify({ session: 'sess_flooded', attempt: i }), { 'x-test-signature': `bad-${i}` }),
+          { params: { provider: 'stripe' } },
+        )
+      }
+
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_flooded') {
+            return new Promise((resolve) => {
+              resolvers.push(() => resolve([{
+                id: 'txn_flooded',
+                paymentId: '22222222-2222-4222-8222-222222222222',
+                providerSessionId: 'sess_flooded',
+                amount: '20.0000',
+                currencyCode: 'USD',
+                organizationId: 'org_2',
+                tenantId: 'tenant_2',
+              }]))
+            })
+          }
+          return [{
+            id: 'txn_valid',
+            paymentId: '11111111-1111-4111-8111-111111111111',
+            providerSessionId: 'sess_valid',
+            amount: '10.0000',
+            currencyCode: 'USD',
+            organizationId: 'org_1',
+            tenantId: 'tenant_1',
+          }]
+        },
+      )
+
+      const floodedInFlight = [
+        POST(createMockRequest('{"session":"sess_flooded","c":1}', { 'x-test-signature': 'bad-c1' }), { params: { provider: 'stripe' } }),
+        POST(createMockRequest('{"session":"sess_flooded","c":2}', { 'x-test-signature': 'bad-c2' }), { params: { provider: 'stripe' } }),
+      ]
+      await new Promise((resolve) => setImmediate(resolve))
+
+      const thirdFlooded = await POST(
+        createMockRequest('{"session":"sess_flooded","c":3}', { 'x-test-signature': 'bad-c3' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(thirdFlooded.status).toBe(429)
+
+      const validWhileFloodedBusy = await POST(
+        createMockRequest('{"session":"sess_valid","c":1}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(validWhileFloodedBusy.status).toBe(202)
+
+      while (resolvers.length > 0) resolvers.shift()?.()
+      await Promise.all(floodedInFlight)
     })
 
     test('caps concurrent in-flight verification work at trustProxyDepth=0 and releases capacity for valid callbacks', async () => {

@@ -17,6 +17,7 @@ import {
 import { markQueueJobOrigin } from '@open-mercato/shared/lib/queue/dispatchOrigin'
 import {
   acquireUntrustedAdmission,
+  buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
   rewardUntrustedAdmission,
@@ -73,14 +74,33 @@ const paymentGatewayVerifiedWebhookRateLimitConfig = {
   keyPrefix: 'payment_gateways:webhook:verified',
 }
 
-function buildWebhookAdmissionScope(providerKey: string): UntrustedAdmissionScope {
+function buildProviderUnverifiedScope(providerKey: string): UntrustedAdmissionScope {
   return {
     namespace: 'payment_gateways',
-    scopeKey: providerKey,
+    scopeKey: `${providerKey}:provider`,
+    concurrencyKey: providerKey,
     unverifiedConfig: paymentGatewayUnverifiedWebhookRateLimitConfig,
     admissionConfig: paymentGatewayUntrustedAdmissionRateLimitConfig,
     telemetryModule: 'payment_gateways',
     telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+  }
+}
+
+function buildWebhookReferenceAdmissionScope(
+  providerKey: string,
+  sessionIdHint: string | null,
+  paymentIdHint: string | null,
+  providerUnverifiedScope: UntrustedAdmissionScope,
+): UntrustedAdmissionScope {
+  return {
+    namespace: 'payment_gateways',
+    scopeKey: buildWebhookReferenceKey(providerKey, [sessionIdHint, paymentIdHint]),
+    concurrencyKey: providerKey,
+    unverifiedConfig: paymentGatewayUnverifiedWebhookRateLimitConfig,
+    admissionConfig: paymentGatewayUntrustedAdmissionRateLimitConfig,
+    telemetryModule: 'payment_gateways',
+    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+    sharedNegativeScope: providerUnverifiedScope,
   }
 }
 
@@ -117,12 +137,22 @@ async function receiveWebhook(
   registration: WebhookHandlerRegistration,
   container: RequestContainer,
 ): Promise<WebhookReceiveResult> {
-  const admissionScope = buildWebhookAdmissionScope(providerKey)
+  const providerUnverifiedScope = buildProviderUnverifiedScope(providerKey)
   const rejectUnverified = async (
     outcome: 'no_candidate' | 'verification_failed',
     fingerprint?: string | null,
+    referenceScope?: UntrustedAdmissionScope | null,
   ): Promise<WebhookReceiveResult> => {
-    const rateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, fingerprint)
+    const refRateLimitResponse = referenceScope
+      ? await chargeUnverifiedFailure(container, req, referenceScope, fingerprint)
+      : null
+    const providerRateLimitResponse = await chargeUnverifiedFailure(
+      container,
+      req,
+      providerUnverifiedScope,
+      fingerprint,
+    )
+    const rateLimitResponse = refRateLimitResponse ?? providerRateLimitResponse
     return rateLimitResponse
       ? { outcome: 'rate_limited', rateLimitResponse }
       : { outcome }
@@ -173,7 +203,18 @@ async function receiveWebhook(
     return rejectUnverified('no_candidate', requestFingerprint)
   }
 
-  const admission = await acquireUntrustedAdmission(container, req, admissionScope, requestFingerprint)
+  const referenceAdmissionScope = buildWebhookReferenceAdmissionScope(
+    providerKey,
+    sessionIdHint,
+    paymentIdHint,
+    providerUnverifiedScope,
+  )
+  const admission = await acquireUntrustedAdmission(
+    container,
+    req,
+    referenceAdmissionScope,
+    requestFingerprint,
+  )
   if (!admission.allowed) {
     return { outcome: 'rate_limited', rateLimitResponse: admission.response }
   }
@@ -257,7 +298,7 @@ async function receiveWebhook(
         new Error('[internal] Webhook matched multiple verified candidates'),
         { module: 'payment_gateways', code: 'payment_gateways.webhook_ambiguous_candidates' },
       )
-      return await rejectUnverified('verification_failed', requestFingerprint)
+      return await rejectUnverified('verification_failed', requestFingerprint, referenceAdmissionScope)
     }
 
     if (verificationUnavailable && verifiedMatches.length === 1) {
@@ -272,7 +313,7 @@ async function receiveWebhook(
     if (!verified) {
       return verificationUnavailable
         ? { outcome: 'verification_unavailable' }
-        : await rejectUnverified('verification_failed', requestFingerprint)
+        : await rejectUnverified('verification_failed', requestFingerprint, referenceAdmissionScope)
     }
     match = verified
   } catch (error: unknown) {
@@ -282,7 +323,7 @@ async function receiveWebhook(
     admission.release()
   }
 
-  await rewardUntrustedAdmission(container, admissionScope, admission)
+  await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 
   try {
     const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(

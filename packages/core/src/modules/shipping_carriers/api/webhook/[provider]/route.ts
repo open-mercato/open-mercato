@@ -12,6 +12,7 @@ import {
 } from '../../../../integrations/lib/credentials-service'
 import {
   acquireUntrustedAdmission,
+  buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
   rewardUntrustedAdmission,
@@ -61,14 +62,32 @@ const shippingCarrierVerifiedWebhookRateLimitConfig = {
   keyPrefix: 'shipping_carriers:webhook:verified',
 }
 
-function buildWebhookAdmissionScope(providerKey: string): UntrustedAdmissionScope {
+function buildProviderUnverifiedScope(providerKey: string): UntrustedAdmissionScope {
   return {
     namespace: 'shipping_carriers',
-    scopeKey: providerKey,
+    scopeKey: `${providerKey}:provider`,
+    concurrencyKey: providerKey,
     unverifiedConfig: shippingCarrierUnverifiedWebhookRateLimitConfig,
     admissionConfig: shippingCarrierUntrustedAdmissionRateLimitConfig,
     telemetryModule: 'shipping_carriers',
     telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  }
+}
+
+function buildWebhookReferenceAdmissionScope(
+  providerKey: string,
+  carrierShipmentId: string,
+  providerUnverifiedScope: UntrustedAdmissionScope,
+): UntrustedAdmissionScope {
+  return {
+    namespace: 'shipping_carriers',
+    scopeKey: buildWebhookReferenceKey(providerKey, [carrierShipmentId]),
+    concurrencyKey: providerKey,
+    unverifiedConfig: shippingCarrierUnverifiedWebhookRateLimitConfig,
+    admissionConfig: shippingCarrierUntrustedAdmissionRateLimitConfig,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+    sharedNegativeScope: providerUnverifiedScope,
   }
 }
 
@@ -110,7 +129,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     headers[key] = value
   })
   const requestFingerprint = buildWebhookVerificationFingerprint(providerKey, rawBody, headers)
-  const admissionScope = buildWebhookAdmissionScope(providerKey)
+  const providerUnverifiedScope = buildProviderUnverifiedScope(providerKey)
 
   const em = container.resolve('em') as EntityManager
   const integrationCredentialsService = container.resolve('integrationCredentialsService') as CredentialsService
@@ -120,12 +139,27 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
 
   if (!carrierShipmentId) {
     logger.warn('Webhook verification failed', { providerKey, reason: 'missing_shipment_id' })
-    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, requestFingerprint)
+    const unverifiedRateLimitResponse = await chargeUnverifiedFailure(
+      container,
+      req,
+      providerUnverifiedScope,
+      requestFingerprint,
+    )
     if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
     return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
   }
 
-  const admission = await acquireUntrustedAdmission(container, req, admissionScope, requestFingerprint)
+  const referenceAdmissionScope = buildWebhookReferenceAdmissionScope(
+    providerKey,
+    carrierShipmentId,
+    providerUnverifiedScope,
+  )
+  const admission = await acquireUntrustedAdmission(
+    container,
+    req,
+    referenceAdmissionScope,
+    requestFingerprint,
+  )
   if (!admission.allowed) return admission.response
 
   let match: {
@@ -133,7 +167,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     scope: { organizationId: string; tenantId: string }
     event: Awaited<ReturnType<typeof adapter.verifyWebhook>>
   }
-  let shouldChargeUnverified = false
+  let failureScope: 'unknown' | 'reference' | null = null
   try {
     // The webhook endpoint is unauthenticated. Tenant/organization scope MUST come from a
     // CarrierShipment whose per-tenant credentials successfully verify the inbound
@@ -153,7 +187,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     )
 
     if (candidates.length > MAX_WEBHOOK_CANDIDATES) {
-      shouldChargeUnverified = true
+      failureScope = 'reference'
       throw new Error('[internal] Webhook verification failed: candidate limit exceeded')
     }
 
@@ -198,7 +232,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     }
 
     if (verifiedMatches.length > 1) {
-      shouldChargeUnverified = true
+      failureScope = 'reference'
       throw new Error('[internal] Webhook verification failed: multiple matching shipments')
     }
 
@@ -210,14 +244,23 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       )
     }
     if (!verified) {
-      shouldChargeUnverified = true
+      failureScope = candidates.length > 0 ? 'reference' : 'unknown'
       throw lastVerificationError ?? new Error('Webhook verification failed: no matching shipment')
     }
     match = verified
   } catch (error: unknown) {
     logger.warn('Webhook verification failed', { providerKey, err: error })
-    if (shouldChargeUnverified) {
-      const unverifiedRateLimitResponse = await chargeUnverifiedFailure(container, req, admissionScope, requestFingerprint)
+    if (failureScope) {
+      const refRateLimitResponse = failureScope === 'reference'
+        ? await chargeUnverifiedFailure(container, req, referenceAdmissionScope, requestFingerprint)
+        : null
+      const providerRateLimitResponse = await chargeUnverifiedFailure(
+        container,
+        req,
+        providerUnverifiedScope,
+        requestFingerprint,
+      )
+      const unverifiedRateLimitResponse = refRateLimitResponse ?? providerRateLimitResponse
       if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
     }
     return NextResponse.json({ error: WEBHOOK_VERIFICATION_FAILED }, { status: 401 })
@@ -225,7 +268,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     admission.release()
   }
 
-  await rewardUntrustedAdmission(container, admissionScope, admission)
+  await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 
   try {
     const verifiedRateLimitResponse = await checkVerifiedWebhookRateLimit(

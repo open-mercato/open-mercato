@@ -2,6 +2,7 @@
 import {
   acquireUntrustedAdmission,
   buildPublicRequestFingerprint,
+  buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
   resetUntrustedAdmissionState,
@@ -129,6 +130,120 @@ describe('untrusted-webhook-admission', () => {
     expect(fpSigned).not.toBe(fp1)
     expect(buildPublicRequestFingerprint('launch', ['ord-1', 'tok-a']))
       .not.toBe(buildPublicRequestFingerprint('launch', ['ord-1', 'tok-b']))
+  })
+
+  it('builds deterministic fixed-length reference keys without delimiter collisions', () => {
+    const keyA = buildWebhookReferenceKey('stripe', ['sess_1', null])
+    const keyB = buildWebhookReferenceKey('stripe', [null, 'sess_1'])
+    const keyC = buildWebhookReferenceKey('stripe', ['a:b', null])
+    const keyD = buildWebhookReferenceKey('stripe', ['a', 'b'])
+    const keyOtherProvider = buildWebhookReferenceKey('tpay', ['sess_1', null])
+
+    expect(keyA).toMatch(/^stripe:ref:[0-9a-f]{32}$/)
+    expect(keyA).toBe(buildWebhookReferenceKey('stripe', ['sess_1', undefined]))
+    expect(keyA).not.toBe(keyB)
+    expect(keyC).not.toBe(keyD)
+    expect(keyA).not.toBe(keyOtherProvider)
+  })
+
+  it('enforces shared concurrencyKey group caps while isolating exhausted per-reference caps', async () => {
+    const { limiter, container } = createStatefulLimiter(0)
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+    const refAScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['sess_a']),
+      concurrencyKey: 'stripe',
+      maxConcurrentPerScope: 3,
+      maxConcurrentPerGroup: 3,
+      maxConcurrentUnderPressure: 1,
+      maxConcurrentTotal: 5,
+    })
+    const refBScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['sess_b']),
+      concurrencyKey: 'stripe',
+      maxConcurrentPerScope: 3,
+      maxConcurrentPerGroup: 3,
+      maxConcurrentUnderPressure: 1,
+      maxConcurrentTotal: 5,
+    })
+    const otherProviderScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('tpay', ['sess_c']),
+      concurrencyKey: 'tpay',
+      maxConcurrentPerScope: 3,
+      maxConcurrentPerGroup: 3,
+      maxConcurrentUnderPressure: 1,
+      maxConcurrentTotal: 5,
+    })
+
+    // Exhaust refA so refA is tightened to 1 concurrent slot, while stripe group still has 3 slots.
+    for (let i = 0; i < 3; i += 1) {
+      await chargeUnverifiedFailure(container, req(), refAScope, `bad-a-${i}`)
+    }
+
+    const a1 = await acquireUntrustedAdmission(container, req(), refAScope, 'novel-a-1')
+    const a2 = await acquireUntrustedAdmission(container, req(), refAScope, 'novel-a-2')
+    expect(a1.allowed).toBe(true)
+    expect(a2.allowed).toBe(false)
+    if (!a2.allowed) {
+      expect(a2.response.status).toBe(429)
+      expect(a2.response.headers.get('x-ratelimit-limit')).toBe('1')
+    }
+
+    // refB on the same provider still gets the remaining 2 slots in the group cap (3 total).
+    const b1 = await acquireUntrustedAdmission(container, req(), refBScope, 'novel-b-1')
+    const b2 = await acquireUntrustedAdmission(container, req(), refBScope, 'novel-b-2')
+    const b3 = await acquireUntrustedAdmission(container, req(), refBScope, 'novel-b-3')
+    expect(b1.allowed).toBe(true)
+    expect(b2.allowed).toBe(true)
+    expect(b3.allowed).toBe(false)
+    if (!b3.allowed) {
+      expect(b3.response.status).toBe(429)
+      expect(b3.response.headers.get('x-ratelimit-limit')).toBe('3')
+    }
+
+    // Another provider remains isolated under its own concurrencyKey group.
+    const c1 = await acquireUntrustedAdmission(container, req(), otherProviderScope, 'novel-c-1')
+    expect(c1.allowed).toBe(true)
+
+    if (a1.allowed) a1.release()
+    if (b1.allowed) b1.release()
+    if (b2.allowed) b2.release()
+    if (c1.allowed) c1.release()
+    resetUntrustedAdmissionState(limiter)
+  })
+
+  it('short-circuits replayed fingerprints from sharedNegativeScope without starving novel callbacks on other references', async () => {
+    const { counts, limiter, container } = createStatefulLimiter(0)
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+    const sharedScope = makeScope({
+      scopeKey: 'stripe:provider',
+      concurrencyKey: 'stripe',
+    })
+    const refValidScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['sess_valid']),
+      concurrencyKey: 'stripe',
+      sharedNegativeScope: sharedScope,
+    })
+
+    for (let i = 0; i < 3; i += 1) {
+      expect(await chargeUnverifiedFailure(container, req(), sharedScope, 'replayed-unknown-fp')).toBeNull()
+    }
+
+    // Replayed unknown fingerprint is rejected pre-DB via sharedNegativeScope.
+    const replayed = await acquireUntrustedAdmission(container, req(), refValidScope, 'replayed-unknown-fp')
+    expect(replayed.allowed).toBe(false)
+    if (!replayed.allowed) {
+      expect(replayed.response.status).toBe(429)
+    }
+
+    // Novel valid callback on refValidScope is NOT blocked by sharedScope exhaustion.
+    const valid = await acquireUntrustedAdmission(container, req(), refValidScope, 'genuine-signed-fp')
+    expect(valid.allowed).toBe(true)
+    if (valid.allowed) {
+      expect(valid.consumedAdmissionToken).toBe(false)
+      valid.release()
+    }
+    expect(counts.get('test:admission:stripe:provider') ?? 0).toBe(0)
+    resetUntrustedAdmissionState(limiter)
   })
 
   it('enforces bounded per-scope and global concurrency before verification and releases slots', async () => {

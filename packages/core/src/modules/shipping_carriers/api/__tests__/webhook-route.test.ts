@@ -607,8 +607,8 @@ describe('shipping carrier webhook route security', () => {
       expect(counts.size).toBe(0)
     })
 
-    test('bounds pre-verification DB and verification work under distinct invalid floods and concurrent spikes at trustProxyDepth=0', async () => {
-      installStatefulRateLimiter(0)
+    test('bounds pre-verification DB and credential work under distinct invalid floods while keeping genuine carrier callbacks admitted (#14974)', async () => {
+      const counts = installStatefulRateLimiter(0)
       const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
         return acceptedEvent
@@ -619,31 +619,88 @@ describe('shipping carrier webhook route security', () => {
           if (where.carrierShipmentId === 'ship_valid') {
             return [{ id: 'shipment_valid', organizationId: 'org_1', tenantId: 'tenant_1' }]
           }
+          if (where.carrierShipmentId === 'ship_flooded') {
+            return [{ id: 'shipment_flooded', organizationId: 'org_2', tenantId: 'tenant_2' }]
+          }
           return []
         },
       )
 
+      // 1. Exhaust provider unverified bucket with 60 distinct unknown shipment IDs.
       for (let i = 0; i < 60; i += 1) {
         const res = await POST(createMockRequest(JSON.stringify({ shipmentId: `unknown_${i}` })), { params: { provider: 'shippo' } })
         expect(res.status).toBe(401)
       }
 
-      const validRes = await POST(
-        createMockRequest('{"shipmentId":"ship_valid"}', { 'x-test-signature': 'valid-sig' }),
+      // 2. Replayed unknown probe is rejected BEFORE DB lookup.
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      verifyWebhook.mockClear()
+      const replayedUnknown = await POST(
+        createMockRequest(JSON.stringify({ shipmentId: 'unknown_0' }), { 'x-forwarded-for': '203.0.113.99' }),
         { params: { provider: 'shippo' } },
       )
-      expect(validRes.status).toBe(202)
+      expect(replayedUnknown.status).toBe(429)
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(verifyWebhook).not.toHaveBeenCalled()
 
-      for (let i = 0; i < 10; i += 1) {
-        const res = await POST(createMockRequest(JSON.stringify({ shipmentId: `novel_${i}` })), { params: { provider: 'shippo' } })
+      // 3. Steady flow of novel unknown shipment IDs returns 429 with zero credential/verification
+      //    work, zero per-reference key creation, and NEVER starves genuine carrier callbacks.
+      for (let i = 0; i < 20; i += 1) {
+        const res = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: `novel_unknown_${i}` })),
+          { params: { provider: 'shippo' } },
+        )
         expect(res.status).toBe(429)
       }
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(verifyWebhook).not.toHaveBeenCalled()
+      expect(Array.from(counts.keys()).some((key) => key.includes(':ref:'))).toBe(false)
+
+      for (let i = 0; i < 10; i += 1) {
+        const noise = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: `steady_noise_${i}` })),
+          { params: { provider: 'shippo' } },
+        )
+        expect(noise.status).toBe(429)
+        const genuine = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: 'ship_valid', seq: i }), { 'x-test-signature': 'valid-sig' }),
+          { params: { provider: 'shippo' } },
+        )
+        expect(genuine.status).toBe(202)
+      }
+
+      // No 401-vs-429 existence oracle: bad-signature probe on existing ship_valid also returns 429.
+      const existingBadSig = await POST(
+        createMockRequest(JSON.stringify({ shipmentId: 'ship_valid', probe: 'bad' }), { 'x-test-signature': 'wrong' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(existingBadSig.status).toBe(429)
+
+      // 4. Flooding a known shipment (ship_flooded) bounds further ship_flooded probes BEFORE DB
+      //    lookup, credentials, or verification while keeping ship_valid completely isolated.
+      for (let i = 0; i < 60; i += 1) {
+        const res = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: 'ship_flooded', bad: i }), { 'x-test-signature': `bad-${i}` }),
+          { params: { provider: 'shippo' } },
+        )
+        expect(res.status).toBe(429)
+      }
+      for (let i = 0; i < 10; i += 1) {
+        const res = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: 'ship_flooded', novel: i }), { 'x-test-signature': `novel-${i}` }),
+          { params: { provider: 'shippo' } },
+        )
+        expect(res.status).toBe(429)
+      }
+
       ;(findWithDecryption as jest.Mock).mockClear()
       mockCredentialsService.resolve.mockClear()
       verifyWebhook.mockClear()
       for (let i = 0; i < 5; i += 1) {
         const blocked = await POST(
-          createMockRequest(JSON.stringify({ shipmentId: `blocked_${i}` })),
+          createMockRequest(JSON.stringify({ shipmentId: 'ship_flooded', after: i }), { 'x-test-signature': `after-${i}` }),
           { params: { provider: 'shippo' } },
         )
         expect(blocked.status).toBe(429)
@@ -651,6 +708,36 @@ describe('shipping carrier webhook route security', () => {
       expect(findWithDecryption).not.toHaveBeenCalled()
       expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
       expect(verifyWebhook).not.toHaveBeenCalled()
+
+      const validOtherTenant = await POST(
+        createMockRequest(JSON.stringify({ shipmentId: 'ship_valid', afterFlood: true }), { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(validOtherTenant.status).toBe(202)
+    })
+
+    test('isolates missing-shipmentId floods from genuine carrier callbacks (#14974)', async () => {
+      installStatefulRateLimiter(0)
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({
+        verifyWebhook: jest.fn(async (input: { headers: Record<string, string> }) => {
+          if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+          return acceptedEvent
+        }),
+      })
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([
+        { id: 'shipment_valid', organizationId: 'org_1', tenantId: 'tenant_1' },
+      ])
+
+      for (let i = 0; i < 65; i += 1) {
+        const res = await POST(createMockRequest(JSON.stringify({ noise: i })), { params: { provider: 'shippo' } })
+        expect(res.status).toBe(i < 60 ? 401 : 429)
+      }
+
+      const validRes = await POST(
+        createMockRequest('{"shipmentId":"ship_valid"}', { 'x-test-signature': 'valid-sig' }),
+        { params: { provider: 'shippo' } },
+      )
+      expect(validRes.status).toBe(202)
     })
 
     test('caps concurrent in-flight carrier verification work at trustProxyDepth=0', async () => {

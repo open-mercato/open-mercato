@@ -62,13 +62,28 @@ const IGNORED_FINGERPRINT_HEADERS = new Set([
 export type UntrustedAdmissionScope = {
   namespace: string
   scopeKey: string
+  /**
+   * Optional coarser concurrency group key (for example `providerKey` when
+   * `scopeKey` is per-reference). Keeps in-flight DB/verification work
+   * bounded across all references for the same provider while per-reference
+   * rate limits and under-pressure caps stay isolated by `scopeKey`.
+   */
+  concurrencyKey?: string
   unverifiedConfig: RateLimitConfig
   admissionConfig: RateLimitConfig
   telemetryModule: string
   telemetryCode: string
   maxConcurrentPerScope?: number
+  maxConcurrentPerGroup?: number
   maxConcurrentUnderPressure?: number
   maxConcurrentTotal?: number
+  /**
+   * Optional shared unverified scope (for example a provider-level
+   * unknown-reference bucket) checked only for replayed negative fingerprints
+   * before DB lookup, never for novel-request admission, so floods of
+   * invented references cannot starve genuine callbacks.
+   */
+  sharedNegativeScope?: UntrustedAdmissionScope
 }
 
 export type UntrustedAdmissionResult =
@@ -90,6 +105,7 @@ type NegativeFingerprintEntry = {
 type AdmissionState = {
   totalInFlight: number
   inFlightByScope: Map<string, number>
+  inFlightByGroup: Map<string, number>
   unverifiedExhaustedUntil: Map<string, number>
   negativeFingerprints: Map<string, NegativeFingerprintEntry>
 }
@@ -113,10 +129,13 @@ function getAdmissionState(limiter: object): AdmissionState {
     state = {
       totalInFlight: 0,
       inFlightByScope: new Map(),
+      inFlightByGroup: new Map(),
       unverifiedExhaustedUntil: new Map(),
       negativeFingerprints: new Map(),
     }
     stateByLimiter.set(limiter, state)
+  } else if (!state.inFlightByGroup) {
+    state.inFlightByGroup = new Map()
   }
   return state
 }
@@ -289,6 +308,17 @@ export function buildPublicRequestFingerprint(route: string, parts: readonly str
     .digest('hex')
 }
 
+export function buildWebhookReferenceKey(
+  providerKey: string,
+  parts: ReadonlyArray<string | null | undefined>,
+): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([providerKey, ...parts.map((part) => part ?? null)]))
+    .digest('hex')
+    .slice(0, 32)
+  return `${providerKey}:ref:${digest}`
+}
+
 /**
  * Bounded pre-verification admission and concurrency gate for unauthenticated
  * webhook and public-redirect requests when no trusted client IP is available
@@ -326,6 +356,8 @@ export async function acquireUntrustedAdmission(
 
   const state = getAdmissionState(rateLimiterService)
   const scopeId = fullScopeId(scope)
+  const rawGroupId = scope.concurrencyKey ? `${scope.namespace}:${scope.concurrencyKey}` : null
+  const groupId = rawGroupId && rawGroupId !== scopeId ? rawGroupId : null
   const now = Date.now()
   let exhausted = await isUnverifiedExhausted(rateLimiterService, state, scopeId, scope, now)
 
@@ -337,21 +369,50 @@ export async function acquireUntrustedAdmission(
     exhausted = false
   }
 
+  if (scope.sharedNegativeScope && fingerprint) {
+    const sharedScope = scope.sharedNegativeScope
+    const sharedScopeId = fullScopeId(sharedScope)
+    if (
+      sharedScopeId !== scopeId
+      && hasActiveNegativeFingerprint(state, sharedScopeId, fingerprint, now)
+      && await isUnverifiedExhausted(rateLimiterService, state, sharedScopeId, sharedScope, now)
+    ) {
+      const throttled = await chargeUnverifiedFailure(container, req, sharedScope, fingerprint)
+      if (throttled) {
+        return { allowed: false, response: throttled }
+      }
+    }
+  }
+
   const maxPerScope = exhausted
     ? (scope.maxConcurrentUnderPressure ?? DEFAULT_MAX_CONCURRENT_UNDER_PRESSURE)
     : (scope.maxConcurrentPerScope ?? DEFAULT_MAX_CONCURRENT_PER_SCOPE)
+  const maxPerGroup = scope.maxConcurrentPerGroup
+    ?? scope.maxConcurrentPerScope
+    ?? DEFAULT_MAX_CONCURRENT_PER_SCOPE
   const maxTotal = scope.maxConcurrentTotal ?? DEFAULT_MAX_CONCURRENT_TOTAL
   const currentScopeInFlight = state.inFlightByScope.get(scopeId) ?? 0
+  const currentGroupInFlight = groupId ? (state.inFlightByGroup.get(groupId) ?? 0) : 0
 
-  if (currentScopeInFlight >= maxPerScope || state.totalInFlight >= maxTotal) {
+  if (
+    currentScopeInFlight >= maxPerScope
+    || (groupId !== null && currentGroupInFlight >= maxPerGroup)
+    || state.totalInFlight >= maxTotal
+  ) {
+    const limit = currentScopeInFlight >= maxPerScope
+      ? maxPerScope
+      : (groupId !== null && currentGroupInFlight >= maxPerGroup ? maxPerGroup : maxTotal)
     return {
       allowed: false,
-      response: buildRateLimitResponse(maxPerScope, 0, CONCURRENCY_RETRY_AFTER_MS),
+      response: buildRateLimitResponse(limit, 0, CONCURRENCY_RETRY_AFTER_MS),
     }
   }
 
   state.totalInFlight += 1
   state.inFlightByScope.set(scopeId, currentScopeInFlight + 1)
+  if (groupId !== null) {
+    state.inFlightByGroup.set(groupId, currentGroupInFlight + 1)
+  }
   let released = false
   const release = () => {
     if (released) return
@@ -360,6 +421,11 @@ export async function acquireUntrustedAdmission(
     const remaining = (state.inFlightByScope.get(scopeId) ?? 1) - 1
     if (remaining <= 0) state.inFlightByScope.delete(scopeId)
     else state.inFlightByScope.set(scopeId, remaining)
+    if (groupId !== null) {
+      const remainingGroup = (state.inFlightByGroup.get(groupId) ?? 1) - 1
+      if (remainingGroup <= 0) state.inFlightByGroup.delete(groupId)
+      else state.inFlightByGroup.set(groupId, remainingGroup)
+    }
   }
 
   if (exhausted) {
