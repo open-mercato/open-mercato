@@ -13,9 +13,14 @@ import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/a
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { hasAllFeatures } from '@open-mercato/shared/lib/auth/featureMatch'
 import {
+  isExplicitlyEmptyOrganizationScope,
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
-  resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  isAllOrganizationsSelection,
+  parseSelectedOrganizationCookie,
+  SELECTED_ORGANIZATION_COOKIE,
+} from '@open-mercato/shared/lib/scope/cookies'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import {
@@ -50,6 +55,7 @@ import {
 import { resolveOrganizationScopeService } from '../lib/platformServices'
 
 const logger = createLogger('documents').child({ component: 'api' })
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
 
 export type DocumentsAuthContext = NonNullable<AuthContext> & {
   features: string[]
@@ -255,25 +261,51 @@ function normalizeStrings(values: unknown): string[] {
   )
 }
 
+function normalizeNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
 function resolveSelectedOrganization(
-  auth: NonNullable<AuthContext>,
-  scope: { selectedId?: string | null; filterIds?: string[] | null; allowedIds?: string[] | null; tenantId?: string | null } | null,
+  scopeAuth: NonNullable<AuthContext> & { isSuperAdmin: boolean },
+  scope: { selectedId?: string | null; filterIds?: string[] | null; allowedIds?: string[] | null; tenantId?: string | null },
+  actorTenantId: string | null,
 ): string | null {
+  const filterIds = Array.isArray(scope.filterIds) ? scope.filterIds : null
+  const allowedIds = Array.isArray(scope.allowedIds) ? scope.allowedIds : null
+  const isPermitted = (candidate: string): boolean =>
+    (!filterIds || filterIds.includes(candidate))
+    && (!allowedIds || allowedIds.includes(candidate))
+
+  const selectedId = normalizeNonEmptyString(scope.selectedId)
+  if (selectedId) {
+    return isPermitted(selectedId) ? selectedId : null
+  }
+
+  const candidates = filterIds ?? allowedIds
+  if (candidates) {
+    for (const candidate of candidates) {
+      const normalized = normalizeNonEmptyString(candidate)
+      if (normalized && isPermitted(normalized)) return normalized
+    }
+    return null
+  }
+
   // Every document row carries one organization, so there is no "all
-  // organizations" view of this module. When the super-admin switcher clears
-  // `auth.orgId`, keep the operator on their own organization (the shared
-  // helper refuses the fallback once the tenant override moved them elsewhere)
-  // instead of failing every request.
-  const activeOrganizationId = resolveActiveOrganizationId(auth)
-  const allowed = scope?.filterIds ?? scope?.allowedIds ?? (activeOrganizationId ? [activeOrganizationId] : null)
-  const candidates = [
-    scope?.selectedId ?? null,
-    activeOrganizationId,
-    Array.isArray(allowed) && allowed.length > 0 ? allowed[0] : null,
-  ]
-  for (const candidate of candidates) {
-    if (!candidate) continue
-    if (!Array.isArray(allowed) || allowed.includes(candidate)) return candidate
+  // organizations" view of this module. For a live-verified superadmin viewing
+  // their own tenant with "all organizations" selected, `applySuperAdminScope`
+  // clears `auth.orgId` and preserves the operator's account organization in
+  // `actorOrgId`. Keep them on that organization only while on their own tenant;
+  // switching to a foreign tenant returns null so the caller gets 400
+  // `organization_scope_required`. Non-superadmins never fall back to any raw
+  // home-org claim.
+  if (
+    scopeAuth.isSuperAdmin === true
+    && actorTenantId
+    && scope.tenantId === actorTenantId
+  ) {
+    return readAuthScopeId(scopeAuth, 'actorOrgId')
   }
   return null
 }
@@ -363,11 +395,10 @@ export async function resolveDocumentsContext(
 
   const authenticatedActorUserId = resolveActorUserId(auth)
   const actorTenantId = readAuthScopeId(auth, 'actorTenantId') ?? auth.tenantId
-  const actorOrganizationId = readAuthScopeId(auth, 'actorOrgId') ?? auth.orgId
   const rbacService = container.resolve('rbacService') as RbacServiceLike
   const actorAcl = await rbacService.loadAcl(auth.sub, {
     tenantId: actorTenantId,
-    organizationId: actorOrganizationId,
+    organizationId: null,
   })
   // Organization scope resolution historically accepts the authenticated
   // superadmin bit to support tenant/org switching. Replace that potentially
@@ -386,30 +417,53 @@ export async function resolveDocumentsContext(
     throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
   }
   const scope = await organizationScopeService.resolveForRequest({ auth: scopeAuth, request })
+  const scopeTenantId = normalizeNonEmptyString(scope?.tenantId)
+  if (!scope || !scopeTenantId) {
+    throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
+  }
+  if (!actorAcl.isSuperAdmin && scopeTenantId !== auth.tenantId) {
+    throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0) {
+    throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
+  }
+  const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
+  const requestedOrganizationId = parseSelectedOrganizationCookie(cookieHeader)?.trim() || null
+  const hasConcreteSelectionRequest = Boolean(
+    requestedOrganizationId && !isAllOrganizationsSelection(requestedOrganizationId),
+  )
   // The caller explicitly selected an organization that no longer resolves to a
   // real, accessible org (stale selected-org cookie after a delete or an access
   // loss). The scope resolver falls back to another allowed org, so continuing
   // would silently read and write against an organization the caller never
   // chose. Fail loud on every documents operation instead — the same contract
   // `makeCrudRoute` enforces via `rejectInvalidOrgSelection` (#3936).
-  if (scope?.selectionRejected) {
-    throw new CrudHttpError(422, {
-      error: 'documents.errors.organizationSelectionInvalid',
-      code: ORGANIZATION_SELECTION_INVALID_ERROR_CODE,
-    })
+  if (scope.selectionRejected || (hasConcreteSelectionRequest && requestedOrganizationId !== scope.selectedId)) {
+    const headers = request.method?.toUpperCase() === 'GET'
+      ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+      : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: 'documents.errors.organizationSelectionInvalid',
+        code: ORGANIZATION_SELECTION_INVALID_ERROR_CODE,
+      },
+      headers ? { headers } : undefined,
+    )
   }
-  const tenantId = scope?.tenantId ?? auth.tenantId
-  const organizationId = resolveSelectedOrganization(scopeAuth, scope)
-  if (!tenantId) {
-    throw new CrudHttpError(400, { error: 'documents.errors.organizationRequired' })
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    throw new CrudHttpError(403, { error: 'api.errors.forbidden' })
   }
+  const tenantId = scopeTenantId
+  const organizationId = resolveSelectedOrganization(scopeAuth, scope, actorTenantId)
   if (!organizationId) {
     // An unrestricted caller with no resolvable organization (a super-admin
-    // viewing a foreign tenant with "all organizations" selected) is a 400, not
-    // a 401 (which `apiFetch` would turn into a refresh loop) and not a 403 (the
+    // viewing a foreign tenant with "all organizations" selected, or a
+    // tenant-wide caller with "all organizations" selected) is a 400, not a
+    // 401 (which `apiFetch` would turn into a refresh loop) and not a 403 (the
     // caller is allowed in; they only need to pick an organization). A caller
     // whose grants expand to no organization at all stays a 403.
-    const unrestricted = (scope?.filterIds ?? scope?.allowedIds ?? null) === null
+    const unrestricted = (scope.filterIds ?? scope.allowedIds ?? null) === null
     if (unrestricted) {
       throw new CrudHttpError(400, {
         error: 'documents.errors.organizationRequired',
@@ -504,7 +558,10 @@ export async function handleDocumentsRouteError(error: unknown, label: string): 
     const body = error.body && typeof error.body === 'object' && !Array.isArray(error.body)
       ? error.body as Record<string, unknown>
       : { error: 'api.errors.internal' }
-    return NextResponse.json(await localizeRouteErrorBody(body), { status: error.status })
+    return NextResponse.json(await localizeRouteErrorBody(body), {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {
