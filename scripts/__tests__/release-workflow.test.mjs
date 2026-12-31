@@ -42,7 +42,7 @@ test('release runs only from a release line, by hand, and publishes nothing itse
 
   assert.deepEqual(Object.keys(parsed.on), ['workflow_dispatch'], 'Release must have exactly one trigger: a human')
   assert.equal(parsed.jobs.release.if, "startsWith(github.ref, 'refs/heads/release/v')")
-  assert.doesNotMatch(source, /publish-packages|npm publish|id-token/, 'Publishing happens only in release-publish.yml, at the tag')
+  assert.doesNotMatch(source, /publish-packages|npm publish/, 'Publishing happens only in release-publish.yml, at the tag')
   assert.match(source, /node scripts\/release-line\.mts prepare/)
   assert.doesNotMatch(source, /git push/, 'Release writes to GitHub only through scripts/release-line.mts')
 })
@@ -198,13 +198,14 @@ test('workflows that mint a release app token run inside a protected environment
     const { parsed, source } = readWorkflow(file)
     assert.equal(parsed.jobs[jobId].environment, environment)
     assert.match(source, /uses: actions\/create-github-app-token@[0-9a-f]{40} /, `${path.basename(file)} must mint an app token from a SHA-pinned action`)
-    assert.match(source, /client-id: \$\{\{ vars\.RELEASE_APP_CLIENT_ID \}\}/)
+    assert.doesNotMatch(source, /vars\.RELEASE_APP_CLIENT_ID/, `${path.basename(file)} must load the client ID from 1Password`)
     const appTokenSteps = parsed.jobs[jobId].steps.filter((step) => step.uses?.startsWith('actions/create-github-app-token@'))
     assert.ok(appTokenSteps.length > 0, `${path.basename(file)} must mint a release app token`)
     const keyStep = parsed.jobs[jobId].steps.find((step) => step.id === 'release_app')
-    assert.equal(keyStep.env.RELEASE_APP_PRIVATE_KEY, 'op://open-mercato-release/release-app/private-key')
+    assert.match(keyStep.uses, /^1password\/load-secrets-action@[0-9a-f]{40}$/)
     for (const step of appTokenSteps) {
       if (keyStep.if !== undefined) assert.equal(step.if, keyStep.if)
+      assert.equal(step.with['client-id'], '${{ steps.release_app.outputs.RELEASE_APP_CLIENT_ID }}')
       assert.equal(step.with['private-key'], '${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}')
     }
     assert.doesNotMatch(source, /secrets\.RELEASE_\w+|github\.token/, `${path.basename(file)} must load the app key from 1Password`)

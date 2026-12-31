@@ -27,6 +27,7 @@ import {
   guardrailBlockedErrorSchema,
   runtimeOverrideDisabledErrorSchema,
   modelUnavailableErrorSchema,
+  providerModelUnavailableErrorSchema,
   parseAgentRunRequest,
   unclassifiedErrorSchema,
   outcomeSchemaRejectedErrorSchema,
@@ -248,6 +249,7 @@ export const openApi: OpenApiRouteDoc = {
             'No usable LLM provider, stale UI-defined agent reference (`code: "agent_definition_stale_reference"`), the rate limiter is unavailable, attachment storage configuration is rejected (`ATTACHMENT_STORAGE_CONFIGURATION_INVALID`), or attachment streaming / service is unavailable',
           schema: z.union([
             modelUnavailableErrorSchema,
+            providerModelUnavailableErrorSchema,
             agentDefinitionStaleErrorSchema,
             rateLimitErrorSchema,
             attachmentStorageErrorSchema,

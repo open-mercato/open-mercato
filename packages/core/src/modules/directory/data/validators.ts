@@ -11,6 +11,12 @@ export const tenantUpdateSchema = z.object({
   isActive: z.boolean().optional(),
 })
 
+export const tenantPurgeSchema = z.object({
+  tenantId: z.string().uuid(),
+  dryRun: z.boolean().optional(),
+  confirm: z.string().uuid().optional(),
+}).strict()
+
 export const INTERNAL_ATTACHMENT_LOGO_URL_PATTERN =
   /^\/api\/attachments\/(?:image|file)\/[A-Za-z0-9%_.~/?=&-]+$/
 

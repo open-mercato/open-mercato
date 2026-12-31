@@ -33,11 +33,27 @@ function AuditLogRowActions({ children }: { items: RowActionItem[]; children: Re
  * offline or aborted request would put a raw "Failed to fetch" into the operator's
  * banner; those keep the generic fallback instead.
  */
-function resolveServerReason(err: unknown): string | undefined {
+function resolveReplayErrorReason(
+  err: unknown,
+  forbiddenFallback: string,
+  genericFallback?: string,
+): string | undefined {
   if (!(err instanceof Error)) return undefined
   const status = (err as Error & { status?: unknown }).status
   if (typeof status !== 'number') return undefined
-  const message = err.message?.trim()
+  const message = err.message?.trim() ?? ''
+  const normalizedGenericFallback = genericFallback?.trim() ?? ''
+  if (
+    status === 403 && (
+      !message
+      || message.toLowerCase() === 'forbidden'
+      || message.startsWith('[internal]')
+      || (normalizedGenericFallback.length > 0 && message === normalizedGenericFallback)
+      || /^request failed \(403\)$/i.test(message)
+    )
+  ) {
+    return forbiddenFallback
+  }
   return message ? message : undefined
 }
 
@@ -92,25 +108,33 @@ export function AuditLogsActions({
   const [undoingToken, setUndoingToken] = React.useState<string | null>(null)
   const [redoingId, setRedoingId] = React.useState<string | null>(null)
   const [selected, setSelected] = React.useState<ActionLogItem | null>(null)
-  const actionItems = Array.isArray(items) ? items : []
+  const actionItems = React.useMemo(() => Array.isArray(items) ? items : [], [items])
   const noneLabel = t('audit_logs.common.none')
   const describeAction = React.useCallback((item: ActionLogItem) => ({
     action: formatActionLabel(item, t),
     record: auditRecordName(item) || formatResource(item, noneLabel, t),
   }), [t, noneLabel])
   const latestPerResource = React.useMemo(() => {
-    const map = new Map<string, string>()
-    let fallback: string | null = null
+    const map = new Map<string, { id: string; ts: number }>()
+    let fallback: { id: string; ts: number } | null = null
     for (const item of actionItems) {
       if (!item.undoToken || item.strippedAt || item.executionState !== 'done') continue
+      const parsedTs = Date.parse(item.createdAt)
+      const ts = Number.isFinite(parsedTs) ? parsedTs : Number.NEGATIVE_INFINITY
       const key = buildResourceKey(item)
       if (key) {
-        if (!map.has(key)) map.set(key, item.id)
-      } else if (!fallback) {
-        fallback = item.id
+        const existing = map.get(key)
+        if (!existing || ts > existing.ts) {
+          map.set(key, { id: item.id, ts })
+        }
+      } else if (!fallback || ts > fallback.ts) {
+        fallback = { id: item.id, ts }
       }
     }
-    return { map, fallback }
+    return {
+      map: new Map(Array.from(map.entries(), ([k, v]) => [k, v.id])),
+      fallback: fallback?.id ?? null,
+    }
   }, [actionItems])
   const latestUndoneId = React.useMemo(() => {
     const undone = actionItems.filter((item) => item.executionState === 'undone' && !item.strippedAt)
@@ -135,7 +159,20 @@ export function AuditLogsActions({
     && !refusedUndoTokens.includes(item.undoToken) && isLatestUndoableForItem(item)
     && canUndoEntry(permissions, item.actorUserId),
   ), [isLatestUndoableForItem, operationStorageKey, permissions, refusedUndoTokens])
-  const latestUndoable = actionItems.find(canUndoItem)
+  const latestUndoable = React.useMemo(() => {
+    let best: ActionLogItem | undefined
+    let bestTs = Number.NEGATIVE_INFINITY
+    for (const item of actionItems) {
+      if (!canUndoItem(item)) continue
+      const parsedTs = Date.parse(item.createdAt)
+      const ts = Number.isNaN(parsedTs) ? Number.NEGATIVE_INFINITY : parsedTs
+      if (!best || ts > bestTs) {
+        best = item
+        bestTs = ts
+      }
+    }
+    return best
+  }, [actionItems, canUndoItem])
 
   const isRedoCandidate = React.useCallback((item: ActionLogItem) => item.executionState === 'undone' && latestUndoneId === item.id, [latestUndoneId])
 
@@ -144,13 +181,14 @@ export function AuditLogsActions({
     if (!token) return
     const operationOwner = getOperationStorageKey()
     if (item.tenantId && !operationOwner) return
+    const genericFallback = t('audit_logs.error.undo')
     setUndoingToken(token)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/undo', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ undoToken: token }),
-      }, { errorMessage: t('audit_logs.error.undo') })
+      }, { errorMessage: genericFallback })
       markUndoSuccess(token)
       await onRefresh()
       flash(t('audit_logs.actions.undo_success', describeAction(item)), 'success')
@@ -160,7 +198,13 @@ export function AuditLogsActions({
         markUndoRefused(token, operationOwner)
       }
       logger.error('Undo action failed', { err })
-      onUndoError?.(resolveServerReason(err))
+      onUndoError?.(
+        resolveReplayErrorReason(
+          err,
+          t('audit_logs.error.undo_forbidden', "You don't have permission to undo this change."),
+          genericFallback,
+        ),
+      )
     } finally {
       setUndoingToken(null)
     }
@@ -169,19 +213,26 @@ export function AuditLogsActions({
   const handleRedo = React.useCallback(async (item: ActionLogItem) => {
     const logId = item.id
     if (!logId) return
+    const genericFallback = t('audit_logs.error.redo')
     setRedoingId(logId)
     try {
       await apiCallOrThrow('/api/audit_logs/audit-logs/actions/redo', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ logId }),
-      }, { errorMessage: t('audit_logs.error.redo') })
+      }, { errorMessage: genericFallback })
       markRedoConsumed(logId)
       await onRefresh()
       flash(t('audit_logs.actions.redo_success', describeAction(item)), 'success')
     } catch (err) {
       logger.error('Redo action failed', { err })
-      onRedoError?.(resolveServerReason(err))
+      onRedoError?.(
+        resolveReplayErrorReason(
+          err,
+          t('audit_logs.error.redo_forbidden', "You don't have permission to redo this change."),
+          genericFallback,
+        ),
+      )
     } finally {
       setRedoingId(null)
     }

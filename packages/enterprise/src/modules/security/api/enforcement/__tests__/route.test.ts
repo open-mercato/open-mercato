@@ -87,6 +87,10 @@ describe('security enforcement list/create route', () => {
     const response = await GET(req)
 
     expect(response.status).toBe(200)
+    expect(mockedResolveActorContext).toHaveBeenCalledWith(expect.anything(), {
+      includeOrganizationScope: true,
+      audience: undefined,
+    })
     expect(listPolicies).toHaveBeenCalledWith(
       { scope: undefined, audience: undefined },
       { tenantId: tenantA, isSuperAdmin: false },
@@ -101,6 +105,10 @@ describe('security enforcement list/create route', () => {
     const response = await GET(req)
 
     expect(response.status).toBe(200)
+    expect(mockedResolveActorContext).toHaveBeenCalledWith(expect.anything(), {
+      includeOrganizationScope: true,
+      audience: EnforcementAudience.PORTAL,
+    })
     expect(listPolicies).toHaveBeenCalledWith(
       { scope: undefined, audience: 'portal' },
       { tenantId: tenantA, isSuperAdmin: false },
@@ -125,6 +133,10 @@ describe('security enforcement list/create route', () => {
     const response = await GET(new Request('https://example.test/api/security/enforcement', { method: 'GET' }))
 
     expect(response.status).toBe(200)
+    expect(mockedResolveActorContext).toHaveBeenCalledWith(expect.anything(), {
+      includeOrganizationScope: true,
+      audience: EnforcementAudience.PORTAL,
+    })
     expect(listPolicies).toHaveBeenCalledWith(
       { scope: undefined, audience: 'portal' },
       { tenantId: tenantA, isSuperAdmin: false },

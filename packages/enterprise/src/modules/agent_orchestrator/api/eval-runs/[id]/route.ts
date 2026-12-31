@@ -8,7 +8,11 @@ import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { AgentEvalCase, AgentEvalCaseRun, AgentEvalSuiteRun } from '../../../data/entities'
 import { evalCaseRunListQuerySchema } from '../../../data/validators'
-import { loadEvalSetSnapshotRef } from '../../../lib/eval/manifest'
+import {
+  loadEvalSetSnapshotCaseLabels,
+  loadEvalSetSnapshotRef,
+  type EvalSetSnapshotCaseLabel,
+} from '../../../lib/eval/manifest'
 import { agentOrchestratorTag } from '../../openapi'
 
 /**
@@ -87,17 +91,28 @@ export async function GET(req: Request, ctx: RouteContext) {
     : null
 
   const uniqueCaseIds = [...new Set(caseRuns.map((caseRun) => caseRun.evalCaseId).filter(Boolean))]
-  const caseNameById = new Map<string, string | null>()
-  if (uniqueCaseIds.length > 0 && evalSet?.source !== 'file') {
+  // The label frozen with the run wins, matching the compare view and the reports. Live rows only
+  // cover cases without a frozen manifest entry; a case found in neither no longer exists.
+  const caseLabelById = new Map<string, EvalSetSnapshotCaseLabel>()
+  if (uniqueCaseIds.length > 0 && evalSet && suiteRun.evalSetSnapshotId) {
+    const frozenLabels = await loadEvalSetSnapshotCaseLabels(em, scope, suiteRun.evalSetSnapshotId)
+    for (const caseId of uniqueCaseIds) {
+      const label = frozenLabels.get(caseId)
+      if (label) caseLabelById.set(caseId, label)
+    }
+  }
+  const isFileSet = evalSet?.source === 'file'
+  const unlabeledCaseIds = uniqueCaseIds.filter((caseId) => !caseLabelById.has(caseId))
+  if (unlabeledCaseIds.length > 0 && !isFileSet) {
     const evalCases = await findWithDecryption(
       em,
       AgentEvalCase,
-      { id: { $in: uniqueCaseIds }, ...scope },
+      { id: { $in: unlabeledCaseIds }, ...scope },
       { fields: ['id', 'name'] },
       scope,
     )
     for (const evalCase of evalCases) {
-      caseNameById.set(evalCase.id, evalCase.name ?? null)
+      caseLabelById.set(evalCase.id, { key: evalCase.id, name: evalCase.name ?? null })
     }
   }
 
@@ -115,6 +130,7 @@ export async function GET(req: Request, ctx: RouteContext) {
       error_count: suiteRun.errorCount,
       eval_set_version: suiteRun.evalSetVersion ?? null,
       pass_score: suiteRun.passScore ?? null,
+      min_pass_score: suiteRun.minPassScore ?? null,
       score_variance: suiteRun.scoreVariance ?? null,
       safety_regressions: suiteRun.safetyRegressions ?? null,
       // The run this one was compared against. Without it the UI can show THAT a
@@ -147,7 +163,9 @@ export async function GET(req: Request, ctx: RouteContext) {
     caseRuns: caseRuns.map((caseRun) => ({
       id: caseRun.id,
       eval_case_id: caseRun.evalCaseId,
-      eval_case_name: caseNameById.get(caseRun.evalCaseId) ?? null,
+      eval_case_name: caseLabelById.get(caseRun.evalCaseId)?.name ?? null,
+      eval_case_key: isFileSet ? caseLabelById.get(caseRun.evalCaseId)?.key ?? null : null,
+      eval_case_deleted: !isFileSet && !caseLabelById.has(caseRun.evalCaseId),
       agent_run_id: caseRun.agentRunId ?? null,
       trial_index: caseRun.trialIndex,
       status: caseRun.status,
@@ -170,7 +188,7 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'Suite run detail plus a keyset page of its case runs',
       description:
-        'Returns the suite run and up to `pageSize` (max 100) case runs ordered by created_at, with `nextCursor` for the next page. `summary` holds only per-assertion metrics and judge deltas. `eval_set` is the frozen eval-set snapshot the run replayed (id, version, label, source, case_count, assertion_count; the manifest body is never returned), next to `manifest_hash`, `agent_version`, `call_settings`, `tool_summary`, `mock_summary` and `model_mode`. Assertion results are NOT inlined — fetch them per case run from /eval-runs/:id/case-runs/:caseRunId/results. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
+        'Returns the suite run and up to `pageSize` (max 100) case runs ordered by created_at, with `nextCursor` for the next page. `summary` holds only per-assertion metrics and judge deltas. `eval_set` is the frozen eval-set snapshot the run replayed (id, version, label, source, case_count, assertion_count; the manifest body is never returned), next to `manifest_hash`, `agent_version`, `call_settings`, `tool_summary`, `mock_summary` and `model_mode`. `eval_case_name` is the case name frozen when the run started, `eval_case_key` is the case key of an eval-set file run (null otherwise), and `eval_case_deleted` is true when neither the frozen set nor a case record remains. Assertion results are NOT inlined — fetch them per case run from /eval-runs/:id/case-runs/:caseRunId/results. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'Suite run + paged case runs' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

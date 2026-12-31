@@ -58,6 +58,7 @@ function buildContext({
       resolve(name: string) {
         if (name === 'em') return { fork: () => em }
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (name === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
         throw new Error(`[internal] Unexpected resolution of ${name}`)
       },
     },

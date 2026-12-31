@@ -96,6 +96,11 @@ export type FileAgentDescriptor = {
   provider?: string
   model?: string
   /**
+   * Optional HTTP-safe model call settings declared in AGENT.md `modelSettings`
+   * frontmatter (`temperature`, `maxOutputTokens`, `seed`, `reasoningEffort`, …).
+   */
+  modelSettings?: Record<string, unknown>
+  /**
    * Optional example `input` for the Playground "Insert sample" button, read
    * from `agents/<id>/SAMPLE.json`. Any JSON value the agent accepts as input.
    */

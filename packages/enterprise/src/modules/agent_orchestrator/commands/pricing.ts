@@ -10,6 +10,8 @@ import {
   enforceRecordGoneIsConflict,
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { loadInvokerAcl } from '../lib/access/agentInvokeAccess'
 import { invokerFromAuth } from '../lib/access/invokeDenial'
 import { AgentModelPriceSchedule } from '../data/entities'
@@ -29,6 +31,7 @@ export const RETIRE_PRICING_OVERRIDE_COMMAND_ID = 'agent_orchestrator.pricing.ov
 export const PRICING_OVERRIDE_RESOURCE_KIND = 'agent_orchestrator.price_override'
 export const PRICING_OVERRIDE_WRITE_FEATURES = ['agent_orchestrator.pricing.manage'] as const
 const RESOURCE_KIND = PRICING_OVERRIDE_RESOURCE_KIND
+const logger = createLogger('agent_orchestrator').child({ component: 'pricing-commands' })
 
 const createInputSchema = pricingOverrideCreateSchema.and(
   z.object({
@@ -87,12 +90,42 @@ async function assertPricingOverrideWriteAccess(ctx: CommandRuntimeContext, tena
   }
 }
 
-async function authorizeOverrideReplay(ctx: CommandRuntimeContext, payload: OverrideUndoPayload | null): Promise<void> {
-  if (!payload?.id || !payload.tenantId) {
+async function hasLegacyTenantSuperAdminAccess(ctx: CommandRuntimeContext, tenantId: string): Promise<boolean> {
+  if (!ctx.auth || ctx.auth.tenantId !== tenantId) return false
+  try {
+    const acl = await loadInvokerAcl(ctx.container, invokerFromAuth(ctx.auth), { tenantId, organizationId: null })
+    return acl.isSuperAdmin === true
+  } catch (error) {
+    logger.warn('Failed to verify legacy tenant super admin access for price override', {
+      tenantId,
+      err: error,
+    })
+    reportTelemetryError(error, {
+      module: 'agent_orchestrator',
+      code: 'agent_orchestrator.pricing.legacy_superadmin_check_failed',
+    })
+    return false
+  }
+}
+
+async function authorizeOverrideReplay(
+  ctx: CommandRuntimeContext,
+  payload: OverrideUndoPayload | null,
+  logEntry?: { tenantId?: string | null; organizationId?: string | null },
+): Promise<void> {
+  const tenantId = payload?.tenantId ?? logEntry?.tenantId ?? null
+  if (!payload?.id || !tenantId) {
     throw new CrudHttpError(400, { error: '[internal] price override undo payload is missing' })
   }
-  assertTenant(ctx, payload.tenantId)
-  await assertPricingOverrideWriteAccess(ctx, payload.tenantId)
+  assertTenant(ctx, tenantId)
+  await assertPricingOverrideWriteAccess(ctx, tenantId)
+  const targetOrganizationId = payload.organizationId !== undefined
+    ? payload.organizationId
+    : (logEntry?.organizationId ?? null)
+  if (targetOrganizationId === null && !(await hasLegacyTenantSuperAdminAccess(ctx, tenantId))) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('agent_orchestrator.pricing.errors.legacySuperAdminOnly', 'Only a tenant super administrator can modify legacy tenant-wide price overrides.') })
+  }
 }
 
 function forkEm(ctx: CommandRuntimeContext): EntityManager {
@@ -129,6 +162,9 @@ async function findOverride(
 export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideInput, { id: string }> = {
   id: CREATE_PRICING_OVERRIDE_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.pricing.manage'],
+  },
   async execute(rawInput, ctx) {
     const input = createInputSchema.parse(rawInput)
     assertTenant(ctx, input.tenantId)
@@ -171,7 +207,7 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
     }
   },
   async authorizeReplay({ ctx, logEntry }) {
-    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry))
+    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry), logEntry)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
@@ -189,6 +225,9 @@ export const createPricingOverrideCommand: CommandHandler<CreatePricingOverrideI
 export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideInput, { id: string; organizationId: string | null }> = {
   id: RETIRE_PRICING_OVERRIDE_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.pricing.manage'],
+  },
   async execute(rawInput, ctx) {
     const input = retireInputSchema.parse(rawInput)
     assertTenant(ctx, input.tenantId)
@@ -241,7 +280,7 @@ export const retirePricingOverrideCommand: CommandHandler<RetirePricingOverrideI
     }
   },
   async authorizeReplay({ ctx, logEntry }) {
-    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry))
+    await authorizeOverrideReplay(ctx, extractUndoPayload<OverrideUndoPayload>(logEntry), logEntry)
   },
   async undo({ ctx, logEntry }) {
     const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)

@@ -22,10 +22,19 @@ import CustomerSignupVerificationEmail from '@open-mercato/core/modules/customer
 import CustomerExistingAccountEmail from '@open-mercato/core/modules/customer_accounts/emails/CustomerExistingAccountEmail'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import {
+  RATE_LIMIT_UNAVAILABLE_FALLBACK,
+  RATE_LIMIT_UNAVAILABLE_KEY,
+} from '@open-mercato/shared/lib/ratelimit/messages'
+import {
   checkAuthRateLimit,
   customerSignupRateLimitConfig,
   customerSignupIpRateLimitConfig,
 } from '@open-mercato/core/modules/customer_accounts/lib/rateLimiter'
+import {
+  consumeCustomerAuthLinkEmailBudget,
+  isCustomerAuthLinkEmailBudgetUnavailableError,
+} from '@open-mercato/core/modules/customer_accounts/lib/authLinkEmailBudget'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { normalizeEmailFromBody } from '@open-mercato/core/modules/customer_accounts/lib/rateLimitIdentifier'
 import { findOrganizationInTenant } from '@open-mercato/core/modules/customer_accounts/lib/organizationLookup'
 import { getSecurityEmailBaseUrl, mapSecurityEmailUrlError } from '@open-mercato/shared/lib/url'
@@ -135,6 +144,38 @@ export async function POST(req: Request) {
         const customerTokenService = container.resolve('customerTokenService') as CustomerTokenService
         const em = container.resolve('em') as import('@mikro-orm/postgresql').EntityManager
         const { translate } = await resolveTranslations()
+
+        let budgetAllowed: boolean
+        try {
+          budgetAllowed = await consumeCustomerAuthLinkEmailBudget(container, 'signup', {
+            email,
+            tenantId,
+            req,
+          })
+        } catch (error) {
+          if (!isCustomerAuthLinkEmailBudgetUnavailableError(error)) throw error
+          logger.error('Customer signup email budget unavailable', {
+            code: 'customer_accounts.signup_email_budget_unavailable',
+            tenantId,
+            err: error,
+          })
+          reportTelemetryError(error, {
+            module: 'customer_accounts',
+            code: 'customer_accounts.signup_email_budget_unavailable',
+            attributes: { scope: 'customer_accounts.signup', tenantId },
+          })
+          return NextResponse.json(
+            { ok: false, error: translate(RATE_LIMIT_UNAVAILABLE_KEY, RATE_LIMIT_UNAVAILABLE_FALLBACK) },
+            { status: 503 },
+          )
+        }
+        if (!budgetAllowed) {
+          logger.warn?.('Customer signup email budget exhausted', {
+            code: 'customer_accounts.signup_email_budget_exhausted',
+            tenantId,
+          })
+          return NextResponse.json({ ok: true }, { status: 202 })
+        }
 
         let existing = await customerUserService.findByEmail(email, tenantId)
         await getPasswordHasher().equalizeTiming(password ?? '')
@@ -298,6 +339,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 413, description: 'Request body exceeds 1 MiB', schema: publicRequestBodyTooLargeOkErrorSchema },
     { status: 429, description: 'Too many signup attempts', schema: rateLimitErrorSchema },
     { status: 500, description: 'Signup email origin is not configured, or the tenant encryption key is unavailable', schema: errorSchema },
+    { status: 503, description: 'Signup email budget limiter is temporarily unavailable', schema: errorSchema },
   ],
 }
 

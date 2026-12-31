@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { judgeRubricSchema, normalizeJudgeRubric, type JudgeRubric } from '../judgeRubric'
+import { judgeMaxInputCharsSchema, judgeRubricSchema, normalizeJudgeRubric, type JudgeRubric } from '../judgeRubric'
 import { BUILTIN_RUBRICS, BUILTIN_RUBRICS_BY_KEY } from './builtins'
 
 export { BUILTIN_RUBRICS, BUILTIN_RUBRICS_BY_KEY, type BuiltinRubric } from './builtins'
@@ -23,6 +23,8 @@ export const rubricTuningShape = {
   seed: z.number().int().optional(),
   aggregation: z.enum(['majority', 'mean', 'min']).optional(),
   direction: z.enum(['gte', 'lte']).optional(),
+  includeInput: z.boolean().optional(),
+  maxInputChars: judgeMaxInputCharsSchema.optional(),
 }
 
 const RUBRIC_TUNING_KEYS = Object.keys(rubricTuningShape) as Array<keyof typeof rubricTuningShape>
