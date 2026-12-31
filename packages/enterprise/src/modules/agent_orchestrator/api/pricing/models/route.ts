@@ -9,6 +9,7 @@ import { pricingCatalogQuerySchema } from '../../../data/validators'
 import { modelIdCandidates } from '../../../lib/pricing/modelIds'
 import { availableKeySet, listEffectiveCatalog, listProviderModels, loadModelUsage, unpricedProviderModels, type CatalogItem } from '../../../lib/pricing/catalogService'
 import { isTrackedItem, loadTrackedModelSets, trackedModelIds, type TrackedModelSets } from '../../../lib/pricing/watchedModels'
+import { resolveAgentRegistry } from '../../../lib/sdk/agentRegistry'
 import { resolveRequestOrganizationId } from '../../../lib/requestOrganization'
 import { BUILTIN_PRICE_SNAPSHOT } from '../../../lib/pricing/builtinSnapshot'
 import { hasPricingOverrideWriteAccess } from '../../../commands/pricing'
@@ -48,7 +49,9 @@ export async function GET(req: Request, ctx: HandlerContext = {}) {
   const providers = await listProviderModels({ refresh: query.refresh })
   const availableKeys = availableKeySet(providers)
   const tracked: TrackedModelSets | null =
-    tenantId && organizationId ? await loadTrackedModelSets(em, { tenantId, organizationId }) : null
+    tenantId && organizationId
+      ? await loadTrackedModelSets(em, { tenantId, organizationId }, resolveAgentRegistry(container))
+      : null
   const usage = await loadModelUsage(em, tenantId && organizationId ? { tenantId, organizationId } : null)
   const scope = query.scope ?? (query.onlyAvailable ? 'available' : query.onlyUsed ? 'used' : 'all')
   const trackedOnly = scope === 'tracked' && !query.model

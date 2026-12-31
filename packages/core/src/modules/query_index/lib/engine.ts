@@ -66,8 +66,10 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { buildArrayBoundListPredicate, normalizeMembership } from '@open-mercato/shared/lib/query/array-bound-list'
 import {
+  buildMultiFieldSearchTokensSubquery,
   buildSearchTokensSubquery,
   prepareCompactSearchTokenReadContext,
+  supportsMultiFieldSearchTokenSubquery,
   type CompactSearchTokenReadContext,
 } from '@open-mercato/shared/lib/search/tokenLookup'
 import {
@@ -423,6 +425,8 @@ function resolveDebugVerbosity(): boolean {
 }
 
 type AnyDb = Kysely<any>
+const DEFERRED_PAGE_ALIAS = '__om_page'
+const DEFERRED_PAGE_ORDER_ALIAS = '__om_page_ord'
 type CoverageReadObservation = { sequence: number; executor?: AnyDb }
 type AnyBuilder = any
 type IndexDocSource = {
@@ -1569,6 +1573,10 @@ export class HybridQueryEngine implements QueryEngine {
           }))
           .filter((group) => group.base.length > 0 || group.cf.length > 0 || group.predicate)
         if (applicableGroups.length === 0) return q
+        const hoisted = this.tryApplyHoistedOrSearchTokens(
+          q, applicableGroups, resolveBaseColumn, qualify, entity, searchRuntime,
+        )
+        if (hoisted) return hoisted
         // Combine all groups in a single WHERE: disjuncts are OR'd together; within
         // each disjunct, fields are AND'd. Building this as separate `.where()` calls
         // would AND the disjuncts (wrong semantics).
@@ -2099,15 +2107,70 @@ export class HybridQueryEngine implements QueryEngine {
         }
       } else {
         const dataRoot = db.selectFrom(`${baseTable} as b` as any)
-        let dataBuilder = await applyQueryShape(dataRoot)
-        dataBuilder = applySelection(dataBuilder)
-        if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
-        dataBuilder = applySort(dataBuilder)
-        dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        const hasCfSelect = selectFields.some((field) => field.startsWith('cf:'))
+        const canDeferEntityIndexes =
+          cfSortKeys.length === 0
+          && !needsIndexRowset
+          && preparedCfSources.length === 0
+        const canUseDeferredJoin =
+          canDeferEntityIndexes
+          && hasCfSelect
+          && hasOrganizationColumn
+          && columns.has('id')
+          && !columns.has(DEFERRED_PAGE_ORDER_ALIAS)
+
+        let dataShape: 'pruned' | 'deferred' | 'legacy'
+        let dataBuilder: AnyBuilder
+
+        if (canDeferEntityIndexes && !hasCfSelect) {
+          // Path A — projection pruning: no cf:* fields requested and no index-dependent
+          // filters/sorts, so omit LEFT JOIN entity_indexes completely.
+          dataShape = 'pruned'
+          dataBuilder = await applyCountShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        } else if (canUseDeferredJoin) {
+          // Path B1 — deferred join (late materialization): compute the ordered, bounded
+          // page on the base table first, number the page with row_number() OVER () to
+          // preserve exact sort order across the outer LEFT JOIN entity_indexes, then
+          // hydrate cf:* fields and evaluate inlineCount in the outer SELECT.
+          dataShape = 'deferred'
+          const innerFieldSet = new Set<string>(
+            selectFields.filter((field) => !field.startsWith('cf:') && columns.has(field)),
+          )
+          innerFieldSet.add('id')
+          if (hasOrganizationColumn) innerFieldSet.add('organization_id')
+          if (hasTenantColumn) innerFieldSet.add('tenant_id')
+
+          let innerPage = await applyCountShape(dataRoot)
+          innerPage = applySelection(innerPage, Array.from(innerFieldSet))
+          innerPage = applySort(innerPage)
+          innerPage = innerPage.limit(pageSize).offset((page - 1) * pageSize)
+
+          const numberedPage = db
+            .selectFrom(innerPage.as(DEFERRED_PAGE_ALIAS) as any)
+            .selectAll(DEFERRED_PAGE_ALIAS as any)
+            .select(sql<number>`row_number() over ()`.as(DEFERRED_PAGE_ORDER_ALIAS))
+
+          dataBuilder = db.selectFrom(numberedPage.as('b') as any)
+          dataBuilder = applyEntityIndexesJoin(dataBuilder)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = dataBuilder.orderBy(qualify(DEFERRED_PAGE_ORDER_ALIAS), SortDir.Asc)
+        } else {
+          dataShape = 'legacy'
+          dataBuilder = await applyQueryShape(dataRoot)
+          dataBuilder = applySelection(dataBuilder)
+          if (inlineCount) dataBuilder = dataBuilder.select(inlineCount.countQuery.as(LIST_COUNT_ALIAS))
+          dataBuilder = applySort(dataBuilder)
+          dataBuilder = dataBuilder.limit(pageSize).offset((page - 1) * pageSize)
+        }
 
         if (debugEnabled && sqlDebugEnabled) {
           const compiled = dataBuilder.compile()
-          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize })
+          this.debug('query:sql:data', { entity, sql: compiled.sql, bindings: compiled.parameters, page, pageSize, dataShape })
         }
         const itemsRaw = await this.captureSqlTiming(
           'query:sql:data', entity,
@@ -2120,7 +2183,7 @@ export class HybridQueryEngine implements QueryEngine {
             }
             return dataBuilder.execute()
           },
-          { page, pageSize }, profiler,
+          { page, pageSize, dataShape }, profiler,
         ) as Record<string, unknown>[]
         if (inlineCount) counted = inlineCount.result(takeListCount(itemsRaw) ?? await inlineCount.run())
         items = await mapWithConcurrency(itemsRaw, DECRYPT_CONCURRENCY, decryptRow)
@@ -2668,6 +2731,42 @@ export class HybridQueryEngine implements QueryEngine {
       : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${sub}`
   }
 
+  /** Build a hoisted multi-field search-token `IN (SELECT entity_id ...)` predicate when supported by the active provider. */
+  private buildMultiFieldSearchTokensPredicate(
+    eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
+    opts: {
+      entity: string
+      fields: readonly string[]
+      hashes: string[]
+      tokens?: readonly string[]
+      recordIdColumn: string
+      recordIdIsUuid?: boolean
+      tenantId?: string | null
+      organizationScope?: { ids: string[]; includeNull: boolean } | null
+      mintAlias: () => string
+      compactContext?: CompactSearchTokenReadContext | null
+    },
+  ): RawBuilder<boolean> | null {
+    const built = buildMultiFieldSearchTokensSubquery({
+      eb,
+      alias: opts.mintAlias(),
+      entity: opts.entity,
+      fields: opts.fields,
+      legacyHashes: opts.hashes,
+      tokens: opts.tokens,
+      recordIdIsUuid: opts.recordIdIsUuid,
+      tenantId: opts.tenantId,
+      organizationScope: opts.organizationScope,
+      compactContext: opts.compactContext,
+      applyOrganizationScope: (sub, column, scope) => this.applyOrganizationScope(sub, column, scope),
+    })
+    if (built === null) return null
+    if (built.kind === 'never') return sql<boolean>`false`
+    return built.recordIdIsUuid
+      ? sql<boolean>`${sql.ref(opts.recordIdColumn)} in ${built.subquery}`
+      : sql<boolean>`${sql.ref(opts.recordIdColumn)}::text in ${built.subquery}`
+  }
+
   /** Construct an uncorrelated search-token `SELECT entity_id` subquery using the given ExpressionBuilder. */
   private buildSearchTokensSub(
     eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>,
@@ -2885,6 +2984,122 @@ export class HybridQueryEngine implements QueryEngine {
       default:
         return q
     }
+  }
+
+  private static sameStringList(a: readonly string[], b: readonly string[]): boolean {
+    if (a.length !== b.length) return false
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false
+    }
+    return true
+  }
+
+  /**
+   * When every disjunct in an `$or` group is a homogeneous single-base-column search-token
+   * filter with identical normalized tokens and narrowing shape, hoist a single top-level
+   * multi-field `b.id IN (...)` semi-join prefilter so PostgreSQL narrows via the primary key
+   * before evaluating `NORMALIZE(NFKD)+...` containment predicates. Returns `null` to fall back
+   * cleanly to per-branch compilation whenever any guard rail fails.
+   */
+  private tryApplyHoistedOrSearchTokens(
+    q: AnyBuilder,
+    applicableGroups: ReadonlyArray<{ predicate?: RawBuilder<boolean>; base: BaseFilter[]; cf: BaseFilter[] }>,
+    resolveBaseColumn: (field: string) => string | null,
+    qualify: (col: string) => string,
+    entity: EntityId,
+    searchRuntime: SearchRuntime,
+  ): AnyBuilder | null {
+    if (applicableGroups.length < 2) return null
+    if (!searchRuntime?.enabled) return null
+    if (!supportsMultiFieldSearchTokenSubquery()) return null
+
+    const sources: SearchTokenSource[] = (searchRuntime.searchSources && searchRuntime.searchSources.length
+      ? searchRuntime.searchSources
+      : [{ entity: String(entity), recordIdColumn: 'b.id' }]
+    ).filter((src) => src.recordIdColumn && src.entity)
+    if (!sources.length) return null
+
+    const branches: Array<{ fieldName: string; baseField: string; narrowing: string[] }> = []
+    let sharedTokens: { tokens: string[]; hashes: string[] } | null = null
+    let sharedNarrowing: string[] | null = null
+
+    for (const group of applicableGroups) {
+      if (group.predicate || group.cf.length > 0 || group.base.length !== 1) return null
+      const filter = group.base[0]
+      if (!filter) return null
+      if (filter.op !== 'like' && filter.op !== 'ilike') return null
+      if (typeof filter.value !== 'string') return null
+
+      const fieldName = String(filter.field)
+      if (fieldName === 'search_text') return null
+      const baseField = resolveBaseColumn(fieldName)
+      if (!baseField) return null
+      if (isPlaintextBasePolicyBypass(searchRuntime, baseField)) return null
+      if (searchRuntime.encryptedFields != null && !isEncryptedLikeField(searchRuntime.encryptedFields, fieldName)) {
+        return null
+      }
+
+      const tokens = tokenizeQueryForField(String(filter.value), searchRuntime.config, {
+        isLongText: isLongTextRuntimeField(searchRuntime, baseField),
+      })
+      if (!tokens.hashes.length) return null
+
+      const narrowing = this.resolvePlaintextNarrowingPatterns(filter.value, searchRuntime, fieldName)
+      if (!sharedTokens) {
+        sharedTokens = tokens
+        sharedNarrowing = narrowing
+      } else if (
+        !HybridQueryEngine.sameStringList(tokens.tokens, sharedTokens.tokens) ||
+        !HybridQueryEngine.sameStringList(tokens.hashes, sharedTokens.hashes) ||
+        !HybridQueryEngine.sameStringList(narrowing, sharedNarrowing!)
+      ) {
+        return null
+      }
+
+      branches.push({ fieldName, baseField, narrowing })
+    }
+
+    if (!sharedTokens || !branches.length) return null
+    const allFieldNames = Array.from(new Set(branches.map((branch) => branch.fieldName)))
+    if (!allFieldNames.length) return null
+
+    let providerUnsupported = false
+    let next = q.where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+      const predicates: RawBuilder<boolean>[] = []
+      for (const src of sources) {
+        const predicate = this.buildMultiFieldSearchTokensPredicate(eb, {
+          entity: src.entity,
+          fields: allFieldNames,
+          hashes: sharedTokens.hashes,
+          tokens: sharedTokens.tokens,
+          recordIdColumn: src.recordIdColumn,
+          recordIdIsUuid: this.resolveRecordIdIsUuid(src.recordIdColumn, searchRuntime),
+          tenantId: searchRuntime.tenantId ?? null,
+          organizationScope: searchRuntime.organizationScope ?? null,
+          mintAlias: searchRuntime.mintAlias,
+          compactContext: searchRuntime.compactContext,
+        })
+        if (predicate === null) {
+          providerUnsupported = true
+          return sql<boolean>`true`
+        }
+        predicates.push(predicate)
+      }
+      return predicates.length === 1 ? predicates[0] : eb.or(predicates)
+    })
+    if (providerUnsupported) return null
+
+    if (sharedNarrowing && sharedNarrowing.length > 0) {
+      const uniqueBaseFields = Array.from(new Set(branches.map((branch) => branch.baseField)))
+      next = next.where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => {
+        const predicates = uniqueBaseFields.map((baseField) =>
+          buildTokenContainmentPredicate(qualify(baseField), sharedNarrowing!),
+        )
+        return predicates.length === 1 ? predicates[0] : eb.or(predicates)
+      })
+    }
+
+    return next
   }
 
   /**

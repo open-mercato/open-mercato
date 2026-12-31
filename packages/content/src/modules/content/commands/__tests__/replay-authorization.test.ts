@@ -436,5 +436,43 @@ describe('content command replay authorization (issue #13903)', () => {
       ).rejects.toMatchObject({ status: 403 })
       expect(em.flush).not.toHaveBeenCalled()
     })
+
+    it('evaluateCommandReplayAuthorization resolves instance-scoped document tenantId: null and denies tenant admin in preview and enforce', async () => {
+      const { evaluateCommandReplayAuthorization, resolveEffectiveReplayScope } = await import('@open-mercato/shared/lib/commands')
+      const handler = commandRegistry.get(commandId)!
+      const liveRow = Object.assign(new LegalDocument(), {
+        id: DOC_ID,
+        tenantId: null,
+        kind: 'privacy',
+        version: 1,
+        status: 'draft',
+        locales: { en: { title: 'Privacy', markdown: 'Body' } },
+      })
+      const em = makeEm(liveRow)
+      const logEntry = {
+        ...legalDocLogEntry(kind, null),
+        tenantId: TENANT_A,
+      }
+      const tenantAdminCtx = makeCtx('tenantAdmin', em)
+
+      const resolved = await resolveEffectiveReplayScope({
+        policy: handler.replayAuthorization,
+        operation: 'undo',
+        ctx: tenantAdminCtx,
+        logEntry,
+        em,
+      })
+      expect(resolved.tenantId).toBeNull()
+      expect(resolved.isTenantWide).toBe(true)
+
+      const enforceRes = await evaluateCommandReplayAuthorization({
+        handler,
+        operation: 'undo',
+        logEntry,
+        ctx: tenantAdminCtx,
+        em,
+      })
+      expect(enforceRes.allowed).toBe(false)
+    })
   })
 })

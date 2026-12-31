@@ -1,3 +1,4 @@
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageExternalParticipant } from '@open-mercato/core/modules/messages/data/entities'
 
 type RegisteredCommand = {
@@ -86,7 +87,13 @@ function createEm() {
   const em: Record<string, jest.Mock> & { created: Array<{ entity: unknown; data: Record<string, unknown> }> } = {
     created: [],
     flush: jest.fn(async () => {}),
-    find: jest.fn(async () => []),
+    find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === User) {
+        const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+        return ids.map((id) => ({ id, tenantId }))
+      }
+      return []
+    }),
     findOne: jest.fn(async () => null),
     nativeDelete: jest.fn(async () => 0),
     nativeUpdate: jest.fn(async () => 1),

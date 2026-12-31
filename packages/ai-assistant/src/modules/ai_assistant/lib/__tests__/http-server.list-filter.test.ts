@@ -93,6 +93,7 @@ function makeContainer() {
   return {
     resolve: (key: string) => {
       if (key === 'rbacService') return rbacService
+      if (key === 'em') return { find: jest.fn(async () => []) }
       if (key === 'aiAgentRunDispatcher' && mockDispatcher) return mockDispatcher
       return {}
     },
@@ -297,6 +298,8 @@ describe('MCP HTTP server — tools/list filtered per principal', () => {
       allowlist: false,
       denylistCount: 1,
       mutationMode: 'approval',
+      maxMutationMode: null,
+      perToolPoliciesEnabled: true,
       toolCount: 4,
       agentToolCount: 1,
     })

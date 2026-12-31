@@ -222,6 +222,7 @@ export async function POST(request: NextRequest, context: RouteContext & Workflo
     const warnings = await collectAgentInvokeGrantWarnings(container, {
       definition: published.definition,
       grantedFeatures: published.grantedFeatures,
+      scope: { tenantId: published.tenantId, organizationId: published.organizationId },
     })
 
     return NextResponse.json({

@@ -1,5 +1,7 @@
+const resolveAuthorizedOrganizationIdMock = jest.fn(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
+
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
-  resolveAuthorizedOrganizationIdForRequest: async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null,
+  resolveAuthorizedOrganizationIdForRequest: (...args: unknown[]) => resolveAuthorizedOrganizationIdMock(...args as [{ auth: { orgId?: string } }]),
   resolveOrganizationScopeForRequest: async ({ auth }: { auth: { orgId?: string } }) => ({ filterIds: auth.orgId ? [auth.orgId] : null }),
 }))
 
@@ -12,12 +14,10 @@ import type { AwilixContainer } from 'awilix'
 import type { AiAgentRuntimeOverrideContext, AiAgentRuntimeOverrideInput } from '../../../data/repositories/AiAgentRuntimeOverrideRepository'
 
 /**
- * Tests for Phase 4a additions to /api/ai_assistant/settings:
+ * Tests for /api/ai_assistant/settings:
+ *   - GET /api/ai_assistant/settings — registry-backed provider resolution + allowlists
  *   - PUT /api/ai_assistant/settings — upsert + ACL gate
  *   - DELETE /api/ai_assistant/settings — clear + ACL gate
- *
- * The GET handler is tested implicitly via integration; unit testing
- * the existing GET would require mocking many opencode-provider helpers.
  */
 
 const mockFindApiKeyBySecret = jest.fn()
@@ -27,12 +27,14 @@ jest.mock('@open-mercato/core/modules/api_keys/services/apiKeyService', () => ({
 
 const authMock = jest.fn()
 const userHasAllFeaturesMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
 const createRequestContainerMock = jest.fn()
 const getSnapshotMock = jest.fn().mockResolvedValue(null)
 const upsertDefaultMock = jest.fn()
 const clearDefaultMock = jest.fn()
 const getDefaultMock = jest.fn()
 const getExactMock = jest.fn()
+const listForAgentsMock = jest.fn()
 const resolveModelMock = jest.fn()
 const listAgentsMock = jest.fn()
 const resolveAllowRuntimeOverrideMock = jest.fn()
@@ -52,7 +54,7 @@ jest.mock('../../../data/repositories/AiAgentRuntimeOverrideRepository', () => {
       clearDefault: clearDefaultMock,
       getDefault: getDefaultMock,
       getExact: getExactMock,
-      listForAgents: async (_ctx: unknown, ids: string[]) => new Map(await Promise.all(ids.map(async id => [id, await getExactMock()]))),
+      listForAgents: (ctx: unknown, ids: string[]) => listForAgentsMock(ctx, ids),
     })),
     AiAgentRuntimeOverrideValidationError: class AiAgentRuntimeOverrideValidationError extends Error {
       constructor(message: string) {
@@ -76,17 +78,6 @@ jest.mock('../../../data/repositories/AiTenantModelAllowlistRepository', () => (
   AiTenantModelAllowlistRepository: jest.fn().mockImplementation(() => ({
     getSnapshot: getSnapshotMock,
   })),
-}))
-
-// The GET handler uses opencode-provider helpers — mock only what is needed
-// to prevent import errors; GET tests are not included here.
-jest.mock('@open-mercato/shared/lib/ai/opencode-provider', () => ({
-  OPEN_CODE_PROVIDER_IDS: [],
-  OPEN_CODE_PROVIDERS: {},
-  getOpenCodeProviderConfiguredEnvKey: () => null,
-  isOpenCodeProviderConfigured: () => false,
-  resolveOpenCodeModel: () => ({ modelWithProvider: 'gpt-4o-mini' }),
-  resolveOpenCodeProviderId: () => 'openai',
 }))
 
 jest.mock('@open-mercato/shared/lib/ai/llm-provider-registry', () => ({
@@ -154,10 +145,20 @@ describe('PUT /api/ai_assistant/settings', () => {
     jest.clearAllMocks()
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
     userHasAllFeaturesMock.mockResolvedValue(true)
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
+    })
     createRequestContainerMock.mockResolvedValue({
       resolve: (name: string) => {
-        if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: userHasAllFeaturesMock,
+            resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
+          }
+        }
         if (name === 'em') return {}
         return null
       },
@@ -209,6 +210,30 @@ describe('PUT /api/ai_assistant/settings', () => {
     expect(response.status).toBe(403)
     const json = await response.json()
     expect(json.code).toBe('forbidden')
+  })
+
+  it('returns 403 when caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+    resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+      unrestricted: false,
+      filterOrganizationIds: () => ['org-1'],
+    })
+
+    const response = await PUT(buildRequest('PUT', { providerId: 'openai' }) as any)
+
+    expect(response.status).toBe(403)
+    expect(upsertDefaultMock).not.toHaveBeenCalled()
+  })
+
+  it('propagates CrudHttpError from organization scope resolution on PUT', async () => {
+    resolveAuthorizedOrganizationIdMock.mockRejectedValueOnce(
+      new CrudHttpError(422, { error: 'Invalid organization', code: 'organization_selection_invalid' }),
+    )
+
+    const response = await PUT(buildRequest('PUT', { providerId: 'openai' }) as any)
+
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(upsertDefaultMock).not.toHaveBeenCalled()
   })
 
   it('returns 400 with validation_error for invalid body', async () => {
@@ -548,7 +573,24 @@ describe('GET /api/ai_assistant/settings', () => {
     readBaseurlAllowlistMock.mockImplementation(actualBaseurlAllowlist.readBaseurlAllowlist)
     consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: null, orgId: null })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
     createRequestContainerMock.mockResolvedValue({ resolve: () => null })
+  })
+
+  it('propagates CrudHttpError status and headers from organization scope resolution on GET', async () => {
+    resolveAuthorizedOrganizationIdMock.mockRejectedValueOnce(
+      new CrudHttpError(
+        422,
+        { error: 'Invalid organization', code: 'organization_selection_invalid' },
+        { headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' } },
+      ),
+    )
+
+    const response = await GET(new Request('http://localhost/api/ai_assistant/settings') as Parameters<typeof GET>[0])
+
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
   })
 
   afterEach(() => {
@@ -575,7 +617,7 @@ describe('GET /api/ai_assistant/settings', () => {
     }
   })
 
-  it('does not run LM Studio slashy model ids through the legacy OpenCode model parser', async () => {
+  it('preserves LM Studio slashy model ids via llmProviderRegistry', async () => {
     process.env.OM_AI_PROVIDER = 'lm_studio'
     process.env.OM_AI_MODEL = 'qwen/qwen3.5-9b'
     process.env.OM_AI_AVAILABLE_PROVIDERS = 'openai,lm_studio'
@@ -611,6 +653,57 @@ describe('GET /api/ai_assistant/settings', () => {
     ])
   })
 
+  it('falls back deterministically to first configured provider or openai when OM_AI_PROVIDER is unset', async () => {
+    delete process.env.OM_AI_PROVIDER
+    delete process.env.OM_AI_MODEL
+    const anthropicProvider = {
+      id: 'anthropic',
+      name: 'Anthropic',
+      defaultModel: 'claude-haiku-4-5-20251001',
+      defaultModels: [{ id: 'claude-haiku-4-5-20251001', name: 'Claude Haiku 4.5', contextWindow: 200000 }],
+      isConfigured: jest.fn(() => true),
+      resolveApiKey: jest.fn(() => 'sk-ant-test'),
+      getConfiguredEnvKey: jest.fn(() => 'ANTHROPIC_API_KEY'),
+      createModel: jest.fn(),
+      envKeys: ['ANTHROPIC_API_KEY'],
+    }
+    const openaiProvider = {
+      id: 'openai',
+      name: 'OpenAI',
+      defaultModel: 'gpt-4o-mini',
+      defaultModels: [{ id: 'gpt-4o-mini', name: 'GPT-4o Mini', contextWindow: 128000 }],
+      isConfigured: jest.fn(() => false),
+      resolveApiKey: jest.fn(() => null),
+      getConfiguredEnvKey: jest.fn(() => 'OPENAI_API_KEY'),
+      createModel: jest.fn(),
+      envKeys: ['OPENAI_API_KEY'],
+    }
+    ;(llmProviderRegistry.list as jest.Mock).mockReturnValue([openaiProvider, anthropicProvider])
+    ;(llmProviderRegistry.get as jest.Mock).mockImplementation((id: string) =>
+      id === 'openai' ? openaiProvider : id === 'anthropic' ? anthropicProvider : null,
+    )
+    ;(llmProviderRegistry.resolveFirstConfigured as jest.Mock).mockReturnValueOnce(anthropicProvider)
+
+    const response1 = await GET(new Request('http://localhost/api/ai_assistant/settings') as any)
+    const json1 = await response1.json()
+    expect(response1.status).toBe(200)
+    expect(json1.provider).toMatchObject({
+      id: 'anthropic',
+      configured: true,
+      envKey: 'ANTHROPIC_API_KEY',
+    })
+
+    ;(llmProviderRegistry.resolveFirstConfigured as jest.Mock).mockReturnValueOnce(null)
+    const response2 = await GET(new Request('http://localhost/api/ai_assistant/settings') as any)
+    const json2 = await response2.json()
+    expect(response2.status).toBe(200)
+    expect(json2.provider).toMatchObject({
+      id: 'openai',
+      configured: false,
+      envKey: 'OPENAI_API_KEY',
+    })
+  })
+
   describe('stored baseURL resolution', () => {
     const actualFactory = jest.requireActual<typeof import('../../../lib/model-factory')>('../../../lib/model-factory')
     const provider = {
@@ -639,6 +732,7 @@ describe('GET /api/ai_assistant/settings', () => {
         resolve: (name: string) => (name === 'em' ? {} : null),
       })
       getDefaultMock.mockResolvedValue({
+        organizationId: 'org-1',
         providerId: 'fixture-primary',
         modelId: 'fixture-model',
         baseUrl: 'http://settings-proxy.example.invalid/v1',
@@ -647,14 +741,25 @@ describe('GET /api/ai_assistant/settings', () => {
         updatedAt,
       })
       getExactMock.mockResolvedValue({
-        providerId: null,
-        modelId: null,
-        baseUrl: 'https://settings-proxy.example.invalid:8443/v1',
-        allowedOverrideProviders: null,
-        allowedOverrideModelsByProvider: {},
+        organizationId: 'org-1',
+        providerId: 'fixture-primary',
+        modelId: 'fixture-model',
+        baseUrl: 'http://settings-proxy.example.invalid/v1',
+        agentId: null,
         inputModeration: null,
         updatedAt,
       })
+      listForAgentsMock.mockImplementation(async (_ctx: unknown, ids: string[]) => new Map(
+        ids.map((id) => [id, {
+          providerId: null,
+          modelId: null,
+          baseUrl: 'https://settings-proxy.example.invalid:8443/v1',
+          allowedOverrideProviders: null,
+          allowedOverrideModelsByProvider: {},
+          inputModeration: null,
+          updatedAt,
+        }]),
+      ))
       listAgentsMock.mockReturnValue([{ id: 'customers.assistant', moduleId: 'customers' }])
     })
 
@@ -673,7 +778,7 @@ describe('GET /api/ai_assistant/settings', () => {
 
     it('shows an inherited blocked endpoint only for agents that use runtime overrides', async () => {
       process.env.AI_RUNTIME_BASEURL_ALLOWLIST = 'settings-proxy.example.invalid'
-      getExactMock.mockResolvedValue(null)
+      listForAgentsMock.mockResolvedValue(new Map())
       listAgentsMock.mockReturnValue([
         { id: 'customers.assistant', moduleId: 'customers' },
         { id: 'customers.fixed', moduleId: 'customers', allowRuntimeOverride: false },
@@ -699,6 +804,135 @@ describe('GET /api/ai_assistant/settings', () => {
       expect(json.resolvedDefault).not.toHaveProperty('baseURLBlocked')
       expect(json.agents[0]).toMatchObject({ baseURL: null, baseURLBlocked: true })
     })
+
+    it('resolves per-agent rows above agentDefaultModel and org/tenant defaults below it (Option A)', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+      getDefaultMock.mockResolvedValue({
+        providerId: 'fixture-primary',
+        modelId: 'tenant-default-model',
+        baseUrl: null,
+        agentId: null,
+        inputModeration: null,
+        updatedAt,
+      })
+      listForAgentsMock.mockResolvedValue(new Map([
+        ['customers.overridden', {
+          providerId: 'fixture-primary',
+          modelId: 'per-agent-override-model',
+          baseUrl: null,
+          allowedOverrideProviders: null,
+          allowedOverrideModelsByProvider: {},
+          inputModeration: null,
+          updatedAt,
+        }],
+      ]))
+      listAgentsMock.mockReturnValue([
+        { id: 'customers.overridden', moduleId: 'customers', defaultModel: 'agent-pinned-model' },
+        { id: 'customers.pinned', moduleId: 'customers', defaultModel: 'agent-pinned-model' },
+        { id: 'customers.unpinned', moduleId: 'customers' },
+      ])
+
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.agents).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          agentId: 'customers.overridden',
+          modelId: 'per-agent-override-model',
+          source: 'agent_override',
+        }),
+        expect.objectContaining({
+          agentId: 'customers.pinned',
+          modelId: 'agent-pinned-model',
+          source: 'agent_default',
+        }),
+        expect.objectContaining({
+          agentId: 'customers.unpinned',
+          modelId: 'tenant-default-model',
+          source: 'tenant_override',
+        }),
+      ]))
+    })
+
+    it('uses inherited tenant-wide fallback for resolution without exposing its updatedAt as an org-scoped tenantOverride', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+      getDefaultMock.mockResolvedValue({
+        organizationId: null,
+        providerId: 'fixture-primary',
+        modelId: 'tenant-fallback-model',
+        baseUrl: null,
+        agentId: null,
+        inputModeration: null,
+        updatedAt,
+      })
+      getExactMock.mockResolvedValue(null)
+      listForAgentsMock.mockResolvedValue(new Map())
+      listAgentsMock.mockReturnValue([{ id: 'customers.unpinned', moduleId: 'customers' }])
+
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.tenantOverride).toBeNull()
+      expect(json.resolvedDefault).toMatchObject({
+        providerId: 'fixture-primary',
+        modelId: 'tenant-fallback-model',
+        source: 'tenant_override',
+      })
+      expect(json.agents[0]).toMatchObject({
+        agentId: 'customers.unpinned',
+        modelId: 'tenant-fallback-model',
+        source: 'tenant_override',
+      })
+    })
+
+    it('keeps org tenantOverride limited to the exact org row when getDefault merges inherited tenant model fields onto a policy-only org row', async () => {
+      process.env.AI_RUNTIME_BASEURL_ALLOWLIST = ''
+      const orgUpdatedAt = new Date('2026-10-18T00:00:00Z')
+      getDefaultMock.mockResolvedValue({
+        organizationId: 'org-1',
+        providerId: 'fixture-primary',
+        modelId: 'tenant-fallback-model',
+        baseUrl: null,
+        agentId: null,
+        inputModeration: true,
+        updatedAt: orgUpdatedAt,
+      })
+      getExactMock.mockResolvedValue({
+        organizationId: 'org-1',
+        providerId: null,
+        modelId: null,
+        baseUrl: null,
+        agentId: null,
+        inputModeration: true,
+        updatedAt: orgUpdatedAt,
+      })
+      listForAgentsMock.mockResolvedValue(new Map())
+      listAgentsMock.mockReturnValue([{ id: 'customers.unpinned', moduleId: 'customers' }])
+
+      const response = await GET(new NextRequest('http://localhost/api/ai_assistant/settings'))
+      const json = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(json.tenantOverride).toEqual({
+        providerId: null,
+        modelId: null,
+        baseURL: null,
+        agentId: null,
+        updatedAt: orgUpdatedAt.toISOString(),
+      })
+      expect(json.resolvedDefault).toMatchObject({
+        providerId: 'fixture-primary',
+        modelId: 'tenant-fallback-model',
+        source: 'tenant_override',
+      })
+      expect(json.agents[0]).toMatchObject({
+        agentId: 'customers.unpinned',
+        modelId: 'tenant-fallback-model',
+        source: 'tenant_override',
+      })
+    })
   })
 })
 
@@ -709,10 +943,20 @@ describe('DELETE /api/ai_assistant/settings', () => {
     jest.clearAllMocks()
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     authMock.mockResolvedValue({ sub: 'user-1', tenantId: 'tenant-1', orgId: 'org-1' })
+    resolveAuthorizedOrganizationIdMock.mockImplementation(async ({ auth }: { auth: { orgId?: string } }) => auth.orgId ?? null)
     userHasAllFeaturesMock.mockResolvedValue(true)
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({
+      unrestricted: true,
+      filterOrganizationIds: () => [],
+    })
     createRequestContainerMock.mockResolvedValue({
       resolve: (name: string) => {
-        if (name === 'rbacService') return { userHasAllFeatures: userHasAllFeaturesMock }
+        if (name === 'rbacService') {
+          return {
+            userHasAllFeatures: userHasAllFeaturesMock,
+            resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
+          }
+        }
         if (name === 'em') return {}
         return null
       },
@@ -740,6 +984,27 @@ describe('DELETE /api/ai_assistant/settings', () => {
     expect(response.status).toBe(403)
     const json = await response.json()
     expect(json.code).toBe('forbidden')
+  })
+
+  it('returns 403 when caller has ai_assistant.settings.manage only for a subset of organizations', async () => {
+    resolveFeatureOrganizationAccessMock.mockResolvedValueOnce({
+      unrestricted: false,
+      filterOrganizationIds: () => ['org-1'],
+    })
+
+    const response = await DELETE(buildRequest('DELETE', {}) as any)
+
+    expect(response.status).toBe(403)
+    expect(clearDefaultMock).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when caller authenticates with an API key', async () => {
+    authMock.mockResolvedValueOnce({ sub: 'api_key:1', tenantId: 'tenant-1', orgId: 'org-1', isApiKey: true })
+
+    const response = await DELETE(buildRequest('DELETE', {}) as any)
+
+    expect(response.status).toBe(403)
+    expect(clearDefaultMock).not.toHaveBeenCalled()
   })
 
   it('clears the tenant-wide override and returns { cleared: true }', async () => {

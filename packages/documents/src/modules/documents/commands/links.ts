@@ -202,6 +202,7 @@ async function loadLinkByTarget(
 
 const createLinkCommand: CommandHandler<LinkCreateCommandInput, LinkCreateCommandResult> = {
   id: 'documents.link.create',
+  replayAuthorization: { features: ['documents.edit'] },
   async execute(rawInput, ctx) {
     const input = linkCreateCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)
@@ -348,6 +349,7 @@ const createLinkCommand: CommandHandler<LinkCreateCommandInput, LinkCreateComman
 
 const deleteLinkCommand: CommandHandler<LinkDeleteCommandInput, LinkDeleteCommandResult> = {
   id: 'documents.link.delete',
+  replayAuthorization: { features: ['documents.edit'] },
   async execute(rawInput, ctx) {
     const input = linkDeleteCommandSchema.parse(rawInput)
     const scope = resolveDocumentsCommandScope(ctx, input)

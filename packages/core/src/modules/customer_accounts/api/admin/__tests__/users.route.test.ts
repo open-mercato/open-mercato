@@ -565,6 +565,78 @@ describe('admin /api/customer_accounts/admin/users — GET search', () => {
       else process.env.OM_SEARCH_ENABLE_PARTIAL = prevPartial
     }
   })
+
+  it('falls back to plaintext $ilike on email and displayName when OM_SEARCH_ENABLED=false and TENANT_DATA_ENCRYPTION=false', async () => {
+    const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+    const prevEncryption = process.env.TENANT_DATA_ENCRYPTION
+    process.env.OM_SEARCH_ENABLED = 'false'
+    process.env.TENANT_DATA_ENCRYPTION = 'false'
+    try {
+      const userId = '55555555-5555-4555-8555-555555555555'
+      mockEmFindAndCount.mockResolvedValueOnce([
+        [
+          {
+            id: userId,
+            email: 'alice@portal.example',
+            displayName: 'Alice Portal',
+            isActive: true,
+            emailVerifiedAt: null,
+            failedLoginAttempts: 0,
+            lockedUntil: null,
+            lastLoginAt: null,
+            customerEntityId: null,
+            personEntityId: null,
+            organizationId: orgId,
+            createdAt: new Date('2026-01-01T00:00:00.000Z'),
+            updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+          },
+        ],
+        1,
+      ])
+      mockEmFind.mockResolvedValue([])
+
+      const res = await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=alice'))
+      const body = await res.json()
+
+      expect(res.status).toBe(200)
+      expect(mockSelectFrom).not.toHaveBeenCalled()
+      expect(mockEmFindAndCount).toHaveBeenCalledTimes(1)
+      const whereArg = mockEmFindAndCount.mock.calls[0][1] as Record<string, any>
+      expect(whereArg.$or).toEqual([
+        { email: { $ilike: '%alice%' } },
+        { displayName: { $ilike: '%alice%' } },
+      ])
+      expect(body.total).toBe(1)
+      expect(body.items[0]).toMatchObject({ id: userId, email: 'alice@portal.example', displayName: 'Alice Portal' })
+    } finally {
+      if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+      else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+      if (prevEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEncryption
+    }
+  })
+
+  it('remains fail-closed without $ilike when OM_SEARCH_ENABLED=false and TENANT_DATA_ENCRYPTION=true', async () => {
+    const prevSearchEnabled = process.env.OM_SEARCH_ENABLED
+    const prevEncryption = process.env.TENANT_DATA_ENCRYPTION
+    process.env.OM_SEARCH_ENABLED = 'false'
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      const res = await GET(buildRequest('http://localhost/api/customer_accounts/admin/users?search=alice'))
+      const body = await res.json()
+
+      expect(res.status).toBe(200)
+      expect(mockSelectFrom).not.toHaveBeenCalled()
+      expect(mockEmFindAndCount).not.toHaveBeenCalled()
+      expect(body.total).toBe(0)
+      expect(body.items).toEqual([])
+    } finally {
+      if (prevSearchEnabled === undefined) delete process.env.OM_SEARCH_ENABLED
+      else process.env.OM_SEARCH_ENABLED = prevSearchEnabled
+      if (prevEncryption === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEncryption
+    }
+  })
 })
 
 describe('admin /api/customer_accounts/admin/users — POST role validation', () => {

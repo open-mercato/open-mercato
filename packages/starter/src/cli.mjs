@@ -23,14 +23,13 @@ import readline from 'node:readline'
 
 import { composeArgs, detectDocker, resolveRepoRoot, runCompose, runStreaming, spawnStreaming } from './compose.mjs'
 import { readEnvValue } from './env-file.mjs'
-import { ensureOpenCodePassword, openCodeProbeOptions } from './env-setup.mjs'
 import { chooseServiceMode, printManualSetup } from './service-modes.mjs'
 import { FRESH_CLONE_NO_INFRA_COMMAND, acquireSetupSession, selectStarterServiceMode } from './setup-session.mjs'
 import { FULLAPP_DEV_COMPOSE_FILE, STARTER_STATE_DIR, resolveStackPorts, stackUrls } from './constants.mjs'
 import { loadCompanyConfig } from './company.mjs'
 import { printDoctorReport, runDoctor } from './doctor.mjs'
 import { describeInfraProblem, devRuntimeArgs, infraDown, ensureMcpSharedDir, removeLeftoverComposeResources, resolveUpMode, startInfra } from './infra.mjs'
-import { buildUpSteps, clearConvergenceState, createStepContext, ensureOpencodeImage, runSteps, yarnInvocation } from './steps.mjs'
+import { buildUpSteps, clearConvergenceState, createStepContext, runSteps, yarnInvocation } from './steps.mjs'
 import { collectStatus, printStatus, readRunState, isPidAlive, startDetached, stopDetached, tailLogs } from './supervise.mjs'
 import { ensureWindowsUtf8Console } from './spawn.mjs'
 import { createSetupLogs } from './setup-logs.mjs'
@@ -223,7 +222,7 @@ async function runUp(flags, { selectedMode, containerized, session, state }) {
   if (flags.clean) {
     // Full re-converge: drop the completed-step markers (keeps the mode, all
     // data, and the one-time initialize state — `reset` is the destructive
-    // variant) and rebuild the OpenCode service image.
+    // variant).
     flags.rebuild = true
     const cleared = clearConvergenceState(repoRoot)
     console.log(color.dim(`  --clean: cleared ${cleared.length} convergence marker(s) — install, build, and migrations will re-run (data untouched).`))
@@ -283,7 +282,6 @@ async function runUp(flags, { selectedMode, containerized, session, state }) {
   console.log(color.bold(color.green('Environment ready — starting the dev runtime')) + color.dim(' (app + queue workers + scheduler + MCP server)'))
   console.log(`  App:      ${color.cyan(urls.app)}   ${color.dim('(login page appears once the app finishes booting)')}`)
   console.log(`  MCP:      ${color.cyan(urls.mcp)}`)
-  console.log(`  OpenCode: ${color.cyan(`http://127.0.0.1:${ports.opencode}`)}`)
   const rootEnv = path.join(repoRoot, '.env')
   const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim() || 'superadmin@acme.com'
   const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD')?.trim() || 'secret'
@@ -329,7 +327,6 @@ async function commandUpDocker(ctx, flags) {
   logs.start()
   ctx.log = (...args) => logs.log(...args)
   try {
-    await ensureOpencodeImage(ctx)
     up = await runStreaming('docker', composeArgs(repoRoot, upArgs, composeFile), { cwd: repoRoot, env: ctx.env, logs })
     if (up !== 0) logs.show('Containerized stack failed')
   } catch (error) {
@@ -347,31 +344,19 @@ async function commandUpDocker(ctx, flags) {
 
   const ports = resolveStackPorts(repoRoot)
   const urls = stackUrls(ports)
-  log(color.dim('  Startup order: infra healthy -> app serving -> MCP -> OpenCode -> end-to-end wiring check.'))
+  log(color.dim('  Startup order: infra healthy -> app serving -> MCP healthy.'))
   const infraOk = await waitForHealthyServices(repoRoot, composeFile, ['postgres', 'redis', 'meilisearch'], { log })
   logs.record(`Infrastructure health: ${infraOk.ok ? 'ready' : infraOk.failed}`)
   if (!infraOk.ok) process.exit(1)
   log(color.dim('  First boot runs migrations + seed inside the app container — expect several minutes.'))
   if (!(await waitForHttp(urls.app, { label: `app ${urls.app}`, timeoutMs: 30 * 60 * 1000, log }))) process.exit(1)
-  const mcpOk = await waitForHttp(urls.mcpHealth, { label: 'MCP /health', log })
-  const request = openCodeProbeOptions(repoRoot, ctx.env)
-  const opencodeOk = await waitForHttp(urls.opencodeHealth, { label: 'OpenCode /global/health', log, request })
-  if (mcpOk && opencodeOk) {
-    await waitForHttp(urls.opencodeMcpStatus, {
-      label: 'OpenCode <-> MCP wiring',
-      log,
-      request,
-      timeoutMs: 2 * 60 * 1000,
-      validate: (body) => body.includes('connected'),
-    })
-  }
+  await waitForHttp(urls.mcpHealth, { label: 'MCP /health', log })
   console.log('')
   log(color.bold(color.green('Stack is up.')))
   const rootEnv = path.join(repoRoot, '.env')
   const superEmail = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_EMAIL')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_EMAIL')?.trim() || 'superadmin@acme.com'
   const superPassword = readEnvValue(rootEnv, 'OM_INIT_SUPERADMIN_PASSWORD')?.trim() || readEnvValue(rootEnv, 'OM_INIT_DEV_FALLBACK_PASSWORD')?.trim() || 'password'
   console.log(`  App:      ${color.cyan(urls.app)}  ${color.dim(`(sign in: ${superEmail} / ${superPassword})`)}`)
-  console.log(`  OpenCode: ${color.cyan(`http://127.0.0.1:${ports.opencode}`)}`)
   console.log(color.dim('  Manage it with the stop / status / logs subcommands.'))
 }
 
@@ -410,7 +395,7 @@ async function commandDoctor(flags) {
   const runState = readRunState(repoRoot)
   const stackRunning = Boolean(runState && isPidAlive(runState.pid))
   const mode = resolveMode(flags?.mode)
-  const checks = await runDoctor(repoRoot, { company, stackRunning, includeContainerProbe: true, mode })
+  const checks = await runDoctor(repoRoot, { company, stackRunning, mode })
   const ok = printDoctorReport(checks, { company })
   process.exit(ok ? 0 : 2)
 }
@@ -477,13 +462,11 @@ async function commandInfra(flags) {
       process.exitCode = status
       return
     }
-    statusLine('info', 'Starting infrastructure containers (first run may pull and build images)', { log })
-    ensureOpenCodePassword(repoRoot)
+    statusLine('info', 'Starting infrastructure containers (first run may pull images)', { log })
     const outcome = await startInfra(repoRoot, {
       profiles: flags.profiles,
       logs,
       log: (...args) => logs.log(...args),
-      beforeUp: () => ensureOpencodeImage({ repoRoot, env: process.env, flags, logs, log: (...args) => logs.log(...args) }),
     })
     if (!outcome.ok) {
       logs.show('Infrastructure startup failed')
@@ -493,7 +476,7 @@ async function commandInfra(flags) {
     }
     const ports = resolveStackPorts(repoRoot)
     log('')
-    log(`✅ Infra containers are up (opencode :${ports.opencode}, postgres :${ports.postgres}, redis :${ports.redis}, meilisearch :${ports.meilisearch}).`)
+    log(`✅ Infra containers are up (postgres :${ports.postgres}, redis :${ports.redis}, meilisearch :${ports.meilisearch}).`)
     log('   Next: yarn dev (starts the app and the MCP server on this machine)')
   } catch (error) {
     logs.show('Infrastructure failed')

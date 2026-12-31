@@ -41,10 +41,10 @@
   <tr><th>Działa na Twoim komputerze (natywnie, przez <code>yarn dev</code>)</th><th>Działa w kontenerach Docker</th></tr>
   <tr>
     <td><strong>Aplikacja</strong> (port 3000, hot reload), <strong>serwer MCP</strong> (port 3001), procesy kolejek i scheduler</td>
-    <td><strong>Agent AI OpenCode</strong> (port 4096), <strong>PostgreSQL</strong>, <strong>Redis</strong> i <strong>Meilisearch</strong></td>
+    <td><strong>PostgreSQL</strong>, <strong>Redis</strong> i <strong>Meilisearch</strong></td>
   </tr>
 </table>
-<p>Ponieważ aplikacja działa natywnie, podpowiedzi w edytorze (IntelliSense) działają od razu, a iteracja jest błyskawiczna. Baza danych jest tworzona i wypełniana automatycznie. Asystent AI (<span class="kbd">Ctrl</span>+<span class="kbd">K</span> w aplikacji) działa po podaniu klucza API dostawcy LLM podczas instalacji.</p>
+<p>Ponieważ aplikacja działa natywnie, podpowiedzi w edytorze (IntelliSense) działają od razu, a iteracja jest błyskawiczna. Baza danych jest tworzona i wypełniana automatycznie. Asystent AI (<span class="kbd">Ctrl</span>+<span class="kbd">L</span> w aplikacji) działa po podaniu klucza API dostawcy LLM podczas instalacji.</p>
 <p>Każde polecenie jest <strong>idempotentne</strong>: ponowne uruchomienie startera jest zawsze bezpieczne — pomija to, co już zrobione, i naprawia to, czego brakuje.</p>
 <div class="note"><strong>Wolisz wszystko w kontenerach?</strong> Uruchom starter z <code>up --mode docker</code> — aplikacja i serwer MCP działają wtedy również w Dockerze (przydatne tam, gdzie uruchamianie procesów Node bezpośrednio na hoście jest niedozwolone). Wybrany tryb jest zapamiętywany. Ta instrukcja opisuje domyślny tryb <strong>hybrydowy</strong>, o ile nie zaznaczono inaczej.</div>
 
@@ -80,7 +80,7 @@
   <li>Upewnij się, że silnik kontenerów jest zainstalowany i uruchomiony (Docker Desktop lub Rancher Desktop — patrz sekcja 2; <code>doctor</code> poinformuje, jeśli go brakuje).</li>
   <li>Otwórz <strong>PowerShell</strong> i wklej polecenie dla Windows z tabeli powyżej. Zainstaluje prywatny Node 24, pobierze starter i sklonuje repozytorium do <code>%USERPROFILE%\open-mercato</code>.</li>
   <li>Gdy zostaniesz zapytany, wybierz dostawcę LLM i wklej jego klucz API (wpisywanie jest ukryte). To zasila asystenta AI.</li>
-  <li>Poczekaj. <strong>Pierwsze uruchomienie trwa kilka minut</strong>, gdy instalują się zależności, budują pakiety, pobierany jest obraz OpenCode i wypełniana baza. Każdy kolejny start trwa sekundy.</li>
+  <li>Poczekaj. <strong>Pierwsze uruchomienie trwa kilka minut</strong>, gdy instalują się zależności, budują pakiety, pobierane są obrazy kontenerów i wypełniana baza. Każdy kolejny start trwa sekundy.</li>
   <li>Na końcu konsola wypisuje wszystkie adresy URL oraz <strong>login i hasło superadministratora</strong>. Otwórz <code>http://127.0.0.1:3000/backend</code> i zaloguj się.</li>
 </ol>
 
@@ -101,7 +101,7 @@
   <tr><td>Zaufanie TLS (korporacyjne)</td><td>Sonduje realne hosty; jeśli wykryje przechwytywanie, przechwytuje korporacyjny CA i wprowadza go do Node, Yarn, Git i buildów obrazów</td><td>kilka sekund</td></tr>
   <tr><td><code>.env</code> / sekrety</td><td>Generuje sekrety <code>.env</code> raz i nigdy ich nie nadpisuje; pyta o dostawcę LLM</td><td>natychmiast + Twój wybór</td></tr>
   <tr><td>Instalacja i build</td><td><code>yarn install</code>, potem build pakietów i generowanie artefaktów</td><td>pierwszy raz kilka min</td></tr>
-  <tr><td>Kontenery infrastruktury</td><td>Pobiera obraz bazowy OpenCode, uruchamia OpenCode + PostgreSQL + Redis + Meilisearch (czeka na gotowość)</td><td>pierwszy raz kilka min</td></tr>
+  <tr><td>Kontenery infrastruktury</td><td>Uruchamia PostgreSQL + Redis + Meilisearch (czeka na gotowość)</td><td>pierwszy raz kilka min</td></tr>
   <tr><td>Baza danych</td><td>Wykonuje migracje i wypełnia dane początkowe; przy kolejnych startach jest całkowicie pomijany, dopóki nie pojawią się nowe pliki migracji</td><td>1–2 min (pierwszy raz)</td></tr>
   <tr><td>Środowisko uruchomieniowe</td><td>Startuje <code>yarn dev</code> — aplikację, procesy kolejek, scheduler i serwer MCP na Twoim komputerze</td><td>sekundy</td></tr>
 </table>
@@ -119,7 +119,6 @@ Następnie zamknij silnik i wykonaj <code>wsl --shutdown</code>, aby zastosować
   <tr><td>Aplikacja (panel)</td><td><code>http://127.0.0.1:3000/backend</code></td></tr>
   <tr><td>Ekran postępu buildu</td><td><code>http://127.0.0.1:4000</code></td></tr>
   <tr><td>Stan serwera MCP</td><td><code>http://127.0.0.1:3001/health</code></td></tr>
-  <tr><td>Stan agenta OpenCode</td><td><code>http://127.0.0.1:4096/global/health</code></td></tr>
   <tr><td>Keycloak (dev SSO, opcjonalny)</td><td><code>http://127.0.0.1:8080</code> — uruchom przez <code>yarn om infra up --profile sso</code></td></tr>
 </table>
 <p>Wszystkie polecenia poniżej działają jako <code>yarn om &lt;polecenie&gt;</code> wewnątrz repozytorium lub <code>npx @open-mercato/starter &lt;polecenie&gt;</code> z dowolnego miejsca.</p>
@@ -134,8 +133,7 @@ Następnie zamknij silnik i wykonaj <code>wsl --shutdown</code>, aby zastosować
   <tr><td>Podgląd logów na żywo</td><td><code>yarn om logs --follow</code></td></tr>
   <tr><td>Audyt komputera (tylko do odczytu, + lista dla IT)</td><td><code>yarn om doctor</code></td></tr>
   <tr><td>Tylko kontenery infrastruktury</td><td><code>yarn om infra up</code> / <code>yarn om infra down</code></td></tr>
-  <tr><td>Przebudowa obrazu OpenCode (np. po <code>yarn generate</code>)</td><td><code>yarn om infra up --rebuild</code></td></tr>
-  <tr><td>Wymuszenie pełnej rekonwergencji — ponawia instalację, build i migracje oraz przebudowuje obraz OpenCode; <strong>dane nietknięte</strong></td><td><code>yarn om up --clean</code></td></tr>
+  <tr><td>Wymuszenie pełnej rekonwergencji — ponawia instalację, build i migracje; <strong>dane nietknięte</strong></td><td><code>yarn om up --clean</code></td></tr>
   <tr><td>Pełny reset — <strong>USUWA wszystkie dane</strong> (pyta najpierw)</td><td><code>yarn om reset</code></td></tr>
 </table>
 <p>Przydatne flagi dla <code>up</code>: <code>--non-interactive</code>, <code>--skip-llm-prompt</code>, <code>--skip-db</code>, <code>--no-infra</code> (uruchamia aplikację względem usług wskazanych w <code>.env</code>), <code>--profile &lt;nazwa&gt;</code> (np. <code>sso</code>, <code>storage-s3</code>) oraz <code>-- &lt;argumenty&gt;</code>, aby przekazać dodatkowe argumenty do <code>yarn dev</code>.</p>
@@ -146,7 +144,7 @@ Następnie zamknij silnik i wykonaj <code>wsl --shutdown</code>, aby zastosować
 <div class="note"><strong>W trybie <code>--mode docker</code></strong> aplikacja działa w kontenerze, więc <code>node_modules</code> jest w wolumenie kontenera, a nie w Twoim folderze. Aby uzyskać pełny IntelliSense, zainstaluj rozszerzenie VS Code „Dev Containers” i wybierz <em>Attach to Running Container</em> → <code>app</code> → otwórz <code>/app</code>, albo wykonaj jednorazowo <code>corepack enable &amp;&amp; yarn install</code> w folderze na potrzeby edytora. W trybie hybrydowym nie jest to potrzebne.</div>
 
 <h2>7. Rozwiązywanie problemów</h2>
-<div class="note"><strong>Pierwszy krok:</strong> uruchom <code>yarn om doctor</code>. Jest tylko do odczytu i wskazuje większość problemów (silnik, WSL2, proxy/TLS, porty, łączność kontener→host) z dokładną poprawką dla każdego. Logi dev znajdują się w <code>.mercato/logs/</code>; podglądaj je przez <code>yarn om logs --follow</code>. Logi kontenerów: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml logs -f opencode</code> (zamień <code>opencode</code> na <code>postgres</code>, <code>redis</code>, <code>meilisearch</code>).</div>
+<div class="note"><strong>Pierwszy krok:</strong> uruchom <code>yarn om doctor</code>. Jest tylko do odczytu i wskazuje większość problemów (silnik, WSL2, proxy/TLS, porty) z dokładną poprawką dla każdego. Logi dev znajdują się w <code>.mercato/logs/</code>; podglądaj je przez <code>yarn om logs --follow</code>. Logi kontenerów: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml logs -f postgres</code> (zamień <code>postgres</code> na <code>redis</code> lub <code>meilisearch</code>).</div>
 
 <h3>Wymagania wstępne i silnik</h3>
 <table>
@@ -170,20 +168,16 @@ Następnie zamknij silnik i wykonaj <code>wsl --shutdown</code>, aby zastosować
 <h3>Asystent AI i łączność</h3>
 <table>
   <tr><th>Objaw</th><th>Przyczyna i rozwiązanie</th></tr>
-  <tr><td>Czat AI (Ctrl+K) pokazuje błędy autoryzacji / MCP „disconnected”</td><td>Kontener OpenCode czyta klucz MCP tylko przy starcie; klucz rotuje po resecie bazy. Zrestartuj go: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml restart opencode</code>. Sprawdź: <code>curl http://127.0.0.1:4096/mcp</code> → powinno pokazać <code>"status":"connected"</code>.</td></tr>
-  <tr><td>Doctor: „the compose extra_hosts pin does NOT reach the host” (częste na Rancher Desktop / WSL2)</td><td>Kontener OpenCode łączy się z serwerem MCP na hoście przez <code>host.docker.internal</code>, który w niektórych konfiguracjach WSL2 wskazuje na dystrybucję WSL zamiast na Windows. Doctor drukuje poprawkę: ustaw <code>OM_HOST_GATEWAY=&lt;ip&gt;</code> w <code>.env</code> w katalogu głównym i zrestartuj kontener OpenCode.</td></tr>
-  <tr><td>Zapora Windows pyta przy pierwszym starcie</td><td>Serwer MCP nasłuchuje na hoście; Windows raz pyta, czy zezwolić <code>node.exe</code>. Zezwól w <strong>sieciach prywatnych</strong>, aby kontenery mogły się z nim łączyć. Odrzucono monit? <code>yarn om doctor</code> wykrywa zablokowane połączenie kontener→host i drukuje dokładne polecenie <code>New-NetFirewallRule</code> (także na liście dla IT).</td></tr>
-  <tr><td>Czat AI zwraca błędy dostawcy/modelu</td><td>Sprawdź klucz dostawcy (np. <code>OPENAI_API_KEY</code>) oraz <code>OM_AI_PROVIDER</code> w <code>.env</code> w katalogu głównym, po czym ponownie uruchom <code>yarn om</code> — synchronizuje konfigurację dostawcy do <code>apps/mercato/.env</code> (który czyta aplikacja na hoście) i restartuje OpenCode z nowymi ustawieniami. Na Azure nazwij każdy deployment zgodnie z rodziną modelu (np. <code>gpt-5…</code>, <code>o4-mini…</code>) — parametry modeli „reasoning” są mapowane na podstawie nazwy deploymentu.</td></tr>
+  <tr><td>Czat AI zwraca błędy dostawcy/modelu</td><td>Sprawdź klucz dostawcy (np. <code>OPENAI_API_KEY</code>) oraz <code>OM_AI_PROVIDER</code> w <code>.env</code> w katalogu głównym, po czym ponownie uruchom <code>yarn om</code> — synchronizuje konfigurację dostawcy do <code>apps/mercato/.env</code> (który czyta aplikacja na hoście). Na Azure nazwij każdy deployment zgodnie z rodziną modelu (np. <code>gpt-5…</code>, <code>o4-mini…</code>) — parametry modeli „reasoning” są mapowane na podstawie nazwy deploymentu.</td></tr>
 </table>
 
 <h3>Aplikacja, dane i porty</h3>
 <table>
   <tr><th>Objaw</th><th>Przyczyna i rozwiązanie</th></tr>
-  <tr><td>Pierwszy start „wygląda na zawieszony”</td><td>Pierwsze uruchomienie instaluje zależności, buduje pakiety, pobiera obraz OpenCode i wypełnia bazę — kilka minut. Obserwuj <code>http://127.0.0.1:4000</code> lub <code>yarn om logs --follow</code>. Jeśli coś naprawdę pójdzie źle, zgłosi to głośno.</td></tr>
-  <tr><td>„Port 3000/3001/4096… already in use”</td><td>Inny proces zajmuje port (lokalny PostgreSQL na 5432 to częsty przypadek). Zatrzymaj pozostałości: <code>yarn om stop</code>, albo nadpisz port w <code>.env</code> (<code>APP_PORT</code>, <code>MCP_PORT</code>, <code>OPENCODE_PORT</code>, <code>POSTGRES_PORT</code>, <code>OM_DEV_SPLASH_PORT</code>) i ponów.</td></tr>
+  <tr><td>Pierwszy start „wygląda na zawieszony”</td><td>Pierwsze uruchomienie instaluje zależności, buduje pakiety, pobiera obrazy kontenerów i wypełnia bazę — kilka minut. Obserwuj <code>http://127.0.0.1:4000</code> lub <code>yarn om logs --follow</code>. Jeśli coś naprawdę pójdzie źle, zgłosi to głośno.</td></tr>
+  <tr><td>„Port 3000/3001… already in use”</td><td>Inny proces zajmuje port (lokalny PostgreSQL na 5432 to częsty przypadek). Zatrzymaj pozostałości: <code>yarn om stop</code>, albo nadpisz port w <code>.env</code> (<code>APP_PORT</code>, <code>MCP_PORT</code>, <code>POSTGRES_PORT</code>, <code>OM_DEV_SPLASH_PORT</code>) i ponów.</td></tr>
   <tr><td>Dane logowania z podsumowania nie działają</td><td>Jeśli odtworzyłeś <code>.env</code>, zachowując stary wolumen bazy, wydrukowane hasło może różnić się od zaseedowanego. Najczystsze rozwiązanie: <code>yarn om reset</code> (usuwa dane) i świeże uruchomienie.</td></tr>
   <tr><td>Kontenery ciągle padają na komputerze 16 GB</td><td>Zwykle maszyna WSL2 zabraknie pamięci — ustaw limit w <code>.wslconfig</code> (patrz uwaga w sekcji 4), zamknij inne ciężkie aplikacje podczas pierwszego buildu, potem <code>wsl --shutdown</code> i ponów.</td></tr>
-  <tr><td>Nowe agenty/umiejętności niewidoczne po <code>yarn generate</code></td><td>OpenCode wczytuje je w nowych sesjach z podmontowanego katalogu. Zrestartuj go: <code>docker compose --project-directory . -f starters/docker/compose.infra.yml restart opencode</code>.</td></tr>
 </table>
 
 <h2>8. FAQ</h2>
@@ -202,9 +196,9 @@ Następnie zamknij silnik i wykonaj <code>wsl --shutdown</code>, aby zastosować
 <p class="faq-q">Jak zaktualizować do najnowszego kodu?</p>
 <p><code>git pull</code>, potem <code>yarn om</code>. Starter ponownie zbiega — instaluje nowe zależności, wykonuje nowe migracje i restartuje. Jeśli po dużej aktualizacji coś wygląda na nieaktualne, <code>yarn om up --clean</code> wymusza pełną rekonwergencję (ponowna instalacja, build, migracje) bez naruszania danych.</p>
 <p class="faq-q">Czy mogę później zmienić dostawcę AI?</p>
-<p>Tak — edytuj <code>.env</code> w katalogu głównym (klucz dostawcy + <code>OM_AI_PROVIDER</code>, opcjonalnie <code>OM_AI_MODEL</code>), potem uruchom <code>yarn om</code>. Synchronizuje on dostawcę i model do <code>apps/mercato/.env</code> (który czyta aplikacja na hoście) i restartuje kontener OpenCode z nowymi ustawieniami. Jedno zastrzeżenie: synchronizacja nigdy nie nadpisuje istniejącego klucza API — przy rotacji klucza <em>tego samego</em> dostawcy zaktualizuj go w obu plikach <code>.env</code>.</p>
+<p>Tak — edytuj <code>.env</code> w katalogu głównym (klucz dostawcy + <code>OM_AI_PROVIDER</code>, opcjonalnie <code>OM_AI_MODEL</code>), potem uruchom <code>yarn om</code>. Synchronizuje on dostawcę i model do <code>apps/mercato/.env</code> (który czyta aplikacja na hoście). Jedno zastrzeżenie: synchronizacja nigdy nie nadpisuje istniejącego klucza API — przy rotacji klucza <em>tego samego</em> dostawcy zaktualizuj go w obu plikach <code>.env</code>.</p>
 <p class="faq-q">Których portów używa?</p>
-<p>3000 (aplikacja), 4000 (ekran buildu), 3001 (MCP), 4096 (OpenCode), 5432 (PostgreSQL), 6379 (Redis), 7700 (Meilisearch), 8080 (Keycloak, opcjonalny). Wszystkie nadpisywalne w <code>.env</code>.</p>
+<p>3000 (aplikacja), 4000 (ekran buildu), 3001 (MCP), 5432 (PostgreSQL), 6379 (Redis), 7700 (Meilisearch), 8080 (Keycloak, opcjonalny). Wszystkie nadpisywalne w <code>.env</code>.</p>
 <p class="faq-q">Czy działa offline?</p>
 <p>Pierwsze uruchomienie wymaga internetu do obrazów Docker i pakietów npm. Po udanym pierwszym starcie codzienna praca jest lokalna.</p>
 

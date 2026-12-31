@@ -21,7 +21,8 @@ const WORKFLOW_DEFINITION_METADATA_PATHS = [
  *
  * Explicitly omits `labels` (arbitrary map), `attention.error` (unredacted
  * runtime error message), `initialExecutionStarted` (`@internal` replay flag),
- * and `stepThrough` (engine-owned step-through release token).
+ * `errorHandlerRuns` (`@internal` idempotency map), and `stepThrough`
+ * (engine-owned step-through release token).
  */
 const WORKFLOW_INSTANCE_METADATA_PATHS = [
   'entityType',
@@ -97,6 +98,8 @@ const WORKFLOW_DEFINITION_METRICS_PATHS = [
  * - `user_tasks.form_schema`, `form_data`, `entity_bindings`: opaque authored
  *   task schemas, user-submitted task form payloads, and object-array bindings
  *   (safe `entity_types` string[] is exported instead).
+ * - `user_tasks.reminders_sent`: internal JSONB idempotency map of claimed
+ *   reminder `fireAt` timestamps -> sent-at timestamps.
  * - `workflow_events.event_data`: opaque arbitrary event-sourcing payloads that
  *   may carry workflow inputs, activity outputs, signals, or raw errors.
  * - `workflow_instances.{error_message,error_details,pending_transition,wait_version}`

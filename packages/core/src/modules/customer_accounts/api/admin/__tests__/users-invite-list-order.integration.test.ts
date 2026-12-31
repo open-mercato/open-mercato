@@ -31,6 +31,13 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: (...args: unknown[]) => mockGetAuth(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope', () => ({
+  resolveAdminTargetOrganization: jest.fn(async ({ auth }: { auth: { orgId?: string | null } }) => ({
+    ok: true,
+    organizationId: auth.orgId ?? '',
+  })),
+}))
+
 const describeWithPostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 
 type ListBody = { items: Array<{ id: string }>; total: number; totalPages: number }
