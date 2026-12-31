@@ -2,7 +2,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerDictionaryEntry, CustomerPipeline, CustomerPipelineStage, CustomerTag } from '../../data/entities'
+import { CustomerDictionaryEntry, CustomerPipeline, CustomerPipelineStage, CustomerTag } from '@open-mercato/core/modules/customers/data/entities'
 import {
   ACTIVITY_TYPE_DEFAULTS,
   ADDRESS_TYPE_DEFAULTS,
@@ -10,7 +10,7 @@ import {
   ENTITY_SOURCE_DEFAULTS,
   ENTITY_STATUS_DEFAULTS,
   TEMPERATURE_DEFAULTS,
-} from '../dictionaryDefaults'
+} from '@open-mercato/core/modules/customers/lib/dictionaryDefaults'
 import { seedRecordId as sharedSeedRecordId } from '@open-mercato/shared/lib/perfSeed'
 import { TAG_COLORS, TAG_KINDS, TAG_WORDS, type PerfProfile } from './profile'
 import type { AppearanceRef, PipelineRef, SeedDictionaries, SeedScope } from './types'

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
 import { moneyToColumns } from '@open-mercato/shared/lib/db/moneyColumns'
 import { restoreMoney } from '@open-mercato/shared/lib/money'
 import type { CustomFieldDefinition } from '@open-mercato/shared/modules/entities'
@@ -8,8 +8,8 @@ import {
   CUSTOMER_COMPANY_CUSTOM_FIELDS,
   CUSTOMER_DEAL_CUSTOM_FIELDS,
   CUSTOMER_PERSON_CUSTOM_FIELDS,
-} from '../../customFieldDefaults'
-import { hashPersonPhoneDigits } from '../personPhoneLookup'
+} from '@open-mercato/core/modules/customers/customFieldDefaults'
+import { hashPersonPhoneDigits } from '@open-mercato/core/modules/customers/lib/personPhoneLookup'
 import {
   createRng,
   createSeedNamespace,

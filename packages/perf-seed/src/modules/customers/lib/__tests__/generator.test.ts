@@ -1,4 +1,4 @@
-import { hashPersonPhoneDigits } from '../../personPhoneLookup'
+import { hashPersonPhoneDigits } from '@open-mercato/core/modules/customers/lib/personPhoneLookup'
 import {
   buildBatch,
   buildEntityBundle,

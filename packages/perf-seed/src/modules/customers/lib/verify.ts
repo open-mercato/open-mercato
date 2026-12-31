@@ -8,7 +8,7 @@ import {
   CustomerEntity,
   CustomerInteraction,
   CustomerPersonProfile,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/customers/data/entities'
 import type { CustomFieldDefIndex } from './encryption'
 import { ENCRYPTION_ENTITY_BY_TABLE, buildEntityBundle } from './generator'
 import { countScopedRows, countTagsBySlug, selectCustomFieldRows, selectRowsByIds, type PerfSeedDb } from './insert'

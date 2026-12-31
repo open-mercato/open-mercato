@@ -8,7 +8,7 @@ import {
   resolvePerfEncryptionService,
 } from '@open-mercato/shared/lib/perfSeed'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
-import { E as CoreEntities } from '#generated/entities.ids.generated'
+import { E as CoreEntities } from '@open-mercato/core/generated/entities.ids.generated'
 import { buildCatalog, buildManifest } from './catalog'
 import { createRowEncryptor, loadCustomFieldDefIndex, type RowEncryptor } from './encryption'
 import {

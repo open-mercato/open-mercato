@@ -1,8 +1,9 @@
 import messagesSeeder from './modules/messages/command'
 import catalogSeeder from './modules/catalog/command'
+import customersSeeder from './modules/customers/command'
 import { runSeeder } from './lib/runSeeder'
 
-const seeders = { messages: messagesSeeder, catalog: catalogSeeder }
+const seeders = { messages: messagesSeeder, catalog: catalogSeeder, customers: customersSeeder }
 
 const [suite, ...argv] = process.argv.slice(2)
 const seeder = Object.hasOwn(seeders, suite ?? '') ? seeders[suite as keyof typeof seeders] : null
