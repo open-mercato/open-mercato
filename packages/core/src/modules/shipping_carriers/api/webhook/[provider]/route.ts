@@ -15,9 +15,11 @@ import {
   buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
+  markEstablishedWebhookReference,
   rewardUntrustedAdmission,
   type UntrustedAdmissionScope,
 } from '../../../../integrations/lib/untrusted-webhook-admission'
+import { markShippingWebhookReferenceEstablished } from '../../../lib/webhook-reference'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { CarrierShipment } from '../../../data/entities'
 import { getShippingAdapter } from '../../../lib/adapter-registry'
@@ -91,6 +93,7 @@ function buildWebhookReferenceAdmissionScope(
     maxConcurrentPerGroup: 8,
     maxConcurrentUnderPressure: 1,
     maxConcurrentUnderPressurePerGroup: 2,
+    maxConcurrentUnrecognizedPerGroup: 2,
     promoteAfterFailures: 3,
     sharedNegativeScope: providerUnverifiedScope,
   }
@@ -276,6 +279,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     admission.release()
   }
 
+  await markEstablishedWebhookReference('shipping_carriers', referenceAdmissionScope.scopeKey, {
+    container,
+    telemetryModule: 'shipping_carriers',
+    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+  })
+  await markShippingWebhookReferenceEstablished(
+    providerKey,
+    match.shipment.carrierShipmentId ?? carrierShipmentId,
+    { container },
+  )
   await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 
   try {

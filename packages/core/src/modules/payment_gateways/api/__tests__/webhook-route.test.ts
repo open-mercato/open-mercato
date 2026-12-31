@@ -9,7 +9,12 @@ import {
 import { getPaymentGatewayQueue } from '@open-mercato/core/modules/payment_gateways/lib/queue'
 import { processPaymentGatewayWebhookJob } from '@open-mercato/core/modules/payment_gateways/lib/webhook-processor'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
+import {
+  buildWebhookReferenceKey,
+  markEstablishedWebhookReference,
+  resetUntrustedAdmissionState,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
+import { markPaymentWebhookReferencesEstablished } from '@open-mercato/core/modules/payment_gateways/lib/webhook-reference'
 
 const mockResolve = jest.fn()
 const mockRateLimiterService: {
@@ -1235,6 +1240,8 @@ describe('payment gateway webhook route security', () => {
 
     test('bounds pre-verification DB and credential work under distinct invalid floods while keeping genuine callbacks admitted (#14974)', async () => {
       const counts = installStatefulRateLimiter(0)
+      await markPaymentWebhookReferencesEstablished('stripe', 'sess_valid', '11111111-1111-4111-8111-111111111111')
+      await markPaymentWebhookReferencesEstablished('stripe', 'sess_flooded', '22222222-2222-4222-8222-222222222222')
       const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
         return acceptedEvent
@@ -1291,8 +1298,11 @@ describe('payment gateway webhook route security', () => {
       expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
       expect(handler).not.toHaveBeenCalled()
 
-      // 3. Steady flow of novel unknown-reference callbacks returns 429 with zero credential or
-      //    signature work, zero per-reference key creation, and NEVER starves genuine callbacks.
+      // 3. Steady flow of 20 novel unknown-reference callbacks bounds aggregate DB lookups to
+      //    at most 10 (admissionConfig.points) per 10s window, rejects the rest pre-DB, performs
+      //    zero credential or signature work, creates zero per-reference keys, and NEVER starves
+      //    genuine callbacks for established transactions.
+      ;(findWithDecryption as jest.Mock).mockClear()
       for (let i = 0; i < 20; i += 1) {
         const novelInvalid = await POST(
           createMockRequest(JSON.stringify({ session: `novel_unknown_${i}` })),
@@ -1300,11 +1310,14 @@ describe('payment gateway webhook route security', () => {
         )
         expect(novelInvalid.status).toBe(429)
       }
+      expect(findWithDecryption).toHaveBeenCalledTimes(10)
       expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
       expect(handler).not.toHaveBeenCalled()
       expect(Array.from(counts.keys()).some((key) => key.includes(':ref:'))).toBe(false)
 
-      // Interleaved genuine signed callbacks for a stored payment MUST all be accepted (202).
+      // Further rotating fresh unknown references are rejected BEFORE DB lookup while interleaved
+      // genuine signed callbacks for an established payment ALL return 202.
+      ;(findWithDecryption as jest.Mock).mockClear()
       for (let i = 0; i < 10; i += 1) {
         const noise = await POST(
           createMockRequest(JSON.stringify({ session: `steady_noise_${i}` })),
@@ -1317,6 +1330,8 @@ describe('payment gateway webhook route security', () => {
         )
         expect(genuine.status).toBe(202)
       }
+      // Only the 10 genuine callbacks reached DB; all 10 rotating steady_noise probes were blocked pre-DB.
+      expect(findWithDecryption).toHaveBeenCalledTimes(10)
 
       // No 401-vs-429 existence oracle: bad-signature probe on existing sess_valid also returns 429.
       const existingBadSig = await POST(
@@ -1366,6 +1381,8 @@ describe('payment gateway webhook route security', () => {
 
     test('isolates missing-reference floods and tightened per-reference concurrency from genuine callbacks (#14974)', async () => {
       installStatefulRateLimiter(0)
+      await markPaymentWebhookReferencesEstablished('stripe', 'sess_valid', '11111111-1111-4111-8111-111111111111')
+      await markPaymentWebhookReferencesEstablished('stripe', 'sess_flooded', '22222222-2222-4222-8222-222222222222')
       const resolvers: Array<() => void> = []
       const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
@@ -1597,6 +1614,11 @@ describe('payment gateway webhook route security', () => {
 
     test('caps concurrent in-flight verification work at trustProxyDepth=0 and releases capacity for valid callbacks', async () => {
       installStatefulRateLimiter(0)
+      for (let idx = 0; idx < 8; idx += 1) {
+        await markEstablishedWebhookReference('payment_gateways', buildWebhookReferenceKey('stripe', [`concurrent_${idx}`, null]))
+      }
+      await markEstablishedWebhookReference('payment_gateways', buildWebhookReferenceKey('stripe', ['concurrent_overflow', null]))
+      await markEstablishedWebhookReference('payment_gateways', buildWebhookReferenceKey('stripe', ['sess_valid', null]))
       const resolvers: Array<() => void> = []
       const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
@@ -1654,6 +1676,80 @@ describe('payment gateway webhook route security', () => {
         { params: { provider: 'stripe' } },
       )
       expect(validAfterBurst.status).toBe(202)
+    })
+
+    test('bounds concurrent rotating unrecognized references before DB lookup while keeping genuine established callbacks accepted (#14974)', async () => {
+      installStatefulRateLimiter(0)
+      await markPaymentWebhookReferencesEstablished('stripe', 'sess_genuine_a', '11111111-1111-4111-8111-111111111111')
+      await markPaymentWebhookReferencesEstablished('stripe', 'sess_genuine_b', '22222222-2222-4222-8222-222222222222')
+      const unrecognizedResolvers: Array<() => void> = []
+      const handler = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.session === 'string' ? payload.session : null,
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_genuine_a') {
+            return [{
+              id: 'txn_a',
+              paymentId: '11111111-1111-4111-8111-111111111111',
+              providerSessionId: 'sess_genuine_a',
+              amount: '10.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_a',
+              tenantId: 'tenant_a',
+            }]
+          }
+          if (where.providerSessionId === 'sess_genuine_b') {
+            return [{
+              id: 'txn_b',
+              paymentId: '22222222-2222-4222-8222-222222222222',
+              providerSessionId: 'sess_genuine_b',
+              amount: '20.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_b',
+              tenantId: 'tenant_b',
+            }]
+          }
+          return new Promise((resolve) => {
+            unrecognizedResolvers.push(() => resolve([]))
+          })
+        },
+      )
+
+      // Launch 10 concurrent rotating fresh unrecognized references: at most 2 reach DB, 8 are rejected pre-DB.
+      const rotating = Array.from({ length: 10 }, (_, idx) =>
+        POST(createMockRequest(JSON.stringify({ session: `rotating_fresh_${idx}` })), { params: { provider: 'stripe' } }),
+      )
+      for (let tick = 0; tick < 20 && unrecognizedResolvers.length < 2; tick += 1) {
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      expect(unrecognizedResolvers).toHaveLength(2)
+      expect(findWithDecryption).toHaveBeenCalledTimes(2)
+
+      // While both unrecognized slots are occupied, genuine established callbacks across tenants STILL pass immediately.
+      const [genuineA, genuineB] = await Promise.all([
+        POST(
+          createMockRequest('{"session":"sess_genuine_a"}', { 'x-test-signature': 'valid-sig' }),
+          { params: { provider: 'stripe' } },
+        ),
+        POST(
+          createMockRequest('{"session":"sess_genuine_b"}', { 'x-test-signature': 'valid-sig' }),
+          { params: { provider: 'stripe' } },
+        ),
+      ])
+      expect(genuineA.status).toBe(202)
+      expect(genuineB.status).toBe(202)
+
+      while (unrecognizedResolvers.length > 0) unrecognizedResolvers.shift()?.()
+      const rotatingResponses = await Promise.all(rotating)
+      expect(rotatingResponses.filter((res) => res.status === 401)).toHaveLength(2)
+      expect(rotatingResponses.filter((res) => res.status === 429)).toHaveLength(8)
     })
   })
 })

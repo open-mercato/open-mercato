@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto'
 import { resolveQueueStrategySetting } from '@open-mercato/queue/factory'
 import { NextResponse } from 'next/server'
-import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
@@ -20,9 +19,15 @@ import {
   buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
+  markEstablishedWebhookReference,
   rewardUntrustedAdmission,
   type UntrustedAdmissionScope,
 } from '../../../../integrations/lib/untrusted-webhook-admission'
+import {
+  markPaymentWebhookReferencesEstablished,
+  normalizePaymentWebhookPaymentIdHint,
+  normalizePaymentWebhookSessionIdHint,
+} from '../../../lib/webhook-reference'
 import type { IntegrationLogService } from '../../../../integrations/lib/log-service'
 import type { PaymentGatewayService } from '../../../lib/gateway-service'
 import type { CredentialsService } from '../../../../integrations/lib/credentials-service'
@@ -47,8 +52,6 @@ const INTERNAL_SERVER_ERROR = 'Internal server error'
 const DEFAULT_TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8'
 const CONTROL_CHARACTERS = /[\u0000-\u001F\u007F]/
 const JSON_CONTENT_TYPE = /^application\/([\w.+-]+\+)?json(\s*;|$)/
-
-const paymentIdHintSchema = z.guid()
 
 const paymentGatewayWebhookRateLimitConfig = {
   points: 60,
@@ -104,6 +107,7 @@ function buildWebhookReferenceAdmissionScope(
     maxConcurrentPerGroup: 8,
     maxConcurrentUnderPressure: 1,
     maxConcurrentUnderPressurePerGroup: 2,
+    maxConcurrentUnrecognizedPerGroup: 2,
     promoteAfterFailures: 3,
     sharedNegativeScope: providerUnverifiedScope,
   }
@@ -330,6 +334,17 @@ async function receiveWebhook(
     admission.release()
   }
 
+  await markEstablishedWebhookReference('payment_gateways', referenceAdmissionScope.scopeKey, {
+    container,
+    telemetryModule: 'payment_gateways',
+    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+  })
+  await markPaymentWebhookReferencesEstablished(
+    providerKey,
+    match.transaction.providerSessionId ?? null,
+    match.transaction.paymentId ?? null,
+    { container },
+  )
   await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 
   try {
@@ -446,12 +461,11 @@ function reportWebhookError(error: unknown, code: string): void {
 }
 
 function normalizeSessionIdHint(value: unknown): string | null {
-  return typeof value === 'string' && value.length > 0 ? value : null
+  return normalizePaymentWebhookSessionIdHint(value)
 }
 
 function normalizePaymentIdHint(value: unknown): string | null {
-  const parsed = paymentIdHintSchema.safeParse(value)
-  return parsed.success ? parsed.data.toLowerCase() : null
+  return normalizePaymentWebhookPaymentIdHint(value)
 }
 
 function buildVerifiedWebhookBucketKey(

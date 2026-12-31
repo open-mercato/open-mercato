@@ -10,7 +10,12 @@ import {
   CredentialsEncryptionUnavailableError,
 } from '@open-mercato/core/modules/integrations/lib/credentials-service'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
-import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
+import {
+  buildWebhookReferenceKey,
+  markEstablishedWebhookReference,
+  resetUntrustedAdmissionState,
+} from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
+import { markShippingWebhookReferenceEstablished } from '@open-mercato/core/modules/shipping_carriers/lib/webhook-reference'
 
 const mockResolve = jest.fn()
 const mockRateLimiterService: {
@@ -609,6 +614,8 @@ describe('shipping carrier webhook route security', () => {
 
     test('bounds pre-verification DB and credential work under distinct invalid floods while keeping genuine carrier callbacks admitted (#14974)', async () => {
       const counts = installStatefulRateLimiter(0)
+      await markShippingWebhookReferenceEstablished('shippo', 'ship_valid')
+      await markShippingWebhookReferenceEstablished('shippo', 'ship_flooded')
       const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
         return acceptedEvent
@@ -645,8 +652,10 @@ describe('shipping carrier webhook route security', () => {
       expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
       expect(verifyWebhook).not.toHaveBeenCalled()
 
-      // 3. Steady flow of novel unknown shipment IDs returns 429 with zero credential/verification
-      //    work, zero per-reference key creation, and NEVER starves genuine carrier callbacks.
+      // 3. Steady flow of 20 novel unknown shipment IDs bounds aggregate DB lookups to at most 10
+      //    per 10s window, rejects the rest pre-DB, performs zero credential/verification work,
+      //    creates zero per-reference keys, and NEVER starves genuine established carrier callbacks.
+      ;(findWithDecryption as jest.Mock).mockClear()
       for (let i = 0; i < 20; i += 1) {
         const res = await POST(
           createMockRequest(JSON.stringify({ shipmentId: `novel_unknown_${i}` })),
@@ -654,10 +663,12 @@ describe('shipping carrier webhook route security', () => {
         )
         expect(res.status).toBe(429)
       }
+      expect(findWithDecryption).toHaveBeenCalledTimes(10)
       expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
       expect(verifyWebhook).not.toHaveBeenCalled()
       expect(Array.from(counts.keys()).some((key) => key.includes(':ref:'))).toBe(false)
 
+      ;(findWithDecryption as jest.Mock).mockClear()
       for (let i = 0; i < 10; i += 1) {
         const noise = await POST(
           createMockRequest(JSON.stringify({ shipmentId: `steady_noise_${i}` })),
@@ -670,6 +681,7 @@ describe('shipping carrier webhook route security', () => {
         )
         expect(genuine.status).toBe(202)
       }
+      expect(findWithDecryption).toHaveBeenCalledTimes(10)
 
       // No 401-vs-429 existence oracle: bad-signature probe on existing ship_valid also returns 429.
       const existingBadSig = await POST(
@@ -742,6 +754,7 @@ describe('shipping carrier webhook route security', () => {
 
     test('bounds repeated invented shipments pre-DB symmetrically with existing shipments and keeps 503 key outages unaffected (#14974)', async () => {
       installStatefulRateLimiter(0)
+      await markShippingWebhookReferenceEstablished('shippo', 'ship_key_outage')
       const verifyWebhook = jest.fn().mockRejectedValue(new Error('bad signature'))
       ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
       ;(findWithDecryption as jest.Mock).mockImplementation(
@@ -793,6 +806,11 @@ describe('shipping carrier webhook route security', () => {
 
     test('caps concurrent in-flight carrier verification work at trustProxyDepth=0', async () => {
       installStatefulRateLimiter(0)
+      for (let idx = 0; idx < 8; idx += 1) {
+        await markEstablishedWebhookReference('shipping_carriers', buildWebhookReferenceKey('shippo', [`concurrent_${idx}`]))
+      }
+      await markEstablishedWebhookReference('shipping_carriers', buildWebhookReferenceKey('shippo', ['concurrent_overflow']))
+      await markEstablishedWebhookReference('shipping_carriers', buildWebhookReferenceKey('shippo', ['ship_valid']))
       const resolvers: Array<() => void> = []
       const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
         if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
@@ -829,6 +847,58 @@ describe('shipping carrier webhook route security', () => {
         { params: { provider: 'shippo' } },
       )
       expect(validAfterBurst.status).toBe(202)
+    })
+
+    test('bounds concurrent rotating unrecognized shipment references before DB lookup while keeping genuine established callbacks accepted (#14974)', async () => {
+      installStatefulRateLimiter(0)
+      await markShippingWebhookReferenceEstablished('shippo', 'ship_genuine_a')
+      await markShippingWebhookReferenceEstablished('shippo', 'ship_genuine_b')
+      const unrecognizedResolvers: Array<() => void> = []
+      const verifyWebhook = jest.fn(async (input: { headers: Record<string, string> }) => {
+        if (input.headers['x-test-signature'] !== 'valid-sig') throw new Error('bad signature')
+        return acceptedEvent
+      })
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { carrierShipmentId?: string }) => {
+          if (where.carrierShipmentId === 'ship_genuine_a') {
+            return [{ id: 'shipment_a', carrierShipmentId: 'ship_genuine_a', organizationId: 'org_a', tenantId: 'tenant_a' }]
+          }
+          if (where.carrierShipmentId === 'ship_genuine_b') {
+            return [{ id: 'shipment_b', carrierShipmentId: 'ship_genuine_b', organizationId: 'org_b', tenantId: 'tenant_b' }]
+          }
+          return new Promise((resolve) => {
+            unrecognizedResolvers.push(() => resolve([]))
+          })
+        },
+      )
+
+      const rotating = Array.from({ length: 10 }, (_, idx) =>
+        POST(createMockRequest(JSON.stringify({ shipmentId: `rotating_fresh_${idx}` })), { params: { provider: 'shippo' } }),
+      )
+      for (let tick = 0; tick < 20 && unrecognizedResolvers.length < 2; tick += 1) {
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      expect(unrecognizedResolvers).toHaveLength(2)
+      expect(findWithDecryption).toHaveBeenCalledTimes(2)
+
+      const [genuineA, genuineB] = await Promise.all([
+        POST(
+          createMockRequest('{"shipmentId":"ship_genuine_a"}', { 'x-test-signature': 'valid-sig' }),
+          { params: { provider: 'shippo' } },
+        ),
+        POST(
+          createMockRequest('{"shipmentId":"ship_genuine_b"}', { 'x-test-signature': 'valid-sig' }),
+          { params: { provider: 'shippo' } },
+        ),
+      ])
+      expect(genuineA.status).toBe(202)
+      expect(genuineB.status).toBe(202)
+
+      while (unrecognizedResolvers.length > 0) unrecognizedResolvers.shift()?.()
+      const rotatingResponses = await Promise.all(rotating)
+      expect(rotatingResponses.filter((res) => res.status === 401)).toHaveLength(2)
+      expect(rotatingResponses.filter((res) => res.status === 429)).toHaveLength(8)
     })
   })
 })

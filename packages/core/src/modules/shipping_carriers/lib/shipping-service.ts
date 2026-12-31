@@ -4,7 +4,9 @@ import { AdvisoryLockUnavailableError, withAdvisoryXactLock } from '@open-mercat
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { PrivacyRecordRef, PrivacyScope } from '@open-mercato/shared/modules/privacy'
 import type { CredentialsService } from '../../integrations/lib/credentials-service'
+import type { WebhookReferenceCache } from '../../integrations/lib/untrusted-webhook-admission'
 import { CarrierShipment, type CarrierShipmentIdempotencyKey } from '../data/entities'
+import { markShippingWebhookReferenceEstablished } from './webhook-reference'
 import { emitShippingEvent } from '../events'
 import { getShippingAdapter } from './adapter-registry'
 import type { UnifiedShipmentStatus } from './adapter'
@@ -75,6 +77,7 @@ export function isShipmentCancelInProgressError(error: unknown): error is Shipme
 export function createShippingCarrierService(deps: {
   em: EntityManager
   integrationCredentialsService: CredentialsService
+  cache?: WebhookReferenceCache | null
 }) {
   const { em, integrationCredentialsService } = deps
 
@@ -188,7 +191,13 @@ export function createShippingCarrierService(deps: {
             throw new ShipmentIdempotencyConflictError(input.idempotencyKey)
           }
           if (existing.shipmentId) {
-            return findShipmentOrThrow(existing.shipmentId, scope)
+            const existingShipment = await findShipmentOrThrow(existing.shipmentId, scope)
+            await markShippingWebhookReferenceEstablished(
+              existingShipment.providerKey,
+              existingShipment.carrierShipmentId,
+              { cache: deps.cache },
+            )
+            return existingShipment
           }
           // Claim exists but the original request has not resolved yet (concurrent in-flight).
           throw new ShipmentIdempotencyConflictError(input.idempotencyKey)
@@ -233,6 +242,11 @@ export function createShippingCarrierService(deps: {
           tenantId: input.tenantId,
         })
         await em.persist(shipment).flush()
+        await markShippingWebhookReferenceEstablished(
+          shipment.providerKey,
+          shipment.carrierShipmentId,
+          { cache: deps.cache },
+        )
         if (claim) {
           await resolveShipmentIdempotency(em, claim, shipment.id)
         }

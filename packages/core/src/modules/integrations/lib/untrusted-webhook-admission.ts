@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { NextResponse } from 'next/server'
+import { runWithCacheTenant } from '@open-mercato/cache/tenantContext'
 import { readRateLimitEnabled } from '@open-mercato/shared/lib/ratelimit/config'
 import {
   getClientIp,
@@ -18,7 +19,15 @@ const CONCURRENCY_RETRY_AFTER_MS = 1000
 const MAX_NEGATIVE_FINGERPRINTS = 4096
 const MAX_EXHAUSTED_SCOPES = 1024
 const MAX_TRACKED_REFERENCES = 4096
+const MAX_ESTABLISHED_REFERENCES = 32768
+const DEFAULT_ESTABLISHED_REFERENCE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+const ESTABLISHED_REFERENCE_CACHE_PREFIX = 'webhook:established-ref:v1:'
 const NOOP = () => {}
+
+export type WebhookReferenceCache = {
+  get: (key: string) => Promise<unknown>
+  set: (key: string, value: unknown, options?: { ttl?: number }) => Promise<void>
+}
 
 /**
  * Transport and proxy headers excluded from verification fingerprints so an
@@ -83,6 +92,13 @@ export type UntrustedAdmissionScope = {
    * non-exhausted (genuine) references.
    */
   maxConcurrentUnderPressurePerGroup?: number
+  /**
+   * Optional cap on combined in-flight requests across unrecognized
+   * (non-established) and exhausted references sharing `concurrencyKey`,
+   * keeping remaining `maxConcurrentPerGroup` slots reserved for healthy
+   * established references.
+   */
+  maxConcurrentUnrecognizedPerGroup?: number
   maxConcurrentTotal?: number
   /**
    * Optional in-process strike threshold before promoting a per-reference
@@ -92,12 +108,23 @@ export type UntrustedAdmissionScope = {
    */
   promoteAfterFailures?: number
   /**
-   * Optional shared unverified scope (for example a provider-level
-   * unknown-reference bucket) checked only for replayed negative fingerprints
-   * before DB lookup, never for novel-request admission, so floods of
-   * invented references cannot starve genuine callbacks.
+   * Optional shared unverified scope (for example a provider-level bucket).
+   * - For established references (registered via trusted creation or prior
+   *   successful verification): checked only for replayed negative fingerprints
+   *   before DB lookup, never for novel-request admission or restricted
+   *   unrecognized concurrency, so floods of invented references cannot starve
+   *   genuine callbacks.
+   * - For unrecognized references: bounds aggregate pre-DB lookups via this
+   *   scope's `admissionConfig` once its `unverifiedConfig` is exhausted and
+   *   confines concurrent unrecognized lookups to
+   *   `maxConcurrentUnrecognizedPerGroup`.
    */
   sharedNegativeScope?: UntrustedAdmissionScope
+}
+
+export type UntrustedAdmissionTokenTarget = {
+  scopeKey: string
+  admissionConfig: RateLimitConfig
 }
 
 export type UntrustedAdmissionResult =
@@ -105,6 +132,7 @@ export type UntrustedAdmissionResult =
       allowed: true
       untrusted: boolean
       consumedAdmissionToken: boolean
+      admissionTokenScopes?: ReadonlyArray<UntrustedAdmissionTokenTarget>
       release: () => void
     }
   | {
@@ -132,6 +160,145 @@ type AdmissionState = {
 }
 
 const ADMISSION_STATE_SYMBOL = Symbol.for('@open-mercato/core/untrusted-webhook-admission-state')
+const ESTABLISHED_REFERENCES_SYMBOL = Symbol.for('@open-mercato/core/untrusted-webhook-established-references')
+
+function getEstablishedReferencesMap(): Map<string, number> {
+  const globals = globalThis as Record<symbol, Map<string, number> | undefined>
+  let map = globals[ESTABLISHED_REFERENCES_SYMBOL]
+  if (!map) {
+    map = new Map<string, number>()
+    globals[ESTABLISHED_REFERENCES_SYMBOL] = map
+  }
+  return map
+}
+
+function recordLocalEstablishedReference(fullId: string, ttlMs: number, now: number): void {
+  const map = getEstablishedReferencesMap()
+  if (map.has(fullId)) {
+    map.delete(fullId)
+  } else {
+    pruneExpiredTimestamps(map, now, MAX_ESTABLISHED_REFERENCES)
+  }
+  map.set(fullId, now + Math.max(1000, ttlMs))
+}
+
+function hasLocalEstablishedReference(fullId: string, now: number): boolean {
+  const map = getEstablishedReferencesMap()
+  const expiresAt = map.get(fullId)
+  if (expiresAt === undefined) return false
+  if (expiresAt <= now) {
+    map.delete(fullId)
+    return false
+  }
+  return true
+}
+
+function resolveOptionalCache(container: RateLimiterContainer | null | undefined): WebhookReferenceCache | null {
+  if (!container || typeof container.resolve !== 'function') return null
+  if (typeof container.hasRegistration === 'function' && !container.hasRegistration('cache')) {
+    return null
+  }
+  try {
+    const candidate = container.resolve('cache', { allowUnregistered: true }) as Partial<WebhookReferenceCache> | null | undefined
+    if (candidate && typeof candidate.get === 'function' && typeof candidate.set === 'function') {
+      return candidate as WebhookReferenceCache
+    }
+  } catch (error) {
+    // Minimal test containers may throw on unknown tokens when `hasRegistration` is omitted.
+    if (typeof container.hasRegistration === 'function') {
+      reportAdmissionErrorByModule(error, 'integrations', 'integrations.webhook_reference_cache_resolve_failed')
+    }
+    return null
+  }
+  return null
+}
+
+function reportAdmissionErrorByModule(error: unknown, module: string, code: string): void {
+  const attrs = { module, code }
+  try {
+    if (typeof reportTelemetryError === 'function') {
+      reportTelemetryError(error, attrs)
+    } else if (typeof getTelemetryRuntime === 'function') {
+      getTelemetryRuntime()?.reportError(error, attrs)
+    }
+  } catch {
+    // Telemetry failures must never disrupt fail-open admission decisions.
+  }
+}
+
+/**
+ * Records a callback reference as established via trusted server-side entity
+ * creation (payment session / carrier shipment) or successful cryptographic
+ * webhook verification so genuine callbacks retain dedicated pre-DB capacity
+ * even while rotating unrecognized references are being throttled.
+ */
+export async function markEstablishedWebhookReference(
+  namespace: string,
+  scopeKey: string,
+  options?: {
+    container?: RateLimiterContainer | null
+    cache?: WebhookReferenceCache | null
+    ttlMs?: number
+    telemetryModule?: string
+    telemetryCode?: string
+  },
+): Promise<void> {
+  const now = Date.now()
+  const ttlMs = Math.max(1000, options?.ttlMs ?? DEFAULT_ESTABLISHED_REFERENCE_TTL_MS)
+  const fullId = `${namespace}:${scopeKey}`
+  recordLocalEstablishedReference(fullId, ttlMs, now)
+  const cache = options?.cache ?? resolveOptionalCache(options?.container)
+  if (!cache) return
+  try {
+    await runWithCacheTenant(null, () =>
+      cache.set(`${ESTABLISHED_REFERENCE_CACHE_PREFIX}${fullId}`, 1, { ttl: ttlMs }),
+    )
+  } catch (error) {
+    reportAdmissionErrorByModule(
+      error,
+      options?.telemetryModule ?? namespace,
+      options?.telemetryCode ?? `${namespace}.webhook_rate_limit_failed`,
+    )
+  }
+}
+
+/**
+ * Checks whether a callback reference has been established via trusted creation
+ * or prior cryptographic verification (in-process LRU first, then optional
+ * shared cache under the global unscoped cache tenant).
+ */
+export async function isEstablishedWebhookReference(
+  namespace: string,
+  scopeKey: string,
+  options?: {
+    container?: RateLimiterContainer | null
+    cache?: WebhookReferenceCache | null
+    telemetryModule?: string
+    telemetryCode?: string
+  },
+): Promise<boolean> {
+  const now = Date.now()
+  const fullId = `${namespace}:${scopeKey}`
+  if (hasLocalEstablishedReference(fullId, now)) return true
+  const cache = options?.cache ?? resolveOptionalCache(options?.container)
+  if (!cache) return false
+  try {
+    const cached = await runWithCacheTenant(null, () =>
+      cache.get(`${ESTABLISHED_REFERENCE_CACHE_PREFIX}${fullId}`),
+    )
+    if (cached !== null && cached !== undefined) {
+      recordLocalEstablishedReference(fullId, DEFAULT_ESTABLISHED_REFERENCE_TTL_MS, now)
+      return true
+    }
+  } catch (error) {
+    reportAdmissionErrorByModule(
+      error,
+      options?.telemetryModule ?? namespace,
+      options?.telemetryCode ?? `${namespace}.webhook_rate_limit_failed`,
+    )
+  }
+  return false
+}
 
 function getStateByLimiter(): WeakMap<object, AdmissionState> {
   const globals = globalThis as Record<symbol, WeakMap<object, AdmissionState> | undefined>
@@ -387,6 +554,15 @@ export async function acquireUntrustedAdmission(
   const now = Date.now()
   const sharedScope = scope.sharedNegativeScope
   const sharedScopeId = sharedScope ? fullScopeId(sharedScope) : null
+  const hasDistinctSharedScope = sharedScope !== undefined && sharedScopeId !== null && sharedScopeId !== scopeId
+  const established = hasDistinctSharedScope
+    ? await isEstablishedWebhookReference(scope.namespace, scope.scopeKey, {
+      container,
+      telemetryModule: scope.telemetryModule,
+      telemetryCode: scope.telemetryCode,
+    })
+    : true
+  const isUnrecognized = hasDistinctSharedScope && !established
   const sharedExhaustedLocally = sharedScopeId !== null
     && (state.unverifiedExhaustedUntil.get(sharedScopeId) ?? 0) > now
   const trackedRef = state.recentReferenceFailures.get(scopeId)
@@ -407,16 +583,20 @@ export async function acquireUntrustedAdmission(
     exhausted = false
   }
 
-  if (sharedScope && sharedScopeId && fingerprint) {
-    if (
-      sharedScopeId !== scopeId
-      && hasActiveNegativeFingerprint(state, sharedScopeId, fingerprint, now)
-      && await isUnverifiedExhausted(rateLimiterService, state, sharedScopeId, sharedScope, now)
-    ) {
+  let sharedExhausted = false
+  if (hasDistinctSharedScope) {
+    const hasSharedNegativeMatch = Boolean(
+      fingerprint && hasActiveNegativeFingerprint(state, sharedScopeId, fingerprint, now),
+    )
+    if (isUnrecognized || hasSharedNegativeMatch) {
+      sharedExhausted = await isUnverifiedExhausted(rateLimiterService, state, sharedScopeId, sharedScope, now)
+    }
+    if (sharedExhausted && hasSharedNegativeMatch) {
       const throttled = await chargeUnverifiedFailure(container, req, sharedScope, fingerprint)
       if (throttled) {
         return { allowed: false, response: throttled }
       }
+      sharedExhausted = false
     }
   }
 
@@ -428,23 +608,27 @@ export async function acquireUntrustedAdmission(
     ?? DEFAULT_MAX_CONCURRENT_PER_SCOPE
   const maxUnderPressurePerGroup = scope.maxConcurrentUnderPressurePerGroup
     ?? DEFAULT_MAX_CONCURRENT_UNDER_PRESSURE
+  const maxUnrecognizedPerGroup = scope.maxConcurrentUnrecognizedPerGroup
+    ?? maxUnderPressurePerGroup
   const maxTotal = scope.maxConcurrentTotal ?? DEFAULT_MAX_CONCURRENT_TOTAL
   const currentScopeInFlight = state.inFlightByScope.get(scopeId) ?? 0
   const currentGroupInFlight = groupId ? (state.inFlightByGroup.get(groupId) ?? 0) : 0
-  const currentGroupUnderPressure = exhausted && groupId
+  const usesRestrictedGroupPool = groupId !== null && (exhausted || isUnrecognized)
+  const restrictedGroupLimit = exhausted ? maxUnderPressurePerGroup : maxUnrecognizedPerGroup
+  const currentGroupRestricted = usesRestrictedGroupPool
     ? (state.inFlightUnderPressureByGroup.get(groupId) ?? 0)
     : 0
 
   if (
     currentScopeInFlight >= maxPerScope
-    || (exhausted && groupId !== null && currentGroupUnderPressure >= maxUnderPressurePerGroup)
+    || (usesRestrictedGroupPool && currentGroupRestricted >= restrictedGroupLimit)
     || (groupId !== null && currentGroupInFlight >= maxPerGroup)
     || state.totalInFlight >= maxTotal
   ) {
     const limit = currentScopeInFlight >= maxPerScope
       ? maxPerScope
-      : (exhausted && groupId !== null && currentGroupUnderPressure >= maxUnderPressurePerGroup
-        ? maxUnderPressurePerGroup
+      : (usesRestrictedGroupPool && currentGroupRestricted >= restrictedGroupLimit
+        ? restrictedGroupLimit
         : (groupId !== null && currentGroupInFlight >= maxPerGroup ? maxPerGroup : maxTotal))
     return {
       allowed: false,
@@ -452,14 +636,13 @@ export async function acquireUntrustedAdmission(
     }
   }
 
-  const trackedUnderPressureGroup = exhausted && groupId !== null
   state.totalInFlight += 1
   state.inFlightByScope.set(scopeId, currentScopeInFlight + 1)
   if (groupId !== null) {
     state.inFlightByGroup.set(groupId, currentGroupInFlight + 1)
   }
-  if (trackedUnderPressureGroup) {
-    state.inFlightUnderPressureByGroup.set(groupId, currentGroupUnderPressure + 1)
+  if (usesRestrictedGroupPool) {
+    state.inFlightUnderPressureByGroup.set(groupId, currentGroupRestricted + 1)
   }
   let released = false
   const release = () => {
@@ -474,13 +657,14 @@ export async function acquireUntrustedAdmission(
       if (remainingGroup <= 0) state.inFlightByGroup.delete(groupId)
       else state.inFlightByGroup.set(groupId, remainingGroup)
     }
-    if (trackedUnderPressureGroup) {
+    if (usesRestrictedGroupPool) {
       const remainingUnderPressure = (state.inFlightUnderPressureByGroup.get(groupId) ?? 1) - 1
       if (remainingUnderPressure <= 0) state.inFlightUnderPressureByGroup.delete(groupId)
       else state.inFlightUnderPressureByGroup.set(groupId, remainingUnderPressure)
     }
   }
 
+  const consumedTargets: UntrustedAdmissionTokenTarget[] = []
   if (exhausted) {
     try {
       const admissionResult = await rateLimiterService.consume(scope.scopeKey, scope.admissionConfig)
@@ -495,10 +679,39 @@ export async function acquireUntrustedAdmission(
           ),
         }
       }
-      return { allowed: true, untrusted: true, consumedAdmissionToken: true, release }
+      consumedTargets.push({ scopeKey: scope.scopeKey, admissionConfig: scope.admissionConfig })
     } catch (error) {
       reportAdmissionError(error, scope)
-      return { allowed: true, untrusted: true, consumedAdmissionToken: false, release }
+    }
+  }
+
+  if (isUnrecognized && sharedScope && sharedExhausted) {
+    try {
+      const admissionResult = await rateLimiterService.consume(sharedScope.scopeKey, sharedScope.admissionConfig)
+      if (!admissionResult.allowed) {
+        release()
+        return {
+          allowed: false,
+          response: buildRateLimitResponse(
+            sharedScope.admissionConfig.points,
+            admissionResult.remainingPoints,
+            admissionResult.msBeforeNext || sharedScope.admissionConfig.duration * 1000,
+          ),
+        }
+      }
+      consumedTargets.push({ scopeKey: sharedScope.scopeKey, admissionConfig: sharedScope.admissionConfig })
+    } catch (error) {
+      reportAdmissionError(error, sharedScope)
+    }
+  }
+
+  if (consumedTargets.length > 0) {
+    return {
+      allowed: true,
+      untrusted: true,
+      consumedAdmissionToken: true,
+      admissionTokenScopes: consumedTargets,
+      release,
     }
   }
 
@@ -518,10 +731,15 @@ export async function rewardUntrustedAdmission(
   if (!admission.untrusted || !admission.consumedAdmissionToken) return
   const rateLimiterService = resolveRateLimiterService({ container })
   if (!rateLimiterService || typeof rateLimiterService.reward !== 'function') return
-  try {
-    await rateLimiterService.reward(scope.scopeKey, 1, scope.admissionConfig)
-  } catch (error) {
-    reportAdmissionError(error, scope)
+  const targets = admission.admissionTokenScopes?.length
+    ? admission.admissionTokenScopes
+    : [{ scopeKey: scope.scopeKey, admissionConfig: scope.admissionConfig }]
+  for (const target of targets) {
+    try {
+      await rateLimiterService.reward(target.scopeKey, 1, target.admissionConfig)
+    } catch (error) {
+      reportAdmissionError(error, scope)
+    }
   }
 }
 
@@ -601,8 +819,14 @@ export async function chargeUnverifiedFailure(
   }
 }
 
+/** Test-only helper to clear in-process established webhook references. */
+export function resetEstablishedWebhookReferences(): void {
+  getEstablishedReferencesMap().clear()
+}
+
 /** Test-only helper to clear in-process admission state for a limiter instance. */
 export function resetUntrustedAdmissionState(limiter: object | null | undefined): void {
+  resetEstablishedWebhookReferences()
   if (!limiter) return
   getStateByLimiter().delete(limiter)
 }

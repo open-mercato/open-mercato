@@ -288,6 +288,49 @@ test.describe('TC-SHIP-14974: carrier webhook isolation under steady novel inval
         expect(validRes.status(), `genuine carrier callback ${idx + 1} was starved: ${await validRes.text()}`).toBe(202)
         expect(await readJsonSafe(validRes)).toEqual({ received: true, queued: true })
       }
+
+      // 3. Fire a concurrent burst of rotating fresh unrecognized references alongside a genuine
+      //    signed callback for a newly created shipment — rotating fresh probes are throttled
+      //    pre-DB (429) while the established shipment callback still succeeds (202).
+      const concurrentShipment = await createShipmentOnInstance(request, app.baseUrl, token)
+      createdShipmentIds.push(concurrentShipment.shipmentId)
+      const concurrentValidBody = JSON.stringify({
+        shipmentId: concurrentShipment.carrierShipmentId,
+        eventType: 'shipment.in_transit',
+        data: {
+          trackingNumber: concurrentShipment.trackingNumber,
+          status: 'in_transit',
+        },
+      })
+      const rotatingPromises = Array.from({ length: 16 }, (_, idx) => {
+        const ref = `concurrent-rotating-ship-${idx}-${randomUUID().slice(0, 8)}`
+        return anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: `rotating-sig-${idx}`,
+          },
+          data: JSON.stringify({
+            shipmentId: ref,
+            eventType: 'shipment.in_transit',
+            data: { status: 'in_transit', idx },
+          }),
+        })
+      })
+      const [concurrentValidRes, ...rotatingResults] = await Promise.all([
+        anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: signCarrierWebhook(concurrentValidBody),
+          },
+          data: concurrentValidBody,
+        }),
+        ...rotatingPromises,
+      ])
+      expect(concurrentValidRes.status(), `concurrent genuine carrier callback was starved: ${await concurrentValidRes.text()}`).toBe(202)
+      expect(await readJsonSafe(concurrentValidRes)).toEqual({ received: true, queued: true })
+      for (const res of rotatingResults) {
+        expect(res.status(), 'rotating unrecognized carrier callback under exhaustion should be rate limited (429)').toBe(429)
+      }
     } finally {
       await anonRequest.dispose()
       for (const id of createdShipmentIds) {

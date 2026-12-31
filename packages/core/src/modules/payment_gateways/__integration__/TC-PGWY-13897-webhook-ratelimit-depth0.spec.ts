@@ -317,12 +317,50 @@ test.describe('TC-PGWY-14974: payment webhook isolation under steady novel inval
         expect(validRes.status(), `genuine callback ${idx + 1} was starved: ${await validRes.text()}`).toBe(202)
       }
 
-      // 3. Confirm the last genuine payment actually transitioned to captured.
-      const lastTarget = genuineSessions[genuineSessions.length - 1]
+      // 3. Fire a concurrent burst of rotating fresh unrecognized references alongside a genuine
+      //    signed callback for a newly created session — rotating fresh probes are throttled
+      //    pre-DB (429) while the established session callback still succeeds (202).
+      const concurrentSession = await createSessionOnInstance(request, app.baseUrl, token)
+      createdSessions.push({ transactionId: concurrentSession.transactionId, sessionId: concurrentSession.sessionId })
+      const concurrentValidBody = JSON.stringify({
+        type: 'payment.captured',
+        id: concurrentSession.sessionId,
+        data: { id: concurrentSession.sessionId, status: 'captured', amount: 19.99 },
+      })
+      const rotatingPromises = Array.from({ length: 16 }, (_, idx) => {
+        const ref = `concurrent-rotating-${idx}-${randomUUID().slice(0, 8)}`
+        return anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: `rotating-sig-${idx}`,
+          },
+          data: JSON.stringify({
+            type: 'payment.captured',
+            id: ref,
+            data: { id: ref, status: 'captured', idx },
+          }),
+        })
+      })
+      const [concurrentValidRes, ...rotatingResults] = await Promise.all([
+        anonRequest.post(mockWebhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_GATEWAY_SIGNATURE_HEADER]: signMockWebhook(concurrentValidBody),
+          },
+          data: concurrentValidBody,
+        }),
+        ...rotatingPromises,
+      ])
+      expect(concurrentValidRes.status(), `concurrent genuine callback was starved: ${await concurrentValidRes.text()}`).toBe(202)
+      for (const res of rotatingResults) {
+        expect(res.status(), 'rotating unrecognized callback under exhaustion should be rate limited (429)').toBe(429)
+      }
+
+      // 4. Confirm the concurrent genuine payment actually transitioned to captured.
       let currentStatus = 'authorized'
       for (let attempt = 0; attempt < 20; attempt += 1) {
         const statusRes = await request.get(
-          `${app.baseUrl}/api/payment_gateways/status?transactionId=${lastTarget.transactionId}`,
+          `${app.baseUrl}/api/payment_gateways/status?transactionId=${concurrentSession.transactionId}`,
           { headers: { Authorization: `Bearer ${token}` } },
         )
         const statusBody = await readJsonSafe<{ status?: string }>(statusRes)

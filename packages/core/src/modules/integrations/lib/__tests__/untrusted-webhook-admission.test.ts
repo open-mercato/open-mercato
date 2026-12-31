@@ -5,10 +5,13 @@ import {
   buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
+  isEstablishedWebhookReference,
+  markEstablishedWebhookReference,
   resetUntrustedAdmissionState,
   rewardUntrustedAdmission,
   type UntrustedAdmissionScope,
 } from '../untrusted-webhook-admission'
+import { createCacheService, runWithCacheTenant } from '@open-mercato/cache'
 import {
   registerTelemetryRuntime,
   resetTelemetryRuntime,
@@ -211,18 +214,20 @@ describe('untrusted-webhook-admission', () => {
     resetUntrustedAdmissionState(limiter)
   })
 
-  it('short-circuits replayed fingerprints from sharedNegativeScope without starving novel callbacks on other references', async () => {
+  it('short-circuits replayed fingerprints from sharedNegativeScope without starving established references, while bounding rotating fresh unrecognized references', async () => {
     const { counts, limiter, container } = createStatefulLimiter(0)
     const req = () => new Request('http://localhost/webhook', { method: 'POST' })
     const sharedScope = makeScope({
       scopeKey: 'stripe:provider',
       concurrencyKey: 'stripe',
+      admissionConfig: { points: 2, duration: 10, keyPrefix: 'test:admission' },
     })
     const refValidScope = makeScope({
       scopeKey: buildWebhookReferenceKey('stripe', ['sess_valid']),
       concurrencyKey: 'stripe',
       sharedNegativeScope: sharedScope,
     })
+    await markEstablishedWebhookReference('payment_gateways', refValidScope.scopeKey)
 
     for (let i = 0; i < 3; i += 1) {
       expect(await chargeUnverifiedFailure(container, req(), sharedScope, 'replayed-unknown-fp')).toBeNull()
@@ -235,14 +240,145 @@ describe('untrusted-webhook-admission', () => {
       expect(replayed.response.status).toBe(429)
     }
 
-    // Novel valid callback on refValidScope is NOT blocked by sharedScope exhaustion.
+    // Rotating fresh unrecognized references consume sharedScope's aggregate admission bucket (2 points) then reject pre-DB.
+    for (let i = 0; i < 2; i += 1) {
+      const freshUnknownScope = makeScope({
+        scopeKey: buildWebhookReferenceKey('stripe', [`fresh_unknown_${i}`]),
+        concurrencyKey: 'stripe',
+        sharedNegativeScope: sharedScope,
+      })
+      const admitted = await acquireUntrustedAdmission(container, req(), freshUnknownScope, `fresh-fp-${i}`)
+      expect(admitted.allowed).toBe(true)
+      if (admitted.allowed) {
+        expect(admitted.consumedAdmissionToken).toBe(true)
+        admitted.release()
+      }
+    }
+    const overflowUnknownScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['fresh_unknown_overflow']),
+      concurrencyKey: 'stripe',
+      sharedNegativeScope: sharedScope,
+    })
+    const blockedUnknown = await acquireUntrustedAdmission(container, req(), overflowUnknownScope, 'fresh-fp-overflow')
+    expect(blockedUnknown.allowed).toBe(false)
+    if (!blockedUnknown.allowed) {
+      expect(blockedUnknown.response.status).toBe(429)
+      expect(blockedUnknown.response.headers.get('x-ratelimit-limit')).toBe('2')
+    }
+    const admissionCountBeforeValid = counts.get('test:admission:stripe:provider')
+    expect(admissionCountBeforeValid).toBe(3)
+
+    // Established reference is NOT blocked by sharedScope exhaustion or drained unrecognized admission tokens.
     const valid = await acquireUntrustedAdmission(container, req(), refValidScope, 'genuine-signed-fp')
     expect(valid.allowed).toBe(true)
     if (valid.allowed) {
       expect(valid.consumedAdmissionToken).toBe(false)
       valid.release()
     }
-    expect(counts.get('test:admission:stripe:provider') ?? 0).toBe(0)
+    expect(counts.get('test:admission:stripe:provider')).toBe(admissionCountBeforeValid)
+    resetUntrustedAdmissionState(limiter)
+  })
+
+  it('caps concurrent rotating unrecognized references below the provider group cap so established references retain slots', async () => {
+    const { limiter, container } = createStatefulLimiter(0)
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+    const sharedScope = makeScope({ scopeKey: 'stripe:provider', concurrencyKey: 'stripe' })
+    const makeRefScope = (ref: string) => makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', [ref]),
+      concurrencyKey: 'stripe',
+      maxConcurrentPerScope: 2,
+      maxConcurrentPerGroup: 5,
+      maxConcurrentUnderPressure: 1,
+      maxConcurrentUnderPressurePerGroup: 2,
+      maxConcurrentUnrecognizedPerGroup: 2,
+      maxConcurrentTotal: 10,
+      sharedNegativeScope: sharedScope,
+    })
+
+    const established1 = makeRefScope('sess_est_1')
+    const established2 = makeRefScope('sess_est_2')
+    const established3 = makeRefScope('sess_est_3')
+    await markEstablishedWebhookReference('payment_gateways', established1.scopeKey)
+    await markEstablishedWebhookReference('payment_gateways', established2.scopeKey)
+    await markEstablishedWebhookReference('payment_gateways', established3.scopeKey)
+
+    // 3 concurrent rotating fresh unrecognized references: only 2 admitted, 3rd rejected pre-DB.
+    const u1 = await acquireUntrustedAdmission(container, req(), makeRefScope('rot_1'), 'fp-1')
+    const u2 = await acquireUntrustedAdmission(container, req(), makeRefScope('rot_2'), 'fp-2')
+    const u3 = await acquireUntrustedAdmission(container, req(), makeRefScope('rot_3'), 'fp-3')
+    expect(u1.allowed).toBe(true)
+    expect(u2.allowed).toBe(true)
+    expect(u3.allowed).toBe(false)
+    if (!u3.allowed) {
+      expect(u3.response.status).toBe(429)
+      expect(u3.response.headers.get('x-ratelimit-limit')).toBe('2')
+    }
+
+    // Established references still acquire the remaining 3 slots (2 + 3 = 5 group cap).
+    const e1 = await acquireUntrustedAdmission(container, req(), established1, 'e1')
+    const e2 = await acquireUntrustedAdmission(container, req(), established2, 'e2')
+    const e3 = await acquireUntrustedAdmission(container, req(), established3, 'e3')
+    expect(e1.allowed).toBe(true)
+    expect(e2.allowed).toBe(true)
+    expect(e3.allowed).toBe(true)
+
+    if (u1.allowed) u1.release()
+    if (u2.allowed) u2.release()
+    if (e1.allowed) e1.release()
+    if (e2.allowed) e2.release()
+    if (e3.allowed) e3.release()
+    resetUntrustedAdmissionState(limiter)
+  })
+
+  it('refunds sharedNegativeScope admission tokens when a cold unrecognized callback verifies and shares established references via cache across tenant contexts', async () => {
+    const { counts, limiter } = createStatefulLimiter(0)
+    const cache = createCacheService({ strategy: 'memory' })
+    const container = {
+      hasRegistration: (name: string) => name === 'rateLimiterService' || name === 'cache',
+      resolve: (name: string) => {
+        if (name === 'rateLimiterService') return limiter
+        if (name === 'cache') return cache
+        throw new Error(`Unexpected token ${name}`)
+      },
+    }
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+    const sharedScope = makeScope({
+      scopeKey: 'stripe:provider',
+      concurrencyKey: 'stripe',
+      admissionConfig: { points: 2, duration: 10, keyPrefix: 'test:admission' },
+    })
+    const coldScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['sess_cold_valid']),
+      concurrencyKey: 'stripe',
+      sharedNegativeScope: sharedScope,
+    })
+
+    for (let i = 0; i < 3; i += 1) {
+      expect(await chargeUnverifiedFailure(container, req(), sharedScope, `bad-${i}`)).toBeNull()
+    }
+
+    // Cold valid callback enters via unrecognized lane, consumes shared admission token, then refunds on verification.
+    const cold = await acquireUntrustedAdmission(container, req(), coldScope, 'cold-signed')
+    expect(cold.allowed).toBe(true)
+    expect(counts.get('test:admission:stripe:provider')).toBe(1)
+    if (cold.allowed) {
+      expect(cold.consumedAdmissionToken).toBe(true)
+      cold.release()
+      await rewardUntrustedAdmission(container, coldScope, cold)
+    }
+    expect(counts.get('test:admission:stripe:provider')).toBe(0)
+
+    // Registering inside an authenticated tenant context is readable from unauthenticated webhook context (tenant: null).
+    const crossPodScopeKey = buildWebhookReferenceKey('stripe', ['sess_cross_pod'])
+    await runWithCacheTenant('tenant-123', () =>
+      markEstablishedWebhookReference('payment_gateways', crossPodScopeKey, { cache }),
+    )
+    // Clear local in-process map to simulate a different pod reading from shared cache.
+    resetUntrustedAdmissionState(limiter)
+    const recognized = await runWithCacheTenant(null, () =>
+      isEstablishedWebhookReference('payment_gateways', crossPodScopeKey, { container }),
+    )
+    expect(recognized).toBe(true)
     resetUntrustedAdmissionState(limiter)
   })
 
@@ -258,7 +394,8 @@ describe('untrusted-webhook-admission', () => {
       sharedNegativeScope: sharedScope,
     })
 
-    // Cold genuine callback skips remote get() while untracked and sharedScope is not locally exhausted.
+    // Cold genuine established callback skips remote get() while untracked and sharedScope is not locally exhausted.
+    await markEstablishedWebhookReference('payment_gateways', promotedScope.scopeKey)
     const cold = await acquireUntrustedAdmission(container, req(), promotedScope, 'cold-valid')
     expect(cold.allowed).toBe(true)
     if (cold.allowed) cold.release()

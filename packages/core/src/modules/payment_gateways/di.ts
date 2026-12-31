@@ -5,6 +5,7 @@ import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import type { CredentialsService } from '../integrations/lib/credentials-service'
 import type { IntegrationLogService } from '../integrations/lib/log-service'
 import type { IntegrationStateService } from '../integrations/lib/state-service'
+import type { WebhookReferenceCache } from '../integrations/lib/untrusted-webhook-admission'
 import type { PaymentOrderTotalResolver } from '@open-mercato/shared/modules/payment_gateways/types'
 import type { CurrencyPrecisionResolver } from '@open-mercato/shared/lib/currencyPrecision'
 import { GatewayTransaction, WebhookProcessedEvent } from './data/entities'
@@ -45,6 +46,14 @@ function resolveCurrencyPrecisionResolver(container: AppContainer, cradle: Cradl
   return candidate ?? null
 }
 
+function resolveOptionalCache(container: AppContainer): WebhookReferenceCache | null {
+  if (!container.hasRegistration('cache')) return null
+  const candidate = container.resolve('cache', { allowUnregistered: true }) as Partial<WebhookReferenceCache> | null | undefined
+  return candidate && typeof candidate.get === 'function' && typeof candidate.set === 'function'
+    ? (candidate as WebhookReferenceCache)
+    : null
+}
+
 export function register(container: AppContainer) {
   container.register({
     paymentGatewayService: asScopedService((container) => (asFunction((cradle: Cradle) =>
@@ -55,6 +64,7 @@ export function register(container: AppContainer) {
         integrationStateService: cradle.integrationStateService,
         paymentOrderTotalResolver: resolveOrderTotalResolver(container, cradle),
         currencyPrecisionResolver: resolveCurrencyPrecisionResolver(container, cradle),
+        cache: resolveOptionalCache(container),
       }),
     ).scoped().proxy()).resolve(container)),
     paymentGatewayDescriptorService: asFunction(({ integrationCredentialsService, integrationStateService }: Cradle) =>
