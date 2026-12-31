@@ -14,7 +14,7 @@ import {
   JournalEntryLine,
   LedgerAccount,
   LedgerIdempotencyReceipt,
-} from '../../../data/entities'
+} from '@open-mercato/ledger/modules/ledger/data/entities'
 import { buildLedgerCatalog, buildLedgerManifest } from '../catalog'
 import {
   buildIdempotencyReceiptBatch,

@@ -92,7 +92,7 @@ describe('ledger perfSeed options & --link-existing', () => {
       salesCatalog: path.resolve('/work', 'tmp/sales/catalog.json'),
       dryRun: true,
     })
-    expect(LEDGER_SEED_PERF_USAGE).toContain('mercato ledger seed-perf')
+    expect(LEDGER_SEED_PERF_USAGE).toContain('yarn perf:seed ledger')
     expect(LEDGER_SEED_PERF_USAGE).toContain('--sales-catalog')
   })
 

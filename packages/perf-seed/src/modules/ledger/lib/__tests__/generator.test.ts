@@ -2,20 +2,20 @@
 import { createMoney, moneyEquals, sumMoney } from '@open-mercato/shared/lib/money'
 import { projectGdprReturnRecord } from '@open-mercato/shared/modules/data-exit'
 import { parseAnchorDate } from '@open-mercato/shared/lib/perfSeed'
-import ledgerDataExit from '../../../data-exit'
-import type { JournalEntryType } from '../../../data/entities'
-import { postJournalEntrySchema } from '../../../data/validators'
-import { DIMENSION_TYPES, DIMENSION_WRITERS } from '../../../../ledger_dimensions/data/validators'
-import { EMPTY_TURNOVER, type AccountTurnoverUnits } from '../../accountBalances'
-import { accountNumberFitsType, checkTypeNumber } from '../../accountNumbering'
-import { parseAmountUnits, sumAmountUnits } from '../../decimalAmount'
-import { isLineConsistent, resolveLineCurrency } from '../../lineCurrency'
+import ledgerDataExit from '@open-mercato/ledger/modules/ledger/data-exit'
+import type { JournalEntryType } from '@open-mercato/ledger/modules/ledger/data/entities'
+import { postJournalEntrySchema } from '@open-mercato/ledger/modules/ledger/data/validators'
+import { DIMENSION_TYPES, DIMENSION_WRITERS } from '@open-mercato/ledger/modules/ledger_dimensions/data/validators'
+import { EMPTY_TURNOVER, type AccountTurnoverUnits } from '@open-mercato/ledger/modules/ledger/lib/accountBalances'
+import { accountNumberFitsType, checkTypeNumber } from '@open-mercato/ledger/modules/ledger/lib/accountNumbering'
+import { parseAmountUnits, sumAmountUnits } from '@open-mercato/ledger/modules/ledger/lib/decimalAmount'
+import { isLineConsistent, resolveLineCurrency } from '@open-mercato/ledger/modules/ledger/lib/lineCurrency'
 import {
   assembleTrialBalanceRows,
   isChartConsistent,
   isZeroSum,
   resolveFiscalYear,
-} from '../../trialBalanceRules'
+} from '@open-mercato/ledger/modules/ledger/lib/trialBalanceRules'
 import { buildLedgerCatalog } from '../catalog'
 import {
   assertBalancedEntryLines,

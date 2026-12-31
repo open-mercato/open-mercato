@@ -23,8 +23,8 @@ import {
   type SeedScope,
   type SqlRow,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { JournalEntryType } from '../../data/entities'
-import { canonicalRequestDigest, hashIdempotencyKey, type IdempotentOperation } from '../idempotency'
+import type { JournalEntryType } from '@open-mercato/ledger/modules/ledger/data/entities'
+import { canonicalRequestDigest, hashIdempotencyKey, type IdempotentOperation } from '@open-mercato/ledger/modules/ledger/lib/idempotency'
 import {
   CONTRACTOR_PREFIXES,
   CONTRACTOR_SUFFIXES,

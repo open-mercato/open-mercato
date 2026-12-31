@@ -13,7 +13,7 @@ import type {
   SqlValue,
   TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { LedgerNormalBalance } from '../../data/entities'
+import type { LedgerNormalBalance } from '@open-mercato/ledger/modules/ledger/data/entities'
 
 export type {
   BatchRange,

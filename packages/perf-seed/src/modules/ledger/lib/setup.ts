@@ -11,9 +11,9 @@ import {
   type SqlRow,
   type TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { LedgerNormalBalance } from '../../data/entities'
-import { DEFAULT_CHART_OF_ACCOUNTS_PL } from '../defaultChartOfAccounts'
-import { monthRanges } from '../fiscalPeriodRanges'
+import type { LedgerNormalBalance } from '@open-mercato/ledger/modules/ledger/data/entities'
+import { DEFAULT_CHART_OF_ACCOUNTS_PL } from '@open-mercato/ledger/modules/ledger/lib/defaultChartOfAccounts'
+import { monthRanges } from '@open-mercato/ledger/modules/ledger/lib/fiscalPeriodRanges'
 import { EXTRA_ACCOUNT_TYPE_NUMBERS } from './profile'
 import type {
   AccountGroupRef,

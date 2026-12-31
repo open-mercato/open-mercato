@@ -6,7 +6,7 @@ import {
   type PerfManifestBase,
   type Rng,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { JournalEntryType } from '../../data/entities'
+import type { JournalEntryType } from '@open-mercato/ledger/modules/ledger/data/entities'
 import {
   buildAccountIndex,
   buildJournalEntryForIndex,

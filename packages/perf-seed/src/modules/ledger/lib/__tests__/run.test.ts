@@ -540,9 +540,9 @@ describe('ledger perfSeed run orchestration', () => {
     expect(refs.periods).toHaveLength(24)
   })
 
-  it('registers seed-perf in ledger cli.ts with databaseAccess tenant-or-maintenance and sets process.exitCode', async () => {
-    const cliModule = await import('../../../cli')
-    const seedPerfCmd = cliModule.default.find((entry) => entry.command === 'seed-perf')
+  it('exposes the ledger seeder command with tenant-or-maintenance access', async () => {
+    const cliModule = await import('../../command')
+    const seedPerfCmd = cliModule.default
     expect(seedPerfCmd).toBeDefined()
     expect(seedPerfCmd?.databaseAccess).toBe('tenant-or-maintenance')
 

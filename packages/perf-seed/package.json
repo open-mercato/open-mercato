@@ -13,6 +13,7 @@
     "@open-mercato/cli": "workspace:*",
     "@open-mercato/core": "workspace:*",
     "@open-mercato/events": "workspace:*",
+    "@open-mercato/ledger": "workspace:*",
     "@open-mercato/queue": "workspace:*",
     "@open-mercato/scheduler": "workspace:*",
     "@open-mercato/shared": "workspace:*",

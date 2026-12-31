@@ -81,3 +81,22 @@ yarn perf:seed warranty_claims --tenant <tenantId> --org <orgId> --tier XS --lin
 yarn mercato search reindex --tenant <tenantId> --org <orgId> --force
 yarn mercato query_index reindex --tenant <tenantId> --force
 ```
+
+## ledger
+
+Deterministic performance datasets (`perf-v1` tiers `XS`, `S`, `M`, `L`) are seeded via `@open-mercato/shared/lib/perfSeed`:
+
+```bash
+# Preview projected row counts without touching the database
+yarn perf:seed ledger --tenant <tenantId> --org <orgId> --tier XS --dry-run
+
+# Standalone run (synthetic invoice/order references)
+yarn perf:seed ledger --tenant <tenantId> --org <orgId> --tier XS --out-dir .mercato/perf-seed/ledger/XS
+
+# Link to existing scoped sales_invoices / sales_orders (fails closed if missing)
+yarn perf:seed ledger --tenant <tenantId> --org <orgId> --tier XS --link-existing [--sales-catalog <path>]
+
+# Post-seed search & query index refresh
+yarn mercato search reindex --tenant <tenantId> --org <orgId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```
