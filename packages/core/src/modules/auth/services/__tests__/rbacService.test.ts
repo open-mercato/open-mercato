@@ -656,17 +656,17 @@ describe('RbacService', () => {
       const anchorRole: Partial<Role> = { id: 'role-anchor' }
       const spareRole: Partial<Role> = { id: 'role-spare' }
       const links: Array<Partial<UserRole>> = [
-        { user: baseUser as any, role: powerRole as any },
-        { user: baseUser as any, role: anchorRole as any },
-        { user: baseUser as any, role: spareRole as any },
+        { user: baseUser as User, role: powerRole as Role },
+        { user: baseUser as User, role: anchorRole as Role },
+        { user: baseUser as User, role: spareRole as Role },
       ]
       const racls: Array<Partial<RoleAcl>> = [
-        { role: powerRole as any, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: ['customers.companies.view'], organizationsJson: [] },
-        { role: anchorRole as any, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: [], organizationsJson: ['org-a'] },
-        { role: spareRole as any, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: [], organizationsJson: ['org-b'] },
+        { role: powerRole as Role, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: ['customers.companies.view'], organizationsJson: [] },
+        { role: anchorRole as Role, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: [], organizationsJson: ['org-a'] },
+        { role: spareRole as Role, tenantId: 'tenant-1', isSuperAdmin: false, featuresJson: [], organizationsJson: ['org-b'] },
       ]
 
-      em.findOne.mockImplementation(async (entity: any, where: any) => {
+      em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === User && where?.id === baseUser.id) return baseUser
         if (entity === UserAcl) return null
         if (entity === Organization && (where?.id === 'org-a' || where?.id === 'org-b')) {
@@ -674,7 +674,7 @@ describe('RbacService', () => {
         }
         return null
       })
-      em.find.mockImplementation(async (entity: any, where: any) => {
+      em.find.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === User) return [baseUser]
         if (entity === UserRole) return links
         if (entity === RoleAcl && where?.tenantId === 'tenant-1') return racls
@@ -686,7 +686,7 @@ describe('RbacService', () => {
         expect(acl.features).toEqual([])
         expect(acl.organizations).toEqual(['org-a', 'org-b'])
 
-        const emAcl = await service.loadAclWithEntityManager(em as any, baseUser.id!, { tenantId: 'tenant-1', organizationId })
+        const emAcl = await service.loadAclWithEntityManager(em as Parameters<RbacService['loadAclWithEntityManager']>[0], baseUser.id!, { tenantId: 'tenant-1', organizationId })
         expect(emAcl.features).toEqual([])
         expect(emAcl.organizations).toEqual(['org-a', 'org-b'])
 
@@ -824,32 +824,32 @@ describe('RbacService', () => {
       const restrictedRole: Partial<Role> = { id: 'role-restricted' }
       const denyAllSuperRole: Partial<Role> = { id: 'role-empty-super' }
       const links: Array<Partial<UserRole>> = [
-        { role: restrictedRole as any },
-        { role: denyAllSuperRole as any },
+        { role: restrictedRole as Role },
+        { role: denyAllSuperRole as Role },
       ]
       const racls: Array<Partial<RoleAcl>> = [
         {
-          role: restrictedRole as any,
+          role: restrictedRole as Role,
           tenantId: 'tenant-1',
           isSuperAdmin: true,
           featuresJson: [],
           organizationsJson: ['org-1'],
         },
         {
-          role: denyAllSuperRole as any,
+          role: denyAllSuperRole as Role,
           tenantId: 'tenant-1',
           isSuperAdmin: true,
           featuresJson: [],
           organizationsJson: [],
         },
       ]
-      em.findOne.mockImplementation(async (entity: any, where: any) => {
+      em.findOne.mockImplementation(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === UserAcl && where?.isSuperAdmin) return null
         if (entity === User && where?.id === baseUser.id) return baseUser
         if (entity === UserAcl) return null
         return null
       })
-      em.find.mockImplementation(async (entity: any) => {
+      em.find.mockImplementation(async (entity: unknown) => {
         if (entity === UserRole) return links
         if (entity === RoleAcl) return racls
         return []
