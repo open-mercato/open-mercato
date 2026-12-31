@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import type React from 'react'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import CurrenciesPage from '../page'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { ForbiddenError } from '@open-mercato/ui/backend/utils/api'
@@ -90,7 +90,7 @@ jest.mock('@open-mercato/ui/backend/DataTable', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/filters/ListEmptyState', () => ({
-  ListEmptyState: ({ entityName, createHref, createLabel }: any) => (
+  ListEmptyState: ({ entityName, createHref, createLabel }: { entityName?: string; createHref?: string; createLabel?: string }) => (
     <div data-testid="list-empty-state" data-entity={entityName}>
       {createHref ? <a data-testid="empty-create-link" href={createHref}>{createLabel}</a> : null}
     </div>
@@ -343,8 +343,8 @@ describe('CurrenciesPage', () => {
     expect(screen.queryByTestId('empty-create-link')).not.toBeInTheDocument()
   })
 
-  it('shows manage actions for wildcard currencies.* grants (#15025)', async () => {
-    mockFeatures = ['currencies.*']
+  it.each([['currencies.*'], ['*']])('shows manage actions for wildcard %s grants (#15025)', async (grant) => {
+    mockFeatures = [grant]
     render(<CurrenciesPage />)
     await waitFor(() => expect(apiCall).toHaveBeenCalledTimes(1))
 
@@ -370,7 +370,11 @@ describe('CurrenciesPage', () => {
     fireEvent.click(screen.getByTestId('row-action-delete'))
 
     await waitFor(() => expect(mockRunMutation).toHaveBeenCalled())
-    expect(flash).not.toHaveBeenCalledWith('currencies.flash.deleteError', 'error')
+    await act(async () => {
+      await Promise.allSettled(mockRunMutation.mock.results.map((entry) => entry.value))
+      await Promise.resolve()
+    })
+    expect(flash).not.toHaveBeenCalled()
   })
 
   it('surfaces a missing-permission message when delete returns a plain 403 response (#15025)', async () => {
@@ -413,6 +417,10 @@ describe('CurrenciesPage', () => {
     fireEvent.click(screen.getByTestId('row-action-set-base'))
 
     await waitFor(() => expect(mockRunMutation).toHaveBeenCalled())
-    expect(flash).not.toHaveBeenCalledWith('currencies.flash.baseSetError', 'error')
+    await act(async () => {
+      await Promise.allSettled(mockRunMutation.mock.results.map((entry) => entry.value))
+      await Promise.resolve()
+    })
+    expect(flash).not.toHaveBeenCalled()
   })
 })

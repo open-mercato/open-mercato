@@ -54,6 +54,7 @@ export default function CurrenciesPage() {
   const locale = useLocale()
   const { state: policyState, features } = useBackendChromePolicy()
   const canManage = policyState === 'ready' && hasFeature(features, 'currencies.manage')
+  const canManageRef = React.useRef(canManage)
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<CurrencyRow[]>([])
   const [page, setPage] = React.useState(1)
@@ -65,6 +66,11 @@ export default function CurrenciesPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
+  const scopeVersionRef = React.useRef(scopeVersion)
+  React.useLayoutEffect(() => {
+    canManageRef.current = canManage
+    scopeVersionRef.current = scopeVersion
+  }, [canManage, scopeVersion])
   const mutationContextId = 'currencies-list:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -125,9 +131,12 @@ export default function CurrenciesPage() {
 
   const handleSetBase = React.useCallback(
     async (row: CurrencyRow) => {
-      if (!canManage) return
+      if (!canManageRef.current) return
+      const requestScopeVersion = scopeVersion
+      const isCurrent = () => canManageRef.current && scopeVersionRef.current === requestScopeVersion
       try {
         await runMutation({
+          isCurrent,
           operation: async () => {
             const call = await withScopedApiRequestHeaders(
               buildOptimisticLockHeader(row.updatedAt),
@@ -154,28 +163,33 @@ export default function CurrenciesPage() {
           mutationPayload: { id: row.id, isBase: true },
         })
 
+        if (!isCurrent()) return
         flash(t('currencies.flash.baseSet'), 'success')
         setReloadToken((token) => token + 1)
       } catch (error) {
+        if (!isCurrent()) return
         if (extractOptimisticLockConflict(error)) return
         if (surfaceForbiddenMutationError(error, t)) return
         flash(t('currencies.flash.baseSetError'), 'error')
       }
     },
-    [canManage, mutationContextId, retryLastMutation, runMutation, t]
+    [mutationContextId, retryLastMutation, runMutation, scopeVersion, t]
   )
 
   const handleDelete = React.useCallback(
     async (row: CurrencyRow) => {
-      if (!canManage) return
+      if (!canManageRef.current) return
+      const requestScopeVersion = scopeVersion
+      const isCurrent = () => canManageRef.current && scopeVersionRef.current === requestScopeVersion
       const confirmed = await confirmDialog({
         title: t('currencies.list.confirmDelete', { code: row.code }),
         variant: 'destructive',
       })
-      if (!confirmed) return
+      if (!confirmed || !isCurrent()) return
 
       try {
         await runMutation({
+          isCurrent,
           operation: async () => {
             const call = await withScopedApiRequestHeaders(
               buildOptimisticLockHeader(row.updatedAt),
@@ -202,15 +216,17 @@ export default function CurrenciesPage() {
           mutationPayload: { id: row.id },
         })
 
+        if (!isCurrent()) return
         flash(t('currencies.flash.deleted'), 'success')
         setReloadToken((token) => token + 1)
       } catch (error) {
+        if (!isCurrent()) return
         if (surfaceRecordConflict(error, t, { onRefresh: () => setReloadToken((token) => token + 1) })) return
         if (surfaceForbiddenMutationError(error, t)) return
         flash(t('currencies.flash.deleteError'), 'error')
       }
     },
-    [canManage, t, confirmDialog, mutationContextId, retryLastMutation, runMutation]
+    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, scopeVersion]
   )
 
   const columns = React.useMemo<ColumnDef<CurrencyRow>[]>(

@@ -9,12 +9,16 @@ import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/help
 
 export const integrationMeta = { dependsOnModules: ['currencies'] }
 
-async function gotoWithChromeReady(page: Page, url: string): Promise<void> {
+async function gotoListWithChromeAndDataReady(page: Page, url: string, apiPathSubstring: string): Promise<void> {
   const chromeResponse = page.waitForResponse(
     (candidate) => candidate.url().includes('/api/auth/admin/nav') && candidate.request().method() === 'GET',
   )
+  const listResponse = page.waitForResponse(
+    (candidate) => candidate.url().includes(apiPathSubstring) && candidate.request().method() === 'GET',
+  )
   await page.goto(url)
   expect((await chromeResponse).ok(), `Expected /api/auth/admin/nav to succeed on ${url}`).toBe(true)
+  expect((await listResponse).ok(), `Expected ${apiPathSubstring} to succeed on ${url}`).toBe(true)
 }
 
 test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', () => {
@@ -39,6 +43,8 @@ test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', 
         symbol: 'T',
       })
 
+      // Use a far-future date so the fixture deterministically sorts onto page 1 (date DESC)
+      // even when parallel specs create rates in the shared default organization.
       const createRateRes = await apiRequest(request, 'POST', '/api/currencies/exchange-rates', {
         token: adminToken,
         data: {
@@ -47,7 +53,7 @@ test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', 
           fromCurrencyCode: fromCurrency.code,
           toCurrencyCode: toCurrency.code,
           rate: '1.2345',
-          date: new Date().toISOString(),
+          date: '2999-12-30T12:00:00.000Z',
           source: 'Manual',
           isActive: true,
         },
@@ -91,37 +97,53 @@ test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', 
           const page = await context.newPage()
           await viewer.openSession(page, { locale: 'en' })
 
-          await gotoWithChromeReady(page, `/backend/currencies?search=${encodeURIComponent(fromCurrency.code)}`)
-          const currencyRow = page.locator('tbody tr', { hasText: fromCurrency.code }).first()
+          await gotoListWithChromeAndDataReady(
+            page,
+            `/backend/currencies?search=${encodeURIComponent(fromCurrency.code)}`,
+            '/api/currencies/currencies',
+          )
+          const currencyRow = page
+            .getByRole('row')
+            .filter({ has: page.getByRole('cell', { name: fromCurrency.code, exact: true }) })
+            .first()
           await expect(currencyRow).toBeVisible()
+          await expect(currencyRow).not.toHaveClass(/cursor-pointer/)
           await expect(page.locator('a[href="/backend/currencies/create"]')).toHaveCount(0)
+          await expect(currencyRow.locator('a[href^="/backend/currencies/"]')).toHaveCount(0)
           await expect(currencyRow.getByRole('button', { name: 'Open actions' })).toHaveCount(0)
           await currencyRow.click()
-          await expect(page).toHaveURL(/\/backend\/currencies/)
+          await expect(page).toHaveURL(/\/backend\/currencies(?:\?.*)?$/)
 
-          await gotoWithChromeReady(page, '/backend/exchange-rates')
-          const rateRow = page.locator('tbody tr', { hasText: pairLabel }).first()
+          await gotoListWithChromeAndDataReady(page, '/backend/exchange-rates', '/api/currencies/exchange-rates')
+          const rateRow = page
+            .getByRole('row')
+            .filter({ has: page.getByRole('cell', { name: pairLabel, exact: true }) })
+            .first()
           await expect(rateRow).toBeVisible()
+          await expect(rateRow).not.toHaveClass(/cursor-pointer/)
           await expect(page.locator('a[href="/backend/exchange-rates/create"]')).toHaveCount(0)
+          await expect(rateRow.locator('a[href^="/backend/exchange-rates/"]')).toHaveCount(0)
           await expect(rateRow.getByRole('button', { name: 'Open actions' })).toHaveCount(0)
           await rateRow.click()
-          await expect(page).toHaveURL(/\/backend\/exchange-rates/)
+          await expect(page).toHaveURL(/\/backend\/exchange-rates(?:\?.*)?$/)
         } finally {
           await context.close()
         }
       }
 
-      // 2. Empty-state view-only user: empty lists do not show Add Currency / Add Exchange Rate CTAs.
+      // 2. Empty-state view-only user: wait for empty state to mount, then confirm zero create CTAs.
       {
         const context = await browser.newContext()
         try {
           const page = await context.newPage()
           await emptyViewer.openSession(page, { locale: 'en' })
 
-          await gotoWithChromeReady(page, '/backend/currencies')
+          await gotoListWithChromeAndDataReady(page, '/backend/currencies', '/api/currencies/currencies')
+          await expect(page.getByText('No Currencies yet')).toBeVisible()
           await expect(page.locator('a[href="/backend/currencies/create"]')).toHaveCount(0)
 
-          await gotoWithChromeReady(page, '/backend/exchange-rates')
+          await gotoListWithChromeAndDataReady(page, '/backend/exchange-rates', '/api/currencies/exchange-rates')
+          await expect(page.getByText('No Exchange Rates yet')).toBeVisible()
           await expect(page.locator('a[href="/backend/exchange-rates/create"]')).toHaveCount(0)
         } finally {
           await context.close()
@@ -135,9 +157,16 @@ test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', 
           const page = await context.newPage()
           await manager.openSession(page, { locale: 'en' })
 
-          await gotoWithChromeReady(page, `/backend/currencies?search=${encodeURIComponent(fromCurrency.code)}`)
+          await gotoListWithChromeAndDataReady(
+            page,
+            `/backend/currencies?search=${encodeURIComponent(fromCurrency.code)}`,
+            '/api/currencies/currencies',
+          )
           await expect(page.locator('a[href="/backend/currencies/create"]').first()).toBeVisible()
-          const currencyRow = page.locator('tbody tr', { hasText: fromCurrency.code }).first()
+          const currencyRow = page
+            .getByRole('row')
+            .filter({ has: page.getByRole('cell', { name: fromCurrency.code, exact: true }) })
+            .first()
           await expect(currencyRow).toBeVisible()
           await currencyRow.getByRole('button', { name: 'Open actions' }).click()
           const currencyMenu = page.getByRole('menu')
@@ -145,9 +174,12 @@ test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', 
           await expect(currencyMenu.getByRole('menuitem', { name: 'Set as Base' })).toBeVisible()
           await expect(currencyMenu.getByRole('menuitem', { name: 'Delete' })).toBeVisible()
 
-          await gotoWithChromeReady(page, '/backend/exchange-rates')
+          await gotoListWithChromeAndDataReady(page, '/backend/exchange-rates', '/api/currencies/exchange-rates')
           await expect(page.locator('a[href="/backend/exchange-rates/create"]').first()).toBeVisible()
-          const rateRow = page.locator('tbody tr', { hasText: pairLabel }).first()
+          const rateRow = page
+            .getByRole('row')
+            .filter({ has: page.getByRole('cell', { name: pairLabel, exact: true }) })
+            .first()
           await expect(rateRow).toBeVisible()
           await rateRow.getByRole('button', { name: 'Open actions' }).click()
           const rateMenu = page.getByRole('menu')
@@ -158,10 +190,12 @@ test.describe('TC-CUR-15025: Currencies and exchange rates list action gating', 
         }
       }
     } finally {
-      for (const actor of actors) await actor.cleanup()
-      await deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/exchange-rates', exchangeRateId)
-      await deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/currencies', fromCurrency?.id ?? null)
-      await deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/currencies', toCurrency?.id ?? null)
+      for (const actor of actors) {
+        await actor.cleanup().catch(() => {})
+      }
+      await deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/exchange-rates', exchangeRateId).catch(() => {})
+      await deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/currencies', fromCurrency?.id ?? null).catch(() => {})
+      await deleteCurrenciesEntityIfExists(request, adminToken, '/api/currencies/currencies', toCurrency?.id ?? null).catch(() => {})
     }
   })
 })
