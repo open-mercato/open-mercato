@@ -23,6 +23,7 @@ import { randomUUID } from 'node:crypto'
 import { EntityManager, LockMode } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
@@ -179,7 +180,8 @@ export async function resumeBranch(
     // Lock parent instance first to keep lock order identical to `executeWorkflow`,
     // `resumeBranchAfterActivities`, `condition-handler`, and `completeWorkflow('CANCELLED')`,
     // and to wait for in-flight fork/pause transactions before checking branch status.
-    const instance = await trx.findOne(
+    const instance = await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
       WorkflowInstance,
       {
         id: options.instanceId,
@@ -187,6 +189,7 @@ export async function resumeBranch(
         organizationId: options.organizationId,
       },
       { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
+      { tenantId: options.tenantId, organizationId: options.organizationId },
     )
     if (!instance || instance.status !== 'FORKED') {
       return false
@@ -367,7 +370,8 @@ export async function resumeBranchAfterActivities(
   // Lock the parent instance before the branch (matching advanceBranches'
   // lock order) so a fast worker waits for the transition transaction that
   // persists WAITING_FOR_ACTIVITIES to commit before reading branch.status.
-  const instance = await em.findOne(
+  const instance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
     WorkflowInstance,
     { id: instanceId },
     { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },

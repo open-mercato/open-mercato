@@ -1,4 +1,6 @@
 import { raw, type EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { decryptEntitiesWithFallbackScope } from '@open-mercato/shared/lib/encryption/subscriber'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { WorkflowInstance } from '../data/entities'
@@ -89,6 +91,11 @@ export async function resumeObservedInstanceWait(
     if (claimed) {
       try {
         await em.refresh(instance)
+        await decryptEntitiesWithFallbackScope(instance, {
+          em: em as PostgreSqlEntityManager,
+          tenantId: instance.tenantId,
+          organizationId: instance.organizationId,
+        })
       } catch (refreshError) {
         em.clear()
         logger.error('Failed to reload the instance after rolling back a resume', { instanceId: instance.id, err: refreshError })

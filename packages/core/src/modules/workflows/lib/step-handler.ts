@@ -12,6 +12,7 @@
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { deferAfterTransactionCommit } from '@open-mercato/shared/lib/db/afterCommit'
 import { emitStepChanged } from './step-state-events'
 import {
@@ -217,11 +218,20 @@ export async function enterStep(
  */
 async function emitStepMilestone(em: EntityManager, stepInstance: StepInstance): Promise<void> {
   try {
-    const instance = await em.findOne(WorkflowInstance, {
-      id: stepInstance.workflowInstanceId,
+    const scope = {
       tenantId: stepInstance.tenantId,
       organizationId: stepInstance.organizationId,
-    })
+    }
+    const instance = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      WorkflowInstance,
+      {
+        id: stepInstance.workflowInstanceId,
+        ...scope,
+      },
+      undefined,
+      scope,
+    )
     if (!instance) return
     const definition = await findDefinitionForInstance(em, instance)
     const stepDef = definition?.definition?.steps?.find((step: any) => step.stepId === stepInstance.stepId)

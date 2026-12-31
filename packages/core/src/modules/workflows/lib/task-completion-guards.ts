@@ -17,7 +17,9 @@
  */
 
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { TranslateWithFallbackFn } from '@open-mercato/shared/lib/i18n/translate'
@@ -223,7 +225,13 @@ export async function loadTaskCompletionGuardTarget(
   task: Pick<UserTask, 'workflowInstanceId' | 'stepInstanceId' | 'tenantId' | 'organizationId'>,
 ): Promise<TaskCompletionGuardTarget> {
   const scope = { tenantId: task.tenantId, organizationId: task.organizationId }
-  const instance = await em.findOne(WorkflowInstance, { id: task.workflowInstanceId, ...scope })
+  const instance = await findOneWithDecryption(
+    em as PostgreSqlEntityManager,
+    WorkflowInstance,
+    { id: task.workflowInstanceId, ...scope },
+    undefined,
+    scope,
+  )
   const { stepId, formKey } = instance
     ? await loadTaskDecisionContext(em, task, scope)
     : { stepId: null, formKey: null }

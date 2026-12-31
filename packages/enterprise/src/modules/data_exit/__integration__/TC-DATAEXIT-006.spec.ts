@@ -46,7 +46,7 @@ for (const mode of ['encrypted', 'plain'] as const) {
         data: {
           entityId,
           label: 'Data Exit QA Entity',
-          privacyPolicy: { classification: 'business_data', gdprReturnFieldKeys: ['private_label', 'public_label'] },
+          privacyPolicy: { classification: 'no_personal_data', gdprReturnFieldKeys: ['private_label', 'public_label'] },
         },
       })
       expect(classify.status()).toBe(200)

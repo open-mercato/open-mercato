@@ -1606,7 +1606,8 @@ async function persistFailedStatusAfterRollback(
   const errorMessage = error instanceof Error ? error.message : String(error)
   const errorDetails = error instanceof WorkflowExecutionError ? error.details : undefined
   const markFailed = async (trx: EntityManager): Promise<void> => {
-    const instance = await trx.findOne(
+    const instance = await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
       WorkflowInstance,
       { id: instanceId },
       { lockMode: LockMode.PESSIMISTIC_WRITE },

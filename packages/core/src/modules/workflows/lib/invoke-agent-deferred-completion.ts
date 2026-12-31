@@ -95,11 +95,17 @@ async function claimDeferredAttempt(
   input: DeferredInvokeAgentCompletionInput,
 ): Promise<ClaimResult> {
   return em.transactional(async (trx): Promise<ClaimResult> => {
-    const instance = await trx.findOne(WorkflowInstance, {
-      id: input.workflowInstanceId,
-      tenantId: input.tenantId,
-      organizationId: input.organizationId,
-    })
+    const instance = await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
+      WorkflowInstance,
+      {
+        id: input.workflowInstanceId,
+        tenantId: input.tenantId,
+        organizationId: input.organizationId,
+      },
+      undefined,
+      { tenantId: input.tenantId, organizationId: input.organizationId },
+    )
     if (!instance) return { claimed: false, reason: 'instance_not_found' }
     if (instance.status !== 'PAUSED' && instance.status !== 'FORKED') return { claimed: false, reason: 'instance_not_paused' }
 

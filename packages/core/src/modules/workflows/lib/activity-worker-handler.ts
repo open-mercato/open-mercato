@@ -612,7 +612,12 @@ async function awaitStepParkingCommit(em: EntityManager, instanceId: string): Pr
   if (typeof scopedEm.transactional !== 'function') return
   if (typeof scopedEm.isInTransaction === 'function' && scopedEm.isInTransaction()) return
   await scopedEm.transactional(async (trx) => {
-    await trx.findOne(WorkflowInstance, { id: instanceId }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    await findOneWithDecryption(
+      trx as PostgreSqlEntityManager,
+      WorkflowInstance,
+      { id: instanceId },
+      { lockMode: LockMode.PESSIMISTIC_WRITE },
+    )
   })
 }
 

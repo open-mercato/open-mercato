@@ -17,7 +17,9 @@
  */
 
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { StepInstance, WorkflowEvent, WorkflowInstance } from '../data/entities'
 import { reportErrorSafely } from './report-error-safely'
@@ -129,12 +131,21 @@ export async function reportStepProgress(
     preloaded.organizationId === input.organizationId &&
     preloaded.deletedAt == null
       ? preloaded
-      : await em.findOne(WorkflowInstance, {
-          id: input.instanceId,
-          tenantId: input.tenantId,
-          organizationId: input.organizationId,
-          deletedAt: null,
-        })
+      : await findOneWithDecryption(
+          em as PostgreSqlEntityManager,
+          WorkflowInstance,
+          {
+            id: input.instanceId,
+            tenantId: input.tenantId,
+            organizationId: input.organizationId,
+            deletedAt: null,
+          },
+          undefined,
+          {
+            tenantId: input.tenantId,
+            organizationId: input.organizationId,
+          },
+        )
   if (!instance) return { ok: false, reason: 'instance_not_found' }
 
   const stepInstance = await resolveStepInstance(em, input)

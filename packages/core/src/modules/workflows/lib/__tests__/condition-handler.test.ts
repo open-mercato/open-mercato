@@ -893,6 +893,9 @@ describe('WAIT_FOR_CONDITION', () => {
       ;(mockEm.findOne as jest.Mock).mockImplementation(async (entity: any) =>
         entity?.name === 'WorkflowInstance' ? instance : definition
       )
+      mockFindOneWithDecryption.mockImplementation(async (_em: any, entity: any) =>
+        entity?.name === 'WorkflowInstance' ? (instance as any) : (definition as any)
+      )
       mockExitStep.mockImplementation((em: any, step: any, output: any) => stepHandler.exitStep(em, step, output))
     }
 

@@ -25,18 +25,18 @@ import {
   startWorkflowInstanceFixture,
 } from '@open-mercato/core/helpers/integration/workflowsFixtures'
 
-export const integrationMeta = { dependsOnModules: ['workflows', 'api_keys'] }
+export const integrationMeta = { dependsOnModules: ['workflows', 'api_keys', 'customers'] }
 
 /**
  * TC-WF-13909 [P0]: CALL_API honors a user's personal ACL for both features and organizations (#13909).
  *
  * Scenarios verified:
- * 1. Feature restriction: a user holding a broad role (`workflows.*`, `auth.users.list`) who is
+ * 1. Feature restriction: a user holding a broad role (`workflows.*`, `customers.people.view`) who is
  *    restricted via `PUT /api/auth/users/acl` to `['workflows.*']` receives 403 directly on
- *    `GET /api/auth/users` AND their workflow `CALL_API GET /api/auth/users` fails with 403
- *    without leaking users, while `CALL_API GET /api/workflows/definitions?pageSize=1` still succeeds.
+ *    `GET /api/customers/people` AND their workflow `CALL_API GET /api/customers/people` fails with 403
+ *    without leaking records, while `CALL_API GET /api/workflows/definitions?pageSize=1` still succeeds.
  * 2. No personal ACL control: a user holding the exact same broad role without a `UserAcl` succeeds
- *    both directly and via `CALL_API GET /api/auth/users?pageSize=1`.
+ *    both directly and via `CALL_API GET /api/customers/people?pageSize=1`.
  * 3. Organization restriction: a user holding a multi-org role who starts a workflow in `orgB`
  *    and is then restricted via `PUT /api/auth/users/acl` to `organizations: [orgA]` cannot reach
  *    `orgB` directly AND their workflow `CALL_API` in `orgB` fails with 403, while `CALL_API` in
@@ -129,7 +129,7 @@ test.describe('TC-WF-13909: CALL_API enforces per-user personal ACL restrictions
         })
         await setRoleAclFeatures(provisioning, superadminToken, {
           roleId: strongRoleId,
-          features: ['workflows.*', 'auth.users.list'],
+          features: ['workflows.*', 'customers.people.view'],
           organizations: null,
         })
 
@@ -150,7 +150,7 @@ test.describe('TC-WF-13909: CALL_API enforces per-user personal ACL restrictions
           name: 'QA 13909 Unrestricted',
         })
 
-        // Restrict the first user via personal ACL to workflows.* only (drops auth.users.list).
+        // Restrict the first user via personal ACL to workflows.* only (drops customers.people.view).
         await setUserAclVisibility(provisioning, superadminToken, {
           userId: restrictedUserId,
           features: ['workflows.*'],
@@ -161,25 +161,25 @@ test.describe('TC-WF-13909: CALL_API enforces per-user personal ACL restrictions
         const unrestrictedToken = await getAuthToken(request, unrestrictedEmail, password)
 
         // Direct API controls: restricted user gets 403, unrestricted user gets 200.
-        const restrictedDirect = await apiRequest(request, 'GET', '/api/auth/users?pageSize=1', {
+        const restrictedDirect = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', {
           token: restrictedToken,
         })
-        expect(restrictedDirect.status(), 'direct GET /api/auth/users must return 403 for restricted user').toBe(403)
+        expect(restrictedDirect.status(), 'direct GET /api/customers/people must return 403 for restricted user').toBe(403)
 
-        const unrestrictedDirect = await apiRequest(request, 'GET', '/api/auth/users?pageSize=1', {
+        const unrestrictedDirect = await apiRequest(request, 'GET', '/api/customers/people?pageSize=1', {
           token: unrestrictedToken,
         })
-        expect(unrestrictedDirect.status(), 'direct GET /api/auth/users must return 200 for unrestricted user').toBe(200)
+        expect(unrestrictedDirect.status(), 'direct GET /api/customers/people must return 200 for unrestricted user').toBe(200)
 
-        // 1. Restricted user CALL_API -> disallowed GET /api/auth/users must fail with 403.
+        // 1. Restricted user CALL_API -> disallowed GET /api/customers/people must fail with 403.
         const deniedWorkflowId = `qa-wf-13909-denied-${stamp}`
         const deniedDefId = await createWorkflowDefinitionFixture(
           request,
           restrictedToken,
           buildAutoCallApiDefinition(
             deniedWorkflowId,
-            `QA 13909 Denied Users ${stamp}`,
-            '{{env.APP_URL}}/api/auth/users?pageSize=1',
+            `QA 13909 Denied People ${stamp}`,
+            '{{env.APP_URL}}/api/customers/people?pageSize=1',
           ),
         )
         definitionIds.push(deniedDefId)
@@ -193,7 +193,7 @@ test.describe('TC-WF-13909: CALL_API enforces per-user personal ACL restrictions
         const deniedDetail = await waitForSettledInstance(request, restrictedToken, deniedInstanceId)
         expect(deniedDetail.status, 'CALL_API to disallowed route must FAIL for restricted user').toBe('FAILED')
         expect(deniedDetail.errorMessage ?? '', 'failure must report HTTP 403').toContain('403')
-        expect(deniedDetail.context?.['Call API'], 'disallowed CALL_API must not write user list to context').toBeUndefined()
+        expect(deniedDetail.context?.['Call API'], 'disallowed CALL_API must not write customer list to context').toBeUndefined()
 
         // 2. Restricted user CALL_API -> allowed GET /api/workflows/definitions?pageSize=1 must still complete.
         const allowedWorkflowId = `qa-wf-13909-allowed-${stamp}`
@@ -220,7 +220,7 @@ test.describe('TC-WF-13909: CALL_API enforces per-user personal ACL restrictions
           `CALL_API to allowed route must COMPLETE (error=${allowedDetail.errorMessage ?? 'none'})`,
         ).toBe('COMPLETED')
 
-        // 3. Unrestricted user (no personal ACL) CALL_API -> GET /api/auth/users?pageSize=1 still succeeds.
+        // 3. Unrestricted user (no personal ACL) CALL_API -> GET /api/customers/people?pageSize=1 still succeeds.
         const controlWorkflowId = `qa-wf-13909-control-${stamp}`
         const controlDefId = await createWorkflowDefinitionFixture(
           request,
@@ -228,7 +228,7 @@ test.describe('TC-WF-13909: CALL_API enforces per-user personal ACL restrictions
           buildAutoCallApiDefinition(
             controlWorkflowId,
             `QA 13909 Unrestricted Control ${stamp}`,
-            '{{env.APP_URL}}/api/auth/users?pageSize=1',
+            '{{env.APP_URL}}/api/customers/people?pageSize=1',
           ),
         )
         definitionIds.push(controlDefId)
