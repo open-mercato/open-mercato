@@ -24,6 +24,7 @@ import {
   evalSetImportFormatFromName,
   peekEvalSetAgentId,
   peekEvalSetFileOnlyFields,
+  peekEvalSetMocks,
   readEvalSetImportResponse,
   type EvalSetImportIssue,
   type EvalSetImportOmitted,
@@ -78,6 +79,7 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
   const format = evalSetImportFormatFromName(picked?.name)
   const fileOnlyFields = React.useMemo(() => peekEvalSetFileOnlyFields(text, format), [format, text])
   const hasFileOnlyFields = fileOnlyFields.fixtures.length > 0
+  const mocksPreview = React.useMemo(() => peekEvalSetMocks(text, format), [format, text])
   const canSubmit = !busy && !reading && text.trim().length > 0
 
   const formatFileOnlyWarning = React.useCallback(
@@ -239,6 +241,25 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
             description={t('agent_orchestrator.evalSets.import.approveHint')}
             disabled={busy}
           />
+          {mocksPreview.length > 0 ? (
+            <Alert status="information" style="light" size="sm" data-testid="eval-set-import-mocks">
+              <AlertTitle>
+                {t('agent_orchestrator.evalSets.import.mocksPreview', {
+                  caseCount: mocksPreview.length,
+                  mockCount: mocksPreview.reduce((total, entry) => total + entry.tools.length, 0),
+                })}
+              </AlertTitle>
+              <AlertDescription>
+                <ul className="mt-1 max-h-32 space-y-1 overflow-auto">
+                  {mocksPreview.map((entry, index) => (
+                    <li key={`${entry.caseKey}-${index}`} className="text-xs">
+                      <span className="font-mono">{entry.caseKey}</span>: {entry.tools.join(', ')}
+                    </li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {hasFileOnlyFields ? (
             <Alert status="warning" style="light" size="sm" data-testid="eval-set-import-warning">
               <AlertTitle>{t('agent_orchestrator.evalSets.import.fileOnlyWarningTitle')}</AlertTitle>

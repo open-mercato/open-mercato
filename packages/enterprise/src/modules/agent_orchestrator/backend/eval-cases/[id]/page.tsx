@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { Archive, Check, Play } from 'lucide-react'
+import { Archive, Check, Pencil, Play } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { StatusBadge, type StatusMap } from '@open-mercato/ui/primitives/status-badge'
@@ -19,6 +19,9 @@ import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-s
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
+import type { StoredCaseMocks } from '../../../lib/eval/caseMocks'
+import { EvalCaseDrawer } from '../../agents/[id]/components/EvalCaseDrawer'
+import { EvalCaseMocksSummary } from '../../agents/[id]/components/EvalCaseMocksEditor'
 
 type EvalCaseStatus = 'draft' | 'approved' | 'archived'
 type EvalCaseSourceType = 'correction' | 'golden_run' | 'file' | 'manual'
@@ -56,6 +59,7 @@ type EvalCaseDetail = {
   input: unknown
   expected: unknown
   assertions: AssertionOverride[]
+  mocks: StoredCaseMocks | null
   approvedByUserId: string | null
   createdAt: string | null
   updatedAt: string | null
@@ -101,6 +105,7 @@ function mapDetail(record: Record<string, unknown>): EvalCaseDetail | null {
     input: record.input ?? null,
     expected: record.expected ?? null,
     assertions: mapAssertions(record.assertions),
+    mocks: (record.mocks as StoredCaseMocks | null | undefined) ?? null,
     approvedByUserId: readString(record, 'approved_by_user_id', 'approvedByUserId') || null,
     createdAt: readString(record, 'created_at', 'createdAt') || null,
     updatedAt: readString(record, 'updated_at', 'updatedAt') || null,
@@ -129,6 +134,7 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
   const [error, setError] = React.useState<string | null>(null)
   const [notFound, setNotFound] = React.useState(false)
   const [isBusy, setIsBusy] = React.useState(false)
+  const [editorOpen, setEditorOpen] = React.useState(false)
   // Viewing a case needs `eval.manage`; TRIGGERING a run needs `eval.run`, because
   // a run performs real inference and costs real money. Without this check the
   // button renders for everyone and 403s for the half that lack it.
@@ -320,6 +326,12 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {detail.status !== 'archived' ? (
+                    <Button type="button" variant="outline" size="sm" disabled={isBusy} onClick={() => setEditorOpen(true)}>
+                      <Pencil className="size-4" />
+                      {t('agent_orchestrator.evalCases.actions.edit')}
+                    </Button>
+                  ) : null}
                   {detail.status === 'draft' ? (
                     <Button type="button" size="sm" disabled={isBusy} onClick={() => { void changeStatus('approve') }}>
                       <Check className="size-4" />
@@ -422,6 +434,26 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
                 )}
               </CollapsibleSection>
             </section>
+
+            <section className="rounded-xl border border-border bg-card p-5 shadow-sm">
+              <CollapsibleSection
+                title={t('agent_orchestrator.evalCases.mocks.section')}
+                count={detail.mocks?.tools.length ?? 0}
+              >
+                <EvalCaseMocksSummary mocks={detail.mocks} />
+              </CollapsibleSection>
+            </section>
+
+            <EvalCaseDrawer
+              open={editorOpen}
+              onOpenChange={setEditorOpen}
+              mode="view"
+              initialEditing
+              caseId={detail.id}
+              agentId={detail.agentDefinitionId}
+              agentLabel={agentLabelFor(agentLabels, detail.agentDefinitionId)}
+              onChanged={() => { void load({ silent: true }) }}
+            />
 
             <section className="space-y-3 rounded-xl border border-border bg-card p-5 shadow-sm">
               <h2 className="text-sm font-semibold text-foreground">
