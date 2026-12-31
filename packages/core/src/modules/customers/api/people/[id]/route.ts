@@ -45,6 +45,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanFromUnknown, parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { countReadableInteractions, countReadablePersonDeals } from '../../../lib/readableCounts'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { loadPersonCompanyLinks, summarizePersonCompanies } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
@@ -853,7 +854,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         E.customers.customer_deal,
         dealLinks
           .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
-          .filter((deal): deal is CustomerDeal => !!deal && typeof deal !== 'string'),
+          .filter((deal): deal is CustomerDeal => !!deal && typeof deal !== 'string' && !deal.deletedAt),
         (deal) => deal.id,
       )
       profiler.mark('deals_loaded', { count: deals.length })
@@ -933,7 +934,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
                 tenantId: person.tenantId,
               }))
         : comments.length,
-      view.activities ? em.count(CustomerInteraction, {
+      view.activities ? countReadableInteractions(em, recordAccess, {
         entity: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
@@ -941,7 +942,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         interactionType: { $ne: 'task' },
         ...emailVisibilityFilter,
       }) : 0,
-      view.interactions ? em.count(CustomerInteraction, {
+      view.interactions ? countReadableInteractions(em, recordAccess, {
         entity: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
@@ -952,7 +953,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         entityId: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
-      }, interactionFlags.unified) : 0,
+      }, interactionFlags.unified, (where) => countReadableInteractions(em, recordAccess, where)) : 0,
       view.activities && !includeAddresses
         ? em.count(CustomerAddress, {
             entity: person.id,
@@ -961,7 +962,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           })
         : addresses.length,
       view.deals && !includeDeals
-        ? em.count(CustomerDealPersonLink, { person: person.id })
+        ? countReadablePersonDeals(em, recordAccess, person.id)
         : deals.length,
     ])
     const counts = {

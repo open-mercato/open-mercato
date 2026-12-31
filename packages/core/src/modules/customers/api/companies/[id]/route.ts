@@ -63,6 +63,7 @@ import {
 } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
 import { companyRefSchema, serializeCompanyRef } from '../payload'
+import { countReadableInteractions } from '../../../lib/readableCounts'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
 import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
@@ -944,7 +945,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     peopleCount,
     kpiInteractionRows,
   ] = await Promise.all([
-    view.activities ? em.count(CustomerInteraction, {
+    view.activities ? countReadableInteractions(em, recordAccess, {
       entity: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
@@ -952,7 +953,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       interactionType: { $ne: 'task' },
       ...emailVisibilityFilter,
     }) : 0,
-    view.interactions ? em.count(CustomerInteraction, {
+    view.interactions ? countReadableInteractions(em, recordAccess, {
       entity: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
@@ -963,7 +964,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       entityId: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
-    }, interactionFlags.unified) : 0,
+    }, interactionFlags.unified, (where) => countReadableInteractions(em, recordAccess, where)) : 0,
     view.activities && !includeComments
       ? (recordAccess.isActive
           ? em.find(
@@ -1007,7 +1008,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             orderBy: { createdAt: 'DESC' },
           },
           companyScope,
-        )
+        ).then((rows) => recordAccess.filterRows(E.customers.customer_interaction, rows, (row) => row.id))
       : canonicalActiveInteractions,
   ])
   const activityTrend = computeActivityTrend(

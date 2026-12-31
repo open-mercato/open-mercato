@@ -29,7 +29,7 @@ const mockContainer = {
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
     if (token === 'rbacService') {
       return {
-        getGrantedFeatures: jest.fn(async () => ['customers.people.view', 'customers.activities.view', 'customers.deals.view']),
+        getGrantedFeatures: jest.fn(async () => ['customers.people.view', 'customers.activities.view', 'customers.interactions.view', 'customers.deals.view']),
         userHasAllFeatures: jest.fn(async () => false),
       }
     }
@@ -112,6 +112,34 @@ function buildPerson(id: string) {
   }
 }
 
+function createIdDatabase(allowedIds: string[]) {
+  const connection: DatabaseConnection = {
+    async executeQuery<R>(_compiled: CompiledQuery): Promise<QueryResult<R>> {
+      return { rows: allowedIds.map((id) => ({ id })) as R[] }
+    },
+    async *streamQuery() {
+      throw new Error('not supported')
+    },
+  }
+  const driver: Driver = {
+    async init() {},
+    async acquireConnection() { return connection },
+    async beginTransaction() {},
+    async commitTransaction() {},
+    async rollbackTransaction() {},
+    async releaseConnection() {},
+    async destroy() {},
+  }
+  return new Kysely<Record<string, Record<string, unknown>>>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver,
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
+}
+
 async function callDetail(id: string, query = '') {
   const { GET } = await import('../route')
   const response = await GET(
@@ -167,35 +195,7 @@ describe('GET /api/customers/people/[id] — record access', () => {
       find: (name: string) => (name === 'CustomerComment' ? { tableName: 'customer_comments' } : undefined),
       getAll: () => new Map([['CustomerComment', { tableName: 'customer_comments' }]]),
     })
-    const connection: DatabaseConnection = {
-      async executeQuery<R>(compiled: CompiledQuery): Promise<QueryResult<R>> {
-        if (compiled.sql.includes('"customer_comments"')) {
-          return { rows: [{ id: allowedCommentId }] as R[] }
-        }
-        return { rows: [] as R[] }
-      },
-      async *streamQuery() {
-        throw new Error('not supported')
-      },
-    }
-    const driver: Driver = {
-      async init() {},
-      async acquireConnection() { return connection },
-      async beginTransaction() {},
-      async commitTransaction() {},
-      async rollbackTransaction() {},
-      async releaseConnection() {},
-      async destroy() {},
-    }
-    const db = new Kysely<Record<string, Record<string, unknown>>>({
-      dialect: {
-        createAdapter: () => new PostgresAdapter(),
-        createDriver: () => driver,
-        createIntrospector: (instance) => new PostgresIntrospector(instance),
-        createQueryCompiler: () => new PostgresQueryCompiler(),
-      },
-    })
-    mockEm.getKysely.mockReturnValue(db)
+    mockEm.getKysely.mockReturnValue(createIdDatabase([allowedCommentId]))
     mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => {
       if (entity?.name === 'CustomerComment') return commentRows
       return []
@@ -221,5 +221,46 @@ describe('GET /api/customers/people/[id] — record access', () => {
     const countsOnly = await callDetail(EXISTING_ID)
     expect(countsOnly.status).toBe(200)
     expect(countsOnly.body.counts.comments).toBe(1)
+  })
+
+  it('counts only the interactions and deals the caller may read', async () => {
+    const [ownId, hiddenId] = ['50000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000002']
+    const occurredAt = new Date('2020-01-01T00:00:00.000Z')
+    const tables = new Map([
+      ['CustomerInteraction', { tableName: 'customer_interactions' }],
+      ['CustomerDeal', { tableName: 'customer_deals' }],
+    ])
+    mockEm.getMetadata.mockReturnValue({
+      find: (name: unknown) => (typeof name === 'string' ? tables.get(name) : undefined),
+      getAll: () => tables,
+    })
+    mockEm.count.mockResolvedValue(2)
+    mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+      if (entity?.name === 'CustomerInteraction') return [{ id: ownId }, { id: hiddenId }]
+      if (entity?.name === 'CustomerDealPersonLink') return [{ deal: { id: ownId } }, { deal: { id: hiddenId } }]
+      return []
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => (
+      entity?.name === 'CustomerInteraction'
+        ? [{ id: hiddenId, interactionType: 'call', status: 'done', occurredAt, createdAt: occurredAt, deletedAt: null }]
+        : []
+    ))
+    const onlyOwn = { kind: 'terms' as const, terms: [{ op: 'eq' as const, column: 'id', value: ownId }], fingerprint: 'own' }
+    mockFixture = createRecordAccessFixture({
+      decisions: {
+        'customers:customer_entity': { kind: 'unrestricted' },
+        'customers:customer_interaction': onlyOwn,
+        'customers:customer_deal': onlyOwn,
+      },
+    })
+    mockEm.getKysely.mockReturnValue(createIdDatabase([ownId]))
+
+    const result = await callDetail(EXISTING_ID)
+    expect(result.status).toBe(200)
+    expect(result.body.counts.interactions).toBe(1)
+    expect(result.body.counts.activities).toBe(1)
+    expect(result.body.counts.deals).toBe(1)
+    const dealLinkCall = mockEm.find.mock.calls.find(([entity]) => (entity as { name?: string }).name === 'CustomerDealPersonLink')
+    expect(dealLinkCall?.[1]).toEqual({ person: EXISTING_ID, deal: { deletedAt: null } })
   })
 })
