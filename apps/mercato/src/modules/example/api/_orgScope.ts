@@ -45,6 +45,19 @@ async function createSelectionInvalidError(request: Request): Promise<CrudHttpEr
   )
 }
 
+function isSuperAdminForeignTenantWithoutSelectedOrg(
+  auth: NonNullable<AuthContext>,
+  effectiveTenantId: string,
+  selectedId: string | null,
+): boolean {
+  if (!isSuperAdminAuth(auth) || selectedId) return false
+  if (!('actorTenantId' in auth)) return false
+  const actorTenantId = typeof auth.actorTenantId === 'string' && auth.actorTenantId.trim().length > 0
+    ? auth.actorTenantId.trim()
+    : null
+  return actorTenantId !== effectiveTenantId
+}
+
 export async function resolveExampleRequestScope({
   container,
   auth,
@@ -78,12 +91,15 @@ export async function resolveExampleRequestScope({
   }
 
   const organizationId = isSuperAdminAuth(auth)
-    ? (scope.selectedId ?? await resolveAuthorizedOrganizationIdForRequest({
-        container,
-        auth,
-        request,
-        allowAllOrganizations,
-      }))
+    ? (scope.selectedId
+      ?? (isSuperAdminForeignTenantWithoutSelectedOrg(auth, effectiveTenantId, scope.selectedId)
+        ? null
+        : await resolveAuthorizedOrganizationIdForRequest({
+            container,
+            auth,
+            request,
+            allowAllOrganizations,
+          })))
     : await resolveAuthorizedOrganizationIdForRequest({
         container,
         auth,

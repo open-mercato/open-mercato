@@ -208,6 +208,32 @@ describe('example API _orgScope helper', () => {
     expect(mockResolveAuthorizedOrganizationIdForRequest).not.toHaveBeenCalled()
   })
 
+  it('returns null organizationId for superadmin switched to a foreign tenant without an org selection', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: TENANT_B,
+    })
+
+    const result = await resolveExampleRequestScope({
+      container: fakeContainer,
+      auth: {
+        sub: USER_A,
+        tenantId: TENANT_B,
+        actorTenantId: TENANT_A,
+        orgId: ORG_A,
+        isSuperAdmin: true,
+        roles: ['superadmin'],
+      },
+      request: new Request('http://localhost/api/example/todos/summary'),
+    })
+
+    expect(result.tenantId).toBe(TENANT_B)
+    expect(result.organizationId).toBeNull()
+    expect(mockResolveAuthorizedOrganizationIdForRequest).not.toHaveBeenCalled()
+  })
+
   it('fails closed with 403 if authorized organization id falls outside scope.allowedIds', async () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValue({
       selectedId: null,

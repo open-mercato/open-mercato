@@ -155,10 +155,16 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
       const orgALabel = `orga-secret-${stamp}`
       const orgBLabel = `orgb-allowed-${stamp}`
       const todoOrgA = await createTodoInOrg(request, adminToken, orgA, {
-        title: `TC-EXAMPLE-ORG-SCOPE Home Org A ${stamp}`,
+        title: `TC-EXAMPLE-ORG-SCOPE Home Org A 1 ${stamp}`,
         label: orgALabel,
       })
       cleanup.todoRefs.push({ id: todoOrgA, organizationId: orgA })
+
+      const todoOrgASecond = await createTodoInOrg(request, adminToken, orgA, {
+        title: `TC-EXAMPLE-ORG-SCOPE Home Org A 2 ${stamp}`,
+        label: orgALabel,
+      })
+      cleanup.todoRefs.push({ id: todoOrgASecond, organizationId: orgA })
 
       const todoOrgB = await createTodoInOrg(request, adminToken, orgB, {
         title: `TC-EXAMPLE-ORG-SCOPE Selected Org B ${stamp}`,
@@ -211,6 +217,16 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
       })
       expect(crossOrgBulkRes.status()).toBe(404)
 
+      const homeTodoAfterRes = await apiRequestWithSelectedOrg(
+        request,
+        'GET',
+        `${TODOS_API}?ids=${encodeURIComponent(todoOrgA)}&page=1&pageSize=1`,
+        { token: adminToken, selectedOrgId: orgA },
+      )
+      expect(homeTodoAfterRes.status()).toBe(200)
+      const homeTodoAfter = (await readJsonSafe<{ items?: Array<{ is_done?: boolean }> }>(homeTodoAfterRes))?.items?.[0]
+      expect(homeTodoAfter?.is_done).toBe(false)
+
       const validOrgBBulkKey = randomUUID()
       cleanup.bulkKeys.push(validOrgBBulkKey)
       const validOrgBBulkRes = await apiRequestWithSelectedOrg(request, 'POST', BULK_COMPLETE_API, {
@@ -232,7 +248,15 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
       })
       expect(rejectedBulkRes.headers()['set-cookie']).toBeUndefined()
 
-      // 2. GET /api/example/todos/summary: orgBUser selecting Org B reads Org B counts (1 todo), not Org A
+      // 2. GET /api/example/todos/summary: orgBUser selecting Org B reads Org B counts (1 todo), not Org A (>=2)
+      const orgASummaryRes = await apiRequestWithSelectedOrg(request, 'GET', SUMMARY_API, {
+        token: adminToken,
+        selectedOrgId: orgA,
+      })
+      expect(orgASummaryRes.status()).toBe(200)
+      const orgASummary = await readJsonSafe<{ total?: number }>(orgASummaryRes)
+      expect(orgASummary?.total ?? 0).toBeGreaterThanOrEqual(2)
+
       const orgBSummaryRes = await apiRequestWithSelectedOrg(request, 'GET', SUMMARY_API, {
         token: orgBToken,
         selectedOrgId: orgB,
@@ -349,31 +373,65 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
       expect(rejectedAssigneesPostRes.headers()['set-cookie']).toBeUndefined()
 
       // 6. GET & DELETE /api/example/qa-events (active in integration runtime)
-      const orgAProbeId = `orga-probe-${stamp}`
-      const orgAProbeRes = await apiRequestWithSelectedOrg(request, 'POST', ASSIGNEES_API, {
+      // Prime the capture tap before emitting probe events so both orgA and orgB events are captured.
+      const qaPrimeRes = await apiRequestWithSelectedOrg(request, 'GET', QA_EVENTS_API, {
         token: adminToken,
         selectedOrgId: orgA,
-        data: {
-          eventId: 'example.todo.updated',
-          payload: { probeId: orgAProbeId },
-        },
       })
-      expect(orgAProbeRes.status()).toBe(200)
+      if (qaPrimeRes.status() !== 404) {
+        expect(qaPrimeRes.status()).toBe(200)
 
-      const qaEventsGetOrgB = await apiRequestWithSelectedOrg(
-        request,
-        'GET',
-        `${QA_EVENTS_API}?prefix=example.todo.`,
-        {
+        const orgAProbeId = `orga-qa-probe-${stamp}`
+        const orgBQaProbeId = `orgb-qa-probe-${stamp}`
+        const orgAProbeRes = await apiRequestWithSelectedOrg(request, 'POST', ASSIGNEES_API, {
+          token: adminToken,
+          selectedOrgId: orgA,
+          data: {
+            eventId: 'example.todo.updated',
+            payload: { probeId: orgAProbeId },
+          },
+        })
+        expect(orgAProbeRes.status()).toBe(200)
+
+        const orgBQaProbeRes = await apiRequestWithSelectedOrg(request, 'POST', ASSIGNEES_API, {
           token: orgBToken,
           selectedOrgId: orgB,
-        },
-      )
-      if (qaEventsGetOrgB.status() !== 404) {
+          data: {
+            eventId: 'example.todo.updated',
+            payload: { probeId: orgBQaProbeId },
+          },
+        })
+        expect(orgBQaProbeRes.status()).toBe(200)
+
+        const qaEventsGetOrgA = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `${QA_EVENTS_API}?prefix=example.todo.`,
+          {
+            token: adminToken,
+            selectedOrgId: orgA,
+          },
+        )
+        expect(qaEventsGetOrgA.status()).toBe(200)
+        const qaItemsOrgA = (await readJsonSafe<{ items?: Array<{ payload?: { probeId?: string } }> }>(
+          qaEventsGetOrgA,
+        ))?.items ?? []
+        expect(qaItemsOrgA.some((item) => item.payload?.probeId === orgAProbeId)).toBe(true)
+
+        const qaEventsGetOrgB = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `${QA_EVENTS_API}?prefix=example.todo.`,
+          {
+            token: orgBToken,
+            selectedOrgId: orgB,
+          },
+        )
         expect(qaEventsGetOrgB.status()).toBe(200)
-        const qaItemsOrgB = (await readJsonSafe<{ items?: Array<{ payload?: { probeId?: string; organizationId?: string } }> }>(
+        const qaItemsOrgB = (await readJsonSafe<{ items?: Array<{ payload?: { probeId?: string } }> }>(
           qaEventsGetOrgB,
         ))?.items ?? []
+        expect(qaItemsOrgB.some((item) => item.payload?.probeId === orgBQaProbeId)).toBe(true)
         expect(qaItemsOrgB.some((item) => item.payload?.probeId === orgAProbeId)).toBe(false)
 
         const qaDeleteOrgB = await apiRequestWithSelectedOrg(request, 'DELETE', QA_EVENTS_API, {
@@ -381,6 +439,37 @@ test.describe('TC-EXAMPLE-ORG-SCOPE: authorized organization scope across exampl
           selectedOrgId: orgB,
         })
         expect(qaDeleteOrgB.status()).toBe(200)
+
+        // Verify DELETE in Org B cleared Org B events without touching Org A events.
+        const qaEventsOrgBAfterDelete = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `${QA_EVENTS_API}?prefix=example.todo.`,
+          {
+            token: orgBToken,
+            selectedOrgId: orgB,
+          },
+        )
+        expect(qaEventsOrgBAfterDelete.status()).toBe(200)
+        const qaItemsOrgBAfter = (await readJsonSafe<{ items?: Array<{ payload?: { probeId?: string } }> }>(
+          qaEventsOrgBAfterDelete,
+        ))?.items ?? []
+        expect(qaItemsOrgBAfter.some((item) => item.payload?.probeId === orgBQaProbeId)).toBe(false)
+
+        const qaEventsOrgAAfterOrgBDelete = await apiRequestWithSelectedOrg(
+          request,
+          'GET',
+          `${QA_EVENTS_API}?prefix=example.todo.`,
+          {
+            token: adminToken,
+            selectedOrgId: orgA,
+          },
+        )
+        expect(qaEventsOrgAAfterOrgBDelete.status()).toBe(200)
+        const qaItemsOrgAAfter = (await readJsonSafe<{ items?: Array<{ payload?: { probeId?: string } }> }>(
+          qaEventsOrgAAfterOrgBDelete,
+        ))?.items ?? []
+        expect(qaItemsOrgAAfter.some((item) => item.payload?.probeId === orgAProbeId)).toBe(true)
 
         const rejectedQaGet = await apiRequestWithSelectedOrg(request, 'GET', QA_EVENTS_API, {
           token: orgBToken,
