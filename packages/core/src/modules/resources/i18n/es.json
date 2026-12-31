@@ -686,7 +686,7 @@
   "resources.teamMembers.tabs.label": "Secciones del miembro",
   "resources.teamMembers.tags.cancelShortcut": "Cancelar (Esc)",
   "resources.teamMembers.tags.createError": "No se pudo crear la etiqueta.",
-  "resources.teamMembers.tags.empty": "Todavia no hay etiquetas. Agrega etiquetas para organizar a los miembros del equipo.",
+  "resources.teamMembers.tags.empty": "Todavía no hay etiquetas. Agrega etiquetas para organizar a los miembros del equipo.",
   "resources.teamMembers.tags.labelRequired": "El nombre de la etiqueta es obligatorio.",
   "resources.teamMembers.tags.loadError": "No se pudieron cargar las etiquetas.",
   "resources.teamMembers.tags.loading": "Cargando etiquetas...",
