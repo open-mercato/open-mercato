@@ -423,6 +423,37 @@ describe('Encrypted payload request guard (#14953)', () => {
         body: largeMultipart,
       })
       await expect(inspectRequestForEncryptedPayload(largeReq, 'POST')).resolves.toBe(true)
+
+      // 4. Mid-line closing delimiter "--x--" inside JSON spoof must NOT terminate scanning
+      const midlineJsonSpoof = new Request('http://localhost/api/checkout/links', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=x' },
+        body: JSON.stringify({ a: '--x--', cf_note: v1Envelope }),
+      })
+      await expect(inspectRequestForEncryptedPayload(midlineJsonSpoof, 'POST')).resolves.toBe(true)
+
+      // 5. Mid-line "--x--" inside a real multipart text part must NOT skip subsequent parts
+      const midlineMultipart =
+        `--x\r\nContent-Disposition: form-data; name="tags"\r\n\r\nfoo--x--bar\r\n` +
+        `--x\r\nContent-Disposition: form-data; name="cf_note"\r\n\r\n${v1Envelope}\r\n` +
+        `--x--\r\n`
+      const midlineMultipartReq = new Request('http://localhost/api/attachments', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=x' },
+        body: midlineMultipart,
+      })
+      await expect(inspectRequestForEncryptedPayload(midlineMultipartReq, 'POST')).resolves.toBe(true)
+
+      // 6. Epilogue trailing data after a real closing delimiter "--x--" is still scanned
+      const epilogueMultipart =
+        `--x\r\nContent-Disposition: form-data; name="tags"\r\n\r\nhello\r\n` +
+        `--x--\r\n${v1Envelope}`
+      const epilogueReq = new Request('http://localhost/api/attachments', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=x' },
+        body: epilogueMultipart,
+      })
+      await expect(inspectRequestForEncryptedPayload(epilogueReq, 'POST')).resolves.toBe(true)
     })
   })
 })

@@ -585,10 +585,81 @@ function isMultipartFilePart(headerBlock: string): boolean {
 }
 
 /**
+ * Finds the next RFC 2046 multipart boundary delimiter in `buf` at a valid line-start position:
+ * byte 0 of the stream (when `allowAtZero` is true) or immediately after `\n` (covering both
+ * `\r\n` and `\n`), followed by `\r\n`, `\n`, `--`, or (at EOF) end-of-buffer.
+ *
+ * Returns `{ index, endIndex, isClosing }` when a complete delimiter is found, `'need-more'`
+ * when a candidate prefix at the tail of `buf` could complete on the next chunk, or `null`.
+ */
+function findMultipartBoundary(
+  buf: string,
+  delimiter: string,
+  allowAtZero: boolean,
+  finalChunk: boolean,
+): { index: number; endIndex: number; isClosing: boolean } | 'need-more' | null {
+  let searchFrom = 0
+  while (searchFrom <= buf.length) {
+    const idx = buf.indexOf(delimiter, searchFrom)
+    if (idx === -1) return null
+    const validStart = (idx === 0 && allowAtZero) || (idx > 0 && buf[idx - 1] === '\n')
+    if (!validStart) {
+      searchFrom = idx + 1
+      continue
+    }
+    const afterIdx = idx + delimiter.length
+    const remaining = buf.length - afterIdx
+    if (remaining === 0) {
+      return finalChunk ? { index: idx, endIndex: afterIdx, isClosing: false } : 'need-more'
+    }
+    const ch0 = buf[afterIdx]
+    if (ch0 === '\n') {
+      return { index: idx, endIndex: afterIdx + 1, isClosing: false }
+    }
+    if (ch0 === '\r') {
+      if (remaining === 1) return finalChunk ? { index: idx, endIndex: afterIdx + 1, isClosing: false } : 'need-more'
+      if (buf[afterIdx + 1] === '\n') {
+        return { index: idx, endIndex: afterIdx + 2, isClosing: false }
+      }
+      searchFrom = idx + 1
+      continue
+    }
+    if (ch0 === '-') {
+      if (remaining === 1) return finalChunk ? null : 'need-more'
+      if (buf[afterIdx + 1] === '-') {
+        let endIdx = afterIdx + 2
+        if (endIdx < buf.length && buf[endIdx] === '\r') {
+          if (endIdx + 1 < buf.length && buf[endIdx + 1] === '\n') endIdx += 2
+          else if (!finalChunk && endIdx + 1 === buf.length) return 'need-more'
+        } else if (endIdx < buf.length && buf[endIdx] === '\n') {
+          endIdx += 1
+        }
+        return { index: idx, endIndex: endIdx, isClosing: true }
+      }
+      searchFrom = idx + 1
+      continue
+    }
+    // Optional linear whitespace (SP/HTAB) before CRLF per RFC 2046 §5.1.1
+    if (ch0 === ' ' || ch0 === '\t') {
+      let wsEnd = afterIdx
+      while (wsEnd < buf.length && (buf[wsEnd] === ' ' || buf[wsEnd] === '\t')) wsEnd += 1
+      if (wsEnd >= buf.length) return finalChunk ? { index: idx, endIndex: wsEnd, isClosing: false } : 'need-more'
+      if (buf[wsEnd] === '\n') return { index: idx, endIndex: wsEnd + 1, isClosing: false }
+      if (buf[wsEnd] === '\r') {
+        if (wsEnd + 1 >= buf.length) return finalChunk ? { index: idx, endIndex: wsEnd + 1, isClosing: false } : 'need-more'
+        if (buf[wsEnd + 1] === '\n') return { index: idx, endIndex: wsEnd + 2, isClosing: false }
+      }
+    }
+    searchFrom = idx + 1
+  }
+  return null
+}
+
+/**
  * Streaming multipart/form-data scanner: parses MIME part boundaries incrementally across
- * chunks, skips file upload bodies (`filename=...`) in O(1) memory, and inspects preamble
- * plus all non-file text form fields (preventing boundary-spoofed JSON smuggling and keeping
- * large multipart streams cleanly drained to EOF so keep-alive sockets never stall on 413).
+ * chunks, skips file upload bodies (`filename=...`) in O(1) memory, and inspects preamble,
+ * epilogue, and all non-file text form fields (preventing boundary-spoofed JSON smuggling and
+ * keeping large multipart streams cleanly drained to EOF so keep-alive sockets never stall on 413).
  */
 async function scanMultipartStream(request: Request, boundary: string): Promise<boolean> {
   const clone = request.clone()
@@ -600,19 +671,18 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
   const decoder = new TextDecoder('utf-8', { fatal: false })
   let scannedBytes = 0
   let scannedNonFileBytes = 0
+  let atStreamStart = true
   let buffer = ''
-  let state: 'preamble' | 'headers' | 'text-body' | 'file-body' | 'done' = 'preamble'
-  const isDone = (): boolean => state === 'done'
+  let state: 'preamble' | 'headers' | 'text-body' | 'file-body' | 'epilogue' = 'preamble'
   const isInFileBody = (): boolean => state === 'file-body'
   let textOverlap = ''
 
   const scanNonFileSegment = (segment: string, finalPartChunk: boolean): boolean => {
-    if (!segment) return false
+    if (!segment && (!finalPartChunk || !textOverlap)) return false
     const combined = textOverlap + segment
     if (finalPartChunk) {
-      if (inspectStringField(combined)) return true
       textOverlap = ''
-      return false
+      return inspectStringField(combined)
     }
     if (containsRawOrEscapedEnvelope(combined)) return true
     textOverlap = computeNextOverlapTail(combined)
@@ -620,38 +690,49 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
   }
 
   const processBuffer = (finalChunk: boolean): boolean => {
-    while (state !== 'done') {
+    while (buffer.length > 0 || finalChunk) {
+      if (state === 'epilogue') {
+        if (buffer.length > 0) {
+          scannedNonFileBytes += buffer.length
+          const chunk = buffer
+          buffer = ''
+          if (scanNonFileSegment(chunk, finalChunk)) return true
+        } else if (finalChunk) {
+          if (scanNonFileSegment('', true)) return true
+        }
+        return false
+      }
+
       if (state === 'preamble') {
-        const idx = buffer.indexOf(delimiter)
-        if (idx === -1) {
-          const keepLen = finalChunk ? 0 : delimiter.length + 4
+        const match = findMultipartBoundary(buffer, delimiter, atStreamStart, finalChunk)
+        if (match === 'need-more') return false
+        if (match === null) {
+          const keepLen = finalChunk ? 0 : delimiter.length + 6
           if (buffer.length <= keepLen) {
             if (finalChunk) {
-              if (scanNonFileSegment(buffer, true)) return true
+              const tail = buffer
               buffer = ''
-              state = 'done'
+              atStreamStart = false
+              scannedNonFileBytes += tail.length
+              if (scanNonFileSegment(tail, true)) return true
             }
             return false
           }
           const safeSegment = keepLen > 0 ? buffer.slice(0, buffer.length - keepLen) : buffer
           buffer = keepLen > 0 ? buffer.slice(buffer.length - keepLen) : ''
+          atStreamStart = false
           scannedNonFileBytes += safeSegment.length
           if (scanNonFileSegment(safeSegment, finalChunk)) return true
-          if (finalChunk) state = 'done'
           return false
         }
-        const preambleChunk = buffer.slice(0, idx)
+        const preambleChunk = buffer.slice(0, match.index)
         scannedNonFileBytes += preambleChunk.length
         if (scanNonFileSegment(preambleChunk, true)) return true
-        buffer = buffer.slice(idx + delimiter.length)
+        buffer = buffer.slice(match.endIndex)
+        atStreamStart = false
         textOverlap = ''
-        if (buffer.startsWith('--')) {
-          state = 'done'
-          return false
-        }
-        if (buffer.startsWith('\r\n')) buffer = buffer.slice(2)
-        else if (buffer.startsWith('\n')) buffer = buffer.slice(1)
-        state = 'headers'
+        state = match.isClosing ? 'epilogue' : 'headers'
+        if (buffer.length === 0 && !finalChunk) return false
         continue
       }
 
@@ -663,11 +744,13 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
           if (buffer.length > 64 * 1024) {
             // Fail closed on oversized part header: scan remaining bytes as text rather than skipping
             state = 'text-body'
+            continue
           }
           if (finalChunk) {
-            if (scanNonFileSegment(buffer, true)) return true
+            const tail = buffer
             buffer = ''
-            state = 'done'
+            scannedNonFileBytes += tail.length
+            if (scanNonFileSegment(tail, true)) return true
           }
           return false
         }
@@ -676,38 +759,38 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
         buffer = buffer.slice(sepIdx + sepLen)
         textOverlap = ''
         state = isMultipartFilePart(headerBlock) ? 'file-body' : 'text-body'
+        if (buffer.length === 0 && !finalChunk) return false
         continue
       }
 
-      // In 'text-body' or 'file-body': locate next boundary delimiter
-      const nextBoundaryIdx = buffer.indexOf(delimiter)
-      if (nextBoundaryIdx !== -1) {
+      // In 'text-body' or 'file-body': locate next line-anchored boundary delimiter
+      const match = findMultipartBoundary(buffer, delimiter, false, finalChunk)
+      if (match === 'need-more') return false
+      if (match !== null) {
         if (state === 'text-body') {
-          let partChunk = buffer.slice(0, nextBoundaryIdx)
+          let partChunk = buffer.slice(0, match.index)
           if (partChunk.endsWith('\r\n')) partChunk = partChunk.slice(0, -2)
           else if (partChunk.endsWith('\n')) partChunk = partChunk.slice(0, -1)
           scannedNonFileBytes += partChunk.length
           if (scanNonFileSegment(partChunk, true)) return true
         }
-        buffer = buffer.slice(nextBoundaryIdx + delimiter.length)
+        buffer = buffer.slice(match.endIndex)
         textOverlap = ''
-        if (buffer.startsWith('--')) {
-          state = 'done'
-          return false
-        }
-        if (buffer.startsWith('\r\n')) buffer = buffer.slice(2)
-        else if (buffer.startsWith('\n')) buffer = buffer.slice(1)
-        state = 'headers'
+        state = match.isClosing ? 'epilogue' : 'headers'
+        if (buffer.length === 0 && !finalChunk) return false
         continue
       }
 
       // No boundary yet in current buffer
-      const keepLen = finalChunk ? 0 : delimiter.length + 4
+      const keepLen = finalChunk ? 0 : delimiter.length + 6
       if (buffer.length <= keepLen) {
-        if (finalChunk && state === 'text-body') {
-          if (scanNonFileSegment(buffer, true)) return true
+        if (finalChunk) {
+          const tail = buffer
           buffer = ''
-          state = 'done'
+          if (state === 'text-body') {
+            scannedNonFileBytes += tail.length
+            if (scanNonFileSegment(tail, true)) return true
+          }
         }
         return false
       }
@@ -717,16 +800,13 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
         scannedNonFileBytes += safeSegment.length
         if (scanNonFileSegment(safeSegment, finalChunk)) return true
       }
-      if (finalChunk) {
-        state = 'done'
-      }
       return false
     }
     return false
   }
 
   try {
-    while (scannedBytes < MAX_MULTIPART_STREAM_BYTES && !isDone()) {
+    while (scannedBytes < MAX_MULTIPART_STREAM_BYTES) {
       const { value, done } = await reader.read()
       if (done) break
       if (!value || value.byteLength === 0) continue
@@ -740,8 +820,7 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
         return true
       }
       // If a huge non-file stream (e.g. spoofed JSON padded past 16 MiB) exceeds MAX_SCAN_BYTES
-      // without encountering a valid multipart file part, keep draining only if inside a file part;
-      // otherwise we already scanned >16 MiB of non-file text and fail-safe cap protects CPU.
+      // without encountering a valid multipart file part, fail-safe cap protects CPU.
       if (!isInFileBody() && scannedNonFileBytes >= MAX_SCAN_BYTES) {
         break
       }
