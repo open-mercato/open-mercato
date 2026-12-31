@@ -54,6 +54,36 @@ export interface ApiKeyPrincipalService {
   resolveAssignedRoleIds(apiKeyId: string, scope: PrincipalScope): Promise<string[]>
 }
 
+<<<<<<< HEAD
+=======
+export type IssueOneTimeApiKeyInput = {
+  name: string
+  description?: string | null
+  tenantId: string
+  organizationId: string | null
+  roles: readonly string[]
+  expiresAt?: Date | null
+  /**
+   * Optional acting user whose effective ACL (including any personal UserAcl
+   * override for features and organizations) caps the issued key at request
+   * time without classifying the key as session-bound.
+   */
+  actingUserId?: string | null
+}
+
+/**
+ * Public, request-scoped server capability owned by the API Keys module for
+ * issuing a short-lived one-time API key on an isolated EntityManager around
+ * an async callback and cleaning it up on completion, failure, or abort.
+ */
+export interface ApiKeyOneTimeIssuer {
+  withOneTimeApiKey<T>(
+    input: IssueOneTimeApiKeyInput,
+    callback: (secret: string) => Promise<T>,
+  ): Promise<T>
+}
+
+>>>>>>> c375c4190d (fix(workflows): enforce personal ACL restrictions on CALL_API one-time keys (#13909) (#14250))
 export type OrganizationScope = {
   selectedId: string | null
   filterIds: string[] | null
