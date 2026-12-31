@@ -11,6 +11,7 @@ import PaymentStartEmail from '../emails/PaymentStartEmail'
 import PaymentSuccessEmail from '../emails/PaymentSuccessEmail'
 import PaymentErrorEmail from '../emails/PaymentErrorEmail'
 import { consumeStartEmailBudget } from '../lib/startEmailBudget'
+import { consumeErrorEmailBudget } from '../lib/errorEmailBudget'
 
 export const CHECKOUT_EMAIL_QUEUE = 'checkout-email'
 
@@ -255,6 +256,12 @@ export default async function handle(job: QueuedJob<CheckoutEmailJob>, ctx: Hand
     })
   } else if (payload.type === 'error') {
     if (link?.sendErrorEmail === false) return
+    if (!await consumeErrorEmailBudget(ctx, {
+      email,
+      linkId: transaction.linkId,
+      tenantId: payload.tenantId,
+      organizationId: payload.organizationId,
+    })) return
     const { subject, bodyHtml } = await resolveEmailContent(
       link?.errorEmailSubject,
       link?.errorEmailBody,
