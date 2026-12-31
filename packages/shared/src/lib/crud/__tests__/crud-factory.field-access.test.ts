@@ -560,6 +560,56 @@ describe('CRUD factory field access', () => {
     expect(maskCallsOnSalary).toBe(2)
   })
 
+  test.each([
+    ['object', (value: string) => ({ margin: value })],
+    ['entry list', (value: string) => [{ key: 'margin', value }]],
+  ])('exportScope=full masks custom-field containers once, and again after afterList overwrites them (%s)', async (_name, container) => {
+    const maskOnce = (row: Record<string, unknown>) => {
+      const levels = (row[RECORD_ACCESS_META_KEY] as { fields?: Record<string, string> } | undefined)?.fields ?? {}
+      const mask = (value: unknown) => (levels.cf_margin === 'masked' ? value : `MASK(${String(value)})`)
+      const next: Record<string, unknown> = { ...row, [RECORD_ACCESS_META_KEY]: { fields: { cf_margin: 'masked' } } }
+      if ('cf_margin' in row) next.cf_margin = mask(row.cf_margin)
+      for (const key of ['customValues', 'customFields']) {
+        const value = row[key]
+        if (Array.isArray(value)) next[key] = value.map((entry) => ({ ...entry, value: mask(entry.value) }))
+        else if (value && typeof value === 'object') next[key] = { margin: mask((value as { margin: unknown }).margin) }
+      }
+      return next
+    }
+    const activeFixture = createRecordAccessFixture({ fieldLevels: { [ENTITY]: { cf_margin: 'masked' } } })
+    fixture = { ...activeFixture, fieldHook: { ...activeFixture.fieldHook, projectRows: async (_entityId, _subject, rows) => rows.map((row) => maskOnce(row) as typeof row) } }
+    fieldHookRegistered = true
+    const exportRows = async (afterList?: (items: Array<Record<string, unknown>>) => void) => {
+      const route = makeCrudRoute({
+        metadata: { GET: { requireAuth: true, requireFeatures: ['example.todos.view'] } },
+        orm: { entity: Todo, idField: 'id', orgField: 'organizationId', tenantField: 'tenantId', softDeleteField: 'deletedAt' },
+        indexer: { entityType: ENTITY },
+        list: {
+          schema: querySchema,
+          entityId: ENTITY,
+          fields: ['id', 'title', 'organization_id', 'tenant_id'],
+          buildFilters,
+        },
+        ...(afterList ? { hooks: { afterList: async (payload: { items: unknown[] }) => afterList(payload.items as Array<Record<string, unknown>>) } } : {}),
+      })
+      queryEngine.query.mockImplementationOnce(async () => ({
+        items: [{ id: 'todo-1', customFields: container('0.31') }] as never[], total: 1, page: 1, pageSize: 50,
+      }))
+      const response = await route.GET(new Request('http://x/api/example/todos?format=json&exportScope=full'))
+      expect(response.status).toBe(200)
+      return response.text()
+    }
+
+    const untouched = await exportRows()
+    expect(untouched).toContain('MASK(0.31)')
+    expect(untouched).not.toContain('MASK(MASK(')
+    const overwritten = await exportRows((items) => {
+      for (const item of items) item.customFields = container('0.77')
+    })
+    expect(overwritten).toContain('MASK(0.77)')
+    expect(overwritten.replaceAll('MASK(0.77)', '')).not.toContain('0.77')
+  })
+
   test('cache-hit GET runs validateQuery including tiebreakSortField', async () => {
     const cacheEnabledSpy = jest.spyOn(crudCache, 'isCrudCacheEnabled').mockReturnValue(true)
     const store = new Map<string, unknown>()

@@ -171,6 +171,9 @@ export function projectSiblingPayload(
   const record = recordKey ? body[recordKey] as Record<string, unknown> : null
   const organizationId = readOrganizationId(record) ?? readOrganizationId(body)
   const cellFor = (policy: FieldPolicyRules, organizationId: string | null) => access.policyCell(policy, organizationId)
+  if (isFlatRecordPayload(body, recordId)) {
+    return projectFieldRow(body, access.governed, cellFor, { organizationId, derived: access.derived })
+  }
   const changes: Record<string, unknown> = {}
   const customLevels: Record<string, FieldAccessLevel> = {}
   const governsCustomFields = [...access.governed.keys()].some((field) => field.startsWith('cf:') || field.startsWith('cf_'))
@@ -218,18 +221,15 @@ export function projectSiblingPayload(
     changes[containerKey] = projectedContainer
   }
 
-  const flatRecord = isFlatRecordPayload(body, recordId)
-  if ((record && recordKey) || flatRecord) {
-    const source = record ?? body
-    const projected = projectFieldRow(source, access.governed, cellFor, { organizationId, derived: access.derived })
+  if (record && recordKey) {
+    const projected = projectFieldRow(record, access.governed, cellFor, { organizationId, derived: access.derived })
     if (Object.keys(customLevels).length > 0) {
       const meta = readAccessMeta(projected)
       const fields: Record<string, FieldAccessLevel> = { ...(meta.fields ?? {}) }
       for (const [key, level] of Object.entries(customLevels)) fields[key] = fields[key] ? stricterLevel(fields[key]!, level) : level
       projected[RECORD_ACCESS_META_KEY] = { ...meta, fields }
     }
-    if (recordKey) changes[recordKey] = projected
-    else return { ...projected, ...changes }
+    changes[recordKey] = projected
   }
   return changes
 }

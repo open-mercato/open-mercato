@@ -597,6 +597,28 @@ type ExportMaskedSnapshot = {
   length: number
 }
 
+function readMaskableValue(record: Record<string, unknown>, key: string): { present: boolean; value: unknown } {
+  if (!key.startsWith('cf:') && !key.startsWith('cf_')) {
+    return { present: Object.prototype.hasOwnProperty.call(record, key), value: record[key] }
+  }
+  const bareKey = key.slice(3)
+  const locations: Array<[string, unknown]> = []
+  for (const prefixedKey of [`cf_${bareKey}`, `cf:${bareKey}`]) {
+    if (Object.prototype.hasOwnProperty.call(record, prefixedKey)) locations.push([prefixedKey, record[prefixedKey]])
+  }
+  for (const containerKey of ['customValues', 'customFields']) {
+    const container = record[containerKey]
+    if (!container || typeof container !== 'object') continue
+    const entries: Array<[unknown, unknown]> = Array.isArray(container)
+      ? container.map((entry) => [entry?.key, entry?.value])
+      : Object.entries(container)
+    for (const [entryKey, value] of entries) {
+      if (typeof entryKey === 'string' && entryKey.trim() === bareKey) locations.push([containerKey, value])
+    }
+  }
+  return { present: locations.length > 0, value: locations }
+}
+
 function readMaskedSnapshotForRow(row: unknown): Map<string, unknown> {
   const masked = new Map<string, unknown>()
   if (!row || typeof row !== 'object' || Array.isArray(row)) return masked
@@ -607,9 +629,8 @@ function readMaskedSnapshotForRow(row: unknown): Map<string, unknown> {
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) return masked
   for (const [key, level] of Object.entries(fields as Record<string, unknown>)) {
     if (level !== 'masked') continue
-    if (Object.prototype.hasOwnProperty.call(record, key)) {
-      masked.set(key, record[key])
-    }
+    const current = readMaskableValue(record, key)
+    if (current.present) masked.set(key, current.value)
   }
   return masked
 }
@@ -656,9 +677,10 @@ function pruneUnmatchedMaskedAccessMeta<T>(
     const nextFields: Record<string, unknown> = {}
     for (const [key, level] of Object.entries(fields as Record<string, unknown>)) {
       if (level === 'masked') {
+        const current = readMaskableValue(record, key)
         const hadSameValue = priorMasked?.has(key) === true
-          && Object.prototype.hasOwnProperty.call(record, key)
-          && valuesMatchForMaskCarryover(record[key], priorMasked.get(key))
+          && current.present
+          && valuesMatchForMaskCarryover(current.value, priorMasked.get(key))
         if (!hadSameValue) {
           changed = true
           continue

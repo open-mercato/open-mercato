@@ -378,3 +378,20 @@ describe('action log fieldName filter guard', () => {
     await expect(createActionLogFilterFieldBefore(inert.deps)(request('http://localhost/api/audit_logs/audit-logs/actions'), context())).resolves.toEqual({ ok: true })
   })
 })
+
+describe('flat detail body already projected by the CRUD route', () => {
+  test.each([
+    ['object', { margin: '1234567890' }, (value: string) => ({ margin: value })],
+    ['entry list', [{ key: 'margin', value: '1234567890' }], (value: string) => [{ key: 'margin', value }]],
+  ])('does not mask custom-field containers twice (%s)', async (_name, customFields, expected) => {
+    const { deps } = setup([policy('cf:margin', { maskRule: { kind: 'keep_last', count: 4 } })])
+    const after = createDeclaredRouteFieldAfter(deps)
+    const url = `http://localhost/api/customers/deals/${DEAL_ID}`
+    const first = await after(request(url), response({ id: DEAL_ID, organizationId: NORTH, cf_margin: '1234567890', customFields }), context())
+    const once = first.replace as Record<string, unknown>
+    expect(once.customFields).toEqual(expected(String(once.cf_margin)))
+    expect(String(once.cf_margin)).toMatch(/[^0-9]7890$/)
+    const second = await after(request(url), response(once), context())
+    expect({ ...once, ...second.replace }).toEqual(once)
+  })
+})
