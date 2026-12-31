@@ -71,6 +71,7 @@ async function assertReportingCapsTenantWideAccess(ctx: CommandRuntimeContext, t
 
 const updateReportingCapsCommand: CommandHandler<AccessScopeReportingCapsUpdateInput, ReportingCapsUpdateResult> = {
   id: 'access_scopes.reporting_caps.update',
+  replayAuthorization: { features: HIERARCHY_MANAGE_FEATURES, tenantWide: true },
   async prepare(_rawInput, ctx) {
     const before = await loadSnapshot(ctx)
     return before ? { before } : {}

@@ -184,6 +184,7 @@ async function assertDimensionsTenantWideAccess(ctx: CommandRuntimeContext, tena
 
 const createDimensionCommand: CommandHandler<AccessScopeDimensionCreateInput, { id: string; updatedAt: string }> = {
   id: 'access_scopes.dimensions.create',
+  replayAuthorization: { features: DIMENSIONS_MANAGE_FEATURES, tenantWide: true },
   async execute(rawInput, ctx) {
     const input = accessScopeDimensionCreateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
@@ -230,6 +231,7 @@ const createDimensionCommand: CommandHandler<AccessScopeDimensionCreateInput, { 
 
 const updateDimensionCommand: CommandHandler<AccessScopeDimensionUpdateInput, { id: string; updatedAt: string }> = {
   id: 'access_scopes.dimensions.update',
+  replayAuthorization: { features: DIMENSIONS_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const input = accessScopeDimensionUpdateSchema.parse(rawInput)
     const before = await loadSnapshotById(ctx, input.id)
@@ -288,6 +290,7 @@ const updateDimensionCommand: CommandHandler<AccessScopeDimensionUpdateInput, { 
 
 const deleteDimensionCommand: CommandHandler<DimensionDeleteInput, { id: string }> = {
   id: 'access_scopes.dimensions.delete',
+  replayAuthorization: { features: DIMENSIONS_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const id = typeof rawInput?.id === 'string' ? rawInput.id : null
     const before = id ? await loadSnapshotById(ctx, id) : null

@@ -152,6 +152,7 @@ maybe('access scopes on PostgreSQL', () => {
     registerCommand({
       id: commandId,
       atomicReplay: true,
+      replayAuthorization: { custom: true },
       authorizeReplay: async () => { failWhen('authorize') },
       execute: async () => undefined,
       undo,

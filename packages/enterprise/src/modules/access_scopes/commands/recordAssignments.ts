@@ -252,9 +252,10 @@ async function loadAssignmentById(em: EntityManager, tenantId: string, id: strin
   return findOneWithDecryption(em, AccessScopeRecordAssignment, { id, tenantId }, undefined, { tenantId, organizationId: null })
 }
 
-export function createRecordAssignmentCommands(environmentFactory: RecordAssignmentEnvironmentFactory = defaultEnvironmentFactory) {
-  const assign: CommandHandler<AccessScopeRecordAssignmentCreateInput, RecordAssignmentChangeResult> = {
+function buildCreateRecordAssignmentCommand(environmentFactory: RecordAssignmentEnvironmentFactory): CommandHandler<AccessScopeRecordAssignmentCreateInput, RecordAssignmentChangeResult> {
+  return {
     id: 'access_scopes.record_assignments.create',
+    replayAuthorization: { custom: true },
     async execute(rawInput, ctx) {
       const input = accessScopeRecordAssignmentCreateSchema.parse(rawInput)
       const tenantId = await requireTenantId(ctx)
@@ -468,9 +469,12 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
       await undoAssignmentChange(ctx, payload)
     },
   }
+}
 
-  const revoke: CommandHandler<AccessScopeRecordAssignmentDeleteInput, RecordAssignmentChangeResult> = {
+function buildDeleteRecordAssignmentCommand(environmentFactory: RecordAssignmentEnvironmentFactory): CommandHandler<AccessScopeRecordAssignmentDeleteInput, RecordAssignmentChangeResult> {
+  return {
     id: 'access_scopes.record_assignments.delete',
+    replayAuthorization: { custom: true },
     async prepare(rawInput, ctx) {
       const input = accessScopeRecordAssignmentDeleteSchema.parse(rawInput)
       const tenantId = commandTenantId(ctx)
@@ -583,8 +587,13 @@ export function createRecordAssignmentCommands(environmentFactory: RecordAssignm
       await undoAssignmentChange(ctx, payload)
     },
   }
+}
 
-  return { assign, revoke }
+export function createRecordAssignmentCommands(environmentFactory: RecordAssignmentEnvironmentFactory = defaultEnvironmentFactory) {
+  return {
+    assign: buildCreateRecordAssignmentCommand(environmentFactory),
+    revoke: buildDeleteRecordAssignmentCommand(environmentFactory),
+  }
 }
 
 async function hasOtherLiveOwner(em: EntityManager, tenantId: string, row: AccessScopeRecordAssignment): Promise<boolean> {
@@ -663,7 +672,8 @@ async function undoAssignmentChange(ctx: CommandRuntimeContext, payload: RecordA
   await announceRestoredShares(ctx.container, tenantId, restoredShares)
 }
 
-const { assign: createRecordAssignmentCommand, revoke: deleteRecordAssignmentCommand } = createRecordAssignmentCommands()
+const createRecordAssignmentCommand = buildCreateRecordAssignmentCommand(defaultEnvironmentFactory)
+const deleteRecordAssignmentCommand = buildDeleteRecordAssignmentCommand(defaultEnvironmentFactory)
 
 registerCommand(createRecordAssignmentCommand)
 registerCommand(deleteRecordAssignmentCommand)

@@ -166,6 +166,7 @@ export type VisibilityPolicyUpdateResult = { id: string; entityId: string; updat
 
 const updateVisibilityPolicyCommand: CommandHandler<AccessScopeVisibilityPolicyUpdateInput, VisibilityPolicyUpdateResult> = {
   id: 'access_scopes.visibility_policies.update',
+  replayAuthorization: { features: VISIBILITY_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const input = accessScopeVisibilityPolicyUpdateSchema.parse(rawInput)
     const before = await loadSnapshot(ctx, input.entityId)

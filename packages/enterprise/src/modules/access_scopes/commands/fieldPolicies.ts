@@ -276,6 +276,7 @@ async function undoFieldPolicy(ctx: CommandRuntimeContext, payload: FieldPolicyU
 
 const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput, FieldPolicyUpdateResult> = {
   id: 'access_scopes.field_policies.update',
+  replayAuthorization: { features: FIELD_POLICIES_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const input = accessScopeFieldPolicyUpdateSchema.parse(rawInput)
     const before = await loadSnapshot(ctx, input.entityId, input.field)
@@ -353,6 +354,7 @@ const updateFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyUpdateInput
 
 const deleteFieldPolicyCommand: CommandHandler<AccessScopeFieldPolicyDeleteInput, FieldPolicyDeleteResult> = {
   id: 'access_scopes.field_policies.delete',
+  replayAuthorization: { features: FIELD_POLICIES_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const input = accessScopeFieldPolicyDeleteSchema.parse(rawInput)
     const before = await loadSnapshot(ctx, input.entityId, input.field)

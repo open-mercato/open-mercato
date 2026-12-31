@@ -21,12 +21,12 @@ const SOURCE_IGNORE = [
 
 const COVERAGE_CEILING = 0
 const ACL_CEILING = 0
-const CUSTOM_POLICY_CEILING = 6
+const CUSTOM_POLICY_CEILING = 8
 const CORE_PARITY_ALLOWLIST_CEILING = 14
 const NON_CORE_PARITY_ALLOWLIST_CEILING = 0
 const MULTI_ROUTE_OR_CEILING = 25
 const ROUTELESS_COMMAND_CEILING = 10
-const UNRESOLVED_API_COMMAND_BUS_DISPATCH_CEILING = 13
+const UNRESOLVED_API_COMMAND_BUS_DISPATCH_CEILING = 17
 
 type FeatureGroups = readonly (readonly string[])[]
 
@@ -117,6 +117,8 @@ const STRICT_DELETE_CREATE_COMMANDS = new Set([
  * replayAuthorization. Every entry MUST declare an `authorizeReplay` hook.
  */
 const CUSTOM_POLICY_ALLOWLIST: ReadonlyArray<[string, { reason: string }]> = [
+  ['access_scopes.record_assignments.create', { reason: 'Dynamic-auth record assignment; the required features come from the record type binding and authorizeReplay enforces them on the record' }],
+  ['access_scopes.record_assignments.delete', { reason: 'Dynamic-auth record assignment; the required features come from the record type binding and authorizeReplay enforces them on the record' }],
   ['auth.users.update', { reason: 'Supports both self-profile updates and admin auth.users.edit; authorizeReplay enforces target-aware access' }],
   ['planner.availability.create', { reason: 'Dynamic-auth availability write; authorizeReplay enforces assertAvailabilityWriteAccess' }],
   ['planner.availability.date-specific.replace', { reason: 'Dynamic-auth date-specific availability write; authorizeReplay enforces assertAvailabilityWriteAccess' }],
@@ -204,6 +206,30 @@ const UNRESOLVED_API_COMMAND_BUS_DISPATCH_ALLOWLIST: ReadonlyArray<[string, { re
     'packages/documents/src/modules/documents/api/[id]/watch/route.ts',
     {
       reason: 'Shared helper runWatchToggle dispatches non-undoable documents.watch.{create,delete} via commandId parameter',
+    },
+  ],
+  [
+    'packages/enterprise/src/modules/access_scopes/api/field-policies/route.ts',
+    {
+      reason: 'Shared helper dispatches access_scopes.field_policies.{update,delete} via commandId parameter; every command is parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/enterprise/src/modules/access_scopes/api/record-assignments/route.ts',
+    {
+      reason: 'Shared helper dispatches access_scopes.record_assignments.{create,delete} via commandId parameter; every command is parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/enterprise/src/modules/access_scopes/api/record-shares/route.ts',
+    {
+      reason: 'Shared helper dispatches access_scopes.record_shares.{create,update,delete} via commandId parameter; every command is parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
+    },
+  ],
+  [
+    'packages/enterprise/src/modules/access_scopes/api/reporting-lines/route.ts',
+    {
+      reason: 'Shared helper dispatches access_scopes.reporting_lines.{set,clear} via commandId parameter; every command is parity-checked in CUSTOM_ROUTE_SOURCE_INVENTORY',
     },
   ],
   [
@@ -497,6 +523,40 @@ const ROUTELESS_COMMAND_INVENTORY: Record<string, RoutelessExpectation> = {
 }
 
 const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]> = {
+  'access_scopes.field_policies.delete': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/field-policies/route.ts', method: 'DELETE', kind: 'route' },
+  ],
+  'access_scopes.field_policies.update': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/field-policies/route.ts', method: 'PUT', kind: 'route' },
+  ],
+  'access_scopes.record_assignments.create': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/record-assignments/route.ts', method: 'POST', kind: 'dynamic-route' },
+  ],
+  'access_scopes.record_assignments.delete': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/record-assignments/route.ts', method: 'DELETE', kind: 'dynamic-route' },
+  ],
+  'access_scopes.record_shares.create': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/record-shares/route.ts', method: 'POST', kind: 'route' },
+  ],
+  'access_scopes.record_shares.delete': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/record-shares/route.ts', method: 'DELETE', kind: 'route' },
+  ],
+  'access_scopes.record_shares.update': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/record-shares/route.ts', method: 'PUT', kind: 'route' },
+  ],
+  'access_scopes.reporting_caps.update': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/reporting-caps/route.ts', method: 'PUT', kind: 'route' },
+  ],
+  'access_scopes.reporting_lines.clear': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/reporting-lines/route.ts', method: 'DELETE', kind: 'route' },
+  ],
+  'access_scopes.reporting_lines.set': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/reporting-lines/route.ts', method: 'POST', kind: 'route' },
+    { path: 'packages/enterprise/src/modules/access_scopes/api/reporting-lines/route.ts', method: 'PUT', kind: 'route' },
+  ],
+  'access_scopes.visibility_policies.update': [
+    { path: 'packages/enterprise/src/modules/access_scopes/api/visibility-policies/route.ts', method: 'PUT', kind: 'route' },
+  ],
   'agent_orchestrator.agent_definition.archive': [
     { path: 'packages/enterprise/src/modules/agent_orchestrator/api/agent-definitions/[agentId]/archive/route.ts', method: 'POST', kind: 'route' },
   ],

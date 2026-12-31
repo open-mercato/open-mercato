@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import type { CommandHandler, CommandReplayScopeResolver, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -395,6 +395,18 @@ function buildGrantLog(
   }
 }
 
+const GRANTS_MANAGE_FEATURES = ['access_scopes.grants.manage', 'auth.users.edit'] as const
+
+/**
+ * Grant logs carry no company. An administrator limited to some companies may still replay their own change;
+ * `authorizeReplayOfLog` then checks it against their reach. Changes of others need tenant-wide access.
+ */
+const resolveGrantReplayScope: CommandReplayScopeResolver = ({ ctx, logEntry }) => ({
+  tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+  organizationId: null,
+  personalNullOrgSelfReplay: true,
+})
+
 async function authorizeReplayOfLog(
   ctx: CommandRuntimeContext,
   logEntry: CommandUndoLogEntry,
@@ -462,7 +474,7 @@ async function authorizeReplayOfLog(
   const rbacService = resolveAccessScopeRbac(ctx.container)
   const actorUserId = ctx.auth?.sub ?? null
   if (actorUserId && typeof rbacService.userHasAllFeatures === 'function') {
-    const canManage = await rbacService.userHasAllFeatures(actorUserId, ['access_scopes.grants.manage', 'auth.users.edit'], {
+    const canManage = await rbacService.userHasAllFeatures(actorUserId, [...GRANTS_MANAGE_FEATURES], {
       tenantId,
       organizationId: null,
     })
@@ -528,6 +540,7 @@ async function authorizeReplayOfLog(
 
 const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: string; updatedAt: string }> = {
   id: 'access_scopes.grants.create',
+  replayAuthorization: { features: GRANTS_MANAGE_FEATURES, resolveScope: resolveGrantReplayScope },
   async execute(rawInput, ctx) {
     const input = accessScopeGrantCreateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
@@ -623,6 +636,7 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
 
 const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: string; updatedAt: string }> = {
   id: 'access_scopes.grants.update',
+  replayAuthorization: { features: GRANTS_MANAGE_FEATURES, resolveScope: resolveGrantReplayScope },
   async prepare(rawInput, ctx) {
     const input = accessScopeGrantUpdateSchema.parse(rawInput)
     const tenantId = ctx.auth?.tenantId ?? null
@@ -707,6 +721,7 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
 
 const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
   id: 'access_scopes.grants.delete',
+  replayAuthorization: { features: GRANTS_MANAGE_FEATURES, resolveScope: resolveGrantReplayScope },
   async prepare(rawInput, ctx) {
     const tenantId = ctx.auth?.tenantId ?? null
     const id = typeof rawInput?.id === 'string' ? rawInput.id : null

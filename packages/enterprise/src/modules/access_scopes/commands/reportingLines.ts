@@ -362,6 +362,7 @@ async function undoReportingLine(
 
 const setReportingLineCommand: CommandHandler<AccessScopeReportingLineSetInput, ReportingLineChangeResult> = {
   id: 'access_scopes.reporting_lines.set',
+  replayAuthorization: { features: HIERARCHY_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const input = accessScopeReportingLineSetSchema.parse(rawInput)
     const before = await loadSnapshot(ctx, input.userId)
@@ -392,6 +393,7 @@ const setReportingLineCommand: CommandHandler<AccessScopeReportingLineSetInput, 
 
 const clearReportingLineCommand: CommandHandler<AccessScopeReportingLineClearInput, ReportingLineChangeResult> = {
   id: 'access_scopes.reporting_lines.clear',
+  replayAuthorization: { features: HIERARCHY_MANAGE_FEATURES, tenantWide: true },
   async prepare(rawInput, ctx) {
     const input = accessScopeReportingLineClearSchema.parse(rawInput)
     const before = await loadSnapshot(ctx, input.userId)
