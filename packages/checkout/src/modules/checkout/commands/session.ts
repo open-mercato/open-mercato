@@ -1,6 +1,6 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import {
@@ -9,19 +9,34 @@ import {
 } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import {
+  CheckoutLink,
   CheckoutSession,
   type CheckoutSessionChannel,
   type CheckoutSessionStatus,
   type CheckoutSessionStep,
 } from '../data/entities'
 import type { CheckoutSessionUpdateInput } from '../data/validators'
-import { assertCartCheckoutViewAvailable, canBuyerAccessCart, readCartCheckoutView } from '../lib/cartCheckoutView'
-import { assertCartReadyForCheckout } from '../lib/cartSessionConsistency'
+import {
+  assertCartCheckoutViewAvailable,
+  canBuyerAccessCart,
+  readCartCheckoutView,
+  type CartCheckoutView,
+} from '../lib/cartCheckoutView'
+import { assertCartReadyForCheckout, SALES_CHANNEL_UNRESOLVED_CODE } from '../lib/cartSessionConsistency'
+import { readCheckoutSessionToken } from '../lib/currentSessionRoute'
+import {
+  assertCheckoutLinkOpenable,
+  checkoutLinkNotFoundError,
+  loadCheckoutLinkCartTemplate,
+  probeCheckoutLinkCapacity,
+  resolveCheckoutLinkCartBuyer,
+  seedCartFromCheckoutLink,
+} from '../lib/payLinkCartSeed'
 import { emitAfterCommit, writeSessionEvent, type PendingCheckoutEvent } from '../lib/sessionEvents'
 import { assertValidCheckoutSessionTransition } from '../lib/session-status-machine'
 import type { StoredQuotedTotals, StoredShippingMethod } from '../lib/sessionView'
 import { CHECKOUT_SESSION_STEPS, validateStepMove } from '../lib/sessionSteps'
-import { generateCheckoutSessionToken } from '../lib/sessionToken'
+import { generateCheckoutSessionToken, hashCheckoutSessionToken } from '../lib/sessionToken'
 
 /** Optimistic-lock resource kind every mutating session command pairs with the session id (C20). */
 export const CHECKOUT_SESSION_RESOURCE_KIND = 'checkout.session'
@@ -31,6 +46,7 @@ export const DEFAULT_SESSION_OPEN_TTL_MS = 60 * 60 * 1000
 const LIVE_SESSION_STATUSES: CheckoutSessionStatus[] = ['open', 'awaiting_approval', 'submitting', 'awaiting_payment']
 const SUPERSEDABLE_STATUSES = new Set<CheckoutSessionStatus>(['open', 'awaiting_approval'])
 const CANCELLABLE_STATUSES = new Set<CheckoutSessionStatus>(['open', 'awaiting_approval'])
+const RESUMABLE_STATUSES = new Set<CheckoutSessionStatus>(['open', 'awaiting_approval'])
 const PROCEEDING_CART_STATUSES = new Set<string>(['active', 'abandoned', 'locked'])
 
 type SessionScope = { tenantId: string; organizationId: string }
@@ -154,13 +170,21 @@ export async function supersedeOpenSessionsForCart(
   return events
 }
 
-export type CheckoutSessionCreateCommandInput = {
-  source: 'cart'
-  cartId: string
-  tenantId: string
-  organizationId: string
-  request?: Request | null
-}
+export type CheckoutSessionCreateCommandInput =
+  | {
+      source: 'cart'
+      cartId: string
+      tenantId: string
+      organizationId: string
+      request?: Request | null
+    }
+  | {
+      source: 'link'
+      linkId: string
+      tenantId: string
+      organizationId: string
+      request?: Request | null
+    }
 
 export type CheckoutSessionCreateResult = {
   /** The plaintext session token, returned only here (C4). */
@@ -179,10 +203,26 @@ type ResolvedSessionCart = CartSessionScope & {
   locked: boolean
 }
 
+function toResolvedSessionCart(cartId: string, scope: SessionScope, view: CartCheckoutView): ResolvedSessionCart {
+  return {
+    ...scope,
+    cartId,
+    storeId: view.storeId,
+    channel: view.channel,
+    salesChannelId: view.salesChannelId,
+    currencyCode: view.currencyCode,
+    locale: view.locale,
+    customerId: view.customerId,
+    customerUserId: view.customerUserId,
+    locked: view.status === 'locked',
+  }
+}
+
 async function insertSessionSupersedingOpen(
   em: EntityManager,
   cart: ResolvedSessionCart,
   tokenHash: string,
+  linkId: string | null,
 ): Promise<{ session: CheckoutSession; events: PendingCheckoutEvent[] }> {
   const scope = { tenantId: cart.tenantId, organizationId: cart.organizationId }
   const existing = await findCartSessionsBlockingOrSupersedable(em, cart)
@@ -197,7 +237,7 @@ async function insertSessionSupersedingOpen(
     tokenHash,
     cartId: cart.cartId,
     storeId: cart.storeId,
-    linkId: null,
+    linkId,
     channel: cart.channel as CheckoutSessionChannel,
     status: 'open',
     step: 'contact',
@@ -225,7 +265,7 @@ async function insertSessionSupersedingOpen(
       cartId: session.cartId,
       channel: session.channel,
       storeId: session.storeId ?? null,
-      linkId: null,
+      linkId: session.linkId ?? null,
       customerId: session.customerId ?? null,
     },
   })
@@ -241,15 +281,83 @@ async function persistNewSession(
   em: EntityManager,
   cart: ResolvedSessionCart,
   tokenHash: string,
+  linkId: string | null,
 ): Promise<{ session: CheckoutSession; events: PendingCheckoutEvent[] }> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await em.fork().transactional((tx) => insertSessionSupersedingOpen(tx, cart, tokenHash))
+      return await em.fork().transactional((tx) => insertSessionSupersedingOpen(tx, cart, tokenHash, linkId))
     } catch (error) {
       if (!isUniqueViolation(error)) throw error
       if (attempt >= 1) throw submitInProgressError()
     }
   }
+}
+
+/**
+ * §4.3 step 1: the `X-Checkout-Session-Token` of a live, unexpired session of this link whose live
+ * cart passes the §9.0 binding gets that session back; anything else seeds a new cart.
+ */
+async function findResumableLinkSession(
+  container: CommandRuntimeContext['container'],
+  em: EntityManager,
+  link: CheckoutLink,
+  request: Request | null,
+): Promise<CheckoutSessionCreateResult | null> {
+  const token = request ? readCheckoutSessionToken(request) : null
+  if (!token) return null
+  const scope = { tenantId: link.tenantId, organizationId: link.organizationId }
+  const session = await findOneWithDecryption(
+    em,
+    CheckoutSession,
+    { tokenHash: hashCheckoutSessionToken(token), linkId: link.id, ...scope, deletedAt: null },
+    undefined,
+    scope,
+  )
+  if (!session || !RESUMABLE_STATUSES.has(session.status)) return null
+  if (!session.expiresAt || session.expiresAt.getTime() <= Date.now()) return null
+  const view = await readCartCheckoutView(container, { cartId: session.cartId, ...scope })
+  if (!view || !(await canBuyerAccessCart(view, scope, request))) return null
+  return { token, session }
+}
+
+/**
+ * Merchant-initiated create (§9.0, §4.3): a resumable session first, then the link checks, the
+ * template, the link's sales channel and the capacity probe before any cart exists.
+ */
+async function prepareLinkSessionCart(
+  ctx: CommandRuntimeContext,
+  input: Extract<CheckoutSessionCreateCommandInput, { source: 'link' }>,
+  request: Request | null,
+): Promise<{ resumed: CheckoutSessionCreateResult } | { cart: ResolvedSessionCart }> {
+  const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+  const em = (ctx.container.resolve('em') as EntityManager).fork()
+  const link = await findOneWithDecryption(em, CheckoutLink, { id: input.linkId, ...scope, deletedAt: null }, undefined, scope)
+  if (!link) throw checkoutLinkNotFoundError()
+
+  const resumed = await findResumableLinkSession(ctx.container, em, link, request)
+  if (resumed) return { resumed }
+
+  assertCheckoutLinkOpenable(link, request)
+  const lines = await loadCheckoutLinkCartTemplate(em, link)
+  if (!link.salesChannelId) {
+    throw new CrudHttpError(422, {
+      error: '[internal] the checkout link has no sales channel',
+      code: SALES_CHANNEL_UNRESOLVED_CODE,
+    })
+  }
+  probeCheckoutLinkCapacity(link)
+
+  const buyer = await resolveCheckoutLinkCartBuyer(link, request)
+  const { cartId } = await seedCartFromCheckoutLink({
+    container: ctx.container,
+    commandBus: ctx.container.resolve('commandBus') as CommandBus,
+    link,
+    lines,
+    ...buyer,
+  })
+  const view = await readCartCheckoutView(ctx.container, { cartId, ...scope })
+  if (!view) throw cartNotFoundError()
+  return { cart: toResolvedSessionCart(cartId, scope, view) }
 }
 
 const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, CheckoutSessionCreateResult> = {
@@ -260,6 +368,7 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
     const request = input.request ?? ctx.request ?? null
 
     let cart: ResolvedSessionCart
+    let linkId: string | null = null
     if (input.source === 'cart') {
       const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
       const view = await readCartCheckoutView(ctx.container, { cartId: input.cartId, ...scope })
@@ -268,20 +377,12 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
       if (!PROCEEDING_CART_STATUSES.has(view.status)) {
         throw new CrudHttpError(409, { error: '[internal] the cart is not active', code: 'cart_not_active' })
       }
-      cart = {
-        ...scope,
-        cartId: input.cartId,
-        storeId: view.storeId,
-        channel: view.channel,
-        salesChannelId: view.salesChannelId,
-        currencyCode: view.currencyCode,
-        locale: view.locale,
-        customerId: view.customerId,
-        customerUserId: view.customerUserId,
-        locked: view.status === 'locked',
-      }
+      cart = toResolvedSessionCart(input.cartId, scope, view)
     } else {
-      throw new CrudHttpError(404, { error: '[internal] checkout session source not found' })
+      const prepared = await prepareLinkSessionCart(ctx, input, request)
+      if ('resumed' in prepared) return prepared.resumed
+      cart = prepared.cart
+      linkId = input.linkId
     }
 
     await assertCartReadyForCheckout({
@@ -297,7 +398,7 @@ const createSessionCommand: CommandHandler<CheckoutSessionCreateCommandInput, Ch
     })
 
     const { token, tokenHash } = generateCheckoutSessionToken()
-    const { session, events } = await persistNewSession(ctx.container.resolve('em') as EntityManager, cart, tokenHash)
+    const { session, events } = await persistNewSession(ctx.container.resolve('em') as EntityManager, cart, tokenHash, linkId)
     await emitAfterCommit(events)
     return { token, session }
   },
