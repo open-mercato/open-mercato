@@ -408,6 +408,32 @@ describe('VariantPricesSection', () => {
     expect(jpyInput.placeholder).toBe('0')
     expect(setValue).not.toHaveBeenCalled()
   })
+
+  it('disables price inputs and tax override selector and shows read-only hint when readOnly is true', () => {
+    const setValue = jest.fn()
+    render(
+      <VariantPricesSection
+        values={createDefaultValues({
+          prices: {
+            'pk-1': { priceKindId: 'pk-1', amount: '123.45', currencyCode: 'EUR', displayMode: 'excluding-tax' },
+          },
+        })}
+        setValue={setValue}
+        priceKinds={createPriceKinds()}
+        taxRates={createTaxRates()}
+        readOnly
+      />,
+    )
+    expect(screen.getByText('You can view prices, but you do not have permission to change them.')).toBeInTheDocument()
+    const retailInput = screen.getByLabelText<HTMLInputElement>('Retail')
+    expect(retailInput.value).toBe('123.45')
+    expect(retailInput).toBeDisabled()
+    expect(retailInput).toHaveAttribute('readonly')
+    const taxTrigger = document.querySelector('[role="combobox"]')
+    expect(taxTrigger).toBeDisabled()
+    fireEvent.change(retailInput, { target: { value: '77' } })
+    expect(setValue).not.toHaveBeenCalled()
+  })
 })
 
 describe('VariantPricesSection Omnibus row', () => {

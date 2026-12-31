@@ -1165,6 +1165,7 @@
   "catalog.variants.form.pricesEmpty": "아직 구성된 가격 종류가 없습니다.",
   "catalog.variants.form.pricesHint": "가격 종류별로 정가를 입력하세요.",
   "catalog.variants.form.pricesLabel": "가격",
+  "catalog.variants.form.pricesReadOnlyHint": "가격을 볼 수는 있지만 변경할 권한이 없습니다.",
   "catalog.variants.form.pricesTaxNone": "세금 재정의 없음",
   "catalog.variants.form.save": "변경 사항 저장",
   "catalog.variants.form.skuLabel": "SKU",

@@ -67,6 +67,7 @@ type VariantPricesSectionProps = {
   errors?: Record<string, string>
   showHeader?: boolean
   embedded?: boolean
+  readOnly?: boolean
 }
 
 type VariantMediaSectionProps = {
@@ -378,6 +379,7 @@ export function VariantPricesSection({
   errors = {},
   showHeader = true,
   embedded = false,
+  readOnly = false,
 }: VariantPricesSectionProps) {
   const t = useT()
   const priceFieldId = React.useId()
@@ -390,13 +392,14 @@ export function VariantPricesSection({
 
   const updatePrice = React.useCallback(
     (priceKindId: string, patch: Partial<VariantPriceDraft>) => {
+      if (readOnly) return
       const currentPrices = pricesRef.current ?? {}
       const prev = currentPrices[priceKindId] ?? { priceKindId, amount: '', displayMode: 'excluding-tax' }
       const nextPrices = { ...currentPrices, [priceKindId]: { ...prev, ...patch, priceKindId } }
       pricesRef.current = nextPrices
       flushSync(() => setValue('prices', nextPrices))
     },
-    [setValue],
+    [readOnly, setValue],
   )
 
   const containerClass = embedded ? 'space-y-4' : 'space-y-4 rounded-lg border p-4'
@@ -427,15 +430,21 @@ export function VariantPricesSection({
           <div>
             <h3 className="text-sm font-semibold">{t('catalog.variants.form.pricesLabel', 'Prices')}</h3>
             <p className="text-xs text-muted-foreground">
-              {t('catalog.variants.form.pricesHint', 'Populate list prices per price kind.')}
+              {readOnly
+                ? t(
+                    'catalog.variants.form.pricesReadOnlyHint',
+                    'You can view prices, but you do not have permission to change them.',
+                  )
+                : t('catalog.variants.form.pricesHint', 'Populate list prices per price kind.')}
             </p>
           </div>
           <div className="flex items-center gap-2">
             <Select
               key={taxRateSelectKey}
+              disabled={readOnly}
               value={values.taxRateId || undefined}
               onValueChange={(value) => {
-                if (value) setValue('taxRateId', value)
+                if (value && !readOnly) setValue('taxRateId', value)
               }}
             >
               <SelectTrigger>
@@ -457,9 +466,10 @@ export function VariantPricesSection({
         <div className="flex justify-end">
           <Select
             key={taxRateSelectKey}
+            disabled={readOnly}
             value={values.taxRateId || undefined}
             onValueChange={(value) => {
-              if (value) setValue('taxRateId', value)
+              if (value && !readOnly) setValue('taxRateId', value)
             }}
           >
             <SelectTrigger>
@@ -500,6 +510,8 @@ export function VariantPricesSection({
                   className="mt-3"
                   amount={draft?.amount ?? ''}
                   currencyCode={draft?.currencyCode || kind.currencyCode}
+                  disabled={readOnly}
+                  readOnly={readOnly}
                   aria-invalid={priceError ? true : undefined}
                   aria-describedby={priceError ? `${inputId}-error` : undefined}
                   onAmountChange={(amount) => updatePrice(kind.id, { amount })}

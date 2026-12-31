@@ -15,6 +15,7 @@ import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { ErrorMessage, RecordNotFoundState } from '@open-mercato/ui/backend/detail'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { extractCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields-client'
 import { E } from '#generated/entities.ids.generated'
 import { SendObjectMessageDialog } from '@open-mercato/ui/backend/messages'
@@ -116,6 +117,10 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   const productId = params?.productId ? String(params.productId) : null
   const variantId = params?.variantId ? String(params.variantId) : null
   const isCreateSentinel = variantId === 'create'
+  const scopeVersion = useOrganizationScopeVersion()
+  const [pricingPermissionsLoaded, setPricingPermissionsLoaded] = React.useState(false)
+  const [canViewPrices, setCanViewPrices] = React.useState(false)
+  const [canManagePrices, setCanManagePrices] = React.useState(false)
   const [priceKinds, setPriceKinds] = React.useState<PriceKindSummary[]>([])
   const [priceKindsLoaded, setPriceKindsLoaded] = React.useState(false)
   const [taxRates, setTaxRates] = React.useState<TaxRateSummary[]>([])
@@ -162,6 +167,58 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   )
 
   React.useEffect(() => {
+    if (isCreateSentinel) return
+    let cancelled = false
+    setPricingPermissionsLoaded(false)
+    setPriceKindsLoaded(false)
+    setCanViewPrices(false)
+    setCanManagePrices(false)
+    async function checkPricingPermissions() {
+      try {
+        const payload = await readApiResultOrThrow<{ ok?: boolean; granted?: unknown }>(
+          '/api/auth/feature-check',
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              features: ['catalog.pricing.view', 'catalog.pricing.manage'],
+            }),
+          },
+          { allowNullResult: true },
+        )
+        if (cancelled) return
+        const sourceGranted = Array.isArray(payload?.granted) ? payload.granted : []
+        const granted = sourceGranted.filter(
+          (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+        )
+        const hasManage = granted.includes('catalog.pricing.manage')
+        const hasView = granted.includes('catalog.pricing.view') || hasManage
+        setCanManagePrices(hasManage)
+        setCanViewPrices(hasView)
+      } catch (err) {
+        logger.error('catalog.variants.pricing_feature_check_failed', { err })
+        reportTelemetryError(err, { module: 'catalog', code: 'catalog.variants_pricing_feature_check_failed' })
+        if (!cancelled) {
+          setCanManagePrices(false)
+          setCanViewPrices(false)
+        }
+      } finally {
+        if (!cancelled) setPricingPermissionsLoaded(true)
+      }
+    }
+    void checkPricingPermissions()
+    return () => {
+      cancelled = true
+    }
+  }, [isCreateSentinel, scopeVersion])
+
+  React.useEffect(() => {
+    if (isCreateSentinel || !pricingPermissionsLoaded) return
+    if (!canViewPrices) {
+      setPriceKinds([])
+      setPriceKindsLoaded(true)
+      return
+    }
     let cancelled = false
     setPriceKindsLoaded(false)
     const loadPriceKinds = async () => {
@@ -191,7 +248,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     return () => {
       cancelled = true
     }
-  }, [t])
+  }, [canViewPrices, isCreateSentinel, pricingPermissionsLoaded, scopeVersion, t])
 
   React.useEffect(() => {
     if (!taxRatesPath) return
@@ -236,7 +293,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
   }, [fetchTaxRateById, initialValues?.taxRateId, productTaxRateId, taxRates])
 
   React.useEffect(() => {
-    if (!variantId || isCreateSentinel || !priceKindsLoaded) return
+    if (!variantId || isCreateSentinel || !pricingPermissionsLoaded || !priceKindsLoaded) return
     let cancelled = false
     async function load() {
       setLoading(true)
@@ -268,7 +325,9 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
         const metadata = typeof record.metadata === 'object' && record.metadata ? { ...(record.metadata as Record<string, unknown>) } : {}
         const [attachments, priceDrafts, productRes] = await Promise.all([
           fetchVariantAttachments(variantId!),
-          loadVariantPrices(variantId!, priceKinds),
+          canViewPrices
+            ? loadVariantPrices(variantId!, priceKinds)
+            : Promise.resolve<Record<string, VariantPriceDraft>>({}),
           resolvedProductId
             ? apiCall<ProductResponse>(
                 `/api/catalog/products?id=${encodeURIComponent(resolvedProductId)}&page=1&pageSize=1`,
@@ -283,8 +342,10 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             priceVersionMap[kindId] = draft.updatedAt ?? null
           }
         })
-        setExistingPriceIds(priceIdMap)
-        setExistingPriceVersions(priceVersionMap)
+        if (!cancelled) {
+          setExistingPriceIds(priceIdMap)
+          setExistingPriceVersions(priceVersionMap)
+        }
         const customDefaults = extractCustomFieldEntries(record)
         let loadedOptionDefinitions: OptionDefinition[] = []
         if (resolvedProductId) {
@@ -432,7 +493,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     }
     load()
     return () => { cancelled = true }
-  }, [variantId, isCreateSentinel, t, currentProductId, priceKinds, priceKindsLoaded])
+  }, [variantId, isCreateSentinel, t, currentProductId, canViewPrices, priceKinds, priceKindsLoaded, pricingPermissionsLoaded, scopeVersion])
 
   const groups = React.useMemo<CrudFormGroup[]>(() => {
     const list: CrudFormGroup[] = [
@@ -453,11 +514,19 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           <VariantMetadataSection values={values as VariantFormValues} setValue={setValue} showIntro={false} embedded />
         ),
       },
-      {
+    ]
+
+    if (canViewPrices) {
+      list.push({
         id: 'prices',
         column: 1,
         title: t('catalog.variants.form.pricesLabel', 'Prices'),
-        description: t('catalog.variants.form.pricesHint', 'Populate list prices per price kind.'),
+        description: canManagePrices
+          ? t('catalog.variants.form.pricesHint', 'Populate list prices per price kind.')
+          : t(
+              'catalog.variants.form.pricesReadOnlyHint',
+              'You can view prices, but you do not have permission to change them.',
+            ),
         component: ({ values, setValue, errors }) => (
           <VariantPricesSection
             values={values as VariantFormValues}
@@ -467,18 +536,20 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             errors={errors}
             showHeader={false}
             embedded
+            readOnly={!canManagePrices}
           />
         ),
-      },
-      {
-        id: 'media',
-        column: 1,
-        title: t('catalog.variants.form.media', 'Media'),
-        component: ({ values, setValue }) => (
-          <VariantMediaSection values={values as VariantFormValues} setValue={setValue} showLabel={false} />
-        ),
-      },
-    ]
+      })
+    }
+
+    list.push({
+      id: 'media',
+      column: 1,
+      title: t('catalog.variants.form.media', 'Media'),
+      component: ({ values, setValue }) => (
+        <VariantMediaSection values={values as VariantFormValues} setValue={setValue} showLabel={false} />
+      ),
+    })
 
     if (optionDefinitions.length) {
       list.push({
@@ -513,7 +584,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
     })
 
     return list
-  }, [optionDefinitions, priceKinds, t, taxRates])
+  }, [canManagePrices, canViewPrices, optionDefinitions, priceKinds, t, taxRates])
 
   // Publish page-load record context to the AppShell-owned `backend:record:current`
   // mount so the enterprise record_locks widget resolves `catalog.variant` + id
@@ -613,8 +684,12 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
                       (typeof initialValues?.sku === 'string' && initialValues.sku.trim().length
                         ? initialValues.sku
                         : '-'),
-                    [t('catalog.variants.form.pricesLabel')]:
-                      resolveVariantPriceLabel(initialValues?.prices) ?? '-',
+                    ...(canViewPrices
+                      ? {
+                          [t('catalog.variants.form.pricesLabel')]:
+                            resolveVariantPriceLabel(initialValues?.prices) ?? '-',
+                        }
+                      : {}),
                   },
                 },
               }}
@@ -626,7 +701,7 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
           entityId={E.catalog.catalog_product_variant}
           customFieldsetBindings={{ [E.catalog.catalog_product_variant]: { valueKey: 'customFieldsetCode' } }}
           initialValues={initialValues ?? undefined}
-          isLoading={loading || lookupLoading}
+          isLoading={loading || lookupLoading || !pricingPermissionsLoaded}
           loadingMessage={lookupLoading ? t('catalog.commercialLookups.loading') : t('catalog.variants.form.loading', 'Loading variant...')}
           submitLabel={t('catalog.variants.form.save', 'Save changes')}
           cancelHref={productVariantsHref}
@@ -644,10 +719,12 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
                 throw createCrudFormError(message, { sku: message })
               }
             }
-            const invalidPriceKinds = findInvalidVariantPriceKinds(priceKinds, values.prices)
-            if (invalidPriceKinds.length) {
-              const message = t('catalog.variants.form.errors.invalidPrice', 'Provide a valid non-negative price.')
-              throw createCrudFormError(message, { prices: message })
+            if (canManagePrices) {
+              const invalidPriceKinds = findInvalidVariantPriceKinds(priceKinds, values.prices)
+              if (invalidPriceKinds.length) {
+                const message = t('catalog.variants.form.errors.invalidPrice', 'Provide a valid non-negative price.')
+                throw createCrudFormError(message, { prices: message })
+              }
             }
             const resolveTaxRateValue = (taxRateId?: string | null) => {
               if (!taxRateId) return null
@@ -692,18 +769,20 @@ export default function EditVariantPage({ params }: { params?: { productId?: str
             if (Object.keys(customFields).length) payload.customFields = customFields
 
             await updateCrud('catalog/variants', payload)
-            await syncVariantPricesUpdate({
-              priceKinds,
-              priceDrafts: values.prices ?? {},
-              existingPriceIds,
-              existingPriceVersions,
-              productId: currentProductId,
-              variantId,
-              taxRates,
-              taxRateId: values.taxRateId,
-              productTaxRateId,
-              productTaxRate,
-            })
+            if (canManagePrices) {
+              await syncVariantPricesUpdate({
+                priceKinds,
+                priceDrafts: values.prices ?? {},
+                existingPriceIds,
+                existingPriceVersions,
+                productId: currentProductId,
+                variantId,
+                taxRates,
+                taxRateId: values.taxRateId,
+                productTaxRateId,
+                productTaxRate,
+              })
+            }
             flash(t('catalog.variants.form.updated', 'Variant updated.'), 'success')
             router.push(productVariantsHref)
           }}

@@ -132,4 +132,25 @@ describe("VariantPriceInput", () => {
     expect(input.value).toBe("12,");
     expect(onAmountChange.mock.calls).toEqual([["246,5"], ["12,"]]);
   });
+
+  it("ignores changes and applies disabled/readOnly attributes when non-editable", () => {
+    const onAmountChange = jest.fn();
+    render(
+      <VariantPriceInput
+        amount="99.50"
+        currencyCode="EUR"
+        locale="en"
+        disabled
+        readOnly
+        onAmountChange={onAmountChange}
+      />,
+    );
+    const input = screen.getByRole<HTMLInputElement>("textbox");
+    expect(input.value).toBe("99.50");
+    expect(input).toBeDisabled();
+    expect(input).toHaveAttribute("readonly");
+
+    fireEvent.input(input, { target: { value: "150.00" } });
+    expect(onAmountChange).not.toHaveBeenCalled();
+  });
 });

@@ -1165,6 +1165,7 @@
   "catalog.variants.form.pricesEmpty": "No price kinds configured yet.",
   "catalog.variants.form.pricesHint": "Populate list prices per price kind.",
   "catalog.variants.form.pricesLabel": "Prices",
+  "catalog.variants.form.pricesReadOnlyHint": "You can view prices, but you do not have permission to change them.",
   "catalog.variants.form.pricesTaxNone": "No tax override",
   "catalog.variants.form.save": "Save changes",
   "catalog.variants.form.skuLabel": "SKU",
