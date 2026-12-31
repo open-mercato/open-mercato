@@ -64,6 +64,8 @@ export async function GET(req: Request, ctx: RouteContext) {
     input: evalCase.input ?? null,
     expected: evalCase.expected ?? null,
     assertions: evalCase.assertions ?? null,
+    mocks: evalCase.mocks ?? null,
+    mock_count: evalCase.mockCount,
     approved_by_user_id: evalCase.approvedByUserId ?? null,
     created_at: evalCase.createdAt.toISOString(),
     updated_at: evalCase.updatedAt.toISOString(),
@@ -75,9 +77,9 @@ export const openApi: OpenApiRouteDoc = {
   summary: 'Get an eval case with its payload',
   methods: {
     GET: {
-      summary: 'Full eval case including the decrypted input and expected value',
+      summary: 'Full eval case including the decrypted input, expected value and tool mocks',
       description:
-        'The only endpoint that returns a case payload. `input` and `expected` are encrypted at rest and decrypted per record here; the list route projects metadata only and never exposes them. Returns `updatedAt` for optimistic locking. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
+        'The only endpoint that returns a case payload. `input`, `expected` and `mocks` are encrypted at rest and decrypted per record here; the list route projects metadata only and never exposes them. Returns `updatedAt` for optimistic locking. Cross-tenant ids return 404. Gated by agent_orchestrator.eval.manage.',
       responses: [{ status: 200, description: 'The eval case' }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },

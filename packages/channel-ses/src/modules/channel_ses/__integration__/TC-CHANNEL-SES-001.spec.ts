@@ -16,7 +16,7 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
-import { deleteGeneralEntityIfExists, expectId, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { deleteGeneralEntityIfExists, expectId, getTokenContext, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { createMinimalRoleUser, type ScopedActor } from '@open-mercato/core/helpers/integration/scopedActorFixtures'
 
 /**
@@ -51,6 +51,51 @@ function makeValidSesPayload(tag: string) {
   return {
     region: 'eu-west-1',
     fromAddress: `ses-${tag}-${randomUUID().slice(0, 8)}@example.test`,
+  }
+}
+
+async function createTenantWideRoleUser(
+  request: Parameters<typeof getAuthToken>[0],
+  input: { label: string; features: string[] },
+): Promise<{ token: string; cleanup: () => Promise<void> }> {
+  const superadminToken = await getAuthToken(request, 'superadmin')
+  const adminToken = await getAuthToken(request, 'admin')
+  const { tenantId, organizationId } = getTokenContext(adminToken)
+  const suffix = `${Date.now()}-${randomUUID().slice(0, 8)}`
+  const roleName = `qa-${input.label}-${suffix}`
+  const email = `${roleName}@acme.com`
+  const password = `QaPass!${suffix}`
+  let roleId: string | null = null
+  let userId: string | null = null
+
+  const cleanup = async () => {
+    const uid = userId
+    const rid = roleId
+    userId = null
+    roleId = null
+    await deleteUserIfExists(request, superadminToken, uid)
+    await deleteRoleIfExists(request, superadminToken, rid)
+  }
+
+  try {
+    roleId = await createRoleFixture(request, superadminToken, { name: roleName, tenantId })
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId,
+      features: input.features,
+      organizations: null,
+    })
+    userId = await createUserFixture(request, superadminToken, {
+      email,
+      password,
+      organizationId,
+      roles: [roleId],
+      name: `QA ${input.label}`,
+    })
+    const token = await getAuthToken(request, email, password)
+    return { token, cleanup }
+  } catch (error) {
+    await cleanup()
+    throw error
   }
 }
 
@@ -137,9 +182,9 @@ test.describe('TC-CHANNEL-SES-001: Amazon SES tenant scope and server identity g
     request,
   }) => {
     test.slow()
-    let tenantActor: ScopedActor | null = null
+    let tenantActor: { token: string; cleanup: () => Promise<void> } | null = null
     try {
-      tenantActor = await createMinimalRoleUser(request, {
+      tenantActor = await createTenantWideRoleUser(request, {
         label: 'ses-tenant-mgr',
         features: [
           'communication_channels.connect_user_channel',
@@ -203,9 +248,9 @@ test.describe('TC-CHANNEL-SES-001: Amazon SES tenant scope and server identity g
       request,
     }) => {
       test.slow()
-      let tenantActor: ScopedActor | null = null
+      let tenantActor: { token: string; cleanup: () => Promise<void> } | null = null
       try {
-        tenantActor = await createMinimalRoleUser(request, {
+        tenantActor = await createTenantWideRoleUser(request, {
           label: 'ses-flag-off',
           features: ['communication_channels.connect_tenant_channel'],
         })
@@ -277,7 +322,7 @@ test.describe('TC-CHANNEL-SES-001: Amazon SES tenant scope and server identity g
             'communication_channels.admin',
             'communication_channels.manage',
           ],
-          organizations: [organizationId],
+          organizations: null,
         })
         userId = await createUserFixture(request, ownerToken, {
           email,

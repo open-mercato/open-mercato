@@ -163,6 +163,19 @@ function resolveActorTenantScope(ctx: CommandRuntimeContext): string | null {
   return actorTenantId
 }
 
+async function translateUserNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('auth.users.errors.notFound', 'User not found')
+}
+
+async function assertUserTargetTenantInScope(actorTenantScope: string | null, targetTenantId: unknown): Promise<void> {
+  if (!actorTenantScope) return
+  const targetTenant = normalizeTenantId(targetTenantId) ?? null
+  if (!targetTenant || targetTenant !== actorTenantScope) {
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
+  }
+}
+
 function assertTargetTenantInScope(actorTenantScope: string | null, targetTenantId: unknown, notFoundError: string): void {
   if (!actorTenantScope) return
   const targetTenant = normalizeTenantId(targetTenantId) ?? null
@@ -239,8 +252,7 @@ async function assertCommandActorCanAccessCurrentUserScope(
     em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
   )
   if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
   }
   if (ctx.auth.sub === String(target.id)) return
 
@@ -816,8 +828,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const { parsed } = parseWithCustomFields(updateSchema, rawInput)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(em, User, { id: parsed.id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    assertTargetTenantInScope(resolveActorTenantScope(ctx), existing.tenantId, 'User not found')
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(resolveActorTenantScope(ctx), existing.tenantId)
     const roles = await loadUserRoleNames(em, parsed.id)
     const acls = await loadUserAclSnapshots(em, parsed.id)
     const custom = await loadUserCustomSnapshot(
@@ -833,10 +845,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const em = resolveCommandEm(ctx)
     const actorTenantScope = resolveActorTenantScope(ctx)
     const existing = await findOneWithDecryption(em, User, { id: parsed.id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    if (actorTenantScope && existing.tenantId && String(existing.tenantId) !== actorTenantScope) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(actorTenantScope, existing.tenantId)
 
     const rolesBefore = Array.isArray(parsed.roles)
       ? await loadUserRoleNames(em, parsed.id)
@@ -862,7 +872,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         {},
         { tenantId: null, organizationId: null },
       )
-      if (!currentUser) throw new CrudHttpError(404, { error: 'User not found' })
+      if (!currentUser) throw new CrudHttpError(404, { error: await translateUserNotFound() })
       const currentOrganizationId = currentUser.organizationId ? String(currentUser.organizationId) : null
       const currentTenantId = currentUser.tenantId ? String(currentUser.tenantId) : null
       destinationChanged = currentOrganizationId !== parsed.organizationId || currentTenantId !== tenantId
@@ -1031,7 +1041,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           if (isUniqueViolation(error)) await throwDuplicateEmailError()
           throw error
         }
-        if (!user) throw new CrudHttpError(404, { error: 'User not found' })
+        if (!user) throw new CrudHttpError(404, { error: await translateUserNotFound() })
 
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(Session, { user: parsed.id })
@@ -1341,10 +1351,8 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     const actorTenantScope = resolveActorTenantScope(ctx)
 
     const existing = await findOneWithDecryption(em, User, { id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    if (actorTenantScope && existing.tenantId && String(existing.tenantId) !== actorTenantScope) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(actorTenantScope, existing.tenantId)
 
     const deleteWhere: Record<string, unknown> = { id, deletedAt: null }
     if (actorTenantScope) deleteWhere.tenantId = actorTenantScope
@@ -1393,7 +1401,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           where: deleteWhere as FilterQuery<User>,
           soft: false,
         })
-        if (!removed) throw new CrudHttpError(404, { error: 'User not found' })
+        if (!removed) throw new CrudHttpError(404, { error: await translateUserNotFound() })
         user = removed
       },
     ], { transaction: true })

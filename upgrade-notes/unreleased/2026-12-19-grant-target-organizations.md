@@ -9,7 +9,7 @@ Staff administrators can grant a feature only where they hold it themselves. In 
 
 **Operators.** Administrators whose features differ between organizations can now receive HTTP 403.
 
-- A grant without an organization restriction requires the feature through an unrestricted role or override. A role with an empty organization list counts as unrestricted, because its features apply wherever the holder's other roles reach. This also covers editing or deleting users who hold such a role.
+- A grant without an organization restriction (`null` or `['__all__']`) requires the feature through an unrestricted role or override. (An explicitly empty organization list `[]` is deny-all across roles and user overrides; see the companion note on empty role organization lists.)
 - An API key is checked against the full reach of its roles, even when the key is bound to one organization. Use a role limited to that organization.
 - To resolve a refusal, give the administrator the feature in all affected organizations, including the one they work in, or let a broader administrator make the change.
 - Two unattended flows apply the rule to a stored administrator. SSO sign-in is refused when the administrator behind the configuration cannot grant the mapped roles or the user's current access. A `CALL_OPEN_MERCATO` rule fails when its author cannot grant the roles of the selected API-key profile. Review both before upgrading.

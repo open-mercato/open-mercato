@@ -69,7 +69,7 @@ The generated workflows follow the same rules zizmor enforces, and the generator
 | Option | Default | Purpose |
 | --- | --- | --- |
 | `--branches a,b` | detected default branch, plus `develop` if it exists | Branches the pipeline protects. |
-| `--node <version>` | `.nvmrc` / `.node-version`, else the `engines.node` major | Node.js version. |
+| `--node <version>` / `--node auto` | `.nvmrc` / `.node-version`, else the `engines.node` major, else `24` | Node.js version. Pass `--node auto` to clear a saved pin and restore automatic detection. |
 | `--runner <label>` | `ubuntu-latest` | `runs-on` label. Use a larger runner if a private repository runs out of memory during the build. |
 | `--audit-severity <level>` | `high` | Lowest advisory severity that fails the audit. |
 | `--audit-cron "<expr>"` | `17 6 * * *` | Schedule of the nightly audit. |

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -78,6 +79,12 @@ async function toggleChannel(req: Request, ctx: RouteContext, enabled: boolean):
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['notifications.manage'],
+    })
     const em = container.resolve('em') as EntityManager
     await syncNotificationTypes(em)
     const row = await em.findOne(NotificationType, {
@@ -107,7 +114,7 @@ async function toggleChannel(req: Request, ctx: RouteContext, enabled: boolean):
       container,
       {
         tenantId,
-        organizationId: auth.orgId ?? null,
+        organizationId: null,
         userId: auth.sub ?? null,
       },
       req,
@@ -200,6 +207,10 @@ export const openApi = {
         content: { 'application/json': { schema: toggleResponseSchema } },
       },
       401: { description: 'Unauthorized', content: { 'application/json': { schema: errorResponseSchema } } },
+      403: {
+        description: 'Forbidden — tenant-wide notifications.manage access across all organizations is required',
+        content: { 'application/json': { schema: errorResponseSchema } },
+      },
       404: {
         description: 'Unknown notification type or unregistered channel',
         content: { 'application/json': { schema: errorResponseSchema } },
@@ -217,6 +228,10 @@ export const openApi = {
         content: { 'application/json': { schema: toggleResponseSchema } },
       },
       401: { description: 'Unauthorized', content: { 'application/json': { schema: errorResponseSchema } } },
+      403: {
+        description: 'Forbidden — tenant-wide notifications.manage access across all organizations is required',
+        content: { 'application/json': { schema: errorResponseSchema } },
+      },
       404: {
         description: 'Unknown notification type or unregistered channel',
         content: { 'application/json': { schema: errorResponseSchema } },
