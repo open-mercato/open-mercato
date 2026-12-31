@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createConnection, createServer, type Socket } from 'node:net'
+import { renderToStaticMarkup } from 'react-dom/server'
 import Redis from 'ioredis'
 import type { Queue, QueueStrategyType, AsyncQueueOptions, LocalQueueOptions } from '@open-mercato/queue'
 import { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
@@ -36,7 +37,17 @@ jest.mock('@open-mercato/core/modules/notifications/lib/deliveryConfig', () => (
 }))
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
-  resolveTranslations: async () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }),
+  resolveTranslations: async () => ({
+    t: (key: string, fallbackOrVars?: unknown, vars?: Record<string, string>) => {
+      const fallback = typeof fallbackOrVars === 'string'
+        ? fallbackOrVars
+        : key.endsWith('.greeting') ? 'Hello {firstName}, {linkTitle}' : key
+      const variables = typeof fallbackOrVars === 'object' && fallbackOrVars !== null
+        ? fallbackOrVars as Record<string, string>
+        : vars
+      return fallback.replace(/\{(\w+)\}/g, (match, name: string) => variables?.[name] ?? match)
+    },
+  }),
 }))
 
 jest.mock('@open-mercato/queue', () => {
@@ -103,7 +114,19 @@ describe('checkout distributed-budget CI configuration', () => {
 
 describeWithRedis('checkout email dispatch with real shared Redis', () => {
   const scope = { tenantId: 'tenant-one', organizationId: 'org-one' }
-  const previousEnvironment = { redis: process.env.REDIS_URL, queue: process.env.QUEUE_STRATEGY }
+  const previousEnvironment = {
+    redis: process.env.REDIS_URL,
+    queue: process.env.QUEUE_STRATEGY,
+    customTextPoints: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS,
+    customTextDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION,
+    customTextBlockDuration: process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION,
+    errorRecipientPoints: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS,
+    errorRecipientDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION,
+    errorRecipientBlockDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION,
+    errorLinkPoints: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS,
+    errorLinkDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION,
+    errorLinkBlockDuration: process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION,
+  }
   let proxy: Awaited<ReturnType<typeof startProxy>>
   let redis: Redis
   let services: RateLimiterService[]
@@ -119,6 +142,15 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     prefix = 'checkout-budget-' + randomUUID()
     process.env.REDIS_URL = redisUrl
     process.env.QUEUE_STRATEGY = 'local'
+    delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS
+    delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION
+    delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION
     redis = new Redis(redisUrl!, { maxRetriesPerRequest: 1 })
     await redis.ping()
     proxy = await startProxy(redisUrl!)
@@ -157,11 +189,36 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
       else process.env.REDIS_URL = previousEnvironment.redis
       if (previousEnvironment.queue === undefined) delete process.env.QUEUE_STRATEGY
       else process.env.QUEUE_STRATEGY = previousEnvironment.queue
+      if (previousEnvironment.customTextPoints === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS
+      else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_POINTS = previousEnvironment.customTextPoints
+      if (previousEnvironment.customTextDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_DURATION = previousEnvironment.customTextDuration
+      if (previousEnvironment.customTextBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_CUSTOM_EMAIL_TEXT_BLOCK_DURATION = previousEnvironment.customTextBlockDuration
+      if (previousEnvironment.errorRecipientPoints === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_POINTS = previousEnvironment.errorRecipientPoints
+      if (previousEnvironment.errorRecipientDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_DURATION = previousEnvironment.errorRecipientDuration
+      if (previousEnvironment.errorRecipientBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_RECIPIENT_BLOCK_DURATION = previousEnvironment.errorRecipientBlockDuration
+      if (previousEnvironment.errorLinkPoints === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_POINTS = previousEnvironment.errorLinkPoints
+      if (previousEnvironment.errorLinkDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_DURATION = previousEnvironment.errorLinkDuration
+      if (previousEnvironment.errorLinkBlockDuration === undefined) delete process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION
+      else process.env.RATE_LIMIT_CHECKOUT_ERROR_EMAIL_LINK_BLOCK_DURATION = previousEnvironment.errorLinkBlockDuration
     }
   })
 
   function fixture(type: CheckoutEmailJob['type'], options: {
-    email?: string; linkId?: string; tenantId?: string; organizationId?: string
+    email?: string
+    firstName?: string
+    linkId?: string
+    tenantId?: string
+    organizationId?: string
+    title?: string
+    customSubject?: string
+    customBody?: string
   } = {}): CheckoutEmailJob {
     const tenantId = options.tenantId ?? scope.tenantId
     const organizationId = options.organizationId ?? scope.organizationId
@@ -169,9 +226,19 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     const transactionId = randomUUID()
     mockTransactions.set(transactionId, {
       id: transactionId, linkId, tenantId, organizationId,
-      email: options.email ?? 'Buyer@Example.com', firstName: 'Buyer', amount: '10.00', currencyCode: 'USD',
+      email: options.email ?? 'Buyer@Example.com',
+      firstName: options.firstName ?? 'Buyer',
+      amount: '10.00',
+      currencyCode: 'USD',
     })
-    mockLinks.set(linkId, { id: linkId, tenantId, organizationId, title: 'Fixture' })
+    mockLinks.set(linkId, {
+      id: linkId,
+      tenantId,
+      organizationId,
+      title: options.title ?? 'Fixture',
+      ...(options.customSubject ? { [`${type}EmailSubject`]: options.customSubject } : {}),
+      ...(options.customBody ? { [`${type}EmailBody`]: options.customBody } : {}),
+    })
     return { type, transactionId, tenantId, organizationId }
   }
 
@@ -213,9 +280,91 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     await expect(handleSessionStarted(payload)).resolves.toBeUndefined()
     expect(mockSendEmail).toHaveBeenCalledTimes(1)
     expect(mockQueues).toHaveLength(0)
-    await dispatch(0, fixture('success'))
-    await dispatch(1, fixture('error'))
+    await dispatch(0, fixture('success', {
+      firstName: 'Outage Attacker https://evil.test',
+      title: 'Outage Promo Title',
+      customSubject: 'Outage Custom Receipt Subject',
+      customBody: 'Outage Custom Receipt Body',
+    }))
+    await dispatch(1, fixture('error', {
+      firstName: 'Outage Attacker https://evil.test',
+      title: 'Outage Error Title',
+      customSubject: 'Outage Custom Error Subject',
+      customBody: 'Outage Custom Error Body',
+    }))
     expect(mockSendEmail).toHaveBeenCalledTimes(3)
+    for (const [receiptCall] of mockSendEmail.mock.calls.slice(1)) {
+      const html = renderToStaticMarkup(receiptCall.react)
+      expect(receiptCall.subject).not.toContain('Outage Custom')
+      expect(receiptCall.subject).not.toContain('Outage Promo Title')
+      expect(receiptCall.subject).not.toContain('Outage Error Title')
+      expect(html).not.toContain('Outage Custom')
+      expect(html).not.toContain('Outage Promo Title')
+      expect(html).not.toContain('Outage Error Title')
+      expect(html).not.toContain('Outage Attacker')
+      expect(html).not.toContain('evil.test')
+      expect(html).toContain('checkout.systemEmails.common.customerFallback')
+      expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
+    }
+  })
+
+  it('shares the tenant daily custom-text budget across workers, links, organizations, and email types while isolating other tenants', async () => {
+    const types: Array<CheckoutEmailJob['type']> = ['start', 'success', 'error']
+    for (let index = 0; index < 20; index += 1) {
+      const type = types[index % types.length]
+      await dispatch(index % 2, fixture(type, {
+        email: `buyer-${index}@example.com`,
+        firstName: `AttackerName ${index} https://evil.test`,
+        linkId: `link-${index % 4}`,
+        organizationId: `org-${index % 2}`,
+        title: `Promo Title ${index}`,
+        customSubject: `Promo Subject ${index}`,
+        customBody: `Promo Body ${index} for {{linkTitle}}`,
+      }))
+      const sent = mockSendEmail.mock.calls[mockSendEmail.mock.calls.length - 1][0]
+      const html = renderToStaticMarkup(sent.react)
+      expect(sent.subject).toBe(`Promo Subject ${index}`)
+      expect(html).toContain(`Promo Body ${index} for Promo Title ${index}`)
+    }
+
+    for (let offset = 0; offset < 3; offset += 1) {
+      const index = 20 + offset
+      await dispatch(offset % 2, fixture(types[offset], {
+        email: `buyer-${index}@example.com`,
+        firstName: `AttackerName ${index} https://evil.test`,
+        linkId: `link-over-${offset}`,
+        organizationId: `org-${offset % 2}`,
+        title: `Promo Title ${index}`,
+        customSubject: `Promo Subject ${index}`,
+        customBody: `Promo Body ${index}`,
+      }))
+      const sent = mockSendEmail.mock.calls[mockSendEmail.mock.calls.length - 1][0]
+      const html = renderToStaticMarkup(sent.react)
+      expect(sent.subject).not.toContain(`Promo Subject ${index}`)
+      expect(sent.subject).not.toContain(`Promo Title ${index}`)
+      expect(html).not.toContain(`Promo Body ${index}`)
+      expect(html).not.toContain(`Promo Title ${index}`)
+      expect(html).not.toContain(`AttackerName ${index}`)
+      expect(html).not.toContain('evil.test')
+      expect(html).toContain('checkout.systemEmails.common.customerFallback')
+      expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
+    }
+
+    expect(mockSendEmail).toHaveBeenCalledTimes(23)
+
+    await dispatch(1, fixture('success', {
+      tenantId: 'tenant-two',
+      organizationId: 'org-two',
+      linkId: 'link-tenant-two',
+      email: 'other@example.com',
+      title: 'Other Tenant Title',
+      customSubject: 'Other Tenant Subject',
+      customBody: 'Other Tenant Body for {{linkTitle}}',
+    }))
+    const otherSent = mockSendEmail.mock.calls[mockSendEmail.mock.calls.length - 1][0]
+    const otherHtml = renderToStaticMarkup(otherSent.react)
+    expect(otherSent.subject).toBe('Other Tenant Subject')
+    expect(otherHtml).toContain('Other Tenant Body for Other Tenant Title')
   })
 
   it('uses real async dispatch and retries outage failures without delivering start mail or blocking receipts', async () => {
@@ -232,8 +381,22 @@ describeWithRedis('checkout email dispatch with real shared Redis', () => {
     await waitUntil(async () => (await queue.getJobCounts()).failed === 1, 'the async start job to exhaust real queue retries')
     expect(attempts).toEqual([1, 2, 3])
     expect(mockSendEmail).not.toHaveBeenCalled()
-    await dispatch(0, fixture('success'))
-    await dispatch(1, fixture('error'))
+    await dispatch(0, fixture('success', {
+      title: 'Async Outage Title',
+      customSubject: 'Async Outage Subject',
+      customBody: 'Async Outage Body',
+    }))
+    await dispatch(1, fixture('error', {
+      title: 'Async Outage Error Title',
+      customSubject: 'Async Outage Error Subject',
+      customBody: 'Async Outage Error Body',
+    }))
     await waitUntil(async () => mockSendEmail.mock.calls.length === 2, 'success and error receipts outside the start budget')
+    for (const [receiptCall] of mockSendEmail.mock.calls) {
+      const html = renderToStaticMarkup(receiptCall.react)
+      expect(receiptCall.subject).not.toContain('Async Outage')
+      expect(html).not.toContain('Async Outage')
+      expect(html).toContain('checkout.systemEmails.common.linkTitleFallback')
+    }
   })
 })
