@@ -69,6 +69,7 @@ export type PortalMfaPendingContext = PortalMfaBaseContext & {
   principal: MfaPrincipal
   tenantId: string
   organizationId: string | null
+  sessionsRevokedAt?: Date | null
   mfaService: MfaService
   mfaVerificationService: MfaVerificationService
   mfaEnforcementService: MfaEnforcementService
@@ -127,6 +128,7 @@ export async function buildPortalMfaPendingContext(
     principal: { type: PrincipalType.CUSTOMER_USER, id: claims.sub },
     tenantId: claims.tenantId,
     organizationId: claims.orgId,
+    sessionsRevokedAt: user.sessionsRevokedAt ?? null,
     mfaService: container.resolve<MfaService>('mfaService'),
     mfaVerificationService: container.resolve<MfaVerificationService>('mfaVerificationService'),
     mfaEnforcementService: container.resolve<MfaEnforcementService>('mfaEnforcementService'),
@@ -170,6 +172,23 @@ export function isPortalChallengeSpent(challenge: MfaChallenge, now: Date = new 
   return challenge.attempts >= portalMfaMaxAttempts()
 }
 
+function toTimestampMs(value: Date | string | null | undefined): number | null {
+  if (value == null) return null
+  const timestamp = value instanceof Date ? value.getTime() : new Date(value).getTime()
+  return Number.isNaN(timestamp) ? null : timestamp
+}
+
+export function isPortalChallengeRevoked(
+  challenge: Pick<MfaChallenge, 'createdAt'>,
+  sessionsRevokedAt: Date | string | null | undefined,
+): boolean {
+  if (sessionsRevokedAt == null) return false
+  const revokedAtMs = toTimestampMs(sessionsRevokedAt)
+  const createdAtMs = toTimestampMs(challenge.createdAt)
+  if (revokedAtMs === null || createdAtMs === null) return true
+  return createdAtMs < revokedAtMs
+}
+
 export async function loadPortalPendingChallenge(
   context: PortalMfaPendingContext,
 ): Promise<MfaChallenge | NextResponse> {
@@ -183,6 +202,7 @@ export async function loadPortalPendingChallenge(
     challenge.tenantId !== context.tenantId
     || (challenge.organizationId ?? null) !== context.organizationId
     || challenge.step !== context.claims.step
+    || isPortalChallengeRevoked(challenge, context.sessionsRevokedAt)
   ) {
     return portalMfaSignInExpired()
   }
@@ -275,7 +295,7 @@ async function issuePortalMfaSession(
 
 export async function completePortalMfaSignIn(
   context: PortalMfaPendingContext,
-  challenge: Pick<MfaChallenge, 'organizationId'>,
+  challenge: Pick<MfaChallenge, 'organizationId' | 'createdAt'>,
   req: Request,
   extraBody: Record<string, unknown> = {},
 ): Promise<NextResponse> {
@@ -283,6 +303,7 @@ export async function completePortalMfaSignIn(
   if (!user || user.tenantId !== context.tenantId) return portalMfaSignInExpired()
   const challengeOrganizationId = challenge.organizationId ?? null
   if (challengeOrganizationId && user.organizationId !== challengeOrganizationId) return portalMfaSignInExpired()
+  if (isPortalChallengeRevoked(challenge, user.sessionsRevokedAt)) return portalMfaSignInExpired()
 
   await context.failureLimiter.reset(portalMfaFailurePrincipal(context))
 
