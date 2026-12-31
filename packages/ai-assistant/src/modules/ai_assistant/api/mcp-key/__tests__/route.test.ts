@@ -209,14 +209,16 @@ describe('POST /api/ai_assistant/mcp-key', () => {
       get: jest.fn(async () => ({
         allowed: failures < 5,
         remainingPoints: Math.max(0, 5 - failures),
-        resetAt: Date.now() + 60_000,
+        msBeforeNext: 60_000,
+        consumedPoints: failures,
       })),
       consume: jest.fn(async () => {
         failures += 1
         return {
           allowed: failures < 5,
           remainingPoints: Math.max(0, 5 - failures),
-          resetAt: Date.now() + 60_000,
+          msBeforeNext: 60_000,
+          consumedPoints: failures,
         }
       }),
       delete: jest.fn(async () => {

@@ -89,7 +89,7 @@ export async function POST(req: NextRequest) {
             const currentLimit = await rateLimiterService.get(pwRateLimitKey, pwRateLimitConfig)
             if (currentLimit && !currentLimit.allowed) {
               const { translate } = await resolveTranslations()
-              const retryAfter = Math.max(1, Math.ceil((currentLimit.resetAt - Date.now()) / 1000))
+              const retryAfter = Math.max(1, Math.ceil((currentLimit.msBeforeNext ?? 1000) / 1000))
               return NextResponse.json(
                 { error: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK) },
                 { status: 429, headers: { 'Retry-After': String(retryAfter) } },
@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
               const consumed = await rateLimiterService.consume(pwRateLimitKey, pwRateLimitConfig)
               if (consumed && !consumed.allowed) {
                 const { translate } = await resolveTranslations()
-                const retryAfter = Math.max(1, Math.ceil((consumed.resetAt - Date.now()) / 1000))
+                const retryAfter = Math.max(1, Math.ceil((consumed.msBeforeNext ?? 1000) / 1000))
                 return NextResponse.json(
                   { error: translate(RATE_LIMIT_ERROR_KEY, RATE_LIMIT_ERROR_FALLBACK) },
                   { status: 429, headers: { 'Retry-After': String(retryAfter) } },
