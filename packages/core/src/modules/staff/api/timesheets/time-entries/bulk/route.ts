@@ -19,6 +19,8 @@ import {
 } from '../../../../data/validators'
 import {
   buildTimeEntryLockedError,
+  callerHasTimeEntryRatesView,
+  hasTimeEntryRateOverrideInput,
   rebaseTimeEntryIntervalToDate,
   reconcileTimeEntryInterval,
   resolveTimeEntryBillable,
@@ -136,6 +138,36 @@ export async function POST(req: Request) {
         'Tags cannot be changed from the timesheet grid. Open the time entry to edit its tags.',
       )
       return bulkValidationError(taggedRows.map(() => ({ path: 'entries[].tagIds', message })))
+    }
+
+    // Setting or clearing `rateOverrideAmount` (or its exact sibling) requires
+    // `staff.timesheets.rates.view` in the entry's organization, matching the
+    // single-entry create/update commands. `isBillable` remains editable without
+    // rate visibility.
+    const rateOverrideRows = entries
+      .map((entry, index) => ({ entry, index, raw: rawEntries[index] }))
+      .filter(({ entry, raw }) => hasTimeEntryRateOverrideInput(entry, raw))
+    if (rateOverrideRows.length > 0) {
+      const canSetRates = await callerHasTimeEntryRatesView(
+        { auth, container },
+        { tenantId, organizationId },
+      )
+      if (!canSetRates) {
+        const message = translate('staff.errors.forbidden', 'Forbidden')
+        return NextResponse.json(
+          {
+            ok: false,
+            error: message,
+            errors: rateOverrideRows.map(({ entry, index }) => ({
+              path: 'entries[].rateOverrideAmount',
+              message,
+              index,
+              date: cellDateKey(entry.date),
+            })),
+          },
+          { status: 403 },
+        )
+      }
     }
 
     const em = (container.resolve('em') as EntityManager).fork()
@@ -603,7 +635,30 @@ export const openApi: OpenApiRouteDoc = {
           }),
         },
         { status: 401, description: 'Unauthorized', schema: z.object({ error: z.string() }) },
+<<<<<<< HEAD
         { status: 403, description: 'Forbidden', schema: z.object({ error: z.string() }) },
+=======
+        {
+          status: 403,
+          description:
+            'Forbidden. Also returned for the whole batch when a row sets or clears `rateOverrideAmount` without `staff.timesheets.rates.view`, or targets/moves an entry off a project the caller is not assigned to today or whose assignment does not cover the row date. Each errors[] item names the payload row (index) and the day (date) it refers to',
+          schema: z.object({
+            error: z.string(),
+            ok: z.literal(false).optional(),
+            errors: z
+              .array(
+                z.object({
+                  path: z.string(),
+                  message: z.string(),
+                  value: z.unknown().optional(),
+                  index: z.number().int().optional(),
+                  date: z.string().optional(),
+                }),
+              )
+              .optional(),
+          }),
+        },
+>>>>>>> 90d5c4b21d (fix(staff): require staff.timesheets.rates.view for time-entry rate overrides (#13984) (#14491))
       ],
     },
   },
