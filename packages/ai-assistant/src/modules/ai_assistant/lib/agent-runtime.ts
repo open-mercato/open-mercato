@@ -1815,8 +1815,9 @@ function buildRuntimeMutationPolicySection(
   )
   const lines: string[] = []
   lines.push('MUTATION POLICY (RUNTIME)')
-  lines.push(`Declared agent policy: ${agent.mutationPolicy ?? 'read-only'}.`)
-  if (mutationPolicyOverride && mutationPolicyOverride !== agent.mutationPolicy) {
+  const declaredPolicy = agent.mutationPolicy ?? 'read-only'
+  lines.push(`Declared agent policy: ${declaredPolicy}.`)
+  if (mutationPolicyOverride && effective === mutationPolicyOverride && effective !== declaredPolicy) {
     lines.push(`Tenant override active: ${mutationPolicyOverride}.`)
   }
   lines.push(`Effective policy: ${effective}.`)
@@ -1844,13 +1845,14 @@ function buildRuntimeMutationPolicySection(
       gated.push(toolName)
       continue
     }
-    // destructive-confirm-required
+    // destructive-confirm-required — fail-safe: only tools explicitly marked
+    // `isDestructive: false` run directly; unmarked mutation tools are gated.
     if (typeof tool.isDestructive === 'function') {
       conditional.push(toolName)
-    } else if (tool.isDestructive === true) {
-      gated.push(toolName)
-    } else {
+    } else if (tool.isDestructive === false) {
       direct.push(toolName)
+    } else {
+      gated.push(toolName)
     }
   }
 

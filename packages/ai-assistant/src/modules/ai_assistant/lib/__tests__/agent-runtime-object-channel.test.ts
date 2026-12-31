@@ -58,7 +58,10 @@ const container = {
   },
 } as unknown as AwilixContainer
 
-function seedMutationAgent(mutationPolicy: AiAgentDefinition['mutationPolicy'] = 'confirm-required'): void {
+function seedMutationAgent(
+  mutationPolicy: AiAgentDefinition['mutationPolicy'] = 'confirm-required',
+  options: { isDestructive?: AiToolDefinition['isDestructive'] } = {},
+): void {
   const readTool: AiToolDefinition = {
     name: 'customers.read_deal',
     description: 'read',
@@ -71,6 +74,7 @@ function seedMutationAgent(mutationPolicy: AiAgentDefinition['mutationPolicy'] =
     inputSchema: z.object({}).passthrough(),
     handler: async () => ({ shouldNeverRun: true }),
     isMutation: true,
+    ...('isDestructive' in options ? { isDestructive: options.isDestructive } : {}),
   }
   registerMcpTool(readTool, { moduleId: 'customers' })
   registerMcpTool(updateTool, { moduleId: 'customers' })
@@ -202,8 +206,8 @@ describe('runAiAgentObject channel mutation policy (MCP parity §3.1)', () => {
     expect(result.pendingActionIds).toEqual(['pending-1'])
   })
 
-  it('keeps the direct-run prompt for a destructive-confirm-required agent on the agent channel', async () => {
-    seedMutationAgent('destructive-confirm-required')
+  it('keeps the direct-run prompt for an explicitly non-destructive tool on a destructive-confirm-required agent', async () => {
+    seedMutationAgent('destructive-confirm-required', { isDestructive: false })
     generateTextMock.mockResolvedValue({
       output: { verdict: 'ok' },
       finishReason: 'stop',
@@ -224,6 +228,54 @@ describe('runAiAgentObject channel mutation policy (MCP parity §3.1)', () => {
     )
     expect(callArg.system).not.toContain('REQUIRE APPROVAL')
     expect(prepareMutationMock).not.toHaveBeenCalled()
+  })
+
+  it('lists unmarked mutation tools under REQUIRE APPROVAL for a destructive-confirm-required agent', async () => {
+    seedMutationAgent('destructive-confirm-required')
+    generateTextMock.mockResolvedValue({
+      output: { verdict: 'ok' },
+      finishReason: 'stop',
+      usage: { inputTokens: 1, outputTokens: 1 },
+    })
+
+    await runAiAgentObject({
+      agentId: 'customers.writer_agent',
+      input: 'judge',
+      authContext: baseAuth,
+      enableTools: true,
+      container,
+    })
+
+    const callArg = generateTextMock.mock.calls[0][0] as { system: string }
+    expect(callArg.system).toContain(
+      'Tools that REQUIRE APPROVAL under the effective policy: customers.update_deal.',
+    )
+    expect(callArg.system).not.toContain('WILL RUN DIRECTLY')
+  })
+
+  it('clamps a stored escalating override in the runtime prompt without claiming it is active', async () => {
+    seedMutationAgent('confirm-required', { isDestructive: false })
+    generateTextMock.mockResolvedValue({
+      output: { verdict: 'ok' },
+      finishReason: 'stop',
+      usage: { inputTokens: 1, outputTokens: 1 },
+    })
+
+    await runAiAgentObject({
+      agentId: 'customers.writer_agent',
+      input: 'judge',
+      authContext: baseAuth,
+      enableTools: true,
+      container,
+      mutationPolicyOverride: 'destructive-confirm-required',
+    })
+
+    const callArg = generateTextMock.mock.calls[0][0] as { system: string }
+    expect(callArg.system).toContain('Effective policy: confirm-required.')
+    expect(callArg.system).not.toContain('Tenant override active: destructive-confirm-required.')
+    expect(callArg.system).toContain(
+      'Tools that REQUIRE APPROVAL under the effective policy: customers.update_deal.',
+    )
   })
 
   it('keeps default agent-channel behaviour when no channel is supplied', async () => {
