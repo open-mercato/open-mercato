@@ -1,7 +1,14 @@
+<<<<<<< HEAD
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+=======
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+>>>>>>> b8fffc7f55 (fix(shared): reject foreign or missing organizationId on create routes and scope audit log org lookup (#14963) (#15035))
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { readPgSqlState } from '@open-mercato/shared/lib/db/pg-errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { env } from 'process'
 import { createLogger } from '../logger'
 
@@ -162,6 +169,34 @@ export function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string):
     logTenantScopeViolation(ctx, tenantId, currentTenant)
     throw new CrudHttpError(403, { error: 'Forbidden' })
   }
+}
+
+export async function ensureOrganizationBelongsToTenant(
+  em: EntityManager,
+  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const normalizedTenantId = typeof tenantId === 'string' ? tenantId.trim() : ''
+  const normalizedOrganizationId = typeof organizationId === 'string' ? organizationId.trim() : ''
+  if (!normalizedTenantId || !normalizedOrganizationId) {
+    throw forbidden()
+  }
+  const { Organization } = await import('@open-mercato/core/modules/directory/data/entities')
+  let organization: { id: string } | null
+  try {
+    organization = await findOneWithDecryption(
+      em,
+      Organization,
+      { id: normalizedOrganizationId, tenant: normalizedTenantId, deletedAt: null },
+      { fields: ['id'] },
+      { tenantId: normalizedTenantId, organizationId: normalizedOrganizationId },
+    )
+  } catch (err) {
+    if (readPgSqlState(err) === '22P02') {
+      throw forbidden()
+    }
+    throw err
+  }
+  if (!organization) throw forbidden()
 }
 
 export function ensureSameScope(

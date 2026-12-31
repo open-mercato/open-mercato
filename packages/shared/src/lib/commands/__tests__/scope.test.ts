@@ -1,4 +1,9 @@
-import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import {
+  ensureOrganizationBelongsToTenant,
+  ensureOrganizationScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -229,5 +234,76 @@ describe('ensureOrganizationScope', () => {
       expect(() => ensureOrganizationScope(ctx, '')).not.toThrow()
       expect(loggerWarn).not.toHaveBeenCalled()
     })
+  })
+})
+
+describe('ensureOrganizationBelongsToTenant', () => {
+  const tenantId = '550e8400-e29b-41d4-a716-446655440001'
+  const organizationId = '550e8400-e29b-41d4-a716-446655440002'
+
+  it('allows a live organization belonging to the tenant', async () => {
+    const em = {
+      findOne: jest.fn(async () => ({ id: organizationId })),
+    } as unknown as Parameters<typeof ensureOrganizationBelongsToTenant>[0]
+
+    await expect(ensureOrganizationBelongsToTenant(em, { tenantId, organizationId })).resolves.toBeUndefined()
+    expect(em.findOne).toHaveBeenCalledWith(
+      Organization,
+      { id: organizationId, tenant: tenantId, deletedAt: null },
+      { fields: ['id'] },
+    )
+  })
+
+  it('throws 403 when the organization does not belong to the tenant or does not exist', async () => {
+    const em = {
+      findOne: jest.fn(async () => null),
+    } as unknown as Parameters<typeof ensureOrganizationBelongsToTenant>[0]
+
+    await expect(ensureOrganizationBelongsToTenant(em, { tenantId, organizationId })).rejects.toMatchObject({
+      status: 403,
+      body: { error: 'Forbidden' },
+    })
+  })
+
+  it('throws 403 without querying when tenantId or organizationId is blank', async () => {
+    const em = {
+      findOne: jest.fn(async () => ({ id: organizationId })),
+    } as unknown as Parameters<typeof ensureOrganizationBelongsToTenant>[0]
+
+    await expect(ensureOrganizationBelongsToTenant(em, { tenantId: '   ', organizationId })).rejects.toMatchObject({
+      status: 403,
+      body: { error: 'Forbidden' },
+    })
+    await expect(ensureOrganizationBelongsToTenant(em, { tenantId, organizationId: '' })).rejects.toMatchObject({
+      status: 403,
+      body: { error: 'Forbidden' },
+    })
+    expect(em.findOne).not.toHaveBeenCalled()
+  })
+
+  it('converts Postgres invalid-UUID errors (22P02) into 403 Forbidden', async () => {
+    const em = {
+      findOne: jest.fn(async () => {
+        const err = new Error('invalid input syntax for type uuid') as Error & { code?: string }
+        err.code = '22P02'
+        throw err
+      }),
+    } as unknown as Parameters<typeof ensureOrganizationBelongsToTenant>[0]
+
+    await expect(ensureOrganizationBelongsToTenant(em, { tenantId, organizationId: 'not-a-uuid' })).rejects.toMatchObject({
+      status: 403,
+      body: { error: 'Forbidden' },
+    })
+  })
+
+  it('rethrows unexpected database errors', async () => {
+    const failure = new Error('connection lost')
+    const em = {
+      findOne: jest.fn(async () => {
+        throw failure
+      }),
+    } as unknown as Parameters<typeof ensureOrganizationBelongsToTenant>[0]
+
+    await expect(ensureOrganizationBelongsToTenant(em, { tenantId, organizationId })).rejects.toBe(failure)
   })
 })

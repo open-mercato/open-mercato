@@ -39,11 +39,20 @@ let interceptorOrganizationId: string | null
 const scopeCalls: ScopeArgs[] = []
 const capturedCtx: CrudCtx[] = []
 const commandBus = { execute: jest.fn(async () => ({ result: { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }, logEntry: null })) }
+const mockEm = {
+  findOne: jest.fn(async (_entity: unknown, where: Record<string, unknown>) => {
+    if (where?.tenant === tenantId && (where?.id === homeOrgId || where?.id === otherOrgId)) {
+      return { id: where.id }
+    }
+    return null
+  }),
+}
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: async () => ({
     resolve: (key: string) => {
       if (key === 'commandBus') return commandBus
+      if (key === 'em') return mockEm
       return undefined
     },
     registrations: {},
