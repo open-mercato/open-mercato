@@ -834,6 +834,36 @@ describe('agent-definitions API security, single-org enforcement, lock header & 
     expect(await staleRerun.json()).toMatchObject({ code: 'agent_definition_stale_reference' })
   })
 
+  it('POST /agent-definitions forwards attachment settings to the command and rejects invalid limits', async () => {
+    const execute = jest.fn(async (_id: string, _options: { input: Record<string, unknown> }) => ({
+      result: { item: { id: 'def-1' } },
+      logEntry: null,
+    }))
+    mockCreateRequestContainer.mockResolvedValue({
+      resolve: (token: string) => (token === 'commandBus' ? { execute } : null),
+    })
+    const post = (extra: Record<string, unknown>) =>
+      createAgentDef(
+        new Request('http://localhost/api/agent_orchestrator/agent-definitions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ ...VALID_UPDATE_BODY, slug: 'invoice_reader', ...extra }),
+        }),
+        { auth: AUTH },
+      )
+
+    const settings = { acceptedMediaTypes: ['pdf'], attachmentLimits: { maxCount: 2, maxPdfBytes: 1024 } }
+    expect((await post(settings)).status).toBe(201)
+    expect(execute.mock.calls[0][1].input).toMatchObject(settings)
+
+    for (const attachmentLimits of [{ maxCount: 0 }, { maxPdfBytes: 26 * 1024 * 1024 }, { maxVideoBytes: 1 }]) {
+      const rejected = await post({ ...settings, attachmentLimits })
+      expect(rejected.status).toBe(422)
+      expect((await rejected.json()).fieldErrors.attachmentLimits).toHaveLength(1)
+    }
+    expect(execute).toHaveBeenCalledTimes(1)
+  })
+
   it('POST /agent-definitions localizes validation banner and fieldErrors using the active locale', async () => {
     const pl = plDict as Record<string, string>
     mockTranslate.mockImplementation((key: string, fallback?: string) => pl[key] ?? fallback ?? key)

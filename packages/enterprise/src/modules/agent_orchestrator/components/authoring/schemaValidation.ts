@@ -53,6 +53,14 @@ function validateNodeSubset(node: unknown, path: string, depth: number, errors: 
   }
 }
 
+export function isOutcomeSchemaTextValid(text: string): boolean {
+  try {
+    return isRecord(JSON.parse(text))
+  } catch {
+    return false
+  }
+}
+
 export function validateOutcomeSchemaClient(
   schema: unknown,
   resultKind: AuthoringResultKind,
