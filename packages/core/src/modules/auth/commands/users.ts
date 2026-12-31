@@ -144,6 +144,19 @@ function resolveActorTenantScope(ctx: CommandRuntimeContext): string | null {
   return actorTenantId
 }
 
+async function translateUserNotFound(): Promise<string> {
+  const { translate } = await resolveTranslations()
+  return translate('auth.users.errors.notFound', 'User not found')
+}
+
+async function assertUserTargetTenantInScope(actorTenantScope: string | null, targetTenantId: unknown): Promise<void> {
+  if (!actorTenantScope) return
+  const targetTenant = normalizeTenantId(targetTenantId) ?? null
+  if (!targetTenant || targetTenant !== actorTenantScope) {
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
+  }
+}
+
 function assertTargetTenantInScope(actorTenantScope: string | null, targetTenantId: unknown, notFoundError: string): void {
   if (!actorTenantScope) return
   const targetTenant = normalizeTenantId(targetTenantId) ?? null
@@ -152,6 +165,122 @@ function assertTargetTenantInScope(actorTenantScope: string | null, targetTenant
   }
 }
 
+<<<<<<< HEAD
+=======
+async function assertCommandActorCanAssignUserDestination(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  destination: { destinationTenantId: string | null; destinationOrganizationId: string; roles: Role[] },
+  requiredFeature: 'auth.users.create' | 'auth.users.edit' = 'auth.users.create',
+): Promise<void> {
+  const rbacService = ctx.container.resolve('rbacService') as RbacService
+  const actorIsSuperAdmin = ctx.systemActor === true || ctx.auth?.isSuperAdmin === true
+  const organizationScope = ctx.organizationScope?.tenantId === destination.destinationTenantId
+    ? ctx.organizationScope
+    : !actorIsSuperAdmin && ctx.auth?.sub && destination.destinationTenantId
+      ? await resolveOrganizationScope({
+          em,
+          rbac: rbacService,
+          auth: ctx.auth,
+          tenantId: destination.destinationTenantId,
+        })
+      : null
+  let allowedOrganizationIds = organizationScope?.allowedIds
+  if (
+    !actorIsSuperAdmin
+    && ctx.auth?.sub
+    && destination.destinationTenantId
+    && typeof rbacService.resolveFeatureOrganizationAccess === 'function'
+    && !(Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length === 0)
+  ) {
+    const approvedIds = await resolveFeatureScopedOrganizationIds({
+      em,
+      rbac: rbacService,
+      subject: ctx.auth.sub,
+      tenantId: destination.destinationTenantId,
+      organizationIds: allowedOrganizationIds ?? null,
+      requiredFeatures: [requiredFeature],
+    })
+    if (approvedIds) {
+      if (Array.isArray(allowedOrganizationIds)) {
+        const approvedSet = new Set(approvedIds)
+        allowedOrganizationIds = allowedOrganizationIds.filter((id) => approvedSet.has(id))
+      } else {
+        allowedOrganizationIds = approvedIds
+      }
+    }
+  }
+  await assertActorCanAssignUserDestination({
+    em,
+    rbacService,
+    actorUserId: ctx.auth?.sub,
+    actorIsSuperAdmin,
+    tenantId: ctx.auth?.tenantId ?? null,
+    organizationId: ctx.auth?.orgId ?? null,
+    allowedOrganizationIds,
+    destinationTenantId: destination.destinationTenantId,
+    destinationOrganizationId: destination.destinationOrganizationId,
+    roles: destination.roles,
+  })
+}
+
+async function assertCommandActorCanAccessCurrentUserScope(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  where: FilterQuery<User>,
+  requiredFeature: 'auth.users.edit' | 'auth.users.delete',
+): Promise<void> {
+  if (!ctx.auth?.sub || ctx.systemActor === true || ctx.auth.isSuperAdmin === true) return
+  const target = await findOneWithDecryption(
+    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
+  )
+  if (!target) {
+    throw new CrudHttpError(404, { error: await translateUserNotFound() })
+  }
+  if (ctx.auth.sub === String(target.id)) return
+
+  const targetTenantId = normalizeTenantId(target.tenantId) ?? null
+  const targetOrganizationId = target.organizationId ? String(target.organizationId) : null
+  const rbacService = ctx.container.resolve<Partial<RbacService>>('rbacService')
+
+  if (
+    ctx.organizationScope
+    && ctx.organizationScope.tenantId === targetTenantId
+    && Array.isArray(ctx.organizationScope.allowedIds)
+    && (!targetOrganizationId || !ctx.organizationScope.allowedIds.includes(targetOrganizationId))
+  ) {
+    const acl = typeof rbacService.loadAclWithEntityManager === 'function'
+      ? await rbacService.loadAclWithEntityManager(em, ctx.auth.sub, {
+          tenantId: ctx.auth.tenantId ?? null,
+          organizationId: ctx.auth.orgId ?? null,
+        })
+      : typeof rbacService.loadAcl === 'function'
+        ? await rbacService.loadAcl(ctx.auth.sub, {
+            tenantId: ctx.auth.tenantId ?? null,
+            organizationId: ctx.auth.orgId ?? null,
+          })
+        : null
+    if (!acl?.isSuperAdmin) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('auth.users.errors.targetAccessDenied', 'Not authorized to access this user.'))
+    }
+  }
+
+  if (typeof rbacService.userHasAllFeaturesWithEntityManager === 'function') {
+    const allowed = await rbacService.userHasAllFeaturesWithEntityManager(
+      em,
+      ctx.auth.sub,
+      [requiredFeature],
+      { tenantId: targetTenantId, organizationId: targetOrganizationId },
+    )
+    if (!allowed) {
+      const { translate } = await resolveTranslations()
+      throw forbidden(translate('auth.users.errors.targetAccessDenied', 'Not authorized to access this user.'))
+    }
+  }
+}
+
+>>>>>>> 9b5aa89e33 (fix(sales,auth): return 404 for cross-tenant tax rates and superadmin users (#14964) (#15028))
 const passwordSchema = buildPasswordSchema()
 
 const displayNameSchema = z.preprocess(
@@ -641,8 +770,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const { parsed } = parseWithCustomFields(updateSchema, rawInput)
     const em = resolveCommandEm(ctx)
     const existing = await findOneWithDecryption(em, User, { id: parsed.id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    assertTargetTenantInScope(resolveActorTenantScope(ctx), existing.tenantId, 'User not found')
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(resolveActorTenantScope(ctx), existing.tenantId)
     const roles = await loadUserRoleNames(em, parsed.id)
     const acls = await loadUserAclSnapshots(em, parsed.id)
     const custom = await loadUserCustomSnapshot(
@@ -658,10 +787,8 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const em = resolveCommandEm(ctx)
     const actorTenantScope = resolveActorTenantScope(ctx)
     const existing = await findOneWithDecryption(em, User, { id: parsed.id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    if (actorTenantScope && existing.tenantId && String(existing.tenantId) !== actorTenantScope) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(actorTenantScope, existing.tenantId)
 
     const rolesBefore = Array.isArray(parsed.roles)
       ? await loadUserRoleNames(em, parsed.id)
@@ -687,7 +814,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         {},
         { tenantId: null, organizationId: null },
       )
-      if (!currentUser) throw new CrudHttpError(404, { error: 'User not found' })
+      if (!currentUser) throw new CrudHttpError(404, { error: await translateUserNotFound() })
       const currentOrganizationId = currentUser.organizationId ? String(currentUser.organizationId) : null
       const currentTenantId = currentUser.tenantId ? String(currentUser.tenantId) : null
       destinationChanged = currentOrganizationId !== parsed.organizationId || currentTenantId !== tenantId
@@ -850,7 +977,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           if (isUniqueViolation(error)) await throwDuplicateEmailError()
           throw error
         }
-        if (!user) throw new CrudHttpError(404, { error: 'User not found' })
+        if (!user) throw new CrudHttpError(404, { error: await translateUserNotFound() })
 
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(Session, { user: parsed.id })
@@ -1127,10 +1254,8 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
     const actorTenantScope = resolveActorTenantScope(ctx)
 
     const existing = await findOneWithDecryption(em, User, { id, deletedAt: null }, {}, { tenantId: null, organizationId: null })
-    if (!existing) throw new CrudHttpError(404, { error: 'User not found' })
-    if (actorTenantScope && existing.tenantId && String(existing.tenantId) !== actorTenantScope) {
-      throw new CrudHttpError(404, { error: 'User not found' })
-    }
+    if (!existing) throw new CrudHttpError(404, { error: await translateUserNotFound() })
+    await assertUserTargetTenantInScope(actorTenantScope, existing.tenantId)
 
     const deleteWhere: Record<string, unknown> = { id, deletedAt: null }
     if (actorTenantScope) deleteWhere.tenantId = actorTenantScope
@@ -1176,7 +1301,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
           where: deleteWhere as FilterQuery<User>,
           soft: false,
         })
-        if (!removed) throw new CrudHttpError(404, { error: 'User not found' })
+        if (!removed) throw new CrudHttpError(404, { error: await translateUserNotFound() })
         user = removed
       },
     ], { transaction: true })
