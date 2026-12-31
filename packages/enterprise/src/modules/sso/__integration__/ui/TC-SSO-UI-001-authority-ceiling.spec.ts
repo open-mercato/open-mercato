@@ -190,7 +190,7 @@ test('TC-SSO-UI-002: rejects a stale General save and uses the refreshed configu
       apiRequest(request, 'PUT', configPath, {
         token: fixture.adminToken,
         headers: { [OPTIMISTIC_LOCK_HEADER_NAME]: expected },
-        data: { clientId, autoLinkByEmail: false },
+        data: { clientId, clientSecret: `secret-${clientId}`, autoLinkByEmail: false },
       }),
     ))
     expect(writes.map((response) => response.status()).sort()).toEqual([200, 409])
