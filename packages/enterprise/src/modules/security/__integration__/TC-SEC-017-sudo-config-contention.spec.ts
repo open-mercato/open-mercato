@@ -8,6 +8,7 @@ import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { SudoConfigUndoPayload } from '@open-mercato/enterprise/modules/security/commands/sudoConfig.shared'
 
 type Entities = typeof import('@open-mercato/enterprise/modules/security/data/entities')
+type DirectoryEntities = typeof import('@open-mercato/core/modules/directory/data/entities')
 type AuditEntities = typeof import('@open-mercato/core/modules/audit_logs/data/entities')
 type AuditServices = typeof import('@open-mercato/core/modules/audit_logs/services/actionLogService')
 type SudoServices = typeof import('@open-mercato/enterprise/modules/security/services/SudoChallengeService')
@@ -34,6 +35,9 @@ for (const mode of ['versioned', 'headerless', 'off'] as const) {
         const { SudoChallengeConfig, ChallengeMethod } = await importFromAppRuntime<Entities>(
           '@open-mercato/enterprise/modules/security/data/entities',
         )
+        const { Tenant, Organization } = await importFromAppRuntime<DirectoryEntities>(
+          '@open-mercato/core/modules/directory/data/entities',
+        )
         const { ActionLog } = await importFromAppRuntime<AuditEntities>('@open-mercato/core/modules/audit_logs/data/entities')
         const { ActionLogService } = await importFromAppRuntime<AuditServices>('@open-mercato/core/modules/audit_logs/services/actionLogService')
         const { SudoChallengeService } = await importFromAppRuntime<SudoServices>('@open-mercato/enterprise/modules/security/services/SudoChallengeService')
@@ -56,7 +60,7 @@ for (const mode of ['versioned', 'headerless', 'off'] as const) {
         }
         orm = await MikroORM.init({
           clientUrl: databaseUrl,
-          entities: [SudoChallengeConfig, ActionLog],
+          entities: [SudoChallengeConfig, ActionLog, Tenant, Organization],
           metadataProvider: ReflectMetadataProvider,
           schema,
           subscribers: [{ afterFlush }],
@@ -66,12 +70,35 @@ for (const mode of ['versioned', 'headerless', 'off'] as const) {
         await orm.schema.create()
         const database = orm
         const initialEm = database.em.fork()
+        const tenant = initialEm.create(Tenant, {
+          id: tenantId,
+          name: 'Contention Test Tenant',
+          isActive: true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
+        const organization = initialEm.create(Organization, {
+          id: organizationId,
+          tenant,
+          name: 'Contention Test Organization',
+          logoPreserveAspectRatio: false,
+          isActive: true,
+          parentId: null,
+          rootId: null,
+          treePath: null,
+          depth: 0,
+          ancestorIds: [],
+          childIds: [],
+          descendantIds: [],
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        })
         const record = initialEm.create(SudoChallengeConfig, {
           id, tenantId, organizationId, configuredBy: actorId,
           targetIdentifier: 'security.admin.mfa.reset', label: 'Initial state', challengeMethod: ChallengeMethod.AUTO,
           isEnabled: true, isDeveloperDefault: false, ttlSeconds: 300, createdAt: new Date(), updatedAt: new Date(),
         })
-        initialEm.persist(record)
+        initialEm.persist([tenant, organization, record])
         await initialEm.flush()
         const initial = captureSudoConfigSnapshot(record)
         const expectedUpdatedAt = record.updatedAt.toISOString()
