@@ -99,7 +99,7 @@ describe('guardrail-block 422 contract (subclass before parent)', () => {
   it('run route maps AgentGuardrailBlockedError to the typed guardrail_blocked body', async () => {
     await mockAuthAndScope()
     await setupContainer(blockedError())
-    const res = await runPost(runRequest(), { params: runParams })
+    const res = await runPost(runRequest(), { params: runParams, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(422)
     const body = await res.json()
     expect(body.code).toBe('guardrail_blocked')
@@ -120,7 +120,7 @@ describe('guardrail-block 422 contract (subclass before parent)', () => {
         ruleId: 'quotes',
       }),
     )
-    const res = await runPost(runRequest(), { params: runParams })
+    const res = await runPost(runRequest(), { params: runParams, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(422)
     const body = await res.json()
     expect(body).toMatchObject({ code: 'guardrail_blocked', kind: 'evidence_quote', ruleId: 'quotes' })
@@ -133,7 +133,7 @@ describe('guardrail-block 422 contract (subclass before parent)', () => {
   it('run route keeps the generic 422 for a plain AgentOutputInvalidError', async () => {
     await mockAuthAndScope()
     await setupContainer(new AgentOutputInvalidError(AGENT_ID, 'schema mismatch'))
-    const res = await runPost(runRequest(), { params: runParams })
+    const res = await runPost(runRequest(), { params: runParams, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(422)
     const body = await res.json()
     expect(body.error).toBe('Agent produced invalid output')
@@ -146,7 +146,7 @@ describe('guardrail-block 422 contract (subclass before parent)', () => {
     await mockAuthAndScope()
     await mockRerunSource()
     await setupContainer(blockedError())
-    const res = await rerunPost(rerunRequest(), { params: rerunParams })
+    const res = await rerunPost(rerunRequest(), { params: rerunParams, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(422)
     const body = await res.json()
     expect(body.code).toBe('guardrail_blocked')
@@ -160,7 +160,7 @@ describe('guardrail-block 422 contract (subclass before parent)', () => {
     await mockAuthAndScope()
     await mockRerunSource()
     await setupContainer(new AgentOutputInvalidError(AGENT_ID, 'schema mismatch'))
-    const res = await rerunPost(rerunRequest(), { params: rerunParams })
+    const res = await rerunPost(rerunRequest(), { params: rerunParams, auth: { sub: USER, tenantId: TENANT, orgId: ORG } })
     expect(res.status).toBe(422)
     const body = await res.json()
     expect(body.error).toBe('Agent produced invalid output')

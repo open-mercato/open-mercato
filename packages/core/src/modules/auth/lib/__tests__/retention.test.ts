@@ -7,17 +7,22 @@ import {
 import { stableScheduleUuid } from '@open-mercato/shared/lib/retention/schedule'
 import { DAY_MS, resetRetentionWindowWarnings } from '@open-mercato/shared/lib/retention/windows'
 import {
+  AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR,
+  AUTH_LOGIN_TOKENS_TABLE,
   AUTH_MODULE_ID,
   AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR,
   AUTH_PASSWORD_RESETS_TABLE,
   AUTH_RETENTION_SCHEDULE_KEY,
   AUTH_SESSIONS_RETENTION_ENV_VAR,
   AUTH_SESSIONS_TABLE,
+  DEFAULT_AUTH_LOGIN_TOKENS_RETENTION_DAYS,
   DEFAULT_AUTH_PASSWORD_RESETS_RETENTION_DAYS,
   DEFAULT_AUTH_SESSIONS_RETENTION_DAYS,
   deleteExpiredOrRevokedSessionsBatch,
+  deleteStaleLoginTokensBatch,
   deleteStalePasswordResetsBatch,
   pruneAuthOperationalData,
+  readAuthLoginTokensRetentionDays,
   readAuthPasswordResetsRetentionDays,
   readAuthSessionsRetentionDays,
   registerAuthRetentionSchedule,
@@ -52,6 +57,8 @@ describe('auth operational retention helpers', () => {
       expect(readAuthSessionsRetentionDays({ env: { [AUTH_SESSIONS_RETENTION_ENV_VAR]: '   ' } })).toBe(1)
       expect(readAuthPasswordResetsRetentionDays({ env: {} })).toBe(DEFAULT_AUTH_PASSWORD_RESETS_RETENTION_DAYS)
       expect(readAuthPasswordResetsRetentionDays({ env: { [AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]: '' } })).toBe(1)
+      expect(readAuthLoginTokensRetentionDays({ env: {} })).toBe(DEFAULT_AUTH_LOGIN_TOKENS_RETENTION_DAYS)
+      expect(readAuthLoginTokensRetentionDays({ env: { [AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]: '' } })).toBe(1)
     })
 
     it('treats 0 as explicit opt-off (null) and accepts positive integers', () => {
@@ -134,15 +141,35 @@ describe('auth operational retention helpers', () => {
       expect(params).toEqual([cutoff, cutoff, cutoff, 250, cutoff, cutoff, cutoff])
       expect(mode).toBe('run')
     })
+    it('repeats the full used/expired predicate on login_tokens delete', async () => {
+      const execute = jest.fn(async () => ({ rowCount: 2 }))
+      const cutoff = new Date('2026-12-13T00:00:00.000Z')
+
+      const affected = await deleteStaleLoginTokensBatch(
+        { execute } as unknown as EntityManager,
+        { cutoff, batchSize: 100 },
+      )
+
+      expect(affected).toBe(2)
+      expect(execute).toHaveBeenCalledTimes(1)
+      const [sql, params, mode] = execute.mock.calls[0]
+      expect(sql).toContain('delete from login_tokens')
+      expect(sql).toContain('select id from login_tokens')
+      expect(sql.match(/used_at is not null and used_at < \?/g)).toHaveLength(2)
+      expect(sql.match(/used_at is null and expires_at < \?/g)).toHaveLength(2)
+      expect(params).toEqual([cutoff, cutoff, 100, cutoff, cutoff])
+      expect(mode).toBe('run')
+    })
   })
 
   describe('pruneAuthOperationalData', () => {
-    it('prunes both tables in bounded batches with 1-day default cutoffs', async () => {
+    it('prunes all three tables in bounded batches with 1-day default cutoffs', async () => {
       const now = new Date('2026-12-14T12:00:00.000Z')
       const expectedCutoff = new Date(now.getTime() - DAY_MS)
       const execute = jest
         .fn()
         .mockResolvedValueOnce({ affectedRows: 2 })
+        .mockResolvedValueOnce({ affectedRows: 1 })
         .mockResolvedValueOnce({ affectedRows: 1 })
         .mockResolvedValueOnce({ affectedRows: 1 })
       const { em, transactional } = createMockEm(execute)
@@ -158,10 +185,10 @@ describe('auth operational retention helpers', () => {
 
       expect(result.moduleId).toBe(AUTH_MODULE_ID)
       expect(result.errors).toEqual([])
-      expect(result.totalAffected).toBe(4)
+      expect(result.totalAffected).toBe(5)
       expect(result.hasMore).toBe(false)
       expect(result.continuationQueued).toBe(false)
-      expect(transactional).toHaveBeenCalledTimes(3)
+      expect(transactional).toHaveBeenCalledTimes(4)
       expect(result.results).toEqual([
         expect.objectContaining({
           table: AUTH_SESSIONS_TABLE,
@@ -173,6 +200,14 @@ describe('auth operational retention helpers', () => {
         }),
         expect.objectContaining({
           table: AUTH_PASSWORD_RESETS_TABLE,
+          windowDays: 1,
+          cutoff: expectedCutoff,
+          affected: 1,
+          batches: 1,
+          disabled: false,
+        }),
+        expect.objectContaining({
+          table: AUTH_LOGIN_TOKENS_TABLE,
           windowDays: 1,
           cutoff: expectedCutoff,
           affected: 1,
@@ -193,6 +228,7 @@ describe('auth operational retention helpers', () => {
         env: {
           [AUTH_SESSIONS_RETENTION_ENV_VAR]: '0',
           [AUTH_PASSWORD_RESETS_RETENTION_ENV_VAR]: '2',
+          [AUTH_LOGIN_TOKENS_RETENTION_ENV_VAR]: '0',
         },
         logger,
       })
@@ -210,11 +246,18 @@ describe('auth operational retention helpers', () => {
         windowDays: 2,
         affected: 2,
       })
+      expect(result.results[2]).toMatchObject({
+        table: AUTH_LOGIN_TOKENS_TABLE,
+        disabled: true,
+        windowDays: null,
+        affected: 0,
+      })
     })
 
     it('enqueues a single coalesced continuation on retention-prune when budget or maxBatches is hit', async () => {
       const execute = jest
         .fn()
+        .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 2 })
         .mockResolvedValueOnce({ affectedRows: 2 })
       const { em } = createMockEm(execute)
@@ -241,11 +284,12 @@ describe('auth operational retention helpers', () => {
       )
     })
 
-    it('isolates per-table failures so a sessions error still allows password_resets to prune', async () => {
+    it('isolates per-table failures so a sessions error still allows password_resets and login_tokens to prune', async () => {
       const execute = jest
         .fn()
         .mockRejectedValueOnce(new Error('transient sessions lock'))
         .mockResolvedValueOnce({ affectedRows: 5 })
+        .mockResolvedValueOnce({ affectedRows: 3 })
       const { em } = createMockEm(execute)
       const logger = createSilentLogger()
 
@@ -258,10 +302,14 @@ describe('auth operational retention helpers', () => {
 
       expect(result.errors).toHaveLength(1)
       expect(result.errors[0]?.table).toBe(AUTH_SESSIONS_TABLE)
-      expect(result.results).toHaveLength(1)
+      expect(result.results).toHaveLength(2)
       expect(result.results[0]).toMatchObject({
         table: AUTH_PASSWORD_RESETS_TABLE,
         affected: 5,
+      })
+      expect(result.results[1]).toMatchObject({
+        table: AUTH_LOGIN_TOKENS_TABLE,
+        affected: 3,
       })
     })
   })

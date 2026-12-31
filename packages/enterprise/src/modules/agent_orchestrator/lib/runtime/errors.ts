@@ -14,6 +14,36 @@ export class AgentNotFoundError extends Error {
   }
 }
 
+export const AGENT_DEFINITION_STALE_CODE = 'agent_definition_stale_reference' as const
+
+/**
+ * Thrown when a persisted UI-defined agent references a tool or skill that was
+ * removed, became a mutation tool, or became forbidden in a later code deploy.
+ * Execution and rerun paths fail closed with HTTP 503; list/read paths catch
+ * and return a degraded `stale: true` entry instead.
+ */
+export class AgentDefinitionStaleError extends Error {
+  readonly code = AGENT_DEFINITION_STALE_CODE
+  readonly status = 503
+  readonly agentId: string
+  readonly reason: string
+  constructor(agentId: string, reason: string) {
+    super(`[internal] ${AGENT_DEFINITION_STALE_CODE}: agent "${agentId}" cannot compile: ${reason}`)
+    this.name = 'AgentDefinitionStaleError'
+    this.agentId = agentId
+    this.reason = reason
+  }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentDefinitionStaleError(
+  err: unknown,
+): err is { code: typeof AGENT_DEFINITION_STALE_CODE; agentId?: string; reason?: string; status?: number } {
+  if (err instanceof AgentDefinitionStaleError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_DEFINITION_STALE_CODE
+}
+
 /**
  * The run's invoker does not hold every feature the agent declares in
  * `requiredFeatures`. The message never names the missing features so a
@@ -263,4 +293,105 @@ export class ExternalRuntimeNotDeferrableError extends Error {
     this.name = 'ExternalRuntimeNotDeferrableError'
     this.agentId = agentId
   }
+}
+
+export const AGENT_ATTACHMENT_ERROR_CODES = [
+  'agent_attachment_envelope_invalid',
+  'agent_attachment_not_accepted',
+  'agent_attachment_limit_exceeded',
+  'agent_attachment_access_denied',
+  'agent_attachment_not_found',
+  'agent_attachment_unsupported_type',
+  'agent_attachment_empty_content',
+  'agent_attachment_model_unsupported',
+  'agent_attachment_unreadable',
+  'agent_attachment_bounded_read_unsupported',
+  'agent_attachment_service_unavailable',
+  'agent_attachment_access_timeout',
+] as const
+
+export type AgentAttachmentErrorCode = (typeof AGENT_ATTACHMENT_ERROR_CODES)[number]
+
+export type AgentAttachmentHttpStatus = 403 | 404 | 422 | 503 | 504
+
+const AGENT_ATTACHMENT_ERROR_CODE_SET = new Set<string>(AGENT_ATTACHMENT_ERROR_CODES)
+
+export const AGENT_ATTACHMENT_ERROR_STATUS: Record<AgentAttachmentErrorCode, AgentAttachmentHttpStatus> = {
+  agent_attachment_envelope_invalid: 422,
+  agent_attachment_not_accepted: 422,
+  agent_attachment_limit_exceeded: 422,
+  agent_attachment_access_denied: 403,
+  agent_attachment_not_found: 404,
+  agent_attachment_unsupported_type: 422,
+  agent_attachment_empty_content: 422,
+  agent_attachment_model_unsupported: 422,
+  agent_attachment_unreadable: 422,
+  agent_attachment_bounded_read_unsupported: 503,
+  agent_attachment_service_unavailable: 503,
+  agent_attachment_access_timeout: 504,
+}
+
+export type AgentAttachmentErrorOptions = {
+  attachmentId?: string
+  cause?: unknown
+}
+
+export class AgentAttachmentError extends Error {
+  readonly code: AgentAttachmentErrorCode
+  readonly httpStatus: AgentAttachmentHttpStatus
+  readonly attachmentId?: string
+
+  constructor(code: AgentAttachmentErrorCode, detail: string, options?: AgentAttachmentErrorOptions) {
+    super(`[internal] ${code}: ${detail}`)
+    this.name = 'AgentAttachmentError'
+    this.code = code
+    this.httpStatus = AGENT_ATTACHMENT_ERROR_STATUS[code]
+    if (options?.attachmentId) this.attachmentId = options.attachmentId
+    if (options?.cause !== undefined) (this as { cause?: unknown }).cause = options.cause
+  }
+}
+
+export type AgentAttachmentErrorLike = {
+  code: AgentAttachmentErrorCode
+  httpStatus?: AgentAttachmentHttpStatus
+  attachmentId?: string
+  message?: string
+}
+
+/** Structural matcher surviving queue/module boundaries (like `isAgentInvokeDeniedError`). */
+export function isAgentAttachmentError(err: unknown): err is AgentAttachmentErrorLike {
+  if (err instanceof AgentAttachmentError) return true
+  if (!err || typeof err !== 'object') return false
+  const candidate = err as { code?: unknown; httpStatus?: unknown }
+  if (typeof candidate.code !== 'string' || !AGENT_ATTACHMENT_ERROR_CODE_SET.has(candidate.code)) {
+    return false
+  }
+  const expectedStatus = AGENT_ATTACHMENT_ERROR_STATUS[candidate.code as AgentAttachmentErrorCode]
+  return candidate.httpStatus === undefined || candidate.httpStatus === expectedStatus
+}
+
+const PROVIDER_SCHEMA_REJECTION_RE =
+  /invalid schema|response_format|output_format|response_?schema|json_schema/i
+
+const PROVIDER_ATTACHMENT_UNSUPPORTED_RE =
+  /(?:does not support|unsupported|cannot process|invalid).*(?:image|pdf|document|file|media|multimodal|vision)|(?:image|pdf|document|file|media)_?(?:input|part|url|content)?.*(?:not supported|unsupported|not allowed)/i
+
+/**
+ * Runtime backstop for unlisted/custom models that pass pre-flight capability
+ * checks but reject image/PDF/file parts with an `AI_APICallError` 400.
+ */
+export function isProviderAttachmentUnsupportedError(err: unknown): boolean {
+  let candidate: unknown = err
+  if (candidate && typeof candidate === 'object') {
+    const asRetry = candidate as { name?: unknown; lastError?: unknown }
+    if (asRetry.name === 'AI_RetryError' && asRetry.lastError) {
+      candidate = asRetry.lastError
+    }
+  }
+  if (!candidate || typeof candidate !== 'object') return false
+  const apiErr = candidate as { name?: unknown; statusCode?: unknown; message?: unknown; responseBody?: unknown }
+  if (apiErr.name !== 'AI_APICallError' || apiErr.statusCode !== 400) return false
+  const haystack = `${typeof apiErr.message === 'string' ? apiErr.message : ''} ${typeof apiErr.responseBody === 'string' ? apiErr.responseBody : ''}`
+  if (PROVIDER_SCHEMA_REJECTION_RE.test(haystack)) return false
+  return PROVIDER_ATTACHMENT_UNSUPPORTED_RE.test(haystack)
 }

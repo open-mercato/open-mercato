@@ -4,6 +4,7 @@ import {
   GEN_AI_EVENTS,
   GEN_AI_OPERATIONS,
   GEN_AI_SEMCONV_VERSION,
+  OM_EVAL_ATTRIBUTES,
   OM_LLM_ATTRIBUTES,
   readLlmSpanMetadata,
 } from '../genAiAttributes'
@@ -420,9 +421,50 @@ function buildToolSpan(
   }
 }
 
+function applyLlmJudgeSystemAttributes(attributes: MutableAttributes, raw: Record<string, unknown>): void {
+  const metadata = readLlmSpanMetadata(raw)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.operationName, metadata.operationName)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.providerName, metadata.providerName)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.requestModel, metadata.requestModel)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.responseModel, metadata.responseModel)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.usageInputTokens, metadata.usage.inputTokens)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.usageOutputTokens, metadata.usage.outputTokens)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.usageCacheReadInputTokens, metadata.usage.cachedInputTokens)
+  setAttribute(attributes, GEN_AI_ATTRIBUTES.usageReasoningOutputTokens, metadata.usage.reasoningTokens)
+  setAttribute(attributes, OM_LLM_ATTRIBUTES.stepKind, metadata.stepKind)
+  setAttribute(attributes, OM_LLM_ATTRIBUTES.costMicros, metadata.costMicros)
+  setAttribute(attributes, OM_LLM_ATTRIBUTES.costCurrency, metadata.costCurrency)
+  setAttribute(attributes, OM_LLM_ATTRIBUTES.costPricingSource, metadata.pricingSource)
+  setAttribute(attributes, OM_LLM_ATTRIBUTES.latencyMs, metadata.latencyMs)
+
+  const evalName = raw[GEN_AI_ATTRIBUTES.evaluationName]
+  if (typeof evalName === 'string' && evalName.length > 0) {
+    setAttribute(attributes, GEN_AI_ATTRIBUTES.evaluationName, evalName)
+  }
+  const evalScore = raw[GEN_AI_ATTRIBUTES.evaluationScoreValue]
+  if (typeof evalScore === 'number' && Number.isFinite(evalScore)) {
+    setAttribute(attributes, GEN_AI_ATTRIBUTES.evaluationScoreValue, evalScore)
+  }
+  const evalScoreLabelValue = raw[GEN_AI_ATTRIBUTES.evaluationScoreLabel]
+  if (typeof evalScoreLabelValue === 'string' && evalScoreLabelValue.length > 0) {
+    setAttribute(attributes, GEN_AI_ATTRIBUTES.evaluationScoreLabel, evalScoreLabelValue)
+  }
+  const assertionKey = raw[OM_EVAL_ATTRIBUTES.assertionKey]
+  if (typeof assertionKey === 'string' && assertionKey.length > 0) {
+    setAttribute(attributes, OM_EVAL_ATTRIBUTES.assertionKey, assertionKey)
+  }
+  const samples = raw[OM_EVAL_ATTRIBUTES.samples]
+  if (typeof samples === 'number' && Number.isInteger(samples) && samples >= 0) {
+    setAttribute(attributes, OM_EVAL_ATTRIBUTES.samples, samples)
+  }
+}
+
 function buildSystemSpan(span: RunExportSpan, traceId: string, parentSpanId: string): OtlpSpanInput {
   const attributes: MutableAttributes = {}
   setAttribute(attributes, OM_OTEL_SPAN_ATTRIBUTES.spanName, span.name)
+  if (span.attributes && span.attributes[OM_LLM_ATTRIBUTES.stepKind] === 'llm_judge') {
+    applyLlmJudgeSystemAttributes(attributes, span.attributes)
+  }
   const { status, errorType } = statusFor(span.status)
   setAttribute(attributes, OTEL_STANDARD_ATTRIBUTES.errorType, errorType)
   return {

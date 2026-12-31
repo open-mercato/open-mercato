@@ -17,7 +17,7 @@ export const metadata = {
 type ResendFailedResult = { id: string; threadId: string | null; sourceMessageId: string }
 
 export async function POST(req: Request, { params }: { params: { id: string } }) {
-  const { ctx, scope } = await resolveMessageContext(req)
+  const { ctx, scope } = await resolveMessageContext(req, params.id)
   const raw = await req.text()
   const body = raw.trim() ? await readJsonSafe<unknown>(raw) : {}
   const parsed = resendFailedSchema.safeParse(body)

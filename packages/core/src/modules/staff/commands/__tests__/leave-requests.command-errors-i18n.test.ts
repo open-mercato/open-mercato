@@ -66,7 +66,7 @@ function createCtx() {
     fork: jest.fn().mockReturnThis(),
     findOne: jest.fn(),
     flush: jest.fn().mockResolvedValue(undefined),
-    transactional: jest.fn(async (cb: (trx: unknown) => Promise<void>) => cb({})),
+    transactional: jest.fn(async (cb: (trx: unknown) => Promise<unknown>) => cb(em)),
   }
   return {
     auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID, isSuperAdmin: false },

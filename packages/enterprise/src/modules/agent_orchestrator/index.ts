@@ -27,16 +27,20 @@ export {
   AGENT_REGISTRY_DI_KEY,
   createAgentRegistryService,
   resolveAgentRegistry,
+  scheduleAgentRegistryInvalidation,
   tryResolveAgentRegistry,
 } from './lib/sdk/agentRegistry'
 export type {
   AgentRegistryService,
   AgentRegistryScope,
   AgentRegistryGetOptions,
+  CachedAgentDefinitionMeta,
 } from './lib/sdk/agentRegistry'
 export { AgentRuntimeService } from './lib/runtime/agentRuntime'
 export {
   AgentNotFoundError,
+  AgentDefinitionStaleError,
+  isAgentDefinitionStaleError,
   AgentInvokeDeniedError,
   AgentPrincipalMissingError,
   AgentOutputInvalidError,

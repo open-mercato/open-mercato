@@ -119,7 +119,7 @@ describe('messages command authorizeReplay owner checks', () => {
 
   describe.each(senderOwnedCommands)('$id', ({ id, snapshotKey }) => {
     function buildLogEntry(overrides: Record<string, unknown> = {}) {
-      const snapshot = makeSnapshot()
+      const snapshot = makeSnapshot(snapshotKey === 'before' ? { isDraft: true } : {})
       return {
         tenantId: TENANT_ID,
         organizationId: ORG_ID,
@@ -135,7 +135,13 @@ describe('messages command authorizeReplay owner checks', () => {
     it('allows the owner to undo and redo', async () => {
       const handler = mockRegisteredCommands.get(id)!
       expect(typeof handler.authorizeReplay).toBe('function')
-      const liveMessage = { id: MESSAGE_ID, senderUserId: OWNER_ID, tenantId: TENANT_ID, organizationId: ORG_ID }
+      const liveMessage = {
+        id: MESSAGE_ID,
+        senderUserId: OWNER_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        isDraft: snapshotKey === 'before',
+      }
 
       await expect(
         handler.authorizeReplay!({
@@ -149,7 +155,11 @@ describe('messages command authorizeReplay owner checks', () => {
       await expect(
         handler.authorizeReplay!({
           operation: 'redo',
-          input: { userId: OWNER_ID, tenantId: TENANT_ID, messageId: PARENT_MESSAGE_ID },
+          input: {
+            userId: OWNER_ID,
+            tenantId: TENANT_ID,
+            messageId: snapshotKey === 'before' ? MESSAGE_ID : PARENT_MESSAGE_ID,
+          },
           ctx: makeCtx({ sub: OWNER_ID, liveMessage }),
           logEntry: buildLogEntry(),
         }),
@@ -309,7 +319,7 @@ describe('messages command authorizeReplay owner checks', () => {
       handler.authorizeReplay!({
         operation: 'undo',
         input: {},
-        ctx: makeCtx({ sub: RECIPIENT_ID, liveRecipient }),
+        ctx: makeCtx({ sub: RECIPIENT_ID, liveMessage, liveRecipient }),
         logEntry: recipientLog,
       }),
     ).resolves.toBeUndefined()
@@ -318,7 +328,7 @@ describe('messages command authorizeReplay owner checks', () => {
       handler.authorizeReplay!({
         operation: 'undo',
         input: {},
-        ctx: makeCtx({ sub: ADMIN_ID, liveRecipient }),
+        ctx: makeCtx({ sub: ADMIN_ID, liveMessage, liveRecipient }),
         logEntry: recipientLog,
       }),
     ).rejects.toMatchObject({ status: 403 })
@@ -327,8 +337,40 @@ describe('messages command authorizeReplay owner checks', () => {
       handler.authorizeReplay!({
         operation: 'undo',
         input: {},
-        ctx: makeCtx({ sub: OWNER_ID, liveRecipient }),
+        ctx: makeCtx({ sub: OWNER_ID, liveMessage, liveRecipient }),
         logEntry: { ...recipientLog, actorUserId: null },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    // Mismatched logEntry.actorUserId must fail closed on redo even when snapshots are absent
+    const composeHandler = mockRegisteredCommands.get('messages.messages.compose')!
+    await expect(
+      composeHandler.authorizeReplay!({
+        operation: 'redo',
+        input: { userId: ADMIN_ID, tenantId: TENANT_ID, organizationId: ORG_ID },
+        ctx: makeCtx({ sub: ADMIN_ID, liveMessage: null }),
+        logEntry: {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          actorUserId: OWNER_ID,
+          resourceId: MESSAGE_ID,
+          commandPayload: {},
+        },
+      }),
+    ).rejects.toMatchObject({ status: 403 })
+
+    await expect(
+      handler.authorizeReplay!({
+        operation: 'redo',
+        input: { userId: OWNER_ID, tenantId: TENANT_ID, organizationId: ORG_ID, messageId: MESSAGE_ID },
+        ctx: makeCtx({ sub: OWNER_ID, liveMessage }),
+        logEntry: {
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          actorUserId: RECIPIENT_ID,
+          resourceId: MESSAGE_ID,
+          commandPayload: {},
+        },
       }),
     ).rejects.toMatchObject({ status: 403 })
   })

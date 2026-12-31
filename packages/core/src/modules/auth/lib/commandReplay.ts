@@ -70,7 +70,7 @@ export async function requireCurrentReplayFeature(
   ctx: CommandRuntimeContext,
   feature: string,
 ): Promise<void> {
-  if (ctx.systemActor === true) return
+  if (ctx.systemActor === true && !ctx.auth) return
   const actorUserId = ctx.auth?.sub
   if (!actorUserId) throw forbidden()
   const transactionalEm = requireTransactionalReplayEntityManager(ctx)
@@ -97,7 +97,7 @@ export async function requireCurrentReplayFeature(
 export async function requireCurrentReplaySuperAdmin(
   ctx: CommandRuntimeContext,
 ): Promise<void> {
-  if (ctx.systemActor === true) return
+  if (ctx.systemActor === true && !ctx.auth) return
   const actorUserId = ctx.auth?.sub
   if (!actorUserId) throw forbidden()
   const transactionalEm = requireTransactionalReplayEntityManager(ctx)

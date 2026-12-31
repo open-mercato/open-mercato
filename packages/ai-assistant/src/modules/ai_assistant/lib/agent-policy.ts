@@ -46,6 +46,12 @@ export interface AgentPolicyAuthContext {
 
 export interface AgentPolicyCheckInput {
   agentId: string
+  /**
+   * Optional server-only ephemeral definition for trusted internal callers
+   * (e.g. org-scoped DB-backed UI agents executed by `NativeAgentRunner`).
+   * Never deserialize from HTTP requests and never register in `agentsById`.
+   */
+  agentDefinition?: AiAgentDefinition
   authContext: AgentPolicyAuthContext
   toolName?: string
   attachmentMediaTypes?: string[]
@@ -164,6 +170,7 @@ function agentExecutionMode(agent: AiAgentDefinition): 'chat' | 'object' {
 export function checkAgentPolicy(input: AgentPolicyCheckInput): AgentPolicyDecision {
   const {
     agentId,
+    agentDefinition,
     authContext,
     toolName,
     attachmentMediaTypes,
@@ -171,7 +178,7 @@ export function checkAgentPolicy(input: AgentPolicyCheckInput): AgentPolicyDecis
     mutationPolicyOverride,
   } = input
 
-  const agent = getAgent(agentId)
+  const agent = agentDefinition ?? getAgent(agentId)
   if (!agent) {
     return {
       ok: false,
