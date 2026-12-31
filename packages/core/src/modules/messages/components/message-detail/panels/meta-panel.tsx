@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from 'react'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
@@ -37,6 +37,14 @@ function deliveryErrorLabel(t: ReturnType<typeof useT>, error: string | null): s
   return error
 }
 
+function pluralCategory(locale: string, count: number): Intl.LDMLPluralRule {
+  try {
+    return new Intl.PluralRules(locale).select(count)
+  } catch {
+    return count === 1 ? 'one' : 'other'
+  }
+}
+
 function participantLabel(participant: MessageDetailExternalParticipant): string {
   return participant.name ? `${participant.name} <${participant.email}>` : participant.email
 }
@@ -51,15 +59,39 @@ function FailedDeliveryAlert({
   onResent?: () => unknown
 }) {
   const t = useT()
+  const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
   const { runMutation, retryLastMutation } = useGuardedMutation<Record<string, unknown>>({
     contextId: 'messages-detail-resend-failed',
   })
   const [resending, setResending] = React.useState(false)
+  const failedCountCategory = pluralCategory(locale, failed.length)
+
+  const resolveFailedAddressesTitle = () => {
+    const key = `messages.detail.failedAddresses.${failedCountCategory}`
+    const resolved = t(`messages.detail.failedAddresses.${failedCountCategory}`, { count: failed.length })
+    if (resolved !== key) return resolved
+    return t(
+      'messages.detail.failedAddresses.other',
+      failed.length === 1 ? 'Not delivered to {count} address' : 'Not delivered to {count} addresses',
+      { count: failed.length },
+    )
+  }
+
+  const resolveResendConfirmTitle = () => {
+    const key = `messages.detail.resendFailed.confirmTitle.${failedCountCategory}`
+    const resolved = t(`messages.detail.resendFailed.confirmTitle.${failedCountCategory}`, { count: failed.length })
+    if (resolved !== key) return resolved
+    return t(
+      'messages.detail.resendFailed.confirmTitle.other',
+      failed.length === 1 ? 'Resend to {count} address?' : 'Resend to {count} addresses?',
+      { count: failed.length },
+    )
+  }
 
   const resend = async () => {
     const confirmed = await confirm({
-      title: t('messages.detail.resendFailed.confirmTitle', 'Resend to {count} addresses?', { count: failed.length }),
+      title: resolveResendConfirmTitle(),
       description: t(
         'messages.detail.resendFailed.confirmDescription',
         'A new message with the same subject and content is sent to the addresses that did not receive it.',
@@ -101,7 +133,7 @@ function FailedDeliveryAlert({
         </Button>
       ) : undefined}
     >
-      <AlertTitle>{t('messages.detail.failedAddresses', 'Not delivered to {count} addresses', { count: failed.length })}</AlertTitle>
+      <AlertTitle>{resolveFailedAddressesTitle()}</AlertTitle>
       <AlertDescription>
         <ul className="space-y-1">
           {failed.map((participant) => (

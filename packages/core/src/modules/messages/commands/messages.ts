@@ -2713,9 +2713,10 @@ const resendFailedCommand: CommandHandler<unknown, { id: string; threadId: strin
     return loadMessageAggregateSnapshot(em, result.id)
   },
   buildLog: async ({ input, result, snapshots }) => {
+    const { translate } = await resolveTranslations()
     const parsed = resendFailedCommandSchema.parse(input)
     return {
-      actionLabel: 'Resend message to failed recipients',
+      actionLabel: translate('messages.audit.resendFailed', 'Resend message to failed recipients'),
       resourceKind: 'messages.message',
       resourceId: result.id,
       parentResourceKind: 'messages.message',
