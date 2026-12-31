@@ -252,12 +252,15 @@ async function resolveApiKeyAuth(secret: string): Promise<AuthContext> {
     const keyOrganizationId = typeof record.organizationId === 'string' && record.organizationId.trim().length > 0
       ? record.organizationId.trim()
       : null
-    if (liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
+    const keyTenantId = typeof record.tenantId === 'string' && record.tenantId.trim().length > 0
+      ? record.tenantId.trim()
+      : null
+    if (keyTenantId && liveRoleIds.length && !keyOrganizationId && !record.sessionUserId) {
       const superAcls = await em.find(
         RoleAcl,
         {
-          role: { id: { $in: liveRoleIds }, deletedAt: null },
-          tenantId: record.tenantId ?? null,
+          role: { id: { $in: liveRoleIds }, tenantId: keyTenantId, deletedAt: null },
+          tenantId: keyTenantId,
           isSuperAdmin: true,
           deletedAt: null,
         },
