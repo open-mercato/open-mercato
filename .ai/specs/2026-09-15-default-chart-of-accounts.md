@@ -585,6 +585,13 @@ established for this situation (see File Manifest). Gated by
 `ledger.accounts.manage`, matching the route's own
 `metadata.POST.requireFeatures`.
 
+The chart import uses the account creation idempotency protocol. Obtain the
+epoch, issue date and requirement flag from `GET /api/ledger/idempotency`.
+Send an `Idempotency-Key` for each import intent and retain it across retries,
+including a page reload after a lost response. In scopes requiring keys,
+a missing key returns 428. A matching replay returns the original counts.
+A new attempt on an occupied chart still returns 409.
+
 **Request**: `POST`, no body. Organization/tenant scope comes from the
 caller's own session (`om_selected_org` cookie / JWT claims), same as
 every other route in this module.
@@ -1112,6 +1119,40 @@ Updated through four rounds of external review (see Changelog).
 
 ## Changelog
 
+<<<<<<< HEAD
+=======
+### 2026-12-26
+
+- #14395 stores the import receipt in the same transaction as the chart and reuses the pending key on retry.
+
+### 2026-12-08 — integration spec renumbered to TC-GL-016
+
+- `TC-GL-011` to `TC-GL-014` are used by the ledger reporting follow-up (account balances, trial balance, account-create `Idempotency-Key`) and `TC-GL-015` by the import's own `Idempotency-Key` spec, so the import spec becomes `TC-GL-016-import-default-chart-of-accounts.spec.ts`. Nothing else in the spec changes.
+
+### 2026-11-30 — integration spec renumbered to TC-GL-011, test password meets the new policy
+
+- The integration spec is now `TC-GL-011-import-default-chart-of-accounts.spec.ts`: `main` already has `TC-GL-007-posting-integrity.spec.ts`, and `TC-GL-010` is taken by the posted-entries-since branch.
+- Its test users use `QaValid1!Pass` (13 characters), as `TC-GL-001` and `TC-GL-002` do. The 11-character password was refused with 400 after the password policy minimum became 12 (PR 10543), which failed three tests before they reached the import.
+
+### 2026-11-20 — #6439 implements OQ-R1, OQ-R2, R3, R4
+
+- **OQ-R1**: the import seeds missing PL groups in a savepoint of its own
+  transaction; `chartOfAccountsGroupsNotSeeded` is gone from code and locales.
+- **OQ-R2**: undo locks types then accounts (`for update`, id order) and
+  checks both guards in the same transaction; Risks updated to "none known".
+- **R3**: the page reads the account-types total as well and hides the button
+  until both totals answered zero.
+- **R4**: the template is checked against the PL numbering rules before the
+  transaction; a broken row fails with an internal error and writes nothing.
+- **Route**: 422 when no single organization is selected (no fallback to the
+  home organization) or the selection was rejected; unexpected errors go to
+  `reportError`. API Contracts updated.
+- **Files**: the CRUD event/indexer config lives in #6340's
+  `lib/ledgerAccountCrud.ts` (replacing `lib/crudSideEffects.ts`); new
+  `lib/defaultChartOfAccountsCounts.ts`. The integration spec is `TC-GL-007`.
+- Final Compliance Report verdict: compliant.
+
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396))
 ### 2026-11-03 — PR #6137 re-review (@haxiorz, 2026-10-31): S1
 
 - **S1** (minor). The Final Compliance Report separates what #6439

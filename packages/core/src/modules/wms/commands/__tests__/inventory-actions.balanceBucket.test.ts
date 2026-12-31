@@ -412,7 +412,7 @@ describe('wms inventory balance bucket creation', () => {
       em.trx,
       InventoryLot,
       { id: lotId, catalogVariantId: VARIANT_ID, tenantId: TENANT, organizationId: ORG, deletedAt: null },
-      { lockMode: LockMode.PESSIMISTIC_READ },
+      { lockMode: LockMode.PESSIMISTIC_READ, refresh: true },
       { tenantId: TENANT, organizationId: ORG },
     )
     expect(em.trx.create).not.toHaveBeenCalled()

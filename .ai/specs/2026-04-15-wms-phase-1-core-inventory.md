@@ -345,6 +345,8 @@ All list routes:
 
 #### Release reservation
 - `POST /api/wms/inventory/release`
+- A caller releasing a quantity can supply the optional `Idempotency-Key` header. Keep it stable for retries of that release and use a new key for each independent release. A matching replay returns success without changing stock again. Reusing the key on that reservation for different release details returns 409. Unkeyed partial releases remain independent operations.
+- Allocation saves the event identity and quantity in the same transaction as the balance change. If publication fails, retrying allocation on the active reservation publishes the pending event without moving the stock a second time. A claim expires after 60 seconds. After queue acceptance, persistent subscribers can retry with the same delivery ID.
 - Request: `{ "reservationId": "uuid", "reason": "order_cancelled" }`
 - Response: `{ "ok": true }`
 - A reservation with no non-cancelled pick task releases as before. `allocationState = allocated` decrements `quantity_allocated`. Every other state decrements `quantity_reserved`. A non-cancelled pick task returns `409 release_blocked_by_wave` and writes nothing. The phase 3 order-cancel subscriber handles that reservation.
@@ -710,6 +712,17 @@ None.
 
 ## Changelog
 
+<<<<<<< HEAD
+=======
+### 2026-12-26
+
+- #14395 protects stocked lots on reassignment and undo, serializes receipts by lot number, checks lot eligibility at allocation, suppresses replayed allocation events and uses receipt age to break FEFO ties. Quantity releases accept a retry key.
+
+### 2026-12-18
+
+- Show active allocated reservations as Allocated and refresh the WMS lists after allocation. Read the derived state through a scoped batch lookup and preserve the existing public filter and sort contracts. The Status column displays the derived label without offering a sort on the stored value.
+
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396))
 ### 2026-12-16
 - The cycle count wizard requires confirmation against the reviewed on-hand. `TC-WMS-INVENTORY-UI-001` covers the stale refusal, ledger and balance checks, explicit re-review, and idempotent retry.
 - Product-level inventory profiles require a non-deleted catalog product in the profile's tenant and organization when a reference is first assigned or restored. `TC-WMS-11605` covers creation and update under a selected organization other than the actor's home organization.

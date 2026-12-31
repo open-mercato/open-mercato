@@ -40,6 +40,12 @@
   "ledger.accounts.flash.created": "Utworzono konto",
   "ledger.accounts.flash.deleteError": "Nie udało się usunąć tego konta",
   "ledger.accounts.flash.deleted": "Usunięto konto",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/pl.json
+=======
+  "ledger.accounts.flash.importConfirmed": "Poprzedni import planu kont zakończył się pomyślnie.",
+  "ledger.accounts.flash.importError": "Nie udało się zaimportować domyślnego planu kont",
+  "ledger.accounts.flash.imported": "Zaimportowano {{typeCount}} typów kont i {{accountCount}} kont",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/pl.json
   "ledger.accounts.flash.updated": "Zaktualizowano konto",
   "ledger.accounts.form.action.create": "Utwórz",
   "ledger.accounts.form.action.save": "Zapisz zmiany",
@@ -55,6 +61,11 @@
   "ledger.accounts.form.group.details": "Szczegóły",
   "ledger.accounts.form.loading": "Ładowanie konta…",
   "ledger.accounts.list.actions.create": "Nowe konto",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/pl.json
+=======
+  "ledger.accounts.list.actions.importDefault": "Zaimportuj domyślny plan kont",
+  "ledger.accounts.list.actions.retryImport": "Ponów import planu kont",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/pl.json
   "ledger.accounts.list.columns.accountType": "Typ konta",
   "ledger.accounts.list.columns.createdAt": "Utworzono",
   "ledger.accounts.list.columns.description": "Opis",
@@ -101,6 +112,12 @@
   "ledger.errors.amountInvalidFormat": "Kwota musi być nieujemną liczbą dziesiętną z maksymalnie 4 miejscami po przecinku.",
   "ledger.errors.baseCurrencyNotConfigured": "Dla tej organizacji nie skonfigurowano waluty bazowej, więc nie można zaksięgować zapisu.",
   "ledger.errors.cannotReverseAReversal": "Ten zapis księgowy jest sam w sobie stornem i nie można go ponownie zastornować. Zamiast tego zastornuj oryginalny zapis.",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/pl.json
+=======
+  "ledger.errors.chartOfAccountsImportConflict": "Inny import zakończył się w tym samym czasie dla tej organizacji; odśwież i sprawdź plan kont przed ponowną próbą.",
+  "ledger.errors.chartOfAccountsNotEmpty": "Plan kont zawiera już {{typeCount}} typów kont i {{accountCount}} kont; import odmawia działania na niepustym planie kont.",
+  "ledger.errors.currencyInUse": "Nie można usunąć waluty użytej w zapisach księgowych ani zmienić jej kodu lub precyzji.",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/pl.json
   "ledger.errors.currencyNotFound": "Podana waluta nie istnieje dla tej organizacji.",
   "ledger.errors.exchangeRateInvalidFormat": "Kurs wymiany musi być nieujemną liczbą dziesiętną z maksymalnie 8 miejscami po przecinku.",
   "ledger.errors.fiscalPeriodEndBeforeStart": "Data końcowa (endDate) nie może być wcześniejsza niż data początkowa (startDate).",
@@ -167,6 +184,17 @@
   "ledger.fiscal_periods.list.open": "Otwarty",
   "ledger.fiscal_periods.list.title": "Okresy fiskalne",
   "ledger.fiscal_periods.page.title": "Okresy fiskalne",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/pl.json
+=======
+  "ledger.idempotency.errors.keyExpired": "Minęło okno ponownego odtworzenia dla tego Idempotency-Key. Użyj referencji wyniku do uzgodnienia.",
+  "ledger.idempotency.errors.keyInvalid": "Idempotency-Key musi mieć postać <epoka>.<data wystawienia>.<losowa część> z co najmniej 128 bitami losowości.",
+  "ledger.idempotency.errors.keyMismatch": "Ten Idempotency-Key został już użyty z innym żądaniem.",
+  "ledger.idempotency.errors.keyRequired": "Ta organizacja wymaga nagłówka Idempotency-Key dla tego żądania.",
+  "ledger.idempotency.errors.keyUnverifiable": "Nie można zweryfikować tego Idempotency-Key (stara epoka albo data wystawienia poza dozwolonym zakresem). Niczego nie zarezerwowano.",
+  "ledger.idempotency.errors.outcomeUnknown": "Wynik pierwotnego żądania nie jest jeszcze znany. Ponów później z tym samym Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "Poprzednie żądanie zostało odrzucone. Możesz wysłać nowe.",
+  "ledger.idempotency.errors.storageUnavailable": "Nie udało się zapisać żądania do ponowienia. Sprawdź połączenie i pamięć przeglądarki.",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/core/src/compat/locales/ledger/pl.json
   "ledger.journal_entries.detail.backToList": "Wróć do zapisów księgowych",
   "ledger.journal_entries.detail.errors.load": "Nie udało się wczytać tego zapisu księgowego",
   "ledger.journal_entries.detail.errors.notFound": "Nie znaleziono zapisu księgowego.",

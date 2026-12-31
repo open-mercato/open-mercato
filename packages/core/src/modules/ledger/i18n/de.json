@@ -40,6 +40,12 @@
   "ledger.accounts.flash.created": "Konto erstellt",
   "ledger.accounts.flash.deleteError": "Dieses Konto konnte nicht gelöscht werden",
   "ledger.accounts.flash.deleted": "Konto gelöscht",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/de.json
+=======
+  "ledger.accounts.flash.importConfirmed": "Der vorherige Import des Kontenplans war erfolgreich.",
+  "ledger.accounts.flash.importError": "Der Standardkontenplan konnte nicht importiert werden",
+  "ledger.accounts.flash.imported": "{{typeCount}} Kontoarten und {{accountCount}} Konten importiert",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/ledger/src/modules/ledger/i18n/de.json
   "ledger.accounts.flash.updated": "Konto aktualisiert",
   "ledger.accounts.form.action.create": "Erstellen",
   "ledger.accounts.form.action.save": "Änderungen speichern",
@@ -55,6 +61,11 @@
   "ledger.accounts.form.group.details": "Details",
   "ledger.accounts.form.loading": "Konto wird geladen…",
   "ledger.accounts.list.actions.create": "Neues Konto",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/de.json
+=======
+  "ledger.accounts.list.actions.importDefault": "Standardkontenplan importieren",
+  "ledger.accounts.list.actions.retryImport": "Kontenrahmen erneut importieren",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/ledger/src/modules/ledger/i18n/de.json
   "ledger.accounts.list.columns.accountType": "Kontoart",
   "ledger.accounts.list.columns.createdAt": "Erstellt",
   "ledger.accounts.list.columns.description": "Beschreibung",
@@ -101,6 +112,12 @@
   "ledger.errors.amountInvalidFormat": "Der Betrag muss eine nicht-negative Dezimalzahl mit höchstens 4 Nachkommastellen sein.",
   "ledger.errors.baseCurrencyNotConfigured": "Für diese Organisation ist keine Basiswährung konfiguriert, daher kann kein Buchungssatz gebucht werden.",
   "ledger.errors.cannotReverseAReversal": "Dieser Buchungssatz ist selbst eine Stornierung und kann nicht storniert werden. Stornieren Sie stattdessen den ursprünglichen Buchungssatz.",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/de.json
+=======
+  "ledger.errors.chartOfAccountsImportConflict": "Für diese Organisation wurde gleichzeitig ein anderer Import abgeschlossen; aktualisieren Sie die Ansicht und prüfen Sie den Kontenplan, bevor Sie es erneut versuchen.",
+  "ledger.errors.chartOfAccountsNotEmpty": "Der Kontenplan enthält bereits {{typeCount}} Kontoart(en) und {{accountCount}} Konto/Konten; der Import wird bei einem nicht leeren Kontenplan nicht ausgeführt.",
+  "ledger.errors.currencyInUse": "Eine in Buchungen verwendete Währung kann weder gelöscht noch in ihrem Code oder ihrer Genauigkeit geändert werden.",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/ledger/src/modules/ledger/i18n/de.json
   "ledger.errors.currencyNotFound": "Die angegebene Währung existiert nicht für diese Organisation.",
   "ledger.errors.exchangeRateInvalidFormat": "Der Wechselkurs muss eine nicht-negative Dezimalzahl mit höchstens 8 Nachkommastellen sein.",
   "ledger.errors.fiscalPeriodEndBeforeStart": "endDate darf nicht vor startDate liegen.",
@@ -167,6 +184,17 @@
   "ledger.fiscal_periods.list.open": "Offen",
   "ledger.fiscal_periods.list.title": "Buchungsperioden",
   "ledger.fiscal_periods.page.title": "Buchungsperioden",
+<<<<<<< HEAD:packages/core/src/modules/ledger/i18n/de.json
+=======
+  "ledger.idempotency.errors.keyExpired": "Das Wiederholungsfenster dieses Idempotency-Key ist abgelaufen. Verwenden Sie die Ergebnisreferenz zum Abgleich.",
+  "ledger.idempotency.errors.keyInvalid": "Der Idempotency-Key muss die Form <Epoche>.<Ausstellungsdatum>.<Zufallsteil> mit mindestens 128 Zufallsbits haben.",
+  "ledger.idempotency.errors.keyMismatch": "Dieser Idempotency-Key wurde bereits mit einer anderen Anfrage verwendet.",
+  "ledger.idempotency.errors.keyRequired": "Diese Organisation verlangt für diese Anfrage einen Idempotency-Key-Header.",
+  "ledger.idempotency.errors.keyUnverifiable": "Dieser Idempotency-Key kann nicht überprüft werden (alte Epoche oder Ausstellungsdatum außerhalb des zulässigen Zeitraums). Es wurde nichts reserviert.",
+  "ledger.idempotency.errors.outcomeUnknown": "Das Ergebnis der ursprünglichen Anfrage ist noch nicht bekannt. Wiederholen Sie die Anfrage später mit demselben Idempotency-Key.",
+  "ledger.idempotency.errors.requestRejected": "Die vorherige Anfrage wurde abgelehnt. Sie können eine neue Anfrage stellen.",
+  "ledger.idempotency.errors.storageUnavailable": "Die Anfrage konnte nicht für einen erneuten Versuch gespeichert werden. Prüfen Sie die Verbindung und den Browserspeicher.",
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396)):packages/ledger/src/modules/ledger/i18n/de.json
   "ledger.journal_entries.detail.backToList": "Zurück zu den Buchungen",
   "ledger.journal_entries.detail.errors.load": "Diese Buchung konnte nicht geladen werden",
   "ledger.journal_entries.detail.errors.notFound": "Buchung nicht gefunden.",

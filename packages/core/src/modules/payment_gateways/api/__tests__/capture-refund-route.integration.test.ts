@@ -9,6 +9,11 @@ import { runPaymentGatewayMutationGuardAfterSuccess } from '../guards'
 import { POST as capturePayment } from '../capture/route'
 import { POST as refundPayment } from '../refund/route'
 
+jest.mock('@open-mercato/queue', () => ({
+  ...jest.requireActual('@open-mercato/queue'),
+  createRoutedQueueProducer: () => ({ enqueue: jest.fn() }),
+}))
+
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({ getAuthFromRequest: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({

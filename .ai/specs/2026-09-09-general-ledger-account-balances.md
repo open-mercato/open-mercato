@@ -1111,7 +1111,16 @@ be attested, accounting-policy coverage is invalid and both routes return
 their existing `422 accounting_policy_unavailable` without figures.
 
 This follows OQ-3 in the [pinned core specification](https://github.com/open-mercato/open-mercato/blob/7c86ce9e42ad833296e9a7352fd977523f7c7cd8/.ai/specs/2026-08-18-general-ledger-core-engine.md).
+<<<<<<< HEAD
 Phase 1 uses decimal strings with currency identity alongside them. The
+=======
+The report currency code comes from the scoped, undeleted base currency
+identified by `currencyId`. During the deprecation period for deactivating a
+base currency, reports can still read an inactive base if the organization
+has journal entries and the posting fence identifies that same currency.
+Missing configuration and other inactive bases return
+`422 accounting_policy_unavailable`. The
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396))
 [ledger Money migration](https://github.com/open-mercato/open-mercato/issues/10431)
 tracks journal-line API/event representations. If Money is introduced for
 these report aggregates, add it alongside the decimal strings and currency
@@ -2326,6 +2335,13 @@ outstanding. Phase 2 has separate implementation and review gates.
 
 ## Changelog
 
+<<<<<<< HEAD
+=======
+- 2026-12-26 — #14395 preserves access to prior postings when the fenced base is deactivated.
+
+- 2026-12-16 — Specified currency-aware Money values for both new report APIs, retaining four-place amounts and the top-level currency ID.
+
+>>>>>>> a1aec6dbbb (fix(finance): preserve posted amounts, payment settlement and warehouse reservations (#14395) (#14396))
 ### 2026-09-09
 
 - Initial specification: TLDR, Overview, Problem Statement (grounded
