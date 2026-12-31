@@ -350,7 +350,7 @@ async function requireStagingLocation(
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null, ...(options.planned ? scope : {}) },
+    { id: locationId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
     undefined,
     scope,
   )
@@ -1714,7 +1714,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         const asn = await findOneWithDecryption(
           trx,
           Asn,
-          { id: input.asnId, deletedAt: null },
+          { id: input.asnId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
@@ -1726,7 +1726,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         const line = await findOneWithDecryption(
           trx,
           ReceivingLine,
-          { id: input.lineId, deletedAt: null },
+          { id: input.lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
@@ -1878,7 +1878,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       const asn = await findOneWithDecryption(
         trx,
         Asn,
-        { id: input.asnId, deletedAt: null },
+        { id: input.asnId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
@@ -1890,7 +1890,7 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       const line = await findOneWithDecryption(
         trx,
         ReceivingLine,
-        { id: input.lineId, deletedAt: null },
+        { id: input.lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )

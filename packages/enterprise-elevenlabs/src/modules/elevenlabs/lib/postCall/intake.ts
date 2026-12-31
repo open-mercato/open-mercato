@@ -31,6 +31,7 @@ export type PostCallIntakeDeps = {
   isIntegrationEnabled: (scope: IntegrationScope) => Promise<boolean>
   enqueue: (job: PostCallJobPayload) => Promise<void>
   now?: () => Date
+  onVerified?: (scope: IntegrationScope) => Promise<Response | null>
 }
 
 export type PostCallIntakeOutcome =
@@ -39,6 +40,7 @@ export type PostCallIntakeOutcome =
   | { kind: 'ignored'; reason: 'unknown_conversation' | 'unsupported_event' | 'integration_disabled' }
   | { kind: 'invalid_payload' }
   | { kind: 'unverified'; reason: PostCallSignatureFailure | 'route_key_mismatch' }
+  | { kind: 'rate_limited'; response: Response }
 
 const FAILURE_REASON_PATTERN = /^[a-z][a-z0-9_-]{0,49}$/
 
@@ -126,10 +128,16 @@ export async function receivePostCallWebhook(
   const unverified = (check: SignatureRejection): PostCallIntakeOutcome => ({ kind: 'unverified', reason: check.reason })
 
   const envelope = postCallEnvelopeSchema.safeParse(parseJson(request.rawBody))
-  if (!envelope.success) return routeCheck.ok ? { kind: 'invalid_payload' } : unverified(routeCheck)
+  if (!envelope.success) {
+    if (!routeCheck.ok) return unverified(routeCheck)
+    const limited = await deps.onVerified?.(request.routeScope)
+    return limited ? { kind: 'rate_limited', response: limited } : { kind: 'invalid_payload' }
+  }
   const eventType = envelope.data.type
   if (!isHandledPostCallEvent(eventType)) {
-    return routeCheck.ok ? { kind: 'ignored', reason: 'unsupported_event' } : unverified(routeCheck)
+    if (!routeCheck.ok) return unverified(routeCheck)
+    const limited = await deps.onVerified?.(request.routeScope)
+    return limited ? { kind: 'rate_limited', response: limited } : { kind: 'ignored', reason: 'unsupported_event' }
   }
   const remoteConversationId = envelope.data.data.conversation_id.trim()
 
@@ -139,10 +147,16 @@ export async function receivePostCallWebhook(
     { remoteConversationId },
     { fields: ['id', 'tenantId', 'organizationId', 'remoteConversationId'] },
   )
-  if (!conversation) return routeCheck.ok ? { kind: 'ignored', reason: 'unknown_conversation' } : unverified(routeCheck)
+  if (!conversation) {
+    if (!routeCheck.ok) return unverified(routeCheck)
+    const limited = await deps.onVerified?.(request.routeScope)
+    return limited ? { kind: 'rate_limited', response: limited } : { kind: 'ignored', reason: 'unknown_conversation' }
+  }
   const scope: IntegrationScope = { tenantId: conversation.tenantId, organizationId: conversation.organizationId }
   const check = sameScope(scope, request.routeScope) ? routeCheck : await verifyForScope(deps, scope, signed, now)
   if (!check.ok) return unverified(check)
+  const limited = await deps.onVerified?.(scope)
+  if (limited) return { kind: 'rate_limited', response: limited }
   if (!(await deps.isIntegrationEnabled(scope))) return { kind: 'ignored', reason: 'integration_disabled' }
 
   const failureReason = eventType === 'call_initiation_failure' ? safeFailureReason(envelope.data.data.failure_reason) : null

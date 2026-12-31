@@ -91,7 +91,10 @@ export async function rejectNotificationActionCommands(
 
 export function notificationCrudErrorResponse(error: unknown): Response | null {
   if (!isCrudHttpError(error)) return null
-  return Response.json(error.body ?? { error: 'Notification request failed' }, { status: error.status })
+  return Response.json(error.body ?? { error: 'Notification request failed' }, {
+    status: error.status,
+    ...(error.headers ? { headers: error.headers } : {}),
+  })
 }
 
 /**

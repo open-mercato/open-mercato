@@ -6,6 +6,8 @@ import {
   AUTHOR_INSPECT_CATALOG_TOOL_ID,
   AUTHOR_PROPOSE_DRAFT_TOOL_ID,
 } from '../lib/authoring/authoringConstants'
+import { ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY } from '@open-mercato/shared/lib/auth/featureCatalog'
+import { features as aoFeatures } from '../acl'
 import { INTERNAL_AO_TOOL_IDS } from '../lib/sdk/compileAgentDefinition'
 
 const mockToolsMap = new Map<string, Record<string, unknown>>()
@@ -13,13 +15,19 @@ const mockSkills: Array<{
   id: string
   label: string
   description: string
+  instructions?: string
   tools: string[]
 }> = []
 const mockProviders: Array<{
   id: string
   name: string
   defaultModel?: string
-  defaultModels?: Array<{ id: string; name: string }>
+  defaultModels?: Array<{
+    id: string
+    name: string
+    tags?: string[]
+    inputModalities?: Array<'text' | 'image' | 'pdf'>
+  }>
   isConfigured: () => boolean
 }> = []
 let mockAllowlistState = {
@@ -171,6 +179,7 @@ describe('loadAuthoringCatalog', () => {
         id: 'deals.stage_playbook',
         label: 'Deal Stage Playbook',
         description: 'Stage assessment rules',
+        instructions: 'Evaluate deal stage against recent activities and email threads.',
         tools: ['customers.get_deal'],
       },
       {
@@ -193,8 +202,8 @@ describe('loadAuthoringCatalog', () => {
         name: 'OpenAI',
         defaultModel: 'gpt-5-mini',
         defaultModels: [
-          { id: 'gpt-5-mini', name: 'GPT-5 Mini' },
-          { id: 'gpt-5', name: 'GPT-5' },
+          { id: 'gpt-5-mini', name: 'GPT-5 Mini', tags: ['fast'], inputModalities: ['text', 'image', 'pdf'] },
+          { id: 'gpt-5', name: 'GPT-5', tags: ['reasoning'], inputModalities: ['text', 'image', 'pdf'] },
         ],
         isConfigured: () => true,
       },
@@ -250,9 +259,25 @@ describe('loadAuthoringCatalog', () => {
         id: 'openai',
         label: 'OpenAI',
         defaultModel: 'gpt-5-mini',
-        models: [{ id: 'gpt-5-mini', label: 'GPT-5 Mini' }],
+        models: [
+          expect.objectContaining({
+            id: 'gpt-5-mini',
+            label: 'GPT-5 Mini',
+            tags: ['fast'],
+            inputModalities: ['text', 'image', 'pdf'],
+          }),
+        ],
       },
     ])
+    expect(catalog.tools[0]?.estimatedTokens).toBeGreaterThan(0)
+    expect(catalog.skills[0]?.estimatedTokens).toBeGreaterThan(0)
+    expect(catalog.attachmentLimits).toEqual(
+      expect.objectContaining({
+        defaults: expect.objectContaining({ maxCount: expect.any(Number) }),
+        ceilings: expect.objectContaining({ maxCount: expect.any(Number) }),
+      }),
+    )
+    expect(catalog.availableFeatures?.map((feature) => feature.id)).toEqual(['agent_orchestrator.agents.author'])
     expect(catalog.resolvedDefault).toEqual({
       providerId: 'openai',
       modelId: 'gpt-5-mini',
@@ -274,5 +299,80 @@ describe('loadAuthoringCatalog', () => {
 
     expect(catalog.tools.map((t) => t.id)).toEqual(['customers.get_deal', 'sales.get_order'])
     expect(catalog.skills.map((s) => s.id)).toEqual(['deals.stage_playbook', 'sales.order_playbook'])
+    expect(catalog.availableFeatures?.map((feature) => feature.id)).toEqual(
+      expect.arrayContaining(aoFeatures.map((feature) => feature.id)),
+    )
+  })
+
+  it('resolves model prices once in the caller scope and preserves exact monetary snapshots', async () => {
+    const getCurrency = jest.fn(async () => ({ code: 'USD', decimalPlaces: 4, symbol: '$' }))
+    const catalog = await loadAuthoringCatalog({
+      container: {
+        resolve: (key: string) => key === 'currencyPrecisionService' ? { getCurrency } : undefined,
+      } as unknown as AwilixContainer,
+      em: fakeEm,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      callerAcl: { isSuperAdmin: true, features: [] },
+    })
+
+    expect(getCurrency).toHaveBeenCalledTimes(1)
+    expect(getCurrency).toHaveBeenCalledWith({ code: 'USD', tenantId: 'tenant-1', organizationId: 'org-1' })
+    const pricing = catalog.providers[0]?.models[0]?.pricing
+    expect(pricing?.inputPerMillionUsd).toMatchObject({
+      amount: expect.any(String),
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 4,
+    })
+    expect(pricing?.outputPerMillionUsd).toMatchObject({
+      amount: expect.any(String),
+      currencyCode: 'USD',
+      currencyDecimalPlaces: 4,
+    })
+  })
+
+  it('keeps the catalog usable without monetary estimates when USD cannot be resolved', async () => {
+    const catalog = await loadAuthoringCatalog({
+      container: fakeContainer,
+      em: fakeEm,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      callerAcl: { isSuperAdmin: true, features: [] },
+    })
+
+    expect(catalog.providers.length).toBeGreaterThan(0)
+    expect(catalog.providers[0]?.models[0]?.pricing).toBeUndefined()
+  })
+
+  it('offers granted runtime-provided ACL features and survives a failing provider', async () => {
+    const listFeatures = jest.fn(async () => [
+      { id: 'entities.records.secret.view', title: 'View secret records', module: 'entities' },
+      { id: 'entities.records.other.view', title: 'View other records', module: 'entities' },
+    ])
+    const providers = [
+      { listFeatures: jest.fn(async () => { throw new Error('catalog offline') }) },
+      { listFeatures },
+    ]
+    const catalog = await loadAuthoringCatalog({
+      container: {
+        resolve: (key: string) => {
+          if (key === ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY) return providers
+          throw new Error(`[internal] unexpected resolve("${key}")`)
+        },
+      } as unknown as AwilixContainer,
+      em: fakeEm,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      callerAcl: {
+        isSuperAdmin: false,
+        features: ['agent_orchestrator.agents.author', 'entities.records.secret.view'],
+      },
+    })
+
+    expect(listFeatures).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-1' }))
+    expect(catalog.availableFeatures).toEqual([
+      expect.objectContaining({ id: 'agent_orchestrator.agents.author' }),
+      { id: 'entities.records.secret.view', title: 'View secret records', module: 'entities' },
+    ])
   })
 })

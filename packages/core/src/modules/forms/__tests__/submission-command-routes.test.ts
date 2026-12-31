@@ -39,6 +39,8 @@ const mockService = {
 }
 const mockDistribution = {
   resolveBySlug: jest.fn(),
+  resolvePortalStartDistribution: jest.fn(async () => null),
+  reservePortalResponseSlot: jest.fn(async () => null),
   beginAnonymous: jest.fn(),
   reserveResponseSlot: jest.fn(),
   markInvitationSubmitted: jest.fn(),

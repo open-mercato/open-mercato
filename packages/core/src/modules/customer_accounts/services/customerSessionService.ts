@@ -169,19 +169,33 @@ export class CustomerSessionService {
     )
   }
 
+  private isRevokedByUserCutoff(session: CustomerUserSession, user: CustomerUser | null | undefined): boolean {
+    const revokedAt = user?.sessionsRevokedAt
+    if (!revokedAt) return false
+    const revokedAtMs = revokedAt instanceof Date ? revokedAt.getTime() : Date.parse(String(revokedAt))
+    const createdAtMs = session.createdAt instanceof Date
+      ? session.createdAt.getTime()
+      : session.createdAt
+        ? Date.parse(String(session.createdAt))
+        : Number.NaN
+    if (!Number.isFinite(revokedAtMs) || !Number.isFinite(createdAtMs)) return true
+    return createdAtMs < revokedAtMs
+  }
+
   async findByToken(rawToken: string, tenantId?: string): Promise<CustomerUserSession | null> {
     const tokenHash = hashToken(rawToken)
     const session = await runWithSealedReadsKept(
       () => this.em.findOne(CustomerUserSession, {
         tokenHash,
         deletedAt: null,
-      }, { populate: ['user'] }),
+      }, { populate: ['user'], refresh: true }),
       { driverOutage: true },
     )
     if (!session) return null
     if (session.expiresAt.getTime() < Date.now()) return null
     const user = session.user as CustomerUser
     if (tenantId && user?.tenantId !== tenantId) return null
+    if (this.isRevokedByUserCutoff(session, user)) return null
     return session
   }
 
@@ -193,9 +207,15 @@ export class CustomerSessionService {
     if (!session) return null
     const user = session.user as CustomerUser
     if (!user || user.deletedAt || !user.isActive) return null
+    if (this.isRevokedByUserCutoff(session, user)) return null
     if (!(await isCustomerTenantActive(this.em, user.tenantId))) return null
 
-    await this.em.nativeUpdate(CustomerUserSession, { id: session.id }, { lastUsedAt: new Date() })
+    const updated = await this.em.nativeUpdate(
+      CustomerUserSession,
+      { id: session.id, deletedAt: null },
+      { lastUsedAt: new Date() },
+    )
+    if (updated === 0) return null
     const jwt = this.signCustomerJwt(user, resolvedFeatures, session.id)
     return { jwt, user }
   }
