@@ -170,7 +170,7 @@ const postMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Missing or invalid access token / session', schema: errorSchema },
     { status: 403, description: 'SUBJECT_FORBIDDEN: customer-started submission is not on the caller\'s own customer subject', schema: errorSchema },
     { status: 404, description: 'Submission or invitation not found', schema: errorSchema },
-    { status: 409, description: 'Stale base_revision_id', schema: errorSchema },
+    { status: 409, description: 'Stale base_revision_id or ALREADY_SUBMITTED when multiple submissions are disallowed', schema: errorSchema },
     { status: 410, description: 'Distribution response cap reached or unavailable', schema: errorSchema },
     { status: 422, description: 'Validation failed or submission in terminal state', schema: errorSchema },
     { status: 429, description: 'Rate limit exceeded', schema: errorSchema },

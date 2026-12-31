@@ -425,6 +425,9 @@ export class DistributionService {
     let selected: FormDistribution | null = null
 
     if (explicitId || explicitSlug) {
+      if (explicitSlug && !publicDistributionSlugSchema.safeParse(explicitSlug).success) {
+        throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
+      }
       const where: Record<string, unknown> = {
         organizationId: args.organizationId,
         tenantId: args.tenantId,
@@ -551,6 +554,7 @@ export class DistributionService {
             id: candidate.id,
             organizationId: args.organizationId,
             tenantId: args.tenantId,
+            requireCustomerAuth: true,
             deletedAt: null,
           },
           { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },

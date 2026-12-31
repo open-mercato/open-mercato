@@ -667,6 +667,25 @@ describe('portal sign-in link limits (#14657)', () => {
       slug: '   ',
     }))
     expect(blankSlug.status).toBe(422)
+
+    const nulByteSlug = await portalStart(buildStartRequest({
+      form_key: FORM_KEY,
+      subject_type: 'customer',
+      subject_id: CUSTOMER_A_ID,
+      slug: 'link-one\u0000injected',
+    }))
+    expect(nulByteSlug.status).toBe(422)
+
+    await expect(
+      activeDistributionService.resolvePortalStartDistribution({
+        formKey: FORM_KEY,
+        organizationId: ORG_ID,
+        tenantId: TENANT_ID,
+        subjectType: 'customer',
+        subjectId: CUSTOMER_A_ID,
+        slug: 'link-one\u0000injected',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', httpStatus: 404 })
   })
 
   it('preserves unrestricted portal start and submit when a form has NO sign-in distributions', async () => {

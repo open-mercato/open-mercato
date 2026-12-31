@@ -257,6 +257,18 @@ test.describe('TC-FORMS-DIST-004: sign-in link limits enforced for signed-in cus
       expect(singleStart1Res.status(), '1st start on single-submission sign-in link should return 201').toBe(201)
       const singleStart1 = await readJsonSafe<{ submission?: { id?: string }; revision?: { id?: string } }>(singleStart1Res)
 
+      // Pre-start a 2nd draft for the same customer before submitting the 1st.
+      const singlePreDraftRes = await portalCall(request, 'POST', '/api/forms/form-submissions', {
+        cookies: cookies1,
+        data: {
+          form_key: singleForm.formKey,
+          subject_type: 'customer',
+          subject_id: customer1.id,
+        },
+      })
+      expect(singlePreDraftRes.status(), 'pre-started 2nd draft before 1st submit should return 201').toBe(201)
+      const singlePreDraft = await readJsonSafe<{ submission?: { id?: string }; revision?: { id?: string } }>(singlePreDraftRes)
+
       const singleSubmit1Res = await portalCall(
         request,
         'POST',
@@ -267,6 +279,25 @@ test.describe('TC-FORMS-DIST-004: sign-in link limits enforced for signed-in cus
         },
       )
       expect(singleSubmit1Res.status(), '1st submit on single-submission sign-in link should return 200').toBe(200)
+
+      // Submitting the pre-started 2nd draft must fail with 409 ALREADY_SUBMITTED and keep responseCount at 1.
+      const singlePreDraftSubmitRes = await portalCall(
+        request,
+        'POST',
+        `/api/forms/form-submissions/${singlePreDraft!.submission!.id}/submit`,
+        {
+          cookies: cookies1,
+          data: { base_revision_id: singlePreDraft!.revision!.id },
+        },
+      )
+      const singlePreDraftSubmitBody = await readJsonSafe<{ error?: string }>(singlePreDraftSubmitRes)
+      expect(
+        singlePreDraftSubmitRes.status(),
+        `pre-started 2nd draft submit by same customer must return 409 (got ${singlePreDraftSubmitRes.status()}: ${JSON.stringify(singlePreDraftSubmitBody)})`,
+      ).toBe(409)
+      expect(singlePreDraftSubmitBody?.error).toBe('ALREADY_SUBMITTED')
+      const singleDistAfterDupSubmit = await readDistribution(request, adminToken, singleDist.id)
+      expect(singleDistAfterDupSubmit?.responseCount, 'refused duplicate draft submit must not increment responseCount').toBe(1)
 
       const singleRepeatStartRes = await portalCall(request, 'POST', '/api/forms/form-submissions', {
         cookies: cookies1,
@@ -282,6 +313,29 @@ test.describe('TC-FORMS-DIST-004: sign-in link limits enforced for signed-in cus
         `2nd start by same customer with allowMultipleSubmissions=false must return 409 (got ${singleRepeatStartRes.status()}: ${JSON.stringify(singleRepeatStartBody)})`,
       ).toBe(409)
       expect(singleRepeatStartBody?.error).toBe('ALREADY_SUBMITTED')
+
+      // Scope & input validation checks: foreign-form distributionId -> 404, NUL-byte slug -> 422.
+      const foreignDistRes = await portalCall(request, 'POST', '/api/forms/form-submissions', {
+        cookies: cookies2,
+        data: {
+          form_key: singleForm.formKey,
+          subject_type: 'customer',
+          subject_id: customer2.id,
+          distributionId: cappedDist.id,
+        },
+      })
+      expect(foreignDistRes.status(), 'distributionId belonging to another form must return 404').toBe(404)
+
+      const malformedSlugRes = await portalCall(request, 'POST', '/api/forms/form-submissions', {
+        cookies: cookies2,
+        data: {
+          form_key: singleForm.formKey,
+          subject_type: 'customer',
+          subject_id: customer2.id,
+          slug: 'bad\u0000slug',
+        },
+      })
+      expect(malformedSlugRes.status(), 'malformed NUL-byte slug must fail validation with 422').toBe(422)
 
       // Different customer can still start and submit via the customer-session public submit path.
       const singleOtherStartRes = await portalCall(request, 'POST', '/api/forms/form-submissions', {
