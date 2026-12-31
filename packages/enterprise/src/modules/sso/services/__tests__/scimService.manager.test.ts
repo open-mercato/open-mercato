@@ -217,7 +217,7 @@ describe('SCIM enterprise manager mapping', () => {
 })
 
 describe('SCIM manager parsing', () => {
-  it('keeps manager operations through the PATCH allowlist', () => {
+  it('keeps manager operations through the PATCH allowlist, including Entra short path and array value', () => {
     const operations = parseScimPatchOperations({
       Operations: [
         { op: 'Add', path: 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:manager', value: 'mgr' },
@@ -226,6 +226,21 @@ describe('SCIM manager parsing', () => {
     })
     expect(operations).toHaveLength(1)
     expect(readScimManagerFromPatch(operations)).toEqual({ present: true, ref: 'mgr' })
+
+    const entraOperations = parseScimPatchOperations({
+      Operations: [
+        { op: 'Add', path: 'manager', value: [{ $ref: 'https://example.com/scim/Users/mgr-entra', value: 'mgr-entra' }] },
+      ],
+    })
+    expect(entraOperations).toHaveLength(1)
+    expect(readScimManagerFromPatch(entraOperations)).toEqual({ present: true, ref: 'mgr-entra' })
+
+    const urnArrayOperations = parseScimPatchOperations({
+      Operations: [
+        { op: 'Replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: [{ $ref: 'https://example.com/scim/Users/mgr-urn', value: 'mgr-urn' }] },
+      ],
+    })
+    expect(readScimManagerFromPatch(urnArrayOperations)).toEqual({ present: true, ref: 'mgr-urn' })
   })
 
   it('reads path-less and extension-object forms, last operation wins', () => {
@@ -251,8 +266,11 @@ describe('SCIM manager parsing', () => {
       .toEqual({ present: true, ref: null, unreadable: true })
     expect(readScimManagerFromResource({ [SCIM_ENTERPRISE_USER_SCHEMA]: { manager: { value: 7 } } }))
       .toEqual({ present: true, ref: null, unreadable: true })
-    expect(readScimManagerFromPatch([{ op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: ['a'] }]))
+    expect(readScimManagerFromPatch([{ op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: ['a', 'b'] }]))
+      .toEqual({ present: true, ref: null, unreadable: true })
+    expect(readScimManagerFromPatch([{ op: 'replace', path: SCIM_ENTERPRISE_MANAGER_PATH, value: [] }]))
       .toEqual({ present: true, ref: null, unreadable: true })
     expect(readScimManagerFromPatch([{ op: 'remove', path: SCIM_ENTERPRISE_MANAGER_PATH }])).toEqual({ present: true, ref: null })
+    expect(readScimManagerFromPatch([{ op: 'remove', path: 'manager' }])).toEqual({ present: true, ref: null })
   })
 })

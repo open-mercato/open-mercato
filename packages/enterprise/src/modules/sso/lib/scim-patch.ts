@@ -20,6 +20,8 @@ const ALLOWED_PATHS = new Set([
   'name.familyname',
   'username',
   'externalid',
+  'manager',
+  'manager.value',
   'urn:ietf:params:scim:schemas:extension:enterprise:2.0:user',
   'urn:ietf:params:scim:schemas:extension:enterprise:2.0:user:manager',
   'urn:ietf:params:scim:schemas:extension:enterprise:2.0:user:manager.value',

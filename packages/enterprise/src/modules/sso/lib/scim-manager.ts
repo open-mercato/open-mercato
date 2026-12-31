@@ -18,15 +18,22 @@ const ABSENT: ScimManagerChange = { present: false }
 export function isScimManagerPath(path: string | undefined): boolean {
   if (typeof path !== 'string') return false
   const lower = path.toLowerCase()
-  return lower === MANAGER_PATH_KEY || lower === MANAGER_VALUE_PATH_KEY
+  return lower === MANAGER_PATH_KEY
+    || lower === MANAGER_VALUE_PATH_KEY
+    || lower === 'manager'
+    || lower === 'manager.value'
 }
 
 const UNREADABLE = Symbol('unreadable-scim-manager')
 
 function readManagerValue(value: unknown): string | null | typeof UNREADABLE {
   let candidate: unknown = value
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>
+  if (Array.isArray(candidate)) {
+    if (candidate.length !== 1) return UNREADABLE
+    candidate = candidate[0]
+  }
+  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+    const record = candidate as Record<string, unknown>
     const valueKey = findKey(record, 'value')
     if (valueKey === undefined) return UNREADABLE
     candidate = record[valueKey]
