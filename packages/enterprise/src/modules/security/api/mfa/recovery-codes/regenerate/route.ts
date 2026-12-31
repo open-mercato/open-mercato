@@ -39,7 +39,9 @@ export const openApi = buildSecurityOpenApi({
       responses: [{ status: 200, description: 'Recovery codes regenerated', schema: responseSchema }],
       errors: [
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden or sudo required', schema: securityErrorSchema },
         { status: 409, description: 'No active MFA method enrolled', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

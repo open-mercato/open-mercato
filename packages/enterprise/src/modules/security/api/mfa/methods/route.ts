@@ -53,7 +53,11 @@ export const openApi = buildSecurityOpenApi({
     GET: {
       summary: 'Get current user MFA methods',
       responses: [{ status: 200, description: 'User MFA methods', schema: methodsResponseSchema }],
-      errors: [{ status: 401, description: 'Unauthorized', schema: securityErrorSchema }],
+      errors: [
+        { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
+      ],
     },
   },
 })

@@ -227,6 +227,68 @@ describe('MFA routes authorized organization scope', () => {
     expect(invalidRes.headers.get('set-cookie')).toContain(`${SELECTED_ORGANIZATION_COOKIE}=;`)
   })
 
+  test('fails closed with 403 on outsideScope and 409 on write-adjusted delegated organization scope', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: USER_ID,
+      tenantId: TENANT_ID,
+      orgId: ORG_A_ID,
+      roles: ['employee'],
+    })
+
+    const outsideContainer = createContainer()
+    outsideContainer.register({
+      em: asValue({ find }),
+      rbacService: asValue({
+        loadAcl,
+        resolveEffectiveOrganization: async () => ({
+          organizationId: ORG_B_ID,
+          allowedOrganizationIds: [ORG_B_ID],
+          outsideScope: true,
+        }),
+      }),
+      mfaService: asValue({ getAvailableProviders, getUserMethods }),
+      mfaVerificationService: asValue({ describeChallenge, verifyChallenge: verifyChallengeMock }),
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce(
+      outsideContainer as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+
+    const outsideRes = await getMfaProviders(new Request('http://localhost/api/security/mfa/providers', {
+      method: 'GET',
+      headers: cookieHeader(ORG_C_ID),
+    }))
+    expect(outsideRes.status).toBe(403)
+    expect(await outsideRes.json()).toMatchObject({ code: 'organization_outside_scope' })
+
+    const adjustedContainer = createContainer()
+    adjustedContainer.register({
+      em: asValue({ find }),
+      rbacService: asValue({
+        loadAcl,
+        resolveEffectiveOrganization: async () => ({
+          organizationId: ORG_B_ID,
+          allowedOrganizationIds: [ORG_B_ID],
+          adjusted: true,
+        }),
+      }),
+      mfaService: asValue({ getAvailableProviders, getUserMethods }),
+      mfaVerificationService: asValue({ describeChallenge, verifyChallenge: verifyChallengeMock }),
+    })
+    jest.mocked(createRequestContainer).mockResolvedValueOnce(
+      adjustedContainer as Awaited<ReturnType<typeof createRequestContainer>>,
+    )
+
+    const adjustedResult = await resolveMfaRequestContext(new Request('http://localhost/api/security/mfa/provider/totp', {
+      method: 'POST',
+      headers: cookieHeader(ORG_A_ID),
+    }))
+    expect(adjustedResult).toBeInstanceOf(Response)
+    if (adjustedResult instanceof Response) {
+      expect(adjustedResult.status).toBe(409)
+      expect(await adjustedResult.json()).toMatchObject({ code: 'organization_selection_adjusted' })
+    }
+  })
+
   test('preserves sign-in MFA completion token flows even when a stale om_selected_org cookie is present', async () => {
     const staleOrgId = '99999999-9999-4999-8999-999999999999'
     jest.mocked(getAuthFromRequest).mockResolvedValue({

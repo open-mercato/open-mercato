@@ -100,7 +100,9 @@ export const openApi = buildSecurityOpenApi({
       errors: [
         { status: 400, description: 'Invalid route parameters', schema: securityErrorSchema },
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
+        { status: 403, description: 'Forbidden', schema: securityErrorSchema },
         { status: 404, description: 'Sudo config not found', schema: securityErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
     PUT: {
@@ -117,6 +119,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
         { status: 403, description: 'Sudo required', schema: securityErrorSchema },
         versionConflict,
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
     DELETE: {
@@ -129,6 +132,7 @@ export const openApi = buildSecurityOpenApi({
         { status: 401, description: 'Unauthorized', schema: securityErrorSchema },
         { status: 403, description: 'Sudo required', schema: securityErrorSchema },
         versionConflict,
+        { status: 422, description: 'Selected organization is no longer available', schema: securityErrorSchema },
       ],
     },
   },

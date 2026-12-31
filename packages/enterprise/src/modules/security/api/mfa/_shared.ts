@@ -3,10 +3,11 @@ import { NextResponse } from 'next/server'
 import { isSudoRequiredError } from '../../lib/sudo-middleware'
 import { z } from 'zod'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import '../../lib/mfaCompletionRoutes'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -17,6 +18,7 @@ import {
 import {
   getSelectedOrganizationFromRequest,
   resolveAuthorizedOrganizationIdForRequest,
+  resolveFeatureCheckContext,
   resolveOrganizationScopeForRequest,
   type OrganizationScope,
 } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -145,19 +147,38 @@ async function resolveMfaAuthorizedOrganizationScope(
     }
   }
 
-  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
-    container,
-    auth,
-    request: req,
-    allowAllOrganizations: true,
-  })
-  const organizationScope = await resolveOrganizationScopeForRequest({
+  const featureContext = await resolveFeatureCheckContext({
     container,
     auth,
     request: req,
   })
+  if (featureContext.outsideScope) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, {
+      error: translate('api.errors.organizationOutsideScope', 'The selected organization is outside your access scope.'),
+      code: 'organization_outside_scope',
+    })
+  }
+  const method = (req.method ?? 'GET').toUpperCase()
+  if (featureContext.adjusted && method !== 'GET' && method !== 'HEAD') {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(409, {
+      error: translate(
+        'api.errors.organizationSelectionAdjusted',
+        'Your organization selection was adjusted. Review the page and try again.',
+      ),
+      code: 'organization_selection_adjusted',
+    })
+  }
+  const organizationScope = featureContext.scope
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw forbidden()
+  }
+  if (organizationScope.selectionRejected) {
+    throw await createInvalidOrganizationSelectionError(req)
+  }
   return {
-    organizationId,
+    organizationId: featureContext.organizationId,
     organizationScope,
     tenantId: organizationScope.tenantId ?? auth.tenantId ?? null,
   }
