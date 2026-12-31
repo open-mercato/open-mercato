@@ -107,7 +107,7 @@ export async function POST(
       submissionId,
       baseRevisionId: parsed.data.base_revision_id,
       submittedBy: principal.principal,
-      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata),
+      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata, { container }),
       submittedByPortalCustomer: principal.source === 'customer',
     })
 
