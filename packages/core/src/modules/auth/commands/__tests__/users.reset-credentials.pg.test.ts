@@ -19,6 +19,9 @@ import { AuthService } from '../../services/authService'
 import { RbacService } from '../../services/rbacService'
 import authCommands from '../../cli'
 import { EmailChangeRequest, LoginToken, PasswordReset, Role, RoleAcl, Session, User, UserAcl, UserRole } from '../../data/entities'
+import { Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import { computeEmailHash } from '../../lib/emailHash'
+import { createPendingEmailChangeRequest, findUsableEmailChangeRequestByToken } from '../../lib/profileEmailChange'
 import { generateAuthToken, hashAuthToken } from '../../lib/tokenHash'
 import { PUT as updateProfile } from '../../api/profile/route'
 import { POST as validateReset } from '../../api/reset/validate'
@@ -62,7 +65,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
       dbName: 'auth_test',
       user: 'auth_test',
       password,
-      entities: [User, Role, RoleAcl, UserRole, UserAcl, Session, PasswordReset, LoginToken, EmailChangeRequest],
+      entities: [Tenant, User, Role, RoleAcl, UserRole, UserAcl, Session, PasswordReset, LoginToken, EmailChangeRequest],
     })
     await orm.schema.create()
     setPasswordHasher(createPasswordHasher({ algorithm: 'bcrypt', bcryptCost: 4, argon2id: DEFAULT_ARGON2ID_PARAMS }))
@@ -195,6 +198,32 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
       expiresAt: new Date(now.getTime() + 60_000),
       createdAt: now,
     })
+    const pendingEmail = `pending-${randomUUID()}@example.test`
+    const pendingEmailChange = fixture.create(EmailChangeRequest, {
+      user,
+      tenantId: user.tenantId,
+      organizationId: null,
+      newEmail: pendingEmail,
+      newEmailHash: computeEmailHash(pendingEmail),
+      previousEmailHash: computeEmailHash(user.email),
+      token: hashAuthToken(generateAuthToken()),
+      expiresAt: new Date(now.getTime() + 60_000),
+      usedAt: null,
+      createdAt: now,
+    })
+    const unrelatedPendingEmail = `unrelated-${randomUUID()}@example.test`
+    const unrelatedEmailChange = fixture.create(EmailChangeRequest, {
+      user: unrelated.user,
+      tenantId: unrelated.user.tenantId,
+      organizationId: null,
+      newEmail: unrelatedPendingEmail,
+      newEmailHash: computeEmailHash(unrelatedPendingEmail),
+      previousEmailHash: computeEmailHash(unrelated.user.email),
+      token: hashAuthToken(generateAuthToken()),
+      expiresAt: new Date(now.getTime() + 60_000),
+      usedAt: null,
+      createdAt: now,
+    })
     const usedReset = fixture.create(PasswordReset, {
       user,
       token: hashAuthToken(generateAuthToken()),
@@ -202,7 +231,7 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
       createdAt: now,
       usedAt: now,
     })
-    await fixture.persist([softDeletedDuplicate, inviteReset, usedReset]).flush()
+    await fixture.persist([softDeletedDuplicate, inviteReset, pendingEmailChange, unrelatedEmailChange, usedReset]).flush()
     jest.mocked(createRequestContainer).mockImplementation(async () => buildContainer(orm.em.fork()))
     const setPassword = authCommands.find((command) => command.command === 'set-password')!
     const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
@@ -220,9 +249,11 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     await expect(auth.isPasswordResetTokenValid(inviteToken)).resolves.toBe(false)
     await expect(auth.isPasswordResetTokenValid(unrelatedToken)).resolves.toBe(true)
     expect(await after.count(PasswordReset, { user: user.id, usedAt: null })).toBe(0)
+    expect(await after.count(EmailChangeRequest, { user: user.id, usedAt: null })).toBe(0)
     expect(await after.count(PasswordReset, { id: usedReset.id })).toBe(1)
     expect(await after.count(Session, { id: session.id })).toBe(0)
     expect(await after.count(PasswordReset, { user: unrelated.user.id, usedAt: null })).toBe(1)
+    expect(await after.count(EmailChangeRequest, { id: unrelatedEmailChange.id })).toBe(1)
     expect(await after.count(Session, { id: unrelated.session.id })).toBe(1)
   })
 
@@ -359,5 +390,56 @@ describeWithPostgres('Core password changes retire reset and setup credentials',
     } finally {
       if (updater.isInTransaction()) await updater.rollback()
     }
+  })
+
+  it('rejects pending email-change creation when a concurrent password reset invalidates the verified credential proof before the lock', async () => {
+    const seedEm = orm.em.fork()
+    const tenant = seedEm.create(Tenant, { name: 'Stale Proof Tenant', isActive: true })
+    await seedEm.persist(tenant).flush()
+    const { user } = await createStaff(tenant.id)
+    const staleProof = Object.freeze({
+      userId: String(user.id),
+      passwordHash: String(user.passwordHash),
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      organizationId: user.organizationId ? String(user.organizationId) : null,
+      previousEmailHash: user.emailHash ?? computeEmailHash(user.email),
+    })
+    const resetToken = await issueReset(user)
+    const resetResult = await new AuthService(orm.em.fork()).confirmPasswordReset(resetToken, RESET_PASSWORD)
+    expect(resetResult?.id).toBe(user.id)
+
+    await expect(
+      createPendingEmailChangeRequest(orm.em.fork(), {
+        user,
+        newEmail: `hijack-${randomUUID()}@example.test`,
+        credentialProof: staleProof,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+
+    expect(await orm.em.fork().count(EmailChangeRequest, { user: user.id })).toBe(0)
+  })
+
+  it('keeps a valid pending email-change request usable only until password change revokes it', async () => {
+    const seedEm = orm.em.fork()
+    const tenant = seedEm.create(Tenant, { name: 'Revoke Email Change Tenant', isActive: true })
+    await seedEm.persist(tenant).flush()
+    const { user } = await createStaff(tenant.id)
+    const freshProof = Object.freeze({
+      userId: String(user.id),
+      passwordHash: String(user.passwordHash),
+      tenantId: user.tenantId ? String(user.tenantId) : null,
+      organizationId: user.organizationId ? String(user.organizationId) : null,
+      previousEmailHash: user.emailHash ?? computeEmailHash(user.email),
+    })
+    const created = await createPendingEmailChangeRequest(orm.em.fork(), {
+      user,
+      newEmail: `next-${randomUUID()}@example.test`,
+      credentialProof: freshProof,
+    })
+    expect(await findUsableEmailChangeRequestByToken(orm.em.fork(), created.rawToken)).not.toBeNull()
+
+    await commandUpdate(user, user, { password: NEW_PASSWORD })
+    expect(await findUsableEmailChangeRequestByToken(orm.em.fork(), created.rawToken)).toBeNull()
+    expect(await orm.em.fork().count(EmailChangeRequest, { user: user.id, usedAt: null })).toBe(0)
   })
 })

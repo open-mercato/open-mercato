@@ -83,6 +83,7 @@ test('TC-BACKUPS-ERASURE-REPLAY-001: isolated backup restore replays post-backup
   expect(evidence.postReplayVerification).toMatchObject({
     deletePersonCount: 0,
     deleteUserCount: 0,
+    deleteEmailChangeRequestCount: 0,
     deletePortalUserCount: 0,
     deleteCustomFieldsCount: 0,
     deleteEntityIndexCount: 0,

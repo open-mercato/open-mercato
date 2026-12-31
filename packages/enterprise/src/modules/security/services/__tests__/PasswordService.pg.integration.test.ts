@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { LockMode, MikroORM, PostgreSqlDriver } from '@mikro-orm/postgresql'
 import { compare, hash } from 'bcryptjs'
 import type { StartedTestContainer } from 'testcontainers'
-import { LoginToken, PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { EmailChangeRequest, LoginToken, PasswordReset, Role, Session, User, UserRole } from '@open-mercato/core/modules/auth/data/entities'
+import { computeEmailHash } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { Tenant, Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { AuthService } from '@open-mercato/core/modules/auth/services/authService'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
@@ -28,7 +29,7 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
       driver: PostgreSqlDriver,
       host: postgres.getHost(), port: postgres.getMappedPort(5432),
       dbName: 'password_test', user: 'password_test', password: 'password_test',
-      entities: [User, Session, PasswordReset, LoginToken, Role, UserRole, Tenant, Organization],
+      entities: [User, Session, PasswordReset, LoginToken, EmailChangeRequest, Role, UserRole, Tenant, Organization],
     })
     await orm.schema.create()
   }, 120_000)
@@ -65,8 +66,22 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
       embedded: false,
       createdAt: new Date(),
     })
-    await em.persist([user, caller, other, reset, loginToken]).flush()
-    return { user, caller, other, reset, loginToken, callerToken, otherToken, resetToken, loginTokenRaw }
+    const pendingEmail = `pending-${randomUUID()}@example.test`
+    const emailChangeTokenRaw = randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, '')
+    const emailChangeRequest = em.create(EmailChangeRequest, {
+      user,
+      tenantId: tenant.id,
+      organizationId: null,
+      newEmail: pendingEmail,
+      newEmailHash: computeEmailHash(pendingEmail),
+      previousEmailHash: computeEmailHash(user.email),
+      token: hashAuthToken(emailChangeTokenRaw),
+      expiresAt,
+      usedAt: null,
+      createdAt: new Date(),
+    })
+    await em.persist([user, caller, other, reset, loginToken, emailChangeRequest]).flush()
+    return { user, caller, other, reset, loginToken, emailChangeRequest, callerToken, otherToken, resetToken, loginTokenRaw, emailChangeTokenRaw }
   }
 
   test('preserves caller refresh and rejects other refresh/reset/login tokens without affecting another tenant', async () => {
@@ -81,6 +96,8 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
     expect(await auth.confirmPasswordReset(target.resetToken, 'ResetAttempt3!')).toBeNull()
     expect(await orm.em.fork().findOne(LoginToken, { id: target.loginToken.id })).toBeNull()
     expect(await orm.em.fork().findOne(LoginToken, { id: control.loginToken.id })).not.toBeNull()
+    expect(await orm.em.fork().findOne(EmailChangeRequest, { id: target.emailChangeRequest.id })).toBeNull()
+    expect(await orm.em.fork().findOne(EmailChangeRequest, { id: control.emailChangeRequest.id })).not.toBeNull()
     expect((await auth.refreshFromSessionToken(control.otherToken))?.user.id).toBe(control.user.id)
     expect(await auth.isPasswordResetTokenValid(control.resetToken)).toBe(true)
     const stored = await orm.em.fork().findOneOrFail(User, { id: target.user.id })
@@ -107,6 +124,7 @@ describeWithPostgres('PasswordService credential revocation against PostgreSQL (
       expect((await auth.refreshFromSessionToken(target.otherToken))?.session.id).toBe(target.other.id)
       expect(await auth.isPasswordResetTokenValid(target.resetToken)).toBe(true)
       expect(await orm.em.fork().findOne(LoginToken, { id: target.loginToken.id })).not.toBeNull()
+      expect(await orm.em.fork().findOne(EmailChangeRequest, { id: target.emailChangeRequest.id })).not.toBeNull()
       const stored = await orm.em.fork().findOneOrFail(User, { id: target.user.id })
       expect(await compare('CurrentPass1!', stored.passwordHash!)).toBe(true)
       expect(emitSecurityEvent).not.toHaveBeenCalled()

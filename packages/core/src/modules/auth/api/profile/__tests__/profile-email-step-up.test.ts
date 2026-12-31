@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+import { PROFILE_PENDING_EMAIL_CHANGE, type ProfilePendingEmailChangeRequest } from '../../../lib/profileEmailChange'
 import { PUT } from '../route'
 
 const USER_ID = '123e4567-e89b-12d3-a456-426614174010'
@@ -92,7 +93,16 @@ beforeEach(() => {
     record: { id: 'req-1', expiresAt: EXPIRES_AT },
   })
   mockRevokePending.mockResolvedValue(undefined)
-  mockExecute.mockResolvedValue({ result: { id: USER_ID, email: 'before@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } })
+  mockExecute.mockImplementation(async (_commandId: string, payload?: { ctx?: Record<symbol, unknown> }) => {
+    const pending = payload?.ctx?.[PROFILE_PENDING_EMAIL_CHANGE] as ProfilePendingEmailChangeRequest | undefined
+    if (pending) {
+      pending.created = {
+        rawToken: 'a'.repeat(64),
+        record: { id: 'req-1', expiresAt: EXPIRES_AT } as unknown as NonNullable<ProfilePendingEmailChangeRequest['created']>['record'],
+      }
+    }
+    return { result: { id: USER_ID, email: 'before@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } }
+  })
 })
 
 describe('profile email step-up & confirmation (#8678, #14981)', () => {
@@ -170,6 +180,12 @@ describe('profile email step-up & confirmation (#8678, #14981)', () => {
     expect(mockExecute).not.toHaveBeenCalled()
     expect(mockCreatePending).toHaveBeenCalledWith(mockEm, expect.objectContaining({
       newEmail: 'after@example.test',
+      credentialProof: expect.objectContaining({
+        userId: USER_ID,
+        passwordHash: 'stored-hash',
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      }),
     }))
     expect(mockSendWithResult).toHaveBeenCalledTimes(1)
     expect(mockSendWithResult).toHaveBeenCalledWith(mockEm, USER_ID, expect.objectContaining({
@@ -285,7 +301,16 @@ describe('profile email step-up & confirmation (#8678, #14981)', () => {
   })
 
   it('does not send an address notice for a password-only change and clears session cookies', async () => {
-    mockExecute.mockResolvedValue({ result: { id: USER_ID, email: 'before@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } })
+    mockExecute.mockImplementation(async (_commandId: string, payload?: { ctx?: Record<symbol, unknown> }) => {
+    const pending = payload?.ctx?.[PROFILE_PENDING_EMAIL_CHANGE] as ProfilePendingEmailChangeRequest | undefined
+    if (pending) {
+      pending.created = {
+        rawToken: 'a'.repeat(64),
+        record: { id: 'req-1', expiresAt: EXPIRES_AT } as unknown as NonNullable<ProfilePendingEmailChangeRequest['created']>['record'],
+      }
+    }
+    return { result: { id: USER_ID, email: 'before@example.test', tenantId: TENANT_ID, organizationId: ORG_ID } }
+  })
     const response = await update({ password: 'New-Password-123!', currentPassword: 'Current-Password-123!' })
     expect(response.status).toBe(200)
     expect(mockSendNotice).not.toHaveBeenCalled()
@@ -296,7 +321,7 @@ describe('profile email step-up & confirmation (#8678, #14981)', () => {
     ])
   })
 
-  it('applies password change, clears cookies, and sends pending email confirmation when both password and email change', async () => {
+  it('applies password change, clears cookies, and sends pending email confirmation atomically inside auth.users.update when both password and email change', async () => {
     const response = await update({
       email: 'after@example.test',
       password: 'New-Password-123!',
@@ -309,6 +334,16 @@ describe('profile email step-up & confirmation (#8678, #14981)', () => {
         input: { id: USER_ID, email: undefined, password: 'New-Password-123!' },
       }),
     )
+    const executeCtx = mockExecute.mock.calls[0][1].ctx as Record<symbol, unknown>
+    expect(executeCtx[PROFILE_PENDING_EMAIL_CHANGE]).toMatchObject({
+      newEmail: 'after@example.test',
+      expectedScope: {
+        userId: USER_ID,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+      },
+    })
+    expect(mockCreatePending).not.toHaveBeenCalled()
     expect(await response.json()).toMatchObject({
       ok: true,
       email: 'before@example.test',

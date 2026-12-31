@@ -70,6 +70,7 @@ describeWithPostgres('isolated backup-restore GDPR erasure replay verification',
       expect(evidence.postReplayVerification).toMatchObject({
         deletePersonCount: 0,
         deleteUserCount: 0,
+        deleteEmailChangeRequestCount: 0,
         deletePortalUserCount: 0,
         deleteCustomFieldsCount: 0,
         deleteEntityIndexCount: 0,

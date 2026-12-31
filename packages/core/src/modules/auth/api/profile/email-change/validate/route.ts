@@ -6,6 +6,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { checkAuthRateLimit } from '@open-mercato/core/modules/auth/lib/rateLimitCheck'
@@ -28,8 +29,8 @@ async function readTokenFromRequest(req: Request): Promise<string> {
     const raw = form?.get('token')
     return typeof raw === 'string' ? raw : ''
   }
-  const body = await req.json().catch(() => ({}))
-  return typeof (body as { token?: unknown })?.token === 'string' ? (body as { token: string }).token : ''
+  const body = await readJsonSafe<{ token?: unknown }>(req, {})
+  return typeof body?.token === 'string' ? body.token : ''
 }
 
 export async function POST(req: Request) {

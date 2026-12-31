@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
+import { PROFILE_PENDING_EMAIL_CHANGE, type ProfilePendingEmailChangeRequest } from '../../../lib/profileEmailChange'
 import { PUT } from '../route'
 
 const TENANT_ID = '123e4567-e89b-12d3-a456-426614174001'
@@ -72,9 +73,18 @@ beforeEach(() => {
   mockStoredUser = { id: USER_ID, email: 'ada@example.com', passwordHash: 'stored-hash', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: null, updatedAt: LOADED_AT }
   mockGetAuthFromRequest.mockResolvedValue({ sub: USER_ID, tenantId: TENANT_ID, orgId: ORG_ID, roles: ['employee'] })
   mockVerifyPassword.mockResolvedValue(true)
-  mockCommandBusExecute.mockImplementation(async (_id: string, { input }: { input: Record<string, unknown> }) => ({
-    result: { id: USER_ID, email: input.email ?? 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: input.timezone ?? null, updatedAt: SAVED_AT },
-  }))
+  mockCommandBusExecute.mockImplementation(async (_id: string, { input, ctx }: { input: Record<string, unknown>; ctx?: Record<symbol, unknown> }) => {
+    const pending = ctx?.[PROFILE_PENDING_EMAIL_CHANGE] as ProfilePendingEmailChangeRequest | undefined
+    if (pending) {
+      pending.created = {
+        rawToken: 'c'.repeat(64),
+        record: { id: 'req-tz-1', expiresAt: new Date('2026-12-31T10:00:00.000Z') } as unknown as NonNullable<ProfilePendingEmailChangeRequest['created']>['record'],
+      }
+    }
+    return {
+      result: { id: USER_ID, email: input.email ?? 'ada@example.com', tenantId: TENANT_ID, organizationId: ORG_ID, timezone: input.timezone ?? null, updatedAt: SAVED_AT },
+    }
+  })
 })
 
 describe('PUT /api/auth/profile time zone', () => {

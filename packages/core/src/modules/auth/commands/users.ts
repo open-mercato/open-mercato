@@ -98,8 +98,11 @@ import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validat
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
 import {
   EMAIL_CHANGE_TOKEN_PROOF,
+  PROFILE_PENDING_EMAIL_CHANGE,
+  createPendingEmailChangeRequest,
   doesPreviousEmailMatch,
   type EmailChangeTokenProof,
+  type ProfilePendingEmailChangeRequest,
 } from '@open-mercato/core/modules/auth/lib/profileEmailChange'
 import { isStaffTenantActive } from '@open-mercato/core/modules/auth/lib/tenantEligibility'
 
@@ -932,6 +935,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
     const de = (ctx.container.resolve('dataEngine') as DataEngine)
     const profileProof = (ctx as CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof })[PROFILE_PASSWORD_PROOF]
     const emailChangeProof = (ctx as CommandRuntimeContext & { [EMAIL_CHANGE_TOKEN_PROOF]?: EmailChangeTokenProof })[EMAIL_CHANGE_TOKEN_PROOF]
+    const pendingEmailChange = (ctx as CommandRuntimeContext & { [PROFILE_PENDING_EMAIL_CHANGE]?: ProfilePendingEmailChangeRequest })[PROFILE_PENDING_EMAIL_CHANGE]
     let user!: User
 
     await withAtomicFlush(em, [
@@ -983,7 +987,7 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
           protectedRoleIds,
         )
 
-        const current = profileProof || emailChangeProof || parsed.email !== undefined
+        const current = profileProof || emailChangeProof || pendingEmailChange || parsed.email !== undefined
           ? await findOneWithDecryption(
             em, User, updateWhere as FilterQuery<User>,
             { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
@@ -1102,6 +1106,29 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (hashed || emailChanged || parsed.isConfirmed === false) {
           await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
           await em.nativeDelete(EmailChangeRequest, { user: String(user.id), usedAt: null })
+        }
+        if (pendingEmailChange) {
+          if (!profileProof || !user.passwordHash) {
+            const { translate } = await resolveTranslations()
+            const message = translate('auth.profile.form.errors.currentPasswordInvalid', 'Current password is incorrect.')
+            throw new CrudHttpError(400, {
+              error: message,
+              issues: [{ path: ['currentPassword'], message }],
+            })
+          }
+          pendingEmailChange.created = await createPendingEmailChangeRequest(em, {
+            user,
+            newEmail: pendingEmailChange.newEmail,
+            credentialProof: Object.freeze({
+              userId: pendingEmailChange.expectedScope.userId,
+              passwordHash: user.passwordHash,
+              tenantId: pendingEmailChange.expectedScope.tenantId,
+              organizationId: pendingEmailChange.expectedScope.organizationId,
+              previousEmailHash: pendingEmailChange.expectedScope.previousEmailHash,
+            }),
+            inTransaction: true,
+            lockedUser: user,
+          })
         }
 
         if (Array.isArray(parsed.roles)) {

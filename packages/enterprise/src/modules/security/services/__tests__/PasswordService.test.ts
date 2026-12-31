@@ -5,7 +5,7 @@ import {
   type Argon2Module,
   type PasswordHashAlgorithm,
 } from '@open-mercato/shared/lib/auth/passwordHasher'
-import { PasswordReset, Session } from '@open-mercato/core/modules/auth/data/entities'
+import { EmailChangeRequest, LoginToken, PasswordReset, Session } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { emitSecurityEvent } from '../../events'
 import { PasswordService } from '../PasswordService'
@@ -256,6 +256,8 @@ describe('PasswordService', () => {
     expect(emMock.nativeUpdate).toHaveBeenCalledWith(
       PasswordReset, { user: user.id, usedAt: null }, { usedAt: expect.any(Date) },
     )
+    expect(emMock.nativeDelete).toHaveBeenCalledWith(LoginToken, { user: user.id, usedAt: null })
+    expect(emMock.nativeDelete).toHaveBeenCalledWith(EmailChangeRequest, { user: user.id, usedAt: null })
     expect(mockedEmitSecurityEvent.mock.invocationCallOrder[0]).toBeGreaterThan(emMock.flush.mock.invocationCallOrder[0])
   })
 

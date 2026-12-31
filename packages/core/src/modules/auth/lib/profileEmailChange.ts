@@ -1,7 +1,9 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager, FilterQuery } from '@mikro-orm/postgresql'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { EmailChangeRequest, User } from '@open-mercato/core/modules/auth/data/entities'
@@ -14,7 +16,27 @@ const logger = createLogger('auth').child({ component: 'profile-email-change' })
 
 export const EMAIL_CHANGE_TOKEN_TTL_MS = 60 * 60 * 1000
 export const EMAIL_CHANGE_TOKEN_PROOF = Symbol('auth.profile.emailChangeTokenProof')
+export const PROFILE_PENDING_EMAIL_CHANGE = Symbol('auth.profile.pendingEmailChange')
 const RAW_EMAIL_CHANGE_TOKEN_PATTERN = /^[0-9a-f]{64}$/
+
+export type PendingEmailChangeCredentialProof = Readonly<{
+  userId: string
+  passwordHash: string
+  tenantId: string | null
+  organizationId: string | null
+  previousEmailHash: string | null
+}>
+
+export type ProfilePendingEmailChangeRequest = {
+  readonly newEmail: string
+  readonly expectedScope: Readonly<{
+    userId: string
+    tenantId: string | null
+    organizationId: string | null
+    previousEmailHash: string | null
+  }>
+  created?: CreatedEmailChangeRequest
+}
 
 export type EmailChangeTokenProof = {
   requestId: string
@@ -95,28 +117,60 @@ export async function createPendingEmailChangeRequest(
   input: {
     user: Pick<User, 'id' | 'email' | 'emailHash' | 'tenantId' | 'organizationId'>
     newEmail: string
+    credentialProof: PendingEmailChangeCredentialProof
     now?: Date
+    inTransaction?: boolean
+    lockedUser?: User
   },
 ): Promise<CreatedEmailChangeRequest> {
   const now = input.now ?? new Date()
   const rawToken = generateAuthToken()
   const tokenHash = hashAuthToken(rawToken)
   const newEmailHash = computeEmailHash(input.newEmail)
-  const previousEmailHash = input.user.emailHash ?? computeEmailHash(String(input.user.email))
-  const tenantId = input.user.tenantId ? String(input.user.tenantId) : null
-  const organizationId = input.user.organizationId ? String(input.user.organizationId) : null
+  const proof = input.credentialProof
+  const previousEmailHash = proof.previousEmailHash ?? input.user.emailHash ?? computeEmailHash(String(input.user.email))
+  const tenantId = proof.tenantId
+  const organizationId = proof.organizationId
   const expiresAt = new Date(now.getTime() + EMAIL_CHANGE_TOKEN_TTL_MS)
 
   const persistRequest = async (txEm: EntityManager): Promise<EmailChangeRequest> => {
-    const lockedUser = await findOneWithDecryption(
+    const lockedUser = input.lockedUser ?? await findOneWithDecryption(
       txEm,
       User,
       { id: String(input.user.id), deletedAt: null },
       { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       { tenantId, organizationId },
     )
-    if (!lockedUser) {
-      throw new Error('[internal] User disappeared while creating email change request')
+    const credentialValid = Boolean(
+      lockedUser
+      && !lockedUser.deletedAt
+      && String(lockedUser.id) === proof.userId
+      && lockedUser.passwordHash
+      && lockedUser.passwordHash === proof.passwordHash,
+    )
+    if (!credentialValid || !lockedUser) {
+      const { translate } = await resolveTranslations()
+      const message = translate('auth.profile.form.errors.currentPasswordInvalid', 'Current password is incorrect.')
+      throw new CrudHttpError(400, {
+        error: message,
+        issues: [{ path: ['currentPassword'], message }],
+      })
+    }
+    const lockedTenantId = lockedUser.tenantId ? String(lockedUser.tenantId) : null
+    const lockedOrganizationId = lockedUser.organizationId ? String(lockedUser.organizationId) : null
+    const eligible = Boolean(
+      lockedUser.isConfirmed === true
+      && (!lockedUser.kind || lockedUser.kind === 'human')
+      && lockedTenantId === proof.tenantId
+      && lockedOrganizationId === proof.organizationId
+      && doesPreviousEmailMatch(lockedUser, previousEmailHash)
+      && await isStaffTenantActive(txEm, lockedTenantId),
+    )
+    if (!eligible) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(400, {
+        error: translate('auth.profile.form.errors.invalid', 'Invalid profile update.'),
+      })
     }
     await txEm.nativeUpdate(
       EmailChangeRequest,
@@ -125,8 +179,8 @@ export async function createPendingEmailChangeRequest(
     )
     const row = txEm.create(EmailChangeRequest, {
       user: lockedUser,
-      tenantId: lockedUser.tenantId ? String(lockedUser.tenantId) : null,
-      organizationId: lockedUser.organizationId ? String(lockedUser.organizationId) : null,
+      tenantId: lockedTenantId,
+      organizationId: lockedOrganizationId,
       newEmail: input.newEmail,
       newEmailHash,
       previousEmailHash: lockedUser.emailHash ?? previousEmailHash,
@@ -139,7 +193,7 @@ export async function createPendingEmailChangeRequest(
     return row
   }
 
-  const record = typeof em.transactional === 'function'
+  const record = !input.inTransaction && typeof em.transactional === 'function'
     ? await em.transactional(persistRequest)
     : await persistRequest(em)
 

@@ -29,7 +29,7 @@ import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validat
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { PROFILE_PASSWORD_PROOF, type ProfilePasswordProof } from '@open-mercato/core/modules/auth/lib/profilePasswordProof'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
-import { emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
+import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isCrossSiteBrowserRequest, mapSecurityEmailUrlError, toSecurityEmailUrl } from '@open-mercato/shared/lib/url'
 import { withTenantHintUrl } from '@open-mercato/core/modules/auth/lib/tenantHint'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -37,10 +37,13 @@ import { isEmailDeliveryDisabled } from '@open-mercato/shared/lib/email/config'
 import { sendStaffCredentialEmailWithResult } from '@open-mercato/core/modules/auth/lib/sendStaffCredentialEmail'
 import ConfirmEmailChangeEmail from '@open-mercato/core/modules/auth/emails/ConfirmEmailChangeEmail'
 import {
+  PROFILE_PENDING_EMAIL_CHANGE,
   createPendingEmailChangeRequest,
   findActivePendingEmailChange,
   notifyPreviousEmailChangeRequested,
   revokeEmailChangeRequest,
+  type CreatedEmailChangeRequest,
+  type ProfilePendingEmailChangeRequest,
 } from '@open-mercato/core/modules/auth/lib/profileEmailChange'
 import { currentPasswordRateLimit } from '@open-mercato/shared/lib/auth/currentPasswordRateLimit'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
@@ -270,8 +273,10 @@ export async function PUT(req: Request) {
     })
     const emailChanged = parsed.data.email !== undefined && parsed.data.email !== user.email
     const passwordChanged = Boolean(parsed.data.password)
-    const ctx: CommandRuntimeContext & { [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof } =
-      buildCommandContext(container, auth, req)
+    const ctx: CommandRuntimeContext & {
+      [PROFILE_PASSWORD_PROOF]?: ProfilePasswordProof
+      [PROFILE_PENDING_EMAIL_CHANGE]?: ProfilePendingEmailChangeRequest
+    } = buildCommandContext(container, auth, req)
     const credentialsChanged = Boolean(passwordChanged || emailChanged)
     let passwordLimit: ReturnType<typeof currentPasswordRateLimit> | undefined
     if (credentialsChanged) {
@@ -313,7 +318,7 @@ export async function PUT(req: Request) {
           { status: 400 },
         )
       }
-      ctx[PROFILE_PASSWORD_PROOF] = { userId: auth.sub, passwordHash: user.passwordHash }
+      ctx[PROFILE_PASSWORD_PROOF] = Object.freeze({ userId: auth.sub, passwordHash: user.passwordHash })
     } else if (parsed.data.timezone === undefined) {
       return NextResponse.json({
         ok: true,
@@ -398,9 +403,29 @@ export async function PUT(req: Request) {
         return NextResponse.json({ error: mailUnavailableMessage }, { status: 503 })
       }
 
+      const expectedScope = Object.freeze({
+        userId: String(user.id),
+        tenantId: previousIdentity.tenantId,
+        organizationId: previousIdentity.organizationId,
+        previousEmailHash: user.emailHash ?? computeEmailHash(previousIdentity.email),
+      })
+      const credentialProof = Object.freeze({
+        userId: auth.sub,
+        passwordHash: user.passwordHash!,
+        tenantId: expectedScope.tenantId,
+        organizationId: expectedScope.organizationId,
+        previousEmailHash: expectedScope.previousEmailHash,
+      })
+
       let effectiveTimezone: string | null | undefined = parsed.data.timezone !== undefined ? (user.timezone ?? null) : undefined
       let effectiveUpdatedAt: string | null = user.updatedAt instanceof Date ? user.updatedAt.toISOString() : null
+      let createdPending: CreatedEmailChangeRequest
       if (passwordChanged || parsed.data.timezone !== undefined) {
+        const pendingEmailChange: ProfilePendingEmailChangeRequest = {
+          newEmail: requestedEmail,
+          expectedScope,
+        }
+        ctx[PROFILE_PENDING_EMAIL_CHANGE] = pendingEmailChange
         const commandBus = (container.resolve('commandBus') as CommandBus)
         const { result } = await commandBus.execute<{ id: string; email?: string; password?: string; timezone?: string | null }, User>(
           'auth.users.update',
@@ -421,12 +446,19 @@ export async function PUT(req: Request) {
         })
         if (parsed.data.timezone !== undefined) effectiveTimezone = result.timezone ?? null
         effectiveUpdatedAt = result.updatedAt instanceof Date ? result.updatedAt.toISOString() : null
+        if (!pendingEmailChange.created) {
+          throw new Error('[internal] Combined profile update did not create pending email change request')
+        }
+        createdPending = pendingEmailChange.created
+      } else {
+        createdPending = await createPendingEmailChangeRequest(em, {
+          user,
+          newEmail: requestedEmail,
+          credentialProof,
+        })
       }
 
-      const { rawToken, record } = await createPendingEmailChangeRequest(em, {
-        user,
-        newEmail: requestedEmail,
-      })
+      const { rawToken, record } = createdPending
 
       const confirmUrl = withTenantHintUrl(
         confirmUrlTemplate.replace('__token__', rawToken),

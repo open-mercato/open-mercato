@@ -15,6 +15,7 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { isEncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
 import { isCrossSiteBrowserRequest } from '@open-mercato/shared/lib/url'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -46,8 +47,8 @@ async function readTokenFromRequest(req: Request): Promise<string> {
     const raw = form?.get('token')
     return typeof raw === 'string' ? raw : ''
   }
-  const body = await req.json().catch(() => ({}))
-  return typeof (body as { token?: unknown })?.token === 'string' ? (body as { token: string }).token : ''
+  const body = await readJsonSafe<{ token?: unknown }>(req, {})
+  return typeof body?.token === 'string' ? body.token : ''
 }
 
 function clearAuthCookies(res: NextResponse): void {
