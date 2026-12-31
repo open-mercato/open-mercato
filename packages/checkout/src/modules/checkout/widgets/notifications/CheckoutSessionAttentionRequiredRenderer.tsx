@@ -44,9 +44,10 @@ export function CheckoutSessionAttentionRequiredRenderer({
         isUnread && 'bg-status-warning-bg',
       )}
       onClick={handleView}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault()
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
           handleView()
         }
       }}
