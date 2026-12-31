@@ -137,6 +137,7 @@
   "sso.admin.wizard.review.save": "구성 생성",
   "sso.admin.wizard.review.testing": "테스트 중...",
   "sso.admin.wizard.review.title": "검토 및 저장",
+  "sso.errors.profileEmailDomainManaged": "이 도메인의 이메일 주소는 조직의 SSO(Single Sign-On)에서 관리됩니다. 관리자에게 이메일 주소 변경을 요청하세요.",
   "sso.login.continueWithSso": "SSO로 계속하기",
   "sso.login.errors.emailNotVerified": "자격 증명 제공업체에서 이메일 주소가 확인되지 않았습니다. 이메일을 확인한 후 다시 시도하세요.",
   "sso.login.errors.failed": "SSO 로그인에 실패했습니다. 다시 시도하세요.",

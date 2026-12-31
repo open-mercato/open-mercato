@@ -137,6 +137,7 @@
   "sso.admin.wizard.review.save": "Crear configuración",
   "sso.admin.wizard.review.testing": "Probando...",
   "sso.admin.wizard.review.title": "Revisar y guardar",
+  "sso.errors.profileEmailDomainManaged": "Las direcciones de correo electrónico de este dominio se gestionan mediante el inicio de sesión único (SSO) de tu organización. Pide a un administrador que cambie tu dirección de correo electrónico.",
   "sso.login.continueWithSso": "Continuar con SSO",
   "sso.login.errors.emailNotVerified": "Su dirección de correo electrónico no está verificada por el proveedor de identidad. Por favor verifique su correo electrónico e intente de nuevo.",
   "sso.login.errors.failed": "El inicio de sesión SSO falló. Por favor intente de nuevo.",
