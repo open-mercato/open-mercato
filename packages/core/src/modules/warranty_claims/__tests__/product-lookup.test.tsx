@@ -23,7 +23,7 @@ jest.mock('@open-mercato/ui/backend/inputs', () => ({
   ),
 }))
 
-import { ClaimLineProductPicker } from '../backend/components/productLookup'
+import { ClaimLineProductPicker, EntitlementChip, computeEntitlementPreview } from '../backend/components/productLookup'
 
 type Deferred<T> = {
   promise: Promise<T>
@@ -81,5 +81,105 @@ describe('ClaimLineProductPicker', () => {
     })
 
     expect(onPick).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('computeEntitlementPreview and EntitlementChip (#15053)', () => {
+  const AT = new Date('2026-12-31T12:00:00.000Z')
+
+  it('prefers expired explicit warrantyExpiresAt over future purchaseDate + warrantyMonths', () => {
+    const status = computeEntitlementPreview(
+      {
+        purchaseDate: '2026-12-01T00:00:00.000Z',
+        warrantyMonths: 12,
+        warrantyExpiresAt: '2026-12-30T00:00:00.000Z',
+        warrantyStatus: 'in_warranty',
+      },
+      AT,
+    )
+    expect(status).toBe('out_of_warranty')
+    render(<EntitlementChip status={status} t={(key) => key} />)
+    expect(screen.getByText('warranty_claims.form.entitlement.outOfWarranty')).toBeInTheDocument()
+  })
+
+  it('prefers future explicit warrantyExpiresAt over expired purchaseDate + warrantyMonths', () => {
+    const status = computeEntitlementPreview(
+      {
+        purchaseDate: '2024-10-22T00:00:00.000Z',
+        warrantyMonths: 12,
+        warrantyExpiresAt: '2027-03-01T00:00:00.000Z',
+        warrantyStatus: 'out_of_warranty',
+      },
+      AT,
+    )
+    expect(status).toBe('in_warranty')
+    render(<EntitlementChip status={status} t={(key) => key} />)
+    expect(screen.getByText('warranty_claims.form.entitlement.inWarranty')).toBeInTheDocument()
+  })
+
+  it('falls back to purchaseDate + warrantyMonths, then stored warrantyStatus, then unknown', () => {
+    expect(
+      computeEntitlementPreview(
+        {
+          purchaseDate: '2026-12-01T00:00:00.000Z',
+          warrantyMonths: 12,
+          warrantyExpiresAt: null,
+        },
+        AT,
+      ),
+    ).toBe('in_warranty')
+    expect(
+      computeEntitlementPreview(
+        {
+          purchaseDate: '2024-10-22T00:00:00.000Z',
+          warrantyMonths: 12,
+          warrantyExpiresAt: null,
+        },
+        AT,
+      ),
+    ).toBe('out_of_warranty')
+    expect(
+      computeEntitlementPreview(
+        {
+          purchaseDate: null,
+          warrantyMonths: null,
+          warrantyExpiresAt: null,
+          warrantyStatus: 'in_warranty',
+        },
+        AT,
+      ),
+    ).toBe('in_warranty')
+    expect(
+      computeEntitlementPreview(
+        {
+          purchaseDate: null,
+          warrantyMonths: null,
+          warrantyExpiresAt: null,
+        },
+        AT,
+      ),
+    ).toBe('unknown')
+  })
+
+  it('preserves backward-compatible positional signature with optional explicit expiry', () => {
+    expect(
+      computeEntitlementPreview(new Date('2026-12-01T00:00:00.000Z'), 12, AT),
+    ).toBe('in_warranty')
+    expect(
+      computeEntitlementPreview(
+        new Date('2026-12-01T00:00:00.000Z'),
+        12,
+        AT,
+        new Date('2026-12-30T00:00:00.000Z'),
+      ),
+    ).toBe('out_of_warranty')
+    expect(
+      computeEntitlementPreview(
+        new Date('2024-10-22T00:00:00.000Z'),
+        12,
+        AT,
+        '2027-03-01',
+      ),
+    ).toBe('in_warranty')
   })
 })

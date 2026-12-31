@@ -386,14 +386,39 @@ describe('external warranty claim intake helpers', () => {
     ])
   })
 
-  test('computeWarrantyEntitlementPreview handles unknowns, boundaries, and month-end clamps', () => {
+  test('computeWarrantyEntitlementPreview handles unknowns, explicit expiry overrides, boundaries, and month-end clamps', () => {
     const now = new Date('2026-07-05T00:00:00.000Z')
     expect(computeWarrantyEntitlementPreview(null, 12, now)).toBe('unknown')
     expect(computeWarrantyEntitlementPreview(new Date('invalid'), 12, now)).toBe('unknown')
     expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), null, now)).toBe('unknown')
+    expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), -3, now)).toBe('unknown')
+    expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 1.5, now)).toBe('unknown')
     expect(computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 12, now)).toBe('in_warranty')
     expect(computeWarrantyEntitlementPreview(new Date('2024-01-01T00:00:00.000Z'), 12, now)).toBe('out_of_warranty')
     expect(computeWarrantyEntitlementPreview(new Date('2025-07-05T00:00:00.000Z'), 12, now)).toBe('in_warranty')
+    // Explicit expiry overrides derived purchaseDate + warrantyMonths in both directions
+    expect(
+      computeWarrantyEntitlementPreview(
+        new Date('2026-06-01T00:00:00.000Z'),
+        12,
+        now,
+        new Date('2026-07-04T00:00:00.000Z'),
+      ),
+    ).toBe('out_of_warranty')
+    expect(
+      computeWarrantyEntitlementPreview(
+        new Date('2024-01-01T00:00:00.000Z'),
+        12,
+        now,
+        new Date('2027-03-01T00:00:00.000Z'),
+      ),
+    ).toBe('in_warranty')
+    expect(computeWarrantyEntitlementPreview(null, null, now, new Date('2026-07-05T00:00:00.000Z'))).toBe('in_warranty')
+    expect(computeWarrantyEntitlementPreview(null, null, now, new Date('2026-07-04T23:59:59.999Z'))).toBe('out_of_warranty')
+    // Corrupt explicit expiry falls back to derived term
+    expect(
+      computeWarrantyEntitlementPreview(new Date('2026-01-01T00:00:00.000Z'), 12, now, new Date('invalid')),
+    ).toBe('in_warranty')
     expect(addWarrantyMonths(new Date('2026-01-31T00:00:00.000Z'), 1).toISOString()).toBe('2026-02-28T00:00:00.000Z')
     expect(addWarrantyMonths(new Date('2024-01-31T00:00:00.000Z'), 1).toISOString()).toBe('2024-02-29T00:00:00.000Z')
   })

@@ -9,7 +9,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
-import { computeWarrantyEntitlementPreview, type WarrantyEntitlementPreview } from '../../lib/warrantyPreview'
+import { resolveWarrantyCoverageDecision, type WarrantyCoverageFacts } from '../../lib/coverage'
+import type { WarrantyEntitlementPreview } from '../../lib/warrantyPreview'
 
 export type ClaimProductPick = {
   productId: string
@@ -193,11 +194,37 @@ function createPick(product: ProductOption, variant: VariantOption | null): Clai
 }
 
 export function computeEntitlementPreview(
+  facts: WarrantyCoverageFacts,
+  now?: Date,
+): WarrantyEntitlementPreview
+export function computeEntitlementPreview(
   purchaseDate: Date | null,
   warrantyMonths: number | null,
+  now?: Date,
+  warrantyExpiresAt?: Date | string | null,
+): WarrantyEntitlementPreview
+export function computeEntitlementPreview(
+  purchaseDateOrFacts: Date | null | WarrantyCoverageFacts,
+  warrantyMonthsOrNow?: number | null | Date,
   now: Date = new Date(),
+  warrantyExpiresAt?: Date | string | null,
 ): WarrantyEntitlementPreview {
-  return computeWarrantyEntitlementPreview(purchaseDate, warrantyMonths, now)
+  if (
+    purchaseDateOrFacts !== null
+    && typeof purchaseDateOrFacts === 'object'
+    && !(purchaseDateOrFacts instanceof Date)
+  ) {
+    const evaluatedAt = warrantyMonthsOrNow instanceof Date ? warrantyMonthsOrNow : new Date()
+    return resolveWarrantyCoverageDecision(purchaseDateOrFacts, evaluatedAt).status
+  }
+  return resolveWarrantyCoverageDecision(
+    {
+      purchaseDate: purchaseDateOrFacts,
+      warrantyMonths: typeof warrantyMonthsOrNow === 'number' ? warrantyMonthsOrNow : null,
+      warrantyExpiresAt: warrantyExpiresAt ?? null,
+    },
+    now,
+  ).status
 }
 
 export function EntitlementChip(props: {

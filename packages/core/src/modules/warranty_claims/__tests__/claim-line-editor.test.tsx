@@ -194,4 +194,39 @@ describe('LineItemsEditor', () => {
     await waitFor(() => expect(renderedProductNames(container)).toHaveLength(20))
     expect(screen.getByText('Showing 1 to 20 of 20 results')).toBeTruthy()
   })
+
+  it('uses explicit warrantyExpiresAt first in the create-line dialog entitlement preview and falls back when cleared (#15053)', async () => {
+    const { container } = await renderEditor(1)
+    const actionsTrigger = within(container.querySelector('tbody tr') as HTMLElement).getByRole('button')
+    fireEvent.click(actionsTrigger)
+    fireEvent.click(await screen.findByText('Edit line'))
+
+    const dialog = await screen.findByRole('dialog')
+    const purchaseInput = within(dialog).getByLabelText('warranty_claims.form.purchaseDate') as HTMLInputElement
+    const monthsInput = within(dialog).getByLabelText('warranty_claims.form.warrantyMonths') as HTMLInputElement
+    const expiresInput = within(dialog).getByLabelText('warranty_claims.form.warrantyExpiresAt') as HTMLInputElement
+
+    const futureDate = new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10)
+    const pastDate = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10)
+    const oldPurchaseDate = new Date(Date.now() - 800 * 86_400_000).toISOString().slice(0, 10)
+    const recentPurchaseDate = new Date(Date.now() - 15 * 86_400_000).toISOString().slice(0, 10)
+
+    // Expired explicit date overrides future purchaseDate + warrantyMonths
+    fireEvent.change(purchaseInput, { target: { value: recentPurchaseDate } })
+    fireEvent.change(monthsInput, { target: { value: '12' } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.inWarranty')).toBeInTheDocument()
+
+    fireEvent.change(expiresInput, { target: { value: pastDate } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.outOfWarranty')).toBeInTheDocument()
+
+    // Future explicit date overrides expired purchaseDate + warrantyMonths
+    fireEvent.change(purchaseInput, { target: { value: oldPurchaseDate } })
+    fireEvent.change(monthsInput, { target: { value: '12' } })
+    fireEvent.change(expiresInput, { target: { value: futureDate } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.inWarranty')).toBeInTheDocument()
+
+    // Clearing explicit expiry falls back to purchaseDate + warrantyMonths
+    fireEvent.change(expiresInput, { target: { value: '' } })
+    expect(within(dialog).getByText('warranty_claims.form.entitlement.outOfWarranty')).toBeInTheDocument()
+  })
 })

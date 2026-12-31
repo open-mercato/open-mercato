@@ -57,6 +57,7 @@ type ClaimCreateLineValues = {
   serialNumber?: string | null
   purchaseDate?: string | null
   warrantyMonths?: number | string | null
+  warrantyExpiresAt?: string | null
   faultCode?: string | null
   faultDescription?: string | null
   qtyClaimed?: number | string | null
@@ -397,6 +398,7 @@ function createDefaultLine(): ClaimCreateLineValues {
     serialNumber: '',
     purchaseDate: '',
     warrantyMonths: '',
+    warrantyExpiresAt: '',
     faultCode: null,
     faultDescription: '',
     qtyClaimed: 1,
@@ -414,6 +416,7 @@ function normalizeLineValue(value: unknown): ClaimCreateLineValues {
     serialNumber: stringifyFieldValue(value.serialNumber),
     purchaseDate: dateInputValue(value.purchaseDate),
     warrantyMonths: typeof value.warrantyMonths === 'number' || typeof value.warrantyMonths === 'string' ? value.warrantyMonths : '',
+    warrantyExpiresAt: dateInputValue(value.warrantyExpiresAt),
     faultCode: nullableText(value.faultCode),
     faultDescription: stringifyFieldValue(value.faultDescription),
     qtyClaimed: typeof value.qtyClaimed === 'number' || typeof value.qtyClaimed === 'string' ? value.qtyClaimed : '',
@@ -441,6 +444,7 @@ function lineHasContentBeyondQuantity(line: ClaimCreateLineValues): boolean {
     nullableText(line.serialNumber) ||
     normalizeDateOnly(line.purchaseDate) ||
     parseWarrantyMonths(line.warrantyMonths) !== null ||
+    normalizeDateOnly(line.warrantyExpiresAt) ||
     nullableText(line.faultCode) ||
     nullableText(line.faultDescription),
   )
@@ -456,6 +460,7 @@ function lineHasContent(line: ClaimCreateLineValues): boolean {
     nullableText(line.serialNumber) ||
     normalizeDateOnly(line.purchaseDate) ||
     parseWarrantyMonths(line.warrantyMonths) !== null ||
+    normalizeDateOnly(line.warrantyExpiresAt) ||
     nullableText(line.faultCode) ||
     nullableText(line.faultDescription) ||
     parsePositiveNumber(line.qtyClaimed) !== null,
@@ -478,6 +483,8 @@ function normalizeLinePayload(line: ClaimCreateLineValues): Record<string, unkno
   if (purchaseDate) payload.purchaseDate = purchaseDate
   const warrantyMonths = parseWarrantyMonths(line.warrantyMonths)
   if (warrantyMonths !== null) payload.warrantyMonths = warrantyMonths
+  const warrantyExpiresAt = normalizeDateOnly(line.warrantyExpiresAt)
+  if (warrantyExpiresAt) payload.warrantyExpiresAt = warrantyExpiresAt
   return payload
 }
 
@@ -838,10 +845,11 @@ export function LineItemsEditor({
     })
   }, [])
 
-  const draftWarrantyStatus = computeEntitlementPreview(
-    dateFromInputValue(lineDraft.purchaseDate),
-    parseWarrantyMonths(lineDraft.warrantyMonths),
-  )
+  const draftWarrantyStatus = computeEntitlementPreview({
+    purchaseDate: dateFromInputValue(lineDraft.purchaseDate),
+    warrantyMonths: parseWarrantyMonths(lineDraft.warrantyMonths),
+    warrantyExpiresAt: dateFromInputValue(lineDraft.warrantyExpiresAt),
+  })
   const draftDialogId = 'warranty-claim-line-draft'
 
   return (
@@ -990,15 +998,24 @@ export function LineItemsEditor({
             </div>
             <div className="space-y-2">
               <Label htmlFor={`${draftDialogId}-warrantyMonths`}>{t('warranty_claims.form.warrantyMonths')}</Label>
+              <Input
+                id={`${draftDialogId}-warrantyMonths`}
+                type="number"
+                min={0}
+                step="1"
+                value={stringifyFieldValue(lineDraft.warrantyMonths)}
+                onChange={(event) => updateDraft({ warrantyMonths: event.target.value })}
+              />
+            </div>
+            <div className="space-y-2 md:col-span-2">
+              <Label htmlFor={`${draftDialogId}-warrantyExpiresAt`}>{t('warranty_claims.form.warrantyExpiresAt')}</Label>
               <div className="flex flex-wrap items-center gap-2">
                 <Input
-                  id={`${draftDialogId}-warrantyMonths`}
-                  type="number"
-                  min={0}
-                  step="1"
-                  value={stringifyFieldValue(lineDraft.warrantyMonths)}
-                  onChange={(event) => updateDraft({ warrantyMonths: event.target.value })}
-                  className="min-w-28 flex-1"
+                  id={`${draftDialogId}-warrantyExpiresAt`}
+                  type="date"
+                  value={dateInputValue(lineDraft.warrantyExpiresAt)}
+                  onChange={(event) => updateDraft({ warrantyExpiresAt: event.target.value })}
+                  className="min-w-40 flex-1"
                 />
                 <EntitlementChip status={draftWarrantyStatus} t={t} />
                 <EntitlementLookupBadge
