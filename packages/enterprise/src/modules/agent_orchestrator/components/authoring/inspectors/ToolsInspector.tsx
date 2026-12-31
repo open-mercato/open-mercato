@@ -9,9 +9,9 @@ import { Label } from '@open-mercato/ui/primitives/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Tag } from '@open-mercato/ui/primitives/tag'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { MAX_AUTHORING_TOOLS } from '../slotCounts'
 import type { AgentDefinitionFormState, CatalogToolItem } from '../types'
 
-const MAX_TOOLS = 50
 const ALL_MODULES = '__all__'
 
 type ToolsInspectorProps = {
@@ -63,7 +63,7 @@ export function ToolsInspector({
       return
     }
     if (inheritedTools.has(toolId)) return
-    if (form.tools.length + viaList.length >= MAX_TOOLS) return
+    if (form.tools.length + viaList.length >= MAX_AUTHORING_TOOLS) return
     onChange('tools', [...form.tools, toolId])
   }
 
@@ -74,7 +74,7 @@ export function ToolsInspector({
           {t('agent_orchestrator.authoring.tools.selectedSummary', '{manual} selected + {viaSkill} from skills, {max} at most', {
             manual: form.tools.length,
             viaSkill: viaList.length,
-            max: MAX_TOOLS,
+            max: MAX_AUTHORING_TOOLS,
           })}
         </div>
 
@@ -158,7 +158,7 @@ export function ToolsInspector({
               >
                 <Checkbox
                   checked={checked}
-                  disabled={disabled || isVia || (!checked && form.tools.length + viaList.length >= MAX_TOOLS)}
+                  disabled={disabled || isVia || (!checked && form.tools.length + viaList.length >= MAX_AUTHORING_TOOLS)}
                   onCheckedChange={() => toggleTool(tool.id)}
                   className="mt-0.5"
                 />
