@@ -255,11 +255,66 @@ test.describe.serial('TC-JELD-001: set, undo and organization isolation', () => 
     const undoToken = (logEntry as { undoToken?: string } | null)?.undoToken;
     expect(undoToken, 'the set command should be undoable').toBeTruthy();
 
-    await commandBus.undo(undoToken!, ctx);
+    await commandBus.undo(undoToken!, {
+      ...ctx,
+      systemActor: true,
+      auth: null,
+    });
 
     expect(await dimensionRows(current.lineId, current.tenantId)).toEqual([
       { dimension_id: previousCostCenterId, writer: 'posting_rules', organization_id: current.organizationAId },
     ]);
+  });
+
+  test('denies authenticated and superadmin undo with 403 leaving dimension rows unchanged', async () => {
+    test.slow();
+    const current = fixture!;
+    const { commandBus, container } = await commandBusContext();
+    const ctx = actorContext(container, current, current.organizationAId);
+    const updatedCostCenterId = randomUUID();
+
+    const { logEntry } = await commandBus.execute(COMMAND_ID, {
+      input: {
+        journalEntryLineId: current.lineId,
+        dimensionType: 'CostCenter',
+        writer: 'posting_rules',
+        dimensionIds: [updatedCostCenterId],
+      },
+      ctx,
+    });
+    const undoToken = (logEntry as { undoToken?: string } | null)?.undoToken;
+    expect(undoToken, 'the set command should produce an undo token').toBeTruthy();
+
+    const expectedRows = [
+      { dimension_id: updatedCostCenterId, writer: 'posting_rules', organization_id: current.organizationAId },
+    ];
+    expect(await dimensionRows(current.lineId, current.tenantId)).toEqual(expectedRows);
+
+    await expect(
+      commandBus.undo(undoToken!, {
+        ...ctx,
+        auth: {
+          sub: randomUUID(),
+          tenantId: current.tenantId,
+          orgId: current.organizationAId,
+          isSuperAdmin: false,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(await dimensionRows(current.lineId, current.tenantId)).toEqual(expectedRows);
+
+    await expect(
+      commandBus.undo(undoToken!, {
+        ...ctx,
+        auth: {
+          sub: current.actorUserId,
+          tenantId: current.tenantId,
+          orgId: current.organizationAId,
+          isSuperAdmin: true,
+        },
+      }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(await dimensionRows(current.lineId, current.tenantId)).toEqual(expectedRows);
   });
 
   test('two concurrent calls for the line leave one complete set, never the union of both', async () => {

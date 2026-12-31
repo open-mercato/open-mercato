@@ -13,6 +13,7 @@ function buildContainer(service: ActionLogServiceMock) {
   container.register({
     actionLogService: asValue(service),
     dataEngine: asValue({ flushOrmEntityChanges: jest.fn(async () => undefined) }),
+    rbacService: asValue({ userHasAllFeatures: jest.fn(async () => true) }),
   })
   return container
 }
@@ -56,7 +57,7 @@ describe('CommandBus.undo TOCTOU race guard', () => {
     const undoMock = jest.fn(async () => {
       callOrder.push('undo')
     })
-    registerCommand({ id: 'customers.people.update', execute: jest.fn(), undo: undoMock })
+    registerCommand({ id: 'customers.people.update', replayAuthorization: { features: ['customers.people.manage'] }, execute: jest.fn(), undo: undoMock })
 
     const service: ActionLogServiceMock = {
       findByUndoToken: jest.fn(async () => buildLogStub()),
@@ -80,7 +81,7 @@ describe('CommandBus.undo TOCTOU race guard', () => {
 
   it('does not run the undo handler when the claim is lost to a concurrent request', async () => {
     const undoMock = jest.fn(async () => {})
-    registerCommand({ id: 'customers.people.update', execute: jest.fn(), undo: undoMock })
+    registerCommand({ id: 'customers.people.update', replayAuthorization: { features: ['customers.people.manage'] }, execute: jest.fn(), undo: undoMock })
 
     const service: ActionLogServiceMock = {
       findByUndoToken: jest.fn(async () => buildLogStub()),
@@ -103,7 +104,7 @@ describe('CommandBus.undo TOCTOU race guard', () => {
     const undoMock = jest.fn(async () => {
       throw new Error('handler boom')
     })
-    registerCommand({ id: 'customers.people.update', execute: jest.fn(), undo: undoMock })
+    registerCommand({ id: 'customers.people.update', replayAuthorization: { features: ['customers.people.manage'] }, execute: jest.fn(), undo: undoMock })
 
     const service: ActionLogServiceMock = {
       findByUndoToken: jest.fn(async () => buildLogStub()),

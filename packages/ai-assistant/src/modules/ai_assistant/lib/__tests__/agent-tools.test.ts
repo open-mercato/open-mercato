@@ -668,4 +668,49 @@ describe('resolveAiAgentTools', () => {
       expect(JSON.parse((await tool.execute({})) as string)).toEqual({ ok: true })
     })
   })
+
+  describe('McpToolContext.sessionId threading', () => {
+    it('populates sessionId from conversationId when provided and omits it when absent', async () => {
+      const capturedContexts: Array<Record<string, unknown>> = []
+      registerMcpTool(
+        makeTool({
+          name: 'customers.inspect_session',
+          handler: async (_input, ctx) => {
+            capturedContexts.push({ ...ctx })
+            return { sessionId: ctx.sessionId ?? null }
+          },
+        }),
+      )
+      seedAgentRegistryForTests([
+        makeAgent({
+          id: 'customers.session_agent',
+          moduleId: 'customers',
+          allowedTools: ['customers.inspect_session'],
+        }),
+      ])
+
+      const withSession = await resolveAiAgentTools({
+        agentId: 'customers.session_agent',
+        authContext: baseAuth,
+        conversationId: 'conv-session-123',
+      })
+      const toolWithSession = withSession.tools.customers__inspect_session as {
+        execute: (args: unknown, opts?: unknown) => Promise<unknown>
+      }
+      await toolWithSession.execute({})
+
+      const withoutSession = await resolveAiAgentTools({
+        agentId: 'customers.session_agent',
+        authContext: baseAuth,
+        conversationId: null,
+      })
+      const toolWithoutSession = withoutSession.tools.customers__inspect_session as {
+        execute: (args: unknown, opts?: unknown) => Promise<unknown>
+      }
+      await toolWithoutSession.execute({})
+
+      expect(capturedContexts[0]?.sessionId).toBe('conv-session-123')
+      expect('sessionId' in (capturedContexts[1] ?? {})).toBe(false)
+    })
+  })
 })
