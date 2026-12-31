@@ -5538,10 +5538,293 @@ const deleteQuoteCommand: CommandHandler<
   },
 };
 
+<<<<<<< HEAD
 const updateQuoteCommand: CommandHandler<
   DocumentUpdateInput,
   { quote: SalesQuote }
 > = {
+=======
+type TotalsCalculatedPayload = Parameters<typeof emitTotalsCalculated>[1];
+type LockedGraphWrite<TResult> = {
+  result: TResult;
+  calculation: SalesDocumentCalculationResult;
+};
+type LockedGraphSnapshots<TSnapshot> = {
+  before: TSnapshot | null;
+  after: TSnapshot | null;
+};
+type LockedGraphKind<TDocument, TSnapshot> = {
+  documentKind: SalesDocumentKind;
+  lock: (
+    em: EntityManager,
+    ctx: CommandRuntimeContext,
+    documentId: string,
+    missingMessage: string,
+  ) => Promise<TDocument>;
+  loadSnapshot: (em: EntityManager, documentId: string) => Promise<TSnapshot | null>;
+  snapshots: WeakMap<object, LockedGraphSnapshots<TSnapshot>>;
+};
+
+const lockedGraphWriteInputs = new WeakSet<object>();
+const lockedOrderGraphSnapshots = new WeakMap<object, LockedGraphSnapshots<OrderGraphSnapshot>>();
+const lockedQuoteGraphSnapshots = new WeakMap<object, LockedGraphSnapshots<QuoteGraphSnapshot>>();
+
+function resolveRequestDecryptionScope(ctx: CommandRuntimeContext) {
+  return {
+    tenantId: ctx.auth?.tenantId ?? undefined,
+    organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
+  };
+}
+
+async function lockOrderForTotalsWrite(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  orderId: string,
+  missingOrderMessage: string,
+): Promise<SalesOrder> {
+  const existingOrder = await findOneWithDecryption(
+    em,
+    SalesOrder,
+    { id: orderId, deletedAt: null },
+    {},
+    resolveRequestDecryptionScope(ctx),
+  );
+  if (!existingOrder) throw notFound(missingOrderMessage);
+  ensureOrderScope(ctx, existingOrder.organizationId, existingOrder.tenantId);
+  const scope = {
+    tenantId: existingOrder.tenantId,
+    organizationId: existingOrder.organizationId,
+  };
+  if (!(await lockSalesDocumentRow(em, "sales_orders", orderId, scope))) {
+    throw notFound(missingOrderMessage);
+  }
+  const order = await findOneWithDecryption(
+    em,
+    SalesOrder,
+    { id: orderId, deletedAt: null, ...scope },
+    { refresh: true },
+    scope,
+  );
+  if (!order) throw notFound(missingOrderMessage);
+  await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER);
+  return order;
+}
+
+async function lockQuoteForTotalsWrite(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  quoteId: string,
+  missingQuoteMessage: string,
+): Promise<SalesQuote> {
+  const existingQuote = await findOneWithDecryption(
+    em,
+    SalesQuote,
+    { id: quoteId, deletedAt: null },
+    {},
+    resolveRequestDecryptionScope(ctx),
+  );
+  if (!existingQuote) throw notFound(missingQuoteMessage);
+  ensureQuoteScope(ctx, existingQuote.organizationId, existingQuote.tenantId);
+  const scope = {
+    tenantId: existingQuote.tenantId,
+    organizationId: existingQuote.organizationId,
+  };
+  if (!(await lockSalesDocumentRow(em, "sales_quotes", quoteId, scope))) {
+    throw notFound(missingQuoteMessage);
+  }
+  const quote = await findOneWithDecryption(
+    em,
+    SalesQuote,
+    { id: quoteId, deletedAt: null, ...scope },
+    { refresh: true },
+    scope,
+  );
+  if (!quote) throw notFound(missingQuoteMessage);
+  await enforceSalesDocumentOptimisticLock(ctx, quote, SALES_RESOURCE_KIND_QUOTE);
+  return quote;
+}
+
+function buildTotalsCalculatedPayload(
+  documentKind: SalesDocumentKind,
+  document: SalesOrder | SalesQuote,
+  calculation: SalesDocumentCalculationResult,
+): TotalsCalculatedPayload {
+  return {
+    documentKind,
+    documentId: document.id,
+    organizationId: document.organizationId,
+    tenantId: document.tenantId,
+    customerId: document.customerEntityId ?? null,
+    totals: calculation.totals,
+    lineCount: calculation.lines.length,
+  };
+}
+
+async function emitCommittedTotalsCalculated(
+  ctx: CommandRuntimeContext,
+  payload: TotalsCalculatedPayload | null,
+): Promise<void> {
+  if (!payload) return;
+  let eventBus: EventBus | null = null;
+  try {
+    eventBus = ctx.container.resolve("eventBus") as EventBus;
+  } catch {
+    eventBus = null;
+  }
+  await emitTotalsCalculated(eventBus, payload);
+}
+
+const lockedOrderGraphKind: LockedGraphKind<SalesOrder, OrderGraphSnapshot> = {
+  documentKind: "order",
+  lock: lockOrderForTotalsWrite,
+  loadSnapshot: loadOrderSnapshot,
+  snapshots: lockedOrderGraphSnapshots,
+};
+
+const lockedQuoteGraphKind: LockedGraphKind<SalesQuote, QuoteGraphSnapshot> = {
+  documentKind: "quote",
+  lock: lockQuoteForTotalsWrite,
+  loadSnapshot: loadQuoteSnapshot,
+  snapshots: lockedQuoteGraphSnapshots,
+};
+
+function markLockedGraphWrite(input: object): Record<string, never> {
+  lockedGraphWriteInputs.add(input);
+  return {};
+}
+
+async function writeLockedDocumentGraph<
+  TDocument extends SalesOrder | SalesQuote,
+  TSnapshot,
+  TResult extends object,
+>(
+  kind: LockedGraphKind<TDocument, TSnapshot>,
+  input: object,
+  ctx: CommandRuntimeContext,
+  documentId: string,
+  missingMessage: string,
+  write: (em: EntityManager, document: TDocument) => Promise<LockedGraphWrite<TResult>>,
+): Promise<TResult> {
+  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  const captureSnapshots = lockedGraphWriteInputs.has(input);
+  let written!: LockedGraphWrite<TResult>;
+  let totalsEvent!: TotalsCalculatedPayload;
+  let before: TSnapshot | null = null;
+  let after: TSnapshot | null = null;
+  await withAtomicFlush(
+    em,
+    [
+      async () => {
+        const document = await kind.lock(em, ctx, documentId, missingMessage);
+        if (captureSnapshots) before = await kind.loadSnapshot(em, document.id);
+        written = await write(em, document);
+        totalsEvent = buildTotalsCalculatedPayload(
+          kind.documentKind,
+          document,
+          written.calculation,
+        );
+      },
+      ...(captureSnapshots
+        ? [
+            async () => {
+              em.clear();
+              after = await kind.loadSnapshot(em, documentId);
+            },
+          ]
+        : []),
+    ],
+    { transaction: true },
+  );
+  if (captureSnapshots) kind.snapshots.set(written.result, { before, after });
+  await emitCommittedTotalsCalculated(ctx, totalsEvent);
+  return written.result;
+}
+
+function writeLockedOrderGraph<TResult extends object>(
+  input: object,
+  ctx: CommandRuntimeContext,
+  orderId: string,
+  missingOrderMessage: string,
+  write: (em: EntityManager, order: SalesOrder) => Promise<LockedGraphWrite<TResult>>,
+): Promise<TResult> {
+  return writeLockedDocumentGraph(lockedOrderGraphKind, input, ctx, orderId, missingOrderMessage, write);
+}
+
+function writeLockedQuoteGraph<TResult extends object>(
+  input: object,
+  ctx: CommandRuntimeContext,
+  quoteId: string,
+  missingQuoteMessage: string,
+  write: (em: EntityManager, quote: SalesQuote) => Promise<LockedGraphWrite<TResult>>,
+): Promise<TResult> {
+  return writeLockedDocumentGraph(lockedQuoteGraphKind, input, ctx, quoteId, missingQuoteMessage, write);
+}
+
+function resolveLockedOrderGraphBefore(
+  result: object,
+  preparedBefore: unknown,
+): OrderGraphSnapshot | undefined {
+  return (
+    lockedOrderGraphSnapshots.get(result)?.before ??
+    (preparedBefore as OrderGraphSnapshot | undefined)
+  );
+}
+
+function resolveLockedQuoteGraphBefore(
+  result: object,
+  preparedBefore: unknown,
+): QuoteGraphSnapshot | undefined {
+  return (
+    lockedQuoteGraphSnapshots.get(result)?.before ??
+    (preparedBefore as QuoteGraphSnapshot | undefined)
+  );
+}
+
+async function captureLockedOrderGraphAfter(
+  ctx: CommandRuntimeContext,
+  result: object,
+  orderId: string,
+  recurrence?: OrderRecurrenceSnapshot | null,
+): Promise<OrderGraphSnapshot | null> {
+  const locked = lockedOrderGraphSnapshots.get(result);
+  if (locked) return locked.after;
+  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  return loadOrderSnapshot(em, orderId, recurrence);
+}
+
+async function captureLockedQuoteGraphAfter(
+  ctx: CommandRuntimeContext,
+  result: object,
+  quoteId: string,
+  recurrence?: QuoteRecurrenceSnapshot | null,
+): Promise<QuoteGraphSnapshot | null> {
+  const locked = lockedQuoteGraphSnapshots.get(result);
+  if (locked) return locked.after;
+  const em = (ctx.container.resolve("em") as EntityManager).fork();
+  return loadQuoteSnapshot(em, quoteId, recurrence);
+}
+
+async function invalidateSentQuoteAcceptance(
+  em: EntityManager,
+  quote: SalesQuote,
+  wasSent = (quote.status ?? null) === "sent",
+): Promise<boolean> {
+  if (!wasSent) return false;
+  quote.acceptanceToken = null;
+  quote.sentAt = null;
+  quote.status = "draft";
+  quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
+    tenantId: quote.tenantId,
+    organizationId: quote.organizationId,
+    value: "draft",
+  });
+  return true;
+}
+
+type UpdateQuoteResult = { quote: SalesQuote; recurrence: QuoteRecurrenceSnapshot | null };
+
+const updateQuoteCommand = {
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   id: "sales.quotes.update",
   async prepare(input, ctx) {
     const parsed = documentUpdateSchema.parse(input ?? {});
@@ -5596,16 +5879,7 @@ const updateQuoteCommand: CommandHandler<
           // After applyDocumentUpdate, not before it: the reset must not happen
           // for an update that turns out to be invalid, or a rejected payload
           // still strips a sent quote of its acceptance link.
-          if (shouldInvalidateSentToken) {
-            quote.acceptanceToken = null;
-            quote.sentAt = null;
-            quote.status = "draft";
-            quote.statusEntryId = await resolveStatusEntryIdByValue(em, {
-              tenantId: quote.tenantId,
-              organizationId: quote.organizationId,
-              value: "draft",
-            });
-          }
+          await invalidateSentQuoteAcceptance(em, quote, shouldInvalidateSentToken);
         },
         // Scalar mutations above are persisted by withAtomicFlush's per-phase
         // flush boundary before the recalc reads below run any query on the same
@@ -8242,6 +8516,7 @@ const quoteLineUpsertCommand: CommandHandler<
             documentId: quote.id,
             organizationId: quote.organizationId,
             tenantId: quote.tenantId,
+<<<<<<< HEAD
             customerId: quote.customerEntityId ?? null,
             totals: calculation.totals,
             lineCount: calculation.lines.length,
@@ -8255,6 +8530,205 @@ const quoteLineUpsertCommand: CommandHandler<
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadQuoteSnapshot(em, result.quoteId);
+=======
+            amountDecimalPlaces: lineAmountDecimalPlaces,
+            line: { ...candidate, ...lineUomPrices() },
+          }),
+      );
+      const lineUomInput = normalizedFirstPass.lineUomInput;
+      let normalizedUom = normalizedFirstPass.result;
+      const convertedPrices: ReturnType<typeof convertLineUnitPricesOnUnitChange> =
+        canConvertLineUnitPrices(parsed, lineUomInput, existingSnapshot)
+          ? convertLineUnitPricesOnUnitChange({
+              existingSnapshot,
+              nextQuantityUnit: normalizedUom.quantityUnit,
+              nextUomSnapshot: normalizedUom.uomSnapshot,
+              unitPriceNet,
+              unitPriceNetExact: exactFor(
+                unitPriceNet,
+                parsed.unitPriceNetExact,
+                existingSnapshot?.unitPriceNetExact,
+                unitPriceExactFromTax?.net,
+              ),
+              unitPriceGross,
+              unitPriceGrossExact: exactFor(
+                unitPriceGross,
+                parsed.unitPriceGrossExact,
+                existingSnapshot?.unitPriceGrossExact,
+                unitPriceExactFromTax?.gross,
+              ),
+              amountDecimalPlaces: lineAmountDecimalPlaces,
+            })
+          : { unitPriceNet, unitPriceGross, didConvert: false };
+      if (convertedPrices.didConvert) {
+        unitPriceNet = convertedPrices.unitPriceNet;
+        unitPriceGross = convertedPrices.unitPriceGross;
+        unitPriceExactFromTax = {
+          net: convertedPrices.unitPriceNetExact ?? undefined,
+          gross: convertedPrices.unitPriceGrossExact ?? undefined,
+        };
+        normalizedUom = await normalizeLineUom({
+          em,
+          resolver: uomResolver,
+          organizationId: quote.organizationId,
+          tenantId: quote.tenantId,
+          amountDecimalPlaces: lineAmountDecimalPlaces,
+          line: { ...lineUomInput, ...lineUomPrices() },
+        });
+      }
+      const updatedSnapshot: SalesLineSnapshot & {
+        statusEntryId?: string | null;
+        catalogSnapshot?: Record<string, unknown> | null;
+        promotionSnapshot?: Record<string, unknown> | null;
+      } = {
+        id: lineId,
+        lineNumber:
+          parsed.lineNumber ??
+          existingSnapshot?.lineNumber ??
+          lineSnapshots.length + 1,
+        kind: parsed.kind ?? existingSnapshot?.kind ?? "product",
+        productId: parsed.productId !== undefined ? parsed.productId : (existingSnapshot?.productId ?? null),
+        productVariantId:
+          parsed.productVariantId !== undefined ? parsed.productVariantId : (existingSnapshot?.productVariantId ?? null),
+        serviceId: parsed.serviceId !== undefined ? parsed.serviceId : (existingSnapshot?.serviceId ?? null),
+        name: parsed.name ?? existingSnapshot?.name ?? null,
+        description: parsed.description ?? existingSnapshot?.description ?? null,
+        comment: parsed.comment ?? existingSnapshot?.comment ?? null,
+        quantity: normalizedUom.quantity,
+        quantityUnit: normalizedUom.quantityUnit,
+        normalizedQuantity: normalizedUom.normalizedQuantity,
+        normalizedUnit: normalizedUom.normalizedUnit,
+        uomSnapshot: normalizedUom.uomSnapshot
+          ? cloneJson(normalizedUom.uomSnapshot)
+          : null,
+        currencyCode:
+          parsed.currencyCode ??
+          existingSnapshot?.currencyCode ??
+          quote.currencyCode,
+        unitPriceNet: unitPriceNet ?? 0,
+        unitPriceNetExact: exactFor(
+          unitPriceNet ?? 0,
+          parsed.unitPriceNetExact,
+          existingSnapshot?.unitPriceNetExact,
+          unitPriceExactFromTax?.net,
+        ),
+        unitPriceGross: unitPriceGross ?? unitPriceNet ?? 0,
+        unitPriceGrossExact: exactFor(
+          unitPriceGross ?? unitPriceNet ?? 0,
+          parsed.unitPriceGrossExact,
+          existingSnapshot?.unitPriceGrossExact,
+          unitPriceExactFromTax?.gross,
+          parsed.unitPriceNetExact,
+          existingSnapshot?.unitPriceNetExact,
+        ),
+        ...resolveUpsertDiscountFields(
+          parsed.discountAmount,
+          parsed.discountAmountBasis,
+          existingSnapshot,
+          parsed.discountAmountExact,
+        ),
+        discountPercent:
+          parsed.discountPercent ?? existingSnapshot?.discountPercent ?? 0,
+        taxRate: taxRate ?? 0,
+        totalNetAmount:
+          parsed.totalNetAmount ?? existingSnapshot?.totalNetAmount ?? null,
+        totalNetAmountExact:
+          parsed.totalNetAmount !== undefined && parsed.totalNetAmount !== null
+            ? parsed.totalNetAmountExact
+            : (existingSnapshot?.totalNetAmountExact ?? null),
+        ...resolveUpsertTotalsOrigin(parsed.totalNetAmount, existingSnapshot),
+        configuration:
+          parsed.configuration ?? existingSnapshot?.configuration ?? null,
+        promotionCode:
+          parsed.promotionCode ?? existingSnapshot?.promotionCode ?? null,
+        metadata,
+        customFieldSetId:
+          parsed.customFieldSetId ?? existingSnapshot?.customFieldSetId ?? null,
+        customFields:
+          parsed.customFields && typeof parsed.customFields === "object"
+            ? cloneJson(parsed.customFields)
+            : ((existingSnapshot as any)?.customFields ?? null),
+      };
+      Object.assign(
+        updatedSnapshot,
+        resolveUpsertCalculatedAmounts(parsed, updatedSnapshot, existingSnapshot, lineAmountDecimalPlaces),
+      );
+      (updatedSnapshot as any).statusEntryId = statusEntryId;
+      (updatedSnapshot as any).catalogSnapshot =
+        parsed.catalogSnapshot !== undefined
+          ? parsed.catalogSnapshot
+          : ((existingSnapshot as any)?.catalogSnapshot ?? null);
+      (updatedSnapshot as any).promotionSnapshot =
+        parsed.promotionSnapshot ??
+        (existingSnapshot as any)?.promotionSnapshot ??
+        null;
+      await assertLineReferencesConsistent(updatedSnapshot, updatedSnapshot.lineNumber ?? 1);
+      await assertLineServicesExistInScope(
+        em,
+        { tenantId: quote.tenantId, organizationId: quote.organizationId },
+        changedLineServiceReference(updatedSnapshot, existingSnapshot?.serviceId),
+      );
+
+      const mergedLines = parsed.id && !readOmnibusReplaySnapshots(ctx)?.has(parsed.id)
+        ? lineSnapshots.map((line) =>
+            line.id === parsed.id ? updatedSnapshot : line,
+          )
+        : [...lineSnapshots, updatedSnapshot];
+      const nextLines = resequenceLinesForUpsert(
+        mergedLines,
+        lineId,
+        parsed.lineNumber ?? null,
+        existingSnapshot?.lineNumber ?? null,
+      );
+
+      const sourceInputs = nextLines.map((line, index) => ({
+        ...line,
+        statusEntryId: (line as any).statusEntryId ?? null,
+        catalogSnapshot: (line as any).catalogSnapshot ?? null,
+        promotionSnapshot: (line as any).promotionSnapshot ?? null,
+        organizationId: quote.organizationId,
+        tenantId: quote.tenantId,
+        quoteId: quote.id,
+        lineNumber: line.lineNumber ?? index + 1,
+      }));
+      const calcLines: SalesLineSnapshot[] = sourceInputs.map((line, index) =>
+        createLineSnapshotFromInput(line, line.lineNumber ?? index + 1),
+      );
+      const adjustmentDrafts = adjustments.map(mapQuoteAdjustmentToDraft);
+      const salesCalculationService =
+        ctx.container.resolve<SalesCalculationService>("salesCalculationService");
+      const calculationContext = buildCalculationContext({
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        currencyCode: quote.currencyCode,
+        shippingSnapshot: quote.shippingMethodSnapshot,
+        paymentSnapshot: quote.paymentMethodSnapshot,
+        shippingMethodId: quote.shippingMethodId ?? null,
+        paymentMethodId: quote.paymentMethodId ?? null,
+        shippingMethodCode: quote.shippingMethodCode ?? null,
+        paymentMethodCode: quote.paymentMethodCode ?? null,
+      });
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
+        documentKind: "quote",
+        lines: calcLines,
+        adjustments: adjustmentDrafts,
+        context: calculationContext,
+      });
+      await applyQuoteLineResults({
+        em,
+        quote,
+        calculation,
+        sourceLines: sourceInputs,
+        existingLines,
+        omnibusContext: ctx,
+        replaySnapshots: readOmnibusReplaySnapshots(ctx),
+      });
+      applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
+      return { result: { quoteId: quote.id, lineId }, calculation };
+    });
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   },
   buildLog: async ({ result, snapshots }) => {
     const before = snapshots.before as QuoteGraphSnapshot | undefined;
@@ -8308,10 +8782,76 @@ const quoteLineDeleteCommand: CommandHandler<
     const parsed = quoteLineDeleteSchema.parse(
       (input?.body as Record<string, unknown> | undefined) ?? {},
     );
+<<<<<<< HEAD
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     const quote = await findOneWithDecryption(em, SalesQuote, {
       id: parsed.quoteId,
       deletedAt: null,
+=======
+    return writeLockedQuoteGraph(input, ctx, parsed.quoteId, "Sales quote not found", async (em, quote) => {
+      const existingLines = await em.find(
+        SalesQuoteLine,
+        { quote },
+        { orderBy: { lineNumber: "asc" } },
+      );
+      const adjustments = await em.find(
+        SalesQuoteAdjustment,
+        { quote },
+        { orderBy: { position: "asc" } },
+      );
+      const filtered = existingLines.filter((line) => line.id !== parsed.id);
+      if (filtered.length === existingLines.length) {
+        throw notFound("Quote line not found");
+      }
+      const sourceInputs = filtered.map((line, index) => ({
+        ...mapQuoteLineEntityToSnapshot(line),
+        statusEntryId: line.statusEntryId ?? null,
+        catalogSnapshot: line.catalogSnapshot
+          ? cloneJson(line.catalogSnapshot)
+          : null,
+        promotionSnapshot: line.promotionSnapshot
+          ? cloneJson(line.promotionSnapshot)
+          : null,
+        organizationId: quote.organizationId,
+        tenantId: quote.tenantId,
+        quoteId: quote.id,
+        lineNumber: index + 1,
+      }));
+      const calcLines = sourceInputs.map((line, index) =>
+        createLineSnapshotFromInput(line, line.lineNumber ?? index + 1),
+      );
+      const adjustmentDrafts = adjustments.map(mapQuoteAdjustmentToDraft);
+      const salesCalculationService =
+        ctx.container.resolve<SalesCalculationService>("salesCalculationService");
+      const calculationContext = buildCalculationContext({
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        currencyCode: quote.currencyCode,
+        shippingSnapshot: quote.shippingMethodSnapshot,
+        paymentSnapshot: quote.paymentMethodSnapshot,
+        shippingMethodId: quote.shippingMethodId ?? null,
+        paymentMethodId: quote.paymentMethodId ?? null,
+        shippingMethodCode: quote.shippingMethodCode ?? null,
+        paymentMethodCode: quote.paymentMethodCode ?? null,
+      });
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
+        documentKind: "quote",
+        lines: calcLines,
+        adjustments: adjustmentDrafts,
+        context: calculationContext,
+      });
+      await applyQuoteLineResults({
+        em,
+        quote,
+        calculation,
+        sourceLines: sourceInputs,
+        existingLines,
+      });
+      applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
+      return { result: { quoteId: quote.id, lineId: parsed.id }, calculation };
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
     });
     if (!quote)
       throw notFound("Sales quote not found");
@@ -9090,12 +9630,44 @@ const quoteAdjustmentUpsertCommand: CommandHandler<
           fieldErrors,
         });
       }
+<<<<<<< HEAD
     }
     const calculation = await salesCalculationService.calculateDocumentTotals({
       documentKind: "quote",
       lines: calcLines,
       adjustments: nextAdjustments,
       context: calculationContext,
+=======
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
+        documentKind: "quote",
+        lines: calcLines,
+        adjustments: nextAdjustments,
+        context: calculationContext,
+      });
+      const adjustmentInputs = nextAdjustments.map((adj, index) => ({
+        organizationId: quote.organizationId,
+        tenantId: quote.tenantId,
+        quoteId: quote.id,
+        scope: adj.scope ?? "order",
+        kind: adj.kind ?? "custom",
+        code: adj.code ?? undefined,
+        label: adj.label ?? undefined,
+        calculatorKey: adj.calculatorKey ?? undefined,
+        promotionId: adj.promotionId ?? undefined,
+        rate: adj.rate ?? undefined,
+        amountNet: adj.amountNet ?? undefined,
+        amountGross: adj.amountGross ?? undefined,
+        currencyCode: adj.currencyCode ?? quote.currencyCode,
+        metadata: adj.metadata ?? undefined,
+        customFields: (adj as any).customFields ?? undefined,
+        position: adj.position ?? index,
+      }));
+      await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
+      applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
+      return { result: { quoteId: quote.id, adjustmentId }, calculation };
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
     });
     const adjustmentInputs = nextAdjustments.map((adj, index) => ({
       organizationId: quote.organizationId,
@@ -9296,6 +9868,7 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
             documentId: quote.id,
             organizationId: quote.organizationId,
             tenantId: quote.tenantId,
+<<<<<<< HEAD
             customerId: quote.customerEntityId ?? null,
             totals: calculation.totals,
             lineCount: calculation.lines.length,
@@ -9309,6 +9882,60 @@ const quoteAdjustmentDeleteCommand: CommandHandler<
   captureAfter: async (_input, result, ctx) => {
     const em = (ctx.container.resolve("em") as EntityManager).fork();
     return loadQuoteSnapshot(em, result.quoteId);
+=======
+            quoteId: quote.id,
+            lineNumber: line.lineNumber ?? index + 1,
+            statusEntryId: (line as any).statusEntryId ?? null,
+            catalogSnapshot: (line as any).catalogSnapshot ?? null,
+            promotionSnapshot: (line as any).promotionSnapshot ?? null,
+          },
+          line.lineNumber ?? index + 1,
+        ),
+      );
+      const adjustmentDrafts = filtered.map(mapQuoteAdjustmentToDraft);
+      const salesCalculationService =
+        ctx.container.resolve<SalesCalculationService>("salesCalculationService");
+      const calculationContext = buildCalculationContext({
+        tenantId: quote.tenantId,
+        organizationId: quote.organizationId,
+        currencyCode: quote.currencyCode,
+        shippingSnapshot: quote.shippingMethodSnapshot,
+        paymentSnapshot: quote.paymentMethodSnapshot,
+        shippingMethodId: quote.shippingMethodId ?? null,
+        paymentMethodId: quote.paymentMethodId ?? null,
+        shippingMethodCode: quote.shippingMethodCode ?? null,
+        paymentMethodCode: quote.paymentMethodCode ?? null,
+      });
+      const calculation = await calculateDocumentTotalsInCurrency(salesCalculationService, {
+        documentKind: "quote",
+        lines: calcLines,
+        adjustments: adjustmentDrafts,
+        context: calculationContext,
+      });
+      const adjustmentInputs = adjustmentDrafts.map((adj, index) => ({
+        organizationId: quote.organizationId,
+        tenantId: quote.tenantId,
+        quoteId: quote.id,
+        scope: adj.scope ?? "order",
+        kind: adj.kind ?? "custom",
+        code: adj.code ?? undefined,
+        label: adj.label ?? undefined,
+        calculatorKey: adj.calculatorKey ?? undefined,
+        promotionId: adj.promotionId ?? undefined,
+        rate: adj.rate ?? undefined,
+        amountNet: adj.amountNet ?? undefined,
+        amountGross: adj.amountGross ?? undefined,
+        currencyCode: adj.currencyCode ?? quote.currencyCode,
+        metadata: adj.metadata ?? undefined,
+        position: adj.position ?? index,
+      }));
+      await replaceQuoteAdjustments(em, quote, calculation, adjustmentInputs);
+      applyQuoteTotals(quote, calculation.totals, calculation.lines.length);
+      await invalidateSentQuoteAcceptance(em, quote);
+      quote.updatedAt = new Date();
+      return { result: { quoteId: quote.id, adjustmentId: parsed.id }, calculation };
+    });
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   },
   buildLog: async ({ snapshots, result }) => {
     const before = snapshots.before as QuoteGraphSnapshot | undefined;

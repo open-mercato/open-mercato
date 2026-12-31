@@ -5,7 +5,12 @@ import { POST as sendQuote } from '@open-mercato/core/modules/sales/api/quotes/s
 import { GET as getPublicQuote } from '@open-mercato/core/modules/sales/api/quotes/public/[token]/route'
 import { POST as acceptQuote } from '@open-mercato/core/modules/sales/api/quotes/accept/route'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
+<<<<<<< HEAD
 import { SalesOrder, SalesQuote } from '@open-mercato/core/modules/sales/data/entities'
+=======
+import { SalesOrder, SalesQuote, SalesQuoteAdjustment, SalesQuoteLine, SalesQuoteRecurrence, SalesSettings } from '@open-mercato/core/modules/sales/data/entities'
+import { DefaultSalesCalculationService } from '@open-mercato/core/modules/sales/services/salesCalculationService'
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
 import { Dictionary, DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { LockMode } from '@mikro-orm/core'
@@ -859,6 +864,355 @@ describe('quote editing invalidates sent token', () => {
     expect(quote.acceptanceToken).toBeNull()
     expect(quote.sentAt).toBeNull()
     expect(quote.status).toBe('draft')
+    expect(quote.statusEntryId).toBe('entry-draft')
+  })
+
+  const TENANT_ID = '00000000-0000-4000-8000-000000000000'
+  const ORG_ID = '11111111-1111-4111-8111-111111111111'
+  const QUOTE_ID = '33333333-3333-4333-8333-333333333333'
+  const LINE_ID = '55555555-5555-4555-8555-555555555555'
+  const ADJUSTMENT_ID = '66666666-6666-4666-8666-666666666666'
+
+  function createGraphTestFixture(status: string | null = 'sent') {
+    const initialUpdatedAt = new Date('2026-08-01T10:00:00.000Z')
+    const quote = Object.assign(new SalesQuote(), {
+      id: QUOTE_ID,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      quoteNumber: 'SQ-13942',
+      status,
+      statusEntryId: status === 'sent' ? 'entry-sent' : `entry-${status ?? 'none'}`,
+      acceptanceToken: status === 'sent' ? 'hashed-customer-token' : null,
+      sentAt: status === 'sent' ? new Date('2026-08-01T09:00:00.000Z') : null,
+      currencyCode: 'USD',
+      subtotalNetAmount: '100',
+      subtotalGrossAmount: '100',
+      discountTotalAmount: '0',
+      taxTotalAmount: '0',
+      grandTotalNetAmount: '100',
+      grandTotalGrossAmount: '100',
+      lineItemCount: 1,
+      updatedAt: initialUpdatedAt,
+    })
+    const existingLine = Object.assign(new SalesQuoteLine(), {
+      id: LINE_ID,
+      quote,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      lineNumber: 1,
+      kind: 'product',
+      name: 'Original item',
+      quantity: '1',
+      currencyCode: 'USD',
+      unitPriceNet: '100',
+      unitPriceGross: '100',
+      discountAmount: '0',
+      discountPercent: '0',
+      taxRate: '0',
+      taxAmount: '0',
+      totalNetAmount: '100',
+      totalGrossAmount: '100',
+    })
+    const existingAdjustment = Object.assign(new SalesQuoteAdjustment(), {
+      id: ADJUSTMENT_ID,
+      quote,
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      scope: 'order',
+      kind: 'surcharge',
+      label: 'Handling',
+      rate: '0',
+      amountNet: '10',
+      amountGross: '10',
+      currencyCode: 'USD',
+      position: 0,
+    })
+    const graphEm: any = {
+      fork: () => graphEm,
+      begin: jest.fn(async () => {}),
+      commit: jest.fn(async () => {}),
+      rollback: jest.fn(async () => {}),
+      isInTransaction: () => true,
+      findOne: jest.fn(async (cls: any, where: any) => {
+        if (cls === SalesQuote) return where?.id === QUOTE_ID ? quote : null
+        if (cls === Dictionary) return { id: 'dict-1' }
+        if (cls === DictionaryEntry) return { id: 'entry-draft' }
+        return null
+      }),
+      find: jest.fn(async (cls: any) => {
+        if (cls === SalesQuoteLine) return [existingLine]
+        if (cls === SalesQuoteAdjustment) return [existingAdjustment]
+        return []
+      }),
+      getKysely: () => createSalesDocumentLockKyselyFixture(QUOTE_ID),
+      count: jest.fn(async () => 0),
+      create: jest.fn((cls: any, data: Record<string, unknown>) => Object.assign(new cls(), data)),
+      persist: jest.fn(),
+      remove: jest.fn(),
+      flush: jest.fn(async () => {}),
+      clear: jest.fn(),
+    }
+    const calcService = new DefaultSalesCalculationService(null)
+    const ctx: any = {
+      container: {
+        resolve: (token: string) => {
+          if (token === 'em') return graphEm
+          if (token === 'salesCalculationService') return calcService
+          if (token === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+          if (token === 'eventBus') return { emitEvent: jest.fn(async () => {}) }
+          return null
+        },
+      },
+      auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_ID },
+      organizationScope: null,
+      selectedOrganizationId: ORG_ID,
+      organizationIds: [ORG_ID],
+    }
+    return { quote, initialUpdatedAt, ctx }
+  }
+
+  test.each([
+    [
+      'line create (sales.quotes.lines.upsert)',
+      'sales.quotes.lines.upsert',
+      {
+        body: {
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          currencyCode: 'USD',
+          kind: 'product',
+          name: 'Added item',
+          quantity: 1,
+          unitPriceNet: 800,
+          unitPriceGross: 800,
+          taxRate: 0,
+        },
+      },
+    ],
+    [
+      'line update (sales.quotes.lines.upsert)',
+      'sales.quotes.lines.upsert',
+      {
+        body: {
+          id: LINE_ID,
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          currencyCode: 'USD',
+          kind: 'product',
+          name: 'Repriced item',
+          quantity: 1,
+          unitPriceNet: 900,
+          unitPriceGross: 900,
+          taxRate: 0,
+        },
+      },
+    ],
+    [
+      'line delete (sales.quotes.lines.delete)',
+      'sales.quotes.lines.delete',
+      { body: { id: LINE_ID, quoteId: QUOTE_ID } },
+    ],
+    [
+      'adjustment create (sales.quotes.adjustments.upsert)',
+      'sales.quotes.adjustments.upsert',
+      {
+        body: {
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          scope: 'order',
+          kind: 'surcharge',
+          label: 'Rush fee',
+          amountNet: 50,
+          amountGross: 50,
+          currencyCode: 'USD',
+        },
+      },
+    ],
+    [
+      'adjustment update (sales.quotes.adjustments.upsert)',
+      'sales.quotes.adjustments.upsert',
+      {
+        body: {
+          id: ADJUSTMENT_ID,
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          scope: 'order',
+          kind: 'surcharge',
+          label: 'Higher handling fee',
+          amountNet: 75,
+          amountGross: 75,
+          currencyCode: 'USD',
+        },
+      },
+    ],
+    [
+      'adjustment delete (sales.quotes.adjustments.delete)',
+      'sales.quotes.adjustments.delete',
+      { body: { id: ADJUSTMENT_ID, quoteId: QUOTE_ID } },
+    ],
+  ])('%s invalidates a sent quote acceptance token, reverts status to draft, and advances updatedAt', async (_label, commandId, input) => {
+    await import('@open-mercato/core/modules/sales/commands/documents')
+    const handler = commandRegistry.get<any, any>(commandId)
+    expect(handler).toBeTruthy()
+
+    const { quote, initialUpdatedAt, ctx } = createGraphTestFixture('sent')
+    await handler!.execute(input, ctx)
+
+    expect(quote.acceptanceToken).toBeNull()
+    expect(quote.sentAt).toBeNull()
+    expect(quote.status).toBe('draft')
+    expect(quote.statusEntryId).toBe('entry-draft')
+    expect(quote.updatedAt.getTime()).toBeGreaterThan(initialUpdatedAt.getTime())
+  })
+
+  test('line edit on a non-sent quote keeps its existing status intact', async () => {
+    await import('@open-mercato/core/modules/sales/commands/documents')
+    const handler = commandRegistry.get<any, any>('sales.quotes.lines.upsert')
+    expect(handler).toBeTruthy()
+
+    const { quote, ctx } = createGraphTestFixture('approved')
+    await handler!.execute(
+      {
+        body: {
+          id: LINE_ID,
+          quoteId: QUOTE_ID,
+          tenantId: TENANT_ID,
+          organizationId: ORG_ID,
+          currencyCode: 'USD',
+          kind: 'product',
+          name: 'Updated while approved',
+          quantity: 1,
+          unitPriceNet: 120,
+          unitPriceGross: 120,
+          taxRate: 0,
+        },
+      },
+      ctx,
+    )
+
+    expect(quote.status).toBe('approved')
+    expect(quote.statusEntryId).toBe('entry-approved')
+    expect(quote.acceptanceToken).toBeNull()
+  })
+})
+
+describe('public quote updatedAt and accept version check (#13942)', () => {
+  const ACCEPTANCE_TOKEN = '00000000-0000-4000-8000-000000013942'
+  const VIEWED_AT = new Date('2026-12-27T04:00:00.000Z')
+  const UPDATED_AT = new Date('2026-12-27T04:05:00.000Z')
+
+  beforeEach(async () => {
+    jest.clearAllMocks()
+    mockEm.fork.mockReturnValue(mockEm)
+    mockRateLimiterService.consume.mockResolvedValue({ allowed: true, remainingPoints: 9, msBeforeNext: 0 })
+    const { getAuthFromRequest } = await import('@open-mercato/shared/lib/auth/server')
+    const { getCachedRateLimiterService } = await import('@open-mercato/core/bootstrap')
+    const { setRateLimiterResolver } = await import('@open-mercato/shared/lib/ratelimit/helpers')
+    ;(getAuthFromRequest as jest.Mock).mockResolvedValue(null)
+    ;(getCachedRateLimiterService as jest.Mock).mockReturnValue(mockRateLimiterService)
+    setRateLimiterResolver(() => mockRateLimiterService as never)
+  })
+
+  function makeVersionedQuote(updatedAt: Date = VIEWED_AT) {
+    return {
+      id: '99999999-9999-4999-8999-000000013942',
+      tenantId: '00000000-0000-4000-8000-000000000000',
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      quoteNumber: 'SQ-13942',
+      currencyCode: 'USD',
+      validFrom: null,
+      validUntil: new Date(Date.now() + 60_000),
+      status: 'sent',
+      statusEntryId: 'entry-sent',
+      subtotalNetAmount: '100.00',
+      subtotalGrossAmount: '100.00',
+      discountTotalAmount: '0.00',
+      taxTotalAmount: '0.00',
+      grandTotalNetAmount: '100.00',
+      grandTotalGrossAmount: '100.00',
+      updatedAt,
+    }
+  }
+
+  test('GET /api/sales/quotes/public/[token] returns quote.updatedAt as an ISO string', async () => {
+    const quote = makeVersionedQuote(VIEWED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+    mockEm.find.mockResolvedValue([])
+
+    const res = await getPublicQuote(
+      new Request(`http://localhost/api/sales/quotes/public/${ACCEPTANCE_TOKEN}`),
+      { params: { token: ACCEPTANCE_TOKEN } },
+    )
+
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.quote.updatedAt).toBe(VIEWED_AT.toISOString())
+  })
+
+  test('POST /api/sales/quotes/accept returns 409 quote_changed when expectedUpdatedAt differs from current updatedAt', async () => {
+    const quote = makeVersionedQuote(UPDATED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => (cls === SalesQuote ? quote : null))
+
+    const res = await acceptQuote(
+      makeAcceptRequest({ token: ACCEPTANCE_TOKEN, expectedUpdatedAt: VIEWED_AT.toISOString() }),
+    )
+
+    expect(res.status).toBe(409)
+    await expect(res.json()).resolves.toMatchObject({ code: 'quote_changed' })
+    expect(quote.status).toBe('sent')
+    expect(mockEm.flush).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('POST /api/sales/quotes/accept succeeds when expectedUpdatedAt matches current updatedAt (including offset spelling)', async () => {
+    const quote = makeVersionedQuote(VIEWED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-13942', orderNumber: 'SO-13942', deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-13942' } })
+
+    const res = await acceptQuote(
+      makeAcceptRequest({ token: ACCEPTANCE_TOKEN, expectedUpdatedAt: '2026-12-27T06:00:00.000+02:00' }),
+    )
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ orderId: 'order-13942', orderNumber: 'SO-13942' })
+    expect(mockCommandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  test('POST /api/sales/quotes/accept rejects malformed expectedUpdatedAt with 400', async () => {
+    const res = await acceptQuote(
+      makeAcceptRequest({ token: ACCEPTANCE_TOKEN, expectedUpdatedAt: 'not-a-timestamp' }),
+    )
+
+    expect(res.status).toBe(400)
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  test('POST /api/sales/quotes/accept stays backward-compatible when expectedUpdatedAt is omitted', async () => {
+    const quote = makeVersionedQuote(UPDATED_AT)
+    mockEm.findOne.mockImplementation(async (cls: any) => {
+      if (cls === SalesQuote) return quote
+      if (cls === Dictionary) return { id: 'dict-1' }
+      if (cls === DictionaryEntry) return { id: 'entry-confirmed' }
+      if (cls === SalesOrder) return { id: 'order-compat', orderNumber: 'SO-COMPAT', deletedAt: null }
+      return null
+    })
+    mockCommandBus.execute.mockResolvedValue({ result: { orderId: 'order-compat' } })
+
+    const res = await acceptQuote(makeAcceptRequest({ token: ACCEPTANCE_TOKEN }))
+
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ orderId: 'order-compat', orderNumber: 'SO-COMPAT' })
   })
 })
 

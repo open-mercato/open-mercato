@@ -1130,6 +1130,7 @@ export const quoteSendSchema = z.object({
 
 export const quoteAcceptSchema = z.object({
   token: z.string().uuid(),
+  expectedUpdatedAt: z.string().datetime({ offset: true }).optional(),
 })
 
 export type PaymentCreateInput = z.infer<typeof paymentCreateSchema>

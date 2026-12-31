@@ -1317,6 +1317,7 @@
   "sales.quotes.accept.adminEmail.heading": "Angebot {quoteNumber} angenommen",
   "sales.quotes.accept.adminEmail.preview": "Angebot {quoteNumber} angenommen",
   "sales.quotes.accept.adminSubject": "Angebot {quoteNumber} angenommen → Auftrag {orderNumber}",
+  "sales.quotes.accept.changed": "Dieses Angebot wurde seit dem Öffnen aktualisiert. Bitte laden Sie die Seite neu, um die aktuellen Bedingungen vor der Annahme zu prüfen.",
   "sales.quotes.accept.expired": "Dieses Angebot ist abgelaufen.",
   "sales.quotes.accept.failed": "Angebot konnte nicht angenommen werden.",
   "sales.quotes.accept.forbidden": "Die Angebotsannahme von einer fremden Website ist nicht erlaubt.",
@@ -1360,6 +1361,11 @@
   "sales.quotes.public.pageTitle": "Angebot",
   "sales.quotes.public.perReferenceUnit": "pro 1 {{unit}}",
   "sales.quotes.public.qty": "Menge: {{quantity}}",
+<<<<<<< HEAD
+=======
+  "sales.quotes.public.recurrenceStarted": "Der Abrechnungsbeginn liegt in der Vergangenheit. Dieses Angebot kann nicht mehr angenommen werden.",
+  "sales.quotes.public.reloadButton": "Angebot neu laden",
+>>>>>>> 21e3f274e7 (fix(sales): invalidate sent quote acceptance link on line and adjustment edits (#14493))
   "sales.quotes.public.subtotalGross": "Zwischensumme (brutto)",
   "sales.quotes.public.tax": "Steuer",
   "sales.quotes.public.total": "Gesamt",
