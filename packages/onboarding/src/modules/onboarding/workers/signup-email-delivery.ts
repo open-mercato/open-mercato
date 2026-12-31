@@ -20,6 +20,7 @@ import AdminNotificationEmail from '../emails/AdminNotificationEmail'
 import ExistingAccountEmail from '../emails/ExistingAccountEmail'
 import VerificationEmail from '../emails/VerificationEmail'
 import { OnboardingService } from '../lib/service'
+import { sanitizeOnboardingEmailText } from '../lib/email-safe-text'
 import {
   isOnboardingSignupEmailJobPayload,
   type OnboardingSignupEmailJobPayload,
@@ -179,7 +180,6 @@ async function handleVerificationEmail(
         const baseUrl = getSecurityEmailBaseUrl()
         const locale = resolveEmailLocale(payload.locale)
         const translate = createFallbackTranslator(await loadDictionary(locale))
-        const firstName = request.firstName
         const marketingConsentText = request.marketingConsent === true
           ? translate('onboarding.email.marketingConsentYes', 'Marketing consent: Yes')
           : translate('onboarding.email.marketingConsentNo', 'Marketing consent: No')
@@ -187,11 +187,12 @@ async function handleVerificationEmail(
         const emailCopy = {
           preview: translate('onboarding.email.preview', 'Confirm your email to activate your Open Mercato workspace'),
           heading: translate('onboarding.email.heading', 'Welcome to Open Mercato'),
-          greeting: translate('onboarding.email.greeting', 'Hi {firstName},', { firstName }),
+          // Never echo unverified submitter-supplied names or organization text into
+          // outbound confirmation mail: an anonymous caller picks the recipient address.
+          greeting: translate('onboarding.email.greeting', 'Hello,'),
           body: translate(
             'onboarding.email.body',
-            'We just need to confirm your email address to finish setting up the organization {organizationName}.',
-            { organizationName: request.organizationName },
+            'We just need to confirm your email address to finish setting up your Open Mercato workspace.',
           ),
           cta: translate('onboarding.email.cta', 'Confirm email & activate workspace'),
           expiry: translate(
@@ -265,14 +266,17 @@ async function handleAdminNotificationEmail(
           ? translate('onboarding.email.marketingConsentYes', 'Marketing consent: Yes')
           : translate('onboarding.email.marketingConsentNo', 'Marketing consent: No')
         const adminSubject = translate('onboarding.email.adminSubject', 'New self-service onboarding request')
+        const safeFirstName = sanitizeOnboardingEmailText(request.firstName) ?? '-'
+        const safeLastName = sanitizeOnboardingEmailText(request.lastName) ?? '-'
+        const safeOrganizationName = sanitizeOnboardingEmailText(request.organizationName) ?? '-'
         const adminCopy = {
           preview: translate('onboarding.email.adminPreview', 'New onboarding request submitted'),
           heading: translate('onboarding.email.adminHeading', 'New onboarding request'),
           body: translate('onboarding.email.adminBody', '{firstName} {lastName} ({email}) submitted an onboarding request for {organizationName}.', {
-            firstName: request.firstName,
-            lastName: request.lastName,
+            firstName: safeFirstName,
+            lastName: safeLastName,
             email: request.email,
-            organizationName: request.organizationName,
+            organizationName: safeOrganizationName,
           }),
           marketingConsent: marketingConsentText,
           footer: translate('onboarding.email.adminFooter', 'You can review the tenant after verification is complete.'),

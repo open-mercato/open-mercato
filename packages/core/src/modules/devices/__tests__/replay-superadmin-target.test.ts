@@ -1,13 +1,26 @@
 /** @jest-environment node */
 import type { CommandHandler, CommandReplayAuthorizationArgs, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import { evaluateCommandReplayAuthorization } from '@open-mercato/shared/lib/commands/replay-authorization'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
 const mockCommands = new Map<string, CommandHandler>()
 const mockFindDevice = jest.fn()
 const mockTargetGuard = jest.fn()
+const mockHasFeatures = jest.fn()
+const mockResolveFeatureOrgAccess = jest.fn()
+const mockEmitUndoSideEffects = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/commands', () => ({
   registerCommand: (command: CommandHandler) => mockCommands.set(command.id, command),
+}))
+jest.mock('@open-mercato/shared/lib/commands/flush', () => ({
+  withAtomicFlush: async (_em: unknown, phases: Array<() => unknown | Promise<unknown>>) => {
+    for (const phase of phases) await phase()
+  },
+}))
+jest.mock('@open-mercato/shared/lib/commands/helpers', () => ({
+  emitCrudSideEffects: jest.fn(async () => undefined),
+  emitCrudUndoSideEffects: (...args: unknown[]) => mockEmitUndoSideEffects(...args),
 }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => mockFindDevice(...args),
@@ -30,12 +43,29 @@ const OTHER_ORG = '77777777-7777-4777-8777-777777777777'
 const OTHER_TENANT = '88888888-8888-4888-8888-888888888888'
 const commandKinds = ['register', 'update', 'deactivate'] as const
 const operations = ['undo', 'redo'] as const
-const em = { marker: 'request-em' }
-const rbacService = { marker: 'rbac' }
+const em = {
+  marker: 'request-em',
+  findOne: jest.fn(),
+  fork: jest.fn(),
+}
+em.fork.mockReturnValue(em)
+const dataEngine = { marker: 'data-engine' }
+const rbacService = {
+  marker: 'rbac',
+  userHasAllFeaturesWithEntityManager: (...args: unknown[]) => mockHasFeatures(...args),
+  resolveFeatureOrganizationAccessWithEntityManager: (...args: unknown[]) => mockResolveFeatureOrgAccess(...args),
+}
 
 function context(): CommandRuntimeContext {
   return {
-    container: { resolve: (name: string) => (name === 'em' ? em : rbacService) },
+    container: {
+      hasRegistration: (name: string) => name === 'em' || name === 'rbacService' || name === 'dataEngine',
+      resolve: (name: string) => {
+        if (name === 'em') return em
+        if (name === 'dataEngine') return dataEngine
+        return rbacService
+      },
+    },
     auth: { sub: ACTOR, tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
     organizationIds: [ORG],
@@ -73,6 +103,9 @@ beforeEach(() => {
   jest.clearAllMocks()
   mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER })
   mockTargetGuard.mockResolvedValue(undefined)
+  mockHasFeatures.mockResolvedValue(true)
+  mockResolveFeatureOrgAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
+  mockEmitUndoSideEffects.mockResolvedValue(undefined)
 })
 
 for (const kind of commandKinds) {
@@ -155,4 +188,247 @@ test('API keys cannot replay user-owned device mutations', async () => {
 
   await expect(authorize('update', params)).rejects.toMatchObject({ status: 403 })
   expect(mockFindDevice).not.toHaveBeenCalled()
+})
+
+test.each(commandKinds)('%s declares replayAuthorization with devices.manage / devices.admin and resolveScope', (kind) => {
+  const handler = command(kind)
+  expect(handler.replayAuthorization).toMatchObject({
+    features: [['devices.manage'], ['devices.admin']],
+  })
+  expect(typeof (handler.replayAuthorization as { resolveScope?: unknown }).resolveScope).toBe('function')
+})
+
+test.each(commandKinds)('%s allows devices.manage-only caller to replay own device and denies non-self target', async (kind) => {
+  mockHasFeatures.mockImplementation(
+    async (_em: unknown, _uid: string, features: string[]) => features.includes('devices.manage'),
+  )
+
+  // Own device -> allowed on undo and declarative check
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: ACTOR })
+  const ownParams = args('undo')
+  ownParams.logEntry.commandPayload = {
+    undo: {
+      before: { id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: ACTOR },
+      after: { id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: ACTOR },
+    },
+  }
+  await expect(authorize(kind, ownParams)).resolves.toBeUndefined()
+  const ownEval = await evaluateCommandReplayAuthorization({
+    handler: command(kind),
+    operation: 'undo',
+    logEntry: ownParams.logEntry,
+    ctx: ownParams.ctx,
+    em,
+    rbacService,
+  })
+  expect(ownEval.allowed).toBe(true)
+
+  // Non-self device -> requires devices.admin -> 403 in authorizeReplay
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER })
+  const otherParams = args('undo')
+  otherParams.logEntry.commandPayload = {
+    undo: {
+      before: { id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER },
+      after: { id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER },
+    },
+  }
+  await expect(authorize(kind, otherParams)).rejects.toMatchObject({ status: 403 })
+})
+
+test('snapshot fallback enforces devices.admin when live UserDevice row is missing and fails closed when unresolved', async () => {
+  mockFindDevice.mockResolvedValue(null)
+  mockHasFeatures.mockImplementation(
+    async (_em: unknown, _uid: string, features: string[]) => features.includes('devices.manage'),
+  )
+  mockResolveFeatureOrgAccess.mockImplementation(
+    async (_em: unknown, _uid: string, features: string[]) => ({
+      unrestricted: features.includes('devices.manage') && !features.includes('devices.admin'),
+      filterOrganizationIds: () => [],
+    }),
+  )
+
+  // Snapshot carries another user's userId -> denied without devices.admin
+  const snapshotParams = args('undo')
+  snapshotParams.logEntry.commandPayload = {
+    undo: {
+      before: { id: DEVICE, tenantId: TENANT, organizationId: ORG, userId: OWNER },
+    },
+  }
+  await expect(authorize('update', snapshotParams)).rejects.toMatchObject({ status: 403 })
+
+  // Completely unresolved target (no live row, no snapshot userId) -> fail closed without devices.admin
+  const unresolvedParams = args('undo')
+  await expect(authorize('update', unresolvedParams)).rejects.toMatchObject({ status: 403 })
+})
+
+test.each(commandKinds)('%s undo scopes UserDevice lookup by tenantId and rejects cross-tenant snapshot', async (kind) => {
+  const snapshot = {
+    id: DEVICE,
+    tenantId: TENANT,
+    organizationId: ORG,
+    userId: ACTOR,
+    deviceId: 'dev-1',
+    platform: 'ios',
+    clientAppVersion: null,
+    osVersion: null,
+    locale: null,
+    pushTokenFingerprint: null,
+    pushProvider: null,
+    pushTokenUpdatedAt: null,
+    lastSeenAt: '2026-01-01T00:00:00.000Z',
+    deletedAt: null,
+  }
+  const liveRow = {
+    ...snapshot,
+    lastSeenAt: new Date(snapshot.lastSeenAt),
+    deletedAt: null,
+  }
+  mockFindDevice.mockResolvedValue(liveRow)
+
+  const ctx = context()
+  const logEntry = {
+    id: `log-${kind}`,
+    resourceId: DEVICE,
+    tenantId: TENANT,
+    organizationId: ORG,
+    commandPayload: {
+      undo: kind === 'register' ? { after: snapshot } : { before: snapshot },
+    },
+  }
+
+  await command(kind).undo!({ input: {}, ctx, logEntry })
+  expect(mockFindDevice).toHaveBeenCalledWith(em, expect.anything(), { id: DEVICE, tenantId: TENANT })
+
+  mockFindDevice.mockClear()
+  const foreignSnapshot = { ...snapshot, tenantId: OTHER_TENANT }
+  const foreignLog = {
+    ...logEntry,
+    tenantId: OTHER_TENANT,
+    commandPayload: {
+      undo: kind === 'register' ? { after: foreignSnapshot } : { before: foreignSnapshot },
+    },
+  }
+  await expect(command(kind).undo!({ input: {}, ctx, logEntry: foreignLog })).rejects.toMatchObject({ status: 404 })
+  expect(mockFindDevice).not.toHaveBeenCalled()
+})
+
+test.each(commandKinds)('%s requires unrestricted devices.admin for another user null-org device', async (kind) => {
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER })
+  // The feature check passes, but the caller has no unrestricted tenant-wide access
+  mockHasFeatures.mockResolvedValue(true)
+  mockResolveFeatureOrgAccess.mockImplementation(
+    async (_em: unknown, _uid: string, features: string[]) => ({
+      unrestricted: features.includes('devices.manage') && !features.includes('devices.admin'),
+      filterOrganizationIds: () => [ORG],
+    }),
+  )
+
+  const ctx = context()
+  ctx.organizationScope = { tenantId: TENANT, selectedId: ORG, filterIds: [ORG], allowedIds: null }
+  const redoInput = kind === 'register'
+    ? { tenantId: TENANT, organizationId: null, userId: OWNER, deviceId: 'replay-device', platform: 'ios' }
+    : { id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER }
+  const logEntry = {
+    resourceId: DEVICE,
+    tenantId: TENANT,
+    organizationId: null,
+    commandPayload: {
+      undo: {
+        before: { id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER },
+        after: { id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER },
+      },
+      __redoInput: redoInput,
+    },
+  }
+
+  for (const operation of operations) {
+    const params: CommandReplayAuthorizationArgs<unknown> = { operation, input: redoInput, ctx, logEntry }
+    await expect(command(kind).authorizeReplay!(params)).rejects.toMatchObject({ status: 403 })
+    const evaluated = await evaluateCommandReplayAuthorization({
+      handler: command(kind),
+      operation,
+      logEntry,
+      ctx,
+      em,
+      rbacService,
+    })
+    expect(evaluated.allowed).toBe(true)
+    expect(evaluated.resolvedScope).toMatchObject({ organizationId: null, isTenantWide: true })
+  }
+  expect(mockResolveFeatureOrgAccess).toHaveBeenCalledWith(em, ACTOR, ['devices.admin'], { tenantId: TENANT })
+
+  // Unrestricted devices.admin succeeds on the same null-org device for both undo and redo
+  mockResolveFeatureOrgAccess.mockResolvedValue({ unrestricted: true, filterOrganizationIds: () => [] })
+  for (const operation of operations) {
+    const params: CommandReplayAuthorizationArgs<unknown> = { operation, input: redoInput, ctx, logEntry }
+    await expect(command(kind).authorizeReplay!(params)).resolves.toBeUndefined()
+    const adminEval = await evaluateCommandReplayAuthorization({
+      handler: command(kind),
+      operation,
+      logEntry,
+      ctx,
+      em,
+      rbacService,
+    })
+    expect(adminEval.allowed).toBe(true)
+  }
+})
+
+test.each(commandKinds)('%s blocks org-restricted devices.admin on null-org device regardless of logEntry.organizationId', async (kind) => {
+  // The scope comes from the device (organizationId: null), not from the log entry
+  mockFindDevice.mockResolvedValue({ id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER })
+  mockHasFeatures.mockResolvedValue(true)
+  mockResolveFeatureOrgAccess.mockResolvedValue({ unrestricted: false, filterOrganizationIds: () => [ORG] })
+
+  const ctx = context()
+  const redoInput = kind === 'register'
+    ? { tenantId: TENANT, organizationId: null, userId: OWNER, deviceId: 'replay-device', platform: 'ios' }
+    : { id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER }
+  const logEntry = {
+    resourceId: DEVICE,
+    tenantId: TENANT,
+    organizationId: ORG,
+    commandPayload: {
+      undo: {
+        before: { id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER },
+        after: { id: DEVICE, tenantId: TENANT, organizationId: null, userId: OWNER },
+      },
+      __redoInput: redoInput,
+    },
+  }
+
+  for (const operation of operations) {
+    const params: CommandReplayAuthorizationArgs<unknown> = { operation, input: redoInput, ctx, logEntry }
+    // Central declarative check resolves organizationId: null (isTenantWide: true) and denies org-restricted caller
+    const enforced = await evaluateCommandReplayAuthorization({
+      handler: command(kind),
+      operation,
+      logEntry,
+      ctx,
+      em,
+      rbacService,
+    })
+    expect(enforced.allowed).toBe(false)
+    expect(enforced.resolvedScope).toMatchObject({ organizationId: null, isTenantWide: true })
+
+    // authorizeReplay also denies
+    await expect(command(kind).authorizeReplay!(params)).rejects.toMatchObject({ status: 403 })
+  }
+
+  // Same protection holds when live row is absent and only snapshots / redoInput carry organizationId: null
+  mockFindDevice.mockResolvedValue(null)
+  for (const operation of operations) {
+    const params: CommandReplayAuthorizationArgs<unknown> = { operation, input: redoInput, ctx, logEntry }
+    const snapshotOnlyEnforced = await evaluateCommandReplayAuthorization({
+      handler: command(kind),
+      operation,
+      logEntry,
+      ctx,
+      em,
+      rbacService,
+    })
+    expect(snapshotOnlyEnforced.allowed).toBe(false)
+    expect(snapshotOnlyEnforced.resolvedScope).toMatchObject({ organizationId: null, isTenantWide: true })
+    await expect(command(kind).authorizeReplay!(params)).rejects.toMatchObject({ status: 403 })
+  }
 })

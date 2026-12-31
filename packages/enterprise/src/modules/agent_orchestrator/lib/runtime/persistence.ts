@@ -10,12 +10,18 @@ import {
 import type { AgentResultKind } from '../sdk/defineAgent'
 import { hasProposalOptions, normalizeProposalEnvelope } from '../../data/proposalEnvelope'
 import { AgentOutputInvalidError } from './errors'
+import { loadInvokerAcl, resolveInvoker } from '../access/agentInvokeAccess'
 import { withAuditedCommand } from '../identity/agentWriteScope'
 import { resolveRunAgentVersion } from '../trace/definitionHash'
 import type { RunManifestEntryPoint } from '../trace/runManifest'
 import type { DispositionOnResult } from '../disposition/autoApprovalPolicy'
 import type { AgentDispositionReview } from '@open-mercato/core/modules/workflows/lib/agent-disposition-task'
-import type { AgentRunInvokerKind } from '../../data/entities'
+import type {
+  AgentProposalSource,
+  AgentRunInvokerKind,
+  AgentRunSource,
+  PersistedRunInputAttachment,
+} from '../../data/entities'
 import type { IntegrityOutcome } from '../guardrails/integrity/summary'
 import type {
   AiAgentCallSettings,
@@ -23,10 +29,9 @@ import type {
 } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
 
 /**
- * Shared persistence + scope helpers used by BOTH agent runtimes (in-process
- * `AgentRuntimeService` and `OpenCodeAgentRunner`) so the AgentRun/AgentProposal
- * lifecycle, command-context shape, and result shaping stay byte-for-byte
- * identical across paths. Extracted so the OpenCode runner reuses the exact
+ * Shared persistence + scope helpers used by agent runtimes (`NativeAgentRunner`
+ * and `ExternalAgentRunDispatcher`) so the AgentRun/AgentProposal lifecycle,
+ * command-context shape, and result shaping stay consistent across paths.
  * tail the in-process path already proved, rather than duplicating it.
  */
 
@@ -61,7 +66,7 @@ export type AgentRunCtx = {
    * SHORT budget here (see the `delegate_agent` tool) so a hung sub-agent tool
    * fails fast and cleanly, rather than blocking its parent orchestrator for the
    * full top-level run timeout. Undefined for top-level runs, which use
-   * `OM_OPENCODE_RUN_TIMEOUT_MS` / the default.
+   * `OM_AGENT_RUN_TIMEOUT_MS` / the default.
    */
   runTimeoutMs?: number
   /**
@@ -85,13 +90,20 @@ export type AgentRunCtx = {
    */
   onRunPersisted?: (runId: string) => void
   /**
-   * Marks the whole run tree as production traffic or an eval replay. Threaded
-   * into BOTH the AgentRun and any AgentProposal the run produces, so a replay's
-   * records are born tagged rather than patched afterwards — there is no window in
-   * which an eval proposal looks like operator work, and nested sub-agent
-   * delegations inherit the tag automatically because they inherit this ctx.
+   * Marks the whole run tree as production traffic, an eval replay, or a draft
+   * dry-run. Threaded into BOTH the AgentRun and any AgentProposal the run
+   * produces, so non-production records are born tagged rather than patched
+   * afterwards — there is no window in which an eval/draft proposal looks like
+   * operator work, and nested sub-agent delegations inherit the tag
+   * automatically because they inherit this ctx.
    */
-  source?: 'runtime' | 'eval'
+  source?: AgentRunSource
+  /**
+   * Selects which UI-defined agent version to resolve (`'published'` default,
+   * or `'draft'` for Playground dry-runs). When `'draft'`, `agentRuntime.run`
+   * resolves via `agentRegistry.getDraft(...)` and stamps `source: 'draft'`.
+   */
+  lifecycle?: 'published' | 'draft'
   /**
    * The identity whose ACL decides whether this agent may be invoked, distinct
    * from the execution identity. Absent ⇒ derived from `userId` as
@@ -116,7 +128,7 @@ export type AgentRunCtx = {
    * Set by a workflow caller that can wait for a deferred outcome (the queued
    * INVOKE_AGENT path). Without it an external-runtime agent invoked from a
    * workflow is refused with `external_runtime_not_deferrable` before its runner
-   * starts. Ignored by the native and OpenCode runtimes.
+   * starts. Ignored by the native runtime.
    */
   deferrable?: boolean
   /**
@@ -290,21 +302,14 @@ export async function resolveCallerAcl(
   container: AwilixContainer,
   ctx: AgentRunCtx,
 ): Promise<{ features: string[]; isSuperAdmin: boolean }> {
-  try {
-    const rbac = container.resolve('rbacService') as {
-      loadAcl: (
-        userId: string,
-        scope: { tenantId: string | null; organizationId: string | null },
-      ) => Promise<{ isSuperAdmin: boolean; features: string[] }>
-    }
-    const loaded = await rbac.loadAcl(ctx.userId, {
-      tenantId: ctx.tenantId,
-      organizationId: ctx.organizationId,
-    })
-    return { features: loaded.features ?? [], isSuperAdmin: !!loaded.isSuperAdmin }
-  } catch {
+  const invoker = resolveInvoker(ctx)
+  if (!invoker) {
     return { features: [], isSuperAdmin: false }
   }
+  return loadInvokerAcl(container, invoker, {
+    tenantId: ctx.tenantId,
+    organizationId: ctx.organizationId,
+  })
 }
 
 export async function createRun(
@@ -315,6 +320,8 @@ export async function createRun(
     organizationId: string
     agentId: string
     input: unknown
+    /** Verified attachment provenance for native `__files` runs (encrypted at rest; never raw bytes). */
+    inputAttachments?: PersistedRunInputAttachment[] | null
     /** Nested sub-agent run trace (Phase 4); omit/null for top-level runs. */
     parentRunId?: string | null
     /**
@@ -333,8 +340,8 @@ export async function createRun(
     workflowInstanceId?: string | null
     stepId?: string | null
     invocationId?: string | null
-    /** `eval` marks a replay so it never skews the agent's production metrics. */
-    source?: 'runtime' | 'eval'
+    /** `eval` / `draft` mark non-production runs so they never skew production metrics. */
+    source?: AgentRunSource
     /** The agent's declared type (authoring fact); null when it declares none. */
     agentType?: AgentType | null
     /** Explicit published agent version; wins over the definition-hash short version. */
@@ -521,8 +528,8 @@ export type CreateProposalInput = {
   stepId: string | null
   /** Output-phase guardrail verdict checks attached at creation (Phase 1). */
   guardResults?: GuardResults | null
-  /** `eval` keeps a replay proposal out of the operator caseload permanently. */
-  source?: 'runtime' | 'eval'
+  /** `eval` / `draft` keep non-production proposals out of the operator caseload permanently. */
+  source?: AgentProposalSource
 }
 
 export async function createProposal(

@@ -36,6 +36,7 @@ describe('CommandBus cache invalidation for sales documents', () => {
 
     registerCommand({
       id: 'sales.orders.update',
+      replayAuthorization: { features: ['sales.orders.manage'] },
       execute: jest.fn(async () => ({ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' })),
       buildLog: jest.fn(() => ({
         actionLabel: 'Update sales order',
@@ -67,6 +68,7 @@ describe('CommandBus cache invalidation for sales documents', () => {
         markUndone: jest.fn(async () => {}),
       }),
       dataEngine: asValue({ flushOrmEntityChanges: jest.fn() }),
+      rbacService: asValue({ userHasAllFeatures: jest.fn(async () => true) }),
     })
 
     const bus = new CommandBus()
@@ -107,6 +109,7 @@ describe('CommandBus cache invalidation for sales documents', () => {
 
     registerCommand({
       id: 'sales.orders.update',
+      replayAuthorization: { features: ['sales.orders.manage'] },
       execute: jest.fn(async () => ({ id: 'order-1', tenantId: 'tenant-1', organizationId: 'org-1' })),
       buildLog: jest.fn(() => ({
         actionLabel: 'Update sales order',

@@ -12,6 +12,16 @@ const commandBusExecuteMock = jest.fn()
 const getAuthFromRequestMock = jest.fn()
 const resolveScopeForRequestMock = jest.fn()
 const reportErrorMock = jest.fn()
+const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
+
+const mockLogger = {
+  debug: jest.fn(),
+  info: jest.fn(),
+  warn: (...args: unknown[]) => mockLoggerWarn(...args),
+  error: (...args: unknown[]) => mockLoggerError(...args),
+  child: () => mockLogger,
+}
 
 const container = {
   resolve: jest.fn((token: string) => {
@@ -37,6 +47,10 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: reportErrorMock }),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: () => mockLogger,
 }))
 
 import { POST } from '../route'
@@ -180,13 +194,40 @@ describe('POST /api/scheduler/trigger', () => {
   })
 
   it('answers 500 when the bus throws after the enqueue, e.g. a failing audit store', async () => {
-    commandBusExecuteMock.mockRejectedValue(new Error('action log write failed'))
+    const marker = 'INTERNAL_MARKER_SCHED_13957_pg_dsn_secret'
+    const unexpectedError = new Error(`action log write failed: ${marker}`)
+    commandBusExecuteMock.mockRejectedValue(unexpectedError)
 
     const response = await POST(request())
+    const body = await response.json()
 
     expect(response.status).toBe(500)
-    expect(await response.json()).toEqual({ error: 'Failed to trigger schedule' })
-    expect(reportErrorMock).toHaveBeenCalledWith(expect.any(Error), expect.objectContaining({ code: 'scheduler.trigger_failed' }))
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerError).toHaveBeenCalledWith('Manual trigger failed', { err: unexpectedError })
+    expect(reportErrorMock).toHaveBeenCalledWith(unexpectedError, {
+      module: 'scheduler',
+      code: 'scheduler.trigger_failed',
+    })
+  })
+
+  it('still returns a masked 500 when telemetry reporting throws', async () => {
+    const marker = 'INTERNAL_MARKER_SCHED_TELEM_13957'
+    commandBusExecuteMock.mockRejectedValueOnce(new Error(`boom ${marker}`))
+    reportErrorMock.mockImplementationOnce(() => {
+      throw new Error('telemetry sink offline')
+    })
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(500)
+    expect(body).toEqual({ error: 'Failed to trigger schedule' })
+    expect(JSON.stringify(body)).not.toContain(marker)
+    expect(mockLoggerWarn).toHaveBeenCalledWith(
+      'Failed to report manual trigger error to telemetry',
+      expect.objectContaining({ err: expect.any(Error) }),
+    )
   })
 
   it('resolves organization scope for the request and passes it into the command context', async () => {
@@ -265,5 +306,22 @@ describe('POST /api/scheduler/trigger', () => {
       module: 'scheduler',
       code: 'scheduler.trigger_scope_resolution_failed',
     })
+  })
+
+  it('rejects a rejected organization selection with 422 before dispatching the trigger command', async () => {
+    resolveScopeForRequestMock.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      selectionRejected: true,
+    })
+
+    const response = await POST(request())
+    const body = await response.json()
+
+    expect(response.status).toBe(422)
+    expect(body).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(commandBusExecuteMock).not.toHaveBeenCalled()
   })
 })

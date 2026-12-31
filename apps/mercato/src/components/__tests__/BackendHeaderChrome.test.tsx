@@ -45,10 +45,6 @@ jest.mock('@open-mercato/ui/backend/AuthSessionGuard', () => ({
   AuthSessionGuard: () => <div data-testid="auth-session-guard" />,
 }))
 
-jest.mock('@/components/AiAssistantShellIntegration', () => ({
-  AiAssistantShellIntegration: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
-
 describe('BackendHeaderChrome', () => {
   it('renders the organization switcher in the topbar without a viewport-gated wrapper', () => {
     const { container } = render(
