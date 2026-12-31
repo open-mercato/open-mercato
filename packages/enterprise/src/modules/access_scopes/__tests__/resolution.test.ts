@@ -2,6 +2,7 @@
 
 import { describe, it, expect, jest } from '@jest/globals'
 import { ACCESS_SCOPE_ALL } from '../data/validators'
+import { assembleResolvedGrants, type AssemblyGrantRow } from '../lib/grantAssembly'
 import {
   clampFeatureScopeToOwner,
   collectGrantOrganizationIds,
@@ -590,5 +591,40 @@ describe('helpers', () => {
   it('normalizes required features', () => {
     expect(normalizeRequiredFeatures([' sales.view ', 'sales.view', '', 7, 'transport.*'])).toEqual(['sales.view', 'transport.*'])
     expect(normalizeRequiredFeatures(null)).toEqual([])
+  })
+})
+
+describe('user grants that inherit their companies', () => {
+  const row = (overrides: Partial<AssemblyGrantRow>): AssemblyGrantRow => ({
+    subjectKind: 'role',
+    subjectId: 'role-a',
+    roleId: null,
+    featurePatterns: null,
+    organizationIds: null,
+    includeDescendants: false,
+    replacesGeneral: true,
+    restrictions: {},
+    ...overrides,
+  })
+  const userScopes = (roleGrants: AssemblyGrantRow[]) => assembleResolvedGrants({
+    userId: 'user-1',
+    isHomeTenant: true,
+    userAcl: null,
+    assignments: [{ roleId: 'role-a' }, { roleId: 'role-b' }],
+    roleAcls: ['role-a', 'role-b'].map((roleId) => ({ roleId, isSuperAdmin: false, features: ['sales.*'], organizations: null })),
+    grantRows: [
+      ...roleGrants,
+      row({ subjectKind: 'user', subjectId: 'user-1', includeDescendants: true, replacesGeneral: false, restrictions: { region: ['emea'] } }),
+    ],
+  }).filter((grant) => grant.origin === 'user').map(({ organizationIds, includeDescendants }) => ({ organizationIds, includeDescendants }))
+
+  it('keep exact company reach exact', () => {
+    expect(userScopes([row({ organizationIds: [EAST] }), row({ subjectId: 'role-b', organizationIds: [NORTH] })]))
+      .toEqual([{ organizationIds: [EAST, NORTH], includeDescendants: false }])
+  })
+
+  it('expand only the companies whose role grant expands', () => {
+    expect(userScopes([row({ organizationIds: [EAST] }), row({ subjectId: 'role-b', organizationIds: [NORTH], includeDescendants: true })]))
+      .toEqual([{ organizationIds: [NORTH], includeDescendants: true }, { organizationIds: [EAST], includeDescendants: false }])
   })
 })

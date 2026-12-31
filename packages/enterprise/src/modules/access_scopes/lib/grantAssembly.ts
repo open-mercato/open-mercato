@@ -64,6 +64,23 @@ function inheritedOrganizations(grants: readonly ResolvedGrant[]): string[] | nu
   return Array.from(new Set(grants.flatMap((grant) => grant.organizationIds ?? [])))
 }
 
+/**
+ * Company reach a user grant without its own companies inherits. Descendant expansion is decided by each
+ * general grant, so exact and expanding companies stay separate scopes instead of sharing one flag.
+ */
+function inheritedCompanyScopes(general: readonly ResolvedGrant[]): Pick<ResolvedGrant, 'organizationIds' | 'includeDescendants'>[] {
+  const all = inheritedOrganizations(general)
+  if (all === null) return [{ organizationIds: null, includeDescendants: true }]
+  const expanding = inheritedOrganizations(general.filter((grant) => grant.includeDescendants)) ?? []
+  const exact = all.filter((organizationId) => !expanding.includes(organizationId))
+  if (expanding.length === 0) return [{ organizationIds: exact, includeDescendants: false }]
+  if (exact.length === 0) return [{ organizationIds: expanding, includeDescendants: true }]
+  return [
+    { organizationIds: expanding, includeDescendants: true },
+    { organizationIds: exact, includeDescendants: false },
+  ]
+}
+
 function roleDerivedGrant(
   origin: 'role_assignment' | 'role',
   row: AssemblyGrantRow,
@@ -140,23 +157,24 @@ export function assembleResolvedGrants(input: GrantAssemblyInput): ResolvedGrant
   }
 
   const userRows = input.grantRows.filter((row) => row.subjectKind === 'user')
-  const inherited = inheritedOrganizations(general)
-  const inheritedIncludesDescendants = general.length > 0
-    && general.every((grant) => grant.organizationIds === null || grant.includeDescendants)
-  const userGrants = userRows.map((row): ResolvedGrant => ({
-    origin: 'user',
-    subjectId: row.subjectId,
-    ...(row.id ? { grantId: row.id } : {}),
-    features: [...(row.featurePatterns ?? [])],
-    featurePatterns: null,
-    organizationIds: row.organizationIds === null ? inherited : [...row.organizationIds],
-    includeDescendants: row.organizationIds === null
-      ? (row.includeDescendants || inheritedIncludesDescendants)
-      : row.includeDescendants,
-    replacesGeneral: row.replacesGeneral,
-    restrictions: { ...row.restrictions },
-    isSuperAdmin: false,
-  }))
+  const inherited = inheritedCompanyScopes(general)
+  const userGrants = userRows.flatMap((row): ResolvedGrant[] => {
+    const scopes = row.organizationIds === null
+      ? inherited
+      : [{ organizationIds: [...row.organizationIds], includeDescendants: row.includeDescendants }]
+    return scopes.map((scope) => ({
+      origin: 'user',
+      subjectId: row.subjectId,
+      ...(row.id ? { grantId: row.id } : {}),
+      features: [...(row.featurePatterns ?? [])],
+      featurePatterns: null,
+      organizationIds: scope.organizationIds,
+      includeDescendants: scope.includeDescendants,
+      replacesGeneral: row.replacesGeneral,
+      restrictions: { ...row.restrictions },
+      isSuperAdmin: false,
+    }))
+  })
   return [...general, ...userGrants]
 }
 

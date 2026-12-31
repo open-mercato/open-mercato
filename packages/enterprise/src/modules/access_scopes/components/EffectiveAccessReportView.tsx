@@ -145,7 +145,7 @@ function DimensionRow({ dimension }: { dimension: AccessScopeEffectiveAccessDime
       ) : null}
       <ul className="space-y-1">
         {dimension.grants.map((grant, index) => (
-          <li key={grant.grantId ?? `${grant.origin}:${grant.subjectId ?? ''}:${index}`} className="text-xs text-muted-foreground">
+          <li key={`${grant.grantId ?? `${grant.origin}:${grant.subjectId ?? ''}`}:${index}`} className="text-xs text-muted-foreground">
             {originLabel(grant.origin)}
             {grant.subjectLabel ? ` — ${grant.subjectLabel}` : ''}
             {': '}
@@ -247,7 +247,7 @@ export function EffectiveAccessReportView({ report }: { report: AccessScopeEffec
         {companies.grants.length > 0 ? (
           <ul className="space-y-2">
             {companies.grants.map((grant, index) => (
-              <GrantRow key={grant.grantId ?? `${grant.origin}:${grant.subjectId ?? ''}:${index}`} grant={grant} organizationName={organizationName} />
+              <GrantRow key={`${grant.grantId ?? `${grant.origin}:${grant.subjectId ?? ''}`}:${index}`} grant={grant} organizationName={organizationName} />
             ))}
           </ul>
         ) : null}
