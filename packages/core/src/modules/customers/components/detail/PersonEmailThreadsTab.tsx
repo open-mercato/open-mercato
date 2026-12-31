@@ -27,6 +27,7 @@ import { PersonEmailShareControl } from './PersonEmailShareControl'
 type PersonEmailThreadsTabProps = {
   personId: string
   defaultRecipient?: string | null
+  canViewThreads?: boolean
   canCompose?: boolean
   canConnectMailbox?: boolean
 }
@@ -97,17 +98,50 @@ function readEventMessageId(event: unknown): string | null {
 export function PersonEmailThreadsTab({
   personId,
   defaultRecipient,
+  canViewThreads = true,
   canCompose = true,
   canConnectMailbox = true,
 }: PersonEmailThreadsTabProps) {
   const t = useT()
   const channelsEnabled = useModuleEnabled('communication_channels')
+<<<<<<< HEAD
   const [threads, setThreads] = React.useState<EmailThread[]>([])
   // Incremented after every thread fetch. The share control's visibility depends
   // on server state that lands asynchronously (the outbound email becomes a
   // CustomerInteraction on a queue worker), so it re-reads on this signal rather
   // than only on mount — see #6455.
   const [threadsRevision, setThreadsRevision] = React.useState(0)
+=======
+  const [burstUntil, setBurstUntil] = React.useState(0)
+  const queryClient = useQueryClient()
+  const queryKey = React.useMemo(() => ['customers', 'email-threads', scopeVersion, personId] as const, [scopeVersion, personId])
+  const { data: threads = EMPTY_THREADS, error, isPending, refetch } = useQuery({
+    queryKey,
+    enabled: canViewThreads,
+    queryFn: async ({ signal }) => {
+      const response = await apiCall<{ threads?: EmailThread[] }>(
+        `/api/customers/people/${encodeURIComponent(personId)}/email-threads`,
+        // A background poll must not redirect the page on an expired session.
+        { method: 'GET', signal, headers: { 'x-om-forbidden-redirect': '0', 'x-om-unauthorized-redirect': '0' } },
+      )
+      if (!response.ok) {
+        const err = response.result as { error?: string } | null
+        throw new Error(err?.error ?? t('customers.email.threads.loadFailed', 'Failed to load emails'))
+      }
+      return Array.isArray(response.result?.threads) ? response.result.threads : EMPTY_THREADS
+    },
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchInterval: () => Date.now() < burstUntil ? BURST_INTERVAL_MS : BACKGROUND_POLL_MS,
+  })
+  // Linking the first queued send makes sharing available (#6455). Unchanged
+  // polls and failed reads retain the same message IDs, so skip the share GET.
+  const threadsRevision = React.useMemo(
+    () => JSON.stringify(threads.map((thread) => thread.messages.map((message) => message.id))),
+    [threads],
+  )
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
   const [optimistic, setOptimistic] = React.useState<OptimisticSend[]>([])
   const [channels, setChannels] = React.useState<ComposeEmailChannel[]>([])
   const [loading, setLoading] = React.useState(true)
@@ -130,6 +164,7 @@ export function PersonEmailThreadsTab({
     blockedMessage: t('ui.forms.flash.saveBlocked', 'Save blocked by validation'),
   })
 
+<<<<<<< HEAD
   // `showLoading` drives the panel spinner; background/burst polls run silently
   // so they never flicker the already-rendered thread list.
   const loadThreads = React.useCallback(
@@ -160,6 +195,32 @@ export function PersonEmailThreadsTab({
     },
     [personId, t],
   )
+=======
+  const mounted = React.useRef(true)
+  React.useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+
+  // Timer reads are deduplicated by the query. A live event arriving during
+  // a read may describe a later commit, so queue exactly one trailing read.
+  const trailing = React.useRef<Promise<void> | null>(null)
+  const loadThreads = React.useCallback(async () => {
+    if (!mounted.current || !canViewThreads) return
+    if (trailing.current) return trailing.current
+    const pending = queryClient.isFetching({ queryKey, exact: true })
+    const read = refetch({ cancelRefetch: false })
+    if (!pending) {
+      await read
+      return
+    }
+    trailing.current = read.then(async () => {
+      trailing.current = null
+      if (mounted.current && canViewThreads) await refetch({ cancelRefetch: false })
+    })
+    return trailing.current
+  }, [canViewThreads, queryClient, queryKey, refetch])
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
 
   const loadChannels = React.useCallback(async () => {
     if (channelsEnabled === false) {
@@ -394,10 +455,10 @@ export function PersonEmailThreadsTab({
           { clientId, threadKey: threadId ?? `optimistic:${clientId}`, values, message },
         ])
       }
-      startBurst()
+      if (canViewThreads) startBurst()
       return { messageId }
     },
-    [sendEmail, t, buildOptimisticMessage, startBurst],
+    [canViewThreads, sendEmail, t, buildOptimisticMessage, startBurst],
   )
 
   const onRetry = React.useCallback(
@@ -428,8 +489,8 @@ export function PersonEmailThreadsTab({
     } finally {
       setLoading(false)
     }
-    startBurst()
-  }, [triggerSync, loadThreads, startBurst])
+    if (canViewThreads) startBurst()
+  }, [canViewThreads, triggerSync, loadThreads, startBurst])
 
   const mergedThreads = React.useMemo(
     () =>
@@ -452,6 +513,7 @@ export function PersonEmailThreadsTab({
 
   return (
     <>
+<<<<<<< HEAD
       <PersonEmailShareControl
         personId={personId}
         // Re-read whenever the thread list does. The control appears only once
@@ -468,6 +530,20 @@ export function PersonEmailThreadsTab({
         threads={mergedThreads}
         loading={loading}
         error={error}
+=======
+      {canViewThreads && !isPending ? (
+        <PersonEmailShareControl
+          personId={personId}
+          reloadToken={threadsRevision}
+          canShareConversation={canShareConversation}
+          onChanged={() => { void loadThreads() }}
+        />
+      ) : null}
+      <EmailThreadsPanel
+        threads={mergedThreads}
+        loading={(canViewThreads && isPending) || refreshing}
+        error={canViewThreads ? (error?.message ?? null) : null}
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
         canCompose={canUseComposer && channels.length > 0}
         composeDisabledHint={composeDisabledHint}
         onComposeNew={onComposeNew}
