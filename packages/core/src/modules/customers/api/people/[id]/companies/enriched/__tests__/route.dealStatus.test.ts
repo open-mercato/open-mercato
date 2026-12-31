@@ -1,5 +1,7 @@
 /** @jest-environment node */
 
+import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
+
 const tenantId = '11111111-1111-4111-8111-111111111111'
 const organizationId = '22222222-2222-4222-8222-222222222222'
 const selectedOrganizationId = '77777777-7777-4777-8777-777777777777'
@@ -10,6 +12,8 @@ const mockFindWithDecryption = jest.fn()
 const mockFindOneWithDecryption = jest.fn()
 const mockGetGrantedFeatures = jest.fn()
 
+let mockFixture: RecordAccessFixture | null = null
+
 const em = {
   fork: jest.fn(),
 }
@@ -18,6 +22,8 @@ const container = {
   resolve: jest.fn((token: string) => {
     if (token === 'moduleConfigService') return undefined
     if (token === 'em') return em
+    if (token === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
+    if (token === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
     if (token === 'rbacService') return { getGrantedFeatures: mockGetGrantedFeatures }
     throw new Error(`[internal] Unexpected container token: ${token}`)
   }),
@@ -32,7 +38,7 @@ jest.mock('@open-mercato/shared/lib/auth/server', () => ({
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
-  createRequestContainer: jest.fn(async () => container),
+  createRequestContainer: jest.fn(async () => ({ ...container })),
 }))
 
 jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
@@ -110,6 +116,7 @@ function buildDeal(
 describe('GET /api/customers/people/[id]/companies/enriched deal status vocabulary', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+    mockFixture = null
     mockFindWithDecryption.mockReset()
     mockGetGrantedFeatures.mockResolvedValue(['customers.*'])
     em.fork.mockReturnValue(em)
@@ -161,6 +168,16 @@ describe('GET /api/customers/people/[id]/companies/enriched deal status vocabula
       valueCurrency: 'PLN',
     })
     expect(body.items[0].clv).toEqual({ amount: 700, currency: 'PLN' })
+  })
+
+  it('masks the active deal value and withholds the CLV when deal values are not readable', async () => {
+    mockFixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_deal': { value_amount: 'masked', valueAmount: 'masked' } } })
+    const response = await getEnrichedCompanies()
+    const body = await response.json()
+
+    expect(response.status).toBe(200)
+    expect(body.items[0].activeDeal).toEqual({ title: 'tenant-stage', valueAmount: '••••', valueCurrency: 'PLN' })
+    expect(body.items[0].clv).toBeNull()
   })
 
   it('requires company view access in the person’s organization before loading linked records', async () => {

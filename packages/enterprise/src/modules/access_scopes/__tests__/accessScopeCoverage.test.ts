@@ -213,6 +213,48 @@ describe('access scope coverage detectors on fixture declarations', () => {
   })
 })
 
+describe('coverage of record types with row and field bindings', () => {
+  const ORDER = 'fixture_billing:fixture_order'
+  const readRoute = (name: string, guard: string) => ({
+    path: `packages/fixture/src/modules/fixture_billing/api/orders/${name}/route.ts`,
+    source: `export async function GET() { ${guard} return findOneWithDecryption(em, FixtureOrder, { id }) }`,
+  })
+  const rows = 'const guard = resolveRouteRecordReadGuard(container, { auth });'
+  const project = 'await access.projectRows(entityId, rows);'
+  const url = '/api/fixture_billing/orders'
+  const input: CoverageInput = {
+    entries: [{
+      moduleId: 'fixture_billing',
+      declarations: {
+        bindings: [
+          defineRestrictionBinding({ entityId: ORDER, dimension: 'territory', column: 'territory_code' }),
+          defineFieldBinding({ entityId: ORDER, fields: ['total'] }),
+        ],
+      },
+    }],
+    routeFiles: [
+      readRoute('rows-only', rows),
+      readRoute('fields-only', project),
+      readRoute('both', `${rows} ${project}`),
+      readRoute('query-checked', `${rows} await fieldHook.validateQuery(entityId, subject, use);`),
+    ],
+    commandFiles: [],
+    searchFiles: [],
+    entityFiles: [],
+    exemptions: { routes: {}, commands: {}, children: {} },
+  }
+
+  it('requires the row check and the field check', () => {
+    expect(findUncoveredRouteReads(input)).toEqual([`${url}/fields-only reads ${ORDER}`, `${url}/rows-only reads ${ORDER}`])
+  })
+
+  it('a #fields exemption waives only the field check', () => {
+    const exemptions = { routes: { [`${url}/rows-only#fields`]: 'No field returned', [`${url}/fields-only#fields`]: 'No field returned' }, commands: {}, children: {} }
+    expect(findUncoveredRouteReads({ ...input, exemptions })).toEqual([`${url}/fields-only reads ${ORDER}`])
+    expect(listStaleExemptions({ ...input, exemptions })).toEqual([])
+  })
+})
+
 describe('coverage of record types with only field bindings', () => {
   const INVOICE = 'fixture_billing:fixture_invoice'
   const readRoute = (name: string, guard: string) => ({

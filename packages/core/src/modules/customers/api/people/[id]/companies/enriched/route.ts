@@ -356,6 +356,18 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       allDealLinks,
       (dcl) => (dcl.deal as { id: string } | null)?.id ?? null,
     )
+    const projectedDeals = await recordAccess.projectRows(
+      E.customers.customer_deal,
+      readableDealLinks.map((dcl) => dcl.deal as CustomerDeal).map((deal) => ({
+        id: deal.id,
+        organizationId: deal.organizationId,
+        title: deal.title,
+        status: deal.status,
+        valueAmount: deal.valueAmount ?? null,
+        valueCurrency: deal.valueCurrency ?? null,
+      })),
+    )
+    const projectedDealById = new Map(projectedDeals.map((deal) => [deal.id, deal]))
     for (const dcl of readableDealLinks) {
       const entityId = (dcl.company as { id: string }).id
       const existing = dealLinksByCompany.get(entityId) ?? []
@@ -374,17 +386,22 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
       const companyDealLinks = dealLinksByCompany.get(companyId) ?? []
       const lastContactAt = lastContactByCompany.get(companyId) ?? null
 
-      const activeDeals = companyDealLinks
+      const liveDeals = companyDealLinks
         .map((dcl) => dcl.deal as CustomerDeal)
-        .filter((deal) => isOpenDealStatus(deal.status, vocabulary) && !deal.deletedAt)
+        .filter((deal) => !deal.deletedAt)
         .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      const activeDeal = activeDeals.length > 0 ? activeDeals[0] : null
+        .flatMap((stored) => {
+          const deal = projectedDealById.get(stored.id)
+          if (!deal || deal.status !== stored.status) return []
+          const amountReadable = deal.valueAmount === (stored.valueAmount ?? null)
+            && deal.valueCurrency === (stored.valueCurrency ?? null)
+          return [{ ...deal, amountReadable }]
+        })
+      const activeDeal = liveDeals.find((deal) => isOpenDealStatus(deal.status, vocabulary)) ?? null
 
-      const wonDeals = companyDealLinks
-        .map((dcl) => dcl.deal as CustomerDeal)
-        .filter((deal) => isWonDealStatus(deal.status, vocabulary) && !deal.deletedAt)
+      const wonDeals = liveDeals.filter((deal) => isWonDealStatus(deal.status, vocabulary))
       let clv: { amount: number; currency: string } | null = null
-      if (wonDeals.length > 0) {
+      if (wonDeals.length > 0 && wonDeals.every((deal) => deal.amountReadable)) {
         const currencies = new Map<string, number>()
         for (const deal of wonDeals) {
           if (deal.valueAmount) {
@@ -433,7 +450,7 @@ export async function GET(req: Request, ctx: { params?: { id?: string } }) {
         roles: roles.map((r) => ({ id: r.id, roleValue: r.roleValue })),
         activeDeal: activeDeal
           ? {
-              title: activeDeal.title,
+              title: activeDeal.title ?? '',
               valueAmount: activeDeal.valueAmount ?? null,
               valueCurrency: activeDeal.valueCurrency ?? null,
             }

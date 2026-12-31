@@ -1,5 +1,8 @@
 {
   "routes": {
+    "/api/customers/deals/[id]/companies#fields": "Loads the parent deal only to check that it exists, its company and that it is readable; returns linked companies, no deal field.",
+    "/api/customers/deals/[id]/people#fields": "Loads the parent deal only to check that it exists, its company and that it is readable; returns linked people, no deal field.",
+    "/api/customers/deals/reopen#fields": "Loads the deal only to check that it exists and is readable before the reopen command; the response is { ok: true }.",
     "/api/customers/deals/timeline": "Projected by enterprise API interceptor access_scopes.deal-timeline.field-masking (createTimelineFieldAfter), which masks governed fields per deal company and clears amounts when aggregates are unreadable.",
     "/api/eudr/product-mappings": "Queries catalog:catalog_product only for fields: ['id'] to resolve search product IDs inside an EudrProductMapping makeCrudRoute; does not return product rows.",
     "/api/eudr/product-mappings/suggestions": "Reads catalog:catalog_product mapping metadata (id, title, name, sku, hs_code) with accessSubject for EUDR commodity suggestions; catalog:catalog_product has no field binding.",
@@ -28,7 +31,7 @@
     "customers.pipelines.*": "Pipelines are the dimension values of sales_pipeline, managed by administrators; they are not bound records.",
     "customers.settings.*": "Module settings, not records.",
     "customers.tags.*": "Tags are tenant dictionaries assigned to people and companies, which are not bound.",
-    "customers.todos.*": "Todos link planner tasks to people and companies; they carry no deal data."
+    "customers.todos.create": "Creates a task for a person or company; its input carries no deal reference."
   },
   "children": {
     "customers:customer_deal_line_create_receipt": "Internal idempotency receipt table for deal line creation (enabled: false, shouldIndex: () => false in search.ts); never indexed or exposed through routes.",

@@ -24,6 +24,8 @@ const DIRECT_READ_PATTERN = /\bfindWithDecryption\b|\bfindOneWithDecryption\b|\b
 const ACCESS_PATTERN = /\bresolveRouteRecordReadGuard\(|\bcreateRecordReadGuard\(|\bgetRecordAccess\(|\baccessSubject\s*:|\bmakeCrudRoute\s*(?:<[^>]*>)?\(/
 const QUERY_ENGINE_PATTERN = /\b(?:queryEngine|qe)\.query\s*(?:<[^>]*>)?\(/
 const PROJECT_ROWS_PATTERN = /\bprojectRows\(|\bprojectRecord\(/
+const FIELD_QUERY_CHECK_PATTERN = /\bfieldHook\.validateQuery\(/
+const FIELD_EXEMPTION_SUFFIX = '#fields'
 const CRUD_ROUTE_PATTERN = /\bmakeCrudRoute\s*(?:<[^>]*>)?\(/
 const MODULE_PATH_PATTERN = /(?:^|\/)modules\/([a-z0-9_]+)\//
 
@@ -56,6 +58,16 @@ function rowBoundEntities(entries: readonly AccessScopeDeclarationEntry[]): Set<
   for (const { declarations } of entries) {
     for (const binding of declarations.bindings ?? []) {
       if (binding.kind !== 'field') bound.add(binding.entityId)
+    }
+  }
+  return bound
+}
+
+function fieldBoundEntities(entries: readonly AccessScopeDeclarationEntry[]): Set<string> {
+  const bound = new Set<string>()
+  for (const { declarations } of entries) {
+    for (const binding of declarations.bindings ?? []) {
+      if (binding.kind === 'field') bound.add(binding.entityId)
     }
   }
   return bound
@@ -102,10 +114,12 @@ function allBoundEntities(entries: readonly AccessScopeDeclarationEntry[]): Set<
   return bound
 }
 
+/** A route exemption keyed `<url>#fields` waives only the field projection check; row access stays required. */
 export function findUncoveredRouteReads(input: CoverageInput): string[] {
   const bound = allBoundEntities(input.entries)
   if (bound.size === 0) return []
   const rowBound = rowBoundEntities(input.entries)
+  const fieldBound = fieldBoundEntities(input.entries)
   const declaredRoutes = new Set(input.entries.flatMap(({ declarations }) => (declarations.routes ?? []).map((route) => route.path)))
   const offenders: string[] = []
   for (const file of input.routeFiles) {
@@ -113,9 +127,12 @@ export function findUncoveredRouteReads(input: CoverageInput): string[] {
     if (!url || declaredRoutes.has(url) || matchesExemption(url, input.exemptions.routes)) continue
     if (!DIRECT_READ_PATTERN.test(file.source)) continue
     const guardsRows = ACCESS_PATTERN.test(file.source)
-    const guardsFields = PROJECT_ROWS_PATTERN.test(file.source) || CRUD_ROUTE_PATTERN.test(file.source)
+    const guardsFields = PROJECT_ROWS_PATTERN.test(file.source)
+      || CRUD_ROUTE_PATTERN.test(file.source)
+      || FIELD_QUERY_CHECK_PATTERN.test(file.source)
+      || matchesExemption(`${url}${FIELD_EXEMPTION_SUFFIX}`, input.exemptions.routes)
     for (const entityId of bound) {
-      if (rowBound.has(entityId) ? guardsRows : guardsFields) continue
+      if ((!rowBound.has(entityId) || guardsRows) && (!fieldBound.has(entityId) || guardsFields)) continue
       if (referencesEntity(file.source, entityId)) offenders.push(`${url} reads ${entityId}`)
     }
   }
@@ -212,7 +229,7 @@ export function listStaleExemptions(input: CoverageInput): string[] {
   const stale: string[] = []
   const routeUrls = new Set(input.routeFiles.map((file) => routeUrlOfFile(file.path)).filter((url): url is string => url !== null))
   for (const route of Object.keys(input.exemptions.routes)) {
-    if (!routeUrls.has(route)) stale.push(`routes:${route}`)
+    if (!routeUrls.has(route.replace(FIELD_EXEMPTION_SUFFIX, ''))) stale.push(`routes:${route}`)
   }
   const commandIds = new Set(input.commandFiles.flatMap((file) => {
     const moduleId = moduleOfPath(file.path)

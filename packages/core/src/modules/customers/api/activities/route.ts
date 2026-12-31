@@ -41,7 +41,7 @@ import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveRouteRecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { resolveRouteRecordReadGuard, type RecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
 import { applyRecordReadOrmScope, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
@@ -310,6 +310,25 @@ export async function decorateActivityItems(
       dealTitle: item.dealId ? dealMap.get(item.dealId) ?? null : null,
     }
   })
+}
+
+async function projectDealTitles(
+  em: EntityManager,
+  recordAccess: RecordReadGuard,
+  tenantId: string,
+  items: ActivityItem[],
+): Promise<ActivityItem[]> {
+  if (!recordAccess.isActive || !recordAccess.access.fieldHook) return items
+  const titles = new Map(items.flatMap((item) => (item.dealId && item.dealTitle ? [[item.dealId, item.dealTitle] as const] : [])))
+  if (titles.size === 0) return items
+  const deals = await em.find(CustomerDeal, { id: { $in: [...titles.keys()] }, tenantId }, { fields: ['id', 'organizationId'] })
+  const projected = await recordAccess.projectRows('customers:customer_deal', deals.map((deal) => ({
+    id: deal.id,
+    organizationId: deal.organizationId,
+    title: titles.get(deal.id) ?? null,
+  })))
+  const readableTitles = new Map(projected.map((deal) => [deal.id, deal.title ?? null]))
+  return items.map((item) => (item.dealId ? { ...item, dealTitle: readableTitles.get(item.dealId) ?? null } : item))
 }
 
 function mapLegacyActivity(activity: CustomerActivity): ActivityItem {
@@ -616,7 +635,7 @@ export async function GET(request: Request): Promise<Response> {
 
     return withAdapterHeaders(
       NextResponse.json({
-        items: readableItems,
+        items: await projectDealTitles(em, recordAccess, auth.tenantId, readableItems),
         total,
         page: query.page,
         pageSize: query.pageSize,
