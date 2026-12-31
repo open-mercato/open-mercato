@@ -60,7 +60,7 @@ test.describe('TC-AI-MCP-PASSWORD-CONFIRMATION: MCP key dialog password confirma
       await setAuthSessionCookies(page, userToken, { locale: 'en' })
       await page.goto('/backend/config/ai-assistant/settings', { waitUntil: 'load' })
 
-      const openDialogBtn = page.getByRole('button', { name: /MCP Configuration/i }).first()
+      const openDialogBtn = page.getByRole('button', { name: /Generate MCP Config/i }).first()
       await expect(openDialogBtn).toBeVisible({ timeout: 20_000 })
       await openDialogBtn.click()
 
@@ -122,7 +122,7 @@ test.describe('TC-AI-MCP-PASSWORD-CONFIRMATION: MCP key dialog password confirma
       // Polish locale renders translated password confirmation label cleanly.
       await setAuthSessionCookies(page, userToken, { locale: 'pl' })
       await page.goto('/backend/config/ai-assistant/settings', { waitUntil: 'load' })
-      await page.getByRole('button', { name: /Konfiguracja MCP/i }).first().click()
+      await page.getByRole('button', { name: /Generuj konfigurację MCP/i }).first().click()
       const plDialog = page.getByRole('dialog')
       await expect(plDialog).toBeVisible()
       await expect(plDialog.locator('#mcp-key-password')).toBeVisible()
