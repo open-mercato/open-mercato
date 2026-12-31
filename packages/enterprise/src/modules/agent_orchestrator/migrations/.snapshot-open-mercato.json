@@ -617,6 +617,23 @@
       "name": "agent_definitions",
       "schema": "public",
       "columns": {
+        "accepted_media_types": {
+          "name": "accepted_media_types",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
         "agent_id": {
           "name": "agent_id",
           "type": "varchar(120)",
@@ -653,6 +670,23 @@
         },
         "allowed_actions": {
           "name": "allowed_actions",
+          "type": "jsonb",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "json"
+        },
+        "attachment_limits": {
+          "name": "attachment_limits",
           "type": "jsonb",
           "unsigned": false,
           "autoincrement": false,

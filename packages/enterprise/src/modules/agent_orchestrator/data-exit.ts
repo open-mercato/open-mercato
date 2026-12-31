@@ -66,6 +66,8 @@ export const dataExit: DataExitModuleDeclaration = {
           'default_model',
           'model_settings',
           'max_steps',
+          'accepted_media_types',
+          'attachment_limits',
           'required_features',
           'created_by_user_id',
           'published_by_user_id',
