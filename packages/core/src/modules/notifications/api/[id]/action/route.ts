@@ -2,19 +2,30 @@ import { executeActionSchema } from '../../../data/validators'
 import { actionResultResponseSchema, errorResponseSchema } from '../../openapi'
 import {
   NOTIFICATION_RESOURCE_KIND,
-  notificationCrudErrorResponse,
   notificationValidationErrorResponse,
   resolveNotificationContext,
   runGuardedNotificationWrite,
 } from '../../../lib/routeHelpers'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+<<<<<<< HEAD
 import { resolveNotificationActionHref } from '../../../lib/safeHref'
+=======
+import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { resolveNotificationActionHref, toSafeNotificationHref } from '../../../lib/safeHref'
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
+
+const logger = createLogger('notifications').child({ component: 'api/action' })
 
 export const metadata = {
   POST: { requireAuth: true },
 }
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+<<<<<<< HEAD
   const { id } = await params
   const { service, scope, ctx } = await resolveNotificationContext(req)
 
@@ -24,8 +35,31 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return notificationValidationErrorResponse(parsed.error)
   }
   const input = parsed.data
+=======
+  const pathParams = pathParamsSchema.safeParse(await params)
+  if (!pathParams.success) return notificationValidationErrorResponse(pathParams.error)
+  const { id } = pathParams.data
+
+  let translateFallback: ((key: string, fallback?: string) => string) | undefined
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
 
   try {
+    const { service, scope, ctx } = await resolveNotificationContext(req)
+    translateFallback = ctx.translate
+    if (scope.selectionRejected) {
+      return Response.json({
+        error: ctx.translate('api.errors.organizationSelectionInvalid', 'Your selected organization is no longer available. Please re-select an organization and try again.'),
+        code: 'organization_selection_invalid',
+      }, { status: 422 })
+    }
+
+    const body = await readJsonSafe<unknown>(req, {})
+    const parsed = executeActionSchema.safeParse(body)
+    if (!parsed.success) {
+      return notificationValidationErrorResponse(parsed.error)
+    }
+    const input = parsed.data
+
     const guarded = await runGuardedNotificationWrite(
       ctx.container,
       scope,
@@ -50,13 +84,55 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       href,
     })
   } catch (error) {
-    const errorResponse = notificationCrudErrorResponse(error)
-    if (errorResponse) return errorResponse
+    if (isCrudHttpError(error)) return await crudHttpErrorResponse(error)
 
-    const { t } = await resolveTranslations()
-    const fallback = t('notifications.error.action', 'Failed to execute action')
-    const message = error instanceof Error && error.message ? error.message : fallback
-    return Response.json({ error: message }, { status: 400 })
+    const interceptorRejection = getCommandInterceptorHttpRejection(error)
+    if (interceptorRejection && interceptorRejection.status < 500) {
+      logger.warn('Notification action blocked by interceptor', {
+        notificationId: id,
+        err: error,
+      })
+      return Response.json(interceptorRejection.body, { status: interceptorRejection.status })
+    }
+
+    logger.error('Failed to execute notification action', {
+      notificationId: id,
+      err: error,
+    })
+    try {
+      getTelemetryRuntime()?.reportError(error, {
+        module: 'notifications',
+        code: 'notifications.action_execute_failed',
+        attributes: { notificationId: id },
+      })
+    } catch (telemetryError) {
+      logger.warn('Failed to report notification action error to telemetry', { err: telemetryError })
+    }
+
+    let fallback = 'Failed to execute action'
+    if (translateFallback) {
+      fallback = translateFallback('notifications.error.action', fallback)
+    } else {
+      try {
+        const { t } = await resolveTranslations()
+        fallback = t('notifications.error.action', fallback)
+      } catch (translationError) {
+        logger.warn('Failed to resolve translations for notification action error', {
+          notificationId: id,
+          err: translationError,
+        })
+        try {
+          getTelemetryRuntime()?.reportError(translationError, {
+            module: 'notifications',
+            code: 'notifications.action_error_translation_failed',
+            attributes: { notificationId: id },
+          })
+        } catch (telemetryError) {
+          logger.warn('Failed to report notification action translation error to telemetry', { err: telemetryError })
+        }
+      }
+    }
+    return Response.json({ error: fallback }, { status: 400 })
   }
 }
 

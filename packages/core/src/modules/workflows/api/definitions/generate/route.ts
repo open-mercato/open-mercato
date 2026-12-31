@@ -71,6 +71,7 @@ import { listWorkflowFunctions } from '../../../lib/workflow-function-registry'
 import { listWorkflowSafeCommands } from '../../../lib/workflow-safe-commands'
 import { workflowsTag, workflowErrorSchema } from '../../openapi'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 
 const logger = createLogger('workflows')
 
@@ -255,6 +256,10 @@ export async function POST(request: NextRequest) {
         })
       } catch (error) {
         const kind = classifyWorkflowDraftFailure(error)
+<<<<<<< HEAD
+=======
+        reportErrorSafely(error, { module: 'workflows', code: 'workflows.draft_generation_failed' })
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
         logger.warn('Workflow draft generation failed', { err: error, kind, attempt })
         return NextResponse.json({
           ok: false,
@@ -306,9 +311,25 @@ export async function POST(request: NextRequest) {
       warningCount: evaluation.warningCount,
     })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return await crudHttpErrorResponse(error)
     logger.error('Error generating workflow definition draft', { err: error })
+<<<<<<< HEAD
     return NextResponse.json({ error: 'Failed to generate workflow draft' }, { status: 500 })
+=======
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.draft_route_failed' })
+    let errorMessage = 'Failed to generate workflow draft'
+    try {
+      const { translate } = await resolveTranslations()
+      errorMessage = translate('workflows.aiDraft.serverError', errorMessage)
+    } catch (translationError) {
+      logger.warn('Failed to resolve translations for workflow draft error', { err: translationError })
+      reportErrorSafely(translationError, {
+        module: 'workflows',
+        code: 'workflows.draft_error_translation_failed',
+      })
+    }
+    return NextResponse.json({ error: errorMessage }, { status: 500 })
+>>>>>>> 45714a6aca (fix(security): mask unexpected route errors across scheduler, forms, workflows, notifications, eudr, and search (#14582))
   }
 }
 
