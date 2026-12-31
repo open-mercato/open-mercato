@@ -102,6 +102,7 @@ import {
   translateWarehouseNotFound,
   translateWarehouseZoneNotFound,
   warehouseCrudIndexer,
+  warehouseLocationCrudIndexer,
   warehouseZoneCrudIndexer,
 } from './shared'
 import { emitWmsEvent } from '../events'
@@ -497,6 +498,30 @@ async function emitZoneCrudSideEffects(
       tenantId: zone.tenantId,
     },
     indexer: warehouseZoneCrudIndexer,
+  }
+  if (origin === 'undo') {
+    await emitCrudUndoSideEffects(options)
+    return
+  }
+  await emitCrudSideEffects(options)
+}
+
+async function emitLocationCrudSideEffects(
+  ctx: CommandRuntimeContext,
+  action: 'created' | 'updated' | 'deleted',
+  location: WarehouseLocation,
+  origin: 'write' | 'undo' = 'write',
+): Promise<void> {
+  const options = {
+    dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+    action,
+    entity: location,
+    identifiers: {
+      id: location.id,
+      organizationId: location.organizationId,
+      tenantId: location.tenantId,
+    },
+    indexer: warehouseLocationCrudIndexer,
   }
   if (origin === 'undo') {
     await emitCrudUndoSideEffects(options)
@@ -1790,7 +1815,7 @@ async function restoreLocationFromSnapshot(
   em: EntityManager,
   ctx: CommandRuntimeContext,
   before: WarehouseLocationSnapshot,
-): Promise<void> {
+): Promise<WarehouseLocation> {
   const scope = { tenantId: before.tenantId, organizationId: before.organizationId }
   const initialRecord = await findOneWithDecryption(em, WarehouseLocation, { id: before.id, ...scope }, undefined, scope)
   const currentWarehouseId = initialRecord ? getLocationWarehouseId(initialRecord) : null
@@ -1846,22 +1871,23 @@ async function restoreLocationFromSnapshot(
       updatedAt: new Date(before.updatedAt),
     })
     em.persist(created)
-  } else {
-    if (getLocationWarehouseId(record) !== before.warehouseId) {
-      await assertNoChildLocationsOutsideWarehouse(em, record, before.warehouseId)
-      await assertLocationHasNoStockOutsideWarehouse(em, record, before.warehouseId)
-    }
-    record.warehouse = warehouseRef
-    record.parent = parentRef
-    record.code = before.code
-    record.type = before.type
-    record.isActive = before.isActive
-    record.capacityUnits = before.capacityUnits
-    record.capacityWeight = before.capacityWeight
-    record.constraints = before.constraints
-    record.metadata = before.metadata
-    record.deletedAt = null
+    return created
   }
+  if (getLocationWarehouseId(record) !== before.warehouseId) {
+    await assertNoChildLocationsOutsideWarehouse(em, record, before.warehouseId)
+    await assertLocationHasNoStockOutsideWarehouse(em, record, before.warehouseId)
+  }
+  record.warehouse = warehouseRef
+  record.parent = parentRef
+  record.code = before.code
+  record.type = before.type
+  record.isActive = before.isActive
+  record.capacityUnits = before.capacityUnits
+  record.capacityWeight = before.capacityWeight
+  record.constraints = before.constraints
+  record.metadata = before.metadata
+  record.deletedAt = null
+  return record
 }
 
 const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInput, { locationId: string }> = {
@@ -1902,6 +1928,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
       ],
       { transaction: true, label: 'wms.locations.create' },
     )
+    await emitLocationCrudSideEffects(ctx, 'created', location)
     void emitWmsEvent('wms.location.created', {
       id: location.id,
       locationId: location.id,
@@ -1926,6 +1953,7 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
     if (!after) return
     const em = resolveEm(ctx)
     const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+    let deletedLocation: WarehouseLocation | null = null
     await withAtomicFlush(
       em,
       [
@@ -1941,7 +1969,6 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           ensureTenantScope(ctx, record.tenantId)
           ensureOrganizationScope(ctx, record.organizationId)
           if (record.deletedAt) {
-            record.deletedAt = new Date()
             return
           }
           const warehouseId = getLocationWarehouseId(record)
@@ -1954,10 +1981,13 @@ const createWarehouseLocationCommand: CommandHandler<WarehouseLocationCreateInpu
           await assertLocationHasNoLiveChildren(em, ctx, locked)
           await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
+          deletedLocation = locked
         },
       ],
       { transaction: true, label: 'wms.locations.create.undo' },
     )
+    if (!deletedLocation) return
+    await emitLocationCrudSideEffects(ctx, 'deleted', deletedLocation, 'undo')
   },
 }
 
@@ -2057,6 +2087,7 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
       ],
       { transaction: true, label: 'wms.locations.update' },
     )
+    await emitLocationCrudSideEffects(ctx, 'updated', updatedLocation)
     void emitWmsEvent('wms.location.updated', {
       id: updatedLocation.id,
       locationId: updatedLocation.id,
@@ -2083,11 +2114,15 @@ const updateWarehouseLocationCommand: CommandHandler<WarehouseLocationUpdateInpu
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    let restoredLocation!: WarehouseLocation
     await withAtomicFlush(
       em,
-      [() => restoreLocationFromSnapshot(em, ctx, before)],
+      [async () => {
+        restoredLocation = await restoreLocationFromSnapshot(em, ctx, before)
+      }],
       { transaction: true, label: 'wms.locations.update.undo' },
     )
+    await emitLocationCrudSideEffects(ctx, 'updated', restoredLocation, 'undo')
   },
 }
 
@@ -2102,6 +2137,7 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
   async execute(input, ctx) {
     const locationId = requireId(input?.id, 'Location')
     const em = resolveEm(ctx)
+    let deletedLocation: WarehouseLocation | null = null
     await withAtomicFlush(
       em,
       [
@@ -2118,10 +2154,14 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
           await assertLocationHasNoLiveChildren(em, ctx, locked)
           await assertLocationHasNoStock(em, locked)
           locked.deletedAt = new Date()
+          deletedLocation = locked
         },
       ],
       { transaction: true, label: 'wms.locations.delete' },
     )
+    if (deletedLocation) {
+      await emitLocationCrudSideEffects(ctx, 'deleted', deletedLocation)
+    }
     return { locationId }
   },
   buildLog: async ({ input, result, ctx, snapshots }) => {
@@ -2136,11 +2176,15 @@ const deleteWarehouseLocationCommand: CommandHandler<{ id?: string }, { location
     const em = resolveEm(ctx)
     ensureTenantScope(ctx, before.tenantId)
     ensureOrganizationScope(ctx, before.organizationId)
+    let restoredLocation!: WarehouseLocation
     await withAtomicFlush(
       em,
-      [() => restoreLocationFromSnapshot(em, ctx, before)],
+      [async () => {
+        restoredLocation = await restoreLocationFromSnapshot(em, ctx, before)
+      }],
       { transaction: true, label: 'wms.locations.delete.undo' },
     )
+    await emitLocationCrudSideEffects(ctx, 'created', restoredLocation, 'undo')
   },
 }
 
