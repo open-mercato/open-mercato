@@ -34,6 +34,8 @@ export function SkillsInspector({
     [form.skills, catalogSkills],
   )
 
+  const availableSelectedCount = form.skills.length - missingSkills.length
+
   const filteredSkills = React.useMemo(() => {
     const q = search.trim().toLowerCase()
     if (!q) return catalogSkills
@@ -58,12 +60,20 @@ export function SkillsInspector({
   return (
     <div className="space-y-3.5" data-testid="inspector-skills">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted-foreground">
-          {t('agent_orchestrator.authoring.skills.selectedCount', '{count} of {max} selected', {
-            count: form.skills.length,
-            max: MAX_SKILLS,
-          })}
-        </span>
+        {catalogSkills.length > 0 ? (
+          <span className="text-xs text-muted-foreground" data-testid="skills-selected-count">
+            {catalogSkills.length > MAX_SKILLS
+              ? t(
+                  'agent_orchestrator.authoring.skills.selectedCountCapped',
+                  '{count} of {available} selected (max {max})',
+                  { count: availableSelectedCount, available: catalogSkills.length, max: MAX_SKILLS },
+                )
+              : t('agent_orchestrator.authoring.skills.selectedCount', '{count} of {available} selected', {
+                  count: availableSelectedCount,
+                  available: catalogSkills.length,
+                })}
+          </span>
+        ) : null}
         {catalogSkills.length > 0 ? (
           <Input
             type="search"

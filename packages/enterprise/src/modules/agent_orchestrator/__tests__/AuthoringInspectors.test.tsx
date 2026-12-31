@@ -312,6 +312,29 @@ describe('SkillsInspector, OutputAndActionsInspector, and AttachmentsInspector',
     expect(onAllowedActionsChange).toHaveBeenCalledWith([])
   })
 
+  it.each([
+    { available: 1, selected: [], label: '0 of 1 selected' },
+    { available: 1, selected: ['skill.0', 'removed.skill'], label: '1 of 1 selected' },
+    { available: 25, selected: ['skill.0'], label: '1 of 25 selected (max 20)' },
+  ])('counts selected skills against the catalog: $label', ({ available, selected, label }) => {
+    const catalogSkills = Array.from({ length: available }, (_, index) => ({
+      id: `skill.${index}`,
+      label: `Skill ${index}`,
+      description: '',
+      tools: [],
+    }))
+    renderWithProviders(
+      <SkillsInspector
+        form={{ ...initialCreateForm(), skills: selected }}
+        catalogSkills={catalogSkills}
+        disabled={false}
+        onChange={jest.fn()}
+      />,
+      { dict },
+    )
+    expect(screen.getByTestId('skills-selected-count').textContent).toBe(label)
+  })
+
   it('warns when selected attachment media types exceed the resolved model inputModalities', () => {
     renderWithProviders(
       <AttachmentsInspector

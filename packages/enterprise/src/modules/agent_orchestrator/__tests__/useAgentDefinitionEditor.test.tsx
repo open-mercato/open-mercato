@@ -733,7 +733,11 @@ describe('useAgentDefinitionEditor', () => {
       const result = await renderEditor(async () => respond({ kind: 'research', data: { summary: 'ok' }, runId: 'run-1' }))
       await act(async () => { await result.current.handleSaveAndTest() })
       expect(apiCallOrThrowMock).not.toHaveBeenCalled()
-      expect(JSON.parse(runCalls()[0][1].body as string)).toEqual({ input: {}, lifecycle: 'draft' })
+      expect(JSON.parse(runCalls()[0][1].body as string)).toEqual({
+        input: {},
+        lifecycle: 'draft',
+        clientRunId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      })
       expect(result.current.testState).toMatchObject({
         phase: 'done',
         result: { runId: 'run-1', kind: 'research', data: { summary: 'ok' }, savedFirst: false },
@@ -748,7 +752,7 @@ describe('useAgentDefinitionEditor', () => {
       expect(result.current.testState).toEqual({ phase: 'error', message: 'Draft execution blocked' })
       expect(mockRunMutation).toHaveBeenLastCalledWith(expect.objectContaining({
         context: { retryLastMutation: expect.any(Function) },
-        mutationPayload: { input: {}, lifecycle: 'draft' },
+        mutationPayload: { input: {}, lifecycle: 'draft', clientRunId: expect.any(String) },
         isCurrent: expect.any(Function),
       }))
 
@@ -820,7 +824,7 @@ describe('useAgentDefinitionEditor', () => {
       })
       let pending!: Promise<void>
       await act(async () => { pending = result.current.handleSaveAndTest() })
-      expect(result.current.testState).toEqual({ phase: 'running' })
+      expect(result.current.testState).toEqual({ phase: 'running', clientRunId: expect.any(String) })
       act(() => result.current.handleCancelTest())
       expect(signal?.aborted).toBe(true)
       await act(async () => {

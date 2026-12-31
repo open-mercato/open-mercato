@@ -32,6 +32,7 @@ import {
   translateAuthoringValidationMessage,
 } from '../../lib/authoring/validationMessages'
 import { runErrorStateFromBody } from '../playgroundRunError'
+import { createClientRunId } from '../useAgentRunProgress'
 import type { InlineDraftTestOutcome, InlineDraftTestState } from './InlineDraftTestResult'
 
 const EMPTY_CATALOG: AuthoringCatalogDto = {
@@ -536,10 +537,11 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
     testAbortRef.current?.abort()
     const controller = new AbortController()
     testAbortRef.current = controller
-    setTestState({ phase: 'running' })
+    const clientRunId = createClientRunId()
+    setTestState({ phase: 'running', clientRunId })
 
     try {
-      const runPayload = { input: parsedInput, lifecycle: 'draft' }
+      const runPayload = { input: parsedInput, lifecycle: 'draft', clientRunId }
       const call = await runMutation({
         operation: async () => {
           const response = await apiCall<Record<string, unknown>>(
@@ -584,7 +586,8 @@ export function useAgentDefinitionEditor(mode: 'create' | 'edit', agentId?: stri
           : parsedError.messageKey
             ? t(parsedError.messageKey, parsedError.message ?? t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
             : parsedError.message ?? (err instanceof Error ? err.message : t('agent_orchestrator.authoring.test.errorTitle', 'Draft test failed'))
-      setTestState({ phase: 'error', message })
+      const detail = parsedError.kind === 'generic' ? parsedError.detail : null
+      setTestState({ phase: 'error', message, ...(detail ? { detail } : {}) })
     } finally {
       if (testAbortRef.current === controller) {
         testAbortRef.current = null
