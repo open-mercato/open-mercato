@@ -180,8 +180,26 @@ test.describe('TC-DIR-029: Create routes reject foreign/missing organizationId a
         })
         expect(siblingShipRes.status(), 'sibling org shipping-method create should return 201').toBe(201)
         const siblingShipBody = await readJsonSafe<{ id?: string }>(siblingShipRes)
+        expect(siblingShipBody?.id, 'sibling shipping method id').toBeTruthy()
         if (siblingShipBody?.id) {
-          cleanups.push(() => deleteGeneralEntityIfExists(request, superToken, '/api/sales/shipping-methods', siblingShipBody.id!))
+          cleanups.push(() =>
+            apiRequest(request, 'DELETE', `/api/sales/shipping-methods?id=${encodeURIComponent(siblingShipBody.id!)}`, {
+              token: superToken,
+              headers: { cookie: `om_selected_org=${siblingOrgId}` },
+            }).catch(() => undefined),
+          )
+          const siblingShipRead = await apiRequest(
+            iso,
+            'GET',
+            `/api/sales/shipping-methods?id=${encodeURIComponent(siblingShipBody.id)}`,
+            {
+              token: unrestrictedToken,
+              headers: { cookie: `om_selected_org=${siblingOrgId}` },
+            },
+          )
+          expect(siblingShipRead.status()).toBe(200)
+          const siblingShipList = await readJsonSafe<{ items?: Array<{ id: string; organizationId: string | null }> }>(siblingShipRead)
+          expect(siblingShipList?.items?.[0]?.organizationId).toBe(siblingOrgId)
         }
 
         const siblingCatRes = await apiRequest(iso, 'POST', '/api/catalog/categories', {
@@ -193,8 +211,69 @@ test.describe('TC-DIR-029: Create routes reject foreign/missing organizationId a
         })
         expect(siblingCatRes.status(), 'sibling org catalog category create should return 201').toBe(201)
         const siblingCatBody = await readJsonSafe<{ id?: string }>(siblingCatRes)
+        expect(siblingCatBody?.id, 'sibling catalog category id').toBeTruthy()
         if (siblingCatBody?.id) {
-          cleanups.push(() => deleteGeneralEntityIfExists(request, superToken, '/api/catalog/categories', siblingCatBody.id!))
+          cleanups.push(() =>
+            apiRequest(request, 'DELETE', `/api/catalog/categories?id=${encodeURIComponent(siblingCatBody.id!)}`, {
+              token: superToken,
+              headers: { cookie: `om_selected_org=${siblingOrgId}` },
+            }).catch(() => undefined),
+          )
+          const siblingCatRead = await apiRequest(
+            iso,
+            'GET',
+            `/api/catalog/categories?ids=${encodeURIComponent(siblingCatBody.id)}`,
+            {
+              token: unrestrictedToken,
+              headers: { cookie: `om_selected_org=${siblingOrgId}` },
+            },
+          )
+          expect(siblingCatRead.status()).toBe(200)
+          const siblingCatList = await readJsonSafe<{ items?: Array<{ id: string; organization_id?: string | null; organizationId?: string | null }> }>(siblingCatRead)
+          const persistedCatOrg = siblingCatList?.items?.[0]?.organizationId ?? siblingCatList?.items?.[0]?.organization_id
+          expect(persistedCatOrg).toBe(siblingOrgId)
+        }
+
+        // 3b. Superadmin branch: mismatched tenant+org rejected (including switching tenantId while omitting organizationId), matched pair allowed
+        const superMismatchOrgRes = await apiRequest(iso, 'POST', '/api/sales/shipping-methods', {
+          token: superToken,
+          data: {
+            name: `Super Mismatch Org ${stamp}`,
+            code: `sup-mis-org-${stamp}`,
+            organizationId: foreignOrgId,
+          },
+        })
+        expect(superMismatchOrgRes.status(), 'superadmin targeting foreign org under tenant 1 must return 403').toBe(403)
+
+        const superMismatchTenantRes = await apiRequest(iso, 'POST', '/api/sales/shipping-methods', {
+          token: superToken,
+          headers: { cookie: `om_selected_org=${tenantOnePrimaryOrgId}` },
+          data: {
+            name: `Super Mismatch Tenant ${stamp}`,
+            code: `sup-mis-ten-${stamp}`,
+            tenantId: foreignTenantId,
+          },
+        })
+        expect(superMismatchTenantRes.status(), 'superadmin switching tenantId with tenant 1 selected org must return 403').toBe(403)
+
+        const superMatchedForeignRes = await apiRequest(iso, 'POST', '/api/sales/shipping-methods', {
+          token: superToken,
+          headers: { cookie: `om_selected_tenant=${foreignTenantId}` },
+          data: {
+            name: `Super Matched Foreign ${stamp}`,
+            code: `sup-ok-${stamp}`,
+            organizationId: foreignOrgId,
+          },
+        })
+        expect(superMatchedForeignRes.status(), 'superadmin switched to foreign tenant with matching organizationId should return 201').toBe(201)
+        const superMatchedBody = await readJsonSafe<{ id?: string }>(superMatchedForeignRes)
+        if (superMatchedBody?.id) {
+          cleanups.push(() =>
+            apiRequest(request, 'DELETE', `/api/sales/shipping-methods?id=${encodeURIComponent(superMatchedBody.id!)}`, {
+              token: superToken,
+              headers: { cookie: `om_selected_tenant=${foreignTenantId}; om_selected_org=${foreignOrgId}` },
+            }).catch(() => undefined),
+          )
         }
 
         // 4. Control: customers/companies still answers 403 for foreign org

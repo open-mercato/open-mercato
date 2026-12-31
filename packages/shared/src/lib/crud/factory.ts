@@ -25,7 +25,10 @@ import {
   resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
-import { ensureOrganizationBelongsToTenant } from '@open-mercato/shared/lib/commands/scope'
+import {
+  ensureOrganizationBelongsToTenant,
+  ensureOrganizationScope,
+} from '@open-mercato/shared/lib/commands/scope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -2212,30 +2215,39 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return auth
   }
 
-  function readExplicitOrganizationId(payload: unknown): string | null {
-    if (!isRecord(payload)) return null
-    const organization = ormCfg.orgField ? payload[ormCfg.orgField] : undefined
-    for (const value of [organization, payload.organizationId, payload.organization_id]) {
-      if (typeof value === 'string' && value.trim().length > 0) {
-        return value.trim()
+  function collectExplicitScopeValues(
+    payload: unknown,
+    primaryField: string | null | undefined,
+    camelKey: string,
+    snakeKey: string,
+  ): string[] {
+    if (!isRecord(payload)) return []
+    const values = new Set<string>()
+    const inspect = (target: Record<string, unknown>) => {
+      const primary = primaryField ? target[primaryField] : undefined
+      for (const candidate of [primary, target[camelKey], target[snakeKey]]) {
+        if (typeof candidate === 'string' && candidate.trim().length > 0) {
+          values.add(candidate.trim())
+        }
       }
     }
-    return null
+    inspect(payload)
+    if (isRecord(payload.body)) {
+      inspect(payload.body)
+    }
+    return Array.from(values)
   }
 
-  function readExplicitTenantId(payload: unknown): string | null {
-    if (!isRecord(payload)) return null
-    const tenant = ormCfg.tenantField ? payload[ormCfg.tenantField] : undefined
-    for (const value of [tenant, payload.tenantId, payload.tenant_id]) {
-      if (typeof value === 'string' && value.trim().length > 0) {
-        return value.trim()
-      }
-    }
-    return null
+  function collectExplicitOrganizationIds(payload: unknown): string[] {
+    return collectExplicitScopeValues(payload, ormCfg.orgField, 'organizationId', 'organization_id')
+  }
+
+  function collectExplicitTenantIds(payload: unknown): string[] {
+    return collectExplicitScopeValues(payload, ormCfg.tenantField, 'tenantId', 'tenant_id')
   }
 
   function bodyNamesOrganization(body: unknown): boolean {
-    return readExplicitOrganizationId(body) !== null
+    return collectExplicitOrganizationIds(body).length > 0
   }
 
   async function ensureRequestedCreateOrganizationBelongsToTenant(
@@ -2243,50 +2255,63 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     body: unknown,
     interceptedBody: unknown,
     input: unknown,
-    previouslyValidated?: { tenantId: string; organizationId: string } | null,
-  ): Promise<{ tenantId: string; organizationId: string } | null> {
-    if (!ormCfg.orgField || !ctx.auth) return null
+    previouslyValidated?: Set<string> | null,
+  ): Promise<Set<string> | null> {
+    if (!ormCfg.orgField || !ctx.auth) return previouslyValidated ?? null
     const isSuperAdmin = ctx.auth.isSuperAdmin === true
     const scope = ctx.organizationScope
+    const inputOrganizationIds = collectExplicitOrganizationIds(input)
+    const candidateOrganizationIds = inputOrganizationIds.length > 0
+      ? inputOrganizationIds
+      : Array.from(new Set([
+          ...collectExplicitOrganizationIds(interceptedBody),
+          ...collectExplicitOrganizationIds(body),
+        ]))
+    if (candidateOrganizationIds.length === 0) return previouslyValidated ?? null
+
+    const actorTenantId = scope?.tenantId ?? ctx.auth.tenantId ?? null
+    const explicitTenantIds = collectExplicitTenantIds(input)
+    let targetTenantId: string | null
+    if (!isSuperAdmin) {
+      if (!actorTenantId) throw forbidden()
+      if (explicitTenantIds.some((id) => id !== actorTenantId)) {
+        throw forbidden()
+      }
+      targetTenantId = actorTenantId
+    } else {
+      if (explicitTenantIds.length > 1) throw forbidden()
+      targetTenantId = explicitTenantIds[0] ?? actorTenantId
+      if (!targetTenantId) throw forbidden()
+    }
+
     if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds: scope?.allowedIds })) {
-      return null
+      for (const targetOrganizationId of candidateOrganizationIds) {
+        ensureOrganizationScope(ctx, targetOrganizationId)
+      }
+      return previouslyValidated ?? null
     }
-    const targetOrganizationId = readExplicitOrganizationId(input)
-      ?? readExplicitOrganizationId(interceptedBody)
-      ?? readExplicitOrganizationId(body)
-    if (!targetOrganizationId) return null
-    const targetTenantId = readExplicitTenantId(input)
-      ?? scope?.tenantId
-      ?? ctx.auth.tenantId
-      ?? null
-    if (!targetTenantId) {
-      throw forbidden()
+
+    const validated = new Set<string>(previouslyValidated ?? [])
+    let resolvedEm: EntityManager | null = null
+    for (const targetOrganizationId of candidateOrganizationIds) {
+      const pairKey = `${targetTenantId}|${targetOrganizationId}`
+      if (validated.has(pairKey)) continue
+      const matchesVerifiedSelection =
+        Boolean(scope?.selectedId)
+        && targetOrganizationId === scope?.selectedId
+        && targetTenantId === scope?.tenantId
+      if (matchesVerifiedSelection) {
+        validated.add(pairKey)
+        continue
+      }
+      resolvedEm ??= ctx.container.resolve('em') as EntityManager
+      await ensureOrganizationBelongsToTenant(resolvedEm, {
+        tenantId: targetTenantId,
+        organizationId: targetOrganizationId,
+      })
+      validated.add(pairKey)
     }
-    if (
-      previouslyValidated
-      && previouslyValidated.tenantId === targetTenantId
-      && previouslyValidated.organizationId === targetOrganizationId
-    ) {
-      return previouslyValidated
-    }
-    const matchesVerifiedSelection =
-      Boolean(scope?.selectedId)
-      && targetOrganizationId === scope?.selectedId
-      && targetTenantId === scope?.tenantId
-    if (matchesVerifiedSelection) {
-      return { tenantId: targetTenantId, organizationId: targetOrganizationId }
-    }
-    const organizationRequested =
-      bodyNamesOrganization(body)
-      || bodyNamesOrganization(interceptedBody)
-      || targetOrganizationId !== (ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null)
-    if (!organizationRequested) return null
-    const em = ctx.container.resolve('em') as EntityManager
-    await ensureOrganizationBelongsToTenant(em, {
-      tenantId: targetTenantId,
-      organizationId: targetOrganizationId,
-    })
-    return { tenantId: targetTenantId, organizationId: targetOrganizationId }
+    return validated
   }
 
   async function withHomeOrganization(

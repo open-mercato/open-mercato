@@ -19,6 +19,7 @@ type DisplayMaps = {
   actors: Record<string, string>
   tenants: Record<string, string>
   organizations: Record<string, string>
+  organizationsByEntry?: Record<string, string>
 }
 
 function toUniqueArray(values: Iterable<string>): string[] {
@@ -123,21 +124,25 @@ export async function loadAuditLogDisplayMaps(
     }
     ids.add(organizationId)
   }
-  const organizationWhere: FilterQuery<Organization> | null =
-    orgIdsByTenant.size === 0
-      ? null
-      : orgIdsByTenant.size === 1
-        ? (() => {
-            const [[tenantId, ids]] = orgIdsByTenant.entries()
-            return { tenant: tenantId, id: { $in: Array.from(ids) }, deletedAt: null }
-          })()
-        : {
-            $or: Array.from(orgIdsByTenant.entries()).map(([tenantId, ids]) => ({
-              tenant: tenantId,
-              id: { $in: Array.from(ids) },
-              deletedAt: null,
-            })),
-          }
+  let organizationWhere: FilterQuery<Organization> | null = null
+  let organizationDecryptScope: { tenantId: string | null; organizationId: string | null } | undefined
+  if (orgIdsByTenant.size === 1) {
+    const [[tenantId, ids]] = orgIdsByTenant.entries()
+    const idList = Array.from(ids)
+    organizationWhere = { tenant: tenantId, id: { $in: idList }, deletedAt: null }
+    organizationDecryptScope = {
+      tenantId,
+      organizationId: idList.length === 1 ? idList[0] : null,
+    }
+  } else if (orgIdsByTenant.size > 1) {
+    organizationWhere = {
+      $or: Array.from(orgIdsByTenant.entries()).map(([tenantId, ids]) => ({
+        tenant: tenantId,
+        id: { $in: Array.from(ids) },
+        deletedAt: null,
+      })),
+    }
+  }
 
   const [actors, tenants, organizations] = await Promise.all([
     loadAuditLogActorNames(em, entries, options),
@@ -145,7 +150,7 @@ export async function loadAuditLogDisplayMaps(
       ? findWithDecryption(em, Tenant, { id: { $in: tenantIds }, deletedAt: null })
       : Promise.resolve([]),
     organizationWhere
-      ? findWithDecryption(em, Organization, organizationWhere)
+      ? findWithDecryption(em, Organization, organizationWhere, undefined, organizationDecryptScope)
       : Promise.resolve([]),
   ])
 
@@ -155,17 +160,32 @@ export async function loadAuditLogDisplayMaps(
     return acc
   }, {})
 
+  const organizationNamesByTenantPair = new Map<string, string>()
   const organizationsMap = organizations.reduce<Record<string, string>>((acc, organization) => {
     const id = String(organization.id)
     const orgTenantId = readOrganizationTenantId(organization)
     if (!orgTenantId || !orgIdsByTenant.get(orgTenantId)?.has(id)) return acc
-    acc[id] = typeof organization.name === 'string' && organization.name.length ? organization.name : id
+    const displayName = typeof organization.name === 'string' && organization.name.length ? organization.name : id
+    organizationNamesByTenantPair.set(`${orgTenantId}|${id}`, displayName)
+    acc[id] = displayName
     return acc
   }, {})
+
+  const organizationsByEntry: Record<string, string> = {}
+  for (const entry of entries) {
+    const tenantId = typeof entry.tenantId === 'string' ? entry.tenantId.trim() : ''
+    const organizationId = typeof entry.organizationId === 'string' ? entry.organizationId.trim() : ''
+    if (!tenantId || !organizationId) continue
+    const name = organizationNamesByTenantPair.get(`${tenantId}|${organizationId}`)
+    if (name !== undefined) {
+      organizationsByEntry[entry.id] = name
+    }
+  }
 
   return {
     actors,
     tenants: tenantsMap,
     organizations: organizationsMap,
+    organizationsByEntry,
   }
 }

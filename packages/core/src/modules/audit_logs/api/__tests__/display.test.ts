@@ -235,6 +235,8 @@ describe('loadAuditLogDisplayMaps', () => {
     )
     expect(maps.organizations).toEqual({ [ownOrgId]: 'Tenant One Org' })
     expect(maps.organizations[foreignOrgId]).toBeUndefined()
+    expect(maps.organizationsByEntry).toEqual({ 'own-entry': 'Tenant One Org' })
+    expect(maps.organizationsByEntry?.['foreign-entry']).toBeUndefined()
   })
 
   it('does not query or resolve organization names when entries have no tenantId', async () => {
@@ -290,5 +292,30 @@ describe('loadAuditLogDisplayMaps', () => {
       [orgOneId]: 'Org One',
       [orgTwoId]: 'Org Two',
     })
+    expect(maps.organizationsByEntry).toEqual({
+      'entry-1': 'Org One',
+      'entry-2': 'Org Two',
+    })
+  })
+
+  it('prevents cross-entry leakage in multi-tenant batches when tenant 1 references tenant 2 organizationId (#14963)', async () => {
+    const tenantOneId = '66666666-6666-4666-8666-666666666661'
+    const tenantTwoId = '77777777-7777-4777-8777-777777777772'
+    const orgTwoId = '99999999-9999-4999-8999-999999999992'
+    const em = makeEm({
+      organizations: [
+        { id: orgTwoId, name: 'Secret Tenant Two Org', tenant: { id: tenantTwoId }, deletedAt: null },
+      ],
+    })
+
+    const maps = await loadAuditLogDisplayMaps(em, [
+      { id: 'corrupted-t1-entry', actorUserId: null, contextJson: null, tenantId: tenantOneId, organizationId: orgTwoId },
+      { id: 'legit-t2-entry', actorUserId: null, contextJson: null, tenantId: tenantTwoId, organizationId: orgTwoId },
+    ])
+
+    expect(maps.organizationsByEntry).toEqual({
+      'legit-t2-entry': 'Secret Tenant Two Org',
+    })
+    expect(maps.organizationsByEntry?.['corrupted-t1-entry']).toBeUndefined()
   })
 })

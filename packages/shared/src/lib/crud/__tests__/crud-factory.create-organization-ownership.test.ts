@@ -329,4 +329,129 @@ describe('makeCrudRoute POST organization-tenant ownership enforcement (#14963)'
     )
     expect(commandBus.execute).not.toHaveBeenCalled()
   })
+
+  it('rejects a superadmin switching tenantId in body while omitting organizationId (selected org belongs to tenant 1)', async () => {
+    const { em, commandBus, route } = buildHarness({ isSuperAdmin: true })
+
+    const res = await route.POST(makePostRequest({
+      name: 'CrossTenantOmittedOrg',
+      tenantId: tenantTwoId,
+    }))
+
+    expect(res.status).toBe(403)
+    expect(em.findOne).toHaveBeenCalledWith(
+      Organization,
+      { id: selectedOrgId, tenant: tenantTwoId, deletedAt: null },
+      { fields: ['id'] },
+    )
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('rejects a non-superadmin supplying a foreign tenantId+organizationId pair even on a raw mapInput route', async () => {
+    const { em, commandBus } = buildHarness({ isSuperAdmin: false })
+    const rawRoute = makeCrudRoute({
+      metadata: { POST: { requireAuth: true } },
+      orm: {
+        entity: SampleEntity,
+        idField: 'id',
+        orgField: 'organizationId',
+        tenantField: 'tenantId',
+        softDeleteField: 'deletedAt',
+      },
+      indexer: { entityType: 'sales:sample_item' },
+      actions: {
+        create: {
+          commandId: 'sales.sample_items.create',
+          schema: z.object({}).passthrough(),
+          mapInput: async ({ raw }) => raw,
+          response: ({ result }) => ({ id: (result as { id: string }).id }),
+          status: 201,
+        },
+      },
+    })
+
+    const res = await rawRoute.POST(makePostRequest({
+      name: 'SpoofedTenant',
+      tenantId: tenantTwoId,
+      organizationId: foreignOrgId,
+    }))
+
+    expect(res.status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('validates wrapped { body } mapInput payloads and rejects conflicting org keys', async () => {
+    const { em, commandBus } = buildHarness({ isSuperAdmin: true })
+    const wrappedRoute = makeCrudRoute({
+      metadata: { POST: { requireAuth: true } },
+      orm: {
+        entity: SampleEntity,
+        idField: 'id',
+        orgField: 'organizationId',
+        tenantField: 'tenantId',
+        softDeleteField: 'deletedAt',
+      },
+      indexer: { entityType: 'sales:sample_item' },
+      actions: {
+        create: {
+          commandId: 'sales.sample_items.create',
+          schema: z.object({}).passthrough(),
+          mapInput: async ({ raw }) => ({ body: raw }),
+          response: ({ result }) => ({ id: (result as { id: string }).id }),
+          status: 201,
+        },
+      },
+    })
+
+    const validSuperRes = await wrappedRoute.POST(makePostRequest({
+      name: 'WrappedValid',
+      tenantId: tenantTwoId,
+      organizationId: foreignOrgId,
+    }))
+    expect(validSuperRes.status).toBe(201)
+
+    const mismatchRes = await wrappedRoute.POST(makePostRequest({
+      name: 'WrappedMismatch',
+      tenantId: tenantOneId,
+      organizationId: foreignOrgId,
+    }))
+    expect(mismatchRes.status).toBe(403)
+
+    const conflictingKeysRes = await wrappedRoute.POST(makePostRequest({
+      name: 'ConflictingKeys',
+      tenantId: tenantOneId,
+      organizationId: selectedOrgId,
+      organization_id: foreignOrgId,
+    }))
+    expect(conflictingKeysRes.status).toBe(403)
+    expect(em.findOne).toHaveBeenCalledWith(
+      Organization,
+      { id: foreignOrgId, tenant: tenantOneId, deletedAt: null },
+      { fields: ['id'] },
+    )
+    expect(commandBus.execute).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects a restricted admin when a mutation guard rewrites organizationId outside allowedIds without DB lookup', async () => {
+    registerMutationGuards([{
+      moduleId: 'sales',
+      guards: [{
+        id: 'sales.sample_item.restricted-rewrite',
+        targetEntity: '*',
+        operations: ['create'],
+        validate: async () => ({
+          ok: true,
+          modifiedPayload: { organizationId: siblingOrgId },
+        }),
+      }],
+    }])
+    const { em, commandBus, route } = buildHarness({ allowedIds: [selectedOrgId], filterIds: [selectedOrgId] })
+
+    const res = await route.POST(makePostRequest({ name: 'RestrictedRewrite' }))
+
+    expect(res.status).toBe(403)
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(commandBus.execute).not.toHaveBeenCalled()
+  })
 })
