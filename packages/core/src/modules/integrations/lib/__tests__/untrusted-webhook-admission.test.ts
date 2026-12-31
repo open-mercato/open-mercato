@@ -246,6 +246,90 @@ describe('untrusted-webhook-admission', () => {
     resetUntrustedAdmissionState(limiter)
   })
 
+  it('defers backing rate-limiter writes until promoteAfterFailures is reached and avoids cold remote get()', async () => {
+    const { counts, limiter, container } = createStatefulLimiter(0)
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+    const sharedScope = makeScope({ scopeKey: 'stripe:provider', concurrencyKey: 'stripe' })
+    const promotedScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['sess_promoted']),
+      concurrencyKey: 'stripe',
+      unverifiedConfig: { points: 5, duration: 60, keyPrefix: 'test:unverified' },
+      promoteAfterFailures: 3,
+      sharedNegativeScope: sharedScope,
+    })
+
+    // Cold genuine callback skips remote get() while untracked and sharedScope is not locally exhausted.
+    const cold = await acquireUntrustedAdmission(container, req(), promotedScope, 'cold-valid')
+    expect(cold.allowed).toBe(true)
+    if (cold.allowed) cold.release()
+    expect(limiter.get).not.toHaveBeenCalled()
+
+    // Strikes 1 and 2 stay in-process only (zero backing limiter keys created).
+    expect(await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-1')).toBeNull()
+    expect(await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-2')).toBeNull()
+    expect(counts.size).toBe(0)
+
+    // Strike 3 promotes to the backing limiter with 3 points consumed.
+    expect(await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-3')).toBeNull()
+    expect(counts.get(`test:unverified:${promotedScope.scopeKey}`)).toBe(3)
+
+    // Strikes 4 and 5 reach points=5 and mark exhausted; strike 6 returns 429.
+    expect(await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-4')).toBeNull()
+    expect(await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-5')).toBeNull()
+    const throttled = await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-6')
+    expect(throttled?.status).toBe(429)
+    resetUntrustedAdmissionState(limiter)
+  })
+
+  it('caps combined in-flight exhausted references per concurrencyKey group so non-exhausted references keep slots', async () => {
+    const { limiter, container } = createStatefulLimiter(0)
+    const req = () => new Request('http://localhost/webhook', { method: 'POST' })
+    const makeRefScope = (ref: string) => makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', [ref]),
+      concurrencyKey: 'stripe',
+      maxConcurrentPerScope: 2,
+      maxConcurrentPerGroup: 5,
+      maxConcurrentUnderPressure: 1,
+      maxConcurrentUnderPressurePerGroup: 2,
+      maxConcurrentTotal: 10,
+    })
+
+    const ref1 = makeRefScope('flood_1')
+    const ref2 = makeRefScope('flood_2')
+    const ref3 = makeRefScope('flood_3')
+    const refGenuine = makeRefScope('genuine_1')
+
+    for (const scope of [ref1, ref2, ref3]) {
+      for (let i = 0; i < 3; i += 1) {
+        await chargeUnverifiedFailure(container, req(), scope, `bad-${scope.scopeKey}-${i}`)
+      }
+    }
+
+    const r1 = await acquireUntrustedAdmission(container, req(), ref1, 'n1')
+    const r2 = await acquireUntrustedAdmission(container, req(), ref2, 'n2')
+    const r3 = await acquireUntrustedAdmission(container, req(), ref3, 'n3')
+
+    expect(r1.allowed).toBe(true)
+    expect(r2.allowed).toBe(true)
+    expect(r3.allowed).toBe(false)
+    if (!r3.allowed) {
+      expect(r3.response.status).toBe(429)
+      expect(r3.response.headers.get('x-ratelimit-limit')).toBe('2')
+    }
+
+    // Genuine non-exhausted reference still acquires remaining group slots (2 of 5 used by exhausted refs).
+    const g1 = await acquireUntrustedAdmission(container, req(), refGenuine, 'g1')
+    const g2 = await acquireUntrustedAdmission(container, req(), refGenuine, 'g2')
+    expect(g1.allowed).toBe(true)
+    expect(g2.allowed).toBe(true)
+
+    if (r1.allowed) r1.release()
+    if (r2.allowed) r2.release()
+    if (g1.allowed) g1.release()
+    if (g2.allowed) g2.release()
+    resetUntrustedAdmissionState(limiter)
+  })
+
   it('enforces bounded per-scope and global concurrency before verification and releases slots', async () => {
     const { limiter, container } = createStatefulLimiter(0)
     const stripeScope = makeScope({ scopeKey: 'stripe', maxConcurrentPerScope: 2, maxConcurrentTotal: 3 })

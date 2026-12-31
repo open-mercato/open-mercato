@@ -740,6 +740,57 @@ describe('shipping carrier webhook route security', () => {
       expect(validRes.status).toBe(202)
     })
 
+    test('bounds repeated invented shipments pre-DB symmetrically with existing shipments and keeps 503 key outages unaffected (#14974)', async () => {
+      installStatefulRateLimiter(0)
+      const verifyWebhook = jest.fn().mockRejectedValue(new Error('bad signature'))
+      ;(getShippingAdapter as jest.Mock).mockReturnValue({ verifyWebhook })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { carrierShipmentId?: string }) => {
+          if (where.carrierShipmentId === 'ship_existing') {
+            return [{ id: 'shipment_existing', organizationId: 'org_1', tenantId: 'tenant_1' }]
+          }
+          if (where.carrierShipmentId === 'ship_key_outage') {
+            return [{ id: 'shipment_outage', organizationId: 'org_2', tenantId: 'tenant_2' }]
+          }
+          return []
+        },
+      )
+
+      const probe71 = async (shipmentId: string) => {
+        for (let i = 0; i < 70; i += 1) {
+          await POST(
+            createMockRequest(JSON.stringify({ shipmentId, seq: i }), { 'x-test-signature': `bad-${shipmentId}-${i}` }),
+            { params: { provider: 'shippo' } },
+          )
+        }
+        ;(findWithDecryption as jest.Mock).mockClear()
+        const response71 = await POST(
+          createMockRequest(JSON.stringify({ shipmentId, seq: 71 }), { 'x-test-signature': `bad-${shipmentId}-71` }),
+          { params: { provider: 'shippo' } },
+        )
+        return {
+          status: response71.status,
+          limitHeader: response71.headers.get('x-ratelimit-limit'),
+          dbCalled: (findWithDecryption as jest.Mock).mock.calls.length,
+        }
+      }
+
+      const inventedResult = await probe71('ship_invented_repeat')
+      const existingResult = await probe71('ship_existing')
+
+      expect(inventedResult).toEqual({ status: 429, limitHeader: '10', dbCalled: 0 })
+      expect(existingResult).toEqual(inventedResult)
+
+      // A 503 key outage on another shipment while providerUnverifiedScope is exhausted stays 503.
+      mockCredentialsService.resolve.mockRejectedValueOnce(new CredentialsEncryptionUnavailableError('tenant_2', 'no-dek'))
+      const outageRes = await POST(
+        createMockRequest('{"shipmentId":"ship_key_outage"}'),
+        { params: { provider: 'shippo' } },
+      )
+      expect(outageRes.status).toBe(503)
+      expect(outageRes.headers.get('retry-after')).toBe('30')
+    })
+
     test('caps concurrent in-flight carrier verification work at trustProxyDepth=0', async () => {
       installStatefulRateLimiter(0)
       const resolvers: Array<() => void> = []

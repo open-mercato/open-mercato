@@ -1417,8 +1417,8 @@ describe('payment gateway webhook route security', () => {
       )
       expect(validAfterEmptyFlood.status).toBe(202)
 
-      // 2. Exhaust sess_flooded so its concurrency cap tightens to 2, then hold 2 in-flight lookups
-      //    for sess_flooded and verify a 3rd sess_flooded is rejected while sess_valid still passes.
+      // 2. Exhaust sess_flooded so its concurrency cap tightens to 1, then hold 1 in-flight lookup
+      //    for sess_flooded and verify a 2nd sess_flooded is rejected while sess_valid still passes.
       for (let i = 0; i < 60; i += 1) {
         await POST(
           createMockRequest(JSON.stringify({ session: 'sess_flooded', attempt: i }), { 'x-test-signature': `bad-${i}` }),
@@ -1453,17 +1453,20 @@ describe('payment gateway webhook route security', () => {
         },
       )
 
-      const floodedInFlight = [
-        POST(createMockRequest('{"session":"sess_flooded","c":1}', { 'x-test-signature': 'bad-c1' }), { params: { provider: 'stripe' } }),
-        POST(createMockRequest('{"session":"sess_flooded","c":2}', { 'x-test-signature': 'bad-c2' }), { params: { provider: 'stripe' } }),
-      ]
-      await new Promise((resolve) => setImmediate(resolve))
-
-      const thirdFlooded = await POST(
-        createMockRequest('{"session":"sess_flooded","c":3}', { 'x-test-signature': 'bad-c3' }),
+      const floodedInFlight = POST(
+        createMockRequest('{"session":"sess_flooded","c":1}', { 'x-test-signature': 'bad-c1' }),
         { params: { provider: 'stripe' } },
       )
-      expect(thirdFlooded.status).toBe(429)
+      for (let tick = 0; tick < 20 && resolvers.length < 1; tick += 1) {
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+      expect(resolvers.length).toBe(1)
+
+      const secondFlooded = await POST(
+        createMockRequest('{"session":"sess_flooded","c":2}', { 'x-test-signature': 'bad-c2' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(secondFlooded.status).toBe(429)
 
       const validWhileFloodedBusy = await POST(
         createMockRequest('{"session":"sess_valid","c":1}', { 'x-test-signature': 'valid-sig' }),
@@ -1472,7 +1475,124 @@ describe('payment gateway webhook route security', () => {
       expect(validWhileFloodedBusy.status).toBe(202)
 
       while (resolvers.length > 0) resolvers.shift()?.()
-      await Promise.all(floodedInFlight)
+      await floodedInFlight
+    })
+
+    test('canonicalizes mixed-case UUID paymentIdHint so case permutations share one bucket (#14974)', async () => {
+      installStatefulRateLimiter(0)
+      const handler = jest.fn().mockRejectedValue(new Error('bad signature'))
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readPaymentIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.paymentId === 'string' ? payload.paymentId : null,
+      })
+      ;(findWithDecryption as jest.Mock).mockResolvedValue([{
+        id: 'txn_uuid',
+        paymentId: 'abcdef12-3456-4789-abcd-ef0123456789',
+        providerSessionId: 'sess_uuid',
+        amount: '10.0000',
+        currencyCode: 'PLN',
+        organizationId: 'org_1',
+        tenantId: 'tenant_1',
+      }])
+
+      // Send 70 novel bad-signature probes permuting UUID hex casing (60 unverified + 10 admission).
+      const baseUuid = 'abcdef12-3456-4789-abcd-ef0123456789'
+      for (let i = 0; i < 70; i += 1) {
+        const variant = baseUuid
+          .split('')
+          .map((ch, idx) => (/[a-f]/.test(ch) && ((i >> (idx % 6)) & 1) ? ch.toUpperCase() : ch))
+          .join('')
+        const res = await POST(
+          createMockRequest(JSON.stringify({ paymentId: variant, seq: i }), { 'x-test-signature': `bad-${i}` }),
+          { params: { provider: 'tpay' } },
+        )
+        expect(res.status).toBe(i < 60 ? 401 : 429)
+      }
+
+      // 71st probe with yet another hex-case permutation MUST be rejected BEFORE DB lookup.
+      ;(findWithDecryption as jest.Mock).mockClear()
+      mockCredentialsService.resolve.mockClear()
+      handler.mockClear()
+      const blockedVariant = await POST(
+        createMockRequest(
+          JSON.stringify({ paymentId: baseUuid.toUpperCase(), seq: 71 }),
+          { 'x-test-signature': 'bad-71' },
+        ),
+        { params: { provider: 'tpay' } },
+      )
+      expect(blockedVariant.status).toBe(429)
+      expect(blockedVariant.headers.get('x-ratelimit-limit')).toBe('10')
+      expect(findWithDecryption).not.toHaveBeenCalled()
+      expect(mockCredentialsService.resolve).not.toHaveBeenCalled()
+      expect(handler).not.toHaveBeenCalled()
+    })
+
+    test('bounds repeated invented references pre-DB and avoids existence oracles across existing vs non-existing targets (#14974)', async () => {
+      const counts = installStatefulRateLimiter(0)
+      const handler = jest.fn().mockRejectedValue(new Error('bad signature'))
+      ;(getWebhookHandler as jest.Mock).mockReturnValue({
+        handler,
+        readSessionIdHint: (payload: Record<string, unknown> | null) =>
+          typeof payload?.session === 'string' ? payload.session : null,
+      })
+      ;(findWithDecryption as jest.Mock).mockImplementation(
+        async (_em: unknown, _entity: unknown, where: { providerSessionId?: string }) => {
+          if (where.providerSessionId === 'sess_existing') {
+            return [{
+              id: 'txn_existing',
+              paymentId: '11111111-1111-4111-8111-111111111111',
+              providerSessionId: 'sess_existing',
+              amount: '10.0000',
+              currencyCode: 'USD',
+              organizationId: 'org_1',
+              tenantId: 'tenant_1',
+            }]
+          }
+          return []
+        },
+      )
+
+      const probe71 = async (session: string) => {
+        for (let i = 0; i < 70; i += 1) {
+          await POST(
+            createMockRequest(JSON.stringify({ session, seq: i }), { 'x-test-signature': `bad-${session}-${i}` }),
+            { params: { provider: 'stripe' } },
+          )
+        }
+        ;(findWithDecryption as jest.Mock).mockClear()
+        const response71 = await POST(
+          createMockRequest(JSON.stringify({ session, seq: 71 }), { 'x-test-signature': `bad-${session}-71` }),
+          { params: { provider: 'stripe' } },
+        )
+        return {
+          status: response71.status,
+          limitHeader: response71.headers.get('x-ratelimit-limit'),
+          dbCalled: (findWithDecryption as jest.Mock).mock.calls.length,
+        }
+      }
+
+      const inventedResult = await probe71('sess_invented_repeat')
+      const existingResult = await probe71('sess_existing')
+
+      expect(inventedResult).toEqual({ status: 429, limitHeader: '10', dbCalled: 0 })
+      expect(existingResult).toEqual(inventedResult)
+
+      // Post-provider-window-reset parity: clearing only the provider bucket keeps both targets 429.
+      counts.delete('payment_gateways:webhook:unverified:stripe:provider')
+      const inventedAfterReset = await POST(
+        createMockRequest(JSON.stringify({ session: 'sess_invented_repeat', seq: 72 }), { 'x-test-signature': 'bad-72' }),
+        { params: { provider: 'stripe' } },
+      )
+      const existingAfterReset = await POST(
+        createMockRequest(JSON.stringify({ session: 'sess_existing', seq: 72 }), { 'x-test-signature': 'bad-72' }),
+        { params: { provider: 'stripe' } },
+      )
+      expect(inventedAfterReset.status).toBe(429)
+      expect(existingAfterReset.status).toBe(429)
+      expect(inventedAfterReset.headers.get('x-ratelimit-limit')).toBe(
+        existingAfterReset.headers.get('x-ratelimit-limit'),
+      )
     })
 
     test('caps concurrent in-flight verification work at trustProxyDepth=0 and releases capacity for valid callbacks', async () => {

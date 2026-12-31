@@ -87,6 +87,11 @@ function buildWebhookReferenceAdmissionScope(
     admissionConfig: shippingCarrierUntrustedAdmissionRateLimitConfig,
     telemetryModule: 'shipping_carriers',
     telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
+    maxConcurrentPerScope: 2,
+    maxConcurrentPerGroup: 8,
+    maxConcurrentUnderPressure: 1,
+    maxConcurrentUnderPressurePerGroup: 2,
+    promoteAfterFailures: 3,
     sharedNegativeScope: providerUnverifiedScope,
   }
 }
@@ -167,7 +172,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     scope: { organizationId: string; tenantId: string }
     event: Awaited<ReturnType<typeof adapter.verifyWebhook>>
   }
-  let failureScope: 'unknown' | 'reference' | null = null
+  let shouldChargeUnverified = false
   try {
     // The webhook endpoint is unauthenticated. Tenant/organization scope MUST come from a
     // CarrierShipment whose per-tenant credentials successfully verify the inbound
@@ -187,7 +192,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     )
 
     if (candidates.length > MAX_WEBHOOK_CANDIDATES) {
-      failureScope = 'reference'
+      shouldChargeUnverified = true
       throw new Error('[internal] Webhook verification failed: candidate limit exceeded')
     }
 
@@ -232,7 +237,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     }
 
     if (verifiedMatches.length > 1) {
-      failureScope = 'reference'
+      shouldChargeUnverified = true
       throw new Error('[internal] Webhook verification failed: multiple matching shipments')
     }
 
@@ -244,16 +249,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
       )
     }
     if (!verified) {
-      failureScope = candidates.length > 0 ? 'reference' : 'unknown'
+      shouldChargeUnverified = true
       throw lastVerificationError ?? new Error('Webhook verification failed: no matching shipment')
     }
     match = verified
   } catch (error: unknown) {
     logger.warn('Webhook verification failed', { providerKey, err: error })
-    if (failureScope) {
-      const refRateLimitResponse = failureScope === 'reference'
-        ? await chargeUnverifiedFailure(container, req, referenceAdmissionScope, requestFingerprint)
-        : null
+    if (shouldChargeUnverified) {
+      const refRateLimitResponse = await chargeUnverifiedFailure(
+        container,
+        req,
+        referenceAdmissionScope,
+        requestFingerprint,
+      )
       const providerRateLimitResponse = await chargeUnverifiedFailure(
         container,
         req,

@@ -163,6 +163,33 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
       await cleanupShipment(shipmentId)
     }
   })
+})
+
+test.describe('TC-SHIP-14974: carrier webhook isolation under steady novel invalid flood at trustProxyDepth=0', () => {
+  test.skip(unavailable !== null, unavailable ?? '')
+
+  let app: IsolatedAppInstance | null = null
+
+  test.beforeAll(async () => {
+    test.setTimeout(240_000)
+    app = await startIsolatedAppInstance({
+      env: {
+        RATE_LIMIT_ENABLED: 'true',
+        OM_RATE_LIMIT_PROVIDER: '',
+        RATE_LIMIT_STRATEGY: 'memory',
+        RATE_LIMIT_KEY_PREFIX: `rl_ship_14974_d0_${randomUUID().slice(0, 8)}`,
+        RATE_LIMIT_TRUST_PROXY_DEPTH: '0',
+        OM_TEST_MODE: '1',
+        OM_TEST_RATE_LIMIT_MODE: 'enabled',
+        MOCK_CARRIER_WEBHOOK_SECRET,
+      },
+    })
+  })
+
+  test.afterAll(async () => {
+    await app?.stop()
+    app = null
+  })
 
   test('keeps genuine carrier callbacks accepted during a steady flow of novel invalid callbacks at trustProxyDepth=0 (#14974)', async ({
     request,
@@ -180,17 +207,18 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
 
       const genuineShipments: Array<{ shipmentId: string; carrierShipmentId: string; trackingNumber: string }> = []
       for (let i = 0; i < 4; i += 1) {
-        const s = await createShipmentOnInstance(request, app.baseUrl, token)
-        createdShipmentIds.push(s.shipmentId)
-        genuineShipments.push(s)
+        const shipment = await createShipmentOnInstance(request, app.baseUrl, token)
+        createdShipmentIds.push(shipment.shipmentId)
+        genuineShipments.push(shipment)
       }
 
       const webhookUrl = `${app.baseUrl}/api/shipping-carriers/webhook/mock_carrier`
 
-      // 1. Exhaust provider unverified bucket with 65 novel invalid callbacks.
-      for (let i = 0; i < 65; i += 1) {
+      // 1. Fully exhaust floodedShipment's per-reference bucket (60) + provider unverified bucket (60)
+      //    and drain floodedShipment's 10-per-10s admission bucket with 72 novel invalid callbacks.
+      for (let i = 0; i < 60; i += 1) {
         const invalidBody = JSON.stringify({
-          shipmentId: i % 2 === 0 ? `invented-shipment-${i}-${randomUUID().slice(0, 8)}` : floodedShipment.carrierShipmentId,
+          shipmentId: floodedShipment.carrierShipmentId,
           eventType: 'shipment.in_transit',
           data: { status: 'in_transit', nonce: i },
         })
@@ -201,17 +229,35 @@ test.describe('TC-SHIP-13897: carrier webhook rate-limit isolation at trustProxy
           },
           data: invalidBody,
         })
-        expect([401, 429]).toContain(res.status())
+        expect(res.status(), `floodedShipment attempt ${i + 1} should return 401`).toBe(401)
+      }
+      for (let i = 0; i < 12; i += 1) {
+        const invalidBody = JSON.stringify({
+          shipmentId: floodedShipment.carrierShipmentId,
+          eventType: 'shipment.in_transit',
+          data: { status: 'in_transit', drain: i },
+        })
+        const res = await anonRequest.post(webhookUrl, {
+          headers: {
+            'Content-Type': 'application/json',
+            [MOCK_CARRIER_SIGNATURE_HEADER]: `drain-sig-${i}`,
+          },
+          data: invalidBody,
+        })
+        expect(res.status(), `floodedShipment drain attempt ${i + 1} should return 429`).toBe(429)
       }
 
-      // 2. Interleave a steady flow of novel invalid callbacks (>10 in 10s) with genuine signed
-      //    callbacks for stored shipments — every genuine callback MUST return 202.
+      // 2. Interleave a steady flow of novel invalid callbacks (invented references + floodedShipment probes)
+      //    with genuine signed callbacks for stored shipments — every genuine callback MUST return 202.
       for (let idx = 0; idx < genuineShipments.length; idx += 1) {
         for (let burst = 0; burst < 6; burst += 1) {
+          const invalidRef = burst % 2 === 0
+            ? `steady-flood-${idx}-${burst}-${randomUUID().slice(0, 8)}`
+            : floodedShipment.carrierShipmentId
           const invalidBody = JSON.stringify({
-            shipmentId: `steady-flood-${idx}-${burst}-${randomUUID().slice(0, 8)}`,
+            shipmentId: invalidRef,
             eventType: 'shipment.in_transit',
-            data: { status: 'in_transit', burst },
+            data: { status: 'in_transit', idx, burst },
           })
           const noiseRes = await anonRequest.post(webhookUrl, {
             headers: {

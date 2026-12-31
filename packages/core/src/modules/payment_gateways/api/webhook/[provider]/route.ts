@@ -100,6 +100,11 @@ function buildWebhookReferenceAdmissionScope(
     admissionConfig: paymentGatewayUntrustedAdmissionRateLimitConfig,
     telemetryModule: 'payment_gateways',
     telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
+    maxConcurrentPerScope: 2,
+    maxConcurrentPerGroup: 8,
+    maxConcurrentUnderPressure: 1,
+    maxConcurrentUnderPressurePerGroup: 2,
+    promoteAfterFailures: 3,
     sharedNegativeScope: providerUnverifiedScope,
   }
 }
@@ -251,7 +256,9 @@ async function receiveWebhook(
       return { outcome: 'processing_failed' }
     }
 
-    if (candidates.length === 0) return await rejectUnverified('no_candidate', requestFingerprint)
+    if (candidates.length === 0) {
+      return await rejectUnverified('no_candidate', requestFingerprint, referenceAdmissionScope)
+    }
 
     const verifiedMatches: Array<{
       transaction: GatewayTransaction
@@ -444,7 +451,7 @@ function normalizeSessionIdHint(value: unknown): string | null {
 
 function normalizePaymentIdHint(value: unknown): string | null {
   const parsed = paymentIdHintSchema.safeParse(value)
-  return parsed.success ? parsed.data : null
+  return parsed.success ? parsed.data.toLowerCase() : null
 }
 
 function buildVerifiedWebhookBucketKey(

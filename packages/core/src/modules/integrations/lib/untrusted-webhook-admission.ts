@@ -17,6 +17,7 @@ const DEFAULT_MAX_CONCURRENT_TOTAL = 32
 const CONCURRENCY_RETRY_AFTER_MS = 1000
 const MAX_NEGATIVE_FINGERPRINTS = 4096
 const MAX_EXHAUSTED_SCOPES = 1024
+const MAX_TRACKED_REFERENCES = 4096
 const NOOP = () => {}
 
 /**
@@ -76,7 +77,20 @@ export type UntrustedAdmissionScope = {
   maxConcurrentPerScope?: number
   maxConcurrentPerGroup?: number
   maxConcurrentUnderPressure?: number
+  /**
+   * Optional cap on combined in-flight requests across all exhausted scopes
+   * sharing `concurrencyKey`, keeping remaining group slots reserved for
+   * non-exhausted (genuine) references.
+   */
+  maxConcurrentUnderPressurePerGroup?: number
   maxConcurrentTotal?: number
+  /**
+   * Optional in-process strike threshold before promoting a per-reference
+   * scope into the backing rate limiter. Prevents one-shot invented references
+   * from creating unbounded rate-limiter keys while tracking repeated probes
+   * symmetrically regardless of whether a DB record exists.
+   */
+  promoteAfterFailures?: number
   /**
    * Optional shared unverified scope (for example a provider-level
    * unknown-reference bucket) checked only for replayed negative fingerprints
@@ -102,12 +116,19 @@ type NegativeFingerprintEntry = {
   expiresAt: number
 }
 
+type TrackedReferenceEntry = {
+  count: number
+  expiresAt: number
+}
+
 type AdmissionState = {
   totalInFlight: number
   inFlightByScope: Map<string, number>
   inFlightByGroup: Map<string, number>
+  inFlightUnderPressureByGroup: Map<string, number>
   unverifiedExhaustedUntil: Map<string, number>
   negativeFingerprints: Map<string, NegativeFingerprintEntry>
+  recentReferenceFailures: Map<string, TrackedReferenceEntry>
 }
 
 const ADMISSION_STATE_SYMBOL = Symbol.for('@open-mercato/core/untrusted-webhook-admission-state')
@@ -130,12 +151,16 @@ function getAdmissionState(limiter: object): AdmissionState {
       totalInFlight: 0,
       inFlightByScope: new Map(),
       inFlightByGroup: new Map(),
+      inFlightUnderPressureByGroup: new Map(),
       unverifiedExhaustedUntil: new Map(),
       negativeFingerprints: new Map(),
+      recentReferenceFailures: new Map(),
     }
     stateByLimiter.set(limiter, state)
-  } else if (!state.inFlightByGroup) {
-    state.inFlightByGroup = new Map()
+  } else {
+    if (!state.inFlightByGroup) state.inFlightByGroup = new Map()
+    if (!state.inFlightUnderPressureByGroup) state.inFlightUnderPressureByGroup = new Map()
+    if (!state.recentReferenceFailures) state.recentReferenceFailures = new Map()
   }
   return state
 }
@@ -259,6 +284,7 @@ async function isUnverifiedExhausted(
   scopeId: string,
   scope: UntrustedAdmissionScope,
   now: number,
+  skipRemoteGet = false,
 ): Promise<boolean> {
   const localUntil = state.unverifiedExhaustedUntil.get(scopeId)
   if (localUntil !== undefined) {
@@ -266,7 +292,7 @@ async function isUnverifiedExhausted(
     state.unverifiedExhaustedUntil.delete(scopeId)
   }
 
-  if (typeof rateLimiterService.get !== 'function') return false
+  if (skipRemoteGet || typeof rateLimiterService.get !== 'function') return false
   try {
     const existing = await rateLimiterService.get(scope.scopeKey, scope.unverifiedConfig)
     if (existing && (!existing.allowed || existing.remainingPoints <= 0) && existing.msBeforeNext > 0) {
@@ -359,7 +385,19 @@ export async function acquireUntrustedAdmission(
   const rawGroupId = scope.concurrencyKey ? `${scope.namespace}:${scope.concurrencyKey}` : null
   const groupId = rawGroupId && rawGroupId !== scopeId ? rawGroupId : null
   const now = Date.now()
-  let exhausted = await isUnverifiedExhausted(rateLimiterService, state, scopeId, scope, now)
+  const sharedScope = scope.sharedNegativeScope
+  const sharedScopeId = sharedScope ? fullScopeId(sharedScope) : null
+  const sharedExhaustedLocally = sharedScopeId !== null
+    && (state.unverifiedExhaustedUntil.get(sharedScopeId) ?? 0) > now
+  const trackedRef = state.recentReferenceFailures.get(scopeId)
+  const hasTrackedFailure = trackedRef !== undefined && trackedRef.expiresAt > now
+  if (trackedRef && !hasTrackedFailure) {
+    state.recentReferenceFailures.delete(scopeId)
+  }
+  const skipRemoteGet = Boolean(scope.promoteAfterFailures && scope.promoteAfterFailures > 1)
+    && !hasTrackedFailure
+    && !sharedExhaustedLocally
+  let exhausted = await isUnverifiedExhausted(rateLimiterService, state, scopeId, scope, now, skipRemoteGet)
 
   if (exhausted && hasActiveNegativeFingerprint(state, scopeId, fingerprint, now)) {
     const throttled = await chargeUnverifiedFailure(container, req, scope, fingerprint)
@@ -369,9 +407,7 @@ export async function acquireUntrustedAdmission(
     exhausted = false
   }
 
-  if (scope.sharedNegativeScope && fingerprint) {
-    const sharedScope = scope.sharedNegativeScope
-    const sharedScopeId = fullScopeId(sharedScope)
+  if (sharedScope && sharedScopeId && fingerprint) {
     if (
       sharedScopeId !== scopeId
       && hasActiveNegativeFingerprint(state, sharedScopeId, fingerprint, now)
@@ -390,28 +426,40 @@ export async function acquireUntrustedAdmission(
   const maxPerGroup = scope.maxConcurrentPerGroup
     ?? scope.maxConcurrentPerScope
     ?? DEFAULT_MAX_CONCURRENT_PER_SCOPE
+  const maxUnderPressurePerGroup = scope.maxConcurrentUnderPressurePerGroup
+    ?? DEFAULT_MAX_CONCURRENT_UNDER_PRESSURE
   const maxTotal = scope.maxConcurrentTotal ?? DEFAULT_MAX_CONCURRENT_TOTAL
   const currentScopeInFlight = state.inFlightByScope.get(scopeId) ?? 0
   const currentGroupInFlight = groupId ? (state.inFlightByGroup.get(groupId) ?? 0) : 0
+  const currentGroupUnderPressure = exhausted && groupId
+    ? (state.inFlightUnderPressureByGroup.get(groupId) ?? 0)
+    : 0
 
   if (
     currentScopeInFlight >= maxPerScope
+    || (exhausted && groupId !== null && currentGroupUnderPressure >= maxUnderPressurePerGroup)
     || (groupId !== null && currentGroupInFlight >= maxPerGroup)
     || state.totalInFlight >= maxTotal
   ) {
     const limit = currentScopeInFlight >= maxPerScope
       ? maxPerScope
-      : (groupId !== null && currentGroupInFlight >= maxPerGroup ? maxPerGroup : maxTotal)
+      : (exhausted && groupId !== null && currentGroupUnderPressure >= maxUnderPressurePerGroup
+        ? maxUnderPressurePerGroup
+        : (groupId !== null && currentGroupInFlight >= maxPerGroup ? maxPerGroup : maxTotal))
     return {
       allowed: false,
       response: buildRateLimitResponse(limit, 0, CONCURRENCY_RETRY_AFTER_MS),
     }
   }
 
+  const trackedUnderPressureGroup = exhausted && groupId !== null
   state.totalInFlight += 1
   state.inFlightByScope.set(scopeId, currentScopeInFlight + 1)
   if (groupId !== null) {
     state.inFlightByGroup.set(groupId, currentGroupInFlight + 1)
+  }
+  if (trackedUnderPressureGroup) {
+    state.inFlightUnderPressureByGroup.set(groupId, currentGroupUnderPressure + 1)
   }
   let released = false
   const release = () => {
@@ -425,6 +473,11 @@ export async function acquireUntrustedAdmission(
       const remainingGroup = (state.inFlightByGroup.get(groupId) ?? 1) - 1
       if (remainingGroup <= 0) state.inFlightByGroup.delete(groupId)
       else state.inFlightByGroup.set(groupId, remainingGroup)
+    }
+    if (trackedUnderPressureGroup) {
+      const remainingUnderPressure = (state.inFlightUnderPressureByGroup.get(groupId) ?? 1) - 1
+      if (remainingUnderPressure <= 0) state.inFlightUnderPressureByGroup.delete(groupId)
+      else state.inFlightUnderPressureByGroup.set(groupId, remainingUnderPressure)
     }
   }
 
@@ -494,11 +547,40 @@ export async function chargeUnverifiedFailure(
   const scopeId = fullScopeId(scope)
   const now = Date.now()
   const windowMs = scope.unverifiedConfig.duration * 1000
+  let pointsToConsume = 1
+
+  const localExhausted = (state.unverifiedExhaustedUntil.get(scopeId) ?? 0) > now
+  if (!localExhausted && scope.promoteAfterFailures && scope.promoteAfterFailures > 1) {
+    const threshold = Math.min(Math.floor(scope.promoteAfterFailures), Math.max(1, scope.unverifiedConfig.points))
+    const existing = state.recentReferenceFailures.get(scopeId)
+    const activeExisting = existing && existing.expiresAt > now ? existing : null
+    const nextCount = (activeExisting?.count ?? 0) + 1
+    if (state.recentReferenceFailures.has(scopeId)) {
+      state.recentReferenceFailures.delete(scopeId)
+    } else {
+      pruneExpiredMapEntries(state.recentReferenceFailures, now, MAX_TRACKED_REFERENCES)
+    }
+    state.recentReferenceFailures.set(scopeId, {
+      count: nextCount,
+      expiresAt: activeExisting ? activeExisting.expiresAt : now + Math.max(1000, windowMs),
+    })
+    if (nextCount < threshold) {
+      return null
+    }
+    if (nextCount === threshold) {
+      pointsToConsume = threshold
+    }
+  }
 
   recordNegativeFingerprint(state, scopeId, fingerprint, windowMs, now)
 
   try {
-    const result = await rateLimiterService.consume(scope.scopeKey, scope.unverifiedConfig)
+    let result: RateLimitResult | null = null
+    for (let i = 0; i < pointsToConsume; i += 1) {
+      result = await rateLimiterService.consume(scope.scopeKey, scope.unverifiedConfig)
+      if (!result.allowed) break
+    }
+    if (!result) return null
     if (!result.allowed) {
       markUnverifiedExhausted(state, scopeId, result.msBeforeNext || windowMs, now)
       return buildRateLimitResponse(
