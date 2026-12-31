@@ -37,9 +37,11 @@ import {
   type CompiledAgentDefinition,
 } from '../sdk/compileAgentDefinition'
 import { features as aoFeatures } from '../../acl'
+import { AGENTS_AUTHOR_FEATURE } from './authoringConstants'
+
+export { AGENTS_AUTHOR_FEATURE }
 
 export const AGENT_DEFINITION_RESOURCE_KIND = 'agent_orchestrator.agent_definition' as const
-export const AGENTS_AUTHOR_FEATURE = 'agent_orchestrator.agents.author' as const
 
 export interface AgentDefinitionRecord {
   id: string
@@ -477,6 +479,12 @@ export interface ValidateAndCompileDefinitionParams {
   tenantId: string
   organizationId: string
   input: AgentDefinitionCompileInput
+  /**
+   * Optional pre-resolved caller ACL snapshot. When supplied (for example by
+   * in-process authoring tools that already verified org membership and
+   * `agent_orchestrator.agents.author`), skips re-querying `rbacService` via `auth`.
+   */
+  callerAcl?: CallerAclSnapshot
   transactionalEm?: EntityManager | null
   compileDeps?: CompileAgentDefinitionDeps
   declaredFeatures?: ReadonlySet<string>
@@ -520,13 +528,15 @@ export async function validateAndCompileAgentDefinition(
     env: params.env,
   })
 
-  const callerAcl = await loadCallerAcl({
-    container: params.container,
-    auth: params.auth,
-    tenantId: params.tenantId,
-    organizationId: params.organizationId,
-    transactionalEm: params.transactionalEm,
-  })
+  const callerAcl =
+    params.callerAcl ??
+    (await loadCallerAcl({
+      container: params.container,
+      auth: params.auth,
+      tenantId: params.tenantId,
+      organizationId: params.organizationId,
+      transactionalEm: params.transactionalEm,
+    }))
 
   assertToolAclAntiEscalation(compiled, callerAcl)
 

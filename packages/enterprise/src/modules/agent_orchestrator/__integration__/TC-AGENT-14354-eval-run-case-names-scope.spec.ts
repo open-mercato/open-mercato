@@ -103,6 +103,7 @@ async function insertEvalSnapshotAndSuiteRun(params: {
   agentDefinitionId: string
   source: 'db' | 'file'
   caseIds: string[]
+  manifestCases?: Array<{ id: string; key: string; name: string | null }>
 }): Promise<{ snapshotId: string; suiteRunId: string }> {
   const snapshotId = randomUUID()
   const suiteRunId = randomUUID()
@@ -122,7 +123,7 @@ async function insertEvalSnapshotAndSuiteRun(params: {
         params.source,
         params.caseIds.length,
         params.caseIds,
-        JSON.stringify({ version: 1, source: params.source, cases: [] }),
+        JSON.stringify({ version: 1, source: params.source, cases: params.manifestCases ?? [] }),
       ],
     )
     await client.query(
@@ -210,12 +211,15 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
       })
       suiteRunIds.push(dbSuite.suiteRunId)
 
+      const fileManifestCaseId = randomUUID()
+      const fileManifestCaseLabel = `File Manifest Case ${stamp}`
       const fileSuite = await insertEvalSnapshotAndSuiteRun({
         tenantId,
         organizationId: selectedOrgId,
         agentDefinitionId: agentId,
         source: 'file',
-        caseIds: [selectedNamedCaseA],
+        caseIds: [selectedNamedCaseA, fileManifestCaseId],
+        manifestCases: [{ id: fileManifestCaseId, key: 'file-manifest-case', name: fileManifestCaseLabel }],
       })
       suiteRunIds.push(fileSuite.suiteRunId)
 
@@ -242,7 +246,7 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
       })
       expect(wrongOrgRes.status()).toBe(404)
 
-      // 3. File-backed suite run skips DB case-name lookup even when eval_case_id matches a DB row.
+      // 3. File-backed suite run resolves manifest case names while skipping DB lookup for unlisted ids.
       const fileDetailPath = `/api/agent_orchestrator/eval-runs/${encodeURIComponent(fileSuite.suiteRunId)}`
       const fileRes = await apiRequest(request, 'GET', fileDetailPath, {
         token: actor.token,
@@ -251,7 +255,9 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
       expect(fileRes.status(), await fileRes.text()).toBe(200)
       const fileBody = await readJsonSafe<EvalRunDetailResponse>(fileRes)
       expect(fileBody?.run?.eval_set?.source).toBe('file')
-      expect(fileBody?.caseRuns?.[0]?.eval_case_name).toBeNull()
+      const fileNamesByCaseId = new Map((fileBody?.caseRuns ?? []).map((row) => [row.eval_case_id, row.eval_case_name]))
+      expect(fileNamesByCaseId.get(selectedNamedCaseA)).toBeNull()
+      expect(fileNamesByCaseId.get(fileManifestCaseId)).toBe(fileManifestCaseLabel)
 
       // 4. Statement-count budget verifies single batched `agent_eval_cases` query (not N+1) and 0 for file sets.
       const dbCost = await measureOrSkip('GET /api/agent_orchestrator/eval-runs/[id] (db)', () =>

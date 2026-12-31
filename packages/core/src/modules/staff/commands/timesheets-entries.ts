@@ -1,5 +1,11 @@
 import { z } from 'zod'
-import type { CommandBus, CommandHandler, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandBus,
+  CommandHandler,
+  CommandReplayOperation,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
@@ -74,11 +80,20 @@ import {
   ensureOrganizationScope,
   ensureTenantScope,
   extractUndoPayload,
+  hasStaffReplayFeature,
+  isStaffReplaySystemActor,
+  normalizeStaffReplayId,
+  resolveStaffReplayEm,
+  resolveConsistentStaffReplayId,
+  resolveStaffReplayInputRecord,
+  resolveStaffReplayProjectAccess,
+  resolveStaffReplayScope,
   scopeForDecryption,
   scopedStaffSnapshotWhere,
   staffSnapshotDecryptionScope,
   staffSnapshotScopeFromContext,
   staffSnapshotScopeFromSnapshot,
+  throwStaffReplayForbidden,
   type StaffSnapshotScope,
 } from './shared'
 import { getOwnStaffMemberIds } from '../lib/staffMemberResolver'
@@ -1080,8 +1095,320 @@ function timeEntrySeedFromSnapshot(snapshot: TimeEntrySnapshot): Record<string, 
   }
 }
 
+function isTimeEntrySnapshot(value: unknown): value is TimeEntrySnapshot {
+  if (!value || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.id === 'string'
+    && typeof record.tenantId === 'string'
+    && typeof record.organizationId === 'string'
+    && typeof record.staffMemberId === 'string'
+  )
+}
+
+type TimeEntryReplayCheckResult = {
+  allowed: boolean
+  denial?: TimeEntryWriteDenial
+}
+
+function readReplayedRateOverride(value: { rateOverrideAmount?: string | null } | null | undefined): string | null {
+  return value?.rateOverrideAmount ?? null
+}
+
+/**
+ * Same rule as `assertTimeEntryRateOverrideAccess`, applied to replay: a replay that
+ * writes the hourly-rate override needs `staff.timesheets.rates.view`, while one that
+ * leaves the stored override as it is does not.
+ */
+function replayWritesRateOverride(params: {
+  operation: CommandReplayOperation
+  inputRecord: Record<string, unknown> | null
+  logEntry: CommandUndoLogEntry
+  before: TimeEntrySnapshot | null
+  after: TimeEntrySnapshot | null
+  liveEntry: StaffTimeEntry | null
+}): boolean {
+  const { operation, inputRecord, logEntry, before, after, liveEntry } = params
+  if (operation === 'undo') {
+    return before !== null && readReplayedRateOverride(before) !== readReplayedRateOverride(liveEntry)
+  }
+  const payload = logEntry.commandPayload && typeof logEntry.commandPayload === 'object'
+    ? (logEntry.commandPayload as Record<string, unknown>)
+    : null
+  if (hasTimeEntryRateOverrideInput(inputRecord ?? {}, payload?.__redoInput)) return true
+  return after !== null && readReplayedRateOverride(before) !== readReplayedRateOverride(after)
+}
+
+async function evaluateStandardTimeEntryReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<TimeEntryReplayCheckResult> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return { allowed: true }
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return { allowed: false }
+
+  const payload = extractUndoPayload<TimeEntryUndoPayload>(logEntry)
+  const before = payload?.before
+    ?? (isTimeEntrySnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null)
+  const after = payload?.after
+    ?? (isTimeEntrySnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null)
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    before?.tenantId ?? after?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    before?.organizationId ?? after?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return { allowed: false }
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  const hasManageAll = await hasStaffReplayFeature(ctx, 'staff.timesheets.manage_all', scope, replayEm)
+  if (!hasManageAll && !(await hasStaffReplayFeature(ctx, 'staff.timesheets.manage_own', scope, replayEm))) {
+    return { allowed: false }
+  }
+
+  const entryIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [before?.id, after?.id, logEntry.resourceId],
+  })
+  if (!entryIdResult.ok) return { allowed: false }
+  const entryId = entryIdResult.id
+  const liveEntry = entryId
+    ? await findOneWithDecryption(
+        replayEm,
+        StaffTimeEntry,
+        { id: entryId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        undefined,
+        scope,
+      )
+    : null
+
+  if (
+    replayWritesRateOverride({ operation, inputRecord, logEntry, before, after, liveEntry })
+    && !(await hasStaffReplayFeature(ctx, TIME_ENTRY_RATES_VIEW_FEATURE, scope, replayEm))
+  ) {
+    return { allowed: false }
+  }
+  if (hasManageAll) return { allowed: true }
+
+  const targets: TimeEntryWriteTarget[] = []
+  if (liveEntry) {
+    targets.push({
+      projectId: liveEntry.timeProjectId ?? null,
+      entryStaffMemberId: liveEntry.staffMemberId,
+      date: liveEntry.date,
+    })
+  }
+  if (before) {
+    targets.push({
+      projectId: before.timeProjectId ?? null,
+      entryStaffMemberId: before.staffMemberId,
+      date: before.date,
+    })
+  }
+  if (after) {
+    targets.push({
+      projectId: after.timeProjectId ?? null,
+      entryStaffMemberId: after.staffMemberId,
+      date: after.date,
+    })
+  }
+  if (operation === 'redo' && inputRecord) {
+    const inputTaskId = normalizeStaffReplayId(inputRecord.taskId)
+    let inputTaskProjectId: string | null = null
+    if (inputTaskId && inputRecord.timeProjectId === undefined) {
+      const task = await replayEm.findOne(StaffTimeTask, {
+        id: inputTaskId,
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+      })
+      inputTaskProjectId = task?.timeProjectId ?? null
+    }
+    const inputStaffMemberId =
+      normalizeStaffReplayId(inputRecord.staffMemberId)
+      ?? liveEntry?.staffMemberId
+      ?? after?.staffMemberId
+      ?? before?.staffMemberId
+      ?? null
+    const inputProjectId =
+      inputRecord.timeProjectId === null
+        ? null
+        : normalizeStaffReplayId(inputRecord.timeProjectId)
+          ?? inputTaskProjectId
+          ?? liveEntry?.timeProjectId
+          ?? after?.timeProjectId
+          ?? before?.timeProjectId
+          ?? null
+    const inputDate =
+      inputRecord.date instanceof Date || typeof inputRecord.date === 'string'
+        ? inputRecord.date
+        : liveEntry?.date ?? after?.date ?? before?.date ?? null
+    if (inputStaffMemberId && (inputRecord.timeProjectId !== undefined || inputRecord.date !== undefined || inputTaskId !== null)) {
+      targets.push({
+        projectId: inputProjectId,
+        entryStaffMemberId: inputStaffMemberId,
+        date: inputDate,
+      })
+    }
+  }
+
+  if (targets.length === 0) return { allowed: false }
+
+  const ownMemberIds = await getOwnStaffMemberIds(replayEm, userId, scope.tenantId, scope.organizationId)
+  if (ownMemberIds.length === 0) return { allowed: false, denial: 'notOwner' }
+  for (const target of targets) {
+    if (!ownMemberIds.includes(target.entryStaffMemberId)) {
+      return { allowed: false, denial: 'notOwner' }
+    }
+  }
+
+  const projectAccess = await resolveStaffReplayProjectAccess(ctx, scope, replayEm)
+  const writeAccess: TimeEntryWriteAccess = { access: projectAccess, hasManageAll: false }
+  for (const target of targets) {
+    const denial = resolveTimeEntryWriteDenial(writeAccess, target)
+    if (denial) return { allowed: false, denial }
+  }
+  return { allowed: true }
+}
+
+async function evaluateStrictOwnerTimerReplayAccess(params: {
+  checkProjectAccess: boolean
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<TimeEntryReplayCheckResult> {
+  const { checkProjectAccess, operation, input, ctx, logEntry, em } = params
+  if (isStaffReplaySystemActor(ctx)) return { allowed: true }
+  const userId = normalizeStaffReplayId(ctx.auth?.sub)
+  if (!userId) return { allowed: false }
+
+  const payload = extractUndoPayload<TimeEntryStopUndoPayload | TimeEntryStartExistingUndoPayload>(logEntry)
+  const beforeState = payload?.before ?? null
+  const snapBefore = isTimeEntrySnapshot(logEntry.snapshotBefore) ? logEntry.snapshotBefore : null
+  const snapAfter = isTimeEntrySnapshot(logEntry.snapshotAfter) ? logEntry.snapshotAfter : null
+  const inputRecord = resolveStaffReplayInputRecord(logEntry, input)
+
+  const scope = resolveStaffReplayScope(
+    ctx,
+    beforeState?.tenantId ?? snapBefore?.tenantId ?? snapAfter?.tenantId ?? logEntry.tenantId ?? inputRecord?.tenantId ?? ctx.auth?.tenantId,
+    beforeState?.organizationId ?? snapBefore?.organizationId ?? snapAfter?.organizationId ?? logEntry.organizationId ?? inputRecord?.organizationId,
+  )
+  if (!scope) return { allowed: false }
+
+  const replayEm = resolveStaffReplayEm(ctx, em)
+  if (!(await hasStaffReplayFeature(ctx, 'staff.timesheets.manage_own', scope, replayEm))) {
+    return { allowed: false }
+  }
+
+  const entryIdResult = resolveConsistentStaffReplayId({
+    operation,
+    inputId: inputRecord?.id,
+    canonicalIds: [beforeState?.entryId, snapBefore?.id, snapAfter?.id, logEntry.resourceId],
+  })
+  if (!entryIdResult.ok) return { allowed: false }
+  const entryId = entryIdResult.id
+  const liveEntry = entryId
+    ? await findOneWithDecryption(
+        replayEm,
+        StaffTimeEntry,
+        { id: entryId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+        undefined,
+        scope,
+      )
+    : null
+
+  const memberIds = new Set<string>()
+  if (liveEntry?.staffMemberId) memberIds.add(liveEntry.staffMemberId)
+  if (beforeState?.staffMemberId) memberIds.add(beforeState.staffMemberId)
+  if (snapBefore?.staffMemberId) memberIds.add(snapBefore.staffMemberId)
+  if (snapAfter?.staffMemberId) memberIds.add(snapAfter.staffMemberId)
+  if (memberIds.size === 0) return { allowed: false }
+
+  // Strict owner-only: intentionally NO `staff.timesheets.manage_all` bypass,
+  // matching `stopTimerCommand.execute` and `startTimerExistingCommand.execute`.
+  const ownMemberIds = await getOwnStaffMemberIds(replayEm, userId, scope.tenantId, scope.organizationId)
+  if (ownMemberIds.length === 0) return { allowed: false, denial: 'notOwner' }
+  for (const memberId of memberIds) {
+    if (!ownMemberIds.includes(memberId)) {
+      return { allowed: false, denial: 'notOwner' }
+    }
+  }
+
+  if (checkProjectAccess) {
+    const projectTargets: TimeEntryWriteTarget[] = []
+    if (liveEntry?.timeProjectId) {
+      projectTargets.push({
+        projectId: liveEntry.timeProjectId,
+        entryStaffMemberId: liveEntry.staffMemberId,
+        date: liveEntry.date,
+      })
+    }
+    if (snapBefore?.timeProjectId) {
+      projectTargets.push({
+        projectId: snapBefore.timeProjectId,
+        entryStaffMemberId: snapBefore.staffMemberId,
+        date: snapBefore.date,
+      })
+    }
+    if (snapAfter?.timeProjectId) {
+      projectTargets.push({
+        projectId: snapAfter.timeProjectId,
+        entryStaffMemberId: snapAfter.staffMemberId,
+        date: snapAfter.date,
+      })
+    }
+    if (projectTargets.length > 0) {
+      const [projectAccess, hasManageAll] = await Promise.all([
+        resolveStaffReplayProjectAccess(ctx, scope, replayEm),
+        hasStaffReplayFeature(ctx, 'staff.timesheets.manage_all', scope, replayEm),
+      ])
+      const writeAccess: TimeEntryWriteAccess = { access: projectAccess, hasManageAll }
+      for (const target of projectTargets) {
+        const denial = resolveTimeEntryWriteDenial(writeAccess, target)
+        if (denial) return { allowed: false, denial }
+      }
+    }
+  }
+
+  return { allowed: true }
+}
+
+async function throwTimeEntryReplayDenial(denial?: TimeEntryWriteDenial): Promise<never> {
+  if (denial) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translateTimeEntryWriteDenial(denial, translate) })
+  }
+  return throwStaffReplayForbidden()
+}
+
+
+const standardTimeEntryReplayAuthorization = {
+  features: [['staff.timesheets.manage_own'], ['staff.timesheets.manage_all']] as const,
+}
+
+const authorizeStandardTimeEntryReplay = async (params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+}): Promise<void> => {
+  const result = await evaluateStandardTimeEntryReplayAccess(params)
+  if (!result.allowed) await throwTimeEntryReplayDenial(result.denial)
+}
+
+
+
 const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.create',
+  replayAuthorization: standardTimeEntryReplayAuthorization,
+  authorizeReplay: authorizeStandardTimeEntryReplay,
   async execute(rawInput, ctx) {
     const parsed = withExactAmounts(staffTimeEntryCreateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1298,6 +1625,8 @@ const createTimeEntryCommand: CommandHandler<StaffTimeEntryCreateInput, { timeEn
 
 const startTimerCommand: CommandHandler<StaffTimeEntryStartTimerInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.start_timer',
+  replayAuthorization: standardTimeEntryReplayAuthorization,
+  authorizeReplay: authorizeStandardTimeEntryReplay,
   async execute(rawInput, ctx) {
     const parsed = staffTimeEntryStartTimerSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1528,6 +1857,19 @@ type StopTimerResult = {
 
 const stopTimerCommand: CommandHandler<StaffTimeEntryStopTimerInput, StopTimerResult> = {
   id: 'staff.timesheets.time_entries.stop_timer',
+  replayAuthorization: {
+    features: ['staff.timesheets.manage_own'],
+  },
+  authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+    const result = await evaluateStrictOwnerTimerReplayAccess({
+      checkProjectAccess: operation === 'undo',
+      operation,
+      input,
+      ctx,
+      logEntry,
+    })
+    if (!result.allowed) await throwTimeEntryReplayDenial(result.denial)
+  },
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryStopTimerSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -1830,6 +2172,19 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
   // this one starts an entry that already exists. They take different inputs and
   // undo differently, so overloading one id would break both audit trails.
   id: 'staff.timesheets.time_entries.start_timer_existing',
+  replayAuthorization: {
+    features: ['staff.timesheets.manage_own'],
+  },
+  authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+    const result = await evaluateStrictOwnerTimerReplayAccess({
+      checkProjectAccess: true,
+      operation,
+      input,
+      ctx,
+      logEntry,
+    })
+    if (!result.allowed) await throwTimeEntryReplayDenial(result.denial)
+  },
   async prepare(rawInput, ctx) {
     const parsed = staffTimeEntryStartTimerExistingSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -2110,6 +2465,8 @@ const startTimerExistingCommand: CommandHandler<StaffTimeEntryStartTimerExisting
 
 const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEntryId: string }> = {
   id: 'staff.timesheets.time_entries.update',
+  replayAuthorization: standardTimeEntryReplayAuthorization,
+  authorizeReplay: authorizeStandardTimeEntryReplay,
   async prepare(rawInput, ctx) {
     const parsed = withExactAmounts(staffTimeEntryUpdateSchema.parse(rawInput), rawInput, ['rateOverrideAmount'] as const)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -2410,6 +2767,8 @@ const updateTimeEntryCommand: CommandHandler<StaffTimeEntryUpdateInput, { timeEn
  */
 const deleteTimeEntryCommand: CommandHandler<{ id?: string }, { timeEntryId: string; segmentsDeletedAt: string }> = {
   id: 'staff.timesheets.time_entries.delete',
+  replayAuthorization: standardTimeEntryReplayAuthorization,
+  authorizeReplay: authorizeStandardTimeEntryReplay,
   async prepare(input, ctx) {
     const id = input?.id
     if (!id) throw new CrudHttpError(400, { error: 'Time entry id is required.' })

@@ -266,7 +266,7 @@ async function updateRoleNameWithApiKey(
 async function createReplayApiKey(
   request: APIRequestContext,
   token: string,
-  input: { name: string; roleId: string; organizationId: string },
+  input: { name: string; roleId: string; organizationId: string | null },
 ): Promise<{ id: string; secret: string }> {
   const response = await apiRequest(request, 'POST', '/api/api_keys/keys', {
     token,
@@ -701,8 +701,6 @@ test.describe('TC-AUTH-065: transaction-bound auth replay concurrency', () => {
 
   test('serializes inverse API-key role replays with self-only replay grants', async ({ request }) => {
     const adminToken = await getAuthToken(request, 'admin')
-    const scope = getTokenScope(adminToken)
-    const organizationId = expectId(scope.organizationId, 'Admin token should include organization id')
     const stamp = `${Date.now()}-${randomInt(1_000_000)}`
     let roleAId: string | null = null
     let roleBId: string | null = null
@@ -722,12 +720,12 @@ test.describe('TC-AUTH-065: transaction-bound auth replay concurrency', () => {
       const keyA = await createReplayApiKey(request, adminToken, {
         name: `Replay inverse key A ${stamp}`,
         roleId: roleAId,
-        organizationId,
+        organizationId: null,
       })
       const keyB = await createReplayApiKey(request, adminToken, {
         name: `Replay inverse key B ${stamp}`,
         roleId: roleBId,
-        organizationId,
+        organizationId: null,
       })
       keyAId = keyA.id
       keyBId = keyB.id
