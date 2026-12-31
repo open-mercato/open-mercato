@@ -70,6 +70,7 @@ function createLotStore(dates: Pick<LotRecord, 'manufacturedAt' | 'bestBeforeAt'
     container: {
       resolve: (name: string) => {
         if (name === 'em') return { fork: () => em }
+        if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
         if (name === 'rbacService') return rbacService
         throw new Error(`[internal] unexpected resolve: ${name}`)
       },

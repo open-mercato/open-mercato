@@ -95,6 +95,7 @@ import {
 import {
   ensureOrganizationScope,
   ensureTenantScope,
+  inventoryLotCrudIndexer,
   normalizeOptionalString,
   requireId,
   toNumericString,
@@ -106,6 +107,7 @@ import {
   warehouseLocationCrudIndexer,
   warehouseZoneCrudIndexer,
 } from './shared'
+import { CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY } from '@open-mercato/shared/lib/crud/types'
 import { emitWmsEvent } from '../events'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -554,6 +556,30 @@ async function emitLocationCrudSideEffects(
       tenantId: location.tenantId,
     },
     indexer: warehouseLocationCrudIndexer,
+  }
+  if (origin === 'undo') {
+    await emitCrudUndoSideEffects(options)
+    return
+  }
+  await emitCrudSideEffects(options)
+}
+
+async function emitInventoryLotCrudSideEffects(
+  ctx: CommandRuntimeContext,
+  action: 'created' | 'updated' | 'deleted',
+  lot: InventoryLot,
+  origin: 'write' | 'undo' = 'write',
+): Promise<void> {
+  const options = {
+    dataEngine: ctx.container.resolve('dataEngine') as DataEngine,
+    action,
+    entity: lot,
+    identifiers: {
+      id: lot.id,
+      organizationId: lot.organizationId,
+      tenantId: lot.tenantId,
+    },
+    indexer: inventoryLotCrudIndexer,
   }
   if (origin === 'undo') {
     await emitCrudUndoSideEffects(options)
@@ -2582,7 +2608,12 @@ async function archiveInventoryLot(
   return lot
 }
 
-async function restoreInventoryLot(em: EntityManager, ctx: CommandRuntimeContext, before: InventoryLotSnapshot) {
+async function restoreInventoryLot(
+  em: EntityManager,
+  ctx: CommandRuntimeContext,
+  before: InventoryLotSnapshot,
+): Promise<InventoryLot> {
+  let restored!: InventoryLot
   await withAtomicFlush(em, [async () => {
     let record = await lockInventoryLot(em, ctx, before, true)
     if (!record) {
@@ -2603,23 +2634,34 @@ async function restoreInventoryLot(em: EntityManager, ctx: CommandRuntimeContext
         updatedAt: new Date(before.updatedAt),
       })
       em.persist(record)
+      restored = record
       return
     }
     if (record.catalogVariantId.toLowerCase() !== before.catalogVariantId.toLowerCase()) await assertLotHasNoStock(em, record)
     restoreInventoryLotFromSnapshot(before, record)
+    restored = record
   }], { transaction: true, label: 'wms.lots.restore' })
+  return restored
 }
 
 function emitInventoryLotEvent(
   eventId: 'wms.inventory_lot.created' | 'wms.inventory_lot.updated' | 'wms.inventory_lot.deleted',
   lot: InventoryLotIdentity,
 ): void {
-  void emitWmsEvent(eventId, {
-    id: lot.id,
-    lotId: lot.id,
-    tenantId: lot.tenantId,
-    organizationId: lot.organizationId,
-  }, organizationEventScope(lot)).catch(() => undefined)
+  // Mark non-enumerably so the legacy query_index event bridge skips duplicate
+  // reindexing when custom fields exist; emitInventoryLotCrudSideEffects owns
+  // the canonical query-index update.
+  const payload = Object.defineProperty(
+    {
+      id: lot.id,
+      lotId: lot.id,
+      tenantId: lot.tenantId,
+      organizationId: lot.organizationId,
+    },
+    CRUD_QUERY_INDEX_MANAGED_PAYLOAD_KEY,
+    { value: true, enumerable: false },
+  )
+  void emitWmsEvent(eventId, payload, organizationEventScope(lot)).catch(() => undefined)
 }
 
 const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId: string }> = {
@@ -2645,6 +2687,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
       metadata: toJsonValue(parsed.metadata),
     })
     await em.persist(lot).flush()
+    await emitInventoryLotCrudSideEffects(ctx, 'created', lot)
     emitInventoryLotEvent('wms.inventory_lot.created', lot)
     return { lotId: lot.id }
   },
@@ -2664,6 +2707,7 @@ const createInventoryLotCommand: CommandHandler<InventoryLotCreateInput, { lotId
     const em = resolveEm(ctx)
     const record = await archiveInventoryLot(em, ctx, after)
     if (!record) return
+    await emitInventoryLotCrudSideEffects(ctx, 'deleted', record, 'undo')
     emitInventoryLotEvent('wms.inventory_lot.deleted', record)
   },
 }
@@ -2736,6 +2780,7 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
         lot.metadata = toJsonValue(existing)
       }
     }], { transaction: true, label: 'wms.lots.update' })
+    await emitInventoryLotCrudSideEffects(ctx, 'updated', lot)
     emitInventoryLotEvent('wms.inventory_lot.updated', lot)
     return { lotId: lot.id }
   },
@@ -2754,7 +2799,8 @@ const updateInventoryLotCommand: CommandHandler<InventoryLotUpdateInput, { lotId
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    await restoreInventoryLot(em, ctx, before)
+    const restored = await restoreInventoryLot(em, ctx, before)
+    await emitInventoryLotCrudSideEffects(ctx, 'updated', restored, 'undo')
     emitInventoryLotEvent('wms.inventory_lot.updated', before)
   },
 }
@@ -2773,6 +2819,7 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
     const initial = await loadLot(em, ctx, lotId)
     const lot = await archiveInventoryLot(em, ctx, initial)
     if (!lot) return missingInventoryLot()
+    await emitInventoryLotCrudSideEffects(ctx, 'deleted', lot)
     emitInventoryLotEvent('wms.inventory_lot.deleted', lot)
     return { lotId }
   },
@@ -2786,7 +2833,8 @@ const deleteInventoryLotCommand: CommandHandler<{ id?: string }, { lotId: string
     const before = payload?.before
     if (!before) return
     const em = resolveEm(ctx)
-    await restoreInventoryLot(em, ctx, before)
+    const restored = await restoreInventoryLot(em, ctx, before)
+    await emitInventoryLotCrudSideEffects(ctx, 'created', restored, 'undo')
     emitInventoryLotEvent('wms.inventory_lot.created', before)
   },
 }

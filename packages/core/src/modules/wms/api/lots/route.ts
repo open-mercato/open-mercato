@@ -46,6 +46,7 @@ const crud = makeCrudRoute({
   indexer: { entityType: E.wms.inventory_lot },
   list: {
     schema: listSchema,
+    disableListCache: true,
     entityId: E.wms.inventory_lot,
     fields: [
       'id',

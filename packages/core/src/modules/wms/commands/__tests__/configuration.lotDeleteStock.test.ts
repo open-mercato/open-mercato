@@ -49,7 +49,11 @@ function createStore(stockedBalance: { id: string } | null, activeHold = false) 
     auth: { sub: '99999999-9999-4999-8999-999999999999', tenantId: TENANT, orgId: ORG },
     selectedOrganizationId: ORG,
     container: {
-      resolve: (name: string) => (name === 'em' ? { fork: () => em } : { userHasAllFeatures: async () => true }),
+      resolve: (name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'dataEngine') return { markOrmEntityChange: jest.fn() }
+        return { userHasAllFeatures: async () => true }
+      },
     },
   }
   return { em, ctx, lot, reads, balanceQueries }
