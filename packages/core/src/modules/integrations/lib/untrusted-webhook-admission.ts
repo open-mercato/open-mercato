@@ -190,6 +190,9 @@ function hasLocalEstablishedReference(fullId: string, now: number): boolean {
     map.delete(fullId)
     return false
   }
+  // Refresh insertion order so overflow eviction behaves as a true LRU.
+  map.delete(fullId)
+  map.set(fullId, expiresAt)
   return true
 }
 
@@ -572,7 +575,7 @@ export async function acquireUntrustedAdmission(
   }
   const skipRemoteGet = Boolean(scope.promoteAfterFailures && scope.promoteAfterFailures > 1)
     && !hasTrackedFailure
-    && !sharedExhaustedLocally
+    && (isUnrecognized || !sharedExhaustedLocally)
   let exhausted = await isUnverifiedExhausted(rateLimiterService, state, scopeId, scope, now, skipRemoteGet)
 
   if (exhausted && hasActiveNegativeFingerprint(state, scopeId, fingerprint, now)) {
@@ -754,6 +757,7 @@ export async function chargeUnverifiedFailure(
   req: Request,
   scope: UntrustedAdmissionScope,
   fingerprint?: string | null,
+  options?: { alignToAdmissionHeaders?: boolean },
 ): Promise<NextResponse | null> {
   if (shouldBypassRateLimitInTestMode(req) || !readRateLimitEnabled()) return null
   const rateLimiterService = resolveRateLimiterService({ container })
@@ -801,6 +805,21 @@ export async function chargeUnverifiedFailure(
     if (!result) return null
     if (!result.allowed) {
       markUnverifiedExhausted(state, scopeId, result.msBeforeNext || windowMs, now)
+      if (options?.alignToAdmissionHeaders) {
+        const admissionWindowMs = scope.admissionConfig.duration * 1000
+        let admissionMsBeforeNext = Math.min(result.msBeforeNext || windowMs, admissionWindowMs)
+        if (typeof rateLimiterService.get === 'function') {
+          try {
+            const admissionState = await rateLimiterService.get(scope.scopeKey, scope.admissionConfig)
+            if (admissionState && admissionState.msBeforeNext > 0) {
+              admissionMsBeforeNext = admissionState.msBeforeNext
+            }
+          } catch (error) {
+            reportAdmissionError(error, scope)
+          }
+        }
+        return buildRateLimitResponse(scope.admissionConfig.points, 0, admissionMsBeforeNext)
+      }
       return buildRateLimitResponse(
         scope.unverifiedConfig.points,
         result.remainingPoints,

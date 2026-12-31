@@ -19,7 +19,6 @@ import {
   buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
-  markEstablishedWebhookReference,
   rewardUntrustedAdmission,
   type UntrustedAdmissionScope,
 } from '../../../../integrations/lib/untrusted-webhook-admission'
@@ -160,6 +159,7 @@ async function receiveWebhook(
       req,
       providerUnverifiedScope,
       fingerprint,
+      { alignToAdmissionHeaders: Boolean(referenceScope) },
     )
     const rateLimitResponse = refRateLimitResponse ?? providerRateLimitResponse
     return rateLimitResponse
@@ -334,16 +334,11 @@ async function receiveWebhook(
     admission.release()
   }
 
-  await markEstablishedWebhookReference('payment_gateways', referenceAdmissionScope.scopeKey, {
-    container,
-    telemetryModule: 'payment_gateways',
-    telemetryCode: 'payment_gateways.webhook_rate_limit_failed',
-  })
   await markPaymentWebhookReferencesEstablished(
     providerKey,
     match.transaction.providerSessionId ?? null,
     match.transaction.paymentId ?? null,
-    { container },
+    { container, extraScopeKeys: [referenceAdmissionScope.scopeKey] },
   )
   await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 

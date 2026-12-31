@@ -415,6 +415,23 @@ describe('untrusted-webhook-admission', () => {
     expect(await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-5')).toBeNull()
     const throttled = await chargeUnverifiedFailure(container, req(), promotedScope, 'fp-6')
     expect(throttled?.status).toBe(429)
+
+    // Once sharedScope is locally exhausted, rotating fresh unrecognized references must NOT issue
+    // remote per-reference limiter.get() lookups before hitting shared admission/concurrency caps.
+    for (let i = 0; i < 3; i += 1) {
+      await chargeUnverifiedFailure(container, req(), sharedScope, `shared-bad-${i}`)
+    }
+    limiter.get.mockClear()
+    const rotatingScope = makeScope({
+      scopeKey: buildWebhookReferenceKey('stripe', ['sess_rotating_untracked']),
+      concurrencyKey: 'stripe',
+      promoteAfterFailures: 3,
+      sharedNegativeScope: sharedScope,
+    })
+    const rotatingRes = await acquireUntrustedAdmission(container, req(), rotatingScope, 'rot-fp')
+    expect(rotatingRes.allowed).toBe(true)
+    if (rotatingRes.allowed) rotatingRes.release()
+    expect(limiter.get).not.toHaveBeenCalledWith(rotatingScope.scopeKey, rotatingScope.unverifiedConfig)
     resetUntrustedAdmissionState(limiter)
   })
 

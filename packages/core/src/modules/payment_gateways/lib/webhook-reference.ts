@@ -44,11 +44,15 @@ export async function markPaymentWebhookReferencesEstablished(
   options?: {
     container?: RateLimiterContainer | null
     cache?: WebhookReferenceCache | null
+    extraScopeKeys?: ReadonlyArray<string>
   },
 ): Promise<void> {
-  const keys = buildPaymentWebhookReferenceKeys(providerKey, providerSessionId, paymentId)
+  const keys = new Set(buildPaymentWebhookReferenceKeys(providerKey, providerSessionId, paymentId))
+  for (const extraKey of options?.extraScopeKeys ?? []) {
+    if (extraKey) keys.add(extraKey)
+  }
   await Promise.all(
-    keys.map((scopeKey) =>
+    Array.from(keys).map((scopeKey) =>
       markEstablishedWebhookReference('payment_gateways', scopeKey, {
         container: options?.container,
         cache: options?.cache,

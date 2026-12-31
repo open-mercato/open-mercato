@@ -15,7 +15,6 @@ import {
   buildWebhookReferenceKey,
   buildWebhookVerificationFingerprint,
   chargeUnverifiedFailure,
-  markEstablishedWebhookReference,
   rewardUntrustedAdmission,
   type UntrustedAdmissionScope,
 } from '../../../../integrations/lib/untrusted-webhook-admission'
@@ -270,6 +269,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
         req,
         providerUnverifiedScope,
         requestFingerprint,
+        { alignToAdmissionHeaders: true },
       )
       const unverifiedRateLimitResponse = refRateLimitResponse ?? providerRateLimitResponse
       if (unverifiedRateLimitResponse) return unverifiedRateLimitResponse
@@ -279,15 +279,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ provide
     admission.release()
   }
 
-  await markEstablishedWebhookReference('shipping_carriers', referenceAdmissionScope.scopeKey, {
-    container,
-    telemetryModule: 'shipping_carriers',
-    telemetryCode: 'shipping_carriers.webhook_rate_limit_failed',
-  })
   await markShippingWebhookReferenceEstablished(
     providerKey,
     match.shipment.carrierShipmentId ?? carrierShipmentId,
-    { container },
+    { container, extraScopeKeys: [referenceAdmissionScope.scopeKey] },
   )
   await rewardUntrustedAdmission(container, referenceAdmissionScope, admission)
 

@@ -25,11 +25,15 @@ export async function markShippingWebhookReferenceEstablished(
   options?: {
     container?: RateLimiterContainer | null
     cache?: WebhookReferenceCache | null
+    extraScopeKeys?: ReadonlyArray<string>
   },
 ): Promise<void> {
-  const keys = buildShippingWebhookReferenceKeys(providerKey, carrierShipmentId)
+  const keys = new Set(buildShippingWebhookReferenceKeys(providerKey, carrierShipmentId))
+  for (const extraKey of options?.extraScopeKeys ?? []) {
+    if (extraKey) keys.add(extraKey)
+  }
   await Promise.all(
-    keys.map((scopeKey) =>
+    Array.from(keys).map((scopeKey) =>
       markEstablishedWebhookReference('shipping_carriers', scopeKey, {
         container: options?.container,
         cache: options?.cache,
