@@ -222,6 +222,7 @@ async function setMitigationActionCustomFields(
 
 const createMitigationActionCommand: CommandHandler<ScopedMitigationActionCreateInput, MitigationActionCommandResult> = {
   id: 'eudr.mitigation_actions.create',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(mitigationActionCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -355,6 +356,7 @@ const updateMitigationActionSnapshots = new WeakMap<MitigationActionCommandResul
 
 const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdateInput, MitigationActionCommandResult> = {
   id: 'eudr.mitigation_actions.update',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(mitigationActionUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
@@ -509,6 +511,7 @@ const updateMitigationActionCommand: CommandHandler<ScopedMitigationActionUpdate
 
 const deleteMitigationActionCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, MitigationActionCommandResult> = {
   id: 'eudr.mitigation_actions.delete',
+  replayAuthorization: { features: ['eudr.risk.manage'] },
   async prepare(input, ctx) {
     const entityId = requireId(input, 'eudr.errors.mitigationActionIdRequired')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()

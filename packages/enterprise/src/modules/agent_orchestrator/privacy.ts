@@ -6,7 +6,7 @@ export const privacy: PrivacyModuleDeclaration = {
       id: 'agent_orchestrator.runs',
       retentionPolicy: {
         mode: 'controller_managed',
-        reason: 'Trace content has a separate tenant-configured expiry. The controller sets retention for run and trace records.',
+        reason: 'Trace content has a separate tenant-configured expiry. The controller sets retention for run and trace records, including scoped judge-cost Money snapshots in evaluation evidence.',
       },
       subjectKinds: ['customers:person'],
       tables: [
@@ -47,6 +47,22 @@ export const privacy: PrivacyModuleDeclaration = {
       erasePhase: 'dependant',
       eraseOrder: 50,
       supportedEraseModes: ['anonymize', 'hard_delete'],
+      capabilities: ['export', 'erase'],
+      identifierKinds: ['user_id'],
+    },
+    {
+      id: 'agent_orchestrator.agent_definitions',
+      retentionPolicy: {
+        mode: 'controller_managed',
+        reason: 'Organization-owned agent definitions retained until archived/deleted by tenant admins; user attribution is anonymized on user erasure.',
+      },
+      subjectKinds: ['auth:user'],
+      tables: ['agent_definitions'],
+      handler: 'agentDefinitionsPrivacyHandler',
+      eraseMode: 'anonymize',
+      erasePhase: 'dependant',
+      eraseOrder: 55,
+      supportedEraseModes: ['anonymize'],
       capabilities: ['export', 'erase'],
       identifierKinds: ['user_id'],
     },
