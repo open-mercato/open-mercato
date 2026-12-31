@@ -42,7 +42,7 @@ function setup(handlers: Partial<Record<string, Handler>> = {}, options: { stock
     order.push(id)
     if (ctx.transactionalEm) {
       transactions.push(ctx.transactionalEm)
-      liveLifetimes.push(getTransactionLifetime(ctx.transactionalEm as never) === ctx.transactionLifetime)
+      liveLifetimes.push(getTransactionLifetime(ctx.transactionalEm as never) !== null && ctx.transactionLifetime === undefined)
     }
     return (handlers[id] ?? fallback)(input, ctx)
   }

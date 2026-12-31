@@ -769,7 +769,7 @@ const reserveStockCommand: CommandHandler<unknown, SubmitStockResult> = {
     const items = buildReservationItems(lock.snapshot.lines)
     const availabilityPresent = Boolean(tryResolve(container, 'policyResolutionService'))
     try {
-      return await withSubmitTransaction(em, async (trx, lifetime) => {
+      return await withSubmitTransaction(em, async (trx) => {
         let outcome: SubmitStockResult = { reservationId: null, status: 'not_tracked', skipped: true }
         if (availabilityPresent && items.length > 0) {
           const reserved = await executeCommand<Record<string, unknown>, ReserveResult>(
@@ -784,7 +784,7 @@ const reserveStockCommand: CommandHandler<unknown, SubmitStockResult> = {
               idempotencyKey: lock.stockReservationKey,
               ttlSeconds: STOCK_RESERVATION_TTL_SECONDS,
             },
-            joinTransaction(trustedSubmitContext(container, scope, 'checkout.submit'), trx, lifetime),
+            joinTransaction(trustedSubmitContext(container, scope, 'checkout.submit'), trx),
           )
           if (reserved.shortfall.length > 0) {
             throw submitError(409, 'stock_shortfall', 'some lines are short of stock', { atStep: '3', compensate: true }, {
@@ -1151,8 +1151,8 @@ const finalizeCommand: CommandHandler<unknown, SubmitFinalizeResult> = {
     const codes = promotionsPresent ? distinctAppliedCodes(lock.snapshot.appliedCodes) : []
     const customerId = lock.cart.customerId ?? null
     try {
-      await withSubmitTransaction(em, async (trx, lifetime) => {
-        const promotionsCtx = joinTransaction(trustedPromotionsContext(trusted, scope), trx, lifetime)
+      await withSubmitTransaction(em, async (trx) => {
+        const promotionsCtx = joinTransaction(trustedPromotionsContext(trusted, scope), trx)
         if (promotions.length > 0) {
           const usage = await executeCommand<Record<string, unknown>, { ok: boolean; budgetExceeded: string[] }>(
             container,

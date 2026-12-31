@@ -4,7 +4,6 @@ import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib
 import {
   beginTransactionLifetime,
   completeTransactionLifetime,
-  type TransactionLifetime,
   type TransactionOutcome,
 } from '@open-mercato/shared/lib/commands/transaction-lifetime'
 import { buildTrustedCommandContext } from '@open-mercato/shared/lib/commands/trusted-context'
@@ -128,13 +127,13 @@ export async function executeCommand<TInput, TResult>(
 }
 
 /**
- * #8414: a checkout transaction that nested commands join. They receive this transaction and its
- * lifetime (`ctx.transactionalEm`, `ctx.transactionLifetime`), so they run on the same connection,
- * and their after-commit effects run only once this transaction committed.
+ * #8414: a checkout transaction that nested commands join. They receive it as `ctx.transactionalEm`
+ * and find its active lifetime with `getTransactionLifetime`, so they run on the same connection
+ * and defer their after-commit effects until this transaction completes.
  */
 export async function withSubmitTransaction<TResult>(
   em: EntityManager,
-  operation: (trx: EntityManager, lifetime: TransactionLifetime) => Promise<TResult>,
+  operation: (trx: EntityManager) => Promise<TResult>,
 ): Promise<TResult> {
   const completion: { settle?: (outcome: TransactionOutcome) => Promise<void> } = {}
   let result: TResult
@@ -145,7 +144,7 @@ export async function withSubmitTransaction<TResult>(
         trx.resetTransactionContext()
         return completeTransactionLifetime(trx, lifetime, outcome)
       })
-      return operation(trx, lifetime)
+      return operation(trx)
     })
   } catch (error) {
     await completion.settle?.('rolled_back')
@@ -155,12 +154,13 @@ export async function withSubmitTransaction<TResult>(
   return result
 }
 
-export function joinTransaction(
-  base: CommandRuntimeContext,
-  trx: EntityManager,
-  lifetime: TransactionLifetime,
-): CommandRuntimeContext {
-  return { ...base, transactionalEm: trx, transactionLifetime: lifetime }
+/**
+ * The caller-transaction contract of `availability` and `promotions` (availability spec §4.1b):
+ * `ctx.transactionalEm` only. A `ctx.transactionLifetime` would put the command bus in its
+ * ambient mode, which needs handlers that call `ctx.beforeTransactionalWrite`; these do not.
+ */
+export function joinTransaction(base: CommandRuntimeContext, trx: EntityManager): CommandRuntimeContext {
+  return { ...base, transactionalEm: trx }
 }
 
 export function submitInterruptedError(atStep: SubmitStep): CrudHttpError {

@@ -24,7 +24,7 @@
 | 2 | 2.4 | checkout.session.finalize: step 6a and 6c | inline | done | f59959d55d |
 | 2 | 2.5 | checkout.session.compensate / fail and the lib/submitSaga.ts orchestrator | inline | done | 8fd0d86b6a |
 | 2 | 2.6 | Checkpoint 1 fix: `isModuleEnabled('sales')` guard on the ops-notification order link (coupling R2) | inline | done | 80b1a60082 |
-| 3 | 3.1 | Real-Postgres suites: checkout submit saga and promotions outer transaction | inline | todo | — |
+| 3 | 3.1 | Real-Postgres suites: checkout submit saga and promotions outer transaction | inline | done | (this commit) |
 | 3 | 3.2 | Guards, generate, upgrade-notes fragment | inline | todo | — |
 | 3 | 3.3 | Checkout spec §21 entry (CH4a implemented) | inline | todo | — |
 
@@ -49,6 +49,7 @@ Step 7 (payment session, lock extension, `awaiting_payment`), the lost-lock reve
 - **D-CH4-3 = A (RL-82):** `appliedPromotions` for usage registration come from the submit-time `promotionsService.evaluate` (the step 2b delivery evaluation).
 - **D-CH4-4 = A (RL-83):** the real promotions boundary proof is a test-only real-Postgres suite in `packages/promotions`.
 - **RL-86 = A (2026-12-28):** `checkout.link.releaseReservations` recounts the session slot holds instead of zeroing the counter.
+- **RL-87 = A (2026-12-31):** keep CH4a as one PR (~2,960 non-test code lines, ~2,430 tests); do not split, do not move the stale-holder release or the §3.4 sales gate to CH4b.
 
 ## Differences from the card / reference (R4, logged)
 
@@ -73,13 +74,16 @@ Step 7 (payment session, lock extension, `awaiting_payment`), the lost-lock reve
 18. A `document_creation_key_conflict` (a quote holds the key) is a defect: `reportError`, 500, ops notification; compensation reopens without retirement (no order of the attempt can exist).
 19. An unmarked throw after step 0 (a peer bug) is still compensated, with the stage fallback (`3`, or `5a` with retirement first).
 20. The ops-notification order link is guarded with `isModuleEnabled('sales')` (coupling rule R2; found at checkpoint 1, Step 2.6).
+21. Nested commands get `ctx.transactionalEm` only, not `ctx.transactionLifetime` (Step 3.1). With a lifetime in `ctx` the real command bus runs them in its ambient mode, which requires handlers that call `ctx.beforeTransactionalWrite`; `availability.*` and `promotions.*` do not, so step 3 and step 6c failed with a 500 on the real bus. The availability contract §4.1b names `ctx.transactionalEm` as the caller-transaction contract; the peers read the active lifetime with `getTransactionLifetime`. Found by the real-Postgres suite (the unit harness stubs the bus).
+22. Promotions boundary finding (D-CH4-4 suite): `promotions.usage.register` emits `promotions.usage.registered` and `promotions.code.use` invalidates the code's CRUD cache while the caller's transaction is still open, not after its commit (so a rolled-back 6c still emits). The suite proves the row-level guarantees (rollback: zero rows; commit: exactly one of each; budgetExceeded → caller rollback) and that the effects ran by the commit; it does not claim after-commit timing. Fixing the timing is a promotions source change (out of scope for CH4a); reported for a follow-up.
+23. The existing real-Postgres suites `session.race` and `expire-checkout-sessions` gained the §3.4 `salesDocumentLookupService` stub (the same one-line gate stub the unit tests got in Step 1.2); they had not run locally before.
 
 (More are appended as the Steps land.)
 
 ## Risks
 
-- Size: card estimate ~1,750 code / ~2,450 tests; the prompt's R2 stop line is ~1,900 code lines after Step 8 (2.5). **Hit at checkpoint 1: ~2,960 non-test code lines (excluding generated, i18n, snapshot) after 2.6; tests ~2,430. Run stopped after Step 8 per R2; Steps 3.1–3.3 wait for the owner's answer on the proposed split (move the stale-holder release and the §3.4 sales gate to CH4b).**
-- Real-Postgres suites need a throwaway database (testcontainers); if Docker is unavailable locally, CI is their first run.
+- Size: card estimate ~1,750 code / ~2,450 tests; the prompt's R2 stop line is ~1,900 code lines after Step 8 (2.5). Hit at checkpoint 1: ~2,960 non-test code lines (excluding generated, i18n, snapshot) after 2.6; tests ~2,430. **Owner decision RL-87 = A (2026-12-31): CH4a stays ONE PR; no split; the stale-holder release and the §3.4 sales gate stay here. The run resumed at Step 3.1 and does not stop again on R2.**
+- Real-Postgres suites need a throwaway database (testcontainers); Docker was available locally, so both suites ran on throwaway containers (no shared database touched).
 - Shared files with open checkout PRs #14504 / #14575 (`data/validators.ts`): rebase-level only.
 
 ## External References

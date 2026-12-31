@@ -78,7 +78,8 @@ describe('checkout.session.reserveStock (§7.2 step 3)', () => {
       ttlSeconds: 900,
     })
     expect(lifetimeSeen).toBe(true)
-    expect(calls[0].ctx.transactionLifetime).toBeDefined()
+    expect(calls[0].ctx.transactionalEm).toBeDefined()
+    expect(calls[0].ctx.transactionLifetime).toBeUndefined()
     expect(db.session.submitProgress).toBe('stock_reserved')
     expect(db.events).toEqual([expect.objectContaining({ kind: 'stock_reserved', payload: expect.objectContaining({ attempt: 1, reservationId: 'reservation-1' }) })])
   })
