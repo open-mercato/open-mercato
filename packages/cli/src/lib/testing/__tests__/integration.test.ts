@@ -587,32 +587,32 @@ describe('integration cache and options', () => {
     ).toBe('pgvector/pgvector:pg17')
   })
 
-  it('falls back to the ephemeral JWT secret when the inherited one is missing, a placeholder, or too short', () => {
+  it('falls back to a generated ephemeral JWT secret when the inherited one is missing, a placeholder, or too short', () => {
     const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
     try {
-      expect(resolveEphemeralJwtSecret({})).toBe('om-ephemeral-integration-jwt-secret')
+      const fallback = resolveEphemeralJwtSecret({})
+      expect(fallback).toMatch(/^[0-9a-f]{64}$/)
+      expect(fallback).not.toBe('om-ephemeral-integration-jwt-secret')
+      expect(resolveEphemeralJwtSecret({})).toBe(fallback)
       expect(warnSpy).not.toHaveBeenCalled()
-      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'change-me-dev-secret' })).toBe(
-        'om-ephemeral-integration-jwt-secret',
-      )
-      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'short-secret' })).toBe(
-        'om-ephemeral-integration-jwt-secret',
-      )
-      expect(warnSpy).toHaveBeenCalledTimes(2)
+      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'change-me-dev-secret' })).toBe(fallback)
+      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'om-ephemeral-integration-jwt-secret' })).toBe(fallback)
+      expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'short-secret' })).toBe(fallback)
+      expect(warnSpy).toHaveBeenCalledTimes(3)
+      expect(warnSpy.mock.calls.flat().join(' ')).not.toContain(fallback)
     } finally {
       warnSpy.mockRestore()
     }
   })
 
   it('keeps a safe operator-provided JWT secret for the ephemeral environment and rejects published CI placeholders', () => {
+    const fallback = resolveEphemeralJwtSecret({})
     const strongSecret = 'f'.repeat(64)
     expect(resolveEphemeralJwtSecret({ JWT_SECRET: strongSecret })).toBe(strongSecret)
     expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'operator-custom-jwt-secret-value-not-published' })).toBe(
       'operator-custom-jwt-secret-value-not-published',
     )
-    expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' })).toBe(
-      'om-ephemeral-integration-jwt-secret',
-    )
+    expect(resolveEphemeralJwtSecret({ JWT_SECRET: 'ci-ephemeral-test-jwt-secret-32-chars-min' })).toBe(fallback)
   })
 
   it('supplies a production-valid superadmin password when the inherited one is missing or a placeholder', () => {

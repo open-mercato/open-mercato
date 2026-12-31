@@ -369,9 +369,10 @@ export function buildResendStubEnvironment(baseUrl: string, env: NodeJS.ProcessE
   }
 }
 
-const DEFAULT_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
+const PUBLISHED_EPHEMERAL_JWT_SECRET = 'om-ephemeral-integration-jwt-secret'
+const DEFAULT_EPHEMERAL_JWT_SECRET = randomBytes(32).toString('hex')
 const PUBLISHED_PREVIEW_JWT_SECRETS = new Set([
-  DEFAULT_EPHEMERAL_JWT_SECRET,
+  PUBLISHED_EPHEMERAL_JWT_SECRET,
   'ci-ephemeral-test-jwt-secret-32-chars-min',
 ])
 const PUBLISHED_EPHEMERAL_SUPERADMIN_PASSWORD = 'Om-Ephemeral-Superadmin-2026!'
@@ -396,7 +397,7 @@ export function resolveEphemeralJwtSecret(env: NodeJS.ProcessEnv = process.env):
   if (inherited && !isUnsafeJwtSecret(inherited)) return inherited
   if (inherited !== undefined) {
     console.warn(
-      '[integration] Ignoring the inherited JWT_SECRET: it is a placeholder or too short and the ephemeral app runs with NODE_ENV=production. Using the ephemeral default instead.',
+      '[integration] Ignoring the inherited JWT_SECRET: it is a placeholder or too short and the ephemeral app runs with NODE_ENV=production. Using a generated ephemeral secret instead.',
     )
   }
   return DEFAULT_EPHEMERAL_JWT_SECRET

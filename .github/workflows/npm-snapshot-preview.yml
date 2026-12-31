@@ -327,11 +327,17 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" \
             npx "create-mercato-app@${{ needs.snapshot.outputs.snapshot_version }}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
 
-      - name: Generate test encryption key
+      - name: Generate test secrets
         run: |
           encryption_key=$(openssl rand -hex 32)
+          jwt_secret=$(openssl rand -hex 32)
+          auth_secret=$(openssl rand -hex 32)
           echo "::add-mask::$encryption_key"
+          echo "::add-mask::$jwt_secret"
+          echo "::add-mask::$auth_secret"
           printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+          printf 'JWT_SECRET=%s\n' "$jwt_secret" >> "$GITHUB_ENV"
+          printf 'AUTH_SECRET=%s\n' "$auth_secret" >> "$GITHUB_ENV"
 
       - name: Configure standalone app environment
         working-directory: /tmp/standalone-app
@@ -346,8 +352,6 @@ jobs:
           # customer-portal email links refuse to fall back to localhost there.
           # Without this every portal invite 502s (TC-AUTH-032/033, TC-CACC-INVITE-PERSON-001).
           PLATFORM_PORTAL_BASE_URL=http://localhost:3001
-          AUTH_SECRET=ci-standalone-test-auth-secret
-          JWT_SECRET=ci-standalone-test-jwt-secret-32-chars-min
           OM_SECURITY_MFA_SETUP_SECRET=ci-standalone-test-mfa-setup-secret
           NODE_ENV=test
           OM_TEST_MODE=1
@@ -401,6 +405,8 @@ jobs:
           OM_OPTIMISTIC_LOCK=all
           EOF
           printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$TENANT_DATA_ENCRYPTION_FALLBACK_KEY" >> .env
+          printf 'JWT_SECRET=%s\n' "$JWT_SECRET" >> .env
+          printf 'AUTH_SECRET=%s\n' "$AUTH_SECRET" >> .env
           # The app writes captured test emails here and the Playwright specs read
           # them back; the two processes have different working directories, so the
           # path must be absolute and identical on both sides (see the matching
@@ -478,8 +484,6 @@ jobs:
           # Must match the value written into the standalone app's .env — the app
           # writes captured emails here and TC-AUTH-033 reads them back.
           OM_TEST_EMAIL_CAPTURE_PATH: ${{ github.workspace }}/.ai/qa/email-capture.jsonl
-          AUTH_SECRET: ci-standalone-test-auth-secret
-          JWT_SECRET: ci-standalone-test-jwt-secret-32-chars-min
           OM_SECURITY_MFA_SETUP_SECRET: ci-standalone-test-mfa-setup-secret
           MOCK_GATEWAY_WEBHOOK_SECRET: open-mercato-mock-dev-webhook-secret
           MOCK_CARRIER_WEBHOOK_SECRET: open-mercato-mock-dev-carrier-webhook-secret
