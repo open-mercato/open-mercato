@@ -8,6 +8,21 @@ const MUTATING_HTTP_METHODS = new Set(['POST', 'PUT', 'PATCH'])
 const MAX_BUFFER_BYTES = 2 * 1024 * 1024
 const MAX_SCAN_BYTES = 16 * 1024 * 1024
 const MAX_MULTIPART_STREAM_BYTES = 128 * 1024 * 1024
+const DEFAULT_ATTACHMENT_MAX_UPLOAD_MB = 25
+const MULTIPART_CONTENT_LENGTH_OVERHEAD_BYTES = 1024 * 1024
+const ATTACHMENT_MAX_UPLOAD_MB_ENV_KEYS = [
+  'OM_ATTACHMENT_MAX_UPLOAD_MB',
+  'OPENMERCATO_ATTACHMENT_MAX_UPLOAD_MB',
+] as const
+
+function resolveMultipartStreamLimitBytes(): number {
+  const raw = ATTACHMENT_MAX_UPLOAD_MB_ENV_KEYS
+    .map((key) => process.env[key])
+    .find((value) => typeof value === 'string')
+  const parsedMb = raw ? Number(raw) : NaN
+  const mb = Number.isFinite(parsedMb) && parsedMb > 0 ? parsedMb : DEFAULT_ATTACHMENT_MAX_UPLOAD_MB
+  return Math.floor(mb * 1024 * 1024) + MULTIPART_CONTENT_LENGTH_OVERHEAD_BYTES
+}
 const MIN_STREAM_OVERLAP_CHARS = 512
 const MAX_STREAM_OVERLAP_CHARS = 65_536
 const MAX_CIPHERTEXT_B64_SCAN_CHARS = 256 * 1024
@@ -794,13 +809,18 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
     return false
   }
 
+  const hasContentLength = request.headers.get('content-length') !== null
+  const chunkedFileCeiling = resolveMultipartStreamLimitBytes()
+  const maxTotalStreamBytes = Math.max(MAX_MULTIPART_STREAM_BYTES, chunkedFileCeiling + MAX_SCAN_BYTES)
+  let stoppedEarly = false
+
   try {
-    while (scannedBytes < MAX_MULTIPART_STREAM_BYTES) {
+    while (scannedBytes < maxTotalStreamBytes) {
       const { value, done } = await reader.read()
       if (done) break
       if (!value || value.byteLength === 0) continue
 
-      const remaining = MAX_MULTIPART_STREAM_BYTES - scannedBytes
+      const remaining = maxTotalStreamBytes - scannedBytes
       const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value
       scannedBytes += slice.byteLength
       buffer += decoder.decode(slice, { stream: true })
@@ -808,9 +828,17 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
         void reader.cancel().catch(() => {})
         return true
       }
+      // For chunked uploads without Content-Length (which may hold the stream open past the
+      // upload limit waiting for a streaming 413 response), yield control to the route handler
+      // as soon as a file part passes the configured multipart upload ceiling.
+      if (!hasContentLength && isInFileBody() && scannedBytes > chunkedFileCeiling) {
+        stoppedEarly = true
+        break
+      }
       // If a huge non-file stream (e.g. spoofed JSON padded past 16 MiB) exceeds MAX_SCAN_BYTES
       // without encountering a valid multipart file part, fail-safe cap protects CPU.
       if (!isInFileBody() && scannedNonFileBytes >= MAX_SCAN_BYTES) {
+        stoppedEarly = true
         break
       }
     }
@@ -820,7 +848,7 @@ async function scanMultipartStream(request: Request, boundary: string): Promise<
       void reader.cancel().catch(() => {})
       return true
     }
-    if (scannedBytes >= MAX_MULTIPART_STREAM_BYTES || (!isInFileBody() && scannedNonFileBytes >= MAX_SCAN_BYTES)) {
+    if (stoppedEarly || scannedBytes >= maxTotalStreamBytes) {
       void reader.cancel().catch(() => {})
     }
     return false

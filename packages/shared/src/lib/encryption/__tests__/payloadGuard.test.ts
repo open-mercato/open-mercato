@@ -482,6 +482,54 @@ describe('Encrypted payload request guard (#14953)', () => {
       const t0 = Date.now()
       await expect(inspectRequestForEncryptedPayload(lwspReq, 'POST')).resolves.toBe(true)
       expect(Date.now() - t0).toBeLessThan(1000)
+
+      // 8. Chunked upload without Content-Length held open one byte past the multipart ceiling
+      // must return control immediately so the route's streaming 413 guard can respond.
+      const prevMaxMb = process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+      process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = '1'
+      try {
+        const ceiling = 2 * 1024 * 1024 // 1 MiB + 1 MiB overhead
+        const chunkedPrefix = Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="claimId"\r\n\r\n12345\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.bin"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+        )
+        let bytesEmitted = 0
+        let streamClosed = false
+        const openEndedStream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (bytesEmitted === 0) {
+              bytesEmitted += chunkedPrefix.byteLength
+              controller.enqueue(chunkedPrefix)
+              return
+            }
+            if (bytesEmitted <= ceiling) {
+              const step = Math.min(256 * 1024, ceiling + 1 - bytesEmitted)
+              bytesEmitted += step
+              controller.enqueue(new Uint8Array(step).fill(0x41))
+              return
+            }
+            // Deliberately never call controller.close() (simulating finish: false waiting for 413)
+          },
+          cancel() {
+            streamClosed = true
+          },
+        })
+        const chunkedReq = new Request('http://localhost/api/warranty_claims/portal/attachments', {
+          method: 'POST',
+          headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+          body: openEndedStream,
+          duplex: 'half',
+        } as RequestInit)
+        const t1 = Date.now()
+        await expect(inspectRequestForEncryptedPayload(chunkedReq, 'POST')).resolves.toBe(false)
+        expect(Date.now() - t1).toBeLessThan(1000)
+        expect(bytesEmitted).toBe(ceiling + 1)
+        void streamClosed
+        await chunkedReq.body?.cancel().catch(() => {})
+      } finally {
+        if (prevMaxMb === undefined) delete process.env.OM_ATTACHMENT_MAX_UPLOAD_MB
+        else process.env.OM_ATTACHMENT_MAX_UPLOAD_MB = prevMaxMb
+      }
     })
   })
 })
