@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -9,6 +10,7 @@ import {
   registerCrossProcessEventListener,
   registerGlobalEventTap,
 } from '@open-mercato/events/bus'
+import { mapExampleScopeError, resolveExampleRequestScope } from '../_orgScope'
 import { exampleTag } from '../openapi'
 
 type CapturedEvent = {
@@ -126,11 +128,48 @@ function ensureCaptureTap(): void {
   })
 }
 
-function matchesScope(event: CapturedEvent, auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>) {
+type QaEventsScope = {
+  tenantId: string
+  organizationId: string
+}
+
+function matchesScope(event: CapturedEvent, scope: QaEventsScope) {
   const tenantId = typeof event.payload.tenantId === 'string' ? event.payload.tenantId : null
-  if (!tenantId || tenantId !== auth.tenantId) return false
+  if (!tenantId || tenantId !== scope.tenantId) return false
   const organizationId = typeof event.payload.organizationId === 'string' ? event.payload.organizationId : null
-  return !organizationId || organizationId === auth.orgId
+  return !organizationId || organizationId === scope.organizationId
+}
+
+async function resolveQaEventsScope(
+  request: Request,
+): Promise<{ ok: true; scope: QaEventsScope } | { ok: false; response: Response }> {
+  const auth = await getAuthFromRequest(request)
+  if (!auth?.sub || !auth.tenantId) {
+    return { ok: false, response: Response.json({ error: 'Unauthorized' }, { status: 401 }) }
+  }
+  const container = await createRequestContainer()
+  try {
+    const resolved = await resolveExampleRequestScope({
+      container,
+      auth,
+      request,
+      allowAllOrganizations: false,
+    })
+    if (!resolved.organizationId) {
+      return { ok: false, response: Response.json({ error: 'Forbidden' }, { status: 403 }) }
+    }
+    return {
+      ok: true,
+      scope: {
+        tenantId: resolved.tenantId,
+        organizationId: resolved.organizationId,
+      },
+    }
+  } catch (error) {
+    const scopeResponse = await mapExampleScopeError(error)
+    if (scopeResponse) return { ok: false, response: scopeResponse }
+    throw error
+  }
 }
 
 export const metadata = {
@@ -141,10 +180,8 @@ export const metadata = {
 export async function GET(request: Request) {
   if (!isQaEventCaptureEnabled()) return new Response(null, { status: 404 })
 
-  const auth = await getAuthFromRequest(request)
-  if (!auth?.tenantId || !auth.orgId) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  const resolved = await resolveQaEventsScope(request)
+  if (!resolved.ok) return resolved.response
   ensureCaptureTap()
 
   const url = new URL(request.url)
@@ -154,7 +191,7 @@ export async function GET(request: Request) {
   })
 
   const items = readPersistedEvents().filter((event) => {
-    if (!matchesScope(event, auth)) return false
+    if (!matchesScope(event, resolved.scope)) return false
     if (query.event && event.event !== query.event) return false
     if (query.prefix && !event.event.startsWith(query.prefix)) return false
     return true
@@ -166,19 +203,17 @@ export async function GET(request: Request) {
 export async function DELETE(request: Request) {
   if (!isQaEventCaptureEnabled()) return new Response(null, { status: 404 })
 
-  const auth = await getAuthFromRequest(request)
-  if (!auth?.tenantId || !auth.orgId) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 })
-  }
+  const resolved = await resolveQaEventsScope(request)
+  if (!resolved.ok) return resolved.response
   ensureCaptureTap()
 
   const store = getCapturedEventsStore()
   for (let index = store.length - 1; index >= 0; index -= 1) {
-    if (matchesScope(store[index], auth)) {
+    if (matchesScope(store[index], resolved.scope)) {
       store.splice(index, 1)
     }
   }
-  replacePersistedEvents(readPersistedEvents().filter((event) => !matchesScope(event, auth)))
+  replacePersistedEvents(readPersistedEvents().filter((event) => !matchesScope(event, resolved.scope)))
 
   return Response.json({ ok: true })
 }
@@ -189,7 +224,12 @@ export const openApi: OpenApiRouteDoc = {
     GET: {
       summary: 'List QA-captured server events for the current tenant scope',
       tags: [exampleTag],
-      errors: [{ status: 404, description: 'Not an integration-test runtime' }],
+      errors: [
+        { status: 401, description: 'Authentication required' },
+        { status: 403, description: 'Organization scope forbidden' },
+        { status: 404, description: 'Not an integration-test runtime' },
+        { status: 422, description: 'Selected organization is no longer available' },
+      ],
       responses: [
         {
           status: 200,
@@ -207,7 +247,12 @@ export const openApi: OpenApiRouteDoc = {
     DELETE: {
       summary: 'Clear QA-captured server events for the current tenant scope',
       tags: [exampleTag],
-      errors: [{ status: 404, description: 'Not an integration-test runtime' }],
+      errors: [
+        { status: 401, description: 'Authentication required' },
+        { status: 403, description: 'Organization scope forbidden' },
+        { status: 404, description: 'Not an integration-test runtime' },
+        { status: 422, description: 'Selected organization is no longer available' },
+      ],
       responses: [
         {
           status: 200,

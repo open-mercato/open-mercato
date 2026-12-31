@@ -1,8 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { getAuthFromCookies } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { CustomFieldDef, CustomFieldValue } from '@open-mercato/core/modules/entities/data/entities'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { mapExampleScopeError, resolveExampleRequestScope } from '../_orgScope'
 import {
   exampleErrorSchema,
   exampleTag,
@@ -19,18 +20,36 @@ export const metadata = {
 
 export async function GET(request: Request) {
   try {
-    const auth = await getAuthFromCookies()
-    if (!auth?.orgId) {
-      return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
+    const auth = await getAuthFromRequest(request)
+    if (!auth?.sub || !auth.tenantId) {
+      return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
-    const { resolve } = await createRequestContainer()
-    const em = resolve<EntityManager>('em')
+
+    const container = await createRequestContainer()
+    const resolvedScope = await resolveExampleRequestScope({
+      container,
+      auth,
+      request,
+      allowAllOrganizations: false,
+    })
+
+    const scopedOrganizationIds = resolvedScope.organizationIds
+    const organizationId = resolvedScope.organizationId
+    if (!organizationId && (!scopedOrganizationIds || scopedOrganizationIds.length === 0)) {
+      return Response.json({ error: 'Forbidden' }, { status: 403 })
+    }
+
+    const organizationClause = scopedOrganizationIds && scopedOrganizationIds.length > 1
+      ? { $or: [{ organizationId: { $in: scopedOrganizationIds } }, { organizationId: null }] }
+      : { $or: [{ organizationId: organizationId ?? scopedOrganizationIds?.[0] ?? null }, { organizationId: null }] }
+
+    const em = container.resolve<EntityManager>('em')
     const rows = await em.find(CustomFieldValue, {
       entityId: 'example:todo',
       fieldKey: 'labels',
       $and: [
-        { $or: [ { organizationId: auth.orgId }, { organizationId: null } ] },
-        { $or: [ { tenantId: auth.tenantId }, { tenantId: null } ] },
+        organizationClause,
+        { $or: [{ tenantId: resolvedScope.tenantId }, { tenantId: null }] },
       ],
     })
     const set = new Set<string>()
@@ -45,8 +64,8 @@ export async function GET(request: Request) {
       entityId: 'example:todo',
       key: 'labels',
       $and: [
-        { $or: [ { organizationId: auth.orgId }, { organizationId: null } ] },
-        { $or: [ { tenantId: auth.tenantId }, { tenantId: null } ] },
+        organizationClause,
+        { $or: [{ tenantId: resolvedScope.tenantId }, { tenantId: null }] },
       ],
     })
     const opts = normalizeCustomFieldOptions(def?.configJson?.options)
@@ -57,6 +76,8 @@ export async function GET(request: Request) {
     const items = Array.from(set).map((t) => ({ value: t, label: t }))
     return new Response(JSON.stringify({ items }), { headers: { 'content-type': 'application/json' } })
   } catch (e) {
+    const scopeResponse = await mapExampleScopeError(e)
+    if (scopeResponse) return scopeResponse
     logger.error('Failed to resolve example tag options', { error: e })
     return new Response(JSON.stringify({ items: [] }), { status: 200, headers: { 'content-type': 'application/json' } })
   }
@@ -70,6 +91,9 @@ const tagsGetDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Available tag options.', schema: optionsResponseSchema },
   ],
   errors: [
+    { status: 401, description: 'Authentication required', schema: exampleErrorSchema },
+    { status: 403, description: 'Organization scope forbidden', schema: exampleErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: exampleErrorSchema },
     { status: 500, description: 'Failed to resolve tags', schema: exampleErrorSchema },
   ],
 }

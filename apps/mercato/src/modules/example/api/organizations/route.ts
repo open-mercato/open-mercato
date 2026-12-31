@@ -1,11 +1,12 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
-import { getAuthFromCookies, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { E } from '@/.mercato/generated/entities.ids.generated'
 import { id, name } from '@/.mercato/generated/entities/organization'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import { mapExampleScopeError, resolveExampleRequestScope } from '../_orgScope'
 import {
   exampleErrorSchema,
   exampleOrganizationResponseSchema,
@@ -39,33 +40,49 @@ export const metadata = {
   }
 }
 
-// The dispatcher has already verified auth and passes it in `ctx`; fall back to the cookie only
+// The dispatcher has already verified auth and passes it in `ctx`; fall back to request auth
 // when the handler is called directly (tests).
 export async function GET(request: Request, ctx?: { auth?: AuthContext | null }) {
   try {
-    const container = await createRequestContainer()
-    const queryEngine = container.resolve<QueryEngine>('queryEngine')
-    const auth = ctx?.auth ?? (await getAuthFromCookies())
+    const auth = ctx?.auth ?? (await getAuthFromRequest(request))
 
-    if (!auth?.tenantId) {
+    if (!auth?.sub || !auth.tenantId) {
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const url = new URL(request.url)
-    const organizationIds = parseCommaSeparatedList(url.searchParams.get('ids'))
+    const container = await createRequestContainer()
+    const resolvedScope = await resolveExampleRequestScope({
+      container,
+      auth,
+      request,
+      allowAllOrganizations: true,
+    })
 
-    if (organizationIds.length === 0) {
+    const url = new URL(request.url)
+    const requestedIds = parseCommaSeparatedList(url.searchParams.get('ids'))
+
+    if (requestedIds.length === 0) {
       return Response.json({ items: [] })
     }
 
+    const scopedOrganizationIds = resolvedScope.organizationIds
+    const visibleIds = scopedOrganizationIds !== null
+      ? requestedIds.filter((candidate) => scopedOrganizationIds.includes(candidate))
+      : requestedIds
+
+    if (visibleIds.length === 0) {
+      return Response.json({ items: [] })
+    }
+
+    const queryEngine = container.resolve<QueryEngine>('queryEngine')
     // Query organizations. Typing the result parameter keeps the projection honest:
     // adding a field to `fields` without adding it to `OrganizationRow` fails to compile.
     const res = await queryEngine.query<OrganizationRow>(E.directory.organization, {
-      tenantId: auth.tenantId,
-      organizationId: auth.orgId || undefined, // optional filter
+      tenantId: resolvedScope.tenantId,
+      ...(scopedOrganizationIds !== null ? { organizationIds: scopedOrganizationIds } : {}),
       fields: [id, name],
       filters: [
-        { field: 'id', op: 'in', value: organizationIds }
+        { field: 'id', op: 'in', value: visibleIds }
       ]
     })
 
@@ -76,6 +93,8 @@ export async function GET(request: Request, ctx?: { auth?: AuthContext | null })
 
     return Response.json({ items: organizations })
   } catch (error) {
+    const scopeResponse = await mapExampleScopeError(error)
+    if (scopeResponse) return scopeResponse
     logger.error('Failed to resolve organization labels', { err: error })
     return Response.json({ error: 'Internal server error' }, { status: 500 })
   }
@@ -91,6 +110,8 @@ const organizationsGetDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 401, description: 'Authentication required', schema: exampleErrorSchema },
+    { status: 403, description: 'Organization scope forbidden', schema: exampleErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: exampleErrorSchema },
     { status: 500, description: 'Unexpected server error', schema: exampleErrorSchema },
   ],
 }

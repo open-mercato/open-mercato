@@ -13,6 +13,7 @@
 // assertion below into a test of the parse failure instead of the handler.
 const TENANT_A = '00000000-0000-4000-8000-00000000000a'
 const ORG_A1 = '00000000-0000-4000-8000-0000000000a1'
+const ORG_B1 = '00000000-0000-4000-8000-0000000000a2'
 const USER_A = '00000000-0000-4000-8000-0000000000b1'
 const TODO_1 = '00000000-0000-4000-8000-0000000000c1'
 const TODO_2 = '00000000-0000-4000-8000-0000000000c2'
@@ -21,6 +22,18 @@ const PROGRESS_JOB_ID = '00000000-0000-4000-8000-0000000000e1'
 const OPERATION_ID = '00000000-0000-4000-8000-0000000000f1'
 
 const mockAuth: { value: Record<string, unknown> | null } = { value: null }
+const mockScope: {
+  value: {
+    selectedId: string | null
+    filterIds: string[] | null
+    allowedIds: string[] | null
+    tenantId: string | null
+    selectionRejected?: boolean
+  }
+} = {
+  value: { selectedId: ORG_A1, filterIds: [ORG_A1], allowedIds: [ORG_A1], tenantId: TENANT_A },
+}
+const mockAuthorizedOrgId: { value: string | null } = { value: ORG_A1 }
 const scopedTodoCount = { value: 2 }
 const guardOutcome: { blocked: boolean } = { blocked: false }
 const countCalls: Record<string, unknown>[] = []
@@ -35,6 +48,18 @@ const publishTodoBulkOperation = jest.fn(async () => true)
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(async () => mockAuth.value),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/organizationScope', () => ({
+  resolveOrganizationScopeForRequest: jest.fn(async () => mockScope.value),
+  resolveAuthorizedOrganizationIdForRequest: jest.fn(async () => mockAuthorizedOrgId.value),
+  isSelectionRejectedByFeatureScope: jest.fn(() => false),
+}))
+
+jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
+  resolveTranslations: jest.fn(async () => ({
+    translate: (_key: string, fallback?: string) => fallback ?? _key,
+  })),
 }))
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
@@ -92,6 +117,8 @@ describe('example todo bulk-complete route', () => {
     scopedTodoCount.value = 2
     guardOutcome.blocked = false
     mockAuth.value = { sub: USER_A, tenantId: TENANT_A, orgId: ORG_A1 }
+    mockScope.value = { selectedId: ORG_A1, filterIds: [ORG_A1], allowedIds: [ORG_A1], tenantId: TENANT_A }
+    mockAuthorizedOrgId.value = ORG_A1
     claimTodoBulkOperation.mockResolvedValue({
       operationId: OPERATION_ID,
       progressJobId: PROGRESS_JOB_ID,
@@ -194,10 +221,53 @@ describe('example todo bulk-complete route', () => {
 
   it('requires an organization scope', async () => {
     mockAuth.value = { sub: USER_A, tenantId: TENANT_A, orgId: null }
+    mockScope.value = { selectedId: null, filterIds: null, allowedIds: null, tenantId: TENANT_A }
+    mockAuthorizedOrgId.value = null
 
     const response = await POST(buildRequest({ ids: [TODO_1], idempotencyKey: IDEMPOTENCY_KEY }))
 
     expect(response.status).toBe(400)
+    expect(claimTodoBulkOperation).not.toHaveBeenCalled()
+  })
+
+  it('scopes bulk completion to the authorized selected organization rather than home auth.orgId', async () => {
+    mockAuth.value = { sub: USER_A, tenantId: TENANT_A, orgId: ORG_A1 }
+    mockScope.value = { selectedId: ORG_B1, filterIds: [ORG_B1], allowedIds: [ORG_B1], tenantId: TENANT_A }
+    mockAuthorizedOrgId.value = ORG_B1
+
+    const response = await POST(buildRequest({ ids: [TODO_1, TODO_2], idempotencyKey: IDEMPOTENCY_KEY }))
+
+    expect(response.status).toBe(202)
+    expect(countCalls[0]).toMatchObject({ tenantId: TENANT_A, organizationId: ORG_B1 })
+    expect(claimTodoBulkOperation).toHaveBeenCalledWith(expect.objectContaining({
+      scope: { tenantId: TENANT_A, organizationId: ORG_B1, userId: USER_A },
+    }))
+  })
+
+  it('fails closed with 422 without clearing cookie on rejected POST organization selection', async () => {
+    mockScope.value = {
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [ORG_B1],
+      tenantId: TENANT_A,
+      selectionRejected: true,
+    }
+
+    const response = await POST(buildRequest({ ids: [TODO_1], idempotencyKey: IDEMPOTENCY_KEY }))
+
+    expect(response.status).toBe(422)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(claimTodoBulkOperation).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 403 on explicitly empty organization scope', async () => {
+    mockScope.value = { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT_A }
+    mockAuthorizedOrgId.value = null
+
+    const response = await POST(buildRequest({ ids: [TODO_1], idempotencyKey: IDEMPOTENCY_KEY }))
+
+    expect(response.status).toBe(403)
     expect(claimTodoBulkOperation).not.toHaveBeenCalled()
   })
 

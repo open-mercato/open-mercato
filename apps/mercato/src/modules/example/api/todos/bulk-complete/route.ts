@@ -13,6 +13,7 @@ import {
   publishTodoBulkOperation,
   type ProgressServiceLike,
 } from '../../../lib/todoBulkComplete'
+import { mapExampleScopeError, resolveExampleRequestScope } from '../../_orgScope'
 import { exampleErrorSchema, exampleTag } from '../../openapi'
 
 const logger = createLogger('example').child({ component: 'todo-bulk-complete-route' })
@@ -45,7 +46,25 @@ export async function POST(req: Request) {
   if (!auth?.tenantId || !auth.sub) {
     return Response.json({ ok: false, progressJobId: null, message: 'Unauthorized' }, { status: 401 })
   }
-  if (!auth.orgId) {
+
+  const container = await createRequestContainer()
+  let resolvedTenantId: string
+  let authorizedOrganizationId: string | null
+  try {
+    const resolvedScope = await resolveExampleRequestScope({
+      container,
+      auth,
+      request: req,
+      allowAllOrganizations: false,
+    })
+    resolvedTenantId = resolvedScope.tenantId
+    authorizedOrganizationId = resolvedScope.organizationId
+  } catch (error) {
+    const scopeResponse = await mapExampleScopeError(error)
+    if (scopeResponse) return scopeResponse
+    throw error
+  }
+  if (!authorizedOrganizationId) {
     return Response.json(
       { ok: false, progressJobId: null, message: 'Organization scope required' },
       { status: 400 },
@@ -57,9 +76,8 @@ export async function POST(req: Request) {
     return Response.json({ ok: false, progressJobId: null, message: 'Invalid payload' }, { status: 400 })
   }
 
-  const scope = { tenantId: auth.tenantId, organizationId: auth.orgId, userId: String(auth.sub) }
+  const scope = { tenantId: resolvedTenantId, organizationId: authorizedOrganizationId, userId: String(auth.sub) }
   const ids = Array.from(new Set(parsed.data.ids))
-  const container = await createRequestContainer()
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -128,7 +146,9 @@ const bulkCompletePostDoc: OpenApiMethodDoc = {
   errors: [
     { status: 400, description: 'Invalid payload or missing organization scope', schema: exampleErrorSchema },
     { status: 401, description: 'Authentication required', schema: exampleErrorSchema },
+    { status: 403, description: 'Organization scope forbidden', schema: exampleErrorSchema },
     { status: 404, description: 'One or more todos are not in the caller scope', schema: exampleErrorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: exampleErrorSchema },
   ],
 }
 
