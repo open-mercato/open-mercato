@@ -27,15 +27,19 @@ import {
 
 export const integrationMeta = { dependsOnModules: ['auth', 'directory', 'content', 'audit_logs'] }
 
-const CONTENT_ADMIN_FEATURES = [
-  'content.legal_documents.view',
-  'content.legal_documents.manage',
+const AUDIT_REPLAY_FEATURES = [
   'audit_logs.view_self',
   'audit_logs.view_tenant',
   'audit_logs.undo_self',
   'audit_logs.undo_tenant',
   'audit_logs.redo_self',
   'audit_logs.redo_tenant',
+]
+
+const CONTENT_ADMIN_FEATURES = [
+  'content.legal_documents.view',
+  'content.legal_documents.manage',
+  ...AUDIT_REPLAY_FEATURES,
 ]
 
 type Cleanup = {
@@ -75,11 +79,25 @@ async function createScopedContentAdmin(
     features: CONTENT_ADMIN_FEATURES,
     organizations: input.organizations,
   })
+  const roleIds = [roleId]
+  if (input.organizations !== null) {
+    const auditRoleId = await createRoleFixture(request, superadminToken, {
+      name: `TC-CONTENT-010 ${input.label} tenant-wide audit replay ${stamp}`,
+      tenantId: input.tenantId,
+    })
+    cleanup.roleIds.push(auditRoleId)
+    await setRoleAclFeatures(request, superadminToken, {
+      roleId: auditRoleId,
+      features: AUDIT_REPLAY_FEATURES,
+      organizations: null,
+    })
+    roleIds.push(auditRoleId)
+  }
   const userId = await createUserFixture(request, superadminToken, {
     email,
     password,
     organizationId: input.homeOrganizationId,
-    roles: [roleId],
+    roles: roleIds,
   })
   cleanup.userIds.push(userId)
   return getAuthToken(request, email, password)
@@ -172,9 +190,6 @@ test.describe('TC-CONTENT-010: Tenant-wide write authorization for legal documen
       cleanup.docIds.push(v2Id)
       await settleAuditClock()
 
-      // Perform an update as the tenant-wide admin while Org B is selected so the audit log
-      // entry is filed under Org B — ensuring limitedToken passes audit_logs' org scope check
-      // and reaches content's authorizeLegalDocumentReplay (which must reject with 403).
       const adminUpdateV2 = await apiRequestWithSelectedOrg(request, 'PUT', LEGAL_DOCUMENTS_PATH, {
         token: unrestrictedToken,
         selectedOrgId: orgB,
@@ -207,6 +222,21 @@ test.describe('TC-CONTENT-010: Tenant-wide write authorization for legal documen
       )
       expect(featureCheck.status()).toBe(200)
       expect((await readJsonSafe<{ ok?: boolean }>(featureCheck))?.ok).toBe(true)
+
+      const outsideContentScopeFeatureCheck = await apiRequestWithSelectedOrg(
+        request,
+        'POST',
+        '/api/auth/feature-check',
+        {
+          token: limitedToken,
+          selectedOrgId: orgA,
+          data: { features: ['content.legal_documents.manage', ...AUDIT_REPLAY_FEATURES] },
+        },
+      )
+      expect(outsideContentScopeFeatureCheck.status()).toBe(200)
+      const outsideContentScopeFeatures = await readJsonSafe<{ ok?: boolean; granted?: string[] }>(outsideContentScopeFeatureCheck)
+      expect(outsideContentScopeFeatures?.ok).toBe(false)
+      expect(outsideContentScopeFeatures?.granted).toEqual(AUDIT_REPLAY_FEATURES)
 
       // POST create -> 403
       const limitedCreate = await apiRequestWithSelectedOrg(
