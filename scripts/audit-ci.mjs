@@ -381,6 +381,30 @@ function parsePartTokens(part) {
   }))
 }
 
+function effectiveComparatorBound(token) {
+  const target = parsePartialSemver(token.target, false)
+  if (!target) return null
+  if (target.precision === 3) {
+    return { version: target, inclusive: token.op === '>=' || token.op === '<=' }
+  }
+  const lowerFloor = { major: target.major, minor: target.minor, patch: 0, prerelease: [] }
+  const upperExclusive = upperBoundExclusiveForPartial(target)
+  if (token.op === '>=') return { version: lowerFloor, inclusive: true }
+  if (token.op === '>') return { version: upperExclusive, inclusive: true }
+  if (token.op === '<') return { version: lowerFloor, inclusive: false }
+  if (token.op === '<=') return { version: upperExclusive, inclusive: false }
+  return null
+}
+
+function isSatisfiableBoundPair(lowerToken, upperToken) {
+  const lower = effectiveComparatorBound(lowerToken)
+  const upper = effectiveComparatorBound(upperToken)
+  if (!lower || !upper) return false
+  const cmp = compareSemver(lower.version, upper.version)
+  if (cmp === null) return false
+  return cmp < 0 || (cmp === 0 && lower.inclusive && upper.inclusive)
+}
+
 function parseGroupBranches(group) {
   const trimmed = group.trim()
   if (!trimmed) return null
@@ -390,14 +414,21 @@ function parseGroupBranches(group) {
   if (parsedParts.some((part) => !part)) return null
 
   // Treat comma-separated parts as one ANDed interval only when they form a single
-  // lower/upper bound pair (e.g. `>= 16.0.0, <= 16.5.1`). Disjoint compound ranges
-  // (`>=13.0.0 < 15.5.15, >= 16.0 < 16.2.3`) or repeated lower/upper bounds
+  // satisfiable lower/upper bound pair (e.g. `>= 16.0.0, <= 16.5.1`). Disjoint
+  // compound ranges (`>=13.0.0 < 15.5.15, >= 16.0 < 16.2.3`), inverted pairs
+  // (`<= 14.2.30, >= 16.0.0`), or repeated lower/upper bounds
   // (`>= 13.3, >= 14, >=15, >=16`) are OR branches.
-  const isSingleInterval =
-    parsedParts.length > 1
+  let isSingleInterval = false
+  if (
+    parsedParts.length === 2
     && parsedParts.every((part) => part.length === 1 && part[0].op !== '=' && part[0].op !== '*')
-    && parsedParts.filter((part) => part[0].op === '>' || part[0].op === '>=').length <= 1
-    && parsedParts.filter((part) => part[0].op === '<' || part[0].op === '<=').length <= 1
+  ) {
+    const lowerTokens = parsedParts.map((part) => part[0]).filter((token) => token.op === '>' || token.op === '>=')
+    const upperTokens = parsedParts.map((part) => part[0]).filter((token) => token.op === '<' || token.op === '<=')
+    if (lowerTokens.length === 1 && upperTokens.length === 1) {
+      isSingleInterval = isSatisfiableBoundPair(lowerTokens[0], upperTokens[0])
+    }
+  }
 
   return isSingleInterval ? [parsedParts.flat()] : parsedParts
 }
