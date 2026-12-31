@@ -149,6 +149,7 @@ export async function deleteCatalogProductsWithProgress(params: {
 
     let cancelled = false
     const deletedOrgById = new Map<string, string>()
+    const executedIds = new Set<string>()
     // record_locks decision: bulk product delete is EXEMPT from the optimistic-lock
     // / record-lock guard (Phase 4). It is an explicit destructive operation over a
     // multi-selection, not a collaborative field edit, and the queued job has no
@@ -167,11 +168,18 @@ export async function deleteCatalogProductsWithProgress(params: {
         if (cancelled) break
 
         try {
-          const execution = await commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
-            input: { body: { id: ids[index] } },
-            ctx: commandContext,
-            skipCacheInvalidation: true,
-          })
+          // Do not pass `skipCacheInvalidation: true` here (#15156): CommandBus
+          // invalidates CRUD cache tags (including `org:null` for "All organizations")
+          // before flushing `catalog.product.deleted` side effects. Deferring cache
+          // invalidation to `finally` lets `clientBroadcast` events reach the browser
+          // while the list cache is still warm, causing stale cache hits on reload.
+          const execution = await runWithCacheTenant(scope.tenantId, () => (
+            commandBus.execute<{ body?: Record<string, unknown> }, { productId: string }>('catalog.products.delete', {
+              input: { body: { id: ids[index] } },
+              ctx: commandContext,
+            })
+          ))
+          executedIds.add(ids[index])
           const deletedOrgId = execution?.logEntry?.organizationId
           if (typeof deletedOrgId === 'string' && deletedOrgId.length > 0) {
             deletedOrgById.set(ids[index], deletedOrgId)
@@ -184,30 +192,49 @@ export async function deleteCatalogProductsWithProgress(params: {
         progress = await progressService.updateProgress(progressJobId, { processedCount }, progressContext)
       }
     } finally {
-      await runWithCacheTenant(scope.tenantId, async () => {
-        let sawMissingDeletedOrg = false
-        for (const id of new Set(ids.slice(0, processedCount))) {
-          const deletedOrgId = deletedOrgById.get(id)
-          if (!deletedOrgId) sawMissingDeletedOrg = true
-          await invalidateCrudCache(
-            container,
-            'catalog.product',
-            {
-              id,
-              organizationId: deletedOrgId ?? scope.organizationId,
-              tenantId: scope.tenantId,
-            },
-            scope.tenantId,
-            'bulk-delete:catalog.products',
-            BULK_DELETE_CACHE_ALIASES,
-          )
-        }
-        // When `logEntry.organizationId` is unavailable (e.g. action logging disabled
-        // or a resumed prefix), flush each organization's collection tags once so
-        // descendant/sibling caches do not stay stale.
-        if (sawMissingDeletedOrg && Array.isArray(scope.organizationIds)) {
-          for (const orgId of scope.organizationIds) {
-            if (orgId === scope.organizationId) continue
+      const processedIds = Array.from(new Set(ids.slice(0, processedCount)))
+      if (processedIds.length > 0) {
+        await runWithCacheTenant(scope.tenantId, async () => {
+          let sawMissingDeletedOrg = false
+          const collectionOrgsToFlush = new Set<string | null>()
+          const flushedCollectionOrgs = new Set<string | null>()
+
+          for (const id of processedIds) {
+            const deletedOrgId = deletedOrgById.get(id)
+            if (!deletedOrgId) sawMissingDeletedOrg = true
+            const targetOrgId = deletedOrgId ?? scope.organizationId
+            if (!executedIds.has(id)) {
+              // Cover resumed checkpoint prefixes and redelivered 404 rows that
+              // did not execute `catalog.products.delete` in this attempt.
+              await invalidateCrudCache(
+                container,
+                'catalog.product',
+                {
+                  id,
+                  organizationId: targetOrgId,
+                  tenantId: scope.tenantId,
+                },
+                scope.tenantId,
+                'bulk-delete:catalog.products',
+                BULK_DELETE_CACHE_ALIASES,
+              )
+              flushedCollectionOrgs.add(targetOrgId)
+            } else {
+              collectionOrgsToFlush.add(targetOrgId)
+            }
+          }
+
+          // When `logEntry.organizationId` is unavailable (e.g. action logging disabled
+          // or a resumed prefix), flush each organization's collection tags once so
+          // descendant/sibling caches do not stay stale.
+          if (sawMissingDeletedOrg && Array.isArray(scope.organizationIds)) {
+            for (const orgId of scope.organizationIds) {
+              collectionOrgsToFlush.add(orgId)
+            }
+          }
+
+          for (const orgId of collectionOrgsToFlush) {
+            if (flushedCollectionOrgs.has(orgId)) continue
             await invalidateCrudCache(
               container,
               'catalog.product',
@@ -219,9 +246,10 @@ export async function deleteCatalogProductsWithProgress(params: {
               'bulk-delete:catalog.products',
               BULK_DELETE_CACHE_ALIASES,
             )
+            flushedCollectionOrgs.add(orgId)
           }
-        }
-      })
+        })
+      }
     }
 
     if (progress.status === 'completed') return { affectedCount: progress.processedCount }
