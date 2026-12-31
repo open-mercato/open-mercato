@@ -8,7 +8,23 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../../data/entities'
+<<<<<<< HEAD
 import { ChannelAccessDeniedError, assertCanManageChannel } from '../../../../../lib/access-control'
+=======
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
+import {
+  channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
+  isOutOfScopeOrglessPersonalChannel,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 import { COMMUNICATION_CHANNELS_QUEUES, getCommunicationChannelsQueue } from '../../../../../lib/queue'
 import { isHubPolledChannel } from '../../../../../lib/polling-eligibility'
 import type { PollChannelJobPayload } from '../../../../../workers/poll-channel'
@@ -125,6 +141,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     }
     throw err
   }
+  if (
+    (channel as { userId?: string | null }).userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.manage'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
+  }
 
   if (!channel.isActive) {
     return pollRefusal(
@@ -233,6 +261,7 @@ export const openApi = {
         { status: 202, description: 'Poll job enqueued' },
         { status: 400, description: 'Invalid channel id' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found' },
         {
           status: 409,
