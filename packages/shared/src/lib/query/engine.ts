@@ -83,6 +83,7 @@ import { LIST_COUNT_ALIAS, resolveListCountCap, takeListCount } from './count-ca
 import { registerExportContinuation, type ExportPage } from './export-continuation'
 import type { ScopedIdRead } from './scoped-id-read-batch'
 import { getSortFields, resolveBaseSortExpression } from './sort-fields'
+import { buildJoinedSortExpressions, JOINED_SORT_SKIPPED_LOG_MESSAGE, resolveJoinedSorts } from './joined-sort'
 import { decryptSortCandidatesLean, mapWithConcurrency, mapWithConcurrencyYielding } from './bounded-decrypt'
 import { emptyQueryResult, prepareQueryRowAccess, resolveAccessScopeQueryHook, type AccessScopeQueryHookResolver } from './row-access'
 import { resolveAccessScopeFieldHook, validateQueryFieldAccess, type AccessScopeFieldHookResolver } from './field-access'
@@ -1209,9 +1210,24 @@ export class BasicQueryEngine implements QueryEngine {
       ?? (Array.isArray(opts.organizationIds) && opts.organizationIds.length === 1 ? opts.organizationIds[0] : null)
     const decryptEnabled = resolveDecryptEnabled(opts)
     const encryptionService = decryptEnabled ? this.getEncryptionService() : null
+    const joinedSorts = await resolveJoinedSorts(opts.sort ?? [], {
+      joinMap,
+      baseTable: table,
+      columnExists: (targetTable, column) => this.columnExists(targetTable, column),
+      isEncryptedColumn: async (entityId, column) => (await resolveEncryptedSortFields(
+        this.getEncryptionService(), entityId, [column], opts.tenantId ?? null, fallbackOrgId,
+      )).size > 0,
+      onSkip: (field, reason) => logger.warn(JOINED_SORT_SKIPPED_LOG_MESSAGE, { entity: String(entity), field, reason }),
+    })
+    const joinedSortExpressions = await buildJoinedSortExpressions(joinedSorts, {
+      db,
+      baseTable: table,
+      qualifyBase: (column) => qualify(column),
+      applyAliasScope: (builder, alias) => applyAliasScopes(builder, alias),
+    })
     const resolvedSorts: Sort[] = []
     for (const s of opts.sort || []) {
-      if (s.field.startsWith('cf:')) {
+      if (s.field.startsWith('cf:') || joinedSortExpressions.has(s.field)) {
         resolvedSorts.push({ field: s.field, dir: s.dir })
       } else {
         const column = await this.resolveBaseColumn(table, s.field)
@@ -1226,7 +1242,9 @@ export class BasicQueryEngine implements QueryEngine {
         })
       }
     }
-    const plainSortFields = getSortFields(resolvedSorts.filter((sort) => !sort.field.startsWith('cf:')))
+    const plainSortFields = getSortFields(resolvedSorts.filter((sort) => (
+      !sort.field.startsWith('cf:') && !joinedSortExpressions.has(sort.field)
+    )))
     const encryptedFieldNames = await resolveEncryptedFieldNames(
       encryptionService,
       entity,
@@ -1414,6 +1432,9 @@ export class BasicQueryEngine implements QueryEngine {
         }
         for (const field of plainSortFields) {
           q = q.select(sql.ref(qualify(field)).as(field))
+        }
+        for (const [field, expression] of joinedSortExpressions) {
+          q = q.select(expression.as(field))
         }
       } else if (opts.fields && opts.fields.length) {
         const cols = new Set(opts.fields.filter((f) => !f.startsWith('cf:')))
@@ -1947,6 +1968,11 @@ export class BasicQueryEngine implements QueryEngine {
             if (!requiresPlaintextSort && cfSortAliases.includes(sortAlias)) {
               const direction = sql.raw((s.dir ?? 'asc') === 'desc' ? 'desc' : 'asc')
               q = q.orderBy(sql`${sql.ref(sortAlias)} ${direction} NULLS LAST`)
+              needsIdTiebreak = true
+            }
+          } else if (joinedSortExpressions.has(s.field)) {
+            if (!requiresPlaintextSort) {
+              q = q.orderBy(joinedSortExpressions.get(s.field)!, s.dir ?? 'asc')
               needsIdTiebreak = true
             }
           } else {

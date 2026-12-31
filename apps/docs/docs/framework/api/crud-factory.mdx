@@ -335,6 +335,33 @@ joins: [
 ];
 ```
 
+#### Sorting by a joined column
+
+A `sortFieldMap` value can name a column of a joined table as `<alias>.<column>` when each row matches at most one joined row. Mark every edge from the base table to that alias with `cardinality: 'one'`:
+
+```ts
+list: {
+  entityId: E.sales.sales_order,
+  fields: orderFields,
+  joins: [
+    {
+      alias: "customer",
+      entityId: E.customers.customer_entity,
+      from: { field: "customer_entity_id" },
+      to: { field: "id" },
+      cardinality: "one",
+    },
+  ],
+  sortFieldMap: { customerName: "customer.display_name" },
+}
+```
+
+Notes:
+
+- Both query engines order by a correlated subquery with the same tenant, organization and row-access scope as a joined filter. Nothing is joined into the list query itself, so totals and pagination stay as they are. A row without a matching joined row sorts as `NULL`.
+- A joined sort is skipped, with a `[query] Sort on a joined column skipped` warning in the log, when an edge on the way has no `cardinality: 'one'`, the joined table has no such column, the column is encrypted, or the map entry has `fallbackFields`. The list keeps its other sort terms. The encryption check needs `entityId` on the edge; a table-only edge is not checked.
+- `cardinality: 'one'` is a promise about the data. For a one-to-one edge, back it with a unique index; if several rows match anyway, one of them is used.
+
 #### Item Transformation
 
 Post-process query results:
