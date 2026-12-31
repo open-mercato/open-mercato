@@ -5,6 +5,7 @@ import { EnforcementAudience } from '../../data/constants'
 import {
   canAccessFeatureOrganization,
   hasAnyFeatureOrganizationAccess,
+  resolveAllowedFeatureOrganizationIds,
   type FeatureOrganizationRbacService,
 } from '../../lib/feature-organization-scope'
 
@@ -22,7 +23,7 @@ type EnforcementAccessRbacService = FeatureOrganizationRbacService & {
 export type EnforcementAccessContext = {
   auth: { sub: string; tenantId?: string | null; orgId?: string | null }
   container: SoftResolver & { resolve: <T = unknown>(name: string) => T }
-  organizationScope?: Pick<OrganizationScope, 'selectedId'> | null
+  organizationScope?: (Pick<OrganizationScope, 'selectedId'> & { filterIds?: readonly string[] | null }) | null
 }
 
 export type EnforcementAudienceAccess = {
@@ -40,6 +41,11 @@ export async function resolveEnforcementAudienceAccess(
   const rbacService = ctx.container.resolve<EnforcementAccessRbacService>('rbacService')
   const tenantId = normalizeId(ctx.auth.tenantId)
   const selectedOrganizationId = normalizeId(ctx.organizationScope?.selectedId)
+  const scopedFilterIds = Array.isArray(ctx.organizationScope?.filterIds)
+    ? ctx.organizationScope.filterIds
+        .map((value) => normalizeId(value))
+        .filter((value): value is string => value !== null)
+    : null
   if (tenantId && typeof rbacService?.resolveFeatureOrganizationAccess === 'function') {
     if (selectedOrganizationId) {
       const canManageBackoffice = await canAccessFeatureOrganization(
@@ -59,6 +65,29 @@ export async function resolveEnforcementAudienceAccess(
       )
       return { backoffice: false, portal: canManagePortal }
     }
+    if (scopedFilterIds !== null) {
+      if (scopedFilterIds.length === 0) return { backoffice: false, portal: false }
+      const filterSet = new Set(scopedFilterIds)
+      const backofficeAllowed = await resolveAllowedFeatureOrganizationIds(
+        ctx.container,
+        ctx.auth.sub,
+        tenantId,
+        [[SECURITY_ADMIN_MANAGE_FEATURE]],
+      )
+      if (backofficeAllowed === null || backofficeAllowed.some((id) => filterSet.has(id))) {
+        return { backoffice: true, portal: true }
+      }
+      const portalAllowed = await resolveAllowedFeatureOrganizationIds(
+        ctx.container,
+        ctx.auth.sub,
+        tenantId,
+        [[PORTAL_MFA_POLICY_MANAGE_FEATURE]],
+      )
+      return {
+        backoffice: false,
+        portal: portalAllowed === null || portalAllowed.some((id) => filterSet.has(id)),
+      }
+    }
     const canManageBackoffice = await hasAnyFeatureOrganizationAccess(
       ctx.container,
       ctx.auth.sub,
@@ -74,9 +103,12 @@ export async function resolveEnforcementAudienceAccess(
     )
     return { backoffice: false, portal: canManagePortal }
   }
+  const fallbackOrganizationId = ctx.organizationScope !== undefined
+    ? (selectedOrganizationId ?? (scopedFilterIds?.length === 1 ? scopedFilterIds[0] : null))
+    : normalizeId(ctx.auth.orgId)
   const scope = {
     tenantId,
-    organizationId: selectedOrganizationId ?? normalizeId(ctx.auth.orgId),
+    organizationId: fallbackOrganizationId,
   }
   const canManageBackoffice = await rbacService.userHasAllFeatures(ctx.auth.sub, [SECURITY_ADMIN_MANAGE_FEATURE], scope)
   if (canManageBackoffice) return { backoffice: true, portal: true }

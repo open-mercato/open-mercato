@@ -296,4 +296,35 @@ describe('admin portal user MFA routes', () => {
       input: { customerUserId: CUSTOMER_ID, reason: 'Lost device' },
     }))
   })
+
+  test('fails closed with 403 on direct calls when mixed-role caller selects an organization lacking security.portal_mfa.reset', async () => {
+    const harness = setupHarness({
+      customerUser: { id: CUSTOMER_ID, tenantId: TENANT_ID, organizationId: OTHER_ORG_ID },
+      aclOrganizations: [OTHER_ORG_ID],
+    })
+    const statusRes = await getStatus(
+      new Request(`https://example.test/api/security/portal/users/${CUSTOMER_ID}/mfa/status`, {
+        headers: { cookie: `om_selected_org=${ORG_ID}` },
+      }),
+      { params: Promise.resolve({ id: CUSTOMER_ID }) },
+    )
+    expect(statusRes.status).toBe(403)
+    expect(harness.mfaService.getUserMethods).not.toHaveBeenCalled()
+
+    const resetRes = await resetMfa(
+      new Request(`https://example.test/api/security/portal/users/${CUSTOMER_ID}/mfa/reset`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-sudo-token': 'sudo-token',
+          cookie: `om_selected_org=${ORG_ID}`,
+        },
+        body: JSON.stringify({ reason: 'unauthorized org selection' }),
+      }),
+      { params: Promise.resolve({ id: CUSTOMER_ID }) },
+    )
+    expect(resetRes.status).toBe(403)
+    expect(mockedRequireSudo).not.toHaveBeenCalled()
+    expect(harness.commandBus.execute).not.toHaveBeenCalled()
+  })
 })

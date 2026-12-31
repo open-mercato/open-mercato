@@ -266,6 +266,49 @@ describe('assertActorOwnsEnforcementScope', () => {
       backoffice: true,
       portal: true,
     })
+
+    // Narrowed filterIds with selectedId: null restricts audience checks to filterIds only.
+    context.organizationScope = { selectedId: null, filterIds: [orgA], allowedIds: [orgA], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: false,
+      portal: true,
+    })
+
+    context.organizationScope = { selectedId: null, filterIds: [], allowedIds: [], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: false,
+      portal: false,
+    })
+
+    // Child organization inherits parent orgB security.admin.manage grant.
+    context.organizationScope = { selectedId: orgBChild, filterIds: [orgBChild], allowedIds: [orgA, orgB, orgBChild], tenantId }
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+  })
+
+  test('resolveEnforcementAudienceAccess fallback avoids raw auth.orgId when organizationScope is present', async () => {
+    const userHasAllFeatures = jest.fn(async () => true)
+    const context = {
+      auth: { sub: 'admin-1', tenantId, orgId: orgA },
+      organizationScope: { selectedId: null, filterIds: null },
+      container: {
+        resolve: jest.fn((name: string) => {
+          if (name === 'rbacService') return { userHasAllFeatures }
+          throw new Error(`Unexpected dependency: ${name}`)
+        }),
+      },
+    }
+
+    await expect(resolveEnforcementAudienceAccess(context)).resolves.toEqual({
+      backoffice: true,
+      portal: true,
+    })
+    expect(userHasAllFeatures).toHaveBeenCalledWith('admin-1', ['security.admin.manage'], {
+      tenantId,
+      organizationId: null,
+    })
   })
 })
 
