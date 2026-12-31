@@ -13,6 +13,7 @@ import {
   applyInventoryReceiveInTransaction,
   emitInventoryReceiveSideEffects,
 } from '../inventory-actions'
+import { inventoryLotCrudEvents } from '../shared'
 
 jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   resolveTranslations: async () => ({
@@ -175,6 +176,7 @@ function createHarness(options: {
 describe('WMS inventory receive — lot query-index side effects (#15157)', () => {
   beforeAll(async () => {
     await import('../inventory-actions')
+    await import('../asn')
   })
 
   beforeEach(() => {
@@ -351,17 +353,41 @@ describe('WMS inventory receive — lot query-index side effects (#15157)', () =
     expect(lotMarks[0].identifiers.id).toBe(first.lotId)
   })
 
-  it('includes WMS_INVENTORY_LOT_RESOURCE in wms.inventory.receive cacheAliases', async () => {
-    const handler = commandRegistry.get('wms.inventory.receive')!
-    const log = (await handler.buildLog?.({
+  it('includes WMS_INVENTORY_LOT_RESOURCE in receive cacheAliases and builds the canonical lot event payload', async () => {
+    const receiveHandler = commandRegistry.get('wms.inventory.receive')!
+    const receiveLog = (await receiveHandler.buildLog?.({
       input: { tenantId: TENANT, organizationId: ORG, warehouseId: WAREHOUSE_ID, catalogVariantId: VARIANT_ID },
       result: { movementId: 'mov-1' },
       ctx: { auth: { tenantId: TENANT, orgId: ORG } } as any,
       snapshots: {},
     } as any)) as any
 
-    expect(log?.context?.cacheAliases).toEqual(
+    expect(receiveLog?.context?.cacheAliases).toEqual(
       expect.arrayContaining(['wms.inventoryBalance', 'wms.inventoryLot']),
     )
+
+    const asnReceiveHandler = commandRegistry.get('wms.asns.receive-line')!
+    const asnLog = (await asnReceiveHandler.buildLog?.({
+      input: { tenantId: TENANT, organizationId: ORG, asnId: 'asn-1', lineId: 'line-1' },
+      result: { asnId: 'asn-1', lineId: 'line-1', movementIds: ['mov-1'], putawayTaskIds: [] },
+      ctx: { auth: { tenantId: TENANT, orgId: ORG } } as any,
+      snapshots: {},
+    } as any)) as any
+
+    expect(asnLog?.context?.cacheAliases).toEqual(
+      expect.arrayContaining(['wms.inventoryBalance', 'wms.receivingLine', 'wms.inventoryLot']),
+    )
+
+    const builtPayload = inventoryLotCrudEvents.buildPayload?.({
+      action: 'created',
+      entity: {} as InventoryLot,
+      identifiers: { id: EXISTING_LOT_ID, organizationId: ORG, tenantId: TENANT },
+    } as any)
+    expect(builtPayload).toEqual({
+      id: EXISTING_LOT_ID,
+      lotId: EXISTING_LOT_ID,
+      organizationId: ORG,
+      tenantId: TENANT,
+    })
   })
 })
