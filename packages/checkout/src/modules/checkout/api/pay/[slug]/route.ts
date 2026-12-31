@@ -3,6 +3,7 @@ import { loadCustomFieldValues } from '@open-mercato/shared/lib/crud/custom-fiel
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CheckoutLink } from '../../../data/entities'
+import { checkoutPublicSlugSchema } from '../../../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../../../lib/constants'
 import { resolveCheckoutPublicCustomFields } from '../../../lib/customFields'
 import { checkoutPublicViewRateLimitConfig, enforceCheckoutRateLimit } from '../../../lib/rateLimiter'
@@ -23,10 +24,26 @@ export const metadata = {
 export async function GET(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const url = new URL(req.url)
     const previewRequested = url.searchParams.get('preview') === 'true'
     const previewContext = previewRequested ? await requirePreviewContext(req) : null
     const container = previewContext?.container ?? await createRequestContainer()
+<<<<<<< HEAD
+=======
+    const previewScope = previewContext ? {
+      tenantId: previewContext.auth.tenantId,
+      organizationId: previewContext.auth.orgId,
+    } : undefined
+    let linkLookup: Promise<CheckoutLink | null> | undefined
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+        ...previewScope,
+      }, undefined, previewScope)
+      : Promise.resolve(null)
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
     if (!previewRequested) {
       // Fail-open: this endpoint is read-only.
       const rateLimitResponse = await enforceCheckoutRateLimit({

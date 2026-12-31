@@ -40,8 +40,10 @@ jest.mock('@open-mercato/core/modules/attachments/lib/thumbnailCache', () => ({
   writeThumbnailCache: jest.fn(async () => undefined),
 }))
 
+const ATT_ID = '11111111-1111-4111-8111-111111111111'
+
 const mockAttachment = {
-  id: 'att-1',
+  id: ATT_ID,
   mimeType: 'image/png',
   partitionCode: 'privateAttachments',
   storagePath: 'stored/image',
@@ -70,7 +72,7 @@ jest.mock('@open-mercato/core/modules/attachments/lib/drivers', () => ({
 
 const mockEm = {
   findOne: jest.fn(async (_entity: unknown, where: { id?: string; code?: string }) => {
-    if (where.id === 'att-1') return mockAttachment
+    if (where.id === ATT_ID) return mockAttachment
     if (where.code === 'privateAttachments') return mockPartition
     return null
   }),
@@ -141,13 +143,26 @@ describe('attachments image route', () => {
     prepareValidImageRendering()
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe(expected)
     expect(await response.text()).toBe('rendered-image')
+  })
+
+  it.each(['not-a-uuid', '\0', '12345'])('returns 400 without querying the database for invalid attachment id %j (#13973)', async (invalidId) => {
+    const response = await GET(
+      new Request(`http://localhost/api/attachments/image/${encodeURIComponent(invalidId)}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: invalidId }) },
+    )
+
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({ error: 'Invalid attachment id' })
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockStorageRead).not.toHaveBeenCalled()
+    expect(mockSharp).not.toHaveBeenCalled()
   })
 
   it('keeps same-scope public bytes private', async () => {
@@ -157,8 +172,8 @@ describe('attachments image route', () => {
     prepareValidImageRendering()
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
@@ -179,8 +194,8 @@ describe('attachments image route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(status)
@@ -202,8 +217,8 @@ describe('attachments image route', () => {
     readThumbnailCache.mockResolvedValueOnce(Buffer.from('cached-image'))
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}?width=100`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
@@ -222,8 +237,8 @@ describe('attachments image route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic: true })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}?width=100`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(401)
@@ -234,13 +249,13 @@ describe('attachments image route', () => {
     prepareValidImageRendering()
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'tenant-1', organizationId: 'org-1' },
         { tenantId: null, organizationId: null },
@@ -271,15 +286,15 @@ describe('attachments image route', () => {
     prepareValidImageRendering()
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
     expect(response.headers.get('Cache-Control')).toBe('public, max-age=3600')
     expect(await response.text()).toBe('rendered-image')
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'tenant-1', organizationId: 'org-1' },
         { tenantId: null, organizationId: null },
@@ -308,8 +323,8 @@ describe('attachments image route', () => {
     )
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}?width=100`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(404)
@@ -336,8 +351,8 @@ describe('attachments image route', () => {
       .mockResolvedValueOnce({ ...mockPartition, isPublic: false })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}?width=100`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(403)
@@ -354,13 +369,13 @@ describe('attachments image route', () => {
     mockEm.findOne.mockImplementationOnce(async () => null)
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(404)
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'tenant-1', organizationId: 'selected-org' },
         { tenantId: null, organizationId: null },
@@ -384,14 +399,14 @@ describe('attachments image route', () => {
     )
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(404)
     // Verify em.findOne was called WITH the caller's tenant scope — this is the defence-in-depth assertion
     expect(mockEm.findOne.mock.calls[0][1]).toEqual({
-      id: 'att-1',
+      id: ATT_ID,
       $or: [
         { tenantId: 'other-tenant', organizationId: 'other-org' },
         { tenantId: null, organizationId: null },
@@ -414,12 +429,12 @@ describe('attachments image route', () => {
     prepareValidImageRendering()
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(200)
-    expect(mockEm.findOne.mock.calls[0][1]).toEqual({ id: 'att-1' })
+    expect(mockEm.findOne.mock.calls[0][1]).toEqual({ id: ATT_ID })
     expect(mockStorageRead).toHaveBeenCalledWith('privateAttachments', 'stored/image')
   })
 
@@ -427,8 +442,8 @@ describe('attachments image route', () => {
     mockStorageRead.mockResolvedValueOnce({ buffer: Buffer.from('RIFF0000WEBP', 'ascii') })
 
     const response = await GET(
-      new Request('http://localhost/api/attachments/image/att-1?width=100') as Parameters<ImageRoute['GET']>[0],
-      { params: Promise.resolve({ id: 'att-1' }) },
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}?width=100`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
     )
 
     expect(response.status).toBe(400)
@@ -437,4 +452,41 @@ describe('attachments image route', () => {
     })
     expect(mockSharp).not.toHaveBeenCalled()
   })
+<<<<<<< HEAD
+=======
+
+  it('maps StorageDriverError("object_not_found") and Azure BlobNotFound to 404 STORAGE_FILE_MISSING', async () => {
+    const { StorageDriverError } = await import('@open-mercato/shared/lib/storage/storage-driver')
+    mockStorageRead.mockRejectedValueOnce(new StorageDriverError('object_not_found', 'missing'))
+    const r1 = await GET(
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
+    )
+    expect(r1.status).toBe(404)
+    await expect(r1.json()).resolves.toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+
+    mockStorageRead.mockRejectedValueOnce(Object.assign(new Error('Blob missing'), { code: 'BlobNotFound' }))
+    const r2 = await GET(
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
+    )
+    expect(r2.status).toBe(404)
+    await expect(r2.json()).resolves.toEqual({ error: 'File not available', code: 'STORAGE_FILE_MISSING' })
+  })
+
+  it('uses resolveForAttachmentRecord when present on the factory', async () => {
+    enableResolveForAttachmentRecord = true
+    prepareValidImageRendering()
+    const response = await GET(
+      new Request(`http://localhost/api/attachments/image/${ATT_ID}`) as Parameters<ImageRoute['GET']>[0],
+      { params: Promise.resolve({ id: ATT_ID }) },
+    )
+    expect(response.status).toBe(200)
+    expect(mockResolveForAttachmentRecord).toHaveBeenCalledWith(
+      { partitionCode: 'privateAttachments', storageDriver: 'local' },
+      { tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(mockResolveForPartition).not.toHaveBeenCalled()
+  })
+>>>>>>> ca6fb5ea83 (fix(forms, checkout, attachments, sso): reject malformed anonymous input and redact forms runtime errors (#13973) (#14575))
 })
