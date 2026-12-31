@@ -245,15 +245,20 @@ describe('workflow bridge — INVOKE_AGENT callSettings', () => {
   }
   const baseCtx = { tenantId: TENANT, organizationId: ORG, userId: USER, workflowInstanceId: 'wf-1', stepId: 'step-1' }
 
-  it('forwards valid callSettings to the run', async () => {
+  it('forwards valid callSettings including reasoningEffort and maxOutputTokens to the run', async () => {
     const runtime = recordingRuntime()
     await bridgeWith(runtime).invokeAgentForWorkflow({
       agentId: AGENT_ID,
       input: {},
       onResult: { alwaysAsk: true },
-      ctx: { ...baseCtx, callSettings: { temperature: 0, seed: 11 } },
+      ctx: { ...baseCtx, callSettings: { temperature: 0, seed: 11, maxOutputTokens: 1024, reasoningEffort: 'high' } },
     })
-    expect(runtime.calls[0].callSettings).toEqual({ temperature: 0, seed: 11 })
+    expect(runtime.calls[0].callSettings).toEqual({
+      temperature: 0,
+      seed: 11,
+      maxOutputTokens: 1024,
+      reasoningEffort: 'high',
+    })
     expect(runtime.calls[0].entryPoint).toBe('workflow')
   })
 
@@ -263,14 +268,17 @@ describe('workflow bridge — INVOKE_AGENT callSettings', () => {
     expect(runtime.calls[0]).not.toHaveProperty('callSettings')
   })
 
-  it('fails the step on callSettings that do not validate after the queue boundary', async () => {
+  it.each([
+    ['raw providerOptions', { providerOptions: { openai: {} } }],
+    ['unsupported reasoningEffort', { reasoningEffort: 'ultra' }],
+  ])('fails the step on callSettings with %s after the queue boundary', async (_label, callSettings) => {
     const runtime = recordingRuntime()
     await expect(
       bridgeWith(runtime).invokeAgentForWorkflow({
         agentId: AGENT_ID,
         input: {},
         onResult: { alwaysAsk: true },
-        ctx: { ...baseCtx, callSettings: { providerOptions: { openai: {} } } },
+        ctx: { ...baseCtx, callSettings },
       }),
     ).rejects.toThrow('INVOKE_AGENT callSettings are invalid')
     expect(runtime.run).not.toHaveBeenCalled()

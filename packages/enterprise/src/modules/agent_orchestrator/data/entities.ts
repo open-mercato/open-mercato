@@ -2174,7 +2174,7 @@ export class AgentEvalSetSnapshot {
 @Index({ name: 'agent_eval_suite_runs_release_idx', properties: ['releaseId', 'createdAt'] })
 export class AgentEvalSuiteRun {
   [OptionalProps]?:
-    | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'scoreVariance'
+    | 'releaseId' | 'outcome' | 'evalSetVersion' | 'passScore' | 'minPassScore' | 'scoreVariance'
     | 'safetyRegressions' | 'baselineSuiteRunId' | 'summary' | 'triggeredBy'
     | 'startedAt' | 'finishedAt' | 'errorCount' | 'createdAt' | 'updatedAt'
     | 'evalSetSnapshotId' | 'manifestHash' | 'agentVersion' | 'callSettings'
@@ -2227,6 +2227,10 @@ export class AgentEvalSuiteRun {
   /** Mean over non-errored, non-skipped case runs. Null when nothing was measurable. */
   @Property({ name: 'pass_score', type: 'float', nullable: true })
   passScore?: number | null
+
+  /** Optional minimum pass score threshold (0..1); null disables threshold gating. */
+  @Property({ name: 'min_pass_score', type: 'float', nullable: true })
+  minPassScore?: number | null
 
   /** Null when repeatCount = 1 — variance is only meaningful across trials. */
   @Property({ name: 'score_variance', type: 'float', nullable: true })

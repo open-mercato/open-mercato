@@ -4,6 +4,7 @@ import type { AppEventPayload } from '@open-mercato/shared/modules/widgets/injec
 import { PORTAL_BRIDGE_RECONNECTED_EVENT_ID, PORTAL_EVENT_DOM_NAME } from './usePortalAppEvent'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { publishPortalBridgeHealth } from './portalBridgeStatus'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 const logger = createLogger('ui').child({ component: 'PortalEventBridge' })
 
@@ -73,7 +74,7 @@ export function usePortalEventBridge(): void {
       if (sourceRef.current) return
 
       try {
-        const source = new EventSource(PORTAL_SSE_ENDPOINT, { withCredentials: true })
+        const source = new EventSource(withBasePath(PORTAL_SSE_ENDPOINT), { withCredentials: true })
         sourceRef.current = source
 
         source.onopen = () => {

@@ -139,4 +139,29 @@ describe('POST /api/agent_orchestrator/eval-runs — snapshot pinning', () => {
     expect(post?.requestBody).toBeDefined()
     expect(post?.errors?.map((entry) => entry.status)).toContain(404)
   })
+
+  it.each([
+    ['numeric threshold', 0.8, 0.8],
+    ['zero threshold', 0, 0],
+    ['null threshold', null, null],
+    ['omitted threshold', undefined, null],
+  ])('forwards minPassScore (%s) to evalRuns.start', async (_label, minPassScore, expected) => {
+    const response = await POST(
+      postRequest({
+        agentDefinitionId: AGENT_ID,
+        evalCaseIds: [CASE_ID],
+        ...(minPassScore !== undefined ? { minPassScore } : {}),
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(startInputs()[0].minPassScore).toBe(expected)
+  })
+
+  it.each([-0.1, 1.1])('rejects out-of-range minPassScore (%s) with 400', async (minPassScore) => {
+    const response = await POST(
+      postRequest({ agentDefinitionId: AGENT_ID, evalCaseIds: [CASE_ID], minPassScore }),
+    )
+    expect(response.status).toBe(400)
+    expect(mockExecute).not.toHaveBeenCalled()
+  })
 })

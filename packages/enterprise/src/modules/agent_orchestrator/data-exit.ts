@@ -489,6 +489,7 @@ export const dataExit: DataExitModuleDeclaration = {
           'error_count',
           'eval_set_version',
           'pass_score',
+          'min_pass_score',
           'score_variance',
           'baseline_suite_run_id',
           'triggered_by',
