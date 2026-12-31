@@ -65,7 +65,10 @@ export function jsonError(status: number, error: string): NextResponse {
 
 export function handleRouteError(scope: string, error: unknown): NextResponse {
   if (isCrudHttpError(error)) {
-    return NextResponse.json(error.body, { status: error.status })
+    return NextResponse.json(error.body, {
+      status: error.status,
+      ...(error.headers ? { headers: error.headers } : {}),
+    })
   }
   const interceptorRejection = getCommandInterceptorHttpRejection(error)
   if (interceptorRejection) {
