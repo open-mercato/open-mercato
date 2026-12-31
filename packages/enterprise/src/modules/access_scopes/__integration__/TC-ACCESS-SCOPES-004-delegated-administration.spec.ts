@@ -111,9 +111,13 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
       const dealB = await fixtures.deal(companyB, 'B')
       const deals = [dealHome, dealA, dealB]
       const visibleDeals = async (token: string) => {
-        const listed = await listIds(api, '/api/customers/deals', token, deals, { cookie: ALL_ORGANIZATIONS })
-        expect(listed.status).toBe(200)
-        return listed.ids
+        const visible = new Set<string>()
+        for (const organizationId of [home, companyA, companyB]) {
+          const listed = await listIds(api, '/api/customers/deals', token, deals, { cookie: organizationId })
+          expect([200, 422], 'an unreachable company is refused').toContain(listed.status)
+          listed.ids.forEach((id) => visible.add(id))
+        }
+        return [...visible].sort()
       }
 
       const dealFeatures = ['customers.deals.view', 'customers.deals.manage']
@@ -147,6 +151,7 @@ test.describe('TC-ACCESS-SCOPES-004: delegated administration', () => {
         return expectOperation(response, 'grant creation')
       }
 
+      expect(await visibleDeals(local.token), 'the role reaches home and company A').toEqual([dealHome, dealA].sort())
       const localLimit = await limitToCompanyA(local.id, localRole)
       expect(await visibleDeals(local.token)).toEqual([dealA])
       const undoneLogId = await undoOk(request, scopeAdmin.token, localLimit.undoToken, 'a limit within reach')
