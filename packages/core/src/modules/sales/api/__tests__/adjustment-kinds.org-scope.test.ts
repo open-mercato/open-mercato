@@ -1,4 +1,5 @@
 import { makeCrudRoute, type CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { Dictionary } from '@open-mercato/core/modules/dictionaries/data/entities'
 import { ensureSalesDictionary } from '../../lib/dictionaries'
 
@@ -82,12 +83,40 @@ describe('sales adjustment-kinds authorized organization scope', () => {
   })
 
   describe('GET buildFilters (resolveDictionaryContext)', () => {
-    it('rejects unauthenticated or tenant-less requests with 401', async () => {
+    it('rejects unauthenticated requests with 401 and tenant-less sessions with 400', async () => {
       const { ctx } = buildCtx({ auth: null })
       await expect(buildFilters({ page: 1, pageSize: 50 }, ctx)).rejects.toMatchObject({ status: 401 })
 
       const { ctx: noTenantCtx } = buildCtx({ auth: { sub: 'user-1', tenantId: null, orgId: ORG_A } })
-      await expect(buildFilters({ page: 1, pageSize: 50 }, noTenantCtx)).rejects.toMatchObject({ status: 401 })
+      await expect(buildFilters({ page: 1, pageSize: 50 }, noTenantCtx)).rejects.toMatchObject({ status: 400 })
+    })
+
+    it('rejects mismatched or missing scope.tenantId with 403 for non-superadmins', async () => {
+      const { ctx: mismatchedCtx, find } = buildCtx({
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_B },
+        selectedOrganizationId: ORG_B,
+        organizationScope: {
+          tenantId: FOREIGN_TENANT_ID,
+          selectedId: ORG_B,
+          filterIds: [ORG_B],
+          allowedIds: [ORG_B],
+        },
+      })
+      await expect(buildFilters({ page: 1, pageSize: 50 }, mismatchedCtx)).rejects.toMatchObject({ status: 403 })
+      expect(find).not.toHaveBeenCalled()
+
+      const { ctx: nullScopeTenantCtx, find: findNullTenant } = buildCtx({
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_B },
+        selectedOrganizationId: ORG_B,
+        organizationScope: {
+          tenantId: null,
+          selectedId: ORG_B,
+          filterIds: [ORG_B],
+          allowedIds: [ORG_B],
+        },
+      })
+      await expect(buildFilters({ page: 1, pageSize: 50 }, nullScopeTenantCtx)).rejects.toMatchObject({ status: 403 })
+      expect(findNullTenant).not.toHaveBeenCalled()
     })
 
     it('never reads or creates home org A dictionary when authorized scope is restricted to org B', async () => {
@@ -106,12 +135,16 @@ describe('sales adjustment-kinds authorized organization scope', () => {
       const filters = await buildFilters({ page: 1, pageSize: 50 }, ctx)
 
       expect(filters).toEqual({ dictionary_id: DICT_B_ID })
-      expect(find).toHaveBeenCalledWith(Dictionary, {
-        tenantId: TENANT_ID,
-        key: 'sales.adjustment_kind',
-        organizationId: { $in: [ORG_B] },
-        deletedAt: null,
-      })
+      expect(find).toHaveBeenCalledWith(
+        Dictionary,
+        {
+          tenantId: TENANT_ID,
+          key: 'sales.adjustment_kind',
+          organizationId: { $in: [ORG_B] },
+          deletedAt: null,
+        },
+        {},
+      )
       expect(findOne).not.toHaveBeenCalled()
       expect(ensureSalesDictionary).not.toHaveBeenCalled()
     })
@@ -163,12 +196,16 @@ describe('sales adjustment-kinds authorized organization scope', () => {
       const filters = await buildFilters({ page: 1, pageSize: 50 }, ctx)
 
       expect(filters).toEqual({ dictionary_id: DICT_C_ID })
-      expect(find).toHaveBeenCalledWith(Dictionary, {
-        tenantId: TENANT_ID,
-        key: 'sales.adjustment_kind',
-        organizationId: { $in: [ORG_B, ORG_C] },
-        deletedAt: null,
-      })
+      expect(find).toHaveBeenCalledWith(
+        Dictionary,
+        {
+          tenantId: TENANT_ID,
+          key: 'sales.adjustment_kind',
+          organizationId: { $in: [ORG_B, ORG_C] },
+          deletedAt: null,
+        },
+        {},
+      )
       expect(ensureSalesDictionary).not.toHaveBeenCalled()
     })
 
@@ -188,12 +225,16 @@ describe('sales adjustment-kinds authorized organization scope', () => {
       const filters = await buildFilters({ page: 1, pageSize: 50 }, ctx)
 
       expect(filters).toEqual({ dictionary_id: DICT_B_ID })
-      expect(find).toHaveBeenCalledWith(Dictionary, {
-        tenantId: TENANT_ID,
-        key: 'sales.adjustment_kind',
-        organizationId: { $in: [ORG_B] },
-        deletedAt: null,
-      })
+      expect(find).toHaveBeenCalledWith(
+        Dictionary,
+        {
+          tenantId: TENANT_ID,
+          key: 'sales.adjustment_kind',
+          organizationId: { $in: [ORG_B] },
+          deletedAt: null,
+        },
+        {},
+      )
     })
 
     it.each([
@@ -246,7 +287,10 @@ describe('sales adjustment-kinds authorized organization scope', () => {
         },
       })
 
-      await expect(buildFilters({ page: 1, pageSize: 50 }, ctx)).rejects.toMatchObject({ status: 400 })
+      await expect(buildFilters({ page: 1, pageSize: 50 }, ctx)).rejects.toMatchObject({
+        status: 400,
+        body: { code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE },
+      })
       expect(find).not.toHaveBeenCalled()
       expect(findOne).not.toHaveBeenCalled()
       expect(ensureSalesDictionary).not.toHaveBeenCalled()
@@ -268,12 +312,16 @@ describe('sales adjustment-kinds authorized organization scope', () => {
       const filters = await buildFilters({ page: 1, pageSize: 50 }, ctx)
 
       expect(filters).toEqual({ dictionary_id: DICT_B_ID })
-      expect(find).toHaveBeenCalledWith(Dictionary, {
-        tenantId: TENANT_ID,
-        key: 'sales.adjustment_kind',
-        organizationId: { $in: [ORG_B] },
-        deletedAt: null,
-      })
+      expect(find).toHaveBeenCalledWith(
+        Dictionary,
+        {
+          tenantId: TENANT_ID,
+          key: 'sales.adjustment_kind',
+          organizationId: { $in: [ORG_B] },
+          deletedAt: null,
+        },
+        {},
+      )
     })
   })
 
@@ -469,6 +517,40 @@ describe('sales adjustment-kinds authorized organization scope', () => {
         deleteMapInput({
           parsed: { query: { id: ENTRY_ID } },
           ctx: rejectedCtx,
+        } as never),
+      ).rejects.toMatchObject({ status: 403 })
+
+      const { ctx: unauthorizedSelectedCtx } = buildCtx({
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_A },
+        selectedOrganizationId: ORG_A,
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [ORG_B],
+          allowedIds: [ORG_B],
+        },
+      })
+      await expect(
+        deleteMapInput({
+          parsed: { query: { id: ENTRY_ID } },
+          ctx: unauthorizedSelectedCtx,
+        } as never),
+      ).rejects.toMatchObject({ status: 403 })
+
+      const { ctx: disjointCtx } = buildCtx({
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: ORG_A },
+        selectedOrganizationId: null,
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [ORG_C],
+          allowedIds: [ORG_B],
+        },
+      })
+      await expect(
+        createMapInput({
+          raw: { value: 'fee', label: 'Fee', organizationId: ORG_B },
+          ctx: disjointCtx,
         } as never),
       ).rejects.toMatchObject({ status: 403 })
 

@@ -96,24 +96,25 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
   test('denies org A read/create/update/delete when sales features are scoped only to org B while org B works', async ({
     request,
   }) => {
-    test.slow()
-
     const adminToken = await getAuthToken(request, 'admin')
     const superadminToken = await getAuthToken(request, 'superadmin')
     const { organizationId: orgA, tenantId } = getTokenScope(adminToken)
     const suffix = randomUUID().slice(0, 8)
-    const password = `QaPass!${suffix}`
+    const password = `QaPass1!${suffix}`
 
     let orgB: string | null = null
     let orgC: string | null = null
     let salesOrgBRoleId: string | null = null
     let salesOrgCRoleId: string | null = null
+    let salesBothOrgsRoleId: string | null = null
     let unrelatedBothOrgsRoleId: string | null = null
     let scopedUserId: string | null = null
     let emptyDictUserId: string | null = null
     let dualRoleUserId: string | null = null
+    let multiOrgUserId: string | null = null
     let orgAEntryId: string | null = null
     let orgBEntryId: string | null = null
+    const cleanupOrgAEntries: string[] = []
     const cleanupOrgBEntries: string[] = []
     const cleanupOrgCEntries: string[] = []
 
@@ -169,6 +170,16 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
         organizations: [orgA, orgBId],
       })
 
+      salesBothOrgsRoleId = await createRoleFixture(request, superadminToken, {
+        name: `qa-adj-sales-ab-${suffix}`,
+        tenantId,
+      })
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: salesBothOrgsRoleId,
+        features: ['sales.orders.view', 'sales.settings.manage'],
+        organizations: [orgA, orgBId],
+      })
+
       // Single-role user: home org A, sales features restricted strictly to org B.
       const scopedEmail = `qa-adj-scoped-${suffix}@acme.com`
       scopedUserId = await createUserFixture(request, superadminToken, {
@@ -196,15 +207,21 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
         roles: [unrelatedBothOrgsRoleId, salesOrgBRoleId],
       })
 
-      const scopedToken = await withCredentialIsolatedRequest((isolated) =>
-        getAuthToken(isolated, scopedEmail, password),
-      )
-      const emptyDictToken = await withCredentialIsolatedRequest((isolated) =>
-        getAuthToken(isolated, emptyDictEmail, password),
-      )
-      const dualToken = await withCredentialIsolatedRequest((isolated) =>
-        getAuthToken(isolated, dualEmail, password),
-      )
+      // Multi-org non-superadmin: home org A, authorized in both org A and org B.
+      const multiOrgEmail = `qa-adj-multi-${suffix}@acme.com`
+      multiOrgUserId = await createUserFixture(request, superadminToken, {
+        email: multiOrgEmail,
+        password,
+        organizationId: orgA,
+        roles: [salesBothOrgsRoleId],
+      })
+
+      const [scopedToken, emptyDictToken, dualToken, multiOrgToken] = await Promise.all([
+        withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, scopedEmail, password)),
+        withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, emptyDictEmail, password)),
+        withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, dualEmail, password)),
+        withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, multiOrgEmail, password)),
+      ])
 
       // 1. Single-role user (home org A, authorized only in org B)
       await withCredentialIsolatedRequest(async (isolated) => {
@@ -255,6 +272,28 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
         })
         expect(postOrgABodyNoCookie.status()).toBe(403)
 
+        // POST with no cookie and no organizationId -> fails closed (400/403), never creates in home org A.
+        const postNoCookieNoOrg = await apiRequest(isolated, 'POST', ADJUSTMENT_KINDS_PATH, {
+          token: scopedToken,
+          data: { value: `qa_unauth_a_nocookie_${suffix}`, label: 'Unauthorized No Cookie' },
+        })
+        if (postNoCookieNoOrg.status() === 201) {
+          const leaked = await readJsonSafe<{ id?: string }>(postNoCookieNoOrg)
+          if (leaked?.id) cleanupOrgAEntries.push(leaked.id)
+        }
+        expect([400, 403]).toContain(postNoCookieNoOrg.status())
+
+        // POST with snake_case organization_id=orgA and no cookie -> fails closed (400/403), never creates in org A.
+        const postSnakeCaseOrgA = await apiRequest(isolated, 'POST', ADJUSTMENT_KINDS_PATH, {
+          token: scopedToken,
+          data: { value: `qa_unauth_a_snake_${suffix}`, label: 'Unauthorized Snake', organization_id: orgA },
+        })
+        if (postSnakeCaseOrgA.status() === 201) {
+          const leaked = await readJsonSafe<{ id?: string }>(postSnakeCaseOrgA)
+          if (leaked?.id) cleanupOrgAEntries.push(leaked.id)
+        }
+        expect([400, 403]).toContain(postSnakeCaseOrgA.status())
+
         // POST with om_selected_org=orgA -> 403/422.
         const postOrgASelected = await apiRequestWithSelectedOrg(isolated, 'POST', ADJUSTMENT_KINDS_PATH, {
           token: scopedToken,
@@ -262,6 +301,13 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
           data: { value: `qa_unauth_a3_${suffix}`, label: 'Unauthorized A3' },
         })
         expect([403, 422]).toContain(postOrgASelected.status())
+
+        // PUT targeting org A's entry ID without cookie -> fails closed (400/403).
+        const putOrgANoCookie = await apiRequest(isolated, 'PUT', ADJUSTMENT_KINDS_PATH, {
+          token: scopedToken,
+          data: { id: createdOrgAEntryId, label: 'Tampered Org A No Cookie' },
+        })
+        expect([400, 403]).toContain(putOrgANoCookie.status())
 
         // PUT targeting org A's entry ID -> 403.
         const putOrgAWithB = await apiRequestWithSelectedOrg(isolated, 'PUT', ADJUSTMENT_KINDS_PATH, {
@@ -277,6 +323,22 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
           data: { id: createdOrgAEntryId, label: 'Tampered Org A Explicit', organizationId: orgA },
         })
         expect(putOrgAExplicit.status()).toBe(403)
+
+        const putOrgASnake = await apiRequestWithSelectedOrg(isolated, 'PUT', ADJUSTMENT_KINDS_PATH, {
+          token: scopedToken,
+          selectedOrgId: orgBId,
+          data: { id: createdOrgAEntryId, label: 'Tampered Org A Snake', organization_id: orgA },
+        })
+        expect(putOrgASnake.status()).toBe(403)
+
+        // DELETE targeting org A's entry ID without cookie -> 403.
+        const deleteOrgANoCookie = await apiRequest(
+          isolated,
+          'DELETE',
+          `${ADJUSTMENT_KINDS_PATH}?id=${encodeURIComponent(createdOrgAEntryId)}`,
+          { token: scopedToken },
+        )
+        expect(deleteOrgANoCookie.status()).toBe(403)
 
         // DELETE targeting org A's entry ID -> 403 (with org B selected) or 403/422 (with org A selected).
         const deleteOrgAWithB = await apiRequestWithSelectedOrg(
@@ -354,6 +416,13 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
         })
         expect(dualGetNoCookie.status()).toBe(403)
 
+        // GET with om_selected_org=__all__ (home org A has no sales feature) -> 403.
+        const dualGetAllOrgs = await apiRequest(isolated, 'GET', `${ADJUSTMENT_KINDS_PATH}?page=1&pageSize=100`, {
+          token: dualToken,
+          headers: { Cookie: 'om_selected_org=__all__' },
+        })
+        expect(dualGetAllOrgs.status()).toBe(403)
+
         // GET with om_selected_org=orgA -> 403.
         const dualGetOrgA = await apiRequestWithSelectedOrg(isolated, 'GET', `${ADJUSTMENT_KINDS_PATH}?page=1&pageSize=100`, {
           token: dualToken,
@@ -415,7 +484,18 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
         expect(dualDeleteB.status()).toBe(200)
       })
 
-      // 3. Superadmin readback confirms org A entry is intact and untouched.
+      // 4. Legitimate multi-org non-superadmin (home org A, authorized in both org A and org B) switching orgs.
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const multiOrgBItems = await listAdjustmentKinds(isolated, multiOrgToken, orgBId)
+        expect(multiOrgBItems.some((item) => item.id === createdOrgBEntryId)).toBe(true)
+        expect(multiOrgBItems.some((item) => item.id === createdOrgAEntryId)).toBe(false)
+
+        const multiOrgAItems = await listAdjustmentKinds(isolated, multiOrgToken, orgA)
+        expect(multiOrgAItems.some((item) => item.id === createdOrgAEntryId)).toBe(true)
+        expect(multiOrgAItems.some((item) => item.id === createdOrgBEntryId)).toBe(false)
+      })
+
+      // 5. Superadmin readback confirms org A entry is intact and untouched.
       const orgAAfterItems = await listAdjustmentKinds(request, superadminToken, orgA)
       const orgAAfterEntry = orgAAfterItems.find((item) => item.id === orgAEntryId)
       expect(orgAAfterEntry).toBeTruthy()
@@ -423,6 +503,9 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
       expect(orgAAfterItems.some((item) => item.value.includes(`qa_unauth_a`))).toBe(false)
       expect(orgAAfterItems.some((item) => item.value === `qa_dual_unauth_${suffix}`)).toBe(false)
     } finally {
+      for (const entryId of cleanupOrgAEntries) {
+        await deleteAdjustmentKindIfExists(request, superadminToken, entryId, orgA)
+      }
       for (const entryId of cleanupOrgCEntries) {
         await deleteAdjustmentKindIfExists(request, superadminToken, entryId, orgC)
       }
@@ -431,9 +514,11 @@ test.describe('TC-SALES-ADJUSTMENT-KINDS-ORG-SCOPE: adjustment kinds organizatio
       }
       await deleteAdjustmentKindIfExists(request, superadminToken, orgBEntryId, orgB)
       await deleteAdjustmentKindIfExists(request, superadminToken, orgAEntryId, orgA)
+      await deleteUserIfExists(request, superadminToken, multiOrgUserId)
       await deleteUserIfExists(request, superadminToken, dualRoleUserId)
       await deleteUserIfExists(request, superadminToken, emptyDictUserId)
       await deleteUserIfExists(request, superadminToken, scopedUserId)
+      await deleteRoleIfExists(request, superadminToken, salesBothOrgsRoleId)
       await deleteRoleIfExists(request, superadminToken, unrelatedBothOrgsRoleId)
       await deleteRoleIfExists(request, superadminToken, salesOrgCRoleId)
       await deleteRoleIfExists(request, superadminToken, salesOrgBRoleId)
