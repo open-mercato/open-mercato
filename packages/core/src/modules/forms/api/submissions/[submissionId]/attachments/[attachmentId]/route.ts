@@ -15,6 +15,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import type { AttachmentService } from '../../../../../services/attachment-service'
 import type { AccessAuditLogger } from '../../../../../services/access-audit-logger'
 import { buildAttachmentDownloadResponse, mapAttachmentError } from '../../../../attachment-helpers'
+import { resolveTrustedFormsClientIp } from '../../../../runtime-helpers'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['forms.view'] },
@@ -52,7 +53,7 @@ export async function GET(
       submissionId,
       accessedBy: auth.sub,
       accessPurpose: 'export',
-      ip: req.headers.get('x-forwarded-for') ?? null,
+      ip: resolveTrustedFormsClientIp(req, { container }),
       ua: req.headers.get('user-agent') ?? null,
     })
     return buildAttachmentDownloadResponse(result)
