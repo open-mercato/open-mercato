@@ -94,7 +94,19 @@ export async function POST(req: Request) {
 
   const parsed = signupSchema.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ ok: false, error: 'Validation failed', details: parsed.error.flatten().fieldErrors }, { status: 400 })
+    const { t } = await resolveTranslations()
+    const rawErrors = parsed.error.flatten().fieldErrors
+    const translatedDetails: Record<string, string[]> = {}
+    for (const [field, messages] of Object.entries(rawErrors)) {
+      if (!messages) continue
+      translatedDetails[field] = messages.map((msg) =>
+        msg.startsWith('customer_accounts.') ? t(msg, msg) : msg,
+      )
+    }
+    return NextResponse.json(
+      { ok: false, error: t('customer_accounts.errors.validationFailed', 'Validation failed'), details: translatedDetails },
+      { status: 400 },
+    )
   }
 
   const { email, password, displayName } = parsed.data

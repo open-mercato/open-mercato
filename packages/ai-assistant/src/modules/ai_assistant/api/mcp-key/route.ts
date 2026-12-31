@@ -3,8 +3,8 @@ import { reportAiAssistantError } from '../../lib/report-ai-assistant-error'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
-import { compare } from 'bcryptjs'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { getPasswordHasher, PasswordHasherBusyError } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { getAiKeyOwnerAuth, getAiRequestContainer } from '../request-scope'
 import { createApiKey } from '@open-mercato/core/modules/api_keys/services/apiKeyService'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -62,7 +62,24 @@ export async function POST(req: NextRequest) {
     if (typeof em?.findOne === 'function') {
       const user = await em.findOne(User, { id: auth.sub, tenantId: auth.tenantId, deletedAt: null })
       if (user?.passwordHash) {
-        if (!body.password || !(await compare(body.password, user.passwordHash))) {
+        if (!body.password) {
+          const { t } = await resolveTranslations()
+          return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+        }
+        let verified = false
+        try {
+          verified = await getPasswordHasher().verify(body.password, user.passwordHash)
+        } catch (verifyErr) {
+          if (verifyErr instanceof PasswordHasherBusyError) {
+            const { t } = await resolveTranslations()
+            return NextResponse.json(
+              { error: t('ai_assistant.errors.serviceBusy', 'Authentication service is busy. Please try again shortly.') },
+              { status: 503 },
+            )
+          }
+          throw verifyErr
+        }
+        if (!verified) {
           const { t } = await resolveTranslations()
           return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
         }

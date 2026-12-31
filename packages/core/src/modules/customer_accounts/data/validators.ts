@@ -15,7 +15,7 @@ const displayNameField = z
   .min(1)
   .max(255)
   .refine((value) => !containsEncryptedPayloadShape(value), {
-    message: 'Invalid display name',
+    message: 'customer_accounts.errors.invalidDisplayName',
   })
 
 export const signupSchema = z.object({

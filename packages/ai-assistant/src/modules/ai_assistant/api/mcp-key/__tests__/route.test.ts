@@ -168,4 +168,36 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     const [, input] = createApiKeyMock.mock.calls[0]
     expect(input.expiresAt).toBeInstanceOf(Date)
   })
+
+  it('verifies Argon2id password hashes via the shared password hasher and returns 503 when the hasher is busy', async () => {
+    const passwordHasherMod = await import('@open-mercato/shared/lib/auth/passwordHasher')
+    const verifySpy = jest.spyOn(passwordHasherMod, 'getPasswordHasher')
+    const argon2Hash = '$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2g'
+    createRequestContainerMock.mockResolvedValue({
+      resolve: (name: string) =>
+        name === 'em'
+          ? { findOne: jest.fn(async () => ({ id: 'user-1', tenantId: 'tenant-1', passwordHash: argon2Hash })) }
+          : null,
+    })
+
+    verifySpy.mockReturnValue({
+      verify: jest.fn(async (pw: string, hash: string) => pw === 'Argon2Secret!' && hash === argon2Hash),
+    } as any)
+
+    const wrong = await POST(buildRequest({ name: 'Key', password: 'wrong' }) as any)
+    expect(wrong.status).toBe(403)
+
+    const ok = await POST(buildRequest({ name: 'Key', password: 'Argon2Secret!' }) as any)
+    expect(ok.status).toBe(200)
+
+    verifySpy.mockReturnValue({
+      verify: jest.fn(async () => {
+        throw new passwordHasherMod.PasswordHasherBusyError()
+      }),
+    } as any)
+    const busy = await POST(buildRequest({ name: 'Key', password: 'Argon2Secret!' }) as any)
+    expect(busy.status).toBe(503)
+
+    verifySpy.mockRestore()
+  })
 })

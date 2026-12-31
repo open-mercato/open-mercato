@@ -1,4 +1,4 @@
-import { scryptSync } from 'node:crypto'
+import { createHmac, scryptSync } from 'node:crypto'
 import { z } from 'zod'
 import type { IntegrationScope } from '@open-mercato/shared/modules/integrations/types'
 
@@ -46,7 +46,7 @@ export function computeEnvFingerprint(env: { tenantSystemId: string; apiUrl: str
 
 export function computeEnvDestinationFingerprint(env: { tenantSystemId: string; apiUrl: string }): string {
   const material = `${env.tenantSystemId}\n${env.apiUrl}`
-  return scryptSync(material, 'open-mercato:tillio:destination-fingerprint:v1', 32).toString('hex')
+  return createHmac('sha256', 'open-mercato:tillio:destination-fingerprint:v1').update(material).digest('hex')
 }
 
 export function resolveAppHost(appUrl: string): string {

@@ -1,5 +1,7 @@
+import type { EntityManager } from '@mikro-orm/postgresql'
 import type { ModuleCli } from '@open-mercato/shared/modules/registry'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { createApiKey, deleteApiKey } from './services/apiKeyService'
 import { ApiKey } from './data/entities'
 import { Organization } from '@open-mercato/core/modules/directory/data/entities'
@@ -144,8 +146,8 @@ const listApiKeys: ModuleCli = {
     const userId = args.userId || args.user || null
 
     const { resolve } = await createRequestContainer()
-    const em = resolve('em') as any
-    const where: Record<string, unknown> = { deletedAt: null }
+    const em = resolve<EntityManager>('em')
+    const where: Partial<Pick<ApiKey, 'deletedAt' | 'tenantId' | 'organizationId' | 'createdBy'>> = { deletedAt: null }
     if (tenantId) where.tenantId = tenantId
     if (organizationId) where.organizationId = organizationId
     if (userId) where.createdBy = userId
@@ -175,8 +177,8 @@ const revokeApiKey: ModuleCli = {
       return
     }
     const { resolve } = await createRequestContainer()
-    const em = resolve('em') as any
-    const rbac = resolve('rbacService') as any
+    const em = resolve<EntityManager>('em')
+    const rbac = resolve<RbacService>('rbacService')
     const deleted = await deleteApiKey(em, id, { rbac })
     if (!deleted) {
       console.error(`API key not found or already revoked: ${id}`)
@@ -203,9 +205,9 @@ const revokeAllApiKeys: ModuleCli = {
     }
 
     const { resolve } = await createRequestContainer()
-    const em = resolve('em') as any
-    const rbac = resolve('rbacService') as any
-    const where: Record<string, unknown> = { deletedAt: null }
+    const em = resolve<EntityManager>('em')
+    const rbac = resolve<RbacService>('rbacService')
+    const where: Partial<Pick<ApiKey, 'deletedAt' | 'tenantId' | 'organizationId' | 'createdBy'>> = { deletedAt: null }
     if (tenantId) where.tenantId = tenantId
     if (organizationId) where.organizationId = organizationId
     if (userId) where.createdBy = userId
@@ -213,7 +215,7 @@ const revokeAllApiKeys: ModuleCli = {
     const records = await em.find(ApiKey, where)
     let revokedCount = 0
     for (const record of records) {
-      const deleted = await deleteApiKey(em, String(record.id), { rbac })
+      const deleted = await deleteApiKey(em, record.id, { rbac })
       if (deleted) revokedCount += 1
     }
     console.log(`Revoked ${revokedCount} API key(s).`)

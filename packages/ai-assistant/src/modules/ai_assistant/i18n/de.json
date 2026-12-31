@@ -352,6 +352,7 @@
   "ai_assistant.errors.providerNotAllowed": "Dieser Anbieter ist nicht zulässig.",
   "ai_assistant.errors.runtimeBaseurlNotAllowlisted": "Die Laufzeit-Basis-URL ist für den ausgewählten Anbieter nicht zulässig.",
   "ai_assistant.errors.savedBaseUrlNotAllowed": "Der gespeicherte KI-Endpunkt ist nicht mehr zugelassen. Wenden Sie sich an Ihre Administration, um die KI-Einstellungen zu aktualisieren.",
+  "ai_assistant.errors.serviceBusy": "Der Authentifizierungsdienst ist ausgelastet. Bitte versuchen Sie es in Kürze erneut.",
   "ai_assistant.errors.structuredOutputInvalid": "Das Modell hat keine Antwort geliefert, die dem Ausgabeschema des Agenten entspricht.",
   "ai_assistant.errors.toolFeaturesDenied": "Ihnen fehlt eine der vom Tool benötigten Berechtigungen: {features}",
   "ai_assistant.launcher.composerPlaceholder": "Fragen Sie mich etwas…",

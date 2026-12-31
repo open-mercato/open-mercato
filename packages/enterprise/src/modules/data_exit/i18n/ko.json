@@ -195,6 +195,7 @@
   "data_exit.errors.api_key_approval_forbidden": "API 키로는 삭제 요청을 승인하거나 거절할 수 없습니다. 두 번째 관리자로 로그인하세요.",
   "data_exit.errors.approval_expired": "이 삭제 요청의 72시간 승인 기간이 만료되었습니다.",
   "data_exit.errors.approval_requester_unknown": "이 삭제 요청에는 기록된 요청자가 없어 승인할 수 없습니다. 거절하거나 취소한 뒤 새 요청을 제출하세요.",
+  "data_exit.errors.archive_password_required": "복호화된 일반 내보내기에는 아카이브 비밀번호가 필요합니다.",
   "data_exit.errors.blocked": "이 삭제 요청은 보존 규칙 또는 보호된 레코드에 의해 차단되었습니다.",
   "data_exit.errors.certificate_expired": "삭제 인증서가 만료되어 본문이 제거되었습니다.",
   "data_exit.errors.certificate_incomplete": "삭제 인증서는 실행이 완료된 후에만 사용할 수 있습니다.",

@@ -352,6 +352,7 @@
   "ai_assistant.errors.providerNotAllowed": "El proveedor no está permitido.",
   "ai_assistant.errors.runtimeBaseurlNotAllowlisted": "La URL base de ejecución no está permitida para el proveedor seleccionado.",
   "ai_assistant.errors.savedBaseUrlNotAllowed": "El punto de conexión de IA guardado ya no está permitido. Ponte en contacto con tu administrador para actualizar la configuración de IA.",
+  "ai_assistant.errors.serviceBusy": "El servicio de autenticación está ocupado. Inténtalo de nuevo en breve.",
   "ai_assistant.errors.structuredOutputInvalid": "El modelo no devolvió una respuesta que coincida con el esquema de salida del agente.",
   "ai_assistant.errors.toolFeaturesDenied": "Te falta uno de los permisos que requiere la herramienta: {features}",
   "ai_assistant.launcher.composerPlaceholder": "Pregunte lo que necesite…",

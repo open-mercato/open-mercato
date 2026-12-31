@@ -12,6 +12,10 @@ import { Migration20261226160500_business_rules_active_organization_ids as Activ
 import { Migration20261226164500_business_rules_log_encryption as LogMaps } from '../modules/business_rules/migrations/Migration20261226164500_business_rules_log_encryption'
 import { Migration20261226050000_ai_assistant_execution_result_encryption as ActionMaps } from '@open-mercato/ai-assistant/modules/ai_assistant/migrations/Migration20261226050000_ai_assistant_execution_result_encryption'
 import { Migration20261226164600_webhooks_delivery_encryption as WebhookMaps } from '@open-mercato/webhooks/modules/webhooks/migrations/Migration20261226164600_webhooks_delivery_encryption'
+import { Migration20261231120000_backfill_declared_encryption_maps as DeclaredBackfillMaps } from '../modules/entities/migrations/Migration20261231120000_backfill_declared_encryption_maps'
+import { buildEncryptionAad, decryptWithAesGcm, generateDek, isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
+import { registerModules } from '@open-mercato/shared/lib/modules/registry'
+import encryptLegacySecretsAndReindex from '../modules/entities/upgrades/0.12.0-encrypt-legacy-secrets-and-reindex'
 
 const describePostgres = process.env.OM_PG_INTEGRATION === '1' ? describe : describe.skip
 type MigrationClass = { prototype: Migration }
@@ -168,5 +172,184 @@ describePostgres('rule identifiers and encryption map upgrades against PostgreSQ
     const edited = await rows()
     await migrate(migration, 'down')
     expect(await rows()).toEqual(edited)
+  })
+
+  it('backfills all declared encryption maps idempotently across tenant/org policies, preserves custom/disabled/deleted rows, stays safe on down(), and encrypts legacy plaintext secrets via upgrade action', async () => {
+    await migrate(CreateMaps)
+    await migrate(UniqueMaps)
+    const tenant = randomUUID()
+    const org = randomUUID()
+
+    // Seed a mix of existing active tenant-wide & org-scoped maps, custom fields, disabled, and soft-deleted policies.
+    const sentinelTenantId = (await client.query<{ id: string }>(
+      `insert into encryption_maps (tenant_id, organization_id, entity_id, fields_json, is_active, created_at, updated_at)
+       values ($1, null, 'other:existing', $2, true, now(), now()) returning id`,
+      [tenant, JSON.stringify([{ field: 'custom_sentinel' }])],
+    )).rows[0].id
+    const activeOrgId = (await client.query<{ id: string }>(
+      `insert into encryption_maps (tenant_id, organization_id, entity_id, fields_json, is_active, created_at, updated_at)
+       values ($1, $2, 'webhooks:webhook_entity', $3, true, now(), now()) returning id`,
+      [tenant, org, JSON.stringify([{ field: 'custom_field', hashField: 'custom_hash' }, { field: 'secret', hashField: 'secret_hash' }])],
+    )).rows[0].id
+    const disabledId = (await client.query<{ id: string }>(
+      `insert into encryption_maps (tenant_id, organization_id, entity_id, fields_json, is_active, created_at, updated_at)
+       values ($1, null, 'integrations:integration_log', $2, false, now(), now()) returning id`,
+      [tenant, JSON.stringify([{ field: 'custom_disabled_field' }])],
+    )).rows[0].id
+    const deletedId = (await client.query<{ id: string }>(
+      `insert into encryption_maps (tenant_id, organization_id, entity_id, fields_json, is_active, deleted_at, created_at, updated_at)
+       values ($1, $2, 'sso:sso_config', $3, true, now(), now(), now()) returning id`,
+      [tenant, org, JSON.stringify([{ field: 'deleted_custom_field' }])],
+    )).rows[0].id
+
+    // Apply migration twice to prove strict idempotency.
+    await migrate(DeclaredBackfillMaps)
+    const afterFirst = (await client.query('select * from encryption_maps order by id')).rows
+    await migrate(DeclaredBackfillMaps)
+    const afterSecond = (await client.query('select * from encryption_maps order by id')).rows
+    expect(afterSecond).toEqual(afterFirst)
+
+    // Verify sentinel row untouched and active org map kept custom fields & hashField while merging declared fields.
+    const sentinelRow = afterFirst.find((row) => row.id === sentinelTenantId)
+    expect(sentinelRow?.fields_json).toEqual([{ field: 'custom_sentinel' }])
+    const activeOrgRow = afterFirst.find((row) => row.id === activeOrgId)
+    expect(activeOrgRow?.fields_json).toEqual(expect.arrayContaining([
+      { field: 'custom_field', hashField: 'custom_hash' },
+      { field: 'secret', hashField: 'secret_hash' },
+      { field: 'url' },
+      { field: 'strategy_config' },
+    ]))
+    // Verify newly backfilled tenant maps exist for newly hardened entities.
+    const backfilledEntityIds = new Set(
+      afterFirst.filter((row) => row.tenant_id === tenant && row.organization_id === null && row.deleted_at === null).map((row) => row.entity_id),
+    )
+    expect(backfilledEntityIds.has('webhooks:webhook_ingestion_entity')).toBe(true)
+    expect(backfilledEntityIds.has('workflows:workflow_instance')).toBe(true)
+    expect(backfilledEntityIds.has('inbox_ops:inbox_proposal_action')).toBe(true)
+    // Verify disabled row stayed disabled while preserving its custom field, and soft-deleted row was not resurrected.
+    const disabledRow = afterFirst.find((row) => row.id === disabledId)
+    expect(disabledRow?.is_active).toBe(false)
+    expect(disabledRow?.fields_json).toEqual(expect.arrayContaining([{ field: 'custom_disabled_field' }]))
+    const deletedRow = afterFirst.find((row) => row.id === deletedId)
+    expect(deletedRow?.deleted_at).not.toBeNull()
+    expect(deletedRow?.fields_json).toEqual([{ field: 'deleted_custom_field' }])
+
+    // Verify down() is a non-destructive no-op retaining all rows.
+    await migrate(DeclaredBackfillMaps, 'down')
+    const afterDown = (await client.query('select * from encryption_maps order by id')).rows
+    expect(afterDown).toEqual(afterFirst)
+
+    // Verify persisted legacy-secret upgrade action encrypts plaintext rows in PostgreSQL and decrypts cleanly.
+    const prevEnc = process.env.TENANT_DATA_ENCRYPTION
+    process.env.TENANT_DATA_ENCRYPTION = 'true'
+    try {
+      await client.query(`
+        create table if not exists inbox_settings (
+          id uuid primary key,
+          tenant_id uuid not null,
+          organization_id uuid not null,
+          webhook_secret text
+        )
+      `)
+      await client.query(`
+        create table if not exists entity_indexes (
+          id uuid primary key default gen_random_uuid(),
+          entity_type text not null,
+          entity_id uuid not null,
+          tenant_id uuid not null,
+          organization_id uuid,
+          doc jsonb not null,
+          deleted_at timestamptz
+        )
+      `)
+      await client.query(`
+        create table if not exists search_tokens (
+          id uuid primary key default gen_random_uuid(),
+          entity_type text not null,
+          entity_id uuid not null,
+          tenant_id uuid not null,
+          organization_id uuid,
+          token text not null
+        )
+      `)
+      const rowId = randomUUID()
+      const plaintextSecret = 'whsec_legacy_pg_plaintext_secret_98765'
+      await client.query(
+        'insert into inbox_settings (id, tenant_id, organization_id, webhook_secret) values ($1, $2, $3, $4)',
+        [rowId, tenant, org, plaintextSecret],
+      )
+      await client.query(
+        `insert into entity_indexes (entity_type, entity_id, tenant_id, organization_id, doc) values ('webhooks:webhook_entity', $1, $2, $3, '{"secret":"leak"}'::jsonb)`,
+        [rowId, tenant, org],
+      )
+      await client.query(
+        `insert into search_tokens (entity_type, entity_id, tenant_id, organization_id, token) values ('webhooks:webhook_entity', $1, $2, $3, 'leak')`,
+        [rowId, tenant, org],
+      )
+
+      const dekKey = generateDek()
+      const pgEm = {
+        getConnection: () => ({
+          execute: async (sql: string, params: unknown[] = []) => {
+            let idx = 0
+            const pgSql = sql.replace(/\?/g, () => `$${++idx}`)
+            const res = await client.query(pgSql, params)
+            return res.rows
+          },
+        }),
+      }
+      const fakeEncryptionService = {
+        isEnabled: () => true,
+        encryptEntityPayload: async (entityId: string, payload: Record<string, unknown>, tenantId: string) => {
+          const { encryptWithAesGcm } = await import('@open-mercato/shared/lib/encryption/aes')
+          const out: Record<string, unknown> = { ...payload }
+          for (const [k, v] of Object.entries(payload)) {
+            if (typeof v === 'string' && v.length > 0 && !isEncryptedPayloadShape(v)) {
+              const aad = buildEncryptionAad({ keyId: tenantId, entityId, field: k })
+              out[k] = encryptWithAesGcm(v, dekKey, { aad }).value
+            }
+          }
+          return out
+        },
+      }
+      const fakeContainer = {
+        hasRegistration: (key: string) => key === 'tenantEncryptionService',
+        resolve: (key: string) => (key === 'tenantEncryptionService' ? fakeEncryptionService : undefined),
+      }
+
+      registerModules([])
+      const result = await encryptLegacySecretsAndReindex.run({
+        em: pgEm as never,
+        container: fakeContainer as never,
+        tenantId: tenant,
+        organizationId: org,
+        version: '0.12.0',
+        logger: { info: () => {}, warn: () => {}, error: () => {} },
+      } as never)
+      expect(result?.counts?.encryptedRows ?? 1).toBeGreaterThanOrEqual(1)
+
+      const persisted = (await client.query<{ webhook_secret: string }>(
+        'select webhook_secret from inbox_settings where id = $1',
+        [rowId],
+      )).rows[0].webhook_secret
+      expect(persisted).not.toContain(plaintextSecret)
+      expect(isEncryptedPayloadShape(persisted)).toBe(true)
+      const aad = buildEncryptionAad({ keyId: tenant, entityId: 'inbox_ops:inbox_settings', field: 'webhook_secret' })
+      expect(decryptWithAesGcm(persisted, dekKey, { aad })).toBe(plaintextSecret)
+
+      const remainingIdx = (await client.query(
+        `select count(*)::int as c from entity_indexes where entity_type = 'webhooks:webhook_entity' and tenant_id = $1`,
+        [tenant],
+      )).rows[0].c
+      const remainingTokens = (await client.query(
+        `select count(*)::int as c from search_tokens where entity_type = 'webhooks:webhook_entity' and tenant_id = $1`,
+        [tenant],
+      )).rows[0].c
+      expect(remainingIdx).toBe(0)
+      expect(remainingTokens).toBe(0)
+    } finally {
+      if (prevEnc === undefined) delete process.env.TENANT_DATA_ENCRYPTION
+      else process.env.TENANT_DATA_ENCRYPTION = prevEnc
+    }
   })
 })

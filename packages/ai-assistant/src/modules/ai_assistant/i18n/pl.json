@@ -352,6 +352,7 @@
   "ai_assistant.errors.providerNotAllowed": "Ten dostawca jest niedozwolony.",
   "ai_assistant.errors.runtimeBaseurlNotAllowlisted": "Bazowy adres URL środowiska wykonawczego jest niedozwolony dla wybranego dostawcy.",
   "ai_assistant.errors.savedBaseUrlNotAllowed": "Zapisany punkt końcowy AI nie jest już dozwolony. Skontaktuj się z administratorem, aby zaktualizować ustawienia AI.",
+  "ai_assistant.errors.serviceBusy": "Usługa uwierzytelniania jest zajęta. Spróbuj ponownie za chwilę.",
   "ai_assistant.errors.structuredOutputInvalid": "Model nie zwrócił odpowiedzi zgodnej ze schematem wyjściowym agenta.",
   "ai_assistant.errors.toolFeaturesDenied": "Brakuje Ci jednego z uprawnień wymaganych przez narzędzie: {features}",
   "ai_assistant.launcher.composerPlaceholder": "Zapytaj o cokolwiek…",

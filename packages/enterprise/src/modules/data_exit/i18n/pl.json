@@ -195,6 +195,7 @@
   "data_exit.errors.api_key_approval_forbidden": "Klucze API nie mogą zatwierdzać ani odrzucać wniosków o usunięcie. Zaloguj się jako drugi administrator.",
   "data_exit.errors.approval_expired": "72-godzinne okno zatwierdzania dla tego wniosku o usunięcie wygasło.",
   "data_exit.errors.approval_requester_unknown": "Ten wniosek o usunięcie nie ma zapisanego wnioskodawcy i nie może zostać zatwierdzony. Odrzuć go lub anuluj i złóż nowy wniosek.",
+  "data_exit.errors.archive_password_required": "Hasło archiwum jest wymagane dla zwykłych (odszyfrowanych) eksportów.",
   "data_exit.errors.blocked": "Ten wniosek o usunięcie jest zablokowany przez reguły retencji lub chronione rekordy.",
   "data_exit.errors.certificate_expired": "Certyfikat usunięcia wygasł, a jego zawartość została usunięta.",
   "data_exit.errors.certificate_incomplete": "Certyfikat usunięcia jest dostępny dopiero po zakończeniu zadania.",

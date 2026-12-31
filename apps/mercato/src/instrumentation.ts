@@ -10,8 +10,10 @@ export async function register(): Promise<void> {
     process.env.NEXT_RUNTIME === 'nodejs'
     && process.env.NEXT_PHASE !== 'phase-production-build'
   ) {
+    const { preloadSecretEnvFiles } = await import('@open-mercato/shared/lib/env/secretEnv')
     const { assertJwtSecretPolicy } = await import('@open-mercato/shared/lib/auth/jwt')
     try {
+      await preloadSecretEnvFiles()
       assertJwtSecretPolicy()
       const { assertEncryptionKeyPolicy } = await import('@open-mercato/shared/lib/encryption/keyPolicy')
       assertEncryptionKeyPolicy()
