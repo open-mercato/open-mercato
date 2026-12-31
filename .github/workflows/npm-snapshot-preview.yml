@@ -327,15 +327,18 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/npm-retry-on-quarantine.sh" \
             npx "create-mercato-app@${{ needs.snapshot.outputs.snapshot_version }}" /tmp/standalone-app --skip-agentic-setup --registry https://registry.npmjs.org
 
-      - name: Generate test secrets
+      - name: Generate test encryption key
         run: |
           encryption_key=$(openssl rand -hex 32)
+          echo "::add-mask::$encryption_key"
+          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
+
+      - name: Generate test auth secrets
+        run: |
           jwt_secret=$(openssl rand -hex 32)
           auth_secret=$(openssl rand -hex 32)
-          echo "::add-mask::$encryption_key"
           echo "::add-mask::$jwt_secret"
           echo "::add-mask::$auth_secret"
-          printf 'TENANT_DATA_ENCRYPTION_FALLBACK_KEY=%s\n' "$encryption_key" >> "$GITHUB_ENV"
           printf 'JWT_SECRET=%s\n' "$jwt_secret" >> "$GITHUB_ENV"
           printf 'AUTH_SECRET=%s\n' "$auth_secret" >> "$GITHUB_ENV"
 
