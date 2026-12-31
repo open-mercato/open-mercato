@@ -1167,6 +1167,13 @@
   "workflows.instances.detail.type": "Instanztyp",
   "workflows.instances.duration": "Dauer",
   "workflows.instances.elapsed": "Vergangen",
+<<<<<<< HEAD
+=======
+  "workflows.instances.errors.alreadyResumed": "Dieser Lauf wurde bereits durch eine andere Anfrage fortgesetzt.",
+  "workflows.instances.errors.compensatedNotAdvanceable": "Dieser Lauf wurde kompensiert und kann nicht fortgesetzt werden.",
+  "workflows.instances.errors.statusChanged": "Diese Workflow-Instanz befindet sich nicht mehr in einem wiederholbaren Zustand, da sie bereits durch eine andere Anfrage aktualisiert wurde.",
+  "workflows.instances.errors.stepNotManuallyAdvanceable": "Dieser Workflow-Schritt kann nicht manuell fortgesetzt werden.",
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
   "workflows.instances.fields.cancelledAt": "Abgebrochen am",
   "workflows.instances.fields.completedAt": "Abgeschlossen am",
   "workflows.instances.fields.correlationKey": "Korrelationsschlüssel",

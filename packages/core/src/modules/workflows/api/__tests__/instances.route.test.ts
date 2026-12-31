@@ -83,6 +83,11 @@ describe('Workflow Instances API', () => {
       persist: jest.fn(function persist(this: any) { return this }),
       flush: jest.fn(),
       refresh: jest.fn(),
+<<<<<<< HEAD
+=======
+      nativeUpdate: jest.fn(async () => 1),
+      transactional: jest.fn(async (work: (trx: unknown) => Promise<unknown>) => work(mockEm)),
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
     }
 
     mockContainer = {
@@ -1132,8 +1137,173 @@ describe('Workflow Instances API', () => {
       expect(mockInstance.status).toBe('FAILED')
       expect(mockInstance.errorMessage).toBe(originalError)
       expect(mockInstance.errorDetails).toBe(originalDetails)
-      expect(mockEm.flush).toHaveBeenCalledTimes(2)
+      expect(mockEm.flush).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenLastCalledWith(
+        WorkflowInstance,
+        expect.objectContaining({
+          id: testInstanceId,
+          tenantId: testTenantId,
+          organizationId: testOrgId,
+          status: 'RUNNING',
+          deletedAt: null,
+          retryCount: 2,
+        }),
+        expect.objectContaining({
+          status: 'FAILED',
+          errorMessage: originalError,
+          errorDetails: originalDetails,
+        }),
+      )
     })
+
+    test('surfaces original executionError even if the fallback revert write fails (#13993)', async () => {
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Original error',
+        errorDetails: { step: 'payment' },
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('db connection dropped'))
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('Definition disabled', 'DEFINITION_DISABLED'),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+      const data = await response.json()
+
+      expect(response.status).toBe(400)
+      expect(data.error).toBe('Definition disabled')
+    })
+
+    test('does not resurrect a concurrently CANCELLED run when execution throws (#13993)', async () => {
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Original error',
+        errorDetails: { step: 'payment' },
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockResolvedValue(mockInstance)
+      // 1st nativeUpdate claims FAILED -> RUNNING; 2nd (revert) matches 0 rows because run was CANCELLED.
+      mockEm.nativeUpdate.mockResolvedValueOnce(1).mockResolvedValueOnce(0)
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockRejectedValue(
+        new workflowExecutor.WorkflowExecutionError('Cannot execute cancelled workflow', 'WORKFLOW_CANCELLED'),
+      )
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+
+      expect(response.status).toBe(400)
+      expect(mockInstance.status).toBe('RUNNING')
+      expect(mockEm.flush).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(2)
+    })
+<<<<<<< HEAD
+=======
+
+    test('409s with the holder while a newer run holds the business key open', async () => {
+      const holderId = '660e8400-e29b-41d4-a716-446655440099'
+      const mockInstance = {
+        id: testInstanceId,
+        status: 'FAILED',
+        businessKey: 'order:42',
+        workflowId: 'wf-1',
+        retryCount: 1,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+      }
+      mockEm.findOne.mockResolvedValueOnce(mockInstance).mockResolvedValueOnce({ id: holderId })
+
+      const request = new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, {
+        method: 'POST',
+      })
+      const response = await retryInstance(request, { params: Promise.resolve({ id: testInstanceId }) })
+      const data = await response.json()
+
+      expect(response.status).toBe(409)
+      expect(data.code).toBe('WORKFLOW_BUSINESS_KEY_HELD')
+      expect(data.holderInstanceId).toBe(holderId)
+      expect(mockInstance.status).toBe('FAILED')
+      expect(mockInstance.retryCount).toBe(1)
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(workflowExecutor.executeWorkflow).not.toHaveBeenCalled()
+    })
+
+    test('returns 409 WORKFLOW_INSTANCE_STATUS_CHANGED when a parallel retry already claimed the FAILED run (#13993)', async () => {
+      const row = {
+        id: testInstanceId,
+        status: 'FAILED',
+        retryCount: 0,
+        waitVersion: 1,
+        deletedAt: null,
+        tenantId: testTenantId,
+        organizationId: testOrgId,
+        errorMessage: 'Transient error',
+        errorDetails: null,
+        updatedAt: new Date(),
+      }
+      mockEm.findOne.mockImplementation(async () => ({ ...row }))
+      mockEm.nativeUpdate.mockImplementation(
+        async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+          const matches = Object.entries(where).every(([key, value]) => (row as Record<string, unknown>)[key] === value)
+          if (!matches) return 0
+          row.status = String(data.status)
+          row.waitVersion += 1
+          return 1
+        },
+      )
+      ;(workflowExecutor.executeWorkflow as jest.Mock).mockResolvedValue({
+        status: 'COMPLETED',
+        currentStep: 'end',
+        context: {},
+        events: [],
+        executionTime: 1,
+      })
+
+      const responses = await Promise.all([
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+        retryInstance(
+          new NextRequest(`http://localhost/api/workflows/instances/${testInstanceId}/retry`, { method: 'POST' }),
+          { params: Promise.resolve({ id: testInstanceId }) },
+        ),
+      ])
+
+      const statuses = responses.map((res) => res.status).sort()
+      expect(statuses).toEqual([200, 409, 409])
+      expect(workflowExecutor.executeWorkflow).toHaveBeenCalledTimes(1)
+
+      const rejected = responses.filter((res) => res.status === 409)
+      for (const res of rejected) {
+        const body = await res.json()
+        expect(body.code).toBe('WORKFLOW_INSTANCE_STATUS_CHANGED')
+        expect(body.error).toBeTruthy()
+      }
+    })
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
   })
 
   // ============================================================================

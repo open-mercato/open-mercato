@@ -103,6 +103,8 @@ beforeEach(() => {
     metadata: { attention: { reason: 'ERROR_DIRECTIVE' }, labels: { k: 'v' } },
     pendingTransition: { transitionId: 't_1' },
     retryCount: 0,
+    waitVersion: 1,
+    deletedAt: null,
     errorMessage: 'gateway down',
     errorDetails: { stack: 'x' },
     updatedAt: new Date(0),
@@ -284,4 +286,157 @@ describe('POST /api/workflows/instances/[id]/rerun-step', () => {
       })
     )
   })
+<<<<<<< HEAD
+=======
+
+  test('a replayed step that succeeds never applies the failure contract', async () => {
+    await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+    expect(handleExecutedStepFailure).not.toHaveBeenCalled()
+  })
+
+  test('a replayed step that fails again goes through the failure contract instead of being skipped', async () => {
+    const details = { stepId: 'charge', i18n: { key: 'workflows.some.key', params: {} } }
+    executeStep.mockResolvedValueOnce({
+      status: 'FAILED',
+      error: 'still broken',
+      details,
+      errorCode: 'invoke_agent_trigger_grant_required',
+    })
+    handleExecutedStepFailure.mockResolvedValueOnce({ continueExecution: false })
+
+    const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+
+    expect(response.status).toBe(200)
+    expect(handleExecutedStepFailure).toHaveBeenCalledWith(
+      mockEm,
+      expect.anything(),
+      instance,
+      expect.objectContaining({
+        failedStepId: 'charge',
+        error: 'still broken',
+        details,
+        errorCode: 'invoke_agent_trigger_grant_required',
+        userId,
+        source: 'rerunStep',
+      })
+    )
+    expect(executeWorkflow).not.toHaveBeenCalled()
+    expect((await response.json()).data.execution).toBeNull()
+  })
+
+  test('an authored recovery of the replayed step drives the run onward', async () => {
+    executeStep.mockResolvedValueOnce({ status: 'FAILED', error: 'still broken' })
+    handleExecutedStepFailure.mockResolvedValueOnce({ continueExecution: true })
+
+    await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+
+    expect(executeWorkflow).toHaveBeenCalled()
+  })
+
+  describe('resuming a PAUSED run (#7186)', () => {
+    let busEmit: jest.Mock
+    let row: Record<string, unknown>
+
+    const resumedCalls = () => busEmit.mock.calls.filter((call) => call[0] === 'workflows.instance.resumed')
+
+    beforeEach(() => {
+      busEmit = jest.fn(async () => {})
+      setGlobalEventBus({ emit: busEmit as never })
+      row = { ...instance, status: 'PAUSED', waitVersion: 2 }
+      mockEm.findOne.mockImplementation(async () => ({ ...row, metadata: { ...(row.metadata as object) } }))
+      mockEm.nativeUpdate.mockImplementation(async (_entity: unknown, where: Record<string, unknown>, data: Record<string, unknown>) => {
+        const matches = Object.entries(where).every(([key, value]) => row[key] === value)
+        if (!matches) return 0
+        row = { ...row, status: data.status, waitVersion: (row.waitVersion as number) + 1 }
+        return 1
+      })
+      mockEm.transactional.mockImplementation(async (work: (trx: unknown) => Promise<unknown>) => {
+        const previous = row
+        try {
+          return await work(mockEm)
+        } catch (error) {
+          row = previous
+          throw error
+        }
+      })
+    })
+
+    afterAll(() => {
+      setGlobalEventBus({ emit: async () => {} })
+    })
+
+    test('overlapping reruns: only the winning resume write replays and publishes resumed', async () => {
+      const responses = await Promise.all([
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+      ])
+
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+      expect(resumedCalls()).toHaveLength(1)
+      expect(executeStep).toHaveBeenCalledTimes(1)
+      expect(logWorkflowEvent).toHaveBeenCalledTimes(1)
+    })
+
+    test('a failed rerun write rolls back the claim and publishes nothing', async () => {
+      mockEm.flush.mockRejectedValueOnce(new Error('write failed'))
+
+      const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+
+      expect(response.status).toBe(500)
+      expect(row.status).toBe('PAUSED')
+      expect(resumedCalls()).toHaveLength(0)
+      expect(executeStep).not.toHaveBeenCalled()
+    })
+
+    test('a rerun that loses the claim writes nothing and answers a translated 409 with the stable code', async () => {
+      mockEm.nativeUpdate.mockResolvedValue(0)
+
+      const response = await rerunStep(makeRequest({ stepId: 'charge', contextPatch: { amount: 5 } }), routeContext)
+
+      expect(response.status).toBe(409)
+      await expect(response.json()).resolves.toEqual({
+        error: 'This run was already resumed by another request.',
+        code: 'WORKFLOW_NOT_PAUSED',
+      })
+      expect(mockEm.flush).not.toHaveBeenCalled()
+      expect(mockEm.transactional).toHaveBeenCalledTimes(1)
+      expect(logWorkflowEvent).not.toHaveBeenCalled()
+      expect(executeStep).not.toHaveBeenCalled()
+    })
+
+    test('a FAILED run claims the reopen atomically without publishing resumed (#7186, #13993)', async () => {
+      row = { ...row, status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }
+
+      const response = await rerunStep(makeRequest({ stepId: 'charge' }), routeContext)
+
+      expect(response.status).toBe(200)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledTimes(1)
+      expect(mockEm.nativeUpdate).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }),
+        expect.objectContaining({ status: 'RUNNING' }),
+      )
+      expect(resumedCalls()).toHaveLength(0)
+    })
+
+    test('overlapping reruns of a FAILED run: only the winning claim audits and replays (#13993)', async () => {
+      row = { ...row, status: 'FAILED', retryCount: 0, waitVersion: 2, deletedAt: null }
+
+      const responses = await Promise.all([
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+        rerunStep(makeRequest({ stepId: 'charge' }), routeContext),
+      ])
+
+      expect(responses.map((response) => response.status).sort()).toEqual([200, 409])
+      expect(resumedCalls()).toHaveLength(0)
+      expect(executeStep).toHaveBeenCalledTimes(1)
+      expect(logWorkflowEvent).toHaveBeenCalledTimes(1)
+
+      const rejected = responses.find((response) => response.status === 409)!
+      await expect(rejected.json()).resolves.toMatchObject({
+        code: 'WORKFLOW_INSTANCE_STATUS_CHANGED',
+      })
+    })
+  })
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
 })

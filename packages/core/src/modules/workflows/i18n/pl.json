@@ -1167,6 +1167,13 @@
   "workflows.instances.detail.type": "Typ instancji",
   "workflows.instances.duration": "Czas Trwania",
   "workflows.instances.elapsed": "Czas trwania",
+<<<<<<< HEAD
+=======
+  "workflows.instances.errors.alreadyResumed": "To uruchomienie zostało już wznowione przez inne żądanie.",
+  "workflows.instances.errors.compensatedNotAdvanceable": "To uruchomienie zostało skompensowane i nie można go kontynuować.",
+  "workflows.instances.errors.statusChanged": "Ta instancja przepływu pracy nie znajduje się już w stanie pozwalającym na ponowienie, ponieważ inne żądanie już ją zaktualizowało.",
+  "workflows.instances.errors.stepNotManuallyAdvanceable": "Tego kroku procesu nie można wykonać ręcznie.",
+>>>>>>> caa6b1a5dc (fix(workflows): prevent parallel retries from reopening a run twice (#13993) (#14519))
   "workflows.instances.fields.cancelledAt": "Anulowano",
   "workflows.instances.fields.completedAt": "Ukończono",
   "workflows.instances.fields.correlationKey": "Klucz Korelacji",
