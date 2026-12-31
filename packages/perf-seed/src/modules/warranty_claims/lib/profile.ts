@@ -4,7 +4,7 @@ import type {
   WarrantyClaimPriority,
   WarrantyClaimStatus,
   WarrantyClaimType,
-} from '../../data/validators'
+} from '@open-mercato/core/modules/warranty_claims/data/validators'
 import type {
   ProductSeedSpec,
   TroubleshootingGuideSeedSpec,

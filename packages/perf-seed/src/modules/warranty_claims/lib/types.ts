@@ -14,7 +14,7 @@ import type {
   SqlValue,
   TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
-import type { WarrantyClaimType } from '../../data/validators'
+import type { WarrantyClaimType } from '@open-mercato/core/modules/warranty_claims/data/validators'
 
 export type {
   BatchRange,

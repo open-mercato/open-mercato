@@ -13,15 +13,15 @@ import {
   type WarrantyClaimConditionGrade,
   type WarrantyClaimLineStatus,
   type WarrantyClaimType,
-} from '../../../data/validators'
+} from '@open-mercato/core/modules/warranty_claims/data/validators'
 import {
   assertDispositionAllowedForType,
   claimTypeAllowsLineFinancialAdjustments,
-} from '../../claimTypeConfig'
-import { assertDispositionAllowedForGrade } from '../../grading'
-import { canResolveWithLineStatuses, computeHeaderRollups } from '../../stateMachine'
-import { parseGuideSteps } from '../../troubleshooting'
-import { findVendorRecoveryMatches } from '../../vendorPolicyRecovery'
+} from '@open-mercato/core/modules/warranty_claims/lib/claimTypeConfig'
+import { assertDispositionAllowedForGrade } from '@open-mercato/core/modules/warranty_claims/lib/grading'
+import { canResolveWithLineStatuses, computeHeaderRollups } from '@open-mercato/core/modules/warranty_claims/lib/stateMachine'
+import { parseGuideSteps } from '@open-mercato/core/modules/warranty_claims/lib/troubleshooting'
+import { findVendorRecoveryMatches } from '@open-mercato/core/modules/warranty_claims/lib/vendorPolicyRecovery'
 import {
   buildClaimBatch,
   buildReferenceBatch,

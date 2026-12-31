@@ -13,7 +13,7 @@ import {
 } from '@open-mercato/shared/lib/perfSeed'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runPerfSeed, type PerfSeedDeps } from '../run'
-import warrantyClaimsCliCommands from '../../../cli'
+import warrantyClaimsCliCommands from '../../command'
 import { LinkedUpstreamUsageError, loadLinkedUpstreamData } from '../links'
 import { ensurePerfSetup, validatePerfSeedScope } from '../setup'
 import { emptyManifestCounts } from '../types'
@@ -182,8 +182,8 @@ describe('warranty_claims perfSeed run orchestration', () => {
     expect(out.some((line) => line.includes('claims:'))).toBe(true)
   })
 
-  it('registers seed-perf in cli.ts with tenant-or-maintenance access and sets process.exitCode', async () => {
-    const command = warrantyClaimsCliCommands.find((entry) => entry.command === 'seed-perf')
+  it('exposes the warranty_claims seeder command with tenant-or-maintenance access', async () => {
+    const command = warrantyClaimsCliCommands
     expect(command).toBeDefined()
     expect(command?.databaseAccess).toBe('tenant-or-maintenance')
 

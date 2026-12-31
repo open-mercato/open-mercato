@@ -22,8 +22,8 @@ import {
   WarrantyClaimRegistration,
   WarrantyTroubleshootingGuide,
   WarrantyVendorPolicy,
-} from '../../data/entities'
-import { CLAIM_TYPES } from '../../data/validators'
+} from '@open-mercato/core/modules/warranty_claims/data/entities'
+import { CLAIM_TYPES } from '@open-mercato/core/modules/warranty_claims/data/validators'
 import {
   buildClaimBatch,
   buildReferenceBatch,

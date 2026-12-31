@@ -21,7 +21,7 @@ import {
   type SeedScope,
   type SqlRow,
 } from '@open-mercato/shared/lib/perfSeed'
-import { CLAIM_NUMBER_PREFIXES } from '../../data/constants'
+import { CLAIM_NUMBER_PREFIXES } from '@open-mercato/core/modules/warranty_claims/data/constants'
 import type {
   WarrantyClaimChannel,
   WarrantyClaimConditionGrade,
@@ -33,9 +33,9 @@ import type {
   WarrantyClaimStatus,
   WarrantyClaimType,
   WarrantyClaimWarrantyStatus,
-} from '../../data/validators'
-import { CLAIM_TYPE_UI_CONFIG, claimTypeAllowsLineFinancialAdjustments } from '../claimTypeConfig'
-import { computeWarrantySnapshot } from '../coverage'
+} from '@open-mercato/core/modules/warranty_claims/data/validators'
+import { CLAIM_TYPE_UI_CONFIG, claimTypeAllowsLineFinancialAdjustments } from '@open-mercato/core/modules/warranty_claims/lib/claimTypeConfig'
+import { computeWarrantySnapshot } from '@open-mercato/core/modules/warranty_claims/lib/coverage'
 import {
   CHANNEL_CYCLE,
   CONDITION_GRADE_CYCLE,

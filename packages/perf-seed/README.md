@@ -61,3 +61,23 @@ After seeding, rebuild search and query indexes so `$ilike` filters and global s
 yarn mercato search reindex --tenant <tenantId> --org <organizationId> --force
 yarn mercato query_index reindex --tenant <tenantId> --force
 ```
+
+## warranty_claims
+
+Deterministic `perf-v1` dataset seeding (`XS`/`S`/`M`/`L`) via `@open-mercato/shared/lib/perfSeed` lives in `lib/` and `command.ts`:
+
+```bash
+# Dry-run counts (no DB writes)
+yarn perf:seed warranty_claims --tenant <tenantId> --org <orgId> --tier XS --dry-run
+
+# Standalone seed (synthetic UUIDv5 order/customer links)
+yarn perf:seed warranty_claims --tenant <tenantId> --org <orgId> --tier XS --out-dir .mercato/perf-seed/warranty_claims/XS
+
+# Linked seed against real scoped sales_orders & customer_entities (decrypts upstream customer PII before snapshotting)
+yarn perf:seed warranty_claims --tenant <tenantId> --org <orgId> --tier XS --link-existing \
+  [--sales-catalog <path>] [--customers-catalog <path>] [--owners-file <path>]
+
+# Post-seed reindex for search and query index benchmarks
+yarn mercato search reindex --tenant <tenantId> --org <orgId> --force
+yarn mercato query_index reindex --tenant <tenantId> --force
+```

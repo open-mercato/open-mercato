@@ -1,6 +1,6 @@
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { createRowEncryptor, type TableSchemaInfo } from '@open-mercato/shared/lib/perfSeed'
-import defaultEncryptionMaps from '../../../encryption'
+import defaultEncryptionMaps from '@open-mercato/core/modules/warranty_claims/encryption'
 import { buildClaimBatch, buildReferenceBatch, buildRegistrationBatch, idNamespace } from '../generator'
 import { createSyntheticUpstreamData } from '../links'
 import { PERF_V1_PROFILE } from '../profile'
