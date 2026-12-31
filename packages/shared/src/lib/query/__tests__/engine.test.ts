@@ -1,6 +1,7 @@
 import { DummyDriver, Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler } from 'kysely'
 import { BasicQueryEngine } from '../engine'
 import { queryExportContinuation } from '../export-continuation'
+import { ensureColumns, serializeExport } from '../../crud/exporters'
 import { SortDir, type QueryOptions } from '../types'
 import { EncryptionUnavailableError } from '../../encryption/encryptionUnavailableError'
 import { encryptWithAesGcm, generateDek } from '../../encryption/aes'
@@ -3523,3 +3524,209 @@ describe('BasicQueryEngine plaintext CF bypass (M3) and CRM parent fallback (Low
     }
   })
 })
+<<<<<<< HEAD
+=======
+
+describe('BasicQueryEngine $accentSearch and preferredSearchOrder (#13726)', () => {
+  const PRODUCT_COLUMNS = {
+    catalog_products: [
+      'id',
+      'tenant_id',
+      'organization_id',
+      'deleted_at',
+      'is_active',
+      'title',
+      'subtitle',
+      'description',
+      'sku',
+      'handle',
+    ],
+  }
+
+  beforeEach(() => {
+    clearColumnExistsCache()
+  })
+
+  it('compiles $accentSearch in both data and count queries with qualified table columns and bound parameter', async () => {
+    const capture = createCaptureDb({ columns: PRODUCT_COLUMNS })
+    const em = {
+      getMetadata: () => ({ find: () => ({ tableName: 'catalog_products' }) }),
+    } as any
+    const engine = new BasicQueryEngine(em, () => capture.db as any)
+
+    await engine.query('catalog:catalog_product', {
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      organizationId: '00000000-0000-4000-8000-000000000002',
+      fields: ['id', 'title', 'sku'],
+      filters: {
+        $and: [
+          { $accentSearch: { columns: ['title', 'subtitle', 'description', 'sku', 'handle'], term: 'Huśtawka %_' } },
+          { is_active: true },
+        ],
+      },
+      preferredSearchOrder: {
+        columns: ['title', 'sku'],
+        term: 'Huśtawka %_',
+        tiebreakColumn: 'title',
+      },
+      page: { page: 1, pageSize: 20 },
+    })
+
+    const statements = capture.queries
+    const dataStmt = statements.find((s) => s.sql.includes('from "catalog_products"') && s.sql.includes('order by'))
+    const countStmt = statements.find((s) => s.sql.includes('as "om_count_probe"'))
+    expect(dataStmt).toBeDefined()
+    expect(countStmt).toBeDefined()
+
+    const expectedExpr = `${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("catalog_products"."title", '') || ' ' || coalesce("catalog_products"."subtitle", '') || ' ' || coalesce("catalog_products"."description", '') || ' ' || coalesce("catalog_products"."sku", '') || ' ' || coalesce("catalog_products"."handle", ''))`
+    expect(dataStmt!.sql).toContain(expectedExpr)
+    expect(dataStmt!.sql).toContain(`order by case when lower(coalesce("catalog_products"."title", '')) =`)
+    expect(dataStmt!.sql).toContain(`coalesce("catalog_products"."title", '') asc, "catalog_products"."id" asc`)
+    expect(dataStmt!.parameters).toContain('Huśtawka %_')
+    expect(dataStmt!.parameters).toContain('huśtawka %_')
+
+    expect(countStmt!.sql).toContain(expectedExpr)
+    expect(countStmt!.parameters).toContain('Huśtawka %_')
+  })
+
+  it('supports $accentSearch inside $or disjuncts', async () => {
+    const capture = createCaptureDb({ columns: PRODUCT_COLUMNS })
+    const em = {
+      getMetadata: () => ({ find: () => ({ tableName: 'catalog_products' }) }),
+    } as any
+    const engine = new BasicQueryEngine(em, () => capture.db as any)
+
+    await engine.query('catalog:catalog_product', {
+      tenantId: '00000000-0000-4000-8000-000000000001',
+      organizationId: '00000000-0000-4000-8000-000000000002',
+      fields: ['id', 'title'],
+      filters: {
+        $or: [
+          { $accentSearch: { columns: ['title', 'sku'], term: 'chair' } },
+          { sku: { $eq: 'EXACT-1' } },
+        ],
+      },
+    })
+
+    const dataStmt = capture.queries.find((s) => s.sql.includes('from "catalog_products"') && !s.sql.includes('om_count_probe'))
+    expect(dataStmt).toBeDefined()
+    expect(dataStmt!.sql).toContain(`${IMMUTABLE_UNACCENT_FUNCTION}(coalesce("catalog_products"."title", '') || ' ' || coalesce("catalog_products"."sku", '')) ilike`)
+    expect(dataStmt!.parameters).toEqual(expect.arrayContaining(['chair', 'EXACT-1']))
+  })
+
+  it('rejects unknown or SQL-injection columns in $accentSearch (fail closed with TypeError)', async () => {
+    const capture = createCaptureDb({ columns: PRODUCT_COLUMNS })
+    const em = {
+      getMetadata: () => ({ find: () => ({ tableName: 'catalog_products' }) }),
+    } as any
+    const engine = new BasicQueryEngine(em, () => capture.db as any)
+
+    await expect(
+      engine.query('catalog:catalog_product', {
+        tenantId: '00000000-0000-4000-8000-000000000001',
+        organizationId: '00000000-0000-4000-8000-000000000002',
+        filters: { $accentSearch: { columns: ['title', 'does_not_exist'], term: 'abc' } },
+      }),
+    ).rejects.toThrow(TypeError)
+
+    await expect(
+      engine.query('catalog:catalog_product', {
+        tenantId: '00000000-0000-4000-8000-000000000001',
+        organizationId: '00000000-0000-4000-8000-000000000002',
+        filters: { $accentSearch: { columns: ['title"); drop table users; --'], term: 'abc' } },
+      }),
+    ).rejects.toThrow(TypeError)
+  })
+
+  test('includeCustomFields hides keys defined only in another organization', async () => {
+    const fakeDb = createFakeKysely({
+      custom_field_defs: [
+        { key: 'shared_note', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: null, tenant_id: 't1' },
+        { key: 'org_a_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { key: 'org_b_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      users: [{
+        id: 'u1',
+        tenant_id: 't1',
+        organization_id: 'org-a',
+        cf_shared_note: null,
+        cf_org_a_only: null,
+        cf_org_b_only: null,
+      }],
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const res = await engine.query('auth:user', {
+      includeCustomFields: true,
+      fields: ['id'],
+      organizationId: 'org-a',
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(res.items).toHaveLength(1)
+    expect(res.items[0]).toEqual(expect.objectContaining({ id: 'u1', cf_shared_note: null, cf_org_a_only: null }))
+    expect(res.items[0]).not.toHaveProperty('cf_org_b_only')
+    expect(Array.from(res.customFieldDefinitions!.index.keys()).sort()).toEqual(['org_a_only', 'shared_note'])
+
+    const listRows = res.items as Array<Record<string, unknown>>
+    const csv = serializeExport({ columns: ensureColumns(listRows), rows: listRows }, 'csv').body
+    expect(csv.split('\n')[0]).toContain('Org A Only')
+    expect(csv.split('\n')[0]).not.toContain('Org B Only')
+  })
+
+  test('multi-org includeCustomFields drops cf keys the record organization cannot see', async () => {
+    const fakeDb = createFakeKysely({
+      custom_field_defs: [
+        { key: 'org_a_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+        { key: 'org_b_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-b', tenant_id: 't1' },
+      ],
+      users: [
+        { id: 'a', tenant_id: 't1', organization_id: 'org-a', cf_org_a_only: null, cf_org_b_only: null },
+        { id: 'b', tenant_id: 't1', organization_id: 'org-b', cf_org_a_only: null, cf_org_b_only: null },
+      ],
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const res = await engine.query('auth:user', {
+      includeCustomFields: true,
+      fields: ['id', 'organization_id'],
+      organizationIds: ['org-a', 'org-b'],
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    const byId = Object.fromEntries((res.items as Array<Record<string, unknown>>).map((item) => [String(item.id), item]))
+    expect(byId.a).toHaveProperty('cf_org_a_only')
+    expect(byId.a).not.toHaveProperty('cf_org_b_only')
+    expect(byId.b).toHaveProperty('cf_org_b_only')
+    expect(byId.b).not.toHaveProperty('cf_org_a_only')
+  })
+
+  test('explicit empty organizationIds fails closed to shared custom fields only', async () => {
+    const fakeDb = createFakeKysely({
+      custom_field_defs: [
+        { key: 'shared_note', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: null, tenant_id: 't1' },
+        { key: 'org_a_only', entity_id: 'auth:user', is_active: true, config_json: '{}', kind: 'text', organization_id: 'org-a', tenant_id: 't1' },
+      ],
+      users: [{
+        id: 'u1',
+        tenant_id: 't1',
+        organization_id: null,
+        cf_shared_note: null,
+        cf_org_a_only: null,
+      }],
+    })
+    const engine = new BasicQueryEngine({} as any, () => fakeDb as any)
+    const res = await engine.query('auth:user', {
+      includeCustomFields: true,
+      fields: ['id'],
+      organizationIds: [],
+      tenantId: 't1',
+      page: { page: 1, pageSize: 10 },
+    })
+    expect(Array.from(res.customFieldDefinitions!.index.keys())).toEqual(['shared_note'])
+    expect(res.customFieldDefinitions!.organizationIds).toEqual([])
+    if (res.items.length > 0) {
+      expect(res.items[0]).toHaveProperty('cf_shared_note')
+      expect(res.items[0]).not.toHaveProperty('cf_org_a_only')
+    }
+  })
+})
+>>>>>>> e693a5842e (fix(query): scope custom field keys to the active organization (#14825))
