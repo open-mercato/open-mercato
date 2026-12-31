@@ -27,6 +27,7 @@ import type {
 } from '../../components/authoring/types'
 import { features as aoFeatures } from '../../acl'
 import {
+  listProviderAclFeatures,
   resolveEffectiveModelAllowlist,
   type CallerAclSnapshot,
 } from './agentDefinitionValidation'
@@ -157,7 +158,12 @@ function resolveModelPricing(providerId: string, modelId: string): CatalogModelP
   }
 }
 
-function listCallerPermittedFeatures(callerAcl: CallerAclSnapshot): CatalogFeatureItem[] {
+async function listCallerPermittedFeatures(params: {
+  container: AwilixContainer
+  tenantId: string
+  callerAcl: CallerAclSnapshot
+}): Promise<CatalogFeatureItem[]> {
+  const { callerAcl } = params
   const byId = new Map<string, CatalogFeatureItem>()
   for (const f of aoFeatures) {
     if (!f?.id) continue
@@ -179,6 +185,10 @@ function listCallerPermittedFeatures(callerAcl: CallerAclSnapshot): CatalogFeatu
     }
   } catch {
     // Module registry may not be hydrated in unit tests; AO features still populate.
+  }
+  for (const feature of await listProviderAclFeatures(params)) {
+    if (byId.has(feature.id)) continue
+    byId.set(feature.id, { id: feature.id, title: feature.title || feature.id, module: feature.module || '' })
   }
   const subject = { grantedFeatures: callerAcl.features, unrestricted: callerAcl.isSuperAdmin }
   return Array.from(byId.values())
@@ -333,7 +343,7 @@ export async function loadAuthoringCatalog(
     resolvedDefault = null
   }
 
-  const availableFeatures = listCallerPermittedFeatures(params.callerAcl)
+  const availableFeatures = await listCallerPermittedFeatures(params)
   const attachmentLimits = {
     defaults: resolveEffectiveAttachmentLimits(null),
     ceilings: { ...NATIVE_ATTACHMENT_LIMIT_CEILINGS },

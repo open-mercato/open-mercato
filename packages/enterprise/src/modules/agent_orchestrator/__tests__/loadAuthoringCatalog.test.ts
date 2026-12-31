@@ -6,6 +6,8 @@ import {
   AUTHOR_INSPECT_CATALOG_TOOL_ID,
   AUTHOR_PROPOSE_DRAFT_TOOL_ID,
 } from '../lib/authoring/authoringConstants'
+import { ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY } from '@open-mercato/shared/lib/auth/featureCatalog'
+import { features as aoFeatures } from '../acl'
 import { INTERNAL_AO_TOOL_IDS } from '../lib/sdk/compileAgentDefinition'
 
 const mockToolsMap = new Map<string, Record<string, unknown>>()
@@ -275,7 +277,7 @@ describe('loadAuthoringCatalog', () => {
         ceilings: expect.objectContaining({ maxCount: expect.any(Number) }),
       }),
     )
-    expect(Array.isArray(catalog.availableFeatures)).toBe(true)
+    expect(catalog.availableFeatures?.map((feature) => feature.id)).toEqual(['agent_orchestrator.agents.author'])
     expect(catalog.resolvedDefault).toEqual({
       providerId: 'openai',
       modelId: 'gpt-5-mini',
@@ -297,5 +299,40 @@ describe('loadAuthoringCatalog', () => {
 
     expect(catalog.tools.map((t) => t.id)).toEqual(['customers.get_deal', 'sales.get_order'])
     expect(catalog.skills.map((s) => s.id)).toEqual(['deals.stage_playbook', 'sales.order_playbook'])
+    expect(catalog.availableFeatures?.map((feature) => feature.id)).toEqual(
+      expect.arrayContaining(aoFeatures.map((feature) => feature.id)),
+    )
+  })
+
+  it('offers granted runtime-provided ACL features and survives a failing provider', async () => {
+    const listFeatures = jest.fn(async () => [
+      { id: 'entities.records.secret.view', title: 'View secret records', module: 'entities' },
+      { id: 'entities.records.other.view', title: 'View other records', module: 'entities' },
+    ])
+    const providers = [
+      { listFeatures: jest.fn(async () => { throw new Error('catalog offline') }) },
+      { listFeatures },
+    ]
+    const catalog = await loadAuthoringCatalog({
+      container: {
+        resolve: (key: string) => {
+          if (key === ACL_FEATURE_CATALOG_PROVIDERS_DI_KEY) return providers
+          throw new Error(`[internal] unexpected resolve("${key}")`)
+        },
+      } as unknown as AwilixContainer,
+      em: fakeEm,
+      tenantId: 'tenant-1',
+      organizationId: 'org-1',
+      callerAcl: {
+        isSuperAdmin: false,
+        features: ['agent_orchestrator.agents.author', 'entities.records.secret.view'],
+      },
+    })
+
+    expect(listFeatures).toHaveBeenCalledWith(expect.objectContaining({ tenantId: 'tenant-1' }))
+    expect(catalog.availableFeatures).toEqual([
+      expect.objectContaining({ id: 'agent_orchestrator.agents.author' }),
+      { id: 'entities.records.secret.view', title: 'View secret records', module: 'entities' },
+    ])
   })
 })

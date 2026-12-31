@@ -6,7 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { resolveAclFeatureCatalogProviders } from '@open-mercato/shared/lib/auth/featureCatalog'
+import { resolveAclFeatureCatalogProviders, type AclFeatureCatalogItem } from '@open-mercato/shared/lib/auth/featureCatalog'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { AiTenantModelAllowlistRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiTenantModelAllowlistRepository'
@@ -370,6 +370,36 @@ export async function assertModelAllowlist(params: {
   }
 }
 
+/** Tenant-scoped ACL features contributed at runtime by registered catalog providers. */
+export async function listProviderAclFeatures(params: {
+  container: AwilixContainer
+  tenantId: string
+}): Promise<AclFeatureCatalogItem[]> {
+  const items: AclFeatureCatalogItem[] = []
+  let providers: ReturnType<typeof resolveAclFeatureCatalogProviders> = []
+  try {
+    providers = resolveAclFeatureCatalogProviders(params.container as never)
+  } catch (error) {
+    reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_resolve_failed')
+  }
+  for (const provider of providers) {
+    try {
+      const listed = await provider.listFeatures({
+        tenantId: params.tenantId,
+        container: params.container as never,
+      })
+      for (const entry of Array.isArray(listed) ? listed : []) {
+        if (typeof entry?.id === 'string' && entry.id.trim()) {
+          items.push({ ...entry, id: entry.id.trim() })
+        }
+      }
+    } catch (error) {
+      reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_provider_failed')
+    }
+  }
+  return items
+}
+
 export async function loadDeclaredAclFeatures(params: {
   container: AwilixContainer
   em: EntityManager
@@ -391,26 +421,8 @@ export async function loadDeclaredAclFeatures(params: {
   } catch {
     // Module registry may not be hydrated in isolated unit tests; AO features remain present.
   }
-  let providers: ReturnType<typeof resolveAclFeatureCatalogProviders> = []
-  try {
-    providers = resolveAclFeatureCatalogProviders(params.container as never)
-  } catch (error) {
-    reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_resolve_failed')
-  }
-  for (const provider of providers) {
-    try {
-      const listed = await provider.listFeatures({
-        tenantId: params.tenantId,
-        container: params.container as never,
-      })
-      for (const entry of Array.isArray(listed) ? listed : []) {
-        if (typeof entry?.id === 'string' && entry.id.trim()) {
-          declared.add(entry.id.trim())
-        }
-      }
-    } catch (error) {
-      reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_provider_failed')
-    }
+  for (const feature of await listProviderAclFeatures(params)) {
+    declared.add(feature.id)
   }
   return declared
 }
