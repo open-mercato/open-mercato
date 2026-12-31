@@ -21,6 +21,10 @@ import { requireServiceWriteDek, resolveDeclaredEncryptionKeyScope } from './ser
 import { createLogger } from '../logger'
 import { DECRYPT_REFUSAL_LOG_MESSAGE, DecryptRefusalTally, resolveDecryptScope } from './decryptScope'
 import { listEntityMetadataFromRegistry } from '../db/entityMetadata'
+import {
+  collectPopulatedEncryptedFieldNames,
+  warnMissingTenantContextForEncryption,
+} from './missingTenantWarning'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
@@ -632,10 +636,24 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
     }
   }
 
+  private warnIfMissingTenantContext(
+    target: Record<string, unknown>,
+    decided: DecidedWrite,
+    changeSet?: { payload?: Record<string, unknown> },
+  ): void {
+    if (mayWrite(decided) || decided.decision.keyId !== null || decided.decision.fields.length === 0) return
+    const changes = changeSet?.payload ?? target
+    const populatedFields = collectPopulatedEncryptedFieldNames(changes, decided.decision.fields)
+    if (populatedFields.length > 0) {
+      warnMissingTenantContextForEncryption(decided.entityId, populatedFields, logger)
+    }
+  }
+
   async beforeCreate(args: EventArgs<any>) {
     const entity = args.entity as Record<string, unknown>
     const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
     if (!decided) return
+    this.warnIfMissingTenantContext(entity, decided, args.changeSet as any)
     await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }
 
@@ -646,7 +664,10 @@ export class TenantEncryptionSubscriber implements EventSubscriber<any> {
   async beforeUpdate(args: EventArgs<any>) {
     const entity = args.entity as Record<string, unknown>
     const decided = await this.decideWrite(entity, args.meta, args.em, args.changeSet as any)
-    if (!decided || !mayWrite(decided)) return
+    if (!decided || !mayWrite(decided)) {
+      if (decided) this.warnIfMissingTenantContext(entity, decided, args.changeSet as any)
+      return
+    }
     await this.decrypt(entity, args.meta, args.em)
     await this.encrypt(entity, decided, args.em, args.changeSet as any)
   }

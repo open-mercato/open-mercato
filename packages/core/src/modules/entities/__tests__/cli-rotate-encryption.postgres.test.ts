@@ -104,7 +104,12 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     }
     const sessionMeta = {
       ...metadata, className: 'CustomerUserSession', name: 'CustomerUserSession', tableName: 'customer_user_sessions',
-      properties: { ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'], columnTypes: ['text'] } },
+      properties: {
+        tenantId: { name: 'tenantId', fieldNames: ['tenant_id'] },
+        organizationId: { name: 'organizationId', fieldNames: ['organization_id'] },
+        ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'], columnTypes: ['text'] },
+        userAgent: { name: 'userAgent', fieldNames: ['user_agent'], columnTypes: ['text'] },
+      },
     }
     mockManager = {
       execute,
@@ -394,7 +399,7 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     await pool.query(`
       CREATE TABLE sales_orders(id text PRIMARY KEY, tenant_id text, organization_id text, comments text);
       CREATE TABLE sales_quotes (LIKE sales_orders INCLUDING ALL);
-      CREATE TABLE customer_user_sessions(id text PRIMARY KEY, ip_address text, user_agent text);
+      CREATE TABLE customer_user_sessions(id text PRIMARY KEY, tenant_id text, organization_id text, ip_address text, user_agent text);
       CREATE TABLE integration_credentials(id text PRIMARY KEY, tenant_id text, organization_id text, credentials json);
     `)
     const previousKey = pbkdf2Sync(createHash('sha256').update(oldRoot).digest(), tenantId, 310_000, 32, 'sha512').toString('base64')
@@ -414,6 +419,9 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
     }
     const oldComment = encryptWithAesGcm('sales comment', previousKey).value
     await pool.query('INSERT INTO sales_orders VALUES ($1, $2, $3, $4)', ['order', tenantId, organizationId, oldComment])
+    const oldSessionIp = encryptWithAesGcm('203.0.113.42', previousKey).value
+    const oldSessionUa = encryptWithAesGcm('PortalTestBrowser/1.0', previousKey).value
+    await pool.query('INSERT INTO customer_user_sessions VALUES ($1, $2, $3, $4, $5)', ['session-1', tenantId, organizationId, oldSessionIp, oldSessionUa])
 
     const flags = ['--acknowledge-unprotected-key-rotation', '--allow-unsafe-old-key', '--old-key', oldRoot]
     const initial = await readRows()
@@ -439,6 +447,11 @@ describePostgres('encryption maintenance compares original PostgreSQL JSON value
       }
       const sales = (await pool.query('SELECT comments FROM sales_orders')).rows[0]
       expect(decryptWithAesGcm(sales.comments, mockKey)).toBe('sales comment')
+      const rotatedSession = (await pool.query('SELECT ip_address, user_agent FROM customer_user_sessions WHERE id = $1', ['session-1'])).rows[0]
+      expect(decryptWithAesGcm(rotatedSession.ip_address, mockKey)).toBe('203.0.113.42')
+      expect(decryptWithAesGcm(rotatedSession.ip_address, previousKey)).toBeNull()
+      expect(decryptWithAesGcm(rotatedSession.user_agent, mockKey)).toBe('PortalTestBrowser/1.0')
+      expect(decryptWithAesGcm(rotatedSession.user_agent, previousKey)).toBeNull()
       await run('rotate-encryption-key', flags)
       expect(await readRows()).toEqual(after)
     } finally {

@@ -14,6 +14,9 @@ registerEntityIds({
   audit_logs: {
     access_log: 'audit_logs:access_log',
   },
+  customer_accounts: {
+    customer_user_session: 'customer_accounts:customer_user_session',
+  },
 } as any)
 
 let mockProtectionService: RotationProtectionService | undefined
@@ -1178,6 +1181,80 @@ describe('entities rotate-encryption-key CLI', () => {
         warnSpy.mockRestore()
       }
     })
+  })
+
+  it('includes customer_accounts:customer_user_session in key rotation and rotates ip_address and user_agent', async () => {
+    const rotate = cli.find((entry) => entry.command === 'rotate-encryption-key')!
+    const oldIpCiphertext = shapeValidCiphertext('old-ip')
+    const oldUserAgentCiphertext = shapeValidCiphertext('old-ua')
+
+    getAllMetadata.mockReturnValue([
+      {
+        className: 'CustomerUserSession',
+        name: 'CustomerUserSession',
+        tableName: 'customer_user_sessions',
+        primaryKeys: ['id'],
+        properties: {
+          tenantId: { name: 'tenantId', fieldNames: ['tenant_id'], columnTypes: ['uuid'], type: 'uuid' },
+          organizationId: { name: 'organizationId', fieldNames: ['organization_id'], columnTypes: ['uuid'], type: 'uuid' },
+          ipAddress: { name: 'ipAddress', fieldNames: ['ip_address'], columnTypes: ['text'], type: 'text' },
+          userAgent: { name: 'userAgent', fieldNames: ['user_agent'], columnTypes: ['text'], type: 'text' },
+        },
+      },
+    ])
+    find.mockImplementation(async (entity: unknown) => {
+      if (entity === EncryptionMap) {
+        return [{
+          id: 'session-map',
+          entityId: 'customer_accounts:customer_user_session',
+          tenantId: scopeTenantId,
+          organizationId: scopeOrganizationId,
+          fieldsJson: [{ field: 'ip_address' }, { field: 'user_agent' }],
+          isActive: true,
+          deletedAt: null,
+        }]
+      }
+      if (entity === Organization) return [{ id: scopeOrganizationId, tenantId: scopeTenantId }]
+      return []
+    })
+    execute
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 'session-1', ip_address: oldIpCiphertext, user_agent: oldUserAgentCiphertext }])
+      .mockResolvedValueOnce([{ id: 'session-1' }])
+    ;(decryptWithAesGcm as jest.Mock)
+      .mockReturnValueOnce('203.0.113.10')
+      .mockReturnValueOnce('Mozilla/5.0 RotationAgent')
+
+    await rotate.run([
+      '--acknowledge-unprotected-key-rotation',
+      '--allow-unsafe-old-key',
+      '--old-key',
+      'old-secret',
+      '--tenant',
+      scopeTenantId,
+      '--org',
+      scopeOrganizationId,
+    ])
+
+    expect(encryptEntityPayload).toHaveBeenCalledWith(
+      'customer_accounts:customer_user_session',
+      { ip_address: '203.0.113.10', user_agent: 'Mozilla/5.0 RotationAgent' },
+      scopeTenantId,
+      scopeOrganizationId,
+      { createMissingDek: true },
+    )
+    const updateCall = execute.mock.calls.find(([sql]) => String(sql).startsWith('UPDATE'))
+    expect(updateCall).toBeDefined()
+    expect(updateCall![0]).toContain('"customer_user_sessions"')
+    expect(updateCall![1]).toEqual([
+      'enc:203.0.113.10',
+      'enc:Mozilla/5.0 RotationAgent',
+      'session-1',
+      scopeTenantId,
+      scopeOrganizationId,
+      oldIpCiphertext,
+      oldUserAgentCiphertext,
+    ])
   })
 
 })

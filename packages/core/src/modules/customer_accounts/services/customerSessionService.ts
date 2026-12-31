@@ -4,6 +4,7 @@ import { CustomerUser, CustomerUserSession } from '@open-mercato/core/modules/cu
 import { generateSecureToken, hashToken } from '@open-mercato/core/modules/customer_accounts/lib/tokenGenerator'
 import { signAudienceJwt } from '@open-mercato/shared/lib/auth/jwt'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { runWithSealedReadsKept } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { isCustomerTenantActive } from '@open-mercato/core/modules/customer_accounts/lib/tenantEligibility'
 import {
@@ -98,6 +99,8 @@ export class CustomerSessionService {
 
       const created = tx.create(CustomerUserSession, {
         user: tx.getReference(CustomerUser, user.id),
+        tenantId: user.tenantId,
+        organizationId: user.organizationId,
         tokenHash,
         ipAddress: ip || null,
         userAgent: userAgent || null,
@@ -168,10 +171,13 @@ export class CustomerSessionService {
 
   async findByToken(rawToken: string, tenantId?: string): Promise<CustomerUserSession | null> {
     const tokenHash = hashToken(rawToken)
-    const session = await this.em.findOne(CustomerUserSession, {
-      tokenHash,
-      deletedAt: null,
-    }, { populate: ['user'] })
+    const session = await runWithSealedReadsKept(
+      () => this.em.findOne(CustomerUserSession, {
+        tokenHash,
+        deletedAt: null,
+      }, { populate: ['user'] }),
+      { driverOutage: true },
+    )
     if (!session) return null
     if (session.expiresAt.getTime() < Date.now()) return null
     const user = session.user as CustomerUser
@@ -195,10 +201,13 @@ export class CustomerSessionService {
   }
 
   async findActiveSessionById(sessionId: string): Promise<CustomerUserSession | null> {
-    const session = await this.em.findOne(CustomerUserSession, {
-      id: sessionId,
-      deletedAt: null,
-    })
+    const session = await runWithSealedReadsKept(
+      () => this.em.findOne(CustomerUserSession, {
+        id: sessionId,
+        deletedAt: null,
+      }),
+      { driverOutage: true },
+    )
     if (!session) return null
     if (session.expiresAt.getTime() < Date.now()) return null
     return session
@@ -210,15 +219,18 @@ export class CustomerSessionService {
     tenantId: string
     organizationId: string
   }): Promise<CustomerUserSession | null> {
-    const session = await this.em.findOne(CustomerUserSession, {
-      id: input.sessionId,
-      user: {
-        id: input.userId,
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-      },
-      deletedAt: null,
-    })
+    const session = await runWithSealedReadsKept(
+      () => this.em.findOne(CustomerUserSession, {
+        id: input.sessionId,
+        user: {
+          id: input.userId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        },
+        deletedAt: null,
+      }),
+      { driverOutage: true },
+    )
     if (!session) return null
     if (session.expiresAt.getTime() < Date.now()) return null
     return session
@@ -231,24 +243,28 @@ export class CustomerSessionService {
    * customer is still signed in anywhere. A customer whose sessions have all been revoked
    * (logout, per-device revoke, admin action) has none, and the token must stop working.
    *
-   * Existence is the whole answer, so this reads no encrypted column and needs no decryption
-   * round-trip on the authentication path — the same reason `findActiveSessionForClaims` next to
-   * it queries directly. Scope comes from the owning user, since sessions carry no scope columns.
+   * Existence is the whole answer, so this never presents encrypted columns and keeps sealed
+   * values during a KMS outage — the same reason `findActiveSessionForClaims` next to it wraps
+   * its lookup in `runWithSealedReadsKept`. Scope is still bound through the owning user so
+   * pre-migration or legacy rows without `tenant_id` stay scoped cleanly.
    */
   async hasActiveSessionForUser(input: {
     userId: string
     tenantId: string
     organizationId: string
   }): Promise<boolean> {
-    const session = await this.em.findOne(CustomerUserSession, {
-      user: {
-        id: input.userId,
-        tenantId: input.tenantId,
-        organizationId: input.organizationId,
-      },
-      deletedAt: null,
-      expiresAt: { $gt: new Date() },
-    })
+    const session = await runWithSealedReadsKept(
+      () => this.em.findOne(CustomerUserSession, {
+        user: {
+          id: input.userId,
+          tenantId: input.tenantId,
+          organizationId: input.organizationId,
+        },
+        deletedAt: null,
+        expiresAt: { $gt: new Date() },
+      }),
+      { driverOutage: true },
+    )
     return session !== null
   }
 
@@ -263,7 +279,7 @@ export class CustomerSessionService {
     organizationId: string,
   ): Promise<void> {
     const cap = resolveMaxSessionsPerUser()
-    const existing = await findWithDecryption(
+    const existing = await runWithSealedReadsKept(() => findWithDecryption(
       em,
       CustomerUserSession,
       {
@@ -273,7 +289,7 @@ export class CustomerSessionService {
       },
       { orderBy: { createdAt: 'asc' } },
       { tenantId, organizationId },
-    )
+    ))
     const toRevoke = existing.length - (cap - 1)
     if (toRevoke <= 0) return
     const oldestIds = existing.slice(0, toRevoke).map((s) => s.id)

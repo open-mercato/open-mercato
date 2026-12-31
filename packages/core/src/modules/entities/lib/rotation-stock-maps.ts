@@ -49,16 +49,11 @@ export function rotationMapExclusion(
   entityId: string,
   fields: readonly EncryptedFieldRule[],
   tableName: string | undefined,
-  hasTenantColumn: boolean,
-): 'vector' | 'session' | undefined {
+  _hasTenantColumn?: boolean,
+): 'vector' | undefined {
   if (!tableName && entityId === 'vector:vector_search'
     && fields.every(({ field, hashField }) => !hashField && vectorProjectionFields.has(field))) {
     return 'vector'
-  }
-  if (entityId === 'customer_accounts:customer_user_session'
-    && tableName === 'customer_user_sessions' && !hasTenantColumn
-    && fields.every(({ field, hashField }) => !hashField && (field === 'ip_address' || field === 'user_agent'))) {
-    return 'session'
   }
   return undefined
 }
