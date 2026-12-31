@@ -53,6 +53,7 @@ jobs:
   audit:
     name: Audit ${{ matrix.branch }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: write
@@ -104,7 +105,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "### \`node scripts/audit-ci.mjs --severity high\` — \`${{ matrix.branch }}\`"
+            echo "### \`node scripts/audit-ci.mjs --severity high --include-repo-advisories\` — \`${{ matrix.branch }}\`"
             echo
             echo '```text'
             cat audit.log 2>/dev/null || echo "(no audit output captured — the step failed before producing a report)"
@@ -138,7 +139,7 @@ jobs:
             const reportBlock = ['<!-- report:start -->', '```text', report, '```', '<!-- report:end -->'].join('\n')
             const body = [
               marker,
-              `\`node scripts/audit-ci.mjs --severity high\` is failing on \`${branch}\`.`,
+              `\`node scripts/audit-ci.mjs --severity high --include-repo-advisories\` is failing on \`${branch}\`.`,
               '',
               `Opened and refreshed automatically by [\`.github/workflows/audit.yml\`](${workflowUrl}).`,
               'It closes itself on the first scheduled run where the audit passes again — resolve it by bumping the affected dependencies, or, when no patched release exists, by adding a justified entry to `scripts/audit-ci-allowlist.json`.',
@@ -206,7 +207,7 @@ jobs:
             await github.rest.issues.createComment({
               ...context.repo,
               issue_number: existing.number,
-              body: `\`node scripts/audit-ci.mjs --severity high\` passes again on \`${branch}\`. Closed from ${runUrl}.`,
+              body: `\`node scripts/audit-ci.mjs --severity high --include-repo-advisories\` passes again on \`${branch}\`. Closed from ${runUrl}.`,
             })
             await github.rest.issues.update({
               ...context.repo,

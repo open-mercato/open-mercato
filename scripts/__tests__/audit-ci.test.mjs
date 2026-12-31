@@ -25,6 +25,7 @@ import {
   partitionAllowlisted,
   partitionByBaseline,
   readLockPackages,
+  sanitizeDisplayText,
 } from '../audit-ci.mjs'
 
 test('parses npm and patched packages from a Yarn lockfile', () => {
@@ -620,4 +621,280 @@ test('mergeAdvisories deduplicates by package + GHSA id case-insensitively and p
     ],
   )
   assert.deepEqual(merged.map((item) => item.title), ['repo-crit', 'npm'])
+})
+
+test('mergeAdvisories upgrades to higher upstream severity when npm feed lags behind (#14971)', async () => {
+  const upgraded = mergeAdvisories(
+    [{ name: 'next', severity: 'moderate', range: '<16.5.2', title: 'stale-npm', url: 'https://github.com/advisories/GHSA-7v27-pfr2-q832' }],
+    [{ name: 'next', severity: 'high', range: '>= 16.0.0, <= 16.5.1', title: 'upgraded-repo', ghsaId: 'GHSA-7V27-PFR2-Q832', url: 'https://github.com/vercel/next.js/security/advisories/GHSA-7v27-pfr2-q832', source: 'github-repo:vercel/next.js' }],
+  )
+  assert.equal(upgraded.length, 1)
+  assert.equal(upgraded[0].severity, 'high')
+  assert.equal(upgraded[0].title, 'upgraded-repo')
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-ci-upgrade-'))
+  try {
+    const allowlistPath = path.join(directory, 'allowlist.json')
+    fs.writeFileSync(allowlistPath, JSON.stringify({ advisories: {} }))
+    const lockPath = writeLock(directory, 'next', { next: '16.4.5' })
+    const fetchImpl = async (url) => {
+      if (String(url).includes('registry.npmjs.org')) {
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => Buffer.from(JSON.stringify({
+            next: [{ severity: 'moderate', title: 'stale npm moderate', vulnerable_versions: '<16.5.2', url: 'https://github.com/advisories/GHSA-7v27-pfr2-q832' }],
+          })),
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        arrayBuffer: async () => Buffer.from(JSON.stringify([{
+          ghsa_id: 'GHSA-7v27-pfr2-q832',
+          state: 'published',
+          severity: 'high',
+          summary: 'upgraded high in repo',
+          html_url: 'https://github.com/vercel/next.js/security/advisories/GHSA-7v27-pfr2-q832',
+          vulnerabilities: [{ package: { ecosystem: 'npm', name: 'next' }, vulnerable_version_range: '>= 16.0.0, <= 16.5.1' }],
+        }])),
+      }
+    }
+    const result = await runMain([lockPath, '--severity=high', '--report-severity=low', '--include-repo-advisories'], fetchImpl, allowlistPath)
+    assert.equal(result.exitCode, 1)
+    assert.match(result.output, /\[high\] next .* upgraded high in repo .* \[source: github-repo:vercel\/next\.js\]/)
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('handles space-separated ranges, wildcards, hyphen ranges, partial versions, multi-minor patches, and BigInt prereleases', () => {
+  // Space-separated comparators, wildcard, hyphen range, partial versions
+  assert.equal(matchesVersionRange('16.4.5', '>=16.0.0 <=16.5.1'), true)
+  assert.equal(matchesVersionRange('16.5.2', '>=16.0.0 <=16.5.1'), false)
+  assert.equal(matchesVersionRange('16.4.5', '*'), true)
+  assert.equal(matchesVersionRange('16.4.5', '16.0.0 - 16.5.1'), true)
+  assert.equal(matchesVersionRange('16.5.2', '16.0.0 - 16.5.1'), false)
+  assert.equal(matchesVersionRange('16.4.5', '< 16.5'), true)
+  assert.equal(matchesVersionRange('16.5.0', '< 16.5'), false)
+  assert.equal(matchesVersionRange('16.5.9', '<= 16.5'), true)
+  assert.equal(matchesVersionRange('16.6.0', '<= 16.5'), false)
+
+  // Multi-minor backports within one major (e.g. 15.1.11 and 15.2.8)
+  assert.equal(matchesVersionRange('15.1.11', '>= 15.0.0', '15.1.11, 15.2.8'), false)
+  assert.equal(matchesVersionRange('15.1.10', '>= 15.0.0', '15.1.11, 15.2.8'), true)
+  assert.equal(matchesVersionRange('15.2.7', '>= 15.0.0', '15.1.11, 15.2.8'), true)
+  assert.equal(matchesVersionRange('15.2.8', '>= 15.0.0', '15.1.11, 15.2.8'), false)
+  assert.equal(matchesVersionRange('15.3.0', '>= 15.0.0', '15.1.11, 15.2.8'), false)
+
+  // Antisymmetric BigInt prerelease comparison + reject empty dot segments
+  assert.equal(compareSemver('1.0.0-01', '1.0.0-1'), 0)
+  assert.equal(compareSemver('1.0.0-1', '1.0.0-01'), 0)
+  assert.equal(compareSemver('1.0.0-20261231000000001', '1.0.0-20261231000000002'), -1)
+  assert.equal(compareSemver('1.0.0-20261231000000002', '1.0.0-20261231000000001'), 1)
+  assert.equal(parseSemver('1.0.0-canary..1'), null)
+})
+
+test('fetchRepoAdvisories enforces redirect:error, pathname/cycle/truncation/timeout/token guards', async () => {
+  // Sends redirect: 'error' and state=published; includes explicit token
+  let seenInit
+  let seenUrl
+  await fetchRepoAdvisories('vercel/next.js', {
+    githubToken: 'test-token',
+    retryDelayMs: 0,
+    fetchImpl: async (url, init) => {
+      seenUrl = String(url)
+      seenInit = init
+      return { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => Buffer.from('[]') }
+    },
+  })
+  assert.match(seenUrl, /\/repos\/vercel\/next\.js\/security-advisories\?state=published&per_page=100$/)
+  assert.equal(seenInit.redirect, 'error')
+  assert.equal(seenInit.headers.authorization, 'Bearer test-token')
+
+  // Rejects invalid repo identifier
+  await assert.rejects(
+    fetchRepoAdvisories('../evil/repo', { fetchImpl: async () => { throw new Error('should not fetch') } }),
+    /invalid GitHub repository identifier/,
+  )
+
+  // Rejects unexpected pagination pathname on same origin
+  await assert.rejects(
+    fetchRepoAdvisories('vercel/next.js', {
+      retryDelayMs: 0,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ link: '<https://api.github.com/user/repos?page=2>; rel="next"' }),
+        arrayBuffer: async () => Buffer.from('[]'),
+      }),
+    }),
+    /refusing unexpected pagination pathname/,
+  )
+
+  // Rejects pagination cycle
+  await assert.rejects(
+    fetchRepoAdvisories('vercel/next.js', {
+      retryDelayMs: 0,
+      fetchImpl: async (url) => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ link: `<${url}>; rel="next"` }),
+        arrayBuffer: async () => Buffer.from('[]'),
+      }),
+    }),
+    /pagination cycle detected/,
+  )
+
+  // Fails closed when pagination exceeds maxPages instead of truncating silently
+  await assert.rejects(
+    fetchRepoAdvisories('vercel/next.js', {
+      maxPages: 1,
+      retryDelayMs: 0,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({
+          link: '<https://api.github.com/repos/vercel/next.js/security-advisories?state=published&per_page=100&page=2>; rel="next"',
+        }),
+        arrayBuffer: async () => Buffer.from('[]'),
+      }),
+    }),
+    /exceeded 1 pages; refusing truncated audit/,
+  )
+
+  // Rejects non-array JSON payload
+  await assert.rejects(
+    fetchRepoAdvisories('vercel/next.js', {
+      retryDelayMs: 0,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        arrayBuffer: async () => Buffer.from('{"message":"not an array"}'),
+      }),
+    }),
+    /must be an array/,
+  )
+
+  // Does not leak process.env.GITHUB_TOKEN to non-api.github.com custom base
+  const prevToken = process.env.GITHUB_TOKEN
+  try {
+    process.env.GITHUB_TOKEN = 'env-secret-should-not-leak'
+    let customHeaders
+    await fetchRepoAdvisories('vercel/next.js', {
+      githubApiBase: 'https://mirror.example.test',
+      retryDelayMs: 0,
+      fetchImpl: async (_url, init) => {
+        customHeaders = init.headers
+        return { ok: true, status: 200, headers: new Headers(), arrayBuffer: async () => Buffer.from('[]') }
+      },
+    })
+    assert.equal(customHeaders.authorization, undefined)
+  } finally {
+    if (prevToken === undefined) delete process.env.GITHUB_TOKEN
+    else process.env.GITHUB_TOKEN = prevToken
+  }
+})
+
+test('sanitizes untrusted advisory fields, handles withdrawn_at, null severity with CVSS, and ghsa_id fallback', async () => {
+  assert.equal(sanitizeDisplayText('hello\n::error::bad\r\n```text\n<!-- report:end -->'), "hello ::error::bad '''text <!-- report:end -- >")
+  assert.equal(normalizeGitHubSeverity(null, 8.2), 'high')
+  assert.equal(normalizeGitHubSeverity(null, 9.8), 'critical')
+
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-ci-sanitize-'))
+  try {
+    const allowlistPath = path.join(directory, 'allowlist.json')
+    fs.writeFileSync(allowlistPath, JSON.stringify({
+      advisories: { 'GHSA-1111-2222-3333': { package: 'next', reason: 'allowlisted via ghsa_id' } },
+    }))
+    const lockPath = writeLock(directory, 'next', { next: '16.4.5' })
+
+    const fetchImpl = async (url) => {
+      if (String(url).includes('registry.npmjs.org')) {
+        return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('{}') }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        arrayBuffer: async () => Buffer.from(JSON.stringify([
+          {
+            ghsa_id: 'GHSA-1111-2222-3333',
+            state: 'published',
+            severity: 'high',
+            summary: 'Allowlisted despite non-GHSA url',
+            html_url: 'https://example.test/custom-link',
+            vulnerabilities: [{ package: { ecosystem: 'NPM', name: 'next' }, vulnerable_version_range: '>=16.0.0 <=16.5.1' }],
+          },
+          {
+            ghsa_id: 'GHSA-4444-5555-6666',
+            state: 'published',
+            severity: null,
+            cvss: { score: 7.5 },
+            summary: 'Line1\n::add-mask::secret\n```\n<!-- report:end -->',
+            html_url: 'javascript:alert(1)',
+            vulnerabilities: [{ package: { ecosystem: 'npm', name: 'next' }, vulnerable_version_range: '>= 16.0.0, <= 16.5.1' }],
+          },
+          {
+            ghsa_id: 'GHSA-7777-8888-9999',
+            state: 'published',
+            withdrawn_at: '2026-12-20T00:00:00Z',
+            severity: 'critical',
+            summary: 'Withdrawn by timestamp must be skipped',
+            vulnerabilities: [{ package: { ecosystem: 'npm', name: 'next' }, vulnerable_version_range: '>= 16.0.0, <= 16.5.1' }],
+          },
+        ])),
+      }
+    }
+
+    const result = await runMain([lockPath, '--severity=high', '--include-repo-advisories'], fetchImpl, allowlistPath)
+    assert.equal(result.exitCode, 1)
+    assert.match(result.output, /GHSA-1111-2222-3333: allowlisted via ghsa_id/)
+    assert.match(result.output, /https:\/\/github\.com\/vercel\/next\.js\/security\/advisories\/GHSA-4444-5555-6666/)
+    assert.doesNotMatch(result.output, /javascript:alert/)
+    assert.doesNotMatch(result.output, /\n::add-mask::/)
+    assert.doesNotMatch(result.output, /```/)
+    assert.doesNotMatch(result.output, /<!-- report:end -->/)
+    assert.doesNotMatch(result.output, /GHSA-7777-8888-9999/)
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test('main caches GitHub repo advisories across head and --baseline lockfiles (#14971)', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-ci-repo-baseline-'))
+  try {
+    const allowlistPath = path.join(directory, 'allowlist.json')
+    fs.writeFileSync(allowlistPath, JSON.stringify({ advisories: {} }))
+    const baseLock = writeLock(directory, 'base', { next: '16.4.5' })
+    const headLock = writeLock(directory, 'head', { next: '16.4.5', 'left-pad': '1.3.0' })
+    let githubFetches = 0
+    const fetchImpl = async (url) => {
+      if (String(url).includes('registry.npmjs.org')) {
+        return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('{}') }
+      }
+      githubFetches += 1
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        arrayBuffer: async () => Buffer.from(JSON.stringify([{
+          ghsa_id: 'GHSA-7v27-pfr2-q832',
+          state: 'published',
+          severity: 'high',
+          summary: 'Preexisting Next.js advisory',
+          html_url: 'https://github.com/vercel/next.js/security/advisories/GHSA-7v27-pfr2-q832',
+          vulnerabilities: [{ package: { ecosystem: 'npm', name: 'next' }, vulnerable_version_range: '>= 16.0.0, <= 16.5.1' }],
+        }])),
+      }
+    }
+    const result = await runMain([headLock, '--baseline', baseLock, '--include-repo-advisories'], fetchImpl, allowlistPath)
+    assert.equal(result.exitCode, 0)
+    assert.equal(githubFetches, 1)
+    assert.match(result.output, /1 advisory\(ies\) already present in the baseline/)
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true })
+  }
 })
