@@ -120,4 +120,28 @@ describe('staff leave-requests reject route mutation guard', () => {
     expect(mockExecute).toHaveBeenCalled()
     expect(mockRunStaffMutationGuardAfterSuccess).not.toHaveBeenCalled()
   })
+
+  it('strips caller-supplied decidedByUserId before invoking guards and commandBus', async () => {
+    mockParseScopedCommandInput.mockReturnValueOnce({
+      id: 'leave-1',
+      decisionComment: 'nope',
+      decidedByUserId: '99999999-9999-4999-8999-999999999999',
+    })
+
+    const response = await postHandler(buildRequest())
+
+    expect(response.status).toBe(200)
+    expect(mockRunStaffMutationGuards).toHaveBeenCalledWith(
+      mockContainer,
+      expect.objectContaining({
+        mutationPayload: { id: 'leave-1', decisionComment: 'nope' },
+      }),
+    )
+    expect(mockExecute).toHaveBeenCalledWith(
+      'staff.leave-requests.reject',
+      expect.objectContaining({
+        input: { id: 'leave-1', decisionComment: 'nope' },
+      }),
+    )
+  })
 })

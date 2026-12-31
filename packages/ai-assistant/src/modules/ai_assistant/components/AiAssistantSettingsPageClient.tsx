@@ -173,7 +173,7 @@ function GlobalOverrideForm({
       <p className="mb-4 text-xs text-muted-foreground">
         {t(
           'ai_assistant.settings.defaultOverrideDescription',
-          'Set a tenant-wide default provider and model. Agents with a per-agent override or specific defaultModel will take precedence.',
+          'Set a default provider and model for this scope (current organization or tenant). Agents with a per-agent override or explicit default provider/model will take precedence.',
         )}
       </p>
       {tenantOverride && (tenantOverride.providerId || tenantOverride.modelId || tenantOverride.baseURL) ? (

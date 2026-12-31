@@ -365,6 +365,30 @@ describe('buildEvalReport', () => {
     expect(report?.cases.map((entry) => entry.baselineStatus)).toEqual(['passed', 'passed'])
   })
 
+  it('flags a regressed gate judge assertion in report.regressions when suiteRun.judgeMayGate is true', async () => {
+    const seed = baseSeed()
+    const runs = seed.get(AgentEvalSuiteRun) as Row[]
+    runs[0].judgeMayGate = true
+    runs[0].baselineSuiteRunId = 'suite-0'
+    runs.push(suiteRun('suite-0', { judgeMayGate: true, createdAt: new Date('2026-10-21T10:00:00.000Z') }))
+    ;(seed.get(AgentEvalCaseRun) as Row[]).push(caseRun('cb-1', 'suite-0', 'case-1'))
+    const results = seed.get(AgentEvalResult) as Row[]
+    results[1] = result('cr-1', 'a-judge', 'faithfulness', false, { severity: 'gate', evidence: { feedback: 'dropped' } })
+    results.push(
+      result('cb-1', 'a-exact', 'exact', true),
+      result('cb-1', 'a-judge', 'faithfulness', true, { severity: 'gate', evidence: { feedback: 'good' } }),
+    )
+    const { em } = createFakeEm(seed)
+    const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
+
+    expect(report?.regressions).toContain('faithfulness')
+    expect(report?.assertions.find((entry) => entry.key === 'faithfulness')).toMatchObject({
+      type: 'llm_judge',
+      severity: 'gate',
+      regressed: true,
+    })
+  })
+
   it('marks every case absent and leaves deltas null without a baseline', async () => {
     const { em } = createFakeEm(baseSeed())
     const report = await buildEvalReport(em, SCOPE, 'suite-1', { env: {} })
