@@ -20,8 +20,12 @@ export type RunSummary = { id: string; status: string; resumable: boolean; total
 export type RunDetail = { run: RunSummary; items: Array<{ moduleId: string; status: string }>; parts: Array<{ seq: number; available: boolean }> }
 
 const TERMINAL = new Set(['completed', 'incomplete', 'failed', 'cancelled', 'expired', 'refused'])
-const DEFAULT_PLAIN_ARCHIVE_PASSWORD = 'QaPlainArchivePassword123!'
+export const DEFAULT_PLAIN_ARCHIVE_PASSWORD = 'QaPlainArchivePassword123!'
 const runArchivePasswords = new Map<string, string>()
+
+export function getRunArchivePassword(runId: string): string | undefined {
+  return runArchivePasswords.get(runId)
+}
 
 export async function createExportOrganization(request: APIRequestContext, token: string) {
   const { tenantId } = getTokenContext(token)

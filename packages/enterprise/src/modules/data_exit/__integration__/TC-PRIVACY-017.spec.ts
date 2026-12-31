@@ -34,10 +34,12 @@ import type { SqlExecutor } from '../lib/tableJsonExporter'
 import type { SealedPart } from '../lib/zipPartWriter'
 import { readZip } from '../__tests__/helpers/zip-reader'
 import {
+  DEFAULT_PLAIN_ARCHIVE_PASSWORD,
   cleanupRun,
   createDictionary,
   createExportOrganization,
   createRun,
+  getRunArchivePassword,
   createScopedUser,
   deleteDictionary,
   getRunDetail,
@@ -109,7 +111,8 @@ async function downloadRunArchiveEntries(
     expect(download.headers()['content-type']).toContain('application/zip')
     const zipPath = join(archiveDir, `part-${part.seq}.zip`)
     await writeFile(zipPath, await download.body())
-    for (const entry of readZip(zipPath)) {
+    const archivePassword = getRunArchivePassword(runId)
+    for (const entry of readZip(zipPath, archivePassword ? { password: archivePassword } : undefined)) {
       if (entry.name === 'README.txt') continue
       entries.set(entry.name, entry.data)
     }
@@ -958,8 +961,10 @@ test('TC-PRIVACY-017: Data Exit workspace supports GDPR tenant return dry run, s
     })
     await expect(page.getByTestId('data-exit-dry-run-gdpr-summary')).toBeVisible()
 
-    // Acknowledge custody of decrypted personal data and start the run via the form-scoped submit button
+    // Acknowledge custody of decrypted personal data and provide required archive password
     await page.getByLabel('I take custody of the decrypted personal data in these archives').check()
+    await page.getByTestId('archive-password-input').fill(DEFAULT_PLAIN_ARCHIVE_PASSWORD)
+    await page.getByTestId('archive-password-confirm').fill(DEFAULT_PLAIN_ARCHIVE_PASSWORD)
     const createPromise = page.waitForResponse(
       (res) => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/data_exit/runs',
     )

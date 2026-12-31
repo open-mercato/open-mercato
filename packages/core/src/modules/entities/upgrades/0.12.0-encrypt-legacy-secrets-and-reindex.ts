@@ -172,7 +172,6 @@ export default defineUpgradeAction({
   id: 'entities.encrypt-legacy-secrets-and-reindex',
   version: '0.12.0',
   scope: 'tenant',
-  requiredModules: ['entities'],
   messageKey: 'entities.upgradeActions.legacySecretEncryption.message',
   ctaKey: 'entities.upgradeActions.legacySecretEncryption.cta',
   successKey: 'entities.upgradeActions.legacySecretEncryption.success',

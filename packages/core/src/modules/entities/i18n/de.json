@@ -179,6 +179,8 @@
   "entities.encryption.entityHint": "Zuordnungen gelten pro Mandant/Organisation. Verwenden Sie die Feldnamen Ihrer Entitäten.",
   "entities.encryption.errors.loadEntities": "Entitäten konnten nicht geladen werden",
   "entities.encryption.errors.loadMap": "Verschlüsselungszuordnung konnte nicht geladen werden",
+  "entities.encryption.errors.mandatoryCannotDisable": "Die Verschlüsselung kann für Entitäten mit vom Modul deklarierten verschlüsselten Feldern nicht deaktiviert werden.",
+  "entities.encryption.errors.mandatoryFieldsRequired": "Vom Modul deklarierte verschlüsselte Felder und ihre erforderliche Hash-Spalte können nicht entfernt werden.",
   "entities.encryption.errors.noFields": "Fügen Sie mindestens ein zu verschlüsselndes Feld hinzu",
   "entities.encryption.errors.organizationRequired": "Wählen Sie eine Organisation aus, um die Verschlüsselungszuordnung zu speichern",
   "entities.encryption.errors.save": "Verschlüsselungszuordnung konnte nicht gespeichert werden",

@@ -417,6 +417,8 @@
   "ai_assistant.mcp.generateApiKey": "API 키 생성",
   "ai_assistant.mcp.generateNew": "새로 생성",
   "ai_assistant.mcp.notGenerated": "생성되지 않음",
+  "ai_assistant.mcp.passwordLabel": "비밀번호 확인",
+  "ai_assistant.mcp.passwordPlaceholder": "계정 비밀번호를 입력하세요",
   "ai_assistant.mcp.saveKeyWarning": "지금 이 키를 저장하세요 - 다시 표시되지 않습니다!",
   "ai_assistant.mcp.title": "MCP 구성",
   "ai_assistant.mcpPolicies.badges.approvalUnavailable": "승인 불가",

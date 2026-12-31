@@ -417,6 +417,8 @@
   "ai_assistant.mcp.generateApiKey": "Wygeneruj klucz API",
   "ai_assistant.mcp.generateNew": "Wygeneruj nowy",
   "ai_assistant.mcp.notGenerated": "Nie wygenerowano",
+  "ai_assistant.mcp.passwordLabel": "Potwierdź hasło",
+  "ai_assistant.mcp.passwordPlaceholder": "Wpisz hasło swojego konta",
   "ai_assistant.mcp.saveKeyWarning": "Zapisz ten klucz teraz — nie zostanie ponownie wyświetlony!",
   "ai_assistant.mcp.title": "Konfiguracja MCP",
   "ai_assistant.mcpPolicies.badges.approvalUnavailable": "Zatwierdzenie niedostępne",

@@ -1,6 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { randomInt } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
 import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   buildFailingStepDefinitionPayload,
@@ -146,17 +153,30 @@ test.describe('TC-WF-060: rerun from step', () => {
     test.setTimeout(180_000)
 
     const adminToken = await getAuthToken(request, 'admin')
-    // `employee` is granted `workflows.instances.view` by `setup.ts` but NOT
-    // `workflows.instances.rerun_step`, which §8.4's ACL appendix reserves for
-    // admins/devs. That makes it the honest negative principal: it can READ the
-    // run it is refused permission to replay.
-    const employeeToken = await getAuthToken(request, 'employee')
+    const { tenantId, organizationId } = getTokenScope(adminToken)
     const stamp = `${Date.now()}-${randomInt(1_000_000)}`
 
     let definitionId: string | null = null
     let instanceId: string | null = null
+    let viewerRoleId: string | null = null
+    let viewerUserId: string | null = null
 
     try {
+      const viewerEmail = `wf-viewer-${stamp}@acme.com`
+      const viewerPassword = `WfViewer-${stamp}!`
+      viewerRoleId = await createRoleFixture(request, adminToken, { name: `wf-viewer-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId: viewerRoleId,
+        features: ['workflows.view', 'workflows.instances.view'],
+        organizations: [organizationId],
+      })
+      viewerUserId = await createUserFixture(request, adminToken, {
+        email: viewerEmail,
+        password: viewerPassword,
+        organizationId,
+        roles: [viewerRoleId],
+      })
+      const employeeToken = await getAuthToken(request, viewerEmail, viewerPassword)
       const payload = buildFailingStepDefinitionPayload(stamp, { suffix: '-acl' })
       definitionId = await createWorkflowDefinitionFixture(request, adminToken, payload)
 
@@ -216,6 +236,8 @@ test.describe('TC-WF-060: rerun from step', () => {
     } finally {
       await cancelWorkflowInstanceIfExists(request, adminToken, instanceId)
       await deleteWorkflowDefinitionIfExists(request, adminToken, definitionId)
+      await deleteUserIfExists(request, adminToken, viewerUserId)
+      await deleteRoleIfExists(request, adminToken, viewerRoleId)
     }
   })
 

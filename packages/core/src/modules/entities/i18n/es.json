@@ -179,6 +179,8 @@
   "entities.encryption.entityHint": "Los mapas se aplican por inquilino/organización. Usa los nombres de campo de tus entidades.",
   "entities.encryption.errors.loadEntities": "No se pudieron cargar las entidades",
   "entities.encryption.errors.loadMap": "No se pudo cargar el mapa de cifrado",
+  "entities.encryption.errors.mandatoryCannotDisable": "No se puede desactivar el cifrado para entidades con campos cifrados declarados por el módulo.",
+  "entities.encryption.errors.mandatoryFieldsRequired": "No se pueden eliminar campos cifrados declarados por el módulo ni su columna de hash obligatoria.",
   "entities.encryption.errors.noFields": "Añade al menos un campo para cifrar",
   "entities.encryption.errors.organizationRequired": "Selecciona una organización para guardar el mapa de cifrado",
   "entities.encryption.errors.save": "No se pudo guardar el mapa de cifrado",

@@ -5,6 +5,7 @@ import cart from '@open-mercato/cart/modules/cart/upgrades'
 import customers from '@open-mercato/core/modules/customers/upgrades'
 import devices from '@open-mercato/core/modules/devices/upgrades'
 import ecommerce from '@open-mercato/ecommerce/modules/ecommerce/upgrades'
+import entities from '@open-mercato/core/modules/entities/upgrades'
 import messages from '@open-mercato/core/modules/messages/upgrades'
 import paymentGateways from '@open-mercato/core/modules/payment_gateways/upgrades'
 import phoneCalls from '@open-mercato/core/modules/phone_calls/upgrades'
@@ -12,7 +13,7 @@ import promotions from '@open-mercato/promotions/modules/promotions/upgrades'
 
 export const SHIPPED_UPGRADE_ACTION_MODULES: Module[] = [
   { id: 'configs' },
-  { id: 'entities' },
+  { id: 'entities', upgradeActions: entities },
   { id: 'attachments', upgradeActions: attachments },
   { id: 'cart', upgradeActions: cart },
   { id: 'customers', upgradeActions: customers },

@@ -29,6 +29,7 @@ import {
 } from '@open-mercato/core/modules/entities/lib/encryption-maps'
 import { tryGetModules } from '@open-mercato/shared/lib/modules/registry'
 import type { ModuleEncryptionFieldRule } from '@open-mercato/shared/modules/encryption'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 function normalizeFieldToken(value: string): string {
   return value.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
@@ -219,9 +220,13 @@ export async function POST(req: Request) {
     const mandatoryRules = getDeclaredMandatoryRules(payload.entityId)
     if (mandatoryRules.length > 0) {
       if (payload.isActive === false) {
+        const { t } = await resolveTranslations()
         return NextResponse.json(
           {
-            error: 'Encryption cannot be disabled for entities with module-declared encrypted fields.',
+            error: t(
+              'entities.encryption.errors.mandatoryCannotDisable',
+              'Encryption cannot be disabled for entities with module-declared encrypted fields.',
+            ),
             code: 'mandatory_encryption_cannot_be_disabled',
           },
           { status: 400 },
@@ -242,9 +247,13 @@ export async function POST(req: Request) {
         })
         .map((required) => required.field)
       if (missingFields.length > 0) {
+        const { t } = await resolveTranslations()
         return NextResponse.json(
           {
-            error: 'Module-declared encrypted fields cannot be removed or have their required hash column removed.',
+            error: t(
+              'entities.encryption.errors.mandatoryFieldsRequired',
+              'Module-declared encrypted fields cannot be removed or have their required hash column removed.',
+            ),
             code: 'mandatory_encryption_fields_required',
             requiredFields: missingFields,
           },

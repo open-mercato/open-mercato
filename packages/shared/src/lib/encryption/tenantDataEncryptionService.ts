@@ -1790,6 +1790,7 @@ export class TenantDataEncryptionService {
     dek: TenantDek,
     keyedHashFields?: ReadonlySet<string>,
     aadContext?: FieldAadContext,
+    writeV2Aad = false,
   ): Record<string, unknown> {
     const clone: Record<string, unknown> = { ...obj }
     for (const rule of fields) {
@@ -1802,12 +1803,11 @@ export class TenantDataEncryptionService {
       if (value === null || value === undefined) continue
       const aad = buildRuleAad(aadContext, rule.field)
       // Avoid double-encrypting payloads that genuinely decrypt under this DEK
-      // (and matching entity/field AAD for v2 envelopes). A forged or cross-field
-      // ciphertext fails this check and is rejected below.
+      // (and matching entity/field AAD for v2 envelopes, even when writeV2Aad is off).
       if (isEncryptedWithDek(value, dek, aad)) continue
       assertNotSealedUnderAnotherKey(value, rule.field)
       const serialized = typeof value === 'string' ? value : JSON.stringify(value)
-      const payload = encryptWithAesGcm(serialized, dek.key, aad ? { aad } : undefined)
+      const payload = encryptWithAesGcm(serialized, dek.key, writeV2Aad && aad ? { aad } : undefined)
       clone[key] = payload.value
       if (hashField) {
         const hash = hashForLookup(serialized)
@@ -1973,7 +1973,8 @@ export class TenantDataEncryptionService {
       fields,
       dek,
       this.keyedHashFields.get(entityId),
-      useV2Aad ? aadContext : undefined,
+      aadContext,
+      useV2Aad,
     )
   }
 

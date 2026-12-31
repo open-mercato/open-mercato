@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from '@open-mercato/ui/primitives/dialog'
 import { Button } from '@open-mercato/ui/primitives/button'
+import { Input } from '@open-mercato/ui/primitives/input'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDate } from '@open-mercato/ui/primitives/date-format'
@@ -35,10 +36,12 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
   const t = useT()
   const locale = useLocale()
   const [apiKey, setApiKey] = useState<string | null>(null)
+  const [password, setPassword] = useState('')
   const [copiedConfig, setCopiedConfig] = useState(false)
   const [copiedKey, setCopiedKey] = useState(false)
   const clear = React.useCallback(() => {
     setApiKey(null)
+    setPassword('')
     setCopiedConfig(false)
     setCopiedKey(false)
   }, [])
@@ -50,10 +53,16 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
       body: JSON.stringify({
         name: 'MCP Config - ' + (formatDisplayDate(new Date(), locale) ?? new Date().toISOString().slice(0, 10)),
         description: 'Generated from AI Assistant settings for MCP client',
+        ...(password ? { password } : {}),
       }),
     })
     const secret = result?.secret
-    return ok && secret ? () => setApiKey(secret) : null
+    return ok && secret
+      ? () => {
+          setApiKey(secret)
+          setPassword('')
+        }
+      : null
   }, t('ai_assistant.mcp.error.failed'))
 
   const mcpConfig = {
@@ -99,6 +108,22 @@ export default function McpConfigDialog({ open, onOpenChange, mcpUrl }: Props) {
             <pre className="bg-muted/50 rounded-lg p-4 text-xs font-mono overflow-x-auto border">
               {configJson}
             </pre>
+          </div>
+
+          {/* Password confirmation for key generation */}
+          <div className="space-y-1.5">
+            <label htmlFor="mcp-key-password" className="text-sm font-medium">
+              {t('ai_assistant.mcp.passwordLabel', 'Confirm password')}
+            </label>
+            <Input
+              id="mcp-key-password"
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              placeholder={t('ai_assistant.mcp.passwordPlaceholder', 'Enter your account password')}
+              disabled={isGenerating}
+            />
           </div>
 
           {/* API Key Section */}

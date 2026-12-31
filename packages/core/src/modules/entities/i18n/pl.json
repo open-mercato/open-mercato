@@ -179,6 +179,8 @@
   "entities.encryption.entityHint": "Mapy obowiązują per tenant/organizacja. Użyj nazw pól z encji.",
   "entities.encryption.errors.loadEntities": "Nie udało się wczytać encji",
   "entities.encryption.errors.loadMap": "Nie udało się wczytać mapy szyfrowania",
+  "entities.encryption.errors.mandatoryCannotDisable": "Nie można wyłączyć szyfrowania dla encji z polami zadeklarowanymi przez moduł.",
+  "entities.encryption.errors.mandatoryFieldsRequired": "Nie można usunąć pól szyfrowanych zadeklarowanych przez moduł ani ich wymaganej kolumny skrótu.",
   "entities.encryption.errors.noFields": "Dodaj co najmniej jedno pole do zaszyfrowania",
   "entities.encryption.errors.organizationRequired": "Wybierz organizację, aby zapisać mapę szyfrowania",
   "entities.encryption.errors.save": "Nie udało się zapisać mapy szyfrowania",

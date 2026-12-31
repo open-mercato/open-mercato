@@ -2,7 +2,14 @@ import { expect, test } from '@playwright/test'
 import { randomInt } from 'node:crypto'
 import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { login } from '@open-mercato/core/helpers/integration/auth'
-import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import {
+  createRoleFixture,
+  createUserFixture,
+  deleteRoleIfExists,
+  deleteUserIfExists,
+  setRoleAclFeatures,
+} from '@open-mercato/core/helpers/integration/authFixtures'
+import { getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import {
   buildFailingStepDefinitionPayload,
@@ -274,26 +281,48 @@ test.describe('TC-WF-061: failure-queue triage and bulk replay', () => {
   test('bulk replay is gated on its own feature, and reading the queue is not', async ({ request }) => {
     test.setTimeout(60_000)
 
-    // `employee` holds `workflows.instances.view` (so it can triage) but not
-    // `workflows.instances.bulk_ops` (so it cannot act in bulk) — §8.4's ACL
-    // appendix splits exactly there.
-    const employeeToken = await getAuthToken(request, 'employee')
+    const adminToken = await getAuthToken(request, 'admin')
+    const { tenantId, organizationId } = getTokenScope(adminToken)
+    const stamp = `${Date.now()}-${randomInt(1_000_000)}`
+    let viewerRoleId: string | null = null
+    let viewerUserId: string | null = null
 
-    const readable = await apiRequest(
-      request,
-      'GET',
-      '/api/workflows/instances/failure-queue?limit=5',
-      { token: employeeToken },
-    )
-    expect(readable.status(), 'triage is readable with instances.view alone').toBe(200)
+    try {
+      const viewerEmail = `wf-queue-viewer-${stamp}@acme.com`
+      const viewerPassword = `WfQueue-${stamp}!`
+      viewerRoleId = await createRoleFixture(request, adminToken, { name: `wf-queue-viewer-${stamp}`, tenantId })
+      await setRoleAclFeatures(request, adminToken, {
+        roleId: viewerRoleId,
+        features: ['workflows.view', 'workflows.instances.view'],
+        organizations: [organizationId],
+      })
+      viewerUserId = await createUserFixture(request, adminToken, {
+        email: viewerEmail,
+        password: viewerPassword,
+        organizationId,
+        roles: [viewerRoleId],
+      })
+      const employeeToken = await getAuthToken(request, viewerEmail, viewerPassword)
 
-    const refused = await apiRequest(request, 'POST', '/api/workflows/instances/bulk-replay', {
-      token: employeeToken,
-      data: { action: 'retry', ids: ['00000000-0000-0000-0000-000000000000'] },
-    })
-    expect(refused.status(), 'acting in bulk needs instances.bulk_ops').toBe(403)
-    const refusedBody = await readJsonSafe<{ requiredFeatures?: string[] }>(refused)
-    expect(refusedBody?.requiredFeatures ?? []).toContain('workflows.instances.bulk_ops')
+      const readable = await apiRequest(
+        request,
+        'GET',
+        '/api/workflows/instances/failure-queue?limit=5',
+        { token: employeeToken },
+      )
+      expect(readable.status(), 'triage is readable with instances.view alone').toBe(200)
+
+      const refused = await apiRequest(request, 'POST', '/api/workflows/instances/bulk-replay', {
+        token: employeeToken,
+        data: { action: 'retry', ids: ['00000000-0000-0000-0000-000000000000'] },
+      })
+      expect(refused.status(), 'acting in bulk needs instances.bulk_ops').toBe(403)
+      const refusedBody = await readJsonSafe<{ requiredFeatures?: string[] }>(refused)
+      expect(refusedBody?.requiredFeatures ?? []).toContain('workflows.instances.bulk_ops')
+    } finally {
+      await deleteUserIfExists(request, adminToken, viewerUserId)
+      await deleteRoleIfExists(request, adminToken, viewerRoleId)
+    }
   })
 
   test('the triage page lists the parked run and narrows to its error group', async ({ page, request }) => {

@@ -179,6 +179,8 @@
   "entities.encryption.entityHint": "맵은 테넌트/조직별로 적용됩니다. 엔터티의 필드 이름을 사용하세요.",
   "entities.encryption.errors.loadEntities": "엔터티를 불러오지 못했습니다",
   "entities.encryption.errors.loadMap": "암호화 맵을 불러오지 못했습니다",
+  "entities.encryption.errors.mandatoryCannotDisable": "모듈에서 선언한 암호화 필드가 있는 엔티티의 암호화는 비활성화할 수 없습니다.",
+  "entities.encryption.errors.mandatoryFieldsRequired": "모듈에서 선언한 암호화 필드나 필수 해시 열은 제거할 수 없습니다.",
   "entities.encryption.errors.noFields": "암호화할 필드를 하나 이상 추가하세요",
   "entities.encryption.errors.organizationRequired": "암호화 맵을 저장하려면 조직을 선택하세요",
   "entities.encryption.errors.save": "암호화 맵 저장에 실패했습니다",

@@ -36,7 +36,7 @@ Hardens secret handling, tenant encryption boundaries, log redaction, webhook an
    - Made webhook `customHeaders` write-only for all callers (including `webhooks.secrets`), required re-entry of stored credential headers on any URL change, encrypted webhook `url`, `strategy_config`, `target_url`, and `error_message`, and moved list routes to decryption-aware queries.
 
 6. **API Keys, Auth Events & Low-Severity Hardening**
-   - Added default 90-day (max 365-day) expiry and optional password confirmation to `POST /api/ai_assistant/mcp-key`.
+   - Added default 90-day (max 365-day) expiry and required password confirmation (for password-authenticated accounts, with sudo token verification for passwordless accounts when Enterprise security is enabled) to `POST /api/ai_assistant/mcp-key` and `McpConfigDialog`.
    - Added `mercato api_keys list`, `revoke`, and `revoke-all` CLI commands.
    - Derived non-reversible UUIDv5-shaped `attemptId` (`deriveStaffSignInAttemptId`) for `auth.login.success` and Enterprise MFA/sign-in correlation, and omitted `sessionId` from `auth.login_token.exchanged`.
    - Rejected additional published repo dev/CI JWT/AUTH secrets and weak `TENANT_DATA_ENCRYPTION_FALLBACK_KEY` values in production, defaulted `next dev` bind host to `127.0.0.1` (overridable via `OM_DEV_HOSTNAME` / `OM_SERVER_HOSTNAME`), hashed verified `sudo_sessions.session_token` at rest, and gated `OtpEmailProvider` `OM_TEST_MODE` code exposure on `NODE_ENV !== 'production'`.
