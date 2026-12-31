@@ -5,8 +5,9 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { logCrudAccess, makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { userTimeZoneSchema } from '@open-mercato/shared/lib/date-locale/validation'
 import { User, Role, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
@@ -25,11 +26,13 @@ import {
   throwUserDestinationOrganizationNotFound,
 } from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { findAndCountWithDecryption, findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { parseBooleanFlag } from '@open-mercato/shared/lib/boolean'
 import { MAX_USER_LOOKUP_IDS, resolveUserIdFilter } from '@open-mercato/core/modules/auth/lib/userIdFilter'
 import {
+  findEntityIdsBySearchTokens,
   findEntityIdsBySearchTokensCompat,
   type SearchTokenDatabase,
   type SearchTokenScope,
@@ -86,6 +89,7 @@ const userUpdateSchema = z.object({
   organizationId: z.string().uuid().optional(),
   roles: z.array(z.string()).optional(),
   isConfirmed: z.boolean().optional(),
+  timezone: userTimeZoneSchema,
 })
 
 const userListItemSchema = z.object({
@@ -203,17 +207,50 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         if (ctx.request) {
+          // Validate payload shape before any target lookup so malformed fields
+          // return 400 uniformly for foreign-tenant and unknown user IDs.
+          userUpdateSchema.passthrough().parse(parsed)
+          const auth = ctx.auth ?? await getAuthFromRequest(ctx.request)
+          if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
+          const em = ctx.container.resolve('em') as EntityManager
+          const rbacService = ctx.container.resolve('rbacService') as RbacService
+          const organizationScope = ctx.organizationScope ?? await resolveOrganizationScopeForRequest({
+            container: ctx.container,
+            auth,
+            request: ctx.request,
+            tenantId: auth.tenantId ?? null,
+          })
+          const targetContext = {
+            em,
+            rbacService,
+            actorUserId: auth.sub,
+            tenantId: auth.tenantId ?? null,
+            organizationId: ctx.selectedOrganizationId ?? auth.orgId ?? null,
+          }
           if (typeof parsed.id === 'string' && parsed.id.length) {
-            await assertCanModifySuperAdminTarget(ctx.request, parsed.id)
-            await assertCanAccessUserTarget(ctx.request, parsed.id)
+            await assertActorCanAccessUserTarget({
+              ...targetContext,
+              targetUserId: parsed.id,
+              organizationScope,
+            })
+            await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: parsed.id })
           }
           if (typeof parsed.organizationId === 'string' && parsed.organizationId.length) {
-            const destinationChanged = await assertCanAssignUserDestination(ctx.request, parsed)
-            if (!destinationChanged) {
-              await assertCanAssignRoles(ctx.request, parsed.roles, parsed)
+            const destinationState = await assertCanAssignUserDestination(ctx.request, parsed, {
+              auth,
+              container: ctx.container,
+              em,
+              rbacService,
+            })
+            if (destinationState === 'missing') {
+              const { translate } = await resolveTranslations()
+              throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+            }
+            if (destinationState === 'unchanged') {
+              await assertCanAssignRolesForUpdate(parsed, { auth, em, rbacService })
             }
           } else {
-            await assertCanAssignRoles(ctx.request, parsed.roles, parsed)
+            await assertCanAssignRolesForUpdate(parsed, { auth, em, rbacService })
           }
         }
         return parsed
@@ -238,12 +275,12 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
           tenantId: ctx.auth.tenantId ?? null,
           organizationId: ctx.selectedOrganizationId,
         }
-        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
         await assertActorCanAccessUserTarget({
           ...targetContext,
           targetUserId: input.id,
           organizationScope,
         })
+        await assertActorCanModifySuperAdminUserTarget({ ...targetContext, targetUserId: input.id })
         return input
       },
       response: () => ({ ok: true }),
@@ -417,19 +454,22 @@ export async function GET(req: Request) {
     const tenantScope: string | null | undefined = isSuperAdmin ? (effectiveTenantId ?? undefined) : auth.tenantId ?? null
     const searchFilters: any[] = []
 
-    const matchedIds = await findUserIdsBySearchTokens(
-      em,
-      E.auth.user,
-      trimmedSearch,
-      { tenantId: tenantScope, ...searchTokenOrganizationScope },
-      undefined,
-      resolveSearchTokenKeyDepsFromContainer(container),
-    )
-    if (matchedIds && matchedIds.length) {
-      searchFilters.push(buildUserIdListPredicate(matchedIds))
+    const tokenMatch = await findEntityIdsBySearchTokens({
+      db: em.getKysely<SearchTokenDatabase>(),
+      entityType: E.auth.user,
+      query: trimmedSearch,
+      scope: { tenantId: tenantScope, ...searchTokenOrganizationScope },
+      keyDeps: resolveSearchTokenKeyDepsFromContainer(container),
+    })
+    if (tokenMatch.matched && tokenMatch.ids.length) {
+      searchFilters.push(buildUserIdListPredicate(tokenMatch.ids))
     }
 
     const searchPattern = `%${escapeLikePattern(trimmedSearch)}%`
+    if (!tokenMatch.matched && tokenMatch.reason === 'search-disabled' && !isTenantDataEncryptionEnabled()) {
+      searchFilters.push({ email: { $ilike: searchPattern } })
+      searchFilters.push({ name: { $ilike: searchPattern } })
+    }
     const organizationSearchFilters: any[] = [
       { deletedAt: null },
       { name: { $ilike: searchPattern } },
@@ -674,43 +714,6 @@ async function findUserIdsBySearchTokens(
   })
 }
 
-async function assertCanModifySuperAdminTarget(req: Request, targetUserId: string) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  await assertActorCanModifySuperAdminUserTarget({
-    em,
-    rbacService: container.resolve('rbacService') as RbacService,
-    actorUserId: auth.sub,
-    tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
-    targetUserId,
-  })
-}
-
-async function assertCanAccessUserTarget(req: Request, targetUserId: string) {
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
-  const organizationScope = await resolveOrganizationScopeForRequest({
-    container,
-    auth,
-    request: req,
-    tenantId: auth.tenantId ?? null,
-  })
-  await assertActorCanAccessUserTarget({
-    em,
-    rbacService: container.resolve('rbacService') as RbacService,
-    actorUserId: auth.sub,
-    tenantId: auth.tenantId ?? null,
-    organizationId: auth.orgId ?? null,
-    targetUserId,
-    organizationScope,
-  })
-}
-
 async function assertCanAssignRoles(req: Request, roles: unknown, payload: Record<string, unknown>) {
   if (!Array.isArray(roles)) return
   const auth = await getAuthFromRequest(req)
@@ -728,15 +731,51 @@ async function assertCanAssignRoles(req: Request, roles: unknown, payload: Recor
   })
 }
 
-async function assertCanAssignUserDestination(req: Request, payload: Record<string, unknown>): Promise<boolean> {
+async function assertCanAssignRolesForUpdate(
+  payload: Record<string, unknown>,
+  deps: { auth: NonNullable<AuthContext>; em: EntityManager; rbacService: RbacService },
+) {
+  if (!Array.isArray(payload.roles)) return
+  const targetUserId = typeof payload.id === 'string' ? payload.id : null
+  if (targetUserId) {
+    const targetUser = await findOneWithDecryption(
+      deps.em,
+      User,
+      { id: targetUserId, deletedAt: null },
+      {},
+      { tenantId: null, organizationId: null },
+    )
+    if (!targetUser) {
+      const { translate } = await resolveTranslations()
+      throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
+    }
+  }
+  const tenantId = await resolveTargetTenantIdForRoleGrant(deps.em, payload, deps.auth.tenantId ?? null)
+  await assertActorCanGrantRoleTokens({
+    em: deps.em,
+    rbacService: deps.rbacService,
+    actorUserId: deps.auth.sub,
+    tenantId,
+    organizationId: deps.auth.orgId ?? null,
+    roleTokens: payload.roles,
+  })
+}
+
+async function assertCanAssignUserDestination(
+  req: Request,
+  payload: Record<string, unknown>,
+  deps: {
+    auth: NonNullable<AuthContext>
+    container: Awaited<ReturnType<typeof createRequestContainer>>
+    em: EntityManager
+    rbacService: RbacService
+  },
+): Promise<'changed' | 'unchanged' | 'missing'> {
   const organizationId = typeof payload.organizationId === 'string' ? payload.organizationId : null
   const targetUserId = typeof payload.id === 'string' ? payload.id : null
-  if (!organizationId || !targetUserId) return false
+  if (!organizationId || !targetUserId) return 'unchanged'
 
-  const auth = await getAuthFromRequest(req)
-  if (!auth?.sub) throw new CrudHttpError(401, { error: 'Unauthorized' })
-  const container = await createRequestContainer()
-  const em = container.resolve('em') as EntityManager
+  const { auth, container, em, rbacService } = deps
   const targetUser = await findOneWithDecryption(
     em,
     User,
@@ -744,7 +783,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
     {},
     { tenantId: null, organizationId: null },
   )
-  if (!targetUser) return false
+  if (!targetUser) return 'missing'
   const organization = await findOneWithDecryption(
     em,
     Organization,
@@ -758,7 +797,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
   const currentOrganizationId = targetUser.organizationId ? String(targetUser.organizationId) : null
   const currentTenantId = targetUser.tenantId ? String(targetUser.tenantId) : null
   if (currentOrganizationId === organizationId && currentTenantId === destinationTenantId) {
-    return false
+    return 'unchanged'
   }
   const roles = await resolveUserDestinationRoles({
     em,
@@ -774,7 +813,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
   })
   await assertActorCanAssignUserDestination({
     em,
-    rbacService: container.resolve('rbacService') as RbacService,
+    rbacService,
     actorUserId: auth.sub,
     actorIsSuperAdmin: auth.isSuperAdmin === true,
     tenantId: auth.tenantId ?? null,
@@ -784,7 +823,7 @@ async function assertCanAssignUserDestination(req: Request, payload: Record<stri
     destinationOrganizationId: organizationId,
     roles,
   })
-  return true
+  return 'changed'
 }
 
 async function resolveTargetTenantIdForRoleGrant(

@@ -16,8 +16,10 @@ class EventSourceMock {
   onmessage: ((event: MessageEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
   close = jest.fn()
+  readonly url: string
 
-  constructor() {
+  constructor(url: string | URL) {
+    this.url = String(url)
     EventSourceMock.instances.push(this)
   }
 }
@@ -63,6 +65,19 @@ describe('usePortalEventBridge health lifecycle', () => {
     expect(readPortalBridgeHealth()).toBe(false)
     expect(statuses).toEqual([true, false])
     window.removeEventListener(PORTAL_BRIDGE_STATUS_DOM_NAME, handleStatus)
+  })
+
+  it('prefixes the portal SSE endpoint with NEXT_PUBLIC_OM_BASE_PATH when configured', () => {
+    const prev = process.env.NEXT_PUBLIC_OM_BASE_PATH
+    process.env.NEXT_PUBLIC_OM_BASE_PATH = '/app'
+    try {
+      const { unmount } = renderHook(() => usePortalEventBridge())
+      expect(EventSourceMock.instances[0]?.url).toBe('/app/api/customer_accounts/portal/events/stream')
+      unmount()
+    } finally {
+      if (prev === undefined) delete process.env.NEXT_PUBLIC_OM_BASE_PATH
+      else process.env.NEXT_PUBLIC_OM_BASE_PATH = prev
+    }
   })
 
   it('retries with backoff on initial 503 error and emits portal reconnect signal after recovering from an established drop', () => {

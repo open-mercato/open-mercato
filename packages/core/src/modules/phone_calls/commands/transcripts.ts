@@ -209,6 +209,7 @@ async function callNotFound(): Promise<never> {
 
 const recordTranscriptCommand: CommandHandler<RecordTranscriptInput, RecordTranscriptResult> = {
   id: PHONE_CALLS_TRANSCRIPT_RECORD_COMMAND_ID,
+  replayAuthorization: { features: ['phone_calls.manage', 'phone_calls.transcript.view'] },
   async execute(rawInput, ctx) {
     const input = recordTranscriptSchema.parse(rawInput)
     ensureTenantScope(ctx, input.tenantId)

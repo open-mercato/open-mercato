@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { useSearchParams } from 'next/navigation'
-import { Play, Plug, RotateCw, Server, ShieldAlert, SquareCode } from 'lucide-react'
+import { Play, RotateCw, Server, ShieldAlert } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Textarea } from '@open-mercato/ui/primitives/textarea'
@@ -33,8 +33,11 @@ import { WebSearchActivity } from '../../components/WebSearchActivity'
 import { mapAdHocProposal, mapAgent, type AgentView } from '../../components/types'
 import { toolPanelStateFromResponse, type ToolPanelState } from '../../components/playgroundToolCalls'
 import { runErrorStateFromBody } from '../../components/playgroundRunError'
+import { RunErrorDetail } from '../../components/RunErrorDetail'
 import { Chip, TYPE_ICON, RUNTIME_ICON, resolveAgentIcon } from '../../components/agentChips'
 import { PlaygroundEvalPanel } from './PlaygroundEvalPanel'
+import { PlaygroundDraftBanner } from '../../components/authoring/PlaygroundDraftBanner'
+import type { AgentDefinitionDetailDto } from '../../components/authoring/types'
 import { InjectionSpot } from '@open-mercato/ui/backend/injection/InjectionSpot'
 import { extensionPoints } from '../../extension-points'
 import {
@@ -63,11 +66,9 @@ type AgentResult =
 
 type AgentRunResponse = AgentResult & { runId?: string | null; proposalId?: string | null }
 
-// Connectivity states derived from the ai_assistant health endpoint — the same
-// source the AI assistant settings page reads. Three independent signals:
-//   • opencode   — the OpenCode container is up (GET /global/health)
-//   • mcpBridge  — OpenCode has bound to the MCP server (GET /mcp)
-//   • mcpServer  — the MCP HTTP server itself is healthy (GET {mcpUrl}/health)
+// Connectivity state derived from the ai_assistant health endpoint — the same
+// source the AI assistant settings page reads:
+//   • mcpServer — the MCP HTTP server is healthy (GET {mcpUrl}/health)
 // `hidden` covers callers without `ai_assistant.view`.
 type ConnState = 'ok' | 'warn' | 'down' | 'unknown'
 
@@ -76,18 +77,12 @@ type ConnectionsState =
   | { mode: 'hidden' }
   | {
       mode: 'ready'
-      opencode: ConnState
-      opencodeVersion: string | null
-      mcpBridge: ConnState
-      mcpBridgeServers: Array<{ name: string; status: string }>
       mcpServer: ConnState
       mcpServerTools: number | null
     }
 
 type HealthResponse = {
   status?: 'ok' | 'error'
-  opencode?: { healthy?: boolean; version?: string }
-  mcp?: Record<string, { status?: string; error?: string }>
   mcpHealth?: { healthy?: boolean; status?: string; tools?: number }
 }
 
@@ -99,28 +94,12 @@ const CONN_VARIANT: Record<ConnState, StatusBadgeVariant> = {
 }
 
 function connectionsFromHealth(result: HealthResponse | null): Omit<Extract<ConnectionsState, { mode: 'ready' }>, 'mode'> {
-  const opencodeHealthy = result?.opencode?.healthy === true
-  const mcpEntries = Object.entries(result?.mcp ?? {}).map(([name, value]) => ({
-    name,
-    status: typeof value?.status === 'string' ? value.status : 'unknown',
-  }))
-  const mcpBridge: ConnState = mcpEntries.some((entry) => entry.status === 'connected')
-    ? 'ok'
-    : mcpEntries.some((entry) => entry.status === 'connecting')
-      ? 'warn'
-      : mcpEntries.length > 0
-        ? 'down'
-        : 'unknown'
   const mcpServer: ConnState = result?.mcpHealth
     ? result.mcpHealth.healthy === true
       ? 'ok'
       : 'down'
     : 'unknown'
   return {
-    opencode: opencodeHealthy ? 'ok' : 'down',
-    opencodeVersion: typeof result?.opencode?.version === 'string' ? result.opencode.version : null,
-    mcpBridge,
-    mcpBridgeServers: mcpEntries,
     mcpServer,
     mcpServerTools: typeof result?.mcpHealth?.tools === 'number' ? result.mcpHealth.tools : null,
   }
@@ -144,10 +123,6 @@ function ConnectionBadges() {
       }
       setState({
         mode: 'ready',
-        opencode: 'down',
-        opencodeVersion: null,
-        mcpBridge: 'unknown',
-        mcpBridgeServers: [],
         mcpServer: 'unknown',
         mcpServerTools: null,
       })
@@ -183,14 +158,6 @@ function ConnectionBadges() {
           ? t('agent_orchestrator.playground.connections.disconnected', 'Not connected')
           : t('agent_orchestrator.playground.connections.unknown', 'Status unknown')
 
-  const opencodeTooltip =
-    state.opencode === 'ok' && state.opencodeVersion
-      ? `${stateLabel(state.opencode)} · ${t('agent_orchestrator.playground.connections.version', 'Version {version}', { version: state.opencodeVersion })}`
-      : stateLabel(state.opencode)
-  const mcpBridgeTooltip =
-    state.mcpBridgeServers.length > 0
-      ? state.mcpBridgeServers.map((server) => `${server.name}: ${server.status}`).join(' · ')
-      : stateLabel(state.mcpBridge)
   const mcpServerTooltip =
     state.mcpServer === 'ok' && state.mcpServerTools !== null
       ? `${stateLabel(state.mcpServer)} · ${t('agent_orchestrator.playground.connections.tools', '{count} tools', { count: state.mcpServerTools })}`
@@ -198,22 +165,6 @@ function ConnectionBadges() {
 
   return (
     <div className="flex items-center gap-1.5">
-      <SimpleTooltip content={opencodeTooltip}>
-        <span>
-          <StatusBadge variant={CONN_VARIANT[state.opencode]} dot className="gap-1.5">
-            <SquareCode className="size-3.5 shrink-0" aria-hidden />
-            {t('agent_orchestrator.playground.connections.opencode', 'OpenCode')}
-          </StatusBadge>
-        </span>
-      </SimpleTooltip>
-      <SimpleTooltip content={mcpBridgeTooltip}>
-        <span>
-          <StatusBadge variant={CONN_VARIANT[state.mcpBridge]} dot className="gap-1.5">
-            <Plug className="size-3.5 shrink-0" aria-hidden />
-            {t('agent_orchestrator.playground.connections.mcpBridge', 'MCP ↔ OpenCode')}
-          </StatusBadge>
-        </span>
-      </SimpleTooltip>
       <SimpleTooltip content={mcpServerTooltip}>
         <span>
           <StatusBadge variant={CONN_VARIANT[state.mcpServer]} dot className="gap-1.5">
@@ -250,6 +201,9 @@ export default function AgentPlaygroundPage() {
   const canAuthorAutomations = hasFeature(chromePayload?.grantedFeatures, AUTOMATION_AUTHOR_FEATURE)
   const [agents, setAgents] = React.useState<AgentView[]>([])
   const [agentId, setAgentId] = React.useState<string>('')
+  const [draftAgent, setDraftAgent] = React.useState<{ id: string; version: number } | null>(null)
+  const draftVersion = draftAgent?.id === agentId ? draftAgent.version : null
+  const [requestedAgentError, setRequestedAgentError] = React.useState<string | null>(null)
   const [input, setInput] = React.useState<string>('{\n  \n}')
   const [modelSettings, setModelSettings] = React.useState<PlaygroundCallSettingsDraft>(EMPTY_PLAYGROUND_CALL_SETTINGS)
   const [running, setRunning] = React.useState(false)
@@ -258,6 +212,7 @@ export default function AgentPlaygroundPage() {
   const [proposalId, setProposalId] = React.useState<string | null>(null)
   const [toolPanel, setToolPanel] = React.useState<ToolPanelState>({ mode: 'idle' })
   const [error, setError] = React.useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = React.useState<string | null>(null)
   const [guardrailBlock, setGuardrailBlock] = React.useState<{ guardrailKind: string; phase: string } | null>(null)
 
   React.useEffect(() => {
@@ -267,6 +222,8 @@ export default function AgentPlaygroundPage() {
     if (scopeChanged) {
       setAgents([])
       setAgentId('')
+      setDraftAgent(null)
+      setRequestedAgentError(null)
       setInput('{\n  \n}')
       setModelSettings(EMPTY_PLAYGROUND_CALL_SETTINGS)
       setRunning(false)
@@ -275,9 +232,12 @@ export default function AgentPlaygroundPage() {
       setProposalId(null)
       setToolPanel({ mode: 'idle' })
       setError(null)
+      setErrorDetail(null)
       setGuardrailBlock(null)
     }
     async function load() {
+      setDraftAgent(null)
+      setRequestedAgentError(null)
       const call = await apiCall<AgentsResponse>('/api/agent_orchestrator/agents', undefined, {
         fallback: { items: [] },
       })
@@ -291,11 +251,69 @@ export default function AgentPlaygroundPage() {
       const mapped = items
         .map((item) => mapAgent(item as Record<string, unknown>))
         .filter((agent): agent is AgentView => !!agent)
-      setAgents(mapped)
       const requested = searchParams?.get('agent')
+      const requestedLifecycle = searchParams?.get('lifecycle')
+
+      if (requested && requestedLifecycle === 'draft') {
+        const defCall = await apiCall<AgentDefinitionDetailDto>(
+          `/api/agent_orchestrator/agent-definitions/${encodeURIComponent(requested)}`,
+        )
+        if (cancelled) return
+        if (!defCall.ok || !defCall.result?.draft) {
+          setAgents(mapped)
+          setAgentId('')
+          setRequestedAgentError(
+            defCall.status === 403
+              ? t('agent_orchestrator.playground.draft.forbidden', 'You do not have permission to test draft agents.')
+              : t('agent_orchestrator.playground.draft.notFound', 'No active draft was found for "{agent}".', { agent: requested }),
+          )
+          return
+        }
+        const draft = defCall.result.draft
+        const draftView: AgentView = {
+          id: draft.agentId,
+          label: `${draft.label} (Draft v${draft.version})`,
+          description: draft.description,
+          resultKind: draft.resultKind,
+          agentType: draft.agentType,
+          allowedActions: draft.allowedActions,
+          runtime: 'native',
+          externalRunner: null,
+          source: 'ui',
+          version: draft.version,
+          icon: null,
+          tags: [],
+          tools: draft.tools,
+          skills: draft.skills,
+          requiredFeatures: draft.requiredFeatures,
+          invocable: true,
+          sampleInput: draft.sampleInput ?? undefined,
+          facts: draft.facts ?? undefined,
+        }
+        const merged = [draftView, ...mapped.filter((a) => a.id !== draftView.id)]
+        setAgents(merged)
+        setAgentId(draftView.id)
+        setDraftAgent({ id: draft.agentId, version: draft.version })
+        if (draft.sampleInput != null) {
+          setInput(JSON.stringify(draft.sampleInput, null, 2))
+        }
+        return
+      }
+
+      setAgents(mapped)
       const firstInvocable = mapped.find((agent) => agent.invocable)
-      if (requested && mapped.some((agent) => agent.id === requested && agent.invocable)) {
-        setAgentId(requested)
+      if (requested) {
+        const matched = mapped.find((agent) => agent.id === requested)
+        if (matched && matched.invocable) {
+          setAgentId(requested)
+        } else {
+          setAgentId('')
+          setRequestedAgentError(
+            matched
+              ? t('agent_orchestrator.playground.draft.notInvocable', 'You do not have permission to invoke "{agent}".', { agent: requested })
+              : t('agent_orchestrator.playground.draft.agentNotFound', 'Agent "{agent}" was not found.', { agent: requested }),
+          )
+        }
       } else if (firstInvocable) {
         setAgentId(firstInvocable.id)
       } else {
@@ -306,7 +324,7 @@ export default function AgentPlaygroundPage() {
     return () => {
       cancelled = true
     }
-  }, [searchParams, scopeVersion])
+  }, [searchParams, scopeVersion, t])
 
   const selectedAgent = React.useMemo(
     () => agents.find((agent) => agent.id === agentId) ?? null,
@@ -331,7 +349,7 @@ export default function AgentPlaygroundPage() {
       setError(t('agent_orchestrator.playground.invalidJson'))
       return
     }
-    const settingsSupported = selectedAgent?.runtime !== 'opencode'
+    const settingsSupported = selectedAgent?.runtime !== 'external'
     const builtSettings = settingsSupported
       ? buildPlaygroundCallSettings(modelSettings)
       : { ok: true as const, callSettings: null }
@@ -341,6 +359,7 @@ export default function AgentPlaygroundPage() {
     }
     const runScope = lastScopeVersionRef.current
     setError(null)
+    setErrorDetail(null)
     setGuardrailBlock(null)
     setRunning(true)
     setResult(null)
@@ -353,9 +372,11 @@ export default function AgentPlaygroundPage() {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(
-            builtSettings.callSettings ? { input: parsed, callSettings: builtSettings.callSettings } : { input: parsed },
-          ),
+          body: JSON.stringify({
+            input: parsed,
+            ...(builtSettings.callSettings ? { callSettings: builtSettings.callSettings } : {}),
+            ...(draftVersion != null ? { lifecycle: 'draft' } : {}),
+          }),
         },
         { fallback: null },
       )
@@ -367,6 +388,7 @@ export default function AgentPlaygroundPage() {
         if (errorState.kind === 'guardrail') {
           setGuardrailBlock({ guardrailKind: errorState.guardrailKind, phase: errorState.phase })
         } else {
+          setErrorDetail(errorState.detail ?? null)
           setError(
             errorState.messageKey
               ? t(errorState.messageKey)
@@ -385,7 +407,7 @@ export default function AgentPlaygroundPage() {
     } finally {
       if (runScope === lastScopeVersionRef.current) setRunning(false)
     }
-  }, [agentId, input, modelSettings, selectedAgent, t])
+  }, [agentId, draftVersion, input, modelSettings, selectedAgent, t])
 
   // Fetch the run's ACTUAL tool calls from the trace-detail route once the run
   // id is known. That route gates `trace.view` while this page gates
@@ -436,6 +458,20 @@ export default function AgentPlaygroundPage() {
           <ConnectionBadges />
         </div>
 
+        <PlaygroundDraftBanner
+          draftVersion={draftVersion}
+          requestedAgentError={requestedAgentError}
+          onPickAnother={
+            requestedAgentError && agents.some((a) => a.invocable)
+              ? () => {
+                  const first = agents.find((a) => a.invocable)
+                  setRequestedAgentError(null)
+                  if (first) setAgentId(first.id)
+                }
+              : undefined
+          }
+        />
+
         {/*
           Stacked, not side by side. Compose and Result shared a two-column row,
           which capped the result at half the viewport — the one panel whose
@@ -471,6 +507,7 @@ export default function AgentPlaygroundPage() {
                   onValueChange={(value) => {
                     const nextId = value ?? ''
                     setAgentId(nextId)
+                    setRequestedAgentError(null)
                     // Agent inputs are agent-specific: switching clears the previous
                     // agent's JSON and re-offers the new agent's declared sample.
                     const nextSample = agents.find((agent) => agent.id === nextId)?.sampleInput
@@ -532,7 +569,7 @@ export default function AgentPlaygroundPage() {
                 title={t('agent_orchestrator.playground.modelSettings.title')}
                 defaultCollapsed
               >
-                {selectedAgent?.runtime === 'opencode' ? (
+                {selectedAgent?.runtime === 'external' ? (
                   <p className="text-xs text-muted-foreground">
                     {t('agent_orchestrator.playground.modelSettings.unsupported')}
                   </p>
@@ -632,6 +669,7 @@ export default function AgentPlaygroundPage() {
               {error ? (
                 <Alert status="error" style="light">
                   {error}
+                  <RunErrorDetail detail={errorDetail} />
                 </Alert>
               ) : null}
 

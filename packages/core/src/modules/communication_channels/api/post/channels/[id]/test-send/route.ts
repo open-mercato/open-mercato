@@ -26,7 +26,9 @@ import {
 } from '../../../../../lib/access-control'
 import {
   channelNotFoundResponse,
+  hasTenantWideChannelWriteAccess,
   isOutOfScopeOrglessPersonalChannel,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
@@ -223,6 +225,18 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
       { status },
     )
   }
+  if (
+    channel.userId == null &&
+    channelOrgId === null &&
+    !(await hasTenantWideChannelWriteAccess({
+      container,
+      auth,
+      orgScope,
+      requiredFeatures: ['communication_channels.manage'],
+    }))
+  ) {
+    return organizationAccessDeniedResponse()
+  }
   if (!channel.isActive || channel.status !== 'connected') {
     const { t } = await resolveTranslations()
     if (!channel.isActive) {
@@ -275,6 +289,20 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
     return NextResponse.json(
       { error: `No adapter registered for provider '${channel.providerKey}'` },
       { status: 404 },
+    )
+  }
+
+  if (adapter.channelScope === 'tenant' && channel.userId) {
+    const { t } = await resolveTranslations()
+    return NextResponse.json(
+      {
+        error: t(
+          'communication_channels.errors.providerTenantScoped',
+          'This provider is tenant-scoped and cannot be used through a personal channel.',
+        ),
+        code: 'provider_is_tenant_scoped',
+      },
+      { status: 403 },
     )
   }
 

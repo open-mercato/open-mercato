@@ -15,6 +15,7 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { executeSubmissionCommand, submissionContext } from '../../lib/submission-commands'
+import type { DistributionService } from '../../services/distribution-service'
 import type { SubmissionService } from '../../services/submission-service'
 import {
   resolvePrefillSeed,
@@ -23,7 +24,7 @@ import {
 import { submissionStartInputSchema } from '../../data/validators'
 import { isPortalSubjectAllowed } from '../../lib/portal-subject-policy'
 import {
-  mapSubmissionError,
+  mapDistributionError,
   portalSubjectForbiddenResponse,
   readJsonBody,
   serializeActor,
@@ -45,7 +46,7 @@ export async function POST(req: NextRequest) {
   try {
     raw = await readJsonBody(req)
   } catch (error) {
-    return mapSubmissionError(error)
+    return mapDistributionError(error)
   }
   const parsed = submissionStartInputSchema.safeParse(raw)
   if (!parsed.success) {
@@ -65,19 +66,38 @@ export async function POST(req: NextRequest) {
 
   const container = await createRequestContainer()
   const service = container.resolve('formsSubmissionService') as SubmissionService
+  const distributionService = container.resolve('formsDistributionService') as DistributionService
   const prefillResolver = container.resolve('formsPrefillResolver') as PrefillResolver
 
   try {
+    const requestedDistributionId = parsed.data.distribution_id ?? parsed.data.distributionId ?? null
+    const distribution = await distributionService.resolvePortalStartDistribution({
+      formKey: parsed.data.form_key,
+      organizationId: auth.orgId,
+      tenantId: auth.tenantId,
+      subjectType: parsed.data.subject_type,
+      subjectId: parsed.data.subject_id,
+      distributionId: requestedDistributionId,
+      slug: parsed.data.slug ?? null,
+    })
+
     // Resolve prefill values (W8 / FD-1) for fields declaring `x-om-prefill`.
     // No declarations ⇒ no resolver call. Seeds are role-filtered + AJV-validated
     // inside `start`; resolution failures are non-fatal (submission opens empty).
     let prefill: Record<string, unknown> | null = null
     try {
-      const { compiled } = await service.getActiveFormVersionByKey({
-        organizationId: auth.orgId,
-        tenantId: auth.tenantId,
-        formKey: parsed.data.form_key,
-      })
+      const { compiled } = distribution?.pinnedVersionId
+        ? await service.getPinnedFormVersionByKey({
+            organizationId: auth.orgId,
+            tenantId: auth.tenantId,
+            formKey: parsed.data.form_key,
+            pinnedVersionId: distribution.pinnedVersionId,
+          })
+        : await service.getActiveFormVersionByKey({
+            organizationId: auth.orgId,
+            tenantId: auth.tenantId,
+            formKey: parsed.data.form_key,
+          })
       const seed = await resolvePrefillSeed({
         compiled,
         resolver: prefillResolver,
@@ -105,6 +125,8 @@ export async function POST(req: NextRequest) {
       subjectType: parsed.data.subject_type,
       subjectId: parsed.data.subject_id,
       startedBy: auth.sub,
+      ...(distribution?.pinnedVersionId ? { pinnedVersionId: distribution.pinnedVersionId } : {}),
+      ...(distribution ? { distributionId: distribution.id } : {}),
       prefill,
     })
     return NextResponse.json(
@@ -117,7 +139,7 @@ export async function POST(req: NextRequest) {
       { status: 201 },
     )
   } catch (error) {
-    return mapSubmissionError(error)
+    return mapDistributionError(error)
   }
 }
 
@@ -143,7 +165,9 @@ const postMethodDoc: OpenApiMethodDoc = {
   errors: [
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'SUBJECT_FORBIDDEN: subject is not the caller\'s own customer subject', schema: errorSchema },
-    { status: 404, description: 'Form not found', schema: errorSchema },
+    { status: 404, description: 'Form or distribution not found', schema: errorSchema },
+    { status: 409, description: 'ALREADY_SUBMITTED: customer already submitted a response when multiple submissions are disallowed', schema: errorSchema },
+    { status: 410, description: 'GONE: sign-in distribution is closed, paused, not yet open, or response limit reached', schema: errorSchema },
     { status: 422, description: 'Validation or form-state error', schema: errorSchema },
   ],
 }

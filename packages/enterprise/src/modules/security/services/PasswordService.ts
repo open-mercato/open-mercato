@@ -1,6 +1,6 @@
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
-import { PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
+import { LoginToken, PasswordReset, Session, User } from '@open-mercato/core/modules/auth/data/entities'
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
 import { validatePassword } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -89,6 +89,7 @@ export class PasswordService {
         ...(currentSessionId ? { id: { $ne: currentSessionId } } : {}),
       })
       await em.nativeUpdate(PasswordReset, { user: userId, usedAt: null }, { usedAt: changedAt })
+      await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
       await em.flush()
       return {
         userId,

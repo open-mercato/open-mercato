@@ -56,7 +56,7 @@ export function hashApmDbKey(databaseUrl: string | null): string {
   return createHash('sha256').update(redactApmUrl(databaseUrl)).digest('hex').slice(0, 12)
 }
 
-function getOrCreateReadStorage(config: ApmConfig, env: NodeJS.ProcessEnv): ApmStorage | null {
+export function getOrCreateReadStorage(config: ApmConfig, env: NodeJS.ProcessEnv): ApmStorage | null {
   const activeRuntime = getActiveApmRuntime()
   if (activeRuntime) {
     return activeRuntime.storage
@@ -185,7 +185,7 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
 
   const dbKeyHash = hashApmDbKey(config.databaseUrl ?? 'injected')
   const collectionState = config.collectionEnabled ? 'enabled' : 'paused'
-  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}:${config.tenantAttribution}`
+  const cacheKey = `apm:v1:overview:${dbKeyHash}:${options.range}:${collectionState}:${config.tenantAttribution}:${config.rlEnabled}:${config.rlOffendersEnabled}`
   const cache = tryResolve<CacheStrategy>(options.container, 'cache')
 
   if (cache) {
@@ -193,7 +193,25 @@ export async function getApmOverview(options: GetApmOverviewOptions): Promise<Ap
       const cached = (await runWithCacheTenant(null, () => cache.get(cacheKey))) as ApmOverviewResponse | null
       if (cached && typeof cached === 'object' && cached.configured === true) {
         const withAttribution = enforceRuntimeTenantAttribution(cached, config.tenantAttribution)
-        return enforceRuntimeCollectionState(withAttribution, config.collectionEnabled)
+        const withCollection = enforceRuntimeCollectionState(withAttribution, config.collectionEnabled)
+        if (withCollection.rateLimits) {
+          let nextRl = withCollection.rateLimits
+          if (!config.rlEnabled) {
+            nextRl = { ...nextRl, level: 'paused' }
+          }
+          if (!config.rlOffendersEnabled) {
+            nextRl = {
+              ...nextRl,
+              patterns: nextRl.patterns.filter(
+                (p) => p !== 'single_source_burst' && p !== 'distributed_attack',
+              ),
+            }
+          }
+          if (nextRl !== withCollection.rateLimits) {
+            return { ...withCollection, rateLimits: nextRl }
+          }
+        }
+        return withCollection
       }
     } catch (error) {
       logger.warn('Failed to read APM overview from DI cache', {

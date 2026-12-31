@@ -54,15 +54,21 @@ export default async function handle(
   if (!conn || typeof conn.execute !== 'function') return
 
   const rows = (await conn.execute(
-    `select id, ical_uid, instance_key, placement, is_primary, managed_person_ids
-     from calendar_sync_event_links
-     where tenant_id = ?
-       and organization_id = ?
-       and deleted_at is null
-       and is_private = false
-       and placement <> 'skipped'
-       and state not in ('unlinked', 'deleting', 'demoting')
-       and attendee_email_hashes && ARRAY[${hashes.map(() => '?').join(',')}]::text[]
+    `select l.id, l.ical_uid, l.instance_key, l.placement, l.is_primary, l.managed_person_ids
+     from calendar_sync_event_links l
+     inner join calendar_sync_connections c
+       on c.id = l.connection_id
+      and c.tenant_id = l.tenant_id
+      and c.organization_id = l.organization_id
+      and c.deleted_at is null
+     where l.tenant_id = ?
+       and l.organization_id = ?
+       and l.deleted_at is null
+       and l.is_private = false
+       and l.placement <> 'skipped'
+       and l.state not in ('unlinked', 'deleting', 'demoting')
+       and (l.placement <> 'external' or (c.share_event_details = true and c.status <> 'paused'))
+       and l.attendee_email_hashes && ARRAY[${hashes.map(() => '?').join(',')}]::text[]
      limit 200`,
     [tenantId, organizationId, ...hashes],
   )) as Array<{

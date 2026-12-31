@@ -232,6 +232,37 @@ describe('messages send-email worker — external participants', () => {
     expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
   })
 
+  it('fails participants permanently without retrying when the sender is deactivated', async () => {
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown, where: { isConfirmed?: boolean }) => {
+      if (entity === Message) return message
+      if (entity === User) return where.isConfirmed === true ? null : { ...senderUser, isConfirmed: false }
+      return null
+    })
+    const { ctx, calls } = createContext({ claimRows: 2 })
+
+    await handle(job as never, ctx as never)
+
+    expect(sendMessageEmailToExternalMock).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+    expect(calls.filter((call) => call.entity === MessageExternalParticipant && call.data.deliveryStatus === 'failed')).toHaveLength(2)
+    expect(calls).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        entity: Message,
+        data: expect.objectContaining({ externalEmailFailedAt: expect.any(Date), externalEmailError: expect.any(String) }),
+      }),
+    ]))
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.email_failed',
+      expect.objectContaining({ participantId: 'p-a' }),
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+    expect(emitMessagesEventMock).toHaveBeenCalledWith(
+      'messages.message.email_failed',
+      expect.objectContaining({ participantId: 'p-b' }),
+      { persistent: true, tenantId: 'tenant-1', organizationId: 'org-1' },
+    )
+  })
+
   it('falls back to the single external address for messages without participant rows', async () => {
     sendMessageEmailToExternalMock.mockResolvedValue({ accepted: ['a@example.com'], rejected: [] })
     const { ctx, calls } = createContext({ claimRows: 0, participantCount: 0 })

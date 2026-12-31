@@ -27,6 +27,7 @@ import {
   makeRbac,
   participantUniqueViolation,
   settings,
+  withApiKeyAuth,
 } from './actionStore'
 
 const resolveSettingsMock = resolveEffectiveAssistedSellingSettings as jest.MockedFunction<typeof resolveEffectiveAssistedSellingSettings>
@@ -74,7 +75,7 @@ describe('thread lookup shared by every action', () => {
   it('refuses a cross-tenant input', async () => {
     const store = createActionStore({ threads: [thread(THREAD_ID)] })
     const error = await rejection(joinThreadCommand.execute({ ...input, tenantId: TENANT_B }, makeActionCtx({ em: store.em })))
-    expect(error.status).toBe(403)
+    expect(error.status).toBe(404)
   })
 
   it('checks the feature in the thread organization, not the caller selected one, and accepts wildcards', async () => {
@@ -392,5 +393,47 @@ describe('assisted_selling.thread.assign', () => {
       organizationId: ORG_A,
       changes: { assignedActorId: OTHER_REP_ID },
     })
+  })
+})
+
+describe('API-key principals (D-AS3-2)', () => {
+  it('joins as the user the key acts for, never the api_key subject', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], users: [repUser] })
+
+    const result = await joinThreadCommand.execute(input, withApiKeyAuth(makeActionCtx({ em: store.em }), REP_ID))
+
+    expect(result.assignedActorId).toBe(REP_ID)
+    expect(store.rows(AssistedSellingParticipant)).toEqual([expect.objectContaining({ actorType: 'rep', actorId: REP_ID })])
+  })
+
+  it('leaves as the user the key acts for', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], participants: [repParticipant()] })
+
+    const result = await leaveThreadCommand.execute(input, withApiKeyAuth(makeActionCtx({ em: store.em }), REP_ID))
+
+    expect(result).toEqual({ threadId: THREAD_ID, alreadyLeft: false })
+  })
+
+  it('assigns the user the key acts for when actorId is omitted', async () => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)] })
+
+    const result = await assignThreadCommand.execute({ ...input, updatedAt: VERSION }, withApiKeyAuth(makeActionCtx({ em: store.em }), REP_ID))
+
+    expect(result.assignedActorId).toBe(REP_ID)
+  })
+
+  it.each([
+    ['join', () => joinThreadCommand, input],
+    ['leave', () => leaveThreadCommand, input],
+    ['assign', () => assignThreadCommand, { ...input, updatedAt: VERSION }],
+  ] as const)('refuses %s by a key without a user with 403 and writes nothing', async (_name, command, commandInput) => {
+    const store = createActionStore({ threads: [thread(THREAD_ID)], participants: [repParticipant()], users: [repUser] })
+
+    const error = await rejection(command().execute(commandInput, withApiKeyAuth(makeActionCtx({ em: store.em }), null)))
+
+    expect(error.status).toBe(403)
+    expect(error.body.code).toBe('forbidden')
+    expect(store.em.begin).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
   })
 })

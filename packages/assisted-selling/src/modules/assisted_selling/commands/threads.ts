@@ -105,8 +105,7 @@ const openThreadCommand: CommandHandler<AssistedSellingThreadOpenInput, Assisted
   isUndoable: false,
   async execute(input, ctx: CommandRuntimeContext) {
     ensureTenantScope(ctx, input.tenantId)
-    const actorId = ctx.auth?.sub
-    if (!actorId) throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
+    const actorId = requireActorId(ctx)
 
     const cartService = resolveCartService(ctx.container)
     if (!cartService?.getForOrganizations) {
@@ -236,8 +235,13 @@ export function threadClosed(): CrudHttpError {
   return new CrudHttpError(409, { error: 'assisted_selling.errors.thread_closed', code: 'thread_closed' })
 }
 
+/**
+ * The staff user a write acts as (D-AS3-2). Participant, assignee and author ids are `auth.User`
+ * uuids, so an API key acts as the user it belongs to and a key without a user is refused.
+ */
 export function requireActorId(ctx: CommandRuntimeContext): string {
-  const actorId = ctx.auth?.sub
+  const auth = ctx.auth
+  const actorId = auth?.isApiKey ? auth.userId : auth?.sub
   if (!actorId) throw new CrudHttpError(403, { error: 'assisted_selling.errors.forbidden', code: 'forbidden' })
   return actorId
 }

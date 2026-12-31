@@ -1,7 +1,10 @@
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { isOrganizationAccessAllowed } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { readPgSqlState } from '@open-mercato/shared/lib/db/pg-errors'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { env } from 'process'
 import { createLogger } from '../logger'
 
@@ -146,7 +149,11 @@ export function ensureOrganizationScope(ctx: CommandRuntimeContext, organization
   throw new CrudHttpError(403, { error: 'Forbidden' })
 }
 
-export function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string): void {
+export function ensureTenantScope(
+  ctx: CommandRuntimeContext,
+  tenantId: string,
+  notFoundMessage?: string,
+): void {
   const isSuperAdmin = ctx.auth?.isSuperAdmin === true
   const scopedSystemTenant =
     !ctx.auth && ctx.systemActor === true ? ctx.organizationScope?.tenantId ?? null : null
@@ -154,14 +161,42 @@ export function ensureTenantScope(ctx: CommandRuntimeContext, tenantId: string):
   if (!currentTenant) {
     if (tenantId && ctx.auth && !isSuperAdmin) {
       logTenantScopeViolation(ctx, tenantId, currentTenant)
-      throw new CrudHttpError(403, { error: 'Forbidden' })
+      throw notFound(notFoundMessage)
     }
     return
   }
   if (currentTenant !== tenantId) {
     logTenantScopeViolation(ctx, tenantId, currentTenant)
-    throw new CrudHttpError(403, { error: 'Forbidden' })
+    throw notFound(notFoundMessage)
   }
+}
+
+export async function ensureOrganizationBelongsToTenant(
+  em: EntityManager,
+  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+): Promise<void> {
+  const normalizedTenantId = typeof tenantId === 'string' ? tenantId.trim() : ''
+  const normalizedOrganizationId = typeof organizationId === 'string' ? organizationId.trim() : ''
+  if (!normalizedTenantId || !normalizedOrganizationId) {
+    throw forbidden()
+  }
+  const { Organization } = await import('@open-mercato/core/modules/directory/data/entities')
+  let organization: { id: string } | null
+  try {
+    organization = await findOneWithDecryption(
+      em,
+      Organization,
+      { id: normalizedOrganizationId, tenant: normalizedTenantId, deletedAt: null },
+      { fields: ['id'] },
+      { tenantId: normalizedTenantId, organizationId: normalizedOrganizationId },
+    )
+  } catch (err) {
+    if (readPgSqlState(err) === '22P02') {
+      throw forbidden()
+    }
+    throw err
+  }
+  if (!organization) throw forbidden()
 }
 
 export function ensureSameScope(

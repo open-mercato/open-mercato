@@ -84,6 +84,10 @@ import {
   requireId,
   requireWarehouse as lockInventoryWarehouse,
   toNumericString,
+  translateAsnNotFound,
+  translateReceivingLineNotFound,
+  translateWarehouseLocationNotFound,
+  translateWarehouseNotFound,
   WMS_ASN_RESOURCE,
   WMS_INVENTORY_BALANCE_RESOURCE,
   WMS_RECEIVING_LINE_RESOURCE,
@@ -212,8 +216,9 @@ async function loadAsn(
   requiredFeatures: CommandFeatureRequirement = ASN_FEATURES,
 ): Promise<Asn> {
   const asn = await findOneWithDecryption(em, Asn, { id, deletedAt: null }, undefined, resolveScope(ctx, scope))
-  if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-  await assertRecordCommandFeatures(ctx, asn, requiredFeatures)
+  const notFoundMsg = await translateAsnNotFound()
+  if (!asn) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, asn, requiredFeatures, notFoundMsg)
   return asn
 }
 
@@ -239,8 +244,9 @@ async function withLockedAsn<T>(
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
-    if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-    await assertRecordCommandFeatures(ctx, asn, requiredFeatures)
+    const notFoundMsg = await translateAsnNotFound()
+    if (!asn) throw new CrudHttpError(404, { error: notFoundMsg })
+    await assertRecordCommandFeatures(ctx, asn, requiredFeatures, notFoundMsg)
     return fn(asn, trx)
   })
 }
@@ -274,8 +280,9 @@ async function withLockedAsnReceivingLine<T>(
       { lockMode: LockMode.PESSIMISTIC_WRITE },
       scope,
     )
-    if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-    ensureTenantScope(ctx, asn.tenantId)
+    const notFoundMsg = await translateAsnNotFound()
+    if (!asn) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, asn.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, asn.organizationId)
 
     const locked = await findOneWithDecryption(
@@ -306,8 +313,9 @@ async function loadReceivingLine(
     undefined,
     resolveScope(ctx),
   )
-  if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-  await assertRecordCommandFeatures(ctx, line, requiredFeatures)
+  const notFoundMsg = await translateReceivingLineNotFound()
+  if (!line) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, line, requiredFeatures, notFoundMsg)
   return line
 }
 
@@ -325,8 +333,9 @@ async function requireWarehouse(
     undefined,
     scope,
   )
-  if (!warehouse) throw new CrudHttpError(404, { error: 'Warehouse not found.' })
-  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures)
+  const notFoundMsg = await translateWarehouseNotFound()
+  if (!warehouse) throw new CrudHttpError(404, { error: notFoundMsg })
+  await assertRecordCommandFeatures(ctx, warehouse, requiredFeatures, notFoundMsg)
   return warehouse
 }
 
@@ -341,11 +350,11 @@ async function requireStagingLocation(
   const location = await findOneWithDecryption(
     em,
     WarehouseLocation,
-    { id: locationId, deletedAt: null, ...(options.planned ? scope : {}) },
+    { id: locationId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
     undefined,
     scope,
   )
-  assertStagingLocation(ctx, location, warehouseId, options)
+  assertStagingLocation(ctx, location, warehouseId, options, await translateWarehouseLocationNotFound())
   return location
 }
 
@@ -354,6 +363,7 @@ function assertStagingLocation(
   location: WarehouseLocation | null | undefined,
   warehouseId: string,
   options: { planned?: boolean; fields?: string[] },
+  locationNotFoundMsg: string,
 ): asserts location is WarehouseLocation {
   const reject = (status: number, error: string): never => {
     const fieldErrors = options.fields?.length
@@ -361,8 +371,8 @@ function assertStagingLocation(
       : undefined
     throw new CrudHttpError(status, { error, ...(fieldErrors ? { fieldErrors } : {}) })
   }
-  if (!location) return reject(404, 'Warehouse location not found.')
-  ensureTenantScope(ctx, location.tenantId)
+  if (!location) return reject(404, locationNotFoundMsg)
+  ensureTenantScope(ctx, location.tenantId, locationNotFoundMsg)
   ensureOrganizationScope(ctx, location.organizationId)
   const locationWarehouseId = typeof location.warehouse === 'string' ? location.warehouse : location.warehouse.id
   if (locationWarehouseId !== warehouseId) {
@@ -392,8 +402,9 @@ async function validatePlannedStagingLocations(
     scope,
   )
   const locationsById = new Map(locations.map((location) => [location.id, location]))
+  const locationNotFoundMsg = await translateWarehouseLocationNotFound()
   for (const [locationId, fields] of fieldsByLocation) {
-    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, fields })
+    assertStagingLocation(ctx, locationsById.get(locationId), warehouseId, { planned: true, fields }, locationNotFoundMsg)
   }
 }
 
@@ -1324,8 +1335,9 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         undefined,
         resolveScope(ctx),
       )
-      if (!unlocked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES)
+      const lineNotFoundMsg = await translateReceivingLineNotFound()
+      if (!unlocked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES, lineNotFoundMsg)
       const asnId = typeof unlocked.asn === 'string' ? unlocked.asn : unlocked.asn.id
       const scope = { tenantId: unlocked.tenantId, organizationId: unlocked.organizationId }
 
@@ -1336,8 +1348,9 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES)
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES, asnNotFoundMsg)
       assertAsnMutable(asn)
 
       const locked = await findOneWithDecryption(
@@ -1347,8 +1360,8 @@ const updateReceivingLineCommand: CommandHandler<ReceivingLineUpdateInput, { lin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!locked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES)
+      if (!locked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES, lineNotFoundMsg)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_RECEIVING_LINE_RESOURCE,
         resourceId: locked.id,
@@ -1481,8 +1494,9 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         undefined,
         resolveScope(ctx),
       )
-      if (!unlocked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES)
+      const lineNotFoundMsg = await translateReceivingLineNotFound()
+      if (!unlocked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, unlocked, ASN_FEATURES, lineNotFoundMsg)
       const asnId = typeof unlocked.asn === 'string' ? unlocked.asn : unlocked.asn.id
       const scope = { tenantId: unlocked.tenantId, organizationId: unlocked.organizationId }
 
@@ -1493,8 +1507,9 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES)
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES, asnNotFoundMsg)
       assertAsnMutable(asn)
 
       const locked = await findOneWithDecryption(
@@ -1504,8 +1519,8 @@ const deleteReceivingLineCommand: CommandHandler<{ id: string }, { lineId: strin
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!locked) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES)
+      if (!locked) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, locked, ASN_FEATURES, lineNotFoundMsg)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_RECEIVING_LINE_RESOURCE,
         resourceId: locked.id,
@@ -1699,23 +1714,25 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
         const asn = await findOneWithDecryption(
           trx,
           Asn,
-          { id: input.asnId, deletedAt: null },
+          { id: input.asnId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
-        if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-        await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES)
+        const asnNotFoundMsg = await translateAsnNotFound()
+        if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+        await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES, asnNotFoundMsg)
         assertAsnMutable(asn)
 
         const line = await findOneWithDecryption(
           trx,
           ReceivingLine,
-          { id: input.lineId, deletedAt: null },
+          { id: input.lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
           scope,
         )
-        if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-        await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES)
+        const lineNotFoundMsg = await translateReceivingLineNotFound()
+        if (!line) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+        await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES, lineNotFoundMsg)
 
         const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
         if (lineAsnId !== asn.id) {
@@ -1861,23 +1878,25 @@ const receiveAsnLineCommand: CommandHandler<AsnReceiveLineInput, ReceiveAsnLineR
       const asn = await findOneWithDecryption(
         trx,
         Asn,
-        { id: input.asnId, deletedAt: null },
+        { id: input.asnId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES)
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, RECEIVE_FEATURES, asnNotFoundMsg)
       assertAsnMutable(asn)
 
       const line = await findOneWithDecryption(
         trx,
         ReceivingLine,
-        { id: input.lineId, deletedAt: null },
+        { id: input.lineId, tenantId: scope.tenantId, organizationId: scope.organizationId, deletedAt: null },
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!line) throw new CrudHttpError(404, { error: 'Receiving line not found.' })
-      await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES)
+      const lineNotFoundMsg = await translateReceivingLineNotFound()
+      if (!line) throw new CrudHttpError(404, { error: lineNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, line, RECEIVE_FEATURES, lineNotFoundMsg)
 
       const lineAsnId = typeof line.asn === 'string' ? line.asn : line.asn.id
       if (lineAsnId !== asn.id) {
@@ -2249,8 +2268,9 @@ const closeAsnCommand: CommandHandler<AsnCloseInput, { asnId: string; status: As
         { lockMode: LockMode.PESSIMISTIC_WRITE },
         scope,
       )
-      if (!asn) throw new CrudHttpError(404, { error: 'ASN not found.' })
-      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES)
+      const asnNotFoundMsg = await translateAsnNotFound()
+      if (!asn) throw new CrudHttpError(404, { error: asnNotFoundMsg })
+      await assertRecordCommandFeatures(ctx, asn, ASN_FEATURES, asnNotFoundMsg)
       await enforceCommandOptimisticLockWithGuards(ctx.container, {
         resourceKind: WMS_ASN_RESOURCE,
         resourceId: asn.id,

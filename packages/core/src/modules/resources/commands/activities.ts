@@ -116,6 +116,7 @@ async function setActivityCustomFields(
 
 const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput, { activityId: string; authorUserId: string | null }> = {
   id: 'resources.resource-activities.create',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -304,6 +305,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
 
 const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput, { activityId: string }> = {
   id: 'resources.resource-activities.update',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(rawInput, ctx) {
     const parsed = resourcesResourceActivityUpdateSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -314,8 +316,10 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
     const { parsed, custom } = parseWithCustomFields(resourcesResourceActivityUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await em.findOne(ResourcesResourceActivity, { id: parsed.id, deletedAt: null })
-    if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
-    ensureTenantScope(ctx, activity.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.activityNotFound', 'Activity not found')
+    if (!activity) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, activity.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, activity.organizationId)
 
     if (parsed.entityId !== undefined) {
@@ -455,6 +459,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
 
 const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { activityId: string }> = {
   id: 'resources.resource-activities.delete',
+  replayAuthorization: { features: ['resources.manage_resources'] },
   async prepare(input, ctx) {
     const id = requireId(input, 'Activity id required')
     const em = (ctx.container.resolve('em') as EntityManager)
@@ -465,8 +470,10 @@ const deleteActivityCommand: CommandHandler<{ body?: Record<string, unknown>; qu
     const id = requireId(input, 'Activity id required')
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const activity = await em.findOne(ResourcesResourceActivity, { id, deletedAt: null })
-    if (!activity) throw new CrudHttpError(404, { error: 'Activity not found' })
-    ensureTenantScope(ctx, activity.tenantId)
+    const { translate } = await resolveTranslations()
+    const notFoundMsg = translate('resources.errors.activityNotFound', 'Activity not found')
+    if (!activity) throw new CrudHttpError(404, { error: notFoundMsg })
+    ensureTenantScope(ctx, activity.tenantId, notFoundMsg)
     ensureOrganizationScope(ctx, activity.organizationId)
     em.remove(activity)
     await em.flush()

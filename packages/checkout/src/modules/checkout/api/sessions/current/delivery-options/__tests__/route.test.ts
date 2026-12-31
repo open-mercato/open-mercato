@@ -286,6 +286,29 @@ describe('GET /api/checkout/sessions/current/delivery-options', () => {
     })
   })
 
+  it('passes the link of a link session and shows its flat-rate label with costGross from the link tax rate', async () => {
+    const linkId = '77777777-7777-4777-8777-777777777777'
+    mockResolveCurrentSession.mockResolvedValue(resolvedSession({ storeId: null, linkId }))
+    mockComputeDeliveryOptions.mockResolvedValue([
+      { ...flatRateOption, label: 'Kurier DPD', cost: restoreMoney({ amount: '20.00', currencyCode: 'PLN', currencyDecimalPlaces: 2 }), taxRate: '8' },
+    ])
+
+    const { status, body } = await read(await GET(request()))
+
+    expect(status).toBe(200)
+    expect(mockComputeDeliveryOptions).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ session: expect.objectContaining({ storeId: null, linkId }) }),
+    )
+    expect(body.options).toEqual([
+      expect.objectContaining({
+        label: 'Kurier DPD',
+        cost: { amount: '20', currencyCode: 'PLN' },
+        costGross: { amount: '21.6', currencyCode: 'PLN' },
+      }),
+    ])
+  })
+
   it('serves a repeated request from the cache without computing again', async () => {
     const first = await read(await GET(request()))
     const second = await read(await GET(request()))

@@ -174,7 +174,136 @@ describe('GET /api/auth/users/consents/events', () => {
         organizationId: { $in: [orgId] },
       }),
       expect.objectContaining({ limit: 10, offset: 0 }),
-      expect.any(Object),
+      { tenantId, organizationId: orgId },
     )
+  })
+
+  it('scopes RBAC, target guards, query filter, count, and decryptScope to authorized selected Org B instead of raw home Org A', async () => {
+    const selectedOrgId = '55555555-5555-4555-8555-555555555555'
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: selectedOrgId,
+      filterIds: [selectedOrgId],
+      allowedIds: [selectedOrgId],
+      tenantId,
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([])
+    em.count.mockResolvedValueOnce(0)
+
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
+    expect(res.status).toBe(200)
+    expect(rbacService.loadAcl).toHaveBeenCalledWith('actor', {
+      tenantId,
+      organizationId: selectedOrgId,
+    })
+    expect(mockAssertCanModifySuperAdmin).toHaveBeenCalledWith(expect.objectContaining({
+      actorUserId: 'actor',
+      tenantId,
+      organizationId: selectedOrgId,
+      targetUserId: userId,
+    }))
+    expect(mockAssertCanAccess).toHaveBeenCalledWith(expect.objectContaining({
+      actorUserId: 'actor',
+      tenantId,
+      organizationId: selectedOrgId,
+      targetUserId: userId,
+    }))
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      expect.objectContaining({
+        subjectRef,
+        tenantId,
+        organizationId: { $in: [selectedOrgId] },
+      }),
+      expect.any(Object),
+      { tenantId, organizationId: selectedOrgId },
+    )
+    expect(em.count).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        subjectRef,
+        tenantId,
+        organizationId: { $in: [selectedOrgId] },
+      }),
+    )
+  })
+
+  it('never falls back to raw home org in decryptScope or RBAC when selectedId is null across multiple authorized orgs', async () => {
+    const orgB = '55555555-5555-4555-8555-555555555555'
+    const orgC = '66666666-6666-4666-8666-666666666666'
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [orgB, orgC],
+      allowedIds: [orgB, orgC],
+      tenantId,
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([])
+    em.count.mockResolvedValueOnce(0)
+
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
+    expect(res.status).toBe(200)
+    expect(rbacService.loadAcl).toHaveBeenCalledWith('actor', {
+      tenantId,
+      organizationId: orgB,
+    })
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      expect.objectContaining({
+        subjectRef,
+        tenantId,
+        organizationId: { $in: [orgB, orgC] },
+      }),
+      expect.any(Object),
+      { tenantId, organizationId: null },
+    )
+  })
+
+  it('enforces bounded allowedIds when filterIds is null for an org-less actor', async () => {
+    const orgB = '55555555-5555-4555-8555-555555555555'
+    const orgLessContext = { auth: { sub: 'actor', tenantId, orgId: null } }
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: [orgB],
+      tenantId,
+    })
+    mockFindWithDecryption.mockResolvedValueOnce([])
+    em.count.mockResolvedValueOnce(0)
+
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), orgLessContext)
+    expect(res.status).toBe(200)
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      expect.anything(),
+      expect.objectContaining({
+        subjectRef,
+        tenantId,
+        organizationId: { $in: [orgB] },
+      }),
+      expect.any(Object),
+      { tenantId, organizationId: orgB },
+    )
+  })
+
+  it('returns 422 organization_selection_invalid and clears selection cookie when selectionRejected is true', async () => {
+    mockResolveOrgScope.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [orgId],
+      allowedIds: [orgId],
+      tenantId,
+      selectionRejected: true,
+    })
+
+    const res = await GET(new Request(`http://localhost/api/auth/users/consents/events?userId=${userId}`), context)
+    expect(res.status).toBe(422)
+    await expect(res.json()).resolves.toMatchObject({
+      ok: false,
+      code: 'organization_selection_invalid',
+    })
+    expect(res.headers.get('set-cookie')).toContain('om_selected_org=')
+    expect(res.headers.get('set-cookie')).toContain('Max-Age=0')
+    expect(rbacService.loadAcl).not.toHaveBeenCalled()
+    expect(mockFindWithDecryption).not.toHaveBeenCalled()
   })
 })

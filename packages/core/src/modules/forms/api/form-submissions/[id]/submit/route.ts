@@ -16,11 +16,12 @@ import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import { executeSubmissionCommand, submissionContext } from '../../../../lib/submission-commands'
+import type { DistributionService } from '../../../../services/distribution-service'
 import { submissionSubmitInputSchema } from '../../../../data/validators'
 import {
   buildSubmitMetadata,
   isPortalSubjectForbiddenError,
-  mapSubmissionError,
+  mapDistributionError,
   portalSubjectForbiddenResponse,
   readJsonBody,
   serializeSubmission,
@@ -48,7 +49,7 @@ export async function POST(
   try {
     raw = await readJsonBody(req)
   } catch (error) {
-    return mapSubmissionError(error)
+    return mapDistributionError(error)
   }
   const parsed = submissionSubmitInputSchema.safeParse(raw)
   if (!parsed.success) {
@@ -59,22 +60,33 @@ export async function POST(
   }
 
   const container = await createRequestContainer()
+  const distributionService = container.resolve('formsDistributionService') as DistributionService
 
   try {
     const scope = { tenantId: auth.tenantId, organizationId: auth.orgId }
     const ctx = submissionContext(container, req, { ...scope, source: 'customer', principal: auth.sub })
+    ctx.beforeSubmissionCommit = async (trx, submission) => {
+      await distributionService.reservePortalResponseSlot(
+        {
+          submission,
+          organizationId: auth.orgId,
+          tenantId: auth.tenantId,
+        },
+        trx,
+      )
+    }
     const submission = await executeSubmissionCommand(ctx, 'submit', {
       submissionId,
       ...scope,
       baseRevisionId: parsed.data.base_revision_id,
       submittedBy: auth.sub,
-      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata),
+      submitMetadata: buildSubmitMetadata(req, parsed.data.submit_metadata, { container }),
       submittedByPortalCustomer: true,
     })
     return NextResponse.json({ submission: serializeSubmission(submission) })
   } catch (error) {
     if (isPortalSubjectForbiddenError(error)) return portalSubjectForbiddenResponse()
-    return mapSubmissionError(error)
+    return mapDistributionError(error)
   }
 }
 
@@ -96,7 +108,8 @@ const postMethodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'SUBJECT_FORBIDDEN: caller-started submission is not on the caller\'s own customer subject', schema: errorSchema },
     { status: 404, description: 'Submission not found', schema: errorSchema },
-    { status: 409, description: 'Stale base_revision_id', schema: errorSchema },
+    { status: 409, description: 'Stale base_revision_id or ALREADY_SUBMITTED when multiple submissions are disallowed', schema: errorSchema },
+    { status: 410, description: 'Sign-in distribution closed, paused, not yet open, or response limit reached', schema: errorSchema },
     { status: 422, description: 'Submission already in terminal state', schema: errorSchema },
   ],
 }

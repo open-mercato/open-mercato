@@ -12,6 +12,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
+import { resolveAuthorizedOrganizationIdForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { dealStatusVocabularySchema, saveDealStatusVocabularySchema, dealStatusReclassificationErrorSchema } from '../../../data/dealStatusVocabulary'
 import { requireTenantDealStatusManageAccess } from '../../../lib/dealStatusVocabularyAccess'
 import { resolveDealStatusVocabulary } from '../../../lib/dealStatusVocabulary'
@@ -32,8 +33,14 @@ async function resolveContext(req: Request, feature: string) {
   }
   const tenantId = auth.tenantId
   const container = await createRequestContainer()
+  const organizationId = await resolveAuthorizedOrganizationIdForRequest({
+    container,
+    auth,
+    request: req,
+    allowAllOrganizations: true,
+  })
   const rbac = container.resolve('rbacService') as RbacService
-  const permissionScope = { tenantId, organizationId: auth.orgId ?? null }
+  const permissionScope = { tenantId, organizationId }
   if (!await rbac.userHasAllFeatures(auth.sub, [feature], permissionScope)) {
     throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
   }
@@ -41,7 +48,7 @@ async function resolveContext(req: Request, feature: string) {
     container,
     auth,
     organizationScope: null,
-    selectedOrganizationId: null,
+    selectedOrganizationId: organizationId,
     organizationIds: null,
     request: req,
   }
@@ -56,7 +63,12 @@ function reportRouteError(error: unknown, code: string): void {
 }
 
 async function handleError(error: unknown, operation: 'load' | 'save') {
-  if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+  if (isCrudHttpError(error)) {
+    return NextResponse.json(
+      error.body,
+      { status: error.status, ...(error.headers ? { headers: error.headers } : {}) },
+    )
+  }
   const { translate } = await resolveTranslations()
   if (error instanceof z.ZodError) {
     return NextResponse.json({
@@ -134,6 +146,7 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
       ],
     },
     PUT: {
