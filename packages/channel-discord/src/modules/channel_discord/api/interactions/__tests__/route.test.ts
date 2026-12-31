@@ -2,10 +2,12 @@ import { generateKeyPairSync, sign } from 'node:crypto'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { registerTelemetryErrorReporter } from '@open-mercato/shared/lib/telemetry/runtime'
 import { DEFAULT_WEBHOOK_BODY_LIMIT_BYTES } from '@open-mercato/shared/lib/webhooks'
+import { resetUntrustedAdmissionState } from '@open-mercato/core/modules/integrations/lib/untrusted-webhook-admission'
 import { resolveDiscordInteraction } from '../../../lib/interactions-handler'
 import { getInteractionDispatchQueue } from '../../../lib/interactions-queue'
-import { POST } from '../route'
+import { metadata, POST } from '../route'
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({ createRequestContainer: jest.fn() }))
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findWithDecryption: jest.fn() }))
@@ -54,7 +56,6 @@ function streamingRequest(chunks: Uint8Array[], headers: Headers) {
 function expectNoDownstreamWork() {
   expect(resolveDiscordInteraction).not.toHaveBeenCalled()
   expect(resolveTranslations).not.toHaveBeenCalled()
-  expect(createRequestContainer).not.toHaveBeenCalled()
   expect(findWithDecryption).not.toHaveBeenCalled()
   expect(credentialsResolve).not.toHaveBeenCalled()
   expect(getInteractionDispatchQueue).not.toHaveBeenCalled()
@@ -235,5 +236,323 @@ describe('Discord interaction request body limits', () => {
 
     await expect(POST(request)).rejects.toBe(failure)
     expectNoDownstreamWork()
+  })
+})
+
+describe('Discord interaction rate-limit bucket isolation (#14664)', () => {
+  const otherKeyPair = generateKeyPairSync('ed25519')
+  const otherPublicKeyDer = otherKeyPair.publicKey.export({ type: 'spki', format: 'der' })
+  const otherPublicKeyHex = otherPublicKeyDer.subarray(otherPublicKeyDer.length - 32).toString('hex')
+
+  function createStatefulLimiter(trustProxyDepth: number) {
+    const counts = new Map<string, number>()
+    const limiter = {
+      trustProxyDepth,
+      consume: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+        const nextCount = (counts.get(bucketKey) ?? 0) + 1
+        counts.set(bucketKey, nextCount)
+        const allowed = nextCount <= config.points
+        return {
+          allowed,
+          remainingPoints: Math.max(0, config.points - nextCount),
+          msBeforeNext: allowed ? 0 : config.duration * 1000,
+          consumedPoints: nextCount,
+        }
+      }),
+      get: jest.fn(async (key: string, config: { points: number; duration: number; keyPrefix?: string }) => {
+        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+        const consumed = counts.get(bucketKey)
+        if (!consumed) return null
+        const remainingPoints = Math.max(0, config.points - consumed)
+        return {
+          allowed: remainingPoints > 0,
+          remainingPoints,
+          msBeforeNext: remainingPoints > 0 ? 0 : config.duration * 1000,
+          consumedPoints: consumed,
+        }
+      }),
+      reward: jest.fn(async (key: string, points: number, config: { points: number; duration: number; keyPrefix?: string }) => {
+        const bucketKey = `${config.keyPrefix ?? ''}:${key}`
+        const nextCount = Math.max(0, (counts.get(bucketKey) ?? 0) - points)
+        counts.set(bucketKey, nextCount)
+        return {
+          allowed: true,
+          remainingPoints: Math.max(0, config.points - nextCount),
+          msBeforeNext: 0,
+          consumedPoints: nextCount,
+        }
+      }),
+    }
+    return { counts, limiter }
+  }
+
+  function signWithKey(rawBody: string, key: typeof privateKey, extraHeaders: Record<string, string> = {}): Headers {
+    const timestamp = String(Math.floor(Date.now() / 1000))
+    return new Headers({
+      'x-signature-timestamp': timestamp,
+      'x-signature-ed25519': sign(null, Buffer.from(timestamp + rawBody), key).toString('hex'),
+      ...extraHeaders,
+    })
+  }
+
+  let activeLimiter: object | null = null
+
+  beforeEach(() => {
+    jest.clearAllMocks()
+    entityManager.fork.mockReturnValue(entityManager)
+    jest.mocked(resolveTranslations).mockResolvedValue({
+      t: (key: string, fallback?: string) => fallback ?? key,
+    } as never)
+    jest.mocked(findWithDecryption).mockResolvedValue([{
+      id: 'channel-1', channelType: 'discord', tenantId: 'tenant-1', organizationId: 'org-1',
+      credentialsRef: 'discord', userId: null, providerKey: 'discord',
+    }] as never)
+    const credentials = { botToken: 'test-bot-token', applicationId: 'app-1', publicKey: publicKeyHex }
+    credentialsResolve.mockResolvedValue(credentials)
+    credentialsResolveById.mockResolvedValue(credentials)
+  })
+
+  afterEach(() => {
+    resetUntrustedAdmissionState(activeLimiter)
+    activeLimiter = null
+  })
+
+  function installLimiter(trustProxyDepth: number) {
+    const state = createStatefulLimiter(trustProxyDepth)
+    activeLimiter = state.limiter
+    containerResolve.mockImplementation((name: string) => {
+      if (name === 'em') return entityManager
+      if (name === 'integrationCredentialsService') return { resolve: credentialsResolve, resolveById: credentialsResolveById }
+      if (name === 'rateLimiterService') return state.limiter
+      throw new Error(`[internal] Unexpected service ${name}`)
+    })
+    jest.mocked(createRequestContainer).mockResolvedValue({ resolve: containerResolve } as never)
+    return state
+  }
+
+  it('does not declare dispatcher-level metadata.POST.rateLimit', () => {
+    expect('rateLimit' in metadata.POST).toBe(false)
+  })
+
+  it('at trustProxyDepth=0 throttles 125 unsigned requests while still returning 200 PONG for a valid signed PING', async () => {
+    const { counts } = installLimiter(0)
+
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const res = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': `198.51.100.${(attempt % 200) + 1}` },
+        body: '{}',
+      }))
+      expect(res.status).toBe(401)
+    }
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const throttled = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': `198.51.100.${210 + attempt}` },
+        body: '{}',
+      }))
+      expect(throttled.status).toBe(429)
+      expect(throttled.headers.get('retry-after')).toBe('60')
+      expect(throttled.headers.get('x-ratelimit-limit')).toBe('120')
+      expect(throttled.headers.get('x-ratelimit-remaining')).toBe('0')
+    }
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(resolveTranslations).not.toHaveBeenCalled()
+
+    const pingBody = JSON.stringify({ type: 1, application_id: 'app-1' })
+    const validResponse = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: signedHeaders(pingBody),
+      body: pingBody,
+    }))
+    expect(validResponse.status).toBe(200)
+    expect(await validResponse.json()).toEqual({ type: 1 })
+    expect(counts.get('discord_interactions:admission:interactions') ?? 0).toBe(0)
+
+    const oneMoreUnsigned = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: { 'x-forwarded-for': '203.0.113.99' },
+      body: '{}',
+    }))
+    expect(oneMoreUnsigned.status).toBe(429)
+  })
+
+  it('at trustProxyDepth=0 short-circuits replayed bad signatures pre-DB and bounds novel invalid probes', async () => {
+    installLimiter(0)
+    const badBody = JSON.stringify({ type: 1, application_id: 'app-1' })
+    const badHeaders = signWithKey(badBody, otherKeyPair.privateKey)
+
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const headers = new Headers(badHeaders)
+      headers.set('x-forwarded-for', `198.51.100.${(attempt % 200) + 1}`)
+      const res = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers,
+        body: badBody,
+      }))
+      expect(res.status).toBe(401)
+    }
+
+    jest.mocked(findWithDecryption).mockClear()
+    jest.mocked(resolveTranslations).mockClear()
+    const replayed = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: badHeaders,
+      body: badBody,
+    }))
+    expect(replayed.status).toBe(429)
+    expect(findWithDecryption).not.toHaveBeenCalled()
+    expect(resolveTranslations).not.toHaveBeenCalled()
+
+    // Valid signed PING succeeds even while unverified bucket is exhausted and refunds admission.
+    const validPing = JSON.stringify({ type: 1, application_id: 'app-1', id: 'valid-1' })
+    const validRes = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: signedHeaders(validPing),
+      body: validPing,
+    }))
+    expect(validRes.status).toBe(200)
+    expect(await validRes.json()).toEqual({ type: 1 })
+
+    // 10 novel invalid probes consume the under-pressure admission bucket; the 11th is rejected pre-DB.
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const novelBody = JSON.stringify({ type: 1, application_id: 'app-1', id: `novel-${attempt}` })
+      const res = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers: signWithKey(novelBody, otherKeyPair.privateKey),
+        body: novelBody,
+      }))
+      expect(res.status).toBe(429)
+    }
+
+    jest.mocked(findWithDecryption).mockClear()
+    const overflowBody = JSON.stringify({ type: 1, application_id: 'app-1', id: 'novel-overflow' })
+    const overflowRes = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: signWithKey(overflowBody, otherKeyPair.privateKey),
+      body: overflowBody,
+    }))
+    expect(overflowRes.status).toBe(429)
+    expect(findWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('at trustProxyDepth=0 isolates verified per-channel buckets across tenants', async () => {
+    installLimiter(0)
+    jest.mocked(findWithDecryption).mockResolvedValue([
+      { id: 'channel-a', channelType: 'discord', tenantId: 'tenant-a', organizationId: 'org-a', credentialsRef: 'discord', userId: null, providerKey: 'discord' },
+      { id: 'channel-b', channelType: 'discord', tenantId: 'tenant-b', organizationId: 'org-b', credentialsRef: 'discord', userId: null, providerKey: 'discord' },
+    ] as never)
+    credentialsResolve.mockImplementation(async (_integration: string, scope: { tenantId: string }) => ({
+      botToken: 'test-bot-token',
+      applicationId: scope.tenantId === 'tenant-a' ? 'app-a' : 'app-b',
+      publicKey: scope.tenantId === 'tenant-a' ? publicKeyHex : otherPublicKeyHex,
+    }))
+
+    const bodyA = JSON.stringify({ type: 1, application_id: 'app-a' })
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const res = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers: signWithKey(bodyA, privateKey),
+        body: bodyA,
+      }))
+      expect(res.status).toBe(200)
+    }
+
+    const limitedA = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: signWithKey(bodyA, privateKey),
+      body: bodyA,
+    }))
+    expect(limitedA.status).toBe(429)
+
+    const bodyB = JSON.stringify({ type: 1, application_id: 'app-b' })
+    const allowedB = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: signWithKey(bodyB, otherKeyPair.privateKey),
+      body: bodyB,
+    }))
+    expect(allowedB.status).toBe(200)
+    expect(await allowedB.json()).toEqual({ type: 1 })
+  })
+
+  it('at trustProxyDepth=1 enforces per-IP limiting before reading the body while allowing another IP', async () => {
+    installLimiter(1)
+    const pingBody = JSON.stringify({ type: 1, application_id: 'app-1' })
+
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const res = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+        body: '{}',
+      }))
+      expect(res.status).toBe(401)
+    }
+
+    const headersA = signWithKey(pingBody, privateKey, { 'x-forwarded-for': '203.0.113.10' })
+    const { request: limitedReq, pull } = streamingRequest([encoder.encode(pingBody)], headersA)
+    const limitedA = await POST(limitedReq)
+    expect(limitedA.status).toBe(429)
+    expect(pull).not.toHaveBeenCalled()
+    expect(findWithDecryption).not.toHaveBeenCalled()
+
+    const allowedB = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers: signWithKey(pingBody, privateKey, { 'x-forwarded-for': '203.0.113.11' }),
+      body: pingBody,
+    }))
+    expect(allowedB.status).toBe(200)
+    expect(await allowedB.json()).toEqual({ type: 1 })
+  })
+
+  it('does not charge the unverified bucket on 413 payload_too_large at trustProxyDepth=0', async () => {
+    const { counts } = installLimiter(0)
+    const headers = signedHeaders('{}')
+    headers.set('content-length', String(DEFAULT_WEBHOOK_BODY_LIMIT_BYTES + 1))
+
+    const response = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+      method: 'POST',
+      headers,
+      body: '{}',
+    }))
+    expect(response.status).toBe(413)
+    expect(counts.size).toBe(0)
+  })
+
+  it('does not charge unverified failures or poison negative fingerprints on transient DB errors at trustProxyDepth=0', async () => {
+    const { counts } = installLimiter(0)
+    const reported: Array<{ code?: string }> = []
+    const unregister = registerTelemetryErrorReporter((_error, context) => {
+      reported.push({ code: context?.code })
+    })
+    try {
+      const pingBody = JSON.stringify({ type: 1, application_id: 'app-1', id: 'db-err-1' })
+      const headers = signWithKey(pingBody, privateKey)
+      jest.mocked(findWithDecryption).mockRejectedValueOnce(new Error('db unavailable'))
+
+      const failed = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers,
+        body: pingBody,
+      }))
+      expect(failed.status).toBe(401)
+      expect(counts.size).toBe(0)
+      expect(reported).toEqual([{ code: 'channel_discord.interactions_lookup_failed' }])
+
+      // Exhaust the unverified bucket afterward and verify the identical signed payload was NOT cached as negative.
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await POST(new Request('http://localhost/api/channel_discord/interactions', { method: 'POST', body: '{}' }))
+      }
+      const retryOk = await POST(new Request('http://localhost/api/channel_discord/interactions', {
+        method: 'POST',
+        headers,
+        body: pingBody,
+      }))
+      expect(retryOk.status).toBe(200)
+      expect(await retryOk.json()).toEqual({ type: 1 })
+    } finally {
+      unregister()
+    }
   })
 })
