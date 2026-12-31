@@ -23,6 +23,10 @@ export type SubmitFailureMeta = {
   createDispatched?: boolean
   /** Raise the §10.1 ops notification with the compensation. */
   notify?: boolean
+  /** The attempt's order, when one exists: compensation cancels it (§7.3). */
+  salesOrderId?: string
+  /** The session `failure_code` when the HTTP body carries no code. */
+  failureCode?: string
 }
 
 const SUBMIT_FAILURE = Symbol.for('open-mercato.checkout.submit-failure')

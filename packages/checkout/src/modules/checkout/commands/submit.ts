@@ -10,6 +10,7 @@ import { isDecimalInput } from '@open-mercato/shared/lib/decimal'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { isValidPhoneNumber } from '@open-mercato/shared/lib/phone'
 import {
   createMoney,
   moneyEquals,
@@ -803,4 +804,274 @@ const reserveStockCommand: CommandHandler<unknown, SubmitStockResult> = {
 
 registerCommand(reserveStockCommand)
 
-export { lockSessionCommand, reserveStockCommand }
+type CartUnlockService = {
+  unlock?(input: { cartId: string; tenantId: string; organizationId: string; checkoutSessionId: string; checkoutAttempt: number }): Promise<unknown>
+}
+
+export type HoldReleaseOutcome = { action: 'release_stock' | 'unlock_cart'; ok: boolean; error?: unknown }
+
+/**
+ * §7.3 keyed releases: the attempt's stock hold by its key (a no-op when nothing is held) and the
+ * cart lock with this attempt's pair only (`404` means it is already gone). Neither throws.
+ */
+export async function releaseAttemptHolds(
+  container: AwilixContainer,
+  lock: Pick<SubmitLockResult, 'tenantId' | 'organizationId' | 'sessionId' | 'attempt' | 'cartId' | 'stockReservationKey'>,
+  reason: string,
+): Promise<HoldReleaseOutcome[]> {
+  const scope = { tenantId: lock.tenantId, organizationId: lock.organizationId }
+  const outcomes: HoldReleaseOutcome[] = []
+  if (tryResolve(container, 'policyResolutionService')) {
+    try {
+      await executeCommand(
+        container,
+        'availability.release',
+        { ...scope, idempotencyKey: lock.stockReservationKey, reason },
+        trustedSubmitContext(container, scope, 'checkout.submit'),
+      )
+      outcomes.push({ action: 'release_stock', ok: true })
+    } catch (error) {
+      reportTelemetryError(error, { module: 'checkout', code: 'checkout.stock_release_failed', attributes: { sessionId: lock.sessionId, attempt: lock.attempt } })
+      outcomes.push({ action: 'release_stock', ok: false, error })
+    }
+  }
+  const cartService = tryResolve<CartUnlockService>(container, 'cartService')
+  if (cartService && typeof cartService.unlock === 'function') {
+    try {
+      await cartService.unlock({ cartId: lock.cartId, ...scope, checkoutSessionId: lock.sessionId, checkoutAttempt: lock.attempt })
+      outcomes.push({ action: 'unlock_cart', ok: true })
+    } catch (error) {
+      if (isCrudHttpError(error) && error.status === 404) {
+        outcomes.push({ action: 'unlock_cart', ok: true })
+      } else {
+        reportTelemetryError(error, { module: 'checkout', code: 'checkout.cart_unlock_failed', attributes: { sessionId: lock.sessionId, attempt: lock.attempt } })
+        outcomes.push({ action: 'unlock_cart', ok: false, error })
+      }
+    }
+  }
+  return outcomes
+}
+
+type SalesDocumentLookup = {
+  findDocumentByCreationKey(params: SubmitScope & { creationKey: string }): Promise<{
+    documentKind: 'order' | 'quote'
+    state: 'created' | 'removed' | 'retired'
+    document: {
+      id: string
+      number: string
+      totals: Record<string, string | undefined>
+      lines: Array<{ id: string; cartLineId: string | null }>
+    } | null
+  } | null>
+}
+
+export type SubmitDocumentResult = {
+  salesOrderId: string
+  orderNumber: string | null
+  duplicate: boolean
+  reused: boolean
+  lineMap: Array<{ cartLineId: string; salesOrderLineId: string }>
+}
+
+type SessionDocumentFields = Pick<
+  CheckoutSession,
+  'email' | 'phone' | 'shippingAddress' | 'billingAddress' | 'billingSameAsShipping' | 'shippingMethod' | 'paymentMethodCode' | 'currencyCode'
+>
+
+function readAddressText(address: Record<string, unknown> | null | undefined, key: 'name' | 'companyName'): string | null {
+  const value = address?.[key]
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+/** §7.2 field mapping: `customerSnapshot.customer`, the keys `sales` reads for the buyer (#8413). */
+export function buildCustomerSnapshot(session: SessionDocumentFields, sessionId: string): { customer: Record<string, string> } {
+  const billing = session.billingSameAsShipping ? session.shippingAddress : session.billingAddress
+  const customer: Record<string, string> = {}
+  const displayName = readAddressText(billing, 'name') ?? readAddressText(billing, 'companyName')
+  if (displayName) customer.displayName = displayName
+  if (session.email) customer.primaryEmail = session.email
+  const phone = session.phone?.trim()
+  if (phone && isValidPhoneNumber(phone)) customer.primaryPhone = phone
+  else if (phone) logger.warn('the session phone does not pass the sales phone check and is left off the order', { sessionId })
+  return { customer }
+}
+
+function withCartLineId(line: { cartLineId: string; snapshot: SalesLineSnapshot }): SalesLineSnapshot {
+  const metadata = line.snapshot.metadata && typeof line.snapshot.metadata === 'object' ? line.snapshot.metadata : {}
+  return { ...line.snapshot, metadata: { ...metadata, cartLineId: line.cartLineId } }
+}
+
+/** §7.2 step 5b: the `sales.orders.create` input for this attempt. */
+export function buildOrderCreateInput(lock: SubmitLockResult, session: SessionDocumentFields): Record<string, unknown> {
+  const adjustments = [...lock.snapshot.adjustments, lock.pricing.shippingAdjustment]
+  if (lock.pricing.deliveryDiscountAdjustment) adjustments.push(lock.pricing.deliveryDiscountAdjustment)
+  const stored = readStoredShippingMethod(session.shippingMethod)
+  return {
+    tenantId: lock.tenantId,
+    organizationId: lock.organizationId,
+    creationKey: lock.documentRef,
+    externalReference: lock.documentRef,
+    suppressStaffNotification: true,
+    statusEntryId: lock.statusEntries.draft,
+    channelId: lock.channelId,
+    currencyCode: session.currencyCode,
+    customerEntityId: lock.cart.companyId ?? lock.cart.customerId ?? null,
+    customerSnapshot: buildCustomerSnapshot(session, lock.sessionId),
+    billingAddressSnapshot: (session.billingSameAsShipping ? session.shippingAddress : session.billingAddress) ?? null,
+    shippingAddressSnapshot: session.shippingAddress ?? null,
+    shippingMethodCode: stored?.deliveryMethodCode ?? null,
+    shippingMethodSnapshot: session.shippingMethod ?? null,
+    paymentMethodCode: session.paymentMethodCode ?? null,
+    paymentMethodSnapshot: lock.paymentMethod,
+    metadata: { sourceModule: 'checkout', checkoutSessionId: lock.sessionId, checkoutAttempt: lock.attempt },
+    lines: lock.snapshot.lines.map(withCartLineId),
+    adjustments,
+  }
+}
+
+function resolveDocumentLookup(container: AwilixContainer): SalesDocumentLookup {
+  const lookup = tryResolve<SalesDocumentLookup>(container, 'salesDocumentLookupService')
+  if (!lookup || typeof lookup.findDocumentByCreationKey !== 'function') {
+    throw submitError(503, 'checkout_sessions_unavailable', 'salesDocumentLookupService is not available', { atStep: '5a', compensate: true })
+  }
+  return lookup
+}
+
+async function readCreatedOrder(lookup: SalesDocumentLookup, lock: SubmitLockResult) {
+  const found = await lookup.findDocumentByCreationKey({ ...scopeOf(lock), creationKey: lock.documentRef })
+  if (!found || found.documentKind !== 'order' || found.state !== 'created' || !found.document) return null
+  return found.document
+}
+
+type OrderCreateOutcome = { orderId: string; duplicate: boolean }
+
+/**
+ * §7.2 step 5b. `409 document_creation_key_retired`: recovery retired the key and reopened the
+ * attempt, so no order exists or can exist for it; the attempt's own holds are released and the
+ * buyer is told to resubmit. `409 document_creation_key_conflict` (a quote holds the key) is a
+ * defect. Any other failure after the dispatch may have created the order, so compensation
+ * retires the key first.
+ */
+async function createOrder(container: AwilixContainer, lock: SubmitLockResult, session: SessionDocumentFields): Promise<OrderCreateOutcome> {
+  const scope = scopeOf(lock)
+  try {
+    const created = await executeCommand<Record<string, unknown>, { orderId: string; duplicate?: boolean }>(
+      container,
+      'sales.orders.create',
+      buildOrderCreateInput(lock, session),
+      trustedSubmitContext(container, scope, 'checkout.submit'),
+    )
+    return { orderId: created.orderId, duplicate: created.duplicate === true }
+  } catch (error) {
+    const code = readErrorCode(error)
+    if (code === 'document_creation_key_retired') {
+      await releaseAttemptHolds(container, lock, 'submit_interrupted')
+      throw submitInterruptedError('5b')
+    }
+    if (code === 'document_creation_key_conflict') {
+      reportTelemetryError(error, { module: 'checkout', code: 'checkout.document_creation_key_conflict', attributes: { sessionId: lock.sessionId, attempt: lock.attempt } })
+      throw submitError(500, null, 'another document holds this attempt\'s creation key', {
+        atStep: '5b',
+        compensate: true,
+        notify: true,
+        failureCode: 'document_creation_key_conflict',
+      })
+    }
+    throw markSubmitFailure(error, { atStep: '5b', compensate: true, createDispatched: true })
+  }
+}
+
+/** §7.2 step 5c: every amount of the persisted order equals the priced document totals, and the payable. */
+function persistedTotalsMismatch(lock: SubmitLockResult, totals: Record<string, string | undefined>): string[] {
+  const payable = restoreMoney(lock.pricing.payableGross)
+  const mismatched = findTotalsMismatch(lock.pricing.documentTotals as unknown as Record<string, unknown>, totals, payable.currency, SUBMIT_AMOUNT_FIELDS)
+  const grandTotal = readExactAmount(totals, 'grandTotalGrossAmount')
+  if (grandTotal === null || !moneyEquals(createMoney(grandTotal, payable.currency), payable)) {
+    if (!mismatched.includes('grandTotalGrossAmount')) mismatched.push('grandTotalGrossAmount')
+  }
+  return mismatched
+}
+
+/**
+ * `checkout.session.createDocument` (§11, §7.2 steps 5a–5e): one order per attempt, decided by
+ * the document creation key. The read is a shortcut only; the create's key decides.
+ */
+const createDocumentCommand: CommandHandler<unknown, SubmitDocumentResult> = {
+  id: 'checkout.session.createDocument',
+  isUndoable: false,
+  async execute(rawInput, ctx: CommandRuntimeContext) {
+    const lock = readStepInput(rawInput)
+    const scope = scopeOf(lock)
+    const container = ctx.container as AwilixContainer
+    const em = container.resolve('em') as EntityManager
+    const lookup = resolveDocumentLookup(container)
+
+    let order = await readCreatedOrder(lookup, lock)
+    let duplicate = false
+    const reused = Boolean(order)
+    if (!order) {
+      const session = await findOneWithDecryption(em.fork(), CheckoutSession, { id: lock.sessionId, ...scope, deletedAt: null }, undefined, scope)
+      if (!session) throw submitInterruptedError('5b')
+      const created = await createOrder(container, lock, session)
+      duplicate = created.duplicate
+      order = await readCreatedOrder(lookup, lock)
+      if (!order || order.id !== created.orderId) {
+        throw submitError(500, null, 'the created order does not read back by its creation key', {
+          atStep: '5c',
+          compensate: true,
+          createDispatched: true,
+          salesOrderId: created.orderId,
+          notify: true,
+          failureCode: 'document_unreadable',
+        })
+      }
+    }
+    const salesOrderId = order.id
+
+    const mismatched = persistedTotalsMismatch(lock, order.totals)
+    if (mismatched.length > 0) {
+      logger.error('the persisted order totals differ from the priced totals', { sessionId: lock.sessionId, attempt: lock.attempt, fields: mismatched })
+      throw submitError(500, 'totals_mismatch', 'the persisted order totals differ from the priced totals', {
+        atStep: '5c',
+        compensate: true,
+        notify: true,
+        salesOrderId,
+      })
+    }
+
+    const lineMap: SubmitDocumentResult['lineMap'] = []
+    for (const { cartLineId } of lock.snapshot.lines) {
+      const documentLine = order.lines.find((entry) => entry.cartLineId === cartLineId)
+      if (!documentLine) {
+        throw submitError(500, null, 'a cart line has no order line', {
+          atStep: '5d',
+          compensate: true,
+          notify: true,
+          salesOrderId,
+          failureCode: 'document_line_missing',
+        })
+      }
+      lineMap.push({ cartLineId, salesOrderLineId: documentLine.id })
+    }
+
+    try {
+      await withSubmitTransaction(em, async (trx) => {
+        await writeStepCheckpoint(trx, lock, '5e', 'stock_reserved', { submitProgress: 'document_created', salesOrderId })
+        await writeSessionEvent(trx, {
+          ...scope,
+          sessionId: lock.sessionId,
+          kind: 'document_created',
+          actor: 'system',
+          payload: { attempt: lock.attempt, salesOrderId, duplicate, reused },
+        })
+      })
+    } catch (error) {
+      throw markSubmitFailure(error, { atStep: '5e', compensate: true, salesOrderId })
+    }
+    return { salesOrderId, orderNumber: order.number ?? null, duplicate, reused, lineMap }
+  },
+}
+
+registerCommand(createDocumentCommand)
+
+export { createDocumentCommand, lockSessionCommand, reserveStockCommand }
