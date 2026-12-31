@@ -24,26 +24,26 @@ Unencrypted mocks for existing tenants (backfill in the migration); changed hash
 
 ### Phase 1: Storage and runs
 
-- [ ] 1.1 Extract canonicalJson.ts and caseMocks.ts
-- [ ] 1.2 Columns, encryption map, migration, snapshot
-- [ ] 1.3 Create, update, detail, list and case export
-- [ ] 1.4 Manifest mocks, fake LLM tool_calls handler, integration tests 004 and 006
+- [x] 1.1 Extract canonicalJson.ts and caseMocks.ts — 2953ca8b297
+- [x] 1.2 Columns, encryption map, migration, snapshot — bd8c2e3ffc4
+- [x] 1.3 Create, update, detail, list and case export — f84419e14ff
+- [x] 1.4 Manifest mocks, fake LLM tool_calls handler, integration tests 004 and 006 — 4158649f37f
 
 ### Phase 2: Import and export
 
-- [ ] 2.1 Import command stores, compares and undoes mocks
-- [ ] 2.2 Import route, dialog result message and CLI gate
-- [ ] 2.3 Import and CLI tests, integration tests 003 and 005
+- [x] 2.1 Import command stores, compares and undoes mocks — 06c79c0a299
+- [x] 2.2 Import route, dialog result message and CLI gate — 06c79c0a299
+- [x] 2.3 Import and CLI tests, integration tests 003 and 005 — 06c79c0a299
 
 ### Phase 3: UI
 
-- [ ] 3.1 effectiveTools on agent detail
-- [ ] 3.2 EvalCaseMocksEditor
-- [ ] 3.3 Drawer, list column, detail card, import preview
-- [ ] 3.4 Translations and integration test 007
+- [x] 3.1 effectiveTools on agent detail — b20a462680b
+- [x] 3.2 EvalCaseMocksEditor — b20a462680b
+- [x] 3.3 Drawer, list column, detail card, import preview — b20a462680b
+- [x] 3.4 Translations and integration test 007 — b20a462680b
 
 ### Phase 4: Documentation
 
-- [ ] 4.1 CI docs page
-- [ ] 4.2 Data model doc
-- [ ] 4.3 Upgrade note and spec link cleanup
+- [x] 4.1 CI docs page — b20a462680b
+- [x] 4.2 Data model doc — b20a462680b
+- [x] 4.3 Upgrade note and spec link cleanup — b20a462680b
