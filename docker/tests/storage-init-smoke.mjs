@@ -73,7 +73,7 @@ chmod 755 /usr/local/bin/yarn
 as_app 'sh /app/docker/scripts/railway-entrypoint.sh'
 test "$(stat -c %u "$storage")" = 1001
 test -f "$storage/.initialized"
-grep -Fx 'mercato init' "$storage/commands"
+grep -Fx 'mercato init --no-examples --no-demo-users' "$storage/commands"
 grep -Fx start "$storage/commands"
 grep -Fx writable "$storage/existing/attachment"
 as_app 'sh /app/docker/scripts/railway-entrypoint.sh'
