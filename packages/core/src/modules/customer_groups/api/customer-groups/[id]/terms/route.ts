@@ -20,6 +20,17 @@ import {
   type CustomerGroupTermsCreateInput,
   type CustomerGroupTermsUpdateInput,
 } from '../../../../data/validators'
+<<<<<<< HEAD:packages/core/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts
+=======
+import { decimalToString, parseDecimal } from '@open-mercato/shared/lib/decimal'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { organizationIdsFromScope } from '../../../../lib/customerScope'
+import {
+  normalizeResolvedTerms,
+  TERMS_CURRENCY_SOURCE_BASE_CURRENCY,
+  type CustomerGroupsService,
+} from '../../../../services/customerGroupsService'
+>>>>>>> 9c870798a2 (fix(customer_groups): enforce organization scope on shared group writes (#13883) (#14185)):packages/customer-groups/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts
 
 const logger = createLogger('customer_groups')
 
@@ -210,11 +221,14 @@ export async function PUT(req: Request, context: RouteContext) {
     const rawInput = termsBodySchema.parse(rawBody)
 
     const existing = await em.findOne(CustomerGroupTerms, { groupId, tenantId: scope.tenantId, deletedAt: null })
+    const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const selectedOrganizationId = organizationScope ? (organizationScope.selectedId ?? null) : scope.organizationId
+    const organizationIds = organizationIdsFromScope(organizationScope, selectedOrganizationId)
 
     const guarded = await runRouteMutationGuards({
       container,
       req,
-      auth: { userId, tenantId: scope.tenantId, organizationId: scope.organizationId },
+      auth: { userId, tenantId: scope.tenantId, organizationId: selectedOrganizationId },
       input: {
         resourceKind: TERMS_RESOURCE_KIND,
         resourceId: existing?.id ?? groupId,
@@ -224,6 +238,7 @@ export async function PUT(req: Request, context: RouteContext) {
     })
     if (!guarded.ok) return guarded.response
 
+<<<<<<< HEAD:packages/core/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts
     const payload = guarded.modifiedPayload ?? rawInput
 
     const scopedPayload = { ...payload, groupId, tenantId: scope.tenantId, organizationId: scope.organizationId }
@@ -261,6 +276,13 @@ export async function PUT(req: Request, context: RouteContext) {
     }
 
     await em.flush()
+=======
+    const commandBus = container.resolve<CommandBus>('commandBus')
+    const { result, logEntry } = await commandBus.execute<TermsWriteInput, TermsWriteResult>(TERMS_UPSERT_COMMAND_ID, {
+      input: { groupId, observedTermsId: existing?.id ?? null, payload: guarded.modifiedPayload ?? rawInput },
+      ctx: { container, auth, organizationScope, organizationIds, selectedOrganizationId, request: req },
+    })
+>>>>>>> 9c870798a2 (fix(customer_groups): enforce organization scope on shared group writes (#13883) (#14185)):packages/customer-groups/src/modules/customer_groups/api/customer-groups/[id]/terms/route.ts
     await guarded.runAfterSuccess()
     try {
       await announceCustomerGroupTermsUpdated(container, terms)
@@ -346,8 +368,9 @@ export const openApi: OpenApiRouteDoc = {
       errors: [
         { status: 400, description: 'Validation failed', schema: termsErrorSchema },
         { status: 401, description: 'Unauthorized', schema: termsErrorSchema },
+        { status: 403, description: 'Managing the default customer group requires access to all organizations', schema: termsErrorSchema },
         { status: 404, description: 'Customer group not found', schema: termsErrorSchema },
-        { status: 409, description: 'Optimistic lock or concurrent-create conflict', schema: termsErrorSchema },
+        { status: 409, description: 'Group has members outside the caller organization scope, or optimistic lock / concurrent-create conflict', schema: termsErrorSchema },
         { status: 500, description: 'Unexpected failure', schema: termsErrorSchema },
       ],
     },
