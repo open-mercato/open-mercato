@@ -20,6 +20,7 @@ import {
   createMockRow,
   draftHasSecretKey,
   draftToolNames,
+  retargetMockRow,
   switchMocksMode,
   type MockRowDraft,
   type MocksDraft,
@@ -83,6 +84,8 @@ export function EvalCaseMocksEditor({ value, onChange, agentId, showErrors, appr
   const rows = value.mode === 'visual' ? value.rows : []
   const updateRow = (rowKey: string, patch: Partial<MockRowDraft>) =>
     change({ mode: 'visual', rows: rows.map((row) => (row.rowKey === rowKey ? { ...row, ...patch } : row)) })
+  const changeTool = (rowKey: string, tool: string) =>
+    change({ mode: 'visual', rows: rows.map((row) => (row.rowKey === rowKey ? retargetMockRow(row, tool) : row)) })
   const moveRow = (index: number, offset: -1 | 1) => {
     const next = [...rows]
     const [row] = next.splice(index, 1)
@@ -195,16 +198,19 @@ export function EvalCaseMocksEditor({ value, onChange, agentId, showErrors, appr
                     <div className="space-y-1">
                       <Label htmlFor={`${inputId}-tool`}>{t(`${KEY}.tool`)}</Label>
                       {effectiveTools ? (
-                        <ComboboxInput
-                          id={`${inputId}-tool`}
-                          value={row.tool}
-                          onChange={(tool) => updateRow(row.rowKey, { tool })}
-                          suggestions={effectiveTools}
-                          allowCustomValues
-                          disabled={disabled}
-                        />
+                        // ComboboxInput reports typed text only on blur or Enter, later than a Save click reads it.
+                        <div onInput={(event) => changeTool(row.rowKey, (event.target as HTMLInputElement).value)}>
+                          <ComboboxInput
+                            id={`${inputId}-tool`}
+                            value={row.tool}
+                            onChange={(tool) => changeTool(row.rowKey, tool)}
+                            suggestions={effectiveTools}
+                            allowCustomValues
+                            disabled={disabled}
+                          />
+                        </div>
                       ) : (
-                        <Input id={`${inputId}-tool`} value={row.tool} onChange={(event) => updateRow(row.rowKey, { tool: event.target.value })} disabled={disabled} />
+                        <Input id={`${inputId}-tool`} value={row.tool} onChange={(event) => changeTool(row.rowKey, event.target.value)} disabled={disabled} />
                       )}
                       {effectiveTools && row.tool && !effectiveTools.includes(row.tool) ? (
                         <p className="text-xs text-muted-foreground">{t(`${KEY}.undeclaredTool`)}</p>

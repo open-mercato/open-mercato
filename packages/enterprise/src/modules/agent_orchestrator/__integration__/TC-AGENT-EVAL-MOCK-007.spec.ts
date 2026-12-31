@@ -104,6 +104,17 @@ test('TC-AGENT-EVAL-MOCK-007: author, edit, review and import eval case mocks', 
     await expect(editDrawer.getByTestId('eval-case-mocks-editor')).toBeHidden()
     expect(await read(created.id)).toMatchObject({ status: 'draft', mock_count: 1 })
 
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await page.getByRole('button', { name: 'Edit', exact: true }).click()
+    const remaining = editDrawer.getByTestId('eval-case-mock-row').first()
+    await remaining.getByRole('button', { name: 'customers.analyze_deals' }).click()
+    await remaining.getByLabel('Tool').fill('customers.get_deal')
+    await remaining.getByLabel('Tool').press('ControlOrMeta+Enter')
+    await expect(editDrawer.getByTestId('eval-case-mocks-editor')).toBeHidden()
+    expect((await read(created.id)).mocks?.tools).toEqual([
+      expect.objectContaining({ id: 'customers.get_deal#0', tool: 'customers.get_deal' }),
+    ])
+
     expect((await apiRequest(request, 'POST', `${CASES_PATH}/${created.id}/archive`, { token })).status()).toBe(200)
     await page.reload({ waitUntil: 'domcontentloaded' })
     await expect(page.getByTestId('eval-case-mocks-summary')).toBeVisible()

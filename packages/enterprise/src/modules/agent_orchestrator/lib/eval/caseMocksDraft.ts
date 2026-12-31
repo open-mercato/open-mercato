@@ -1,11 +1,13 @@
 import {
   EVAL_CASE_MOCKS_ISSUE,
   caseMocksSchema,
+  evalSetFileCaseMocksSchema,
   toStoredCaseMocks,
   type EvalToolMockInput,
   type EvalToolMockMatch,
   type StoredCaseMocks,
 } from './caseMocks'
+import type { z } from 'zod'
 import { canonicalJson } from './canonicalJson'
 
 /**
@@ -128,20 +130,52 @@ function assembleRows(rows: ReadonlyArray<MockRowDraft>): { value: unknown; erro
   return { value: tools.length > 0 ? { tools } : null, errors }
 }
 
+function issueErrors(issues: ReadonlyArray<z.core.$ZodIssue>): MocksDraftError[] {
+  return issues.map((issue) => ({
+    path: issue.path.map(String).join('.'),
+    code:
+      issue.code === 'custom' && typeof issue.params?.code === 'string'
+        ? (issue.params.code as MocksDraftError['code'])
+        : 'invalid',
+  }))
+}
+
+/**
+ * What the form view cannot hold without changing it. A tool or error message
+ * the author has not typed yet is allowed: the form asks for it on save.
+ */
+function visualModeErrors(value: unknown): MocksDraftError[] {
+  if (value === null || value === undefined) return []
+  if (isRecord(value) && Array.isArray(value.tools)) {
+    if (value.tools.length === 0 && Object.keys(value).length === 1) return []
+    const tools = value.tools.map((mock: unknown) =>
+      isRecord(mock)
+        ? {
+            ...mock,
+            ...(mock.tool === '' ? { tool: 'unfinished' } : {}),
+            ...(mock.error === '' ? { error: 'unfinished' } : {}),
+          }
+        : mock,
+    )
+    const parsed = evalSetFileCaseMocksSchema.safeParse({ ...value, tools })
+    return parsed.success ? [] : issueErrors(parsed.error.issues)
+  }
+  return [{ path: '', code: 'invalid' }]
+}
+
+/** Clears an id generated from the previous tool name, so it follows the new one. */
+export function retargetMockRow(row: MockRowDraft, tool: string): MockRowDraft {
+  const hash = row.id.lastIndexOf('#')
+  const prefix = row.id.slice(0, hash)
+  const generated = hash >= 0 && /^\d+$/.test(row.id.slice(hash + 1)) && (prefix === '' || prefix === row.tool.trim())
+  return { ...row, tool, id: generated && tool.trim() !== row.tool.trim() ? '' : row.id }
+}
+
 function validateValue(value: unknown): MocksDraftResult {
   if (value === null || value === undefined) return { ok: true, mocks: null }
   const parsed = caseMocksSchema.safeParse(value)
   if (parsed.success) return { ok: true, mocks: toStoredCaseMocks(parsed.data).mocks }
-  return {
-    ok: false,
-    errors: parsed.error.issues.map((issue) => ({
-      path: issue.path.map(String).join('.'),
-      code:
-        issue.code === 'custom' && typeof issue.params?.code === 'string'
-          ? (issue.params.code as MocksDraftError['code'])
-          : 'invalid',
-    })),
-  }
+  return { ok: false, errors: issueErrors(parsed.error.issues) }
 }
 
 function readDraftValue(draft: MocksDraft): { value: unknown; errors: MocksDraftError[] } {
@@ -165,8 +199,9 @@ export function switchMocksMode(
   const { value, errors } = readDraftValue(draft)
   if (errors.some((error) => error.code === 'invalid_json')) return { ok: false, errors }
   if (mode === 'json') return { ok: true, draft: { mode, text: value === null ? '' : printJson(value) } }
-  const rows = rowsFromValue(value)
-  return rows ? { ok: true, draft: { mode, rows } } : { ok: false, errors: [{ path: '', code: 'invalid' }] }
+  const unrepresentable = visualModeErrors(value)
+  if (unrepresentable.length > 0) return { ok: false, errors: unrepresentable }
+  return { ok: true, draft: { mode, rows: rowsFromValue(value) ?? [] } }
 }
 
 export function sameStoredMocks(left: unknown, right: unknown): boolean {
