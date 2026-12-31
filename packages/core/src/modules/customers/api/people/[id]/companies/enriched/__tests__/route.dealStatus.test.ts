@@ -62,6 +62,28 @@ jest.mock('../../../../../../lib/personCompanyLinkTable', () => ({
   filterActivePersonCompanyLinks: jest.fn((links: unknown[]) => links),
 }))
 
+<<<<<<< HEAD
+=======
+jest.mock('../../../../../../lib/interactionRecency', () => ({
+  LAST_CONTACT_REQUIRED_FEATURE: 'customers.interactions.view',
+  resolveLastContactAccess: jest.fn(async () => ({
+    allowedOrganizationIds: [organizationId],
+    viewerUserId: '55555555-5555-4555-8555-555555555555',
+    accessPredicate: null,
+    sharedChannelRelation: null,
+  })),
+  loadLastContactedAt: jest.fn(async () => new Map()),
+}))
+
+jest.mock('@open-mercato/shared/lib/logger', () => ({
+  createLogger: jest.fn(() => {
+    const logger = { error: jest.fn(), warn: jest.fn(), child: jest.fn() }
+    logger.child.mockReturnValue(logger)
+    return logger
+  }),
+}))
+
+>>>>>>> c1661681b4 (fix(customers): require customers.interactions.view for email threads and enriched company recency (#13962) (#14608))
 import { GET } from '../route'
 import { CustomerDealCompanyLink } from '../../../../../../data/entities'
 
@@ -127,7 +149,6 @@ describe('GET /api/customers/people/[id]/companies/enriched deal status vocabula
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce(dealLinks)
-      .mockResolvedValueOnce([])
   })
 
   it('excludes every closed spelling from activeDeal and includes both won spellings in CLV', async () => {
