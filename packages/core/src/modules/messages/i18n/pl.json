@@ -124,6 +124,11 @@
   "messages.errors.invalidComposePayload": "Nieprawidłowe dane wiadomości",
   "messages.errors.invalidContext": "Brakuje kontekstu wiadomości.",
   "messages.errors.invalidListQuery": "Nieprawidłowe parametry żądania",
+<<<<<<< HEAD
+=======
+  "messages.errors.invalidRecipients": "Co najmniej jeden odbiorca jest nieprawidłowy.",
+  "messages.errors.invalidResendPayload": "Nieprawidłowe żądanie ponownej wysyłki",
+>>>>>>> 12b9a3de39 (fix(messages): enforce tenant-scoped recipient validation and user lookups (#14638) (#14707))
   "messages.errors.loadAttachmentOptionsFailed": "Nie udało się załadować załączników.",
   "messages.errors.loadAttachmentsFailed": "Nie udało się załadować załączników.",
   "messages.errors.loadDetailFailed": "Nie udało się załadować szczegółów wiadomości.",
