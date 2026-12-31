@@ -111,6 +111,108 @@ describe('agent approval paths alongside the direct HTTP refusal', () => {
     expect(result).toEqual(expect.stringContaining('"written": true'))
   })
 
+  it('fails safe by requiring approval for unmarked mutation tools under destructive-confirm-required', async () => {
+    toolRegistry.clear()
+    const unmarkedTool: AiToolDefinition = {
+      name: 'test.mutation',
+      description: 'Unmarked mutation fixture',
+      inputSchema: z.object({ title: z.string() }),
+      isMutation: true,
+      requiredFeatures: ['test.records.manage'],
+      handler,
+    }
+    registerMcpTool(unmarkedTool, { moduleId: 'test' })
+    seedAgent({ mutationPolicy: 'destructive-confirm-required' })
+
+    const resolved = await resolveAiAgentTools({ agentId: 'test.assistant', authContext, container })
+    const result = await resolved.tools.test__mutation.execute?.({ title: 'Changed' }, executionOptions)
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(prepareMutationMock).toHaveBeenCalledTimes(1)
+    expect(result).toEqual(expect.stringContaining('pending-confirmation'))
+  })
+
+  it('clamps a stored escalating destructive-confirm-required override on a confirm-required agent', async () => {
+    seedAgent({ mutationPolicy: 'confirm-required' })
+    const resolved = await resolveAiAgentTools({
+      agentId: 'test.assistant',
+      authContext,
+      container,
+      mutationPolicyOverride: 'destructive-confirm-required',
+    })
+
+    const result = await resolved.tools.test__mutation.execute?.({ title: 'Changed' }, executionOptions)
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(prepareMutationMock).toHaveBeenCalledTimes(1)
+    expect(result).toEqual(expect.stringContaining('pending-confirmation'))
+  })
+
+  it('tightens a destructive-confirm-required agent to confirm-required when overridden', async () => {
+    seedAgent({ mutationPolicy: 'destructive-confirm-required' })
+    const resolved = await resolveAiAgentTools({
+      agentId: 'test.assistant',
+      authContext,
+      container,
+      mutationPolicyOverride: 'confirm-required',
+    })
+
+    const result = await resolved.tools.test__mutation.execute?.({ title: 'Changed' }, executionOptions)
+
+    expect(handler).not.toHaveBeenCalled()
+    expect(prepareMutationMock).toHaveBeenCalledTimes(1)
+    expect(result).toEqual(expect.stringContaining('pending-confirmation'))
+  })
+
+  it.each(['confirm-required', 'destructive-confirm-required'] as const)(
+    'requires approval for delete operations on a multi-operation tool under %s',
+    async (policy) => {
+      toolRegistry.clear()
+      const multiOpTool: AiToolDefinition = {
+        name: 'test.mutation',
+        description: 'Multi-operation fixture',
+        inputSchema: z.object({ operation: z.enum(['create', 'update', 'delete']), id: z.string() }),
+        isMutation: true,
+        isDestructive: (input: unknown) => {
+          if (!input || typeof input !== 'object') return true
+          const op = (input as { operation?: unknown }).operation
+          return op !== 'create' && op !== 'update'
+        },
+        requiredFeatures: ['test.records.manage'],
+        handler,
+      }
+      registerMcpTool(multiOpTool, { moduleId: 'test' })
+      seedAgent({ mutationPolicy: policy })
+
+      const resolved = await resolveAiAgentTools({ agentId: 'test.assistant', authContext, container })
+      const deleteResult = await resolved.tools.test__mutation.execute?.(
+        { operation: 'delete', id: 'rec-1' },
+        executionOptions,
+      )
+
+      expect(handler).not.toHaveBeenCalled()
+      expect(prepareMutationMock).toHaveBeenCalledTimes(1)
+      expect(deleteResult).toEqual(expect.stringContaining('pending-confirmation'))
+
+      // Control: create branch gates under confirm-required and runs directly under destructive-confirm-required.
+      prepareMutationMock.mockClear()
+      handler.mockClear()
+      const createResult = await resolved.tools.test__mutation.execute?.(
+        { operation: 'create', id: 'rec-2' },
+        executionOptions,
+      )
+      if (policy === 'confirm-required') {
+        expect(handler).not.toHaveBeenCalled()
+        expect(prepareMutationMock).toHaveBeenCalledTimes(1)
+        expect(createResult).toEqual(expect.stringContaining('pending-confirmation'))
+      } else {
+        expect(prepareMutationMock).not.toHaveBeenCalled()
+        expect(handler).toHaveBeenCalledTimes(1)
+        expect(createResult).toEqual(expect.stringContaining('"written": true'))
+      }
+    },
+  )
+
   it.each(['mcp', 'tools-api'] as const)(
     'queues non-destructive writes of a destructive-confirm-required agent on %s in approval mode',
     async (channel) => {

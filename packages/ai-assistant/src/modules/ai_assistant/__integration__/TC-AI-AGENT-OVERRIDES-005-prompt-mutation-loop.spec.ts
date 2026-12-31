@@ -33,8 +33,8 @@ interface AgentSummary {
 
 const POLICY_RANK: Record<string, number> = {
   'read-only': 0,
-  'destructive-confirm-required': 1,
-  'confirm-required': 2,
+  'confirm-required': 1,
+  'destructive-confirm-required': 2,
 };
 
 test.describe('TC-AI-AGENT-OVERRIDES-005: Per-agent runtime overrides', () => {
@@ -109,15 +109,38 @@ test.describe('TC-AI-AGENT-OVERRIDES-005: Per-agent runtime overrides', () => {
       expect(invalidPolicy.status()).toBe(400);
       expect((await readJsonSafe<{ code?: string }>(invalidPolicy))?.code).toBe('validation_error');
 
-      // Escalation (widening the agent's declared ceiling) is rejected. Only
-      // assert when 'confirm-required' is strictly less restrictive than declared.
-      if ((POLICY_RANK[codeDeclared] ?? 0) < POLICY_RANK['confirm-required']) {
+      // Escalation (widening the agent's declared ceiling) is rejected.
+      if ((POLICY_RANK[codeDeclared] ?? 0) < POLICY_RANK['destructive-confirm-required']) {
         const escalation = await apiRequest(request, 'POST', mutationPolicy, {
           token: adminToken,
-          data: { mutationPolicy: 'confirm-required' },
+          data: { mutationPolicy: 'destructive-confirm-required' },
         });
         expect(escalation.status()).toBe(400);
         expect((await readJsonSafe<{ code?: string }>(escalation))?.code).toBe('escalation_not_allowed');
+      }
+
+      // Specifically verify a confirm-required agent rejects destructive-confirm-required (security #13893).
+      const confirmRequiredAgent = agentsBody!.agents.find((a) => a.mutationPolicy === 'confirm-required');
+      if (confirmRequiredAgent) {
+        const confirmPolicyUrl = `${AGENTS}/${encodeURIComponent(confirmRequiredAgent.id)}/mutation-policy`;
+        const widenAttempt = await apiRequest(request, 'POST', confirmPolicyUrl, {
+          token: adminToken,
+          data: { mutationPolicy: 'destructive-confirm-required' },
+        });
+        expect(widenAttempt.status(), 'confirm-required -> destructive-confirm-required is an escalation').toBe(400);
+        expect((await readJsonSafe<{ code?: string }>(widenAttempt))?.code).toBe('escalation_not_allowed');
+
+        // Control: tightening confirm-required -> read-only succeeds and clears cleanly.
+        const tightenAttempt = await apiRequest(request, 'POST', confirmPolicyUrl, {
+          token: adminToken,
+          data: { mutationPolicy: 'read-only' },
+        });
+        expect(tightenAttempt.status()).toBe(200);
+        const getTightened = await apiRequest(request, 'GET', confirmPolicyUrl, { token: adminToken });
+        const tightenedBody = await readJsonSafe<{ effectivePolicy?: string; overrideIgnored?: boolean }>(getTightened);
+        expect(tightenedBody?.effectivePolicy).toBe('read-only');
+        expect(tightenedBody?.overrideIgnored).toBe(false);
+        await apiRequest(request, 'DELETE', confirmPolicyUrl, { token: adminToken });
       }
 
       const deletePolicy = await apiRequest(request, 'DELETE', mutationPolicy, { token: adminToken });
