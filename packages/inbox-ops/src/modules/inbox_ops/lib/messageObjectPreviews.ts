@@ -3,6 +3,7 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { ObjectPreviewData } from '@open-mercato/shared/modules/messages/types'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { InboxEmail } from '../data/entities'
+import { formatExternalEmailSender } from './externalSender'
 
 type PreviewContext = {
   tenantId: string
@@ -14,13 +15,13 @@ async function resolveEm() {
   return resolve('em') as EntityManager
 }
 
-export async function loadInboxEmailPreview(entityId: string, ctx: PreviewContext): Promise<ObjectPreviewData> {
+export async function loadInboxEmailPreview(entityId: string, ctx: PreviewContext, manager?: EntityManager): Promise<ObjectPreviewData> {
   if (!ctx.organizationId) {
     return { title: 'Inbox Email', subtitle: entityId }
   }
 
   try {
-    const em = await resolveEm()
+    const em = manager ?? await resolveEm()
     const email = await findOneWithDecryption(
       em,
       InboxEmail,
@@ -30,7 +31,7 @@ export async function loadInboxEmailPreview(entityId: string, ctx: PreviewContex
         organizationId: ctx.organizationId,
         deletedAt: null,
       },
-      undefined,
+      { fields: ['id', 'subject', 'forwardedByName', 'forwardedByAddress', 'status'] },
       { tenantId: ctx.tenantId, organizationId: ctx.organizationId },
     )
 
@@ -48,7 +49,7 @@ export async function loadInboxEmailPreview(entityId: string, ctx: PreviewContex
 
     return {
       title: email.subject || 'Inbox Email',
-      subtitle: email.forwardedByName || email.forwardedByAddress || undefined,
+      subtitle: formatExternalEmailSender(email.forwardedByName, email.forwardedByAddress) || undefined,
       status: email.status,
       statusColor: statusColorMap[email.status] || 'gray',
       metadata: {

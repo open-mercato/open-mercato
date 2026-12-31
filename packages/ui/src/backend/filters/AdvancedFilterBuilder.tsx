@@ -479,6 +479,7 @@ function RuleRow({
   const operators = OPERATORS_BY_FIELD_TYPE[fieldType] ?? OPERATORS_BY_FIELD_TYPE.text
   const valueless = isValuelessOperator(rule.operator)
   const errorMsg = errorByRuleId.get(rule.id)
+  const errorId = errorMsg ? `filter-rule-error-${rule.id}` : undefined
   const fieldDef = fields.find((f) => f.key === rule.field)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const fieldBtnRef = React.useRef<HTMLButtonElement>(null)
@@ -557,6 +558,7 @@ function RuleRow({
             fieldType={fieldType}
             dispatch={dispatch}
             hasError={!!errorMsg}
+            errorId={errorId}
             t={t}
           />
         ) : null}
@@ -572,20 +574,27 @@ function RuleRow({
         </IconButton>
       </div>
       {errorMsg ? (
-        <div className="ml-6 pl-12 text-xs text-status-error-text">{errorMsg}</div>
+        <div
+          id={errorId}
+          data-testid="filter-rule-error"
+          className="ml-6 pl-12 text-xs text-status-error-text"
+        >
+          {errorMsg}
+        </div>
       ) : null}
     </div>
   )
 }
 
 function ValueInput({
-  rule, fields, fieldType, dispatch, hasError, t,
+  rule, fields, fieldType, dispatch, hasError, errorId, t,
 }: {
   rule: FilterRule
   fields: FilterFieldDef[]
   fieldType: FilterFieldType
   dispatch: (a: TreeAction) => void
   hasError: boolean
+  errorId?: string
   t: Translator
 }) {
   const fieldDef = fields.find((f) => f.key === rule.field)
@@ -663,7 +672,9 @@ function ValueInput({
         rule={rule}
         fieldType={fieldType}
         dispatch={dispatch}
+        hasError={hasError}
         errorClass={errorClass}
+        errorId={errorId}
         t={t}
       />
     )
@@ -758,12 +769,14 @@ function MultiValueTagsInput({
  * the user types, but validation requires both to be set before apply.
  */
 function BetweenInput({
-  rule, fieldType, dispatch, errorClass, t,
+  rule, fieldType, dispatch, hasError, errorClass, errorId, t,
 }: {
   rule: FilterRule
   fieldType: FilterFieldType
   dispatch: (a: TreeAction) => void
+  hasError: boolean
   errorClass: string
+  errorId?: string
   t: Translator
 }) {
   const pair = Array.isArray(rule.value) ? rule.value : []
@@ -785,6 +798,8 @@ function BetweenInput({
         onChange={(e) => update('start', e.target.value)}
         placeholder={fieldType === 'number' ? t('ui.advancedFilter.numberPlaceholder', 'Value') : undefined}
         aria-label={t('ui.advancedFilter.betweenStart', 'Start')}
+        aria-invalid={hasError || undefined}
+        aria-describedby={errorId}
       />
       <span className="text-xs text-muted-foreground">{t('ui.advancedFilter.and', 'and')}</span>
       <Input
@@ -795,6 +810,8 @@ function BetweenInput({
         onChange={(e) => update('end', e.target.value)}
         placeholder={fieldType === 'number' ? t('ui.advancedFilter.numberPlaceholder', 'Value') : undefined}
         aria-label={t('ui.advancedFilter.betweenEnd', 'End')}
+        aria-invalid={hasError || undefined}
+        aria-describedby={errorId}
       />
     </div>
   )

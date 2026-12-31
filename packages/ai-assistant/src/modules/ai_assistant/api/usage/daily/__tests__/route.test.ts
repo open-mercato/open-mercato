@@ -148,7 +148,7 @@ describe('GET /api/ai_assistant/usage/daily', () => {
   it('passes agentId filter to the repository', async () => {
     const res = await GET(buildRequest({ from: '2026-05-01', to: '2026-05-31', agentId: 'catalog.assistant' }) as Parameters<typeof GET>[0])
     expect(res.status).toBe(200)
-    expect(listDailyRollupMock).toHaveBeenCalledWith('tenant-1', '2026-05-01', '2026-05-31', { agentId: 'catalog.assistant', modelId: undefined })
+    expect(listDailyRollupMock).toHaveBeenCalledWith('tenant-1', '2026-05-01', '2026-05-31', { agentId: 'catalog.assistant', modelId: undefined, organizationIds: null })
   })
 
   it('allows superadmin to bypass feature check', async () => {

@@ -15,6 +15,8 @@
  * whole activity-executor module is mocked.
  */
 
+import { isReservedTaskFieldName } from './task-form-schema'
+
 export interface SetVariableAssignment {
   path: string
   value?: unknown
@@ -46,8 +48,11 @@ const FORBIDDEN_ASSIGNMENT_SEGMENTS = new Set(['__proto__', 'constructor', 'prot
 /**
  * Splits a dot path into trimmed, non-empty segments. Returns `null` when any
  * segment is a prototype-pollution vector (`__proto__`, `constructor`,
- * `prototype`) — such an assignment is never legitimate, so callers reject the
- * whole assignment instead of applying it.
+ * `prototype`) OR when the root segment names an engine-owned reserved workflow
+ * context key (`__`-prefixed keys such as `__agentOutcome`, `__error`,
+ * `__guardrailBlock`, `__result`, `__park`, and `_pendingAsyncActivities`) —
+ * such an assignment is never legitimate, so callers reject the whole
+ * assignment instead of applying it.
  */
 export function splitAssignmentPath(path: string): string[] | null {
   const segments = path
@@ -55,6 +60,7 @@ export function splitAssignmentPath(path: string): string[] | null {
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0)
   if (segments.some((segment) => FORBIDDEN_ASSIGNMENT_SEGMENTS.has(segment))) return null
+  if (segments.length > 0 && isReservedTaskFieldName(segments[0])) return null
   return segments
 }
 

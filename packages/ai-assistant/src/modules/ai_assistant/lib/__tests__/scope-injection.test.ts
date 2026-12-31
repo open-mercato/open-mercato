@@ -63,4 +63,58 @@ describe('applyContextScopeToBody', () => {
     applyContextScopeToBody(original, BOUND_SCOPE)
     expect(original.tenantId).toBe('evil')
   })
+
+  it('strips scope aliases and nested scope / prototype-pollution keys recursively (AI-30)', () => {
+    const queryResult = applyContextScopeToQuery(
+      {
+        orgId: 'evil-org',
+        organization_id: 'evil-org-2',
+        organizationIds: 'a,b',
+        tenant_id: 'evil-tenant',
+        tenantIds: 't1,t2',
+        q: 'acme',
+      },
+      BOUND_SCOPE
+    )
+    expect(queryResult).toEqual({
+      q: 'acme',
+      tenantId: 'ctx-tenant',
+      organizationId: 'ctx-org',
+    })
+
+    const nestedInput = {
+      name: 'Acme',
+      orgId: 'evil-org',
+      tenant_id: 'evil-tenant',
+      items: [
+        {
+          title: 'Line 1',
+          tenantId: 'other-tenant',
+          organization_id: 'other-org',
+          org_id: 'other-org-2',
+          ['__proto__']: { polluted: true },
+          nested: {
+            organizationIds: ['other'],
+            constructor: 'bad',
+            keep: 42,
+          },
+        },
+      ],
+    } as Record<string, unknown>
+
+    const bodyResult = applyContextScopeToBody(nestedInput, BOUND_SCOPE)
+    expect(bodyResult).toEqual({
+      name: 'Acme',
+      items: [
+        {
+          title: 'Line 1',
+          nested: {
+            keep: 42,
+          },
+        },
+      ],
+      tenantId: 'ctx-tenant',
+      organizationId: 'ctx-org',
+    })
+  })
 })

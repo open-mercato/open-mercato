@@ -28,6 +28,7 @@ import {
   FormInvitation,
   FormVersion,
 } from '../data/entities'
+import { publicDistributionSlugSchema } from '../data/validators'
 import type { CompiledFormVersion } from './form-version-compiler'
 import { SubmissionServiceError, type StartArgs, type SubmissionService, type SubmissionViewModel } from './submission-service'
 import type { StructuredLogger } from '../lib/log-redaction'
@@ -161,9 +162,11 @@ export class DistributionService {
   async getEmbedPolicyBySlug(
     slug: string,
   ): Promise<{ frameAncestors: string; embeddable: boolean }> {
+    const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+    if (!parsedSlug.success) return { frameAncestors: "frame-ancestors 'none'", embeddable: false }
     const em = this.emFactory()
     const distribution = await em.findOne(FormDistribution, {
-      publicSlug: slug,
+      publicSlug: parsedSlug.data,
       deletedAt: null,
     })
     if (!distribution) return { frameAncestors: "frame-ancestors 'none'", embeddable: false }
@@ -179,9 +182,13 @@ export class DistributionService {
   // --------------------------------------------------------------------------
 
   async resolveBySlug(slug: string): Promise<{ distribution: FormDistribution }> {
+    const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+    if (!parsedSlug.success) {
+      throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
+    }
     const em = this.emFactory()
     const distribution = await em.findOne(FormDistribution, {
-      publicSlug: slug,
+      publicSlug: parsedSlug.data,
       deletedAt: null,
     })
     if (!distribution) {
@@ -357,10 +364,12 @@ export class DistributionService {
   // Reserve a response slot (atomic cap enforcement — R-2d-5)
   // --------------------------------------------------------------------------
 
-  async reserveResponseSlot(args: { distributionId: string; organizationId: string; tenantId: string }): Promise<void> {
-    const em = this.emFactory()
-    await em.transactional(async (trx) => {
-      const distribution = await trx.findOne(
+  async reserveResponseSlot(
+    args: { distributionId: string; organizationId: string; tenantId: string },
+    trx?: EntityManager,
+  ): Promise<void> {
+    const reserve = async (tx: EntityManager) => {
+      const distribution = await tx.findOne(
         FormDistribution,
         {
           id: args.distributionId,
@@ -368,15 +377,21 @@ export class DistributionService {
           tenantId: args.tenantId,
           deletedAt: null,
         },
-        { lockMode: LockMode.PESSIMISTIC_WRITE },
+        { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true },
       )
       if (!distribution) {
         throw new DistributionServiceError('NOT_FOUND', 'Distribution not found.', 404)
       }
       this.assertDistributionAvailable(distribution)
       distribution.responseCount += 1
-      await trx.flush()
-    })
+      await tx.flush()
+    }
+    if (trx) {
+      await reserve(trx)
+      return
+    }
+    const em = this.emFactory()
+    await em.transactional(reserve, { clear: true })
   }
 
   // --------------------------------------------------------------------------

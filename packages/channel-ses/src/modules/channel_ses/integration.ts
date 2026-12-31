@@ -38,7 +38,7 @@ export const integration: IntegrationDefinition = {
         type: 'text',
         required: true,
         placeholder: 'eu-west-2',
-        helpText: 'SES region used for this tenant connection.',
+        helpText: 'SES region used for this tenant connection. Requires OM_CHANNEL_SES_ALLOW_SERVER_IDENTITY=true to use the server AWS identity.',
       },
       {
         key: 'fromAddress',

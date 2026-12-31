@@ -107,13 +107,19 @@ function mockLookups(options: { existingMovement: boolean }) {
         isActive: where.id !== INACTIVE_LOCATION_ID,
       }
     }
-    if (entity === InventoryBalance) return balance
     if (entity === InventoryMovement) {
       return options.existingMovement
         ? { id: MOVEMENT_ID, tenantId: TENANT, organizationId: ORG, lot: null, quantity: '1' }
         : null
     }
     return null
+  })
+  const balances = [balance, { ...balance, id: 'balance-active', location: { id: ACTIVE_LOCATION_ID } }]
+  findWithDecryption.mockImplementation(async (_em, entity, where) => {
+    if (entity !== InventoryBalance) return []
+    const location = where.location as string | { $in?: string[] } | undefined
+    const locations = typeof location === 'string' ? [location] : location?.$in
+    return balances.filter((row) => !locations || locations.includes(row.location.id))
   })
   return balance
 }
@@ -144,7 +150,31 @@ describe('wms inventory writes into an inactive location', () => {
 
   beforeEach(() => {
     findOneWithDecryption.mockReset()
-    findWithDecryption.mockReset()
+    findWithDecryption.mockReset().mockResolvedValue([])
+  })
+
+  it('records a legacy same-bin transfer once without changing on-hand or bypassing availability', async () => {
+    mockLookups({ existingMovement: false })
+    const em = createEm()
+    const move = { ...moveInto, toLocationId: ACTIVE_LOCATION_ID, quantity: '1.23456' }
+    await expect(run('wms.inventory.move', move, em)).resolves.toMatchObject({ movementId: 'generated-id' })
+    expect(em.create).toHaveBeenCalledWith(InventoryMovement, expect.objectContaining({
+      locationFrom: { id: ACTIVE_LOCATION_ID }, locationTo: { id: ACTIVE_LOCATION_ID }, quantity: '1.2346',
+    }))
+    const rows = await findWithDecryption.mock.results[0].value
+    expect(rows[0].quantityOnHand).toBe('5')
+    await expect(run('wms.inventory.move', { ...move, quantity: 6 })).rejects.toMatchObject({ status: 409 })
+    await expect(run('wms.inventory.move', { ...move, requireDistinctLocations: true })).rejects.toThrow()
+  })
+
+  it('applies rounded quantities to the movement and both balances', async () => {
+    const balance = mockLookups({ existingMovement: false })
+    const em = createEm()
+    await run('wms.inventory.move', { ...moveOut, quantity: '1.23455' }, em)
+    expect(em.create).toHaveBeenCalledWith(InventoryMovement, expect.objectContaining({ quantity: '1.2346' }))
+    expect(balance.quantityOnHand).toBe('3.7654')
+    const rows = await findWithDecryption.mock.results[0].value
+    expect(rows[1].quantityOnHand).toBe('6.2346')
   })
 
   it.each([

@@ -1,4 +1,11 @@
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+  type ReplayRbacService,
+} from '@open-mercato/shared/lib/commands'
 import {
   emitCrudSideEffects,
   emitCrudUndoSideEffects,
@@ -7,7 +14,7 @@ import {
 } from '@open-mercato/shared/lib/commands/helpers'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { notFound } from '@open-mercato/shared/lib/crud/errors'
+import { forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
@@ -93,8 +100,13 @@ async function requireContext(
   order?: SalesOrder | null
   quote?: SalesQuote | null
 }> {
+  const scopeWhere = {
+    id: contextId,
+    ...(tenantId ? { tenantId } : {}),
+    ...(organizationId ? { organizationId } : {}),
+  }
   if (contextType === 'order') {
-    const order = await findOneWithDecryption(em, SalesOrder, { id: contextId }, {}, { tenantId, organizationId })
+    const order = await findOneWithDecryption(em, SalesOrder, scopeWhere, {}, { tenantId, organizationId })
     if (!order) {
       throw notFound('sales.notes.context_not_found')
     }
@@ -109,7 +121,7 @@ async function requireContext(
     }
   }
   if (contextType === 'quote') {
-    const quote = await findOneWithDecryption(em, SalesQuote, { id: contextId }, {}, { tenantId, organizationId })
+    const quote = await findOneWithDecryption(em, SalesQuote, scopeWhere, {}, { tenantId, organizationId })
     if (!quote) {
       throw notFound('sales.notes.context_not_found')
     }
@@ -123,14 +135,9 @@ async function requireContext(
       quote,
     }
   }
-  const repo = contextType === 'invoice' ? SalesInvoice : SalesCreditMemo
-  const entity = await findOneWithDecryption(
-    em,
-    repo as any,
-    { id: contextId },
-    {},
-    { tenantId, organizationId },
-  ) as (SalesInvoice | SalesCreditMemo) | null
+  const entity = contextType === 'invoice'
+    ? await findOneWithDecryption(em, SalesInvoice, scopeWhere, {}, { tenantId, organizationId })
+    : await findOneWithDecryption(em, SalesCreditMemo, scopeWhere, {}, { tenantId, organizationId })
   if (!entity) {
     throw notFound('sales.notes.context_not_found')
   }
@@ -145,6 +152,195 @@ async function requireContext(
   }
 }
 
+const NOTE_MANAGE_FEATURE_BY_CONTEXT: Record<SalesDocumentKind, string> = {
+  order: 'sales.orders.manage',
+  quote: 'sales.quotes.manage',
+  invoice: 'sales.invoices.manage',
+  credit_memo: 'sales.credit_memos.manage',
+}
+
+const NOTE_REPLAY_BASE_FEATURES = [
+  ['sales.orders.manage'],
+  ['sales.quotes.manage'],
+  ['sales.invoices.manage'],
+  ['sales.credit_memos.manage'],
+] as const
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function toSalesDocumentKind(value: unknown): SalesDocumentKind | null {
+  if (value === 'order' || value === 'quote' || value === 'invoice' || value === 'credit_memo') {
+    return value
+  }
+  return null
+}
+
+function readRedoInputRecord(
+  logEntry: CommandUndoLogEntry | null | undefined,
+  explicitInput?: unknown,
+): Record<string, unknown> | null {
+  const direct = asPlainRecord(explicitInput)
+  if (direct && Object.keys(direct).length > 0) return direct
+  const payload = asPlainRecord(logEntry?.commandPayload)
+  if (!payload) return null
+  const redoInput = asPlainRecord(payload.__redoInput)
+  if (redoInput) return redoInput
+  if ('undo' in payload || 'value' in payload) return null
+  return payload
+}
+
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
+  if (explicitEm && typeof explicitEm === 'object') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  const baseEm = ctx.container.resolve('em') as EntityManager
+  return typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
+}
+
+async function hasLiveNoteFeatures(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  required: string[],
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const userId = readNonEmptyString(ctx.auth?.sub)
+  if (!userId) return false
+  let rbac: ReplayRbacService | null = null
+  try {
+    rbac = (ctx.container.resolve('rbacService') as ReplayRbacService | undefined) ?? null
+  } catch {
+    rbac = null
+  }
+  if (!rbac) return false
+  if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+    return rbac.userHasAllFeaturesWithEntityManager(em, userId, required, scope)
+  }
+  if (typeof rbac.userHasAllFeatures === 'function') {
+    return rbac.userHasAllFeatures(userId, required, scope)
+  }
+  return false
+}
+
+async function evaluateNoteReplayAccess(params: {
+  operation: 'undo' | 'redo'
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em: EntityManager
+  input?: unknown
+}): Promise<boolean> {
+  const { operation, ctx, logEntry, em, input } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  if (!readNonEmptyString(ctx.auth?.sub)) return false
+
+  const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
+  const before = (payload?.before ?? (logEntry.snapshotBefore as NoteSnapshot | null | undefined)) ?? null
+  const after = (payload?.after ?? (logEntry.snapshotAfter as NoteSnapshot | null | undefined)) ?? null
+  const redoInput = operation === 'redo' ? readRedoInputRecord(logEntry, input) : null
+
+  const tenantId =
+    readNonEmptyString(before?.tenantId) ??
+    readNonEmptyString(after?.tenantId) ??
+    readNonEmptyString(redoInput?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth?.tenantId)
+  const organizationId =
+    readNonEmptyString(before?.organizationId) ??
+    readNonEmptyString(after?.organizationId) ??
+    readNonEmptyString(redoInput?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId)
+
+  if (!tenantId || !organizationId) return false
+  if (
+    before &&
+    after &&
+    (before.tenantId !== after.tenantId || before.organizationId !== after.organizationId)
+  ) {
+    return false
+  }
+  if (operation === 'redo' && redoInput) {
+    const redoTenantId = readNonEmptyString(redoInput.tenantId)
+    const redoOrganizationId = readNonEmptyString(redoInput.organizationId)
+    if (redoTenantId && redoTenantId !== tenantId) return false
+    if (redoOrganizationId && redoOrganizationId !== organizationId) return false
+  }
+  try {
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+  } catch {
+    return false
+  }
+
+  const noteId =
+    readNonEmptyString(before?.id) ??
+    readNonEmptyString(after?.id) ??
+    readNonEmptyString(redoInput?.id) ??
+    readNonEmptyString(logEntry.resourceId)
+  if (operation === 'redo' && redoInput) {
+    const redoId = readNonEmptyString(redoInput.id)
+    if (redoId && noteId && redoId !== noteId) return false
+  }
+  const liveNote = noteId
+    ? await findOneWithDecryption(
+        em,
+        SalesNote,
+        { id: noteId, tenantId, organizationId },
+        {},
+        { tenantId, organizationId },
+      )
+    : null
+
+  const rawKinds: unknown[] = []
+  if (liveNote) rawKinds.push(liveNote.contextType)
+  if (before) rawKinds.push(before.contextType)
+  if (after) rawKinds.push(after.contextType)
+  if (redoInput && 'contextType' in redoInput && redoInput.contextType !== undefined && redoInput.contextType !== null) {
+    rawKinds.push(redoInput.contextType)
+  }
+
+  const kinds = new Set<SalesDocumentKind>()
+  for (const rawKind of rawKinds) {
+    const parsed = toSalesDocumentKind(rawKind)
+    if (!parsed) return false
+    kinds.add(parsed)
+  }
+  if (kinds.size === 0) return false
+
+  const requiredFeatures = Array.from(kinds, (kind) => NOTE_MANAGE_FEATURE_BY_CONTEXT[kind])
+  return hasLiveNoteFeatures(ctx, em, requiredFeatures, { tenantId, organizationId })
+}
+
+
+async function authorizeNoteReplay({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}: CommandReplayAuthorizationArgs<unknown>): Promise<void> {
+  const allowed = await evaluateNoteReplayAccess({
+    operation,
+    ctx,
+    logEntry,
+    em: resolveReplayEm(ctx),
+    input,
+  })
+  if (!allowed) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
+}
+
 function resolveAuthor(authSub: string | null): string | null {
   const sub = authSub?.trim()
   if (!sub) return null
@@ -154,6 +350,10 @@ function resolveAuthor(authSub: string | null): string | null {
 
 const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; authorUserId: string | null }> = {
   id: 'sales.notes.create',
+  replayAuthorization: {
+    features: NOTE_REPLAY_BASE_FEATURES,
+  },
+  authorizeReplay: authorizeNoteReplay,
   async execute(rawInput, ctx) {
     const parsed = noteCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, parsed.tenantId)
@@ -219,10 +419,22 @@ const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; autho
     }
   },
   undo: async ({ logEntry, ctx }) => {
-    const noteId = logEntry?.resourceId ?? null
-    if (!noteId) return
+    const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
+    const after = payload?.after ?? (logEntry.snapshotAfter as NoteSnapshot | null | undefined)
+    const noteId = after?.id ?? logEntry?.resourceId ?? null
+    const tenantId = after?.tenantId ?? logEntry?.tenantId ?? null
+    const organizationId = after?.organizationId ?? logEntry?.organizationId ?? null
+    if (!noteId || !tenantId || !organizationId) return
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const existing = await findOneWithDecryption(em, SalesNote, { id: noteId }, {})
+    const existing = await findOneWithDecryption(
+      em,
+      SalesNote,
+      { id: noteId, tenantId, organizationId },
+      {},
+      { tenantId, organizationId },
+    )
     if (existing) {
       em.remove(existing)
       await em.flush()
@@ -236,7 +448,7 @@ const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; autho
       findOneWithDecryption(
         em,
         SalesNote,
-        { id },
+        { id, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
         undefined,
         { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
       ),
@@ -254,7 +466,13 @@ const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; autho
       updatedAt: new Date(),
     }),
     beforeRestore: async ({ em, snapshot }) => {
-      const context = await requireContext(em, snapshot.contextType, snapshot.contextId).catch(() => null)
+      const context = await requireContext(
+        em,
+        snapshot.contextType,
+        snapshot.contextId,
+        snapshot.organizationId,
+        snapshot.tenantId,
+      ).catch(() => null)
       if (!context) {
         throw notFound('sales.notes.context_not_found')
       }
@@ -269,6 +487,10 @@ const createNoteCommand: CommandHandler<NoteCreateInput, { noteId: string; autho
 
 const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
   id: 'sales.notes.update',
+  replayAuthorization: {
+    features: NOTE_REPLAY_BASE_FEATURES,
+  },
+  authorizeReplay: authorizeNoteReplay,
   async prepare(rawInput, ctx) {
     const parsed = noteUpdateSchema.parse(rawInput ?? {})
     const em = ctx.container.resolve('em') as EntityManager
@@ -280,7 +502,7 @@ const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     const note = await findOneWithDecryption(em, SalesNote, { id: parsed.id }, {})
     if (!note) throw notFound('sales.notes.not_found')
-    ensureTenantScope(ctx, note.tenantId)
+    ensureTenantScope(ctx, note.tenantId, 'sales.notes.not_found')
     ensureOrganizationScope(ctx, note.organizationId)
 
     if (parsed.body !== undefined) note.body = parsed.body
@@ -349,10 +571,24 @@ const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
     const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
     const before = payload?.before
     if (!before) return
+    ensureTenantScope(ctx, before.tenantId)
+    ensureOrganizationScope(ctx, before.organizationId)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const context = await requireContext(em, before.contextType, before.contextId).catch(() => null)
+    const context = await requireContext(
+      em,
+      before.contextType,
+      before.contextId,
+      before.organizationId,
+      before.tenantId,
+    ).catch(() => null)
     if (!context) return
-    let note = await findOneWithDecryption(em, SalesNote, { id: before.id }, {}, { tenantId: before.tenantId, organizationId: before.organizationId })
+    let note = await findOneWithDecryption(
+      em,
+      SalesNote,
+      { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
+      {},
+      { tenantId: before.tenantId, organizationId: before.organizationId },
+    )
     if (!note) {
       note = em.create(SalesNote, {
         id: before.id,
@@ -403,6 +639,10 @@ const updateNoteCommand: CommandHandler<NoteUpdateInput, { noteId: string }> = {
 const deleteNoteCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { noteId: string }> =
   {
     id: 'sales.notes.delete',
+    replayAuthorization: {
+      features: NOTE_REPLAY_BASE_FEATURES,
+    },
+    authorizeReplay: authorizeNoteReplay,
     async prepare(input, ctx) {
       const id = requireId(input, 'Note id required')
       const em = ctx.container.resolve('em') as EntityManager
@@ -414,7 +654,7 @@ const deleteNoteCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const em = (ctx.container.resolve('em') as EntityManager).fork()
       const note = await findOneWithDecryption(em, SalesNote, { id }, {})
       if (!note) throw notFound('sales.notes.not_found')
-      ensureTenantScope(ctx, note.tenantId)
+      ensureTenantScope(ctx, note.tenantId, 'sales.notes.not_found')
       ensureOrganizationScope(ctx, note.organizationId)
       em.remove(note)
       await em.flush()
@@ -458,10 +698,24 @@ const deleteNoteCommand: CommandHandler<{ body?: Record<string, unknown>; query?
       const payload = extractUndoPayload<NoteUndoPayload>(logEntry)
       const before = payload?.before
       if (!before) return
+      ensureTenantScope(ctx, before.tenantId)
+      ensureOrganizationScope(ctx, before.organizationId)
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const context = await requireContext(em, before.contextType, before.contextId).catch(() => null)
+      const context = await requireContext(
+        em,
+        before.contextType,
+        before.contextId,
+        before.organizationId,
+        before.tenantId,
+      ).catch(() => null)
       if (!context) return
-    let note = await findOneWithDecryption(em, SalesNote, { id: before.id }, {}, { tenantId: before.tenantId, organizationId: before.organizationId })
+    let note = await findOneWithDecryption(
+      em,
+      SalesNote,
+      { id: before.id, tenantId: before.tenantId, organizationId: before.organizationId },
+      {},
+      { tenantId: before.tenantId, organizationId: before.organizationId },
+    )
     if (!note) {
       note = em.create(SalesNote, {
         id: before.id,

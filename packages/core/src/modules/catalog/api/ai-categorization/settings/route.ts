@@ -6,6 +6,12 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -37,15 +43,57 @@ const responseSchema = z.object({
 
 type SettingsContext = {
   container: Awaited<ReturnType<typeof createRequestContainer>>
+  auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
   tenantId: string
   organizationId: string | null
+  organizationScope: OrganizationScope
   actorId: string
+}
+
+function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  return null
 }
 
 async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) {
+    throw new CrudHttpError(401, { error: 'Unauthorized' })
+  }
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const hasEmptyAllowedScope = Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0
+  if (hasEmptyAllowedScope) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = req.method.toUpperCase() === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      headers ? { headers } : undefined,
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  const tenantId = organizationScope.tenantId ?? auth.tenantId
+  if (!tenantId) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
   }
   const actorId =
@@ -55,8 +103,10 @@ async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
     'system'
   return {
     container,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    auth,
+    tenantId,
+    organizationId: deriveScopeOrganizationId(organizationScope),
+    organizationScope,
     actorId,
   }
 }
@@ -89,7 +139,7 @@ async function GET(req: Request) {
     return NextResponse.json(buildResponse(status))
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
     }
     logger.error('catalog.ai_categorization.settings.GET Unexpected error', { err })
     getTelemetryRuntime()?.reportError(err, {
@@ -103,6 +153,12 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.auth.sub,
+      tenantId: context.tenantId,
+      features: ['catalog.settings.manage'],
+    })
     const parsedBody = putBodySchema.safeParse(await readJsonSafe(req))
     if (!parsedBody.success) {
       return NextResponse.json({ error: 'Invalid request body' }, { status: 400 })
@@ -121,7 +177,12 @@ async function PUT(req: Request) {
     const guarded = await runRouteMutationGuards({
       container: context.container,
       req,
-      auth: { userId: context.actorId, tenantId: context.tenantId, organizationId: context.organizationId },
+      auth: {
+        userId: context.actorId,
+        tenantId: context.tenantId,
+        organizationId: context.organizationId,
+        organizationScope: context.organizationScope,
+      },
       input: {
         resourceKind: 'catalog.ai_categorization_settings',
         resourceId: 'ai_categorization',
@@ -153,7 +214,7 @@ async function PUT(req: Request) {
     return NextResponse.json(buildResponse(nextStatus))
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
@@ -173,6 +234,11 @@ const getDoc: OpenApiMethodDoc = {
   responses: [
     { status: 200, description: 'AI categorization settings and availability', schema: responseSchema },
   ],
+  errors: [
+    { status: 401, description: 'Unauthorized' },
+    { status: 403, description: 'Forbidden' },
+    { status: 422, description: 'Selected organization is no longer available' },
+  ],
 }
 
 const putDoc: OpenApiMethodDoc = {
@@ -184,7 +250,9 @@ const putDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Invalid request body' },
-    { status: 422, description: 'Cannot enable while no decision model is configured' },
+    { status: 401, description: 'Unauthorized' },
+    { status: 403, description: 'Forbidden' },
+    { status: 422, description: 'Cannot enable while no decision model is configured, or selected organization is no longer available' },
   ],
 }
 

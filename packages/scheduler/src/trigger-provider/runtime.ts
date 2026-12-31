@@ -28,6 +28,12 @@ const DEFAULT_TIMEOUT_MS = 10_000
 const DEFAULT_HEALTH_TIMEOUT_MS = 3_000
 const DEFAULT_HEALTH_CACHE_TTL_MS = 5_000
 const TIMER_LIMIT_MS = 2_147_483_647
+const TRANSIENT_PROVIDER_ERROR_CODES = new Set(['timeout', 'unavailable', 'load_failed'])
+
+function isTransientProviderFailure(error: unknown): boolean {
+  if (!isSchedulerTriggerProviderError(error)) return true
+  return TRANSIENT_PROVIDER_ERROR_CODES.has(error.code)
+}
 
 const packageNameSchema = z.string().max(214).regex(/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/)
 const packageVersionSchema = z.string().regex(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/)
@@ -505,9 +511,14 @@ export function initializeSchedulerTriggerProviders(
       return Promise.reject(new SchedulerTriggerProviderError('invalid_configuration'))
     }
     const enterpriseEnabled = parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
-    const promise = Promise.resolve().then(() =>
-      bootstrapTriggerProviders(selection, registrations, env, timeoutMs, enterpriseEnabled),
-    )
+    const promise = Promise.resolve()
+      .then(() => bootstrapTriggerProviders(selection, registrations, env, timeoutMs, enterpriseEnabled))
+      .catch((error: unknown) => {
+        if (host.initialization?.promise === promise && isTransientProviderFailure(error)) {
+          host.initialization = undefined
+        }
+        throw error
+      })
     host.initialization = { key, promise, timeoutMs }
   }
   return host.initialization.promise.then(() => undefined)
@@ -561,16 +572,24 @@ export async function resolveSchedulerTriggerProviderForOperations(
   if (!pending) {
     const timeoutMs = host.initialization?.timeoutMs ?? DEFAULT_TIMEOUT_MS
     const enterpriseEnabled = parseBooleanWithDefault(env.OM_ENABLE_ENTERPRISE_MODULES, false)
-    pending = instantiateRegisteredProvider(defaultEntry, {
+    const created = instantiateRegisteredProvider(defaultEntry, {
       selection: resolved.selection,
       env,
       timeoutMs,
       enterpriseEnabled,
-    }).then((provider) => {
-      host.resolvedDefaultProviders.set(baseline, provider)
-      return provider
     })
-    host.defaultProviders.set(baseline, pending)
+      .then((provider) => {
+        host.resolvedDefaultProviders.set(baseline, provider)
+        return provider
+      })
+      .catch((error: unknown) => {
+        if (host.defaultProviders.get(baseline) === created && isTransientProviderFailure(error)) {
+          host.defaultProviders.delete(baseline)
+        }
+        throw error
+      })
+    host.defaultProviders.set(baseline, created)
+    pending = created
   }
   return pending
 }
@@ -666,7 +685,8 @@ export async function readSchedulerTriggerStatus(options: {
     }
   }
 
-  const cacheKey = `${selection.mode}:${selection.providerId}:${selection.queueBaseline}`
+  const hasHealthReader = Boolean(options.callbacks?.readDeploymentHealth)
+  const cacheKey = `${selection.mode}:${selection.providerId}:${selection.queueBaseline}:${hasHealthReader ? 'reader' : 'no-reader'}`
   if (!options.fresh && !host.healthOverride && !env.OM_SCHEDULER_TEST_TRIGGER_STATUS) {
     const cached = host.healthCache
     if (cached && cached.key === cacheKey && cached.expiresAt > Date.now()) {
@@ -751,11 +771,13 @@ export async function readSchedulerTriggerStatus(options: {
       ...(normalized.reasonCode ? { reasonCode: normalized.reasonCode } : {}),
       ...(normalized.executionBacklog ? { executionBacklog: normalized.executionBacklog } : {}),
     }
-    host.healthCache = {
-      key: cacheKey,
-      expiresAt: Date.now() + DEFAULT_HEALTH_CACHE_TTL_MS,
-      response,
-      attentionRequiredCount: normalized.attentionRequiredCount,
+    if (normalized.reasonCode !== 'health_reader_unavailable') {
+      host.healthCache = {
+        key: cacheKey,
+        expiresAt: Date.now() + DEFAULT_HEALTH_CACHE_TTL_MS,
+        response,
+        attentionRequiredCount: normalized.attentionRequiredCount,
+      }
     }
     return {
       status: response,
@@ -796,12 +818,35 @@ export function closeSchedulerTriggerProviders(): Promise<void> {
   const host = getHost()
   host.closing ??= (async () => {
     const targets: SchedulerTriggerProvider[] = []
-    if (host.resolved?.provider) targets.push(host.resolved.provider)
-    for (const defaultProvider of host.resolvedDefaultProviders.values()) {
-      if (defaultProvider && !targets.includes(defaultProvider)) {
-        targets.push(defaultProvider)
+    const addTarget = (provider: SchedulerTriggerProvider | null | undefined) => {
+      if (provider && !targets.includes(provider)) {
+        targets.push(provider)
       }
     }
+
+    if (host.initialization?.promise) {
+      const settled = await host.initialization.promise.catch(() => null)
+      addTarget(settled?.provider)
+    }
+    if (host.defaultProviders.size > 0) {
+      const settledDefaults = await Promise.all(
+        Array.from(host.defaultProviders.values()).map((pending) => pending.catch(() => null)),
+      )
+      for (const provider of settledDefaults) {
+        addTarget(provider)
+      }
+    }
+    addTarget(host.resolved?.provider)
+    for (const defaultProvider of host.resolvedDefaultProviders.values()) {
+      addTarget(defaultProvider)
+    }
+
+    host.initialization = undefined
+    host.resolved = null
+    host.defaultProviders.clear()
+    host.resolvedDefaultProviders.clear()
+    host.healthCache = undefined
+
     for (const provider of targets) {
       try {
         await provider.stop?.()
@@ -820,7 +865,7 @@ export function closeSchedulerTriggerProviders(): Promise<void> {
         })
       }
     }
-  })()
+  })().finally(() => { host.closing = undefined })
   return host.closing
 }
 

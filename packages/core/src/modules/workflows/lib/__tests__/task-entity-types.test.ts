@@ -84,6 +84,11 @@ describe('normalizeTaskEntityTypeToEntityId', () => {
   })
 
   test('fails closed when the entity registry is not registered', () => {
+    // The registry lives on globalThis, so module isolation alone does not empty
+    // it. `afterEach` registers it again.
+    const globals = globalThis as Record<string, unknown>
+    delete globals.__openMercatoEntityIds__
+    delete globals.__openMercatoEntityIdLookup__
     jest.isolateModules(() => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const { normalizeTaskEntityTypeToEntityId: freshNormalize } = require('../task-entity-types')

@@ -100,11 +100,14 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     }
   }, 30_000)
 
+  const staffNotificationEvents: Array<{ orderId?: string }> = []
+
   beforeEach(() => {
     createForFeatureMock.mockClear()
     emitSalesEventMock.mockReset()
     emitSalesEventMock.mockResolvedValue(undefined)
     marked.length = 0
+    staffNotificationEvents.length = 0
   })
 
   async function seed(): Promise<{ scope: Scope; statuses: Statuses; tagId: string }> {
@@ -125,6 +128,23 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
   function buildCtx(scope: Scope): CommandRuntimeContext {
     const em = orm.em.fork()
     const calculation = new DefaultSalesCalculationService(null)
+    const actorUserId = `user-${scope.organizationId}`
+    const grantedFeatures = new Set([
+      'sales.orders.manage',
+      'sales.quotes.manage',
+      'sales.invoices.manage',
+      'sales.credit_memos.manage',
+    ])
+    const allowsReplay = async (
+      userId: string,
+      required: readonly string[],
+      checkScope?: { tenantId?: string | null; organizationId?: string | null },
+    ) => (
+      userId === actorUserId
+      && checkScope?.tenantId === scope.tenantId
+      && checkScope?.organizationId === scope.organizationId
+      && required.every((feature) => grantedFeatures.has(feature))
+    )
     const container = createContainer()
     container.register({
       em: asValue(em),
@@ -132,8 +152,24 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
         markOrmEntityChange: (change: MarkedChange) => { marked.push(change) },
         flushOrmEntityChanges: async () => undefined,
       }),
-      eventBus: asValue({ emit: async () => undefined, emitEvent: async () => undefined }),
+      eventBus: asValue({
+        emit: async (eventId: string, payload?: { orderId?: string }) => {
+          if (eventId === 'sales.order.staff_notification.requested') {
+            staffNotificationEvents.push({ orderId: payload?.orderId })
+          }
+        },
+        emitEvent: async () => undefined,
+      }),
       actionLogService: asValue(new ActionLogService(em)),
+      rbacService: asValue({
+        userHasAllFeatures: allowsReplay,
+        userHasAllFeaturesWithEntityManager: async (
+          _em: unknown,
+          userId: string,
+          required: readonly string[],
+          checkScope?: { tenantId?: string | null; organizationId?: string | null },
+        ) => allowsReplay(userId, required, checkScope),
+      }),
       currencyPrecisionService: asValue(new CurrencyPrecisionService(em)),
       salesCalculationService: asValue(calculation),
       salesDocumentNumberGenerator: asValue({
@@ -142,7 +178,7 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     })
     return {
       container,
-      auth: { sub: `user-${scope.organizationId}`, tenantId: scope.tenantId, orgId: scope.organizationId },
+      auth: { sub: actorUserId, tenantId: scope.tenantId, orgId: scope.organizationId },
       organizationScope: null,
       selectedOrganizationId: scope.organizationId,
       organizationIds: [scope.organizationId],
@@ -373,6 +409,7 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
     emitSalesEventMock.mockClear()
     createForFeatureMock.mockClear()
     marked.length = 0
+    staffNotificationEvents.length = 0
   }
 
   async function orderExists(id: string) {
@@ -486,6 +523,7 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
 
     expect(await orderExists(orderId)).toBe(false)
     expect(lifecycleIds()).toEqual([])
+    expect(staffNotificationEvents).toEqual([])
     expect(createForFeatureMock).not.toHaveBeenCalled()
   }, 60_000)
 
@@ -596,7 +634,8 @@ describeWithPostgres('sales order create / convert undo lifecycle against Postgr
       change.action === 'created' && change.events?.module === 'sales' && change.events?.entity === 'order' && change.identifiers.id === orderId,
     )
     expect(createdEvents).toHaveLength(1)
-    expect(createForFeatureMock).toHaveBeenCalledTimes(1)
+    expect(staffNotificationEvents).toEqual([{ orderId }])
+    expect(createForFeatureMock).not.toHaveBeenCalled()
     expect(marked.filter((change) => change.action === 'created' && change.indexer?.entityType === 'sales:sales_order')).toHaveLength(2)
   }, 60_000)
 })

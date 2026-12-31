@@ -80,6 +80,7 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
         modelId: 'claude-haiku-4-5',
         baseURL: null,
         source: 'provider_default',
+        override: null,
       },
       {
         agentId: 'customers.account_assistant',
@@ -89,6 +90,12 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
         modelId: 'claude-sonnet-4-5',
         baseURL: null,
         source: 'tenant_override',
+        override: {
+          providerId: 'anthropic',
+          modelId: 'claude-sonnet-4-5',
+          baseURL: null,
+          updatedAt: '2026-11-29T00:00:00.000Z',
+        },
       },
     ],
   };
@@ -169,7 +176,7 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
       await expect(customersRow).toBeVisible();
     });
 
-    test('shows Clear override button only for agents with non-default source', async ({ page }) => {
+    test('shows Clear override only for a saved per-agent model override', async ({ page }) => {
       test.setTimeout(120_000);
       await login(page, 'superadmin');
 
@@ -202,11 +209,9 @@ test.describe('TC-AI-RUNTIME-OVERRIDES-006: runtime model overrides', () => {
       const agentOverridesTable = page.locator('[data-ai-settings-agent-overrides]');
       await expect(agentOverridesTable).toBeVisible({ timeout: 30_000 });
 
-      // customers.account_assistant has source='tenant_override' → should have Clear button
       const customersClear = page.locator('[data-ai-settings-clear-agent-override="customers.account_assistant"]');
       await expect(customersClear).toBeVisible();
 
-      // catalog.merchandising_assistant has source='provider_default' → no Clear button
       const catalogClear = page.locator('[data-ai-settings-clear-agent-override="catalog.merchandising_assistant"]');
       await expect(catalogClear).not.toBeVisible();
     });

@@ -389,7 +389,7 @@ describe('catalog price update resolves the scope when relations load lazily', (
   it('still rejects a product from another tenant', async () => {
     const foreignProduct = { ...FAKE_PRODUCT, tenantId: FOREIGN_SCOPE_ID }
     await expect(runLazyUpdate({ endsAt: END_OF_PERIOD }, { product: lazy(foreignProduct) })).rejects.toMatchObject({
-      status: 403,
+      status: 404,
     })
   })
 

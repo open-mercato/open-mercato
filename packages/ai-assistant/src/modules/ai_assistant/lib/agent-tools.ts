@@ -1,3 +1,4 @@
+import { serializeExecutionResult } from './pending-action-client'
 import { shouldIsolateModelFactoryTools, withModelFactoryToolScope } from './model-factory-context'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { dynamicTool, type Tool } from 'ai'
@@ -22,7 +23,12 @@ import { toSafeZodSchema } from './schema-utils'
 import { createToolUiPartBuffer, mergeUiPartsIntoToolResult } from './tool-ui-parts'
 import { prepareMutation } from './prepare-mutation'
 import { resolveAgentRunMutationPolicyOverride } from './agent-channel-policy'
-import type { McpMutationMode } from './mcp-exposure'
+import {
+  resolveMcpExposureConfig,
+  resolveToolMutationMode,
+  type McpMutationMode,
+} from './mcp-exposure'
+import { loadEffectiveMcpPolicyContext } from './mcp-tool-policies'
 import type { AiPendingActionChannel } from './pending-action-types'
 import type { ToolCallTiming, ToolCallTimings } from './loop-step-extraction'
 import {
@@ -55,6 +61,11 @@ export class AgentPolicyError extends Error {
 
 export interface ResolveAiAgentToolsInput {
   agentId: string
+  /**
+   * Optional server-only ephemeral definition for trusted internal callers
+   * (e.g. org-scoped DB-backed UI agents). Never accepted from HTTP payloads.
+   */
+  agentDefinition?: AiAgentDefinition
   authContext: AiChatRequestContext
   pageContext?: Record<string, unknown>
   attachmentIds?: string[]
@@ -86,7 +97,7 @@ export interface ResolveAiAgentToolsInput {
   /**
    * Optional chat-turn correlation id used when hashing the
    * `AiPendingAction.idempotencyKey` so retries of the same mutation collapse
-   * to a single row. The chat dispatcher supplies the OpenCode / AI SDK turn
+   * to a single row. The chat dispatcher supplies the AI SDK turn
    * id here; when omitted the hash falls back to `null` which still preserves
    * per-tenant/org uniqueness within the TTL window.
    */
@@ -212,6 +223,7 @@ interface ToolHandlerChannelContext {
   mutationMode?: McpMutationMode
   apiKeyId: string | null
   correlationId: string | null
+  sessionId?: string
 }
 
 function buildToolHandlerContext(
@@ -236,6 +248,7 @@ function buildToolHandlerContext(
           ...(channelContext.mutationMode ? { mutationMode: channelContext.mutationMode } : {}),
           apiKeyId: channelContext.apiKeyId,
           correlationId: channelContext.correlationId,
+          ...(channelContext.sessionId ? { sessionId: channelContext.sessionId } : {}),
         }
       : {}),
   }
@@ -278,7 +291,7 @@ function formatPendingActionToolResult(
       alreadyApplied: resultStatus === 'already-executed',
       approvalCardShown: false,
       awaitingConfirmation: false,
-      executionResult: executionResult ?? null,
+      executionResult: serializeExecutionResult(executionResult),
       message:
         resultStatus === 'executing'
           ? `Mutation "${tool.name}" is ALREADY executing from a prior confirmed call. No approval card was shown and nothing awaits confirmation. Tell the user the change is already running — do NOT submit it again or say it awaits approval.`
@@ -447,6 +460,8 @@ function adaptToolToAiSdk(
       } catch (error) {
         citationStage?.discard()
         throw error
+      } finally {
+        await freshContainer.dispose?.()
       }
       if (!execResult.success) {
         citationStage?.discard()
@@ -517,12 +532,13 @@ export async function resolveAiAgentTools(
   const mutationPolicyOverride = resolveAgentRunMutationPolicyOverride({
     channel,
     mutationMode: input.mutationMode,
-    declaredPolicy: getAgent(input.agentId)?.mutationPolicy,
+    declaredPolicy: (input.agentDefinition ?? getAgent(input.agentId))?.mutationPolicy,
     tenantOverride: input.mutationPolicyOverride,
     canQueueMutations: typeof input.container !== 'undefined',
   })
   const agentDecision = checkAgentPolicy({
     agentId: input.agentId,
+    agentDefinition: input.agentDefinition,
     authContext: policyAuth,
     requestedExecutionMode: input.requestedExecutionMode ?? 'chat',
     mutationPolicyOverride,
@@ -549,10 +565,20 @@ export async function resolveAiAgentTools(
   )
   const canInterceptMutations =
     effectiveMutationPolicy !== 'read-only' && typeof input.container !== 'undefined'
+  const externalChannelLivePolicy =
+    channel !== 'agent' && canInterceptMutations && input.container
+      ? await loadEffectiveMcpPolicyContext(input.container, {
+          tenantId: input.authContext.tenantId,
+          organizationId: input.authContext.organizationId,
+          envConfig: resolveMcpExposureConfig(process.env, {}),
+          bypassCache: true,
+        })
+      : null
 
   for (const toolName of agent.allowedTools) {
     const toolDecision = checkAgentPolicy({
       agentId: input.agentId,
+      agentDefinition: input.agentDefinition,
       authContext: policyAuth,
       toolName,
       mutationPolicyOverride,
@@ -572,6 +598,23 @@ export async function resolveAiAgentTools(
     if (toolName === CITE_SOURCES_TOOL_NAME) {
       deferredCiteTool = record
       continue
+    }
+
+    if (
+      channel !== 'agent' &&
+      record.isMutation === true &&
+      canInterceptMutations &&
+      externalChannelLivePolicy
+    ) {
+      const resolved = resolveToolMutationMode(record, externalChannelLivePolicy.policy)
+      if (!externalChannelLivePolicy.ok || resolved?.effective === 'deny') {
+        logger.warn('Skipping inner mutation tool denied by MCP per-tool policy', {
+          toolName,
+          agentId: agent.id,
+          channel,
+        })
+        continue
+      }
     }
 
     try {
@@ -605,6 +648,10 @@ export async function resolveAiAgentTools(
       // tool name sent to the model; the original dotted name stays on
       // the `tool` object for logging and prepareMutation hashing.
       const modelSafeToolName = sanitizeToolNameForModel(toolName)
+      const sessionId =
+        typeof input.conversationId === 'string' && input.conversationId.length > 0
+          ? input.conversationId
+          : undefined
       tools[modelSafeToolName] = adaptToolToAiSdk(
         record,
         input.authContext,
@@ -617,6 +664,7 @@ export async function resolveAiAgentTools(
           mutationMode: input.mutationMode,
           apiKeyId: input.apiKeyId ?? null,
           correlationId: input.correlationId ?? null,
+          sessionId,
         },
         citationState,
       )
@@ -635,6 +683,10 @@ export async function resolveAiAgentTools(
     isCitationToolActive(CITE_SOURCES_TOOL_NAME)
   if (citationsEnabled && deferredCiteTool) {
     citationState.ledger = createCitationLedger()
+    const sessionId =
+      typeof input.conversationId === 'string' && input.conversationId.length > 0
+        ? input.conversationId
+        : undefined
     tools[sanitizeToolNameForModel(CITE_SOURCES_TOOL_NAME)] = adaptToolToAiSdk(
       deferredCiteTool,
       input.authContext,
@@ -647,6 +699,7 @@ export async function resolveAiAgentTools(
         mutationMode: input.mutationMode,
         apiKeyId: input.apiKeyId ?? null,
         correlationId: input.correlationId ?? null,
+        sessionId,
       },
       citationState,
     )

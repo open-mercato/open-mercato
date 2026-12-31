@@ -1,6 +1,7 @@
 import { applyResponseEnrichers, applyResponseEnricherToRecord } from '../enricher-runner'
 import { registerResponseEnrichers } from '../enricher-registry'
 import type { EnricherContext, ResponseEnricher } from '../response-enricher'
+import { noteRoutedRead, withReadReplica } from '../../db/read-routing'
 
 type Record_ = Record<string, unknown>
 
@@ -287,5 +288,65 @@ describe('enricher runner read-through cache', () => {
 
     expect(result.items[0]._demo).toEqual({ stock: 6 })
     expect(enrichMany).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips read-through cache writes on list enrichment when reads routed to a replica, but still serves cache hits', async () => {
+    const { cache } = createCache()
+    const enrichMany = jest.fn((records: Record_[]) =>
+      records.map((record) => ({ ...record, _demo: { stock: 12 } })),
+    )
+    register(defineEnricher(enrichMany))
+
+    const routedResult = await withReadReplica(async () => {
+      noteRoutedRead()
+      return applyResponseEnrichers([{ id: 'a', name: 'first' }], TARGET, createContext(cache))
+    }, { source: 'api' })
+
+    expect(routedResult.items[0]._demo).toEqual({ stock: 12 })
+    expect(cache.set).not.toHaveBeenCalled()
+
+    // A primary-only read populates the cache; a subsequent routed read still serves that cache hit.
+    await withReadReplica(
+      () => applyResponseEnrichers([{ id: 'a', name: 'first' }], TARGET, createContext(cache)),
+      { source: 'api' },
+    )
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    expect(enrichMany).toHaveBeenCalledTimes(2)
+
+    const cachedInRoutedScope = await withReadReplica(async () => {
+      noteRoutedRead()
+      return applyResponseEnrichers([{ id: 'a', name: 'fresh-base' }], TARGET, createContext(cache))
+    }, { source: 'api' })
+
+    expect(enrichMany).toHaveBeenCalledTimes(2)
+    expect(cachedInRoutedScope.items[0]).toEqual({ id: 'a', name: 'fresh-base', _demo: { stock: 12 } })
+  })
+
+  it('skips read-through cache writes on single-record enrichment when reads routed to a replica, but still serves cache hits', async () => {
+    const { cache } = createCache()
+    const enrichMany = jest.fn((records: Record_[]) =>
+      records.map((record) => ({ ...record, _demo: { stock: 15 } })),
+    )
+    register(defineEnricher(enrichMany))
+
+    const routedResult = await withReadReplica(async () => {
+      noteRoutedRead()
+      return applyResponseEnricherToRecord({ id: 'a', name: 'first' }, TARGET, createContext(cache))
+    }, { source: 'api' })
+
+    expect(routedResult.record._demo).toEqual({ stock: 15 })
+    expect(cache.set).not.toHaveBeenCalled()
+
+    await applyResponseEnricherToRecord({ id: 'a', name: 'first' }, TARGET, createContext(cache))
+    expect(cache.set).toHaveBeenCalledTimes(1)
+    expect(enrichMany).toHaveBeenCalledTimes(2)
+
+    const cachedInRoutedScope = await withReadReplica(async () => {
+      noteRoutedRead()
+      return applyResponseEnricherToRecord({ id: 'a', name: 'fresh-base' }, TARGET, createContext(cache))
+    }, { source: 'api' })
+
+    expect(enrichMany).toHaveBeenCalledTimes(2)
+    expect(cachedInRoutedScope.record).toEqual({ id: 'a', name: 'fresh-base', _demo: { stock: 15 } })
   })
 })

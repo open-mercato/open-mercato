@@ -1,3 +1,4 @@
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { Message, MessageExternalParticipant } from '@open-mercato/core/modules/messages/data/entities'
 
 type RegisteredCommand = {
@@ -86,7 +87,13 @@ function createEm() {
   const em: Record<string, jest.Mock> & { created: Array<{ entity: unknown; data: Record<string, unknown> }> } = {
     created: [],
     flush: jest.fn(async () => {}),
-    find: jest.fn(async () => []),
+    find: jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === User) {
+        const ids = (where?.id as { $in?: string[] } | undefined)?.$in ?? []
+        return ids.map((id) => ({ id, tenantId }))
+      }
+      return []
+    }),
     findOne: jest.fn(async () => null),
     nativeDelete: jest.fn(async () => 0),
     nativeUpdate: jest.fn(async () => 1),
@@ -453,6 +460,32 @@ describe('messages scheduled send commands', () => {
       findWithDecryptionMock.mockResolvedValue([{ recipientUserId }])
       return { em, ctx, eventBus }
     }
+
+    it.each([
+      { body: ' ', externalEmail: 'original@example.com' },
+      { subject: ' ', externalEmail: 'original@example.com' },
+      { externalEmail: null },
+      { externalEmail: 'mismatched@example.com' },
+    ])('returns an invalid stored schedule to drafts before handoff %j', async (invalid) => {
+      const { em, ctx } = setup({ visibility: 'public', senderChannelId, ...invalid })
+      findWithDecryptionMock.mockResolvedValue([{ role: 'to', email: 'original@example.com' }])
+      claimDueScheduledMessagesMock.mockResolvedValue([{ id: messageId, scheduledAt: inMinutes(-1), attempts: 1 }])
+
+      const result = await command('messages.messages.release_scheduled').execute(scope, ctx)
+
+      expect(result).toEqual({ released: [], reverted: [], returnedToDraft: [messageId] })
+      expect(em.nativeUpdate).toHaveBeenCalledWith(
+        Message,
+        { id: messageId, ...scope, status: 'releasing', scheduledReleaseAttempts: 1 },
+        { status: 'draft', isDraft: true, sentAt: null, scheduledAt: null },
+      )
+      expect(assertExternalEmailBudgetMock).not.toHaveBeenCalled()
+      expect(emitMessagesEventMock).not.toHaveBeenCalled()
+      expect(createBatchMock).toHaveBeenCalledWith(
+        expect.objectContaining({ bodyKey: 'messages.notifications.scheduledSendFailed.invalid' }),
+        scope,
+      )
+    })
 
     it('leaves the addressees of a message without email delivery without status', async () => {
       const { em, ctx } = setup({ externalEmail: 'lead@example.com', sendViaEmail: false })

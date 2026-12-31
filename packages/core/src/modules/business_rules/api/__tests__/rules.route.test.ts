@@ -1,6 +1,7 @@
 /** @jest-environment node */
 
 import { describe, test, expect, beforeEach, jest } from '@jest/globals'
+import { QueryOrder } from '@mikro-orm/core'
 import { registerModules } from '@open-mercato/shared/lib/modules/registry'
 import { createAuthMock, createMockCache, createMockContainer, createMockEntityManager } from './test-helpers'
 import * as ruleEngine from '../../lib/rule-engine'
@@ -29,7 +30,10 @@ const mockGetAuthFromRequest = createAuthMock()
 const mockEm = createMockEntityManager()
 const mockCache = createMockCache()
 const mockUserHasAllFeatures = jest.fn(async () => true)
-const mockContainer = createMockContainer(mockEm, mockCache, { userHasAllFeatures: mockUserHasAllFeatures })
+const mockContainer = createMockContainer(mockEm, mockCache, {
+  userHasAllFeatures: mockUserHasAllFeatures,
+  loadAcl: jest.fn(async () => ({ organizations: null, isSuperAdmin: false })),
+})
 
 jest.mock('@open-mercato/shared/lib/di/container', () => ({
   createRequestContainer: jest.fn(async () => mockContainer),
@@ -112,6 +116,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
     mockUserHasAllFeatures.mockResolvedValue(true)
     mockAssertActorCanGrantRoles.mockResolvedValue(undefined)
     mockEm.find.mockImplementation(async (Entity: any, query: any) => {
+      if (Entity?.name === 'Organization') return [{ id: validOrgId, descendantIds: [] }]
       if (Entity?.name === 'Role' && Array.isArray(query?.id?.$in)) {
         return query.id.$in.map((id: string) => ({ id, tenantId: validTenantId }))
       }
@@ -133,7 +138,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       tenantId: validTenantId,
       organizationId: validOrgId,
     }, { cache: mockCache })
-    expect(mockEm.find).toHaveBeenCalledTimes(1)
+    expect(mockEm.find.mock.calls.filter(([entity]) => entity.name === 'BusinessRule')).toHaveLength(1)
   }
 
   async function expectRuleDiscoveryCacheInvalidated() {
@@ -144,7 +149,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       tenantId: validTenantId,
       organizationId: validOrgId,
     }, { cache: mockCache })
-    expect(mockEm.find).toHaveBeenCalledTimes(2)
+    expect(mockEm.find.mock.calls.filter(([entity]) => entity.name === 'BusinessRule')).toHaveLength(2)
   }
 
   describe('Metadata', () => {
@@ -238,7 +243,10 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(mockEm.findAndCount).toHaveBeenCalledWith(
         expect.anything(),
-        expect.objectContaining({ ruleName: { $ilike: '%validation%' } }),
+        expect.objectContaining({ $or: [
+          { ruleName: { $ilike: '%validation%' } },
+          { ruleId: { $ilike: '%validation%' } },
+        ] }),
         expect.anything()
       )
     })
@@ -469,7 +477,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       consoleError.mockRestore()
     })
 
-    test('should return 409 when Rule ID already exists for the tenant', async () => {
+    test('returns a scoped field conflict without exposing a concurrent duplicate create error', async () => {
       const newRule = {
         ruleId: 'QA_DUP_1',
         ruleName: 'Duplicate Rule',
@@ -486,6 +494,7 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       )
 
       mockEm.create.mockReturnValue({ id: '723e4567-e89b-12d3-a456-426614174009', ...newRule })
+      mockEm.findOne.mockResolvedValueOnce({ id: '723e4567-e89b-12d3-a456-426614174010', deletedAt: null })
       mockEm.flush.mockRejectedValue(uniqueViolation)
       mockLogger.error.mockClear()
 
@@ -497,11 +506,19 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(response.status).toBe(409)
       const body = await response.json()
-      expect(body.error).toContain('QA_DUP_1')
+      expect(body.error).toBe(
+        enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'QA_DUP_1')
+      )
+      expect(body.fieldErrors).toEqual({ ruleId: body.error })
+      expect(mockEm.findOne).toHaveBeenLastCalledWith(
+        expect.anything(),
+        { ruleId: 'QA_DUP_1', tenantId: validTenantId, organizationId: validOrgId },
+        { fields: ['id', 'deletedAt'], orderBy: { deletedAt: QueryOrder.ASC_NULLS_FIRST } },
+      )
       expect(mockLogger.error).not.toHaveBeenCalled()
     })
 
-    test('should return 409 when reusing the Rule ID of a soft-deleted rule', async () => {
+    test('returns a deleted-ID conflict when a legacy tenant-wide constraint rejects reuse on create', async () => {
       const newRule = {
         ruleId: 'QA_DUP_1',
         ruleName: 'Rule After Delete',
@@ -514,11 +531,18 @@ describe('Business Rules API - /api/business_rules/rules', () => {
         new Error(
           'duplicate key value violates unique constraint "business_rules_rule_id_tenant_id_unique"'
         ),
-        { code: '23505' }
+        { code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique' }
       )
 
       mockEm.create.mockReturnValue({ id: '823e4567-e89b-12d3-a456-426614174010', ...newRule })
       mockEm.flush.mockRejectedValue(uniqueViolation)
+      mockEm.findOne.mockResolvedValueOnce({
+        id: '723e4567-e89b-12d3-a456-426614174009',
+        ruleId: 'QA_DUP_1',
+        tenantId: validTenantId,
+        deletedAt: new Date('2026-10-15T00:00:00.000Z'),
+      })
+      mockLogger.error.mockClear()
 
       const request = new Request('http://localhost:3000/api/business_rules/rules', {
         method: 'POST',
@@ -528,7 +552,53 @@ describe('Business Rules API - /api/business_rules/rules', () => {
 
       expect(response.status).toBe(409)
       const body = await response.json()
-      expect(body.error).not.toBe(enStrings['business_rules.errors.createFailed'])
+      const expected = enStrings['business_rules.errors.duplicateDeletedRuleId'].replace('{{ruleId}}', 'QA_DUP_1')
+      expect(body.error).toBe(expected)
+      expect(body.error).not.toBe(enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'QA_DUP_1'))
+      expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockEm.findOne).toHaveBeenCalledWith(
+        expect.anything(),
+        { ruleId: 'QA_DUP_1', tenantId: validTenantId, organizationId: validOrgId },
+        { fields: ['id', 'deletedAt'], orderBy: { deletedAt: QueryOrder.ASC_NULLS_FIRST } },
+      )
+      expect(mockLogger.error).not.toHaveBeenCalled()
+    })
+
+    test('should still return 409 and log warning if deleted-rule conflict lookup fails', async () => {
+      const newRule = {
+        ruleId: 'QA_DUP_LOOKUP_FAIL',
+        ruleName: 'Lookup Fail Rule',
+        ruleType: 'ACTION',
+        entityType: 'QaDup',
+        conditionExpression: { field: 'status', operator: '=', value: 'ACTIVE' },
+      }
+
+      const uniqueViolation = Object.assign(
+        new Error(
+          'duplicate key value violates unique constraint "business_rules_rule_id_tenant_id_unique"'
+        ),
+        { code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique' }
+      )
+
+      mockEm.create.mockReturnValue({ id: '823e4567-e89b-12d3-a456-426614174011', ...newRule })
+      mockEm.flush.mockRejectedValueOnce(uniqueViolation)
+      mockEm.findOne.mockRejectedValueOnce(new Error('lookup timeout'))
+      mockLogger.warn.mockClear()
+      mockLogger.error.mockClear()
+
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'POST',
+        body: JSON.stringify(newRule),
+      })
+      const response = await POST(request)
+
+      expect(response.status).toBe(409)
+      const body = await response.json()
+      const expected = enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'QA_DUP_LOOKUP_FAIL')
+      expect(body.error).toBe(expected)
+      expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockLogger.warn).toHaveBeenCalled()
+      expect(mockLogger.error).not.toHaveBeenCalled()
     })
   })
 
@@ -681,6 +751,149 @@ describe('Business Rules API - /api/business_rules/rules', () => {
       expect(body.error).not.toMatch(/update "business_rules"|null value|not-null constraint|condition_expression/i)
       expect(consoleError).toHaveBeenCalled()
       consoleError.mockRestore()
+    })
+
+    test('should return 409 with fieldErrors.ruleId when renaming to an existing active Rule ID', async () => {
+      const existingRule = {
+        id: '123e4567-e89b-12d3-a456-426614174001',
+        ruleId: 'RULE-001',
+        ruleName: 'Original Name',
+        ruleType: 'GUARD',
+        entityType: 'WorkOrder',
+        tenantId: validTenantId,
+        organizationId: validOrgId,
+        deletedAt: null,
+      }
+
+      const uniqueViolation = Object.assign(
+        new Error(
+          'duplicate key value violates unique constraint "business_rules_rule_id_tenant_id_unique"'
+        ),
+        { code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique' }
+      )
+
+      mockEm.findOne
+        .mockResolvedValueOnce(existingRule)
+        .mockResolvedValueOnce({
+          id: '123e4567-e89b-12d3-a456-426614174099',
+          ruleId: 'RULE-TAKEN',
+          tenantId: validTenantId,
+          deletedAt: null,
+        })
+      mockEm.assign.mockImplementation((target: any, data: any) => Object.assign(target, data))
+      mockEm.flush.mockRejectedValueOnce(uniqueViolation)
+      mockLogger.error.mockClear()
+
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: existingRule.id,
+          ruleId: 'RULE-TAKEN',
+        }),
+      })
+      const response = await PUT(request)
+
+      expect(response.status).toBe(409)
+      const body = await response.json()
+      const expected = enStrings['business_rules.errors.duplicateRuleId'].replace('{{ruleId}}', 'RULE-TAKEN')
+      expect(body.error).toBe(expected)
+      expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockLogger.error).not.toHaveBeenCalled()
+    })
+
+    test('returns a deleted-ID conflict when a legacy tenant-wide constraint rejects reuse on rename', async () => {
+      const existingRule = {
+        id: '123e4567-e89b-12d3-a456-426614174001',
+        ruleId: 'RULE-001',
+        ruleName: 'Original Name',
+        ruleType: 'GUARD',
+        entityType: 'WorkOrder',
+        tenantId: validTenantId,
+        organizationId: validOrgId,
+        deletedAt: null,
+      }
+
+      const uniqueViolation = Object.assign(
+        new Error(
+          'duplicate key value violates unique constraint "business_rules_rule_id_tenant_id_unique"'
+        ),
+        { code: '23505', constraint: 'business_rules_rule_id_tenant_id_unique' }
+      )
+
+      mockEm.findOne
+        .mockResolvedValueOnce(existingRule)
+        .mockResolvedValueOnce({
+          id: '123e4567-e89b-12d3-a456-426614174098',
+          ruleId: 'RULE-DELETED',
+          tenantId: validTenantId,
+          deletedAt: new Date('2026-10-15T00:00:00.000Z'),
+        })
+      mockEm.assign.mockImplementation((target: any, data: any) => Object.assign(target, data))
+      mockEm.flush.mockRejectedValueOnce(uniqueViolation)
+      mockLogger.error.mockClear()
+
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: existingRule.id,
+          ruleId: 'RULE-DELETED',
+        }),
+      })
+      const response = await PUT(request)
+
+      expect(response.status).toBe(409)
+      const body = await response.json()
+      const expected = enStrings['business_rules.errors.duplicateDeletedRuleId'].replace('{{ruleId}}', 'RULE-DELETED')
+      expect(body.error).toBe(expected)
+      expect(body.fieldErrors).toEqual({ ruleId: expected })
+      expect(mockEm.findOne).toHaveBeenLastCalledWith(
+        expect.anything(),
+        {
+          ruleId: 'RULE-DELETED',
+          tenantId: validTenantId,
+          organizationId: validOrgId,
+          id: { $ne: existingRule.id },
+        },
+        { fields: ['id', 'deletedAt'], orderBy: { deletedAt: QueryOrder.ASC_NULLS_FIRST } },
+      )
+      expect(mockLogger.error).not.toHaveBeenCalled()
+    })
+
+    test('should keep 500 when an unrelated unique constraint fails on update', async () => {
+      const existingRule = {
+        id: '123e4567-e89b-12d3-a456-426614174001',
+        ruleId: 'RULE-001',
+        ruleName: 'Original Name',
+        ruleType: 'GUARD',
+        entityType: 'WorkOrder',
+        tenantId: validTenantId,
+        organizationId: validOrgId,
+        deletedAt: null,
+      }
+
+      const unrelatedUniqueViolation = Object.assign(
+        new Error('duplicate key value violates unique constraint "business_rules_pkey"'),
+        { code: '23505', constraint: 'business_rules_pkey' }
+      )
+
+      mockEm.findOne.mockResolvedValueOnce(existingRule)
+      mockEm.assign.mockImplementation((target: any, data: any) => Object.assign(target, data))
+      mockEm.flush.mockRejectedValueOnce(unrelatedUniqueViolation)
+      mockLogger.error.mockClear()
+
+      const request = new Request('http://localhost:3000/api/business_rules/rules', {
+        method: 'PUT',
+        body: JSON.stringify({
+          id: existingRule.id,
+          ruleId: 'RULE-OTHER',
+        }),
+      })
+      const response = await PUT(request)
+
+      expect(response.status).toBe(500)
+      const body = await response.json()
+      expect(body.error).toBe(enStrings['business_rules.errors.updateFailed'])
+      expect(mockLogger.error).toHaveBeenCalled()
     })
 
     test('should toggle enabled state via PUT', async () => {

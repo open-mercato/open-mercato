@@ -419,6 +419,12 @@ function evaluateLeaf(row: IndexRow, filter: NormalizedFilter, declaredAliases: 
       return Array.isArray(actual) && actual.some((entry) => list.includes(String(entry)))
     case 'noverlap':
       return Array.isArray(actual) && !actual.some((entry) => list.includes(String(entry)))
+    case 'accent_search': {
+      const payload = filter.value as { columns: readonly string[]; term: string }
+      const normalize = (value: string) => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      const haystack = normalize(payload.columns.map((column) => String(row[column] ?? '')).join(' '))
+      return haystack.includes(normalize(payload.term))
+    }
     default:
       throw new Error(`[internal] fake query engine does not support ${filter.op}`)
   }

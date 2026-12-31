@@ -27,14 +27,23 @@ export type ReadTarget = {
   userId: string
 }
 
+type RelatedProjectionPolicy = {
+  entity: string
+  entityId: string
+  foreignKey: string
+}
+
 type ReadPolicy = {
   entity: string
   feature: string
   filters?: Record<string, unknown>
   tenantOnly?: boolean
+  superAdminOnly?: boolean
   inheritedOrganizations?: boolean
   ownerFeatures?: string[]
   ownerField?: 'member' | 'staffMemberId'
+  snapshotPrefix?: string
+  relatedPrefixes?: Record<string, RelatedProjectionPolicy>
 }
 
 export type RecordLockReadAccessFactory = (em: EntityManager) => RecordAccess
@@ -53,6 +62,16 @@ const timeEntryPolicy: ReadPolicy = {
 }
 
 const priceKindPolicy = { entity: 'CatalogPriceKind', feature: 'catalog.settings.manage', tenantOnly: true }
+
+const personPolicy: ReadPolicy = {
+  entity: 'CustomerEntity',
+  feature: 'customers.people.view',
+  filters: { kind: 'person' },
+  snapshotPrefix: 'entity',
+  relatedPrefixes: {
+    profile: { entity: 'CustomerPersonProfile', entityId: 'customers:customer_person_profile', foreignKey: 'entity' },
+  },
+}
 
 const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'auth.user': { entity: 'User', feature: 'auth.users.list' },
@@ -73,30 +92,42 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
   'checkout.template': { entity: 'CheckoutLinkTemplate', feature: 'checkout.view' },
   'checkout.link_template': { entity: 'CheckoutLinkTemplate', feature: 'checkout.view' },
   'currencies.currency': { entity: 'Currency', feature: 'currencies.view' },
+  'currencies.exchange_rate': { entity: 'ExchangeRate', feature: 'currencies.rates.view' },
   'customers.activity': { entity: 'CustomerActivity', feature: 'customers.activities.view' },
   'customers.comment': { entity: 'CustomerComment', feature: 'customers.activities.view' },
-  'customers.company': { entity: 'CustomerEntity', feature: 'customers.companies.view', filters: { kind: 'company' } },
-  'customers.deal': { entity: 'CustomerDeal', feature: 'customers.deals.view' },
+  'customers.company': {
+    entity: 'CustomerEntity',
+    feature: 'customers.companies.view',
+    filters: { kind: 'company' },
+    snapshotPrefix: 'entity',
+    relatedPrefixes: {
+      profile: { entity: 'CustomerCompanyProfile', entityId: 'customers:customer_company_profile', foreignKey: 'entity' },
+    },
+  },
+  'customers.deal': { entity: 'CustomerDeal', feature: 'customers.deals.view', snapshotPrefix: 'deal' },
   'customers.interaction': { entity: 'CustomerInteraction', feature: 'customers.interactions.view' },
-  'customers.person': { entity: 'CustomerEntity', feature: 'customers.people.view', filters: { kind: 'person' } },
-  'customers.people': { entity: 'CustomerEntity', feature: 'customers.people.view', filters: { kind: 'person' } },
+  'customers.person': personPolicy,
+  'customers.people': personPolicy,
   'customers.pipeline': { entity: 'CustomerPipeline', feature: 'customers.pipelines.view' },
   'customers.pipelineStage': { entity: 'CustomerPipelineStage', feature: 'customers.pipelines.view' },
   'customers.pipeline_stage': { entity: 'CustomerPipelineStage', feature: 'customers.pipelines.view' },
   'customers.tag': { entity: 'CustomerTag', feature: 'customers.activities.view' },
   'data_sync.schedule': { entity: 'SyncSchedule', feature: 'data_sync.configure' },
   'dictionaries.dictionary': { entity: 'Dictionary', feature: 'dictionaries.view', inheritedOrganizations: true },
+  'dictionaries.dictionary_entry': { entity: 'DictionaryEntry', feature: 'dictionaries.view' },
   'dictionaries.entry': { entity: 'DictionaryEntry', feature: 'dictionaries.view' },
   'directory.organization': { entity: 'Organization', feature: 'directory.organizations.view' },
+  'directory.tenant': { entity: 'Tenant', feature: 'directory.tenants.view', tenantOnly: true, superAdminOnly: true },
   'entities.record': { entity: 'CustomEntityStorage', feature: 'entities.records.view' },
   'feature_toggles.feature_toggle_override': { entity: 'FeatureToggleOverride', feature: 'feature_toggles.view', tenantOnly: true },
+  'resources.resource.type': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resourceType': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resource_type': { entity: 'ResourcesResourceType', feature: 'resources.view' },
   'resources.resource': { entity: 'ResourcesResource', feature: 'resources.view' },
   'sales.channel': { entity: 'SalesChannel', feature: 'sales.channels.view' },
-  'sales.order': { entity: 'SalesOrder', feature: 'sales.orders.view' },
+  'sales.order': { entity: 'SalesOrder', feature: 'sales.orders.view', snapshotPrefix: 'order' },
   'sales.payment': { entity: 'SalesPayment', feature: 'sales.orders.view' },
-  'sales.quote': { entity: 'SalesQuote', feature: 'sales.quotes.view' },
+  'sales.quote': { entity: 'SalesQuote', feature: 'sales.quotes.view', snapshotPrefix: 'quote' },
   'sales.shipment': { entity: 'SalesShipment', feature: 'sales.orders.view' },
   'staff.leaveRequest': leaveRequestPolicy,
   'staff.leave_request': leaveRequestPolicy,
@@ -112,6 +143,7 @@ const policies: ReadonlyMap<string, ReadPolicy> = new Map(Object.entries({
 }))
 
 function targetReadScope(policy: ReadPolicy, input: Omit<ReadTarget, 'userId'>) {
+  if (policy.entity === 'Tenant') return { tenantId: input.tenantId, organizationId: null }
   return { tenantId: input.tenantId, organizationId: policy.entity === 'Organization' ? input.resourceId : input.organizationId ?? null }
 }
 
@@ -230,7 +262,8 @@ async function filterTargetReaders(
   resolveRecordAccess: RecordLockReadAccessFactory = () => createRecordAccess(),
 ): Promise<string[]> {
   const ids = [...new Set(userIds)].filter((id) => uuid.safeParse(id).success)
-  if (!rbac || !ids.length || !policies.has(input.resourceKind)) return []
+  const policy = policies.get(input.resourceKind)
+  if (!rbac || !ids.length || !policy) return []
   if (![input.tenantId, input.resourceId].every((id) => uuid.safeParse(id).success)) return []
   const organizationId = input.organizationId ?? null
   if (organizationId !== null && !uuid.safeParse(organizationId).success) return []
@@ -239,10 +272,7 @@ async function filterTargetReaders(
     const principals = await findWithDecryption(readEm, User, {
       id: { $in: ids }, tenantId: input.tenantId, deletedAt: null, isConfirmed: true,
     }, { fields: ['id', 'organizationId'] }, { tenantId: input.tenantId, organizationId })
-    const acls = await rbac.loadAclsForUsersWithEntityManager(readEm, principals.map((principal) => principal.id), {
-      tenantId: input.tenantId,
-      organizationId: input.resourceKind === 'directory.organization' ? input.resourceId : organizationId,
-    })
+    const acls = await rbac.loadAclsForUsersWithEntityManager(readEm, principals.map((principal) => principal.id), targetReadScope(policy, input))
     const candidateOrganizationIds = [...new Set([
       organizationId, input.resourceKind === 'directory.organization' ? input.resourceId : null,
       ...principals.map((principal) => principal.organizationId),
@@ -336,6 +366,7 @@ async function canReadTarget(
     const targetScope = targetReadScope(policy, input)
     const acl = batch ? batch.acls.get(userId) : await rbac.loadAclWithEntityManager(readEm, userId, targetScope)
     if (!acl) return false
+    if (policy.superAdminOnly && !acl.isSuperAdmin) return false
     const grants = { grantedFeatures: acl.features, unrestricted: acl.isSuperAdmin }
     if (!authorizeFeatures(['record_locks.view'], grants)) return false
     const canManage = authorizeFeatures([policy.feature], grants)
@@ -391,7 +422,7 @@ async function canReadTarget(
 
     const where: Record<string, unknown> = {
       id: resourceId,
-      [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: tenantId,
+      ...(policy.entity === 'Tenant' ? {} : { [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: tenantId }),
       ...policy.filters,
     }
     if (!policy.tenantOnly && policy.entity !== 'Organization') where.organizationId = organizationId
@@ -510,41 +541,57 @@ async function canReadTarget(
 
 export type RecordLockNotificationChanges = { changedFields: string; changedRowsJson: string }
 
-const notificationChangeRows = z.array(z.object({
-  field: z.string(), fieldKey: z.string(),
-  current: z.string(), incoming: z.string(),
-})).max(12)
+const FORBIDDEN_FIELD_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
 
-type NotificationSnapshot = {
-  recordSection: string
-  profile?: { entity: string; entityId: string }
+const notificationChangeFieldKey = z.string()
+  .regex(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/)
+  .refine((value) => !value.split('.').some((segment) => FORBIDDEN_FIELD_SEGMENTS.has(segment)))
+
+const notificationChangeRow = z.object({
+  field: z.string(),
+  fieldKey: notificationChangeFieldKey,
+  current: z.string(),
+  incoming: z.string(),
+})
+
+const notificationChangeRows = z.array(z.unknown()).max(12)
+
+type ResolvedNotificationChangeRow = {
+  field: string
+  source: 'primary' | string
+  key: string
 }
 
-const personNotificationSnapshot: NotificationSnapshot = {
-  recordSection: 'entity',
-  profile: { entity: 'CustomerPersonProfile', entityId: 'customers:customer_person_profile' },
+function resolveNotificationChangeRow(
+  policy: ReadPolicy,
+  row: z.infer<typeof notificationChangeRow>,
+): ResolvedNotificationChangeRow | null {
+  if (!row.fieldKey.includes('.')) {
+    return { field: row.field, source: 'primary', key: row.fieldKey }
+  }
+  const segments = row.fieldKey.split('.')
+  if (segments.length !== 2) return null
+  const [prefix, key] = segments
+  if (policy.snapshotPrefix && prefix === policy.snapshotPrefix) {
+    return { field: row.field, source: 'primary', key }
+  }
+  if (policy.relatedPrefixes && Object.hasOwn(policy.relatedPrefixes, prefix)) {
+    return { field: row.field, source: prefix, key }
+  }
+  return null
 }
 
-const notificationSnapshots = new Map<string, NotificationSnapshot>([
-  ['customers.company', {
-    recordSection: 'entity',
-    profile: { entity: 'CustomerCompanyProfile', entityId: 'customers:customer_company_profile' },
-  }],
-  ['customers.person', personNotificationSnapshot],
-  ['customers.people', personNotificationSnapshot],
-  ['customers.deal', { recordSection: 'deal' }],
-])
-
-const notificationFieldPath = /^([A-Za-z_][A-Za-z0-9_]*)(?:[.]([A-Za-z_][A-Za-z0-9_]*))?$/
-
-function resolveNotificationField(fieldKey: string, snapshot: NotificationSnapshot | undefined):
-  { source: 'record' | 'profile'; key: string } | null {
-  const match = notificationFieldPath.exec(fieldKey)
-  if (!match) return null
-  const [, section, key] = match
-  if (!key) return { source: 'record', key: section }
-  if (section === snapshot?.recordSection) return { source: 'record', key }
-  if (section === 'profile' && snapshot?.profile) return { source: 'profile', key }
+function formatProjectedNotificationValue(value: unknown): string | null {
+  if (value === null) return '-'
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : '-'
+  }
+  if (typeof value === 'object') {
+    return '-'
+  }
   return null
 }
 
@@ -584,37 +631,58 @@ async function projectNotificationChanges(
       if (typeof record?.entityType !== 'string') return result
       entityId = record.entityType
     }
-    const snapshot = notificationSnapshots.get(input.resourceKind)
-    const profilePolicy = snapshot?.profile
-    if (
-      !fieldHookAppliesTo(access.fieldHook, entityId)
-      && !(profilePolicy && fieldHookAppliesTo(access.fieldHook, profilePolicy.entityId))
-    ) return new Map(userIds.map((id) => [id, changes]))
-    const parsed = notificationChangeRows.safeParse(JSON.parse(changes.changedRowsJson || '[]'))
-    if (!parsed.success) return result
-    const fields = parsed.data.flatMap((row) => {
-      const field = resolveNotificationField(row.fieldKey, snapshot)
-      return field ? [{ label: row.field, ...field }] : []
+    const primaryGoverned = fieldHookAppliesTo(access.fieldHook, entityId)
+    const anyRelatedGoverned = Object.values(policy.relatedPrefixes ?? {})
+      .some((related) => fieldHookAppliesTo(access.fieldHook!, related.entityId))
+    if (!primaryGoverned && !anyRelatedGoverned) return new Map(userIds.map((id) => [id, changes]))
+
+    const rawParsed = notificationChangeRows.safeParse(JSON.parse(changes.changedRowsJson || '[]'))
+    if (!rawParsed.success) return result
+    const resolvedRows = rawParsed.data.flatMap((entry) => {
+      const parsedRow = notificationChangeRow.safeParse(entry)
+      if (!parsedRow.success) return []
+      const resolved = resolveNotificationChangeRow(policy, parsedRow.data)
+      return resolved ? [resolved] : []
     })
-    if (!fields.length) return result
+    if (!resolvedRows.length) return result
+
     const metadata = readEm.getMetadata().getByClassName(policy.entity, false)
     if (!metadata) return result
     const context = await findOneWithDecryption(readEm, metadata.class as EntityName<Record<string, unknown>>, {
       [policy.entity === 'CustomEntityStorage' ? 'entityId' : 'id']: input.resourceId,
-      [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: input.tenantId,
+      ...(policy.entity === 'Tenant' ? {} : { [policy.entity === 'Organization' ? 'tenant' : 'tenantId']: input.tenantId }),
       ...(!policy.tenantOnly && policy.entity !== 'Organization' ? { organizationId: input.organizationId ?? null } : {}),
       ...('deletedAt' in metadata.properties ? { deletedAt: null } : {}),
       ...policy.filters,
     }, {}, targetScope)
     if (!context) return result
-    const profileMetadata = profilePolicy && fields.some(({ source }) => source === 'profile')
-      ? readEm.getMetadata().getByClassName(profilePolicy.entity, false)
-      : null
-    const profile = profileMetadata
-      ? await findOneWithDecryption(readEm, profileMetadata.class as EntityName<Record<string, unknown>>, {
-          entity: input.resourceId, ...targetScope,
-        }, {}, targetScope)
-      : null
+    const neededRelatedPrefixes = new Set(
+      resolvedRows.filter((row) => row.source !== 'primary').map((row) => row.source),
+    )
+    const relatedContexts = new Map<string, {
+      entityId: string
+      context: Record<string, unknown>
+      properties: Record<string, { hidden?: boolean }>
+    }>()
+    for (const prefix of neededRelatedPrefixes) {
+      const related = policy.relatedPrefixes?.[prefix]
+      if (!related) continue
+      const relatedMetadata = readEm.getMetadata().getByClassName(related.entity, false)
+      if (!relatedMetadata) continue
+      const relatedContext = await findOneWithDecryption(readEm, relatedMetadata.class as EntityName<Record<string, unknown>>, {
+        [related.foreignKey]: input.resourceId,
+        tenantId: input.tenantId,
+        ...(!policy.tenantOnly ? { organizationId: input.organizationId ?? null } : {}),
+        ...('deletedAt' in relatedMetadata.properties ? { deletedAt: null } : {}),
+      }, {}, targetScope)
+      if (relatedContext) {
+        relatedContexts.set(prefix, {
+          entityId: related.entityId,
+          context: relatedContext,
+          properties: relatedMetadata.properties as Record<string, { hidden?: boolean }>,
+        })
+      }
+    }
 
     for (const userId of userIds) {
       const subject = buildAccessSubject({
@@ -622,18 +690,26 @@ async function projectNotificationChanges(
         effectiveOrganizationId: targetScope.organizationId,
         requiredFeatures: policy.ownerFeatures ? [] : [policy.feature],
       })
-      const [current] = await access.projectRows(entityId, subject, [{ ...context }])
+      const [current] = primaryGoverned
+        ? await access.projectRows(entityId, subject, [{ ...context }])
+        : [{ ...context }]
       if (!current) continue
-      const [currentProfile] = profile && profilePolicy
-        ? await access.projectRows(profilePolicy.entityId, subject, [{ ...profile }])
-        : []
-      const rows = fields.flatMap(({ label, key, source }) => {
-        const projected = source === 'record' ? current : currentProfile
-        const properties = (source === 'record' ? metadata : profileMetadata)?.properties
-        if (!projected || properties?.[key]?.hidden || !Object.hasOwn(projected, key)) return []
-        const value = projected[key]
-        if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) return []
-        return [{ field: label, current: value === null ? '-' : String(value), incoming: '-' }]
+      const projectedRelated = new Map<string, Record<string, unknown> | undefined>()
+      for (const [prefix, related] of relatedContexts.entries()) {
+        const [projected] = fieldHookAppliesTo(access.fieldHook, related.entityId)
+          ? await access.projectRows(related.entityId, subject, [{ ...related.context }])
+          : [{ ...related.context }]
+        projectedRelated.set(prefix, projected)
+      }
+      const rows = resolvedRows.flatMap((row) => {
+        const sourceRow = row.source === 'primary' ? current : projectedRelated.get(row.source)
+        const properties = row.source === 'primary'
+          ? (metadata.properties as Record<string, { hidden?: boolean }>)
+          : relatedContexts.get(row.source)?.properties
+        if (!sourceRow || properties?.[row.key]?.hidden || !Object.hasOwn(sourceRow, row.key)) return []
+        const formatted = formatProjectedNotificationValue(sourceRow[row.key])
+        if (formatted === null) return []
+        return [{ field: row.field, current: formatted, incoming: '-' }]
       })
       result.set(userId, {
         changedFields: rows.map((row) => row.field).join(', ') || '-',

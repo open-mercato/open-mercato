@@ -7,6 +7,7 @@ export type AutopayErrorCode =
   | 'gateway_autopay.launch_failed'
   | 'gateway_autopay.return_failed'
   | 'gateway_autopay.return_credentials_unavailable'
+  | 'gateway_autopay.public_rate_limit_failed'
   | 'gateway_autopay.schedule_registration_failed'
 
 export function reportAutopayError(

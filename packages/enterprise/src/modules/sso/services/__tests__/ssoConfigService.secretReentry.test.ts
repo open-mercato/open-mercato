@@ -1,7 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createContainer } from 'awilix'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { SsoConfig } from '../../data/entities'
 import { emitSsoEvent } from '../../events'
 import type { SsoProviderRegistry } from '../../lib/registry'
@@ -44,18 +43,12 @@ function createFixture(overrides: Partial<SsoConfig> = {}) {
     callback(em as unknown as EntityManager),
   )
   const authorization = { assertConfiguration: jest.fn().mockResolvedValue('tenant-1') }
-  const encryption = {
-    encryptEntityPayload: jest.fn().mockImplementation(async (_entity: string, payload: Record<string, unknown>) => ({
-      clientSecretEnc: `enc:${String(payload.clientSecretEnc)}`,
-    })),
-  }
   const service = new SsoConfigService(
     em as unknown as EntityManager,
-    encryption as unknown as TenantDataEncryptionService,
     { resolve: jest.fn() } as unknown as SsoProviderRegistry,
     authorization as unknown as SsoAuthorizationService,
   )
-  return { config, em, authorization, encryption, service }
+  return { config, em, authorization, service }
 }
 
 describe('SsoConfigService.update client secret re-entry protection', () => {
@@ -64,7 +57,7 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
   })
 
   it('rejects changing issuer without a new clientSecret with 422 and changes nothing', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
     const snapshot = { ...config }
 
     await expect(
@@ -78,13 +71,12 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     })
 
     expect(config).toEqual(snapshot)
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
     expect(emitSsoEvent).not.toHaveBeenCalled()
   })
 
   it('rejects changing clientId without a new clientSecret with 422 and changes nothing', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
     const snapshot = { ...config }
 
     await expect(
@@ -97,13 +89,12 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     })
 
     expect(config).toEqual(snapshot)
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
     expect(emitSsoEvent).not.toHaveBeenCalled()
   })
 
   it('rejects changing issuer with a whitespace-only clientSecret with 422', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
     const snapshot = { ...config }
 
     await expect(
@@ -117,12 +108,11 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     })
 
     expect(config).toEqual(snapshot)
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
 
   it('allows changing issuer when a new non-empty clientSecret is provided', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
 
     const updated = await service.update(scope, config.id, {
       issuer: 'https://idp.new-provider.example',
@@ -131,13 +121,7 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
 
     expect(updated.issuer).toBe('https://idp.new-provider.example')
     expect(updated.hasClientSecret).toBe(true)
-    expect(config.clientSecretEnc).toBe('enc:fresh-secret-value')
-    expect(encryption.encryptEntityPayload).toHaveBeenCalledWith(
-      'SsoConfig',
-      { clientSecretEnc: 'fresh-secret-value' },
-      config.tenantId,
-      config.organizationId,
-    )
+    expect(config.clientSecretEnc).toBe('fresh-secret-value')
     expect(em.flush).toHaveBeenCalledTimes(1)
     expect(emitSsoEvent).toHaveBeenCalledWith(
       'sso.config.updated',
@@ -147,7 +131,7 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
   })
 
   it('allows changing clientId when a new non-empty clientSecret is provided', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
 
     const updated = await service.update(scope, config.id, {
       clientId: 'client-rotated',
@@ -155,13 +139,12 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     })
 
     expect(updated.clientId).toBe('client-rotated')
-    expect(config.clientSecretEnc).toBe('enc:rotated-secret')
-    expect(encryption.encryptEntityPayload).toHaveBeenCalledTimes(1)
+    expect(config.clientSecretEnc).toBe('rotated-secret')
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('preserves the stored secret on unrelated edits without clientSecret', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
 
     const updated = await service.update(scope, config.id, {
       name: 'Renamed IdP',
@@ -176,12 +159,11 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     expect(config.issuer).toBe('https://idp.example.com/realms/acme')
     expect(config.clientId).toBe('client-original')
     expect(config.clientSecretEnc).toBe('enc:original-secret')
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('allows changing issuer or clientId without clientSecret when no secret is stored', async () => {
-    const { config, em, encryption, service } = createFixture({ clientSecretEnc: null })
+    const { config, em, service } = createFixture({ clientSecretEnc: null })
 
     const updated = await service.update(scope, config.id, {
       issuer: 'https://idp.next.example',
@@ -191,12 +173,11 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     expect(updated.issuer).toBe('https://idp.next.example')
     expect(updated.clientId).toBe('client-next')
     expect(updated.hasClientSecret).toBe(false)
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.flush).toHaveBeenCalledTimes(1)
   })
 
   it('rejects a whitespace-only clientSecret even when issuer and clientId are unchanged', async () => {
-    const { config, em, encryption, service } = createFixture()
+    const { config, em, service } = createFixture()
 
     await expect(
       service.update(scope, config.id, {
@@ -209,7 +190,6 @@ describe('SsoConfigService.update client secret re-entry protection', () => {
     })
 
     expect(config.clientSecretEnc).toBe('enc:original-secret')
-    expect(encryption.encryptEntityPayload).not.toHaveBeenCalled()
     expect(em.flush).not.toHaveBeenCalled()
   })
 

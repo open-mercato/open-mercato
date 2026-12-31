@@ -65,7 +65,7 @@ describe('feature_toggles.overrides commands', () => {
                 }),
             }
 
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
 
             const input = {
                 toggleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
@@ -121,7 +121,7 @@ describe('feature_toggles.overrides commands', () => {
                 }),
             }
 
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
 
             const input = {
                 toggleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
@@ -174,7 +174,7 @@ describe('feature_toggles.overrides commands', () => {
                 }),
             }
 
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
 
             const input = {
                 toggleId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
@@ -449,6 +449,7 @@ describe('feature_toggles.overrides commands', () => {
                         return undefined
                     }),
                 },
+                systemActor: true,
             } as unknown as CommandRuntimeContext
             return { em, ctx, state }
         }
@@ -681,6 +682,86 @@ describe('feature_toggles.overrides commands', () => {
             expect(em.nativeDelete).toHaveBeenCalledWith(expect.any(Function), { toggle: toggleId, tenantId })
             expect(em.rollback).not.toHaveBeenCalled()
         })
+
+        it('declares tenant-wide replayAuthorization and enforces requireTenantWideWriteAccess on creation redo', async () => {
+            const command = loadRedoCommand()
+            expect(command.replayAuthorization).toEqual({
+                features: ['feature_toggles.manage'],
+                tenantWide: true,
+            })
+
+            const { em } = buildRedoContext()
+            const resolveFeatureOrganizationAccess = jest.fn(async () => ({ unrestricted: false }))
+            const restrictedCtx = {
+                container: {
+                    resolve: jest.fn((token: string) => {
+                        if (token === 'em') return em
+                        if (token === 'featureTogglesService') return { invalidateIsEnabledCacheByKey }
+                        if (token === 'rbacService') return { resolveFeatureOrganizationAccess }
+                        return undefined
+                    }),
+                },
+                auth: { sub: 'org-limited-user', tenantId, orgId: 'org-1' },
+                systemActor: false,
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                command.redo!({ input, ctx: restrictedCtx, logEntry: { commandPayload: { undo: { before, after } } } }),
+            ).rejects.toMatchObject({ status: 403 })
+            await expect(
+                command.redo!({
+                    input,
+                    ctx: { ...restrictedCtx, systemActor: true } as unknown as CommandRuntimeContext,
+                    logEntry: { commandPayload: { undo: { before, after } } },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+            expect(resolveFeatureOrganizationAccess).toHaveBeenCalledWith(
+                'org-limited-user',
+                ['feature_toggles.manage'],
+                { tenantId },
+            )
+            expect(em.create).not.toHaveBeenCalled()
+            expect(em.flush).not.toHaveBeenCalled()
+        })
+
+        it('authorizeReplay rejects mismatched log/snapshot/input tenantId with 403', async () => {
+            const command = loadRedoCommand()
+            const { ctx } = buildRedoContext()
+            const otherTenantId = 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a44'
+            const authedCtx = {
+                ...ctx,
+                auth: { sub: 'admin-user', tenantId, orgId: null },
+            } as unknown as CommandRuntimeContext
+
+            await expect(
+                command.authorizeReplay!({
+                    operation: 'undo',
+                    input: undefined,
+                    ctx: authedCtx,
+                    logEntry: {
+                        tenantId,
+                        commandPayload: {
+                            undo: {
+                                before: { ...before, tenantId: otherTenantId },
+                                after,
+                            },
+                        },
+                    },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+
+            await expect(
+                command.authorizeReplay!({
+                    operation: 'redo',
+                    input: { ...input, tenantId: otherTenantId },
+                    ctx: authedCtx,
+                    logEntry: {
+                        tenantId,
+                        commandPayload: { undo: { before, after } },
+                    },
+                }),
+            ).rejects.toMatchObject({ status: 403 })
+        })
     })
 
     describe('changeOverrideStateCommand buildLog', () => {
@@ -714,7 +795,7 @@ describe('feature_toggles.overrides commands', () => {
             const container = {
                 resolve: jest.fn((token: string) => (token === 'em' ? em : undefined)),
             }
-            const ctx: any = { container }
+            const ctx: any = { container, systemActor: true }
             // No prior override existed, so `prepare` captured a null-id snapshot.
             const before = { id: null, toggleId, tenantId, value: undefined, updatedAt: null }
 

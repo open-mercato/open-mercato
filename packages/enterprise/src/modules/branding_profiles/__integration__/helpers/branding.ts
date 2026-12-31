@@ -176,7 +176,7 @@ export async function createBrandingTenantFixture(
     await setRoleAclFeatures(request, superadminToken, {
       roleId,
       features,
-      organizations: [organizationId],
+      organizations: null,
     })
 
     const email = `brand-${roleLabel}-${suffix}@example.test`

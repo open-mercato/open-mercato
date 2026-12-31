@@ -392,6 +392,13 @@ describe('CommandBus write-key pin', () => {
           markUndone,
         }),
         dataEngine: asValue({ flushOrmEntityChanges: jest.fn(async () => undefined) }),
+        rbacService: asValue({
+          userHasAllFeatures: jest.fn(async () => true),
+          resolveFeatureOrganizationAccess: jest.fn(async () => ({
+            unrestricted: true,
+            filterOrganizationIds: () => [],
+          })),
+        }),
       })
       return { ...runtime, markUndone }
     }
@@ -407,7 +414,7 @@ describe('CommandBus write-key pin', () => {
         }),
       })
 
-      await runtime.bus.undo('undo-token', authlessContext(runtime.container, { tenantId: TENANT }))
+      await runtime.bus.undo('undo-token', authlessContext(runtime.container, { tenantId: TENANT, systemActor: true }))
 
       expect(runtime.sealedWith[0]).toEqual({ write: 'undo_write', key: KEY })
       expect(runtime.markUndone).toHaveBeenCalledWith('log-1', expect.objectContaining({ tenantId: TENANT }))
@@ -417,11 +424,27 @@ describe('CommandBus write-key pin', () => {
     it('attributes the undo trace row auth-first (D11) when the source log has no tenant', async () => {
       const selectedTenant = '33333333-3333-4333-8333-333333333333'
       const runtime = undoRuntime(null)
-      registerCommand({ id: COMMAND_ID, execute: jest.fn(), undo: jest.fn(async () => undefined) })
+      const loadAcl = jest.fn(async () => ({
+        isSuperAdmin: true,
+        features: ['test.write-pin.manage'],
+        organizations: null,
+      }))
+      runtime.container.register({
+        rbacService: asValue({
+          loadAcl,
+          userHasAllFeatures: jest.fn(async () => true),
+        }),
+      })
+      registerCommand({ id: COMMAND_ID, replayAuthorization: { features: ['test.write-pin.manage'] }, execute: jest.fn(), undo: jest.fn(async () => undefined) })
 
       await runtime.bus.undo('undo-token', { ...authContext(runtime.container), tenantId: selectedTenant })
 
       expect(runtime.markUndone).toHaveBeenCalledWith('log-1', expect.objectContaining({ tenantId: TENANT }))
+      expect(loadAcl).toHaveBeenCalledWith('user-1', {
+        tenantId: null,
+        organizationId: null,
+        tenantWide: true,
+      })
     })
 
     it('seals the post-commit index write of an undo with the pinned key', async () => {
@@ -431,6 +454,7 @@ describe('CommandBus write-key pin', () => {
       })
       registerCommand({
         id: COMMAND_ID,
+        replayAuthorization: { features: ['test.write-pin.manage'] },
         execute: jest.fn(),
         undo: jest.fn(async () => { runtime.loseKey() }),
       })
@@ -511,10 +535,18 @@ describe('ambient atomic replay and the write-key pin (D13)', () => {
         releaseUndoClaim: jest.fn(async () => true),
         markUndone: jest.fn(async () => undefined),
       }),
+      rbacService: asValue({
+        userHasAllFeatures: jest.fn(async () => true),
+        resolveFeatureOrganizationAccess: jest.fn(async () => ({
+          unrestricted: true,
+          filterOrganizationIds: () => [],
+        })),
+      }),
     })
     registerCommand({
       id: REPLAY_ID,
       atomicReplay: true,
+      replayAuthorization: { features: ['test.write-pin.manage'] },
       execute: jest.fn(),
       undo: jest.fn(async () => { runtime.loseKey() }),
     })

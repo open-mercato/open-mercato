@@ -41,6 +41,7 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+import { resolveDraftRouting } from '../../lib/externalParticipants'
 import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
@@ -170,24 +171,27 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     .filter((value): value is string => typeof value === 'string' && value.length > 0)
 
   const threadSenders = threadSenderIds.length > 0
-    ? await findWithDecryption(
+    ? (await findWithDecryption(
         em,
         User,
-        { id: { $in: Array.from(new Set(threadSenderIds)) } },
+        { id: { $in: Array.from(new Set(threadSenderIds)) }, tenantId: scope.tenantId },
         undefined,
         { tenantId: scope.tenantId, organizationId: scope.organizationId }
-      )
+      )).filter((user) => user.tenantId === undefined || user.tenantId === scope.tenantId)
     : []
 
   const threadSenderMap = new Map(threadSenders.map((user) => [user.id, user]))
 
-  const senderUser = await findOneWithDecryption(
+  const rawSenderUser = await findOneWithDecryption(
     em,
     User,
-    { id: message.senderUserId },
+    { id: message.senderUserId, tenantId: scope.tenantId },
     undefined,
     { tenantId: scope.tenantId, organizationId: scope.organizationId }
   )
+  const senderUser = rawSenderUser && (rawSenderUser.tenantId === undefined || rawSenderUser.tenantId === scope.tenantId)
+    ? rawSenderUser
+    : null
 
   const senderName = typeof senderUser?.name === 'string' && senderUser.name.trim().length
     ? senderUser.name.trim()
@@ -288,12 +292,15 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
     actionTaken: message.actionTaken,
     actionTakenAt: message.actionTakenAt,
     actionTakenByUserId: message.actionTakenByUserId,
-    recipients: allRecipients.map((item) => ({
-      userId: item.recipientUserId,
-      type: item.recipientType,
-      status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
-      readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
-    })),
+    // Blind copies stay visible only to the sender and to that BCC recipient themselves.
+    recipients: allRecipients
+      .filter((item) => item.recipientType !== 'bcc' || readAccess.isSender || item.recipientUserId === scope.userId)
+      .map((item) => ({
+        userId: item.recipientUserId,
+        type: item.recipientType,
+        status: autoMarkRead && item.recipientUserId === scope.userId ? 'read' : item.status,
+        readAt: autoMarkRead && item.recipientUserId === scope.userId ? readAt : item.readAt,
+      })),
     objects: objects.map((item, index) => ({
       id: item.id,
       entityModule: item.entityModule,
@@ -400,7 +407,7 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
   }
 
   const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
-  const senderChannelId = input.senderChannelId ?? message.senderChannelId ?? null
+  const { senderChannelId } = resolveDraftRouting(message, input)
   if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
@@ -515,6 +522,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (error instanceof Error) {
       if (error.message === 'Message type cannot be created by users') {
         return Response.json({ error: error.message }, { status: 400 })
+      }
+      if (['at least one recipient is required', 'subject is required', 'body is required'].includes(error.message)) {
+        const { translate } = await resolveTranslations()
+        return Response.json({ error: translate('messages.errors.invalidComposePayload', 'Invalid message payload') }, { status: 422 })
       }
       if (error.message === 'Only draft messages can be edited') {
         return Response.json({ error: error.message }, { status: 409 })

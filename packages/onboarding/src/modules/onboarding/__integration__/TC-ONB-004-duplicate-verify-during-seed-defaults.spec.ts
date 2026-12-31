@@ -32,8 +32,6 @@ async function submitOnboarding(request: APIRequestContext, email: string, organ
       firstName: 'Duplicate',
       lastName: 'Verify',
       organizationName,
-      password: ONBOARDING_PASSWORD,
-      confirmPassword: ONBOARDING_PASSWORD,
       termsAccepted: true,
       marketingConsent: false,
       locale: 'en',
@@ -130,17 +128,31 @@ test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running'
 
     let tenantId: string | null = null;
     try {
-      await submitOnboarding(request, email, `QA Duplicate Verify ${unique}`);
+      const organizationName = `QA Duplicate Verify ${unique}`;
+      await submitOnboarding(request, email, organizationName);
       const requestId = await readOnboardingRequestId(email);
       const verificationLink = await waitForOnboardingVerificationLink(email);
+      const token = verificationLink.searchParams.get('token');
+      expect(token).toBeTruthy();
       const verifyUrl = new URL(verificationLink.pathname + verificationLink.search, BASE_URL).toString();
       await warmUpRoutes(request);
 
       const lock = await holdCurrenciesWriteLock();
       let lockReleased = false;
-      let originalVerify: ReturnType<APIRequestContext['get']> | null = null;
+      let originalVerify: ReturnType<APIRequestContext['post']> | null = null;
       try {
-        originalVerify = request.get(verifyUrl, { maxRedirects: 0, timeout: 120_000 });
+        originalVerify = request.post(`${BASE_URL}/api/onboarding/verify`, {
+          data: {
+            token,
+            firstName: 'Duplicate',
+            lastName: 'Verify',
+            organizationName,
+            password: ONBOARDING_PASSWORD,
+            confirmPassword: ONBOARDING_PASSWORD,
+            locale: 'en',
+          },
+          timeout: 120_000,
+        });
         const blockedTenantId = await waitForSeedDefaultsBlocked(requestId, lock.pid);
         tenantId = blockedTenantId;
         const blockedAt = Date.now();
@@ -168,8 +180,12 @@ test.describe('TC-ONB-004: duplicate verify while seedDefaults is still running'
         lockReleased = true;
 
         const original = await originalVerify;
-        expect(original.status()).toBe(307);
-        expect(original.headers()['location']).toContain(`/onboarding/preparing?tenant=${blockedTenantId}`);
+        expect(original.status()).toBe(200);
+        expect(await original.json()).toMatchObject({
+          ok: true,
+          tenantId: blockedTenantId,
+          redirectUrl: `/onboarding/preparing?tenant=${blockedTenantId}`,
+        });
 
         const finalState = await waitForPreparationComplete(request, requestId, blockedTenantId);
         expect(finalState.status).toBe('completed');

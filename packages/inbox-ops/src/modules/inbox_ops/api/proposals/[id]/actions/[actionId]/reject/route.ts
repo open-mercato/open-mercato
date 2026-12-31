@@ -1,3 +1,4 @@
+import { guardInboxMutation } from '../../../../../mutation'
 import { NextResponse } from 'next/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runWithCacheTenant } from '@open-mercato/cache'
@@ -25,10 +26,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Action already processed' }, { status: 409 })
     }
 
+    const guard = await guardInboxMutation(req, ctx, 'inbox_proposal_action', resolved.action.id)
+    if (!guard.ok) return guard.response
     if (!(await tryRejectAction(resolved.action, toExecutionContext(ctx)))) {
       return NextResponse.json({ error: 'Action already processed' }, { status: 409 })
     }
 
+    await guard.runAfterSuccess()
     const cache = resolveCache(ctx.container)
     await runWithCacheTenant(ctx.tenantId, () => invalidateCountsCache(cache, ctx.tenantId))
 

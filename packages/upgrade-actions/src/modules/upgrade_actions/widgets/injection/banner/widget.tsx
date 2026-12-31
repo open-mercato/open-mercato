@@ -3,14 +3,11 @@
 import type { InjectionWidgetModule } from '@open-mercato/shared/modules/widgets/injection'
 import { UpgradeActionBanner } from '../../../components/UpgradeActionBanner'
 
-type LayoutContext = { canManageUpgradeActions?: boolean }
-
-function UpgradeActionBannerWidget({ context }: { context: LayoutContext }) {
-  if (context?.canManageUpgradeActions === false) return null
+function UpgradeActionBannerWidget() {
   return <UpgradeActionBanner />
 }
 
-const widget: InjectionWidgetModule<LayoutContext> = {
+const widget: InjectionWidgetModule = {
   metadata: {
     id: 'upgrade_actions.injection.banner',
     title: 'Upgrade action banner',

@@ -1,5 +1,8 @@
 import {
+  ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT,
   ASSISTED_SELLING_MESSAGE_MAX_LENGTH,
+  assistedSellingBuyerMessagePostRequestSchema,
+  assistedSellingBuyerThreadOpenRequestSchema,
   assistedSellingMessagePostRequestSchema,
   assistedSellingReleaseModeSchema,
   assistedSellingThreadAssignRequestSchema,
@@ -196,5 +199,26 @@ describe('assisted_selling staff message schema (§6.1, S24)', () => {
     const result = assistedSellingMessagePostRequestSchema.safeParse({ body: 'x'.repeat(2001) })
     expect(result.success).toBe(false)
     expect(result.error?.issues[0]).toMatchObject({ code: 'too_big', maximum: 2000, path: ['body'] })
+  })
+})
+
+describe('assisted_selling buyer request schemas (§6.2)', () => {
+  test('the buyer open body is a strict empty object', () => {
+    expect(assistedSellingBuyerThreadOpenRequestSchema.safeParse({}).success).toBe(true)
+    expect(assistedSellingBuyerThreadOpenRequestSchema.safeParse({ cartId: STORE_ID }).success).toBe(false)
+  })
+
+  test('the buyer message body reuses the staff message definition and its one limit', () => {
+    expect(assistedSellingBuyerMessagePostRequestSchema).toBe(assistedSellingMessagePostRequestSchema)
+    expect(assistedSellingBuyerMessagePostRequestSchema.parse({ body: '  Hello  ' })).toEqual({ body: 'Hello' })
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'x'.repeat(ASSISTED_SELLING_MESSAGE_MAX_LENGTH) }).success).toBe(true)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'x'.repeat(ASSISTED_SELLING_MESSAGE_MAX_LENGTH + 1) }).success).toBe(false)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'Hi', bodyFormat: 'markdown' }).success).toBe(false)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: '   ' }).success).toBe(false)
+    expect(assistedSellingBuyerMessagePostRequestSchema.safeParse({ body: 'Hi', extra: true }).success).toBe(false)
+  })
+
+  test('the buyer thread read returns at most 100 messages', () => {
+    expect(ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT).toBe(100)
   })
 })

@@ -27,7 +27,7 @@ describe('/api/directory/legal-entity route', () => {
   const tenantId = '11111111-1111-4111-8111-111111111111'
   const tenantContext = { auth: { sub: 'u1', tenantId, orgId: 'o1', isSuperAdmin: false } }
   let legalEntityService: { resolve: jest.Mock; save: jest.Mock }
-  let rbacService: { loadAcl: jest.Mock }
+  let rbacService: { loadAcl: jest.Mock; resolveFeatureOrganizationAccess: jest.Mock }
 
   beforeEach(() => {
     jest.clearAllMocks()
@@ -45,6 +45,7 @@ describe('/api/directory/legal-entity route', () => {
     }
     rbacService = {
       loadAcl: jest.fn(async () => ({ isSuperAdmin: false })),
+      resolveFeatureOrganizationAccess: jest.fn(async () => ({ unrestricted: true, filterOrganizationIds: () => [] })),
     }
     mockCreateRequestContainer.mockResolvedValue({
       resolve: (key: string) => {

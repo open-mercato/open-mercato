@@ -15,9 +15,10 @@ import type { InvokeAgentCallSettings } from '../data/activity-config-schemas'
 import { EntityManager } from '@mikro-orm/core'
 import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { WorkflowInstance } from '../data/entities'
 import type { ApiKeyOneTimeIssuer } from '@open-mercato/shared/lib/auth/principal-service'
-import { createModuleQueue, Queue } from '@open-mercato/queue'
+import { createModuleQueue, createRoutedQueueProducer, Queue } from '@open-mercato/queue'
 import { getRedisUrl } from '@open-mercato/shared/lib/redis/connection'
 import {
   safeOutboundFetch,
@@ -38,6 +39,11 @@ import {
   resolveWorkflowDefinitionExecutionUserId,
   WorkflowExecutionPrincipalMissingError,
 } from './definition-grant'
+import { findDefinitionForInstance } from './find-definition'
+import { withWorkflowTriggerDepth, workflowTriggerDepth } from './trigger-depth'
+import { isReservedTaskFieldName } from './task-form-schema'
+import { reportErrorSafely } from './report-error-safely'
+import { isUnattendedWorkflowInitiator, normalizeWorkflowUserId } from './unattended-initiator'
 import {
   callWebhookConfigSchema,
   invokeAgentConfigSchema,
@@ -56,6 +62,15 @@ import {
   isDryRunRefusal,
 } from './dry-run'
 import {
+  getActiveWorkflowApiMockContext,
+  recordWorkflowApiCallFixture,
+  redactWorkflowApiUrl,
+  resolveActiveWorkflowApiMockCall,
+  WorkflowApiMockError,
+  type WorkflowApiCallDescriptor,
+  type WorkflowApiMockResolution,
+} from './api-mock-context'
+import {
   resolveConcreteCallApiUrl,
   resolveTemplatedCallApiUrl,
   type CallApiEndpointResolution,
@@ -73,10 +88,15 @@ import {
   WORKFLOW_ACTIVITIES_QUEUE_NAME,
   WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
 } from './activity-queue-types'
+import {
+  resolveWorkflowActivitiesConcurrency,
+  resolveWorkflowInvokeAgentConcurrency,
+} from './worker-concurrency'
 import './activity-registry-bootstrap'
 import { bindActivityExecutor } from './activity-types'
 import { getActivityType } from './activity-registry'
 import { logWorkflowEvent } from './event-logger'
+import { createStepProgressReporter, type StepProgressReporter } from './step-progress'
 import {
   assertInProcessWaitDelay,
   calculateWaitDelayMs,
@@ -266,6 +286,9 @@ export interface ActivityContext {
   // Async activities enforce strict mode at enqueue-time, so the worker-side
   // context deliberately leaves this unset.
   interpolationMode?: WorkflowInterpolationMode
+  // Bound by EXECUTE_FUNCTION only, when the activity runs against a step
+  // attempt: report a sub-status and/or a run-log message (lib/step-progress.ts).
+  reportProgress?: StepProgressReporter
 }
 
 type RbacFeatureResolver = {
@@ -385,11 +408,11 @@ let invokeAgentQueue: Queue<WorkflowActivityJob> | null = null
 /**
  * Get or create the activity queue (lazy initialization)
  */
-function getActivityQueue(): Queue<WorkflowActivityJob> {
+export function getActivityQueue(): Queue<WorkflowActivityJob> {
   if (!activityQueue) {
     activityQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_ACTIVITIES_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKFLOW_WORKER_CONCURRENCY || '5') },
+      { concurrency: resolveWorkflowActivitiesConcurrency() },
     )
   }
 
@@ -407,7 +430,7 @@ function getInvokeAgentQueue(): Queue<WorkflowActivityJob> {
   if (!invokeAgentQueue) {
     invokeAgentQueue = createModuleQueue<WorkflowActivityJob>(
       WORKFLOW_INVOKE_AGENT_QUEUE_NAME,
-      { concurrency: parseInt(process.env.WORKERS_WORKFLOW_INVOKE_AGENT_CONCURRENCY || '5', 10) },
+      { concurrency: resolveWorkflowInvokeAgentConcurrency() },
     )
   }
 
@@ -570,7 +593,13 @@ export async function enqueueTaskSlaJob(params: {
     userId,
   } = params
 
-  const queue = getActivityQueue()
+  const { resolveExternalQueue } = await import('@open-mercato/queue/driver-runtime')
+  const route = await resolveExternalQueue(WORKFLOW_ACTIVITIES_QUEUE_NAME)
+  const queue = route ? createRoutedQueueProducer<WorkflowActivityJob>(WORKFLOW_ACTIVITIES_QUEUE_NAME) : getActivityQueue()
+  // Keep the absolute fireAt on every hop. External queues can have a much
+  // shorter maximum than the local timer, e.g. 15 minutes on SQS.
+  const maxDelay = route?.capabilities.maxDelayMs ?? 2_147_483_647
+  if (delayMs > 0 && !maxDelay) throw new Error('[workflows] SLA queue does not support delayed delivery')
   return await queue.enqueue(
     {
       kind: 'task_sla',
@@ -585,7 +614,7 @@ export async function enqueueTaskSlaJob(params: {
       organizationId,
       userId,
     },
-    { delayMs: delayMs > 0 ? delayMs : undefined }
+    { delayMs: delayMs > 0 ? Math.min(delayMs, maxDelay) : undefined }
   )
 }
 
@@ -930,6 +959,33 @@ export async function executeActivities(
         break
       }
 
+      // Emit ACTIVITY_COMPLETED for synchronous activities so Saga compensation
+      // can discover and roll back sync activities in LIFO order.
+      if (
+        !forceSynchronous &&
+        !result.async &&
+        typeof em?.create === 'function' &&
+        typeof em?.persist === 'function' &&
+        typeof em?.flush === 'function'
+      ) {
+        await logWorkflowEvent(em, {
+          workflowInstanceId: context.workflowInstance.id,
+          stepInstanceId: context.stepInstanceId,
+          branchInstanceId: context.branchInstanceId ?? undefined,
+          eventType: 'ACTIVITY_COMPLETED',
+          eventData: {
+            activityId: activity.activityId,
+            activityName: activity.activityName || activity.activityType,
+            activityType: activity.activityType,
+            async: false,
+            executionTimeMs: result.executionTimeMs,
+          },
+          userId: context.userId,
+          tenantId: context.workflowInstance.tenantId,
+          organizationId: context.workflowInstance.organizationId,
+        })
+      }
+
       if (
         !forceSynchronous &&
         activity.activityType === 'WAIT' &&
@@ -942,7 +998,8 @@ export async function executeActivities(
 
       // Update workflow context with activity output. SET_VARIABLE outputs
       // land at their assignment paths in top-level context; every other
-      // output merges under the activity name/type key.
+      // output merges under the activity name/type key (guarding reserved
+      // engine keys and prototype keys from being overwritten).
       if (result.output && typeof result.output === 'object') {
         if (activity.activityType === 'SET_VARIABLE' && isSetVariableOutput(result.output)) {
           context.workflowContext = {
@@ -951,9 +1008,11 @@ export async function executeActivities(
           }
         } else {
           const key = activity.activityName || activity.activityType
-          context.workflowContext = {
-            ...context.workflowContext,
-            [key]: result.output,
+          if (!isReservedTaskFieldName(key) && !FORBIDDEN_PATH_SEGMENTS.has(key)) {
+            context.workflowContext = {
+              ...context.workflowContext,
+              [key]: result.output,
+            }
           }
         }
       }
@@ -999,6 +1058,35 @@ async function executeActivityByType(
   // webhook fetch and the agent bridge — which is what makes "no effector runs"
   // a property of a single branch rather than a checklist.
   if (isDryRunInstance(context.workflowInstance)) {
+    const activeApiMockContext =
+      activity.activityType === 'CALL_API' ? getActiveWorkflowApiMockContext() : null
+    if (
+      activity.activityType === 'CALL_API' &&
+      activeApiMockContext &&
+      (activeApiMockContext.mode === 'mock' || activeApiMockContext.mode === 'replay')
+    ) {
+      throwIfAborted(signal)
+      const simulated = await executeCallApiWithActiveMockContext(
+        interpolatedConfig,
+        context,
+        { activityId: activity.activityId, isDryRun: true },
+      )
+      await logWorkflowEvent(em, {
+        workflowInstanceId: context.workflowInstance.id,
+        stepInstanceId: context.stepInstanceId,
+        eventType: DRY_RUN_EVENT_TYPES.activitySimulated,
+        eventData: {
+          activityId: activity.activityId,
+          activityName: activity.activityName,
+          activityType: activity.activityType,
+          output: simulated ?? null,
+        },
+        tenantId: context.workflowInstance.tenantId,
+        organizationId: context.workflowInstance.organizationId,
+      })
+      return simulated
+    }
+
     if (entry.mock === 'refuse' || entry.mock === undefined) {
       const refusal = new WorkflowDryRunRefusalError(
         activity.activityType,
@@ -1050,6 +1138,7 @@ async function executeActivityByType(
     container,
     signal,
     timeoutMs: resolveActivityTimeoutMs(activity),
+    activityId: activity.activityId,
   })
 }
 
@@ -1072,6 +1161,24 @@ export async function executeSendEmail(
 
   if (!to || !subject) {
     throw new Error('SEND_EMAIL requires "to" and "subject" fields')
+  }
+
+  const recipientValues = Array.isArray(to) ? to : [to]
+  for (const recipient of recipientValues) {
+    if (typeof recipient === 'string' && /[\r\n\0]/.test(recipient)) {
+      throw new ActivityRefusalError('SEND_EMAIL "to" field must not contain CR/LF control characters')
+    }
+  }
+  if (typeof subject === 'string' && /[\r\n\0]/.test(subject)) {
+    throw new ActivityRefusalError('SEND_EMAIL "subject" field must not contain CR/LF control characters')
+  }
+
+  const unresolvedEmailKeys = findUnresolvedTemplateKeys({ to, subject, body, templateData })
+  if (unresolvedEmailKeys.length > 0) {
+    throw new Error(
+      `SEND_EMAIL config contains unresolved template variables for: ${unresolvedEmailKeys.join(', ')}. ` +
+        `Check that the workflow context provides these keys.`
+    )
   }
 
   throwIfAborted(signal)
@@ -1168,6 +1275,7 @@ export async function executeEmitEvent(
     tenantId,
     organizationId,
     _workflow: {
+      depth: workflowTriggerDepth(context.workflowInstance.context),
       workflowInstanceId: context.workflowInstance.id,
       workflowId: context.workflowInstance.workflowId,
       tenantId,
@@ -1178,7 +1286,8 @@ export async function executeEmitEvent(
 
   await raceAbortable(
     Promise.resolve(
-      eventBus.emitEvent(eventName, enrichedPayload, { tenantId, organizationId })
+      withWorkflowTriggerDepth(context.workflowInstance.context, () =>
+        eventBus.emitEvent(eventName, enrichedPayload, { tenantId, organizationId }))
     ),
     signal
   )
@@ -1272,7 +1381,20 @@ export async function executeUpdateEntity(
     throw new Error('UPDATE_ENTITY requires "input" object with entity data')
   }
 
-  const actorUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
+  const fallbackUserId = typeof context.userId === 'string' ? context.userId.trim() : ''
+  const definition =
+    context.workflowInstance.definitionId && typeof em?.findOne === 'function'
+      ? await findDefinitionForInstance(em, context.workflowInstance, {
+          tenantId: context.workflowInstance.tenantId,
+          organizationId: context.workflowInstance.organizationId,
+        })
+      : null
+  const resolvedActorUserId = await resolveWorkflowDefinitionExecutionUserId(
+    em as unknown as PostgreSqlEntityManager,
+    definition,
+    fallbackUserId || null,
+  )
+  const actorUserId = typeof resolvedActorUserId === 'string' ? resolvedActorUserId.trim() : ''
   if (!actorUserId) {
     throw new ActivityRefusalError('UPDATE_ENTITY requires an authenticated workflow user')
   }
@@ -1346,10 +1468,10 @@ export async function executeUpdateEntity(
   throwIfAborted(signal)
   const { result, logEntry } = await raceAbortable(
     Promise.resolve(
-      commandBus.execute(commandId, {
+      withWorkflowTriggerDepth(context.workflowInstance.context, () => commandBus.execute(commandId, {
         input: finalInput,
         ctx,
-      })
+      }))
     ),
     signal
   )
@@ -1451,14 +1573,21 @@ async function resolveDictionaryEntryId(
   try {
     // Import here to avoid circular dependencies
     const { Dictionary, DictionaryEntry } = await import('@open-mercato/core/modules/dictionaries/data/entities')
+    const scope = { tenantId, organizationId }
 
     // Find the dictionary
-    const dictionary = await em.findOne(Dictionary, {
-      key: dictionaryKey,
-      tenantId,
-      organizationId,
-      deletedAt: null,
-    })
+    const dictionary = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      Dictionary,
+      {
+        key: dictionaryKey,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      undefined,
+      scope,
+    )
 
     if (!dictionary) {
       logger.warn('Dictionary not found', { component: 'UPDATE_ENTITY', dictionaryKey })
@@ -1467,12 +1596,18 @@ async function resolveDictionaryEntryId(
 
     // Find the entry by normalized value
     const normalizedValue = value.toLowerCase().trim()
-    const entry = await em.findOne(DictionaryEntry, {
-      dictionary: dictionary.id,
-      tenantId,
-      organizationId,
-      normalizedValue,
-    })
+    const entry = await findOneWithDecryption(
+      em as PostgreSqlEntityManager,
+      DictionaryEntry,
+      {
+        dictionary: dictionary.id,
+        tenantId,
+        organizationId,
+        normalizedValue,
+      },
+      undefined,
+      scope,
+    )
 
     if (!entry) {
       logger.warn('Dictionary entry not found', { component: 'UPDATE_ENTITY', dictionaryKey, value })
@@ -1482,6 +1617,7 @@ async function resolveDictionaryEntryId(
     return entry.id
   } catch (error) {
     logger.error('Error resolving dictionary entry', { component: 'UPDATE_ENTITY', err: error })
+    reportErrorSafely(error, { module: 'workflows', code: 'workflows.dictionary_entry_resolve_failed' })
     return null
   }
 }
@@ -1588,7 +1724,24 @@ export async function executeCallWebhook(
 
       const text = await readWebhookResponse(response, signal)
       const contentType = response.headers.get('content-type')
-      const result: unknown = contentType?.includes('application/json') ? JSON.parse(text) : text
+      let result: unknown
+      if (contentType?.includes('application/json')) {
+        if (text.trim().length === 0) {
+          result = null
+        } else {
+          try {
+            result = JSON.parse(text)
+          } catch (parseError) {
+            if (!response.ok) {
+              result = text
+            } else {
+              throw parseError
+            }
+          }
+        }
+      } else {
+        result = text
+      }
 
       if (!response.ok) {
         throw new Error(
@@ -1610,6 +1763,22 @@ export async function executeCallWebhook(
   }, deps.timeoutMs && deps.timeoutMs > 0 ? deps.timeoutMs : WEBHOOK_TIMEOUT_MS)
 }
 
+function withStepProgressReporter(context: ActivityContext, em?: EntityManager): ActivityContext {
+  if (!em || !context.stepInstanceId || context.reportProgress) return context
+  const instance = context.workflowInstance
+  if (!instance?.id || !instance.tenantId || !instance.organizationId) return context
+  return {
+    ...context,
+    reportProgress: createStepProgressReporter(em, {
+      instanceId: instance.id,
+      stepInstanceId: context.stepInstanceId,
+      tenantId: instance.tenantId,
+      organizationId: instance.organizationId,
+      userId: context.userId ?? null,
+    }),
+  }
+}
+
 /**
  * EXECUTE_FUNCTION activity handler
  *
@@ -1621,7 +1790,8 @@ export async function executeFunction(
   config: any,
   context: ActivityContext,
   container: AwilixContainer,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  em?: EntityManager
 ): Promise<any> {
   const { functionName, args = {} } = config
 
@@ -1643,8 +1813,9 @@ export async function executeFunction(
 
     // Call function with args, context, and optional abort signal (additive —
     // existing two-arg functions ignore the third parameter).
+    const functionContext = withStepProgressReporter(context, em)
     const result = await raceAbortable(
-      Promise.resolve(fn(args, context, signal)),
+      Promise.resolve(fn(args, functionContext, signal)),
       signal
     )
     throwIfAborted(signal)
@@ -1705,7 +1876,7 @@ export async function executeSetVariable(
     const segments = splitAssignmentPath(assignment.path)
     if (segments === null) {
       throw new Error(
-        `SET_VARIABLE assignment path contains a forbidden segment (__proto__, constructor, prototype): "${assignment.path}"`
+        `SET_VARIABLE assignment path contains a forbidden segment (__proto__, constructor, prototype, or reserved workflow context key): "${assignment.path}"`
       )
     }
     if (segments.length === 0) {
@@ -1808,7 +1979,9 @@ export async function executeInvokeAgent(
   }
   const { agentId, input, inputFromWorkflowContext, onResult, outputMapping, subject, review, callSettings } = parsed.data
   const agentInput = inputFromWorkflowContext && Object.keys(input).length === 0
-    ? Object.fromEntries(Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__')))
+    ? Object.fromEntries(
+        Object.entries(context.workflowContext).filter(([key]) => !key.startsWith('__') || key === '__files'),
+      )
     : input
 
   // The Review section is resolved HERE, against the context the step ran with,
@@ -1834,19 +2007,19 @@ export async function executeInvokeAgent(
   // Resolve the traceable principal this agent run executes as, from the
   // workflow instance (NOT the unreliable execution `context.userId`, which is
   // empty for event/sub-workflow paths). Same security model as CALL_API: the
-  // run must never exceed the permissions of the human who triggered (or
-  // authored) the workflow, and there is no anonymous "system" fallback —
+  // run must never exceed the permissions of the human who triggered the
+  // workflow, and there is no anonymous "system" fallback —
   // passing an empty user id downstream both poisons the DB transaction
   // (invalid uuid `""`) and would mint a session token attributed to no one.
   const principalEm = container.resolve<PostgreSqlEntityManager>('em')
   const effectiveUserId = await resolveWorkflowPrincipalUserId(principalEm, context.workflowInstance)
   if (!effectiveUserId) {
-    if (context.workflowInstance.metadata?.initiatedBy?.startsWith('trigger:')) {
+    if (isUnattendedWorkflowInitiator(context.workflowInstance.metadata?.initiatedBy)) {
       throw await createInvokeAgentTriggerGrantError()
     }
     throw new InvokeAgentPrincipalMissingError(
       `[INVOKE_AGENT] Refusing to execute for workflow instance ${context.workflowInstance.id}: ` +
-      `no traceable user (instance initiatedBy or definition author) could be resolved. ` +
+      `no traceable user (instance initiatedBy) could be resolved. ` +
       `Agent runs must execute under the identity of the user who triggered them.`
     )
   }
@@ -1902,15 +2075,13 @@ export async function executeInvokeAgent(
 
   // Run the agent OUTSIDE the workflow transaction. Previously the agent ran
   // inline here, on the workflow's transactional EM: a failing statement aborted
-  // the whole workflow transaction ("current transaction is aborted, …") and,
-  // for cross-process OpenCode agents, the per-run api_key / session rows were
-  // written into the still-open transaction so the separate mcp:serve-http
-  // process could not see them to authenticate submit_outcome. Instead we enqueue
-  // a dedicated job and PARK the step on the proposal-ready signal: the
-  // workflow-invoke-agent worker runs the agent on its own connection (committed,
-  // cross-process visible) and resumes the parked step via sendSignal. user_task
-  // outcomes stay parked until agent_orchestrator's human dispose fires the same
-  // signal — identical to the prior park behavior.
+  // the whole workflow transaction ("current transaction is aborted, …") and
+  // long-running/external agents held the workflow transaction open. Instead we
+  // enqueue a dedicated job and PARK the step on the proposal-ready signal: the
+  // workflow-invoke-agent worker runs the agent on its own connection and
+  // resumes the parked step via sendSignal. user_task outcomes stay parked until
+  // agent_orchestrator's human dispose fires the same signal — identical to the
+  // prior park behavior.
   const queue = getInvokeAgentQueue()
   const job: WorkflowActivityJobInvokeAgent = {
     kind: 'invoke_agent',
@@ -1975,27 +2146,112 @@ function resolveApiKeyOneTimeIssuer(container: AwilixContainer): ApiKeyOneTimeIs
   return candidate as ApiKeyOneTimeIssuer
 }
 
-/**
- * CALL_API activity handler
- *
- * Makes authenticated HTTP request to internal Open Mercato APIs
- * - Soft-resolves `apiKeyOneTimeIssuer` from DI to mint a short-lived one-time API key
- * - Injects tenant/organization context headers
- * - Validates URL security (SSRF prevention)
- * - Classifies errors (retriable vs non-retriable)
- * - Deletes API key after request (no stored credentials!)
- */
-export async function executeCallApi(
-  em: EntityManager,
-  config: any,
-  context: ActivityContext,
-  container: AwilixContainer,
-  signal?: AbortSignal
-): Promise<any> {
-  assertTrustedEventTriggerIdentity(context.workflowInstance)
+const CALL_API_TIMEOUT_MS = 30_000
+const CALL_API_MAX_RESPONSE_BYTES = 1024 * 1024
+const CALL_API_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const CALL_API_HEADER_CONTROL_PATTERN = /[\r\n\0]/
+const FORBIDDEN_CALL_API_HEADERS = new Set([
+  'authorization',
+  'proxy-authorization',
+  'x-api-key',
+  'cookie',
+  'set-cookie',
+  'host',
+  'x-forwarded-host',
+  'x-forwarded-for',
+  'x-forwarded-proto',
+  'x-real-ip',
+  'x-tenant-id',
+  'x-organization-id',
+  'x-workflow-instance-id',
+  'x-om-effective-organization',
+  'origin',
+  'referer',
+])
 
-  // 1. Validate raw endpoint presence, then interpolate non-endpoint fields once
-  //    and resolve/encode the endpoint template with traversal guards (#13908).
+function sanitizeCallApiHeaders(rawHeaders: unknown): Record<string, string> {
+  if (!rawHeaders || typeof rawHeaders !== 'object' || Array.isArray(rawHeaders)) {
+    return {}
+  }
+  const sanitized: Record<string, string> = {}
+  for (const [rawName, rawValue] of Object.entries(rawHeaders as Record<string, unknown>)) {
+    if (rawValue === undefined || rawValue === null) continue
+    if (CALL_API_HEADER_CONTROL_PATTERN.test(rawName) || !CALL_API_HEADER_NAME_PATTERN.test(rawName)) {
+      throw new CallApiRefusalError(`CALL_API refused invalid header name: "${rawName.replace(/[\r\n\0]/g, '')}"`)
+    }
+    const stringValue = String(rawValue)
+    if (CALL_API_HEADER_CONTROL_PATTERN.test(stringValue)) {
+      throw new CallApiRefusalError(`CALL_API refused header "${rawName}" containing CR/LF control characters`)
+    }
+    if (FORBIDDEN_CALL_API_HEADERS.has(rawName.toLowerCase())) {
+      continue
+    }
+    sanitized[rawName] = stringValue
+  }
+  return sanitized
+}
+
+async function readBoundedCallApiResponseText(
+  response: Response,
+  signal: AbortSignal,
+  maxBytes = CALL_API_MAX_RESPONSE_BYTES,
+): Promise<string | null> {
+  const declaredLength = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new CallApiRefusalError(`[internal] CALL_API response exceeds ${maxBytes} bytes`)
+  }
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let totalBytes = 0
+    try {
+      for (;;) {
+        throwIfAborted(signal)
+        const { done, value } = await raceAbortable(reader.read(), signal)
+        if (done) break
+        totalBytes += value.byteLength
+        if (totalBytes > maxBytes) {
+          throw new CallApiRefusalError(`[internal] CALL_API response exceeds ${maxBytes} bytes`)
+        }
+        chunks.push(value)
+      }
+      return new TextDecoder().decode(Buffer.concat(chunks, totalBytes))
+    } finally {
+      void reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    }
+  }
+  if (typeof response.text === 'function') {
+    const text = await raceAbortable(response.text(), signal)
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new CallApiRefusalError(`[internal] CALL_API response exceeds ${maxBytes} bytes`)
+    }
+    return text
+  }
+  return null
+}
+
+function resolveCallApiStepId(context: ActivityContext): string | undefined {
+  const stepContextStepId = context.stepContext?.stepId
+  if (typeof stepContextStepId === 'string' && stepContextStepId.length > 0) {
+    return stepContextStepId
+  }
+  const currentStepId = context.workflowInstance?.currentStepId
+  return typeof currentStepId === 'string' && currentStepId.length > 0 ? currentStepId : undefined
+}
+
+async function prepareCallApiInvocation(
+  config: unknown,
+  context: ActivityContext,
+  activityId?: string,
+): Promise<{
+  method: string
+  sanitizedUserHeaders: Record<string, string>
+  body: unknown
+  validateTenantMatch: boolean
+  requestUrl: URL
+  descriptor: WorkflowApiCallDescriptor
+}> {
   const rawConfig: Record<string, unknown> =
     config && typeof config === 'object' ? (config as Record<string, unknown>) : {}
   const rawEndpoint = rawConfig.endpoint
@@ -2013,8 +2269,157 @@ export async function executeCallApi(
     validateTenantMatch = true,
   } = interpolatedConfig
 
-  // 2. Interpolate endpoint safely and build full URL (prepend APP_URL for relative paths)
+  const normalizedMethod = typeof method === 'string' && method.trim().length > 0 ? method : 'GET'
+  const sanitizedUserHeaders = sanitizeCallApiHeaders(headers)
   const requestUrl = await resolveCallApiEndpointTemplate(rawEndpoint, context)
+  const stepId = resolveCallApiStepId(context)
+
+  return {
+    method: normalizedMethod,
+    sanitizedUserHeaders,
+    body,
+    validateTenantMatch: Boolean(validateTenantMatch),
+    requestUrl,
+    descriptor: {
+      method: normalizedMethod,
+      url: requestUrl.href,
+      headers: sanitizedUserHeaders,
+      body,
+      stepId,
+      activityId,
+    },
+  }
+}
+
+function applyWorkflowApiMockResolution(
+  resolution: WorkflowApiMockResolution,
+  params: {
+    requestUrl: URL
+    validateTenantMatch: boolean
+    workflowInstance: WorkflowInstance
+    method: string
+    stepId?: string
+    activityId?: string
+  },
+): Record<string, unknown> {
+  if (resolution.kind === 'error') {
+    throw new WorkflowApiMockError({
+      code: 'workflow_api_mock_error',
+      message: resolution.error.message,
+      method: params.method,
+      url: redactWorkflowApiUrl(params.requestUrl.href),
+      stepId: params.stepId,
+      activityId: params.activityId,
+      retriable: resolution.error.retriable,
+    })
+  }
+
+  const { status, statusText, headers, body } = resolution.response
+  if (status < 200 || status >= 300) {
+    classifyAndThrowError(status, body, params.requestUrl.href)
+  }
+
+  if (params.validateTenantMatch && body && typeof body === 'object') {
+    const responseTenantId = (body as { tenantId?: unknown }).tenantId
+    if (responseTenantId && responseTenantId !== params.workflowInstance.tenantId) {
+      throw new CallApiRefusalError(
+        `Tenant ID mismatch: workflow expects ${params.workflowInstance.tenantId} but API returned ${String(responseTenantId)}`,
+      )
+    }
+  }
+
+  return {
+    status,
+    statusText,
+    headers,
+    body,
+    authenticated: true,
+    tenantId: params.workflowInstance.tenantId,
+    organizationId: params.workflowInstance.organizationId,
+  }
+}
+
+/**
+ * Resolve a `CALL_API` activity strictly against an active `mock` or `replay`
+ * context without minting credentials or touching the network. Used by dry-run
+ * execution and the `test-step` route when inline API mocks are provided.
+ */
+export async function executeCallApiWithActiveMockContext(
+  config: unknown,
+  context: ActivityContext,
+  options?: { activityId?: string; isDryRun?: boolean },
+): Promise<Record<string, unknown>> {
+  const prepared = await prepareCallApiInvocation(config, context, options?.activityId)
+  const decision = resolveActiveWorkflowApiMockCall(prepared.descriptor, {
+    isDryRun: options?.isDryRun ?? true,
+  })
+  if (decision.kind !== 'mocked') {
+    throw new WorkflowDryRunRefusalError('CALL_API', 'refused')
+  }
+  return applyWorkflowApiMockResolution(decision.resolution, {
+    requestUrl: prepared.requestUrl,
+    validateTenantMatch: prepared.validateTenantMatch,
+    workflowInstance: context.workflowInstance,
+    method: prepared.method,
+    stepId: prepared.descriptor.stepId,
+    activityId: options?.activityId,
+  })
+}
+
+/**
+ * CALL_API activity handler
+ *
+ * Makes authenticated HTTP request to internal Open Mercato APIs
+ * - Soft-resolves `apiKeyOneTimeIssuer` from DI to mint a short-lived one-time API key
+ * - Caps initiator-backed keys with the user’s effective ACL via `actingUserId`
+ * - Injects tenant/organization context headers (enforcing precedence & denylist)
+ * - Validates URL security (SSRF prevention)
+ * - Enforces default timeout and streaming response byte cap
+ * - Classifies errors (retriable vs non-retriable)
+ * - Deletes API key after request (no stored credentials!)
+ */
+export async function executeCallApi(
+  em: EntityManager,
+  config: any,
+  context: ActivityContext,
+  container: AwilixContainer,
+  signal?: AbortSignal,
+  options?: { timeoutMs?: number; activityId?: string },
+): Promise<any> {
+  assertTrustedEventTriggerIdentity(context.workflowInstance)
+
+  // 1 & 2. Validate raw endpoint presence, interpolate non-endpoint fields once,
+  //        sanitize custom headers, and resolve/encode the endpoint template with
+  //        traversal & SSRF guards (#13908).
+  const prepared = await prepareCallApiInvocation(config, context, options?.activityId)
+  const {
+    method,
+    sanitizedUserHeaders,
+    body,
+    validateTenantMatch,
+    requestUrl,
+    descriptor,
+  } = prepared
+
+  // 2b. Consult an active AsyncLocalStorage mock/record-replay context before
+  //     minting credentials or issuing any outbound HTTP request.
+  throwIfAborted(signal)
+  const isDryRun = isDryRunInstance(context.workflowInstance)
+  const mockDecision = resolveActiveWorkflowApiMockCall(descriptor, { isDryRun })
+  if (mockDecision.kind === 'mocked') {
+    return applyWorkflowApiMockResolution(mockDecision.resolution, {
+      requestUrl,
+      validateTenantMatch,
+      workflowInstance: context.workflowInstance,
+      method,
+      stepId: descriptor.stepId,
+      activityId: options?.activityId,
+    })
+  }
+  if (mockDecision.kind === 'record' && isDryRun) {
+    throw new WorkflowDryRunRefusalError('CALL_API', 'refused')
+  }
+  const recordOccurrence = mockDecision.kind === 'record' ? mockDecision.occurrence : null
 
   // 3. Soft-resolve the API Keys-owned one-time credential issuer from the active container.
   //    A missing registration takes the translated API Keys-unavailable refusal; a present
@@ -2033,29 +2438,13 @@ export async function executeCallApi(
     .resolve<PostgreSqlEntityManager>('em')
     .fork({ clear: true, freshEventManager: true, useContext: false }) as PostgreSqlEntityManager
 
-  // 5. Resolve the roles that the one-time API key will inherit.
-  //
-  // SECURITY: The key must never exceed the permissions of the human who
-  //   triggered (or authored) this workflow. Previously this code looked up
-  //   a role named "admin"/"superadmin" for the tenant and assigned it to
-  //   the key — which allowed any non-admin workflow author with
-  //   `workflows.definitions.edit` + `workflows.instances.create` to issue
-  //   arbitrary administrative API calls via a CALL_API activity. See the
-  //   SECURITY.md changelog entry for this fix.
-  //
-  //   The resolution strategy is:
-  //     1. Honor the workflow definition's explicit grant. Event-triggered
-  //        instances with a trigger marker require this grant.
-  //     2. Use the workflow instance's `metadata.initiatedBy` user (whoever
-  //        manually started the instance), when available. Only this user's
-  //        current active roles are used — we never fall back to the author
-  //        when the initiator is known, because that would escalate the
-  //        initiator's privileges.
-  //     3. Fall back to the workflow definition's `createdBy` (author) only
-  //        for legacy instances with no initiator recorded.
-  //     4. If no traceable principal exists, the activity refuses to run —
-  //        there is no "system" fallback that bypasses RBAC.
-  const resolvedRoleIds = await resolveCallApiRoleIds(roleResolutionEm, context.workflowInstance)
+  // 5. A definition grant supplies its own principal. Otherwise the initiating
+  //    user’s active roles and personal ACL cap the one-time key. Never fall
+  //    back to the definition author when no authorized principal is available.
+  const { roleIds: resolvedRoleIds, actingUserId } = await resolveCallApiPrincipal(
+    roleResolutionEm,
+    context.workflowInstance,
+  )
 
   if (resolvedRoleIds.length === 0) {
     throw new CallApiRefusalError(
@@ -2065,6 +2454,9 @@ export async function executeCallApi(
     )
   }
 
+  const effectiveTimeoutMs =
+    options?.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : CALL_API_TIMEOUT_MS
+
   // 6. Execute request with a one-time API key issued by the API Keys provider
   return await apiKeyOneTimeIssuer.withOneTimeApiKey(
     {
@@ -2073,65 +2465,133 @@ export async function executeCallApi(
       tenantId: context.workflowInstance.tenantId,
       organizationId: context.workflowInstance.organizationId,
       roles: resolvedRoleIds,
+      ...(actingUserId ? { actingUserId } : {}),
       expiresAt: null,
     },
     async (apiKeySecret) => {
-      // Build request headers (auth + context + custom)
+      // Spread sanitized user headers BEFORE engine auth/tenancy headers so
+      // trusted engine headers can never be overridden or shadowed.
       const requestHeaders: Record<string, string> = {
         'Content-Type': 'application/json',
+        ...sanitizedUserHeaders,
         'Authorization': `apikey ${apiKeySecret}`,
         'X-Tenant-Id': context.workflowInstance.tenantId,
         'X-Organization-Id': context.workflowInstance.organizationId,
         'X-Workflow-Instance-Id': context.workflowInstance.id,
-        ...headers,
       }
-
-      // Make HTTP request
-      const { response, url: responseUrl } = await fetchCallApiWithGuardedRedirects(requestUrl, {
-        method,
+      const recordDescriptor: WorkflowApiCallDescriptor = {
+        ...descriptor,
         headers: requestHeaders,
-        body: body ? JSON.stringify(body) : undefined,
-        signal,
-      })
+      }
 
-      // Parse response body (JSON-safe)
-      let responseBody: any
-      const contentType = response.headers.get('content-type')
+      return await executeWithTimeout(async (deadlineSignal) => {
+        const effectiveSignal = signal
+          ? AbortSignal.any([deadlineSignal, signal])
+          : deadlineSignal
+        throwIfAborted(effectiveSignal)
 
-      try {
-        if (contentType && contentType.includes('application/json')) {
-          responseBody = await response.json()
-        } else {
-          responseBody = await response.text()
+        let response: Response | undefined
+        let fixtureRecorded = false
+        try {
+          const guarded = await fetchCallApiWithGuardedRedirects(requestUrl, {
+            method,
+            headers: requestHeaders,
+            body: body ? JSON.stringify(body) : undefined,
+            signal: effectiveSignal,
+          })
+          response = guarded.response
+          const responseUrl = guarded.url
+
+          // Parse response body with streaming byte cap (JSON-safe)
+          let responseBody: any
+          const contentType = response.headers.get('content-type')
+          const rawText = await readBoundedCallApiResponseText(response, effectiveSignal)
+
+          if (rawText !== null) {
+            if (contentType && contentType.includes('application/json')) {
+              try {
+                responseBody = rawText.trim().length > 0 ? JSON.parse(rawText) : null
+              } catch {
+                responseBody = null
+              }
+            } else {
+              responseBody = rawText
+            }
+          } else {
+            try {
+              if (contentType && contentType.includes('application/json') && typeof response.json === 'function') {
+                responseBody = await raceAbortable(response.json(), effectiveSignal)
+                if (
+                  responseBody !== null &&
+                  responseBody !== undefined &&
+                  Buffer.byteLength(JSON.stringify(responseBody), 'utf8') > CALL_API_MAX_RESPONSE_BYTES
+                ) {
+                  throw new CallApiRefusalError(
+                    `[internal] CALL_API response exceeds ${CALL_API_MAX_RESPONSE_BYTES} bytes`
+                  )
+                }
+              } else {
+                responseBody = null
+              }
+            } catch (error) {
+              if (error instanceof CallApiRefusalError) throw error
+              responseBody = null
+            }
+          }
+
+          if (recordOccurrence !== null) {
+            recordWorkflowApiCallFixture(
+              recordDescriptor,
+              recordOccurrence,
+              {
+                status: response.status,
+                statusText: response.statusText,
+                headers: response.headers,
+                body: responseBody,
+              },
+            )
+            fixtureRecorded = true
+          }
+
+          // Check for HTTP errors and classify
+          if (!response.ok) {
+            classifyAndThrowError(response.status, responseBody, responseUrl.href)
+          }
+
+          // Validate tenant match (security check)
+          if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
+            if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
+              throw new CallApiRefusalError(
+                `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
+              )
+            }
+          }
+
+          // Return structured result
+          return {
+            status: response.status,
+            statusText: response.statusText,
+            headers: Object.fromEntries(response.headers.entries()),
+            body: responseBody,
+            authenticated: true,
+            tenantId: context.workflowInstance.tenantId,
+            organizationId: context.workflowInstance.organizationId,
+          }
+        } catch (error) {
+          if (recordOccurrence !== null && !fixtureRecorded) {
+            recordWorkflowApiCallFixture(recordDescriptor, recordOccurrence, {
+              error: {
+                message: error instanceof Error ? error.message : String(error),
+                ...((error as { retriable?: unknown })?.retriable === true ? { retriable: true } : {}),
+              },
+            })
+            fixtureRecorded = true
+          }
+          throw error
+        } finally {
+          void response?.body?.cancel().catch(() => undefined)
         }
-      } catch (error) {
-        responseBody = null
-      }
-
-      // Check for HTTP errors and classify
-      if (!response.ok) {
-        classifyAndThrowError(response.status, responseBody, responseUrl.href)
-      }
-
-      // Validate tenant match (security check)
-      if (validateTenantMatch && responseBody && typeof responseBody === 'object') {
-        if (responseBody.tenantId && responseBody.tenantId !== context.workflowInstance.tenantId) {
-          throw new CallApiRefusalError(
-            `Tenant ID mismatch: workflow expects ${context.workflowInstance.tenantId} but API returned ${responseBody.tenantId}`
-          )
-        }
-      }
-
-      // Return structured result
-      return {
-        status: response.status,
-        statusText: response.statusText,
-        headers: Object.fromEntries(response.headers.entries()),
-        body: responseBody,
-        authenticated: true,
-        tenantId: context.workflowInstance.tenantId,
-        organizationId: context.workflowInstance.organizationId,
-      }
+      }, effectiveTimeoutMs)
     }
   )
 }
@@ -2149,10 +2609,11 @@ export type CallApiInstanceLike = {
 }
 
 async function resolveActiveRoleIdsForUser(
-  em: any,
+  em: PostgreSqlEntityManager,
   userId: string,
   scope: { tenantId: string; organizationId: string },
 ): Promise<string[]> {
+  if (userId.startsWith('api_key:')) return []
   const { findOneWithDecryption, findWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { User, UserRole, Role } = await import('../../auth/data/entities')
 
@@ -2171,7 +2632,7 @@ async function resolveActiveRoleIdsForUser(
     scope,
   )
   const roleIds = userRoles
-    .map((ur: any) => (typeof ur.role === 'string' ? ur.role : ur.role?.id))
+    .map(ur => typeof ur.role === 'string' ? ur.role : ur.role?.id)
     .filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
 
   if (roleIds.length === 0) return []
@@ -2181,14 +2642,14 @@ async function resolveActiveRoleIdsForUser(
     tenantId: scope.tenantId,
     deletedAt: null,
   }, {}, scope)
-  return scopedRoles.map((r: any) => r.id as string)
+  return scopedRoles.map(role => role.id)
 }
 
 /**
  * Loads the instance's definition (including soft-deleted rows, so an execution
  * grant on a deleted definition still binds a run that is still executing).
  */
-async function loadInstanceDefinition(em: any, instance: CallApiInstanceLike) {
+async function loadInstanceDefinition(em: PostgreSqlEntityManager, instance: CallApiInstanceLike) {
   if (!instance.definitionId) return null
   const { findOneWithDecryption } = await import('@open-mercato/shared/lib/encryption/find')
   const { WorkflowDefinition } = await import('../data/entities')
@@ -2201,13 +2662,18 @@ async function loadInstanceDefinition(em: any, instance: CallApiInstanceLike) {
   )
 }
 
-export async function resolveCallApiRoleIds(
-  em: any,
-  instance: CallApiInstanceLike
-): Promise<string[]> {
+export type CallApiPrincipal = {
+  roleIds: string[]
+  actingUserId: string | null
+}
+
+export async function resolveCallApiPrincipal(
+  em: PostgreSqlEntityManager,
+  instance: CallApiInstanceLike,
+): Promise<CallApiPrincipal> {
   assertTrustedEventTriggerIdentity(instance)
 
-  if (!instance.definitionId) return []
+  if (!instance.definitionId) return { roleIds: [], actingUserId: null }
 
   const scope = { tenantId: instance.tenantId, organizationId: instance.organizationId }
   const definition = await loadInstanceDefinition(em, instance)
@@ -2215,30 +2681,38 @@ export async function resolveCallApiRoleIds(
   // 0. A definition that declares its own execution grant ALWAYS acts as its
   //    own least-privilege principal, whoever started the run — otherwise a
   //    CALL_API activity would mint a key carrying the starting admin's roles
-  //    and route straight around the grant.
+  //    and route straight around the grant. Execution-grant principals carry
+  //    no personal UserAcl override, so actingUserId stays null.
   if (definitionDeclaresGrant(definition)) {
     const principalUserId = await resolveWorkflowDefinitionExecutionUserId(em, definition, null)
-    return principalUserId ? resolveActiveRoleIdsForUser(em, principalUserId, scope) : []
+    const roleIds = principalUserId ? await resolveActiveRoleIdsForUser(em, principalUserId, scope) : []
+    return { roleIds, actingUserId: null }
   }
 
   // 1. Prefer the triggering user (whoever manually started this instance).
   //    WorkflowInstance.metadata.initiatedBy is the canonical record of that
-  //    principal for user-started instances; use their current role set so
-  //    CALL_API never exceeds the initiator's permissions. Refuse if the
-  //    initiator has no active scoped roles — do not fall back to the
-  //    definition author, which would escalate the initiator's privileges.
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-  if (initiatorUserId?.startsWith('trigger:')) return []
+  //    principal for user-started instances; use their current role set and
+  //    bind actingUserId so CALL_API is also capped by their personal ACL.
+  //    Refuse if the initiator has no active scoped roles — do not fall back
+  //    to the definition author, which would escalate the initiator's privileges.
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) {
-    return resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
+    const roleIds = await resolveActiveRoleIdsForUser(em, initiatorUserId, scope)
+    return { roleIds, actingUserId: roleIds.length > 0 ? initiatorUserId : null }
   }
 
-  // 2. Legacy instance with no recorded initiator: fall back to the
-  //    definition author. Soft-deleted definitions must not mint keys.
-  const authorUserId = definition?.deletedAt ? null : definition?.createdBy
-  if (!authorUserId) return []
+  // 2. No recorded initiator: refuse. Falling back to the definition author
+  //    would let error handlers and process triggers run with the author's
+  //    roles. Soft-deleted definitions are already excluded by the grant path.
+  return { roleIds: [], actingUserId: null }
+}
 
-  return resolveActiveRoleIdsForUser(em, authorUserId, scope)
+export async function resolveCallApiRoleIds(
+  em: PostgreSqlEntityManager,
+  instance: CallApiInstanceLike,
+): Promise<string[]> {
+  const { roleIds } = await resolveCallApiPrincipal(em, instance)
+  return roleIds
 }
 
 /**
@@ -2248,8 +2722,8 @@ export async function resolveCallApiRoleIds(
  * runs carry the same audited identity as CALL_API:
  *   1. The instance's `metadata.initiatedBy` (whoever started it; inherited by
  *      sub-workflows from the parent instance).
- *   2. The definition's `createdBy` (author) for instances with no initiator.
- *      Event-trigger markers and soft-deleted definitions resolve to no principal.
+ *   2. Unattended markers (`trigger:`, `error-handler:`, `process:`) and a
+ *      missing initiator resolve to no principal.
  *
  * Both are outranked by the definition's own `grantedFeatures` execution
  * principal when it declares one (see `lib/definition-grant.ts`).
@@ -2259,7 +2733,7 @@ export async function resolveCallApiRoleIds(
  * bypasses RBAC attribution).
  */
 export async function resolveWorkflowPrincipalUserId(
-  em: any,
+  em: PostgreSqlEntityManager,
   instance: CallApiInstanceLike
 ): Promise<string | null> {
   assertTrustedEventTriggerIdentity(instance)
@@ -2272,12 +2746,10 @@ export async function resolveWorkflowPrincipalUserId(
     return resolveWorkflowDefinitionExecutionUserId(em, definition, null)
   }
 
-  const initiatorUserId = instance.metadata?.initiatedBy ?? null
-  if (initiatorUserId?.startsWith('trigger:')) return null
+  const initiatorUserId = normalizeWorkflowUserId(instance.metadata?.initiatedBy)
   if (initiatorUserId) return initiatorUserId
 
-  if (definition?.deletedAt) return null
-  return definition?.createdBy ?? null
+  return null
 }
 
 const CALL_API_MAX_REDIRECTS = 3
@@ -2413,16 +2885,18 @@ async function fetchCallApiWithGuardedRedirects(
       )
     }
     if (!location || redirects >= CALL_API_MAX_REDIRECTS) {
+      await response.body?.cancel().catch(() => undefined)
       throw await refuse()
     }
 
     try {
       url = await resolveCallApiUrl(new URL(location, url).href)
     } catch {
+      await response.body?.cancel().catch(() => undefined)
       throw await refuse()
     }
 
-    await response.body?.cancel()
+    await response.body?.cancel().catch(() => undefined)
 
     const upperMethod = method.toUpperCase()
     if (
@@ -2447,17 +2921,26 @@ function classifyAndThrowError(status: number, body: any, url: string): never {
   const bodyStr = typeof body === 'string' ? body : JSON.stringify(body)
 
   if (status >= 400 && status < 500) {
-    // Client errors - non-retriable
-    throw new Error(
+    // Transient timeout / rate-limit statuses remain retriable
+    if (status === 408 || status === 429) {
+      const error = new Error(
+        `CALL_API request failed with status ${status} (retriable): ${bodyStr}`
+      ) as Error & { retriable?: boolean }
+      error.retriable = true
+      throw error
+    }
+    // Deterministic client errors — non-retriable so executeActivity does not
+    // sleep/retry while holding a database transaction lock
+    throw new ActivityRefusalError(
       `CALL_API request failed with status ${status} (non-retriable): ${bodyStr}`
     )
   }
 
   if (status >= 500) {
     // Server errors - retriable
-    const error: any = new Error(
+    const error = new Error(
       `CALL_API request failed with status ${status} (retriable): ${bodyStr}`
-    )
+    ) as Error & { retriable?: boolean }
     error.retriable = true
     throw error
   }
@@ -2488,7 +2971,7 @@ function resolveInterpolationBaseValue(
         const initiator = typeof workflowInstance.metadata?.initiatedBy === 'string'
           ? workflowInstance.metadata.initiatedBy.trim()
           : ''
-        return { status: 'resolved', value: initiator.startsWith('trigger:') || initiator.startsWith('api_key:') ? '' : initiator }
+        return { status: 'resolved', value: isUnattendedWorkflowInitiator(initiator) || initiator.startsWith('api_key:') ? '' : initiator }
       }
       case 'instanceId':
         return { status: 'resolved', value: workflowInstance.id }
@@ -2690,15 +3173,21 @@ async function interpolateInvokeAgentConfig(
   }
 }
 
+const FORBIDDEN_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype'])
+
 /**
- * Get nested value from object by path (e.g., "user.email")
+ * Get nested value from object by path (e.g., "user.email").
+ * Rejects prototype-chain properties and forbidden segments.
  */
 function getNestedValue(obj: any, path: string): any {
   const parts = path.split('.')
   let value = obj
 
   for (const part of parts) {
-    if (value && typeof value === 'object' && part in value) {
+    if (FORBIDDEN_PATH_SEGMENTS.has(part)) {
+      return undefined
+    }
+    if (value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, part)) {
       value = value[part]
     } else {
       return undefined

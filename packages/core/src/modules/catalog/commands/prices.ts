@@ -486,6 +486,7 @@ async function lockPriceForUndo(
 
 const createPriceCommand: CommandHandler<PriceCreateInput, PriceWriteResult> = {
   id: 'catalog.prices.create',
+  replayAuthorization: { features: ['catalog.pricing.manage'] },
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(priceCreateSchema, rawInput)
     const parsed = withExactAmounts(parsedInput, rawInput, PRICE_EXACT_AMOUNT_FIELDS)
@@ -719,6 +720,7 @@ const createPriceCommand: CommandHandler<PriceCreateInput, PriceWriteResult> = {
 
 const updatePriceCommand: CommandHandler<PriceUpdateInput, PriceWriteResult> = {
   id: 'catalog.prices.update',
+  replayAuthorization: { features: ['catalog.pricing.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')
@@ -1122,6 +1124,7 @@ const deletePriceCommand: CommandHandler<
   { priceId: string }
 > = {
   id: 'catalog.prices.delete',
+  replayAuthorization: { features: ['catalog.pricing.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(input, ctx) {
     const id = requireId(input, 'Price id is required')

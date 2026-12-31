@@ -4,6 +4,11 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
+import { SELECTED_ORGANIZATION_COOKIE } from '@open-mercato/core/modules/directory/constants'
+import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import type { OpenApiMethodDoc, OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import {
@@ -35,13 +40,54 @@ type SettingsContext = {
   auth: NonNullable<Awaited<ReturnType<typeof getAuthFromRequest>>>
   tenantId: string
   organizationId: string | null
+  organizationScope: OrganizationScope
   actorId: string
+}
+
+function deriveScopeOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length === 1) return scope.filterIds[0]
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 1) return scope.allowedIds[0]
+  return null
 }
 
 async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   if (!auth || !auth.tenantId) {
+    throw new CrudHttpError(401, { error: 'Unauthorized' })
+  }
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+  })
+  const hasEmptyAllowedScope = Array.isArray(organizationScope.allowedIds) && organizationScope.allowedIds.length === 0
+  if (hasEmptyAllowedScope) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  if (organizationScope.selectionRejected) {
+    const { translate } = await resolveTranslations()
+    const headers = req.method.toUpperCase() === 'GET'
+      ? { 'set-cookie': `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax` }
+      : undefined
+    throw new CrudHttpError(
+      422,
+      {
+        error: translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      headers ? { headers } : undefined,
+    )
+  }
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    throw new CrudHttpError(403, { error: 'Forbidden' })
+  }
+  const tenantId = organizationScope.tenantId ?? auth.tenantId
+  if (!tenantId) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
   }
   const actorId =
@@ -52,8 +98,9 @@ async function resolveSettingsContext(req: Request): Promise<SettingsContext> {
   return {
     container,
     auth,
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId ?? null,
+    tenantId,
+    organizationId: deriveScopeOrganizationId(organizationScope),
+    organizationScope,
     actorId,
   }
 }
@@ -76,7 +123,7 @@ async function GET(req: Request) {
     return NextResponse.json({ unitPriceDisplayEnabled })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
     }
     logger.error('catalog.settings.GET Unexpected error', { err })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -86,6 +133,12 @@ async function GET(req: Request) {
 async function PUT(req: Request) {
   try {
     const context = await resolveSettingsContext(req)
+    await requireTenantWideWriteAccess({
+      container: context.container,
+      userId: context.auth.sub,
+      tenantId: context.tenantId,
+      features: ['catalog.settings.manage'],
+    })
     let body = bodySchema.parse(await req.json())
 
     const configService = tryResolve<ModuleConfigService>(context.container, 'moduleConfigService')
@@ -108,6 +161,7 @@ async function PUT(req: Request) {
       auth: {
         tenantId: context.tenantId,
         organizationId: context.organizationId,
+        organizationScope: context.organizationScope,
         userId: context.actorId,
       },
       input: {
@@ -137,7 +191,7 @@ async function PUT(req: Request) {
     return NextResponse.json({ unitPriceDisplayEnabled: body.unitPriceDisplayEnabled })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return NextResponse.json(err.body, { status: err.status, ...(err.headers ? { headers: err.headers } : {}) })
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
@@ -153,6 +207,11 @@ const getDoc: OpenApiMethodDoc = {
   responses: [
     { status: 200, description: 'Catalog settings', schema: responseSchema },
   ],
+  errors: [
+    { status: 401, description: 'Unauthorized' },
+    { status: 403, description: 'Forbidden' },
+    { status: 422, description: 'Selected organization is no longer available' },
+  ],
 }
 
 const putDoc: OpenApiMethodDoc = {
@@ -164,6 +223,9 @@ const putDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Invalid request body' },
+    { status: 401, description: 'Unauthorized' },
+    { status: 403, description: 'Forbidden' },
+    { status: 422, description: 'Selected organization is no longer available' },
     { status: 503, description: 'Settings storage unavailable (configs module disabled)' },
   ],
 }

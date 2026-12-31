@@ -1,7 +1,7 @@
 // @ts-nocheck
 
 import { randomUUID } from 'crypto'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
@@ -52,7 +52,7 @@ import {
 import { resolveCurrencyAmountDecimalPlaces } from '@open-mercato/shared/lib/currencyPrecision'
 import { resolveDictionaryEntryValue } from '../lib/dictionaries'
 import { SHIPMENT_EXACT_AMOUNT_FIELDS } from '../lib/exactAmountFields'
-import { assertOrderCanBeCancelled, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
+import { assertOrderCanBeCancelled, isBlockingShipment, isCancelledOrderStatus } from '../lib/orderCancellationGuard'
 import {
   enforceSalesDocumentWorkflowPolicy,
   rejectSalesDocumentWorkflowAction,
@@ -441,8 +441,8 @@ async function deleteShipmentWithItems(em: EntityManager, shipment: SalesShipmen
   await em.flush()
 }
 
-async function lockOrderBeforeLines(em: EntityManager, order: SalesOrder): Promise<void> {
-  await lockSalesDocumentRow(em, 'sales_orders', order.id, {
+async function lockOrderBeforeLines(em: EntityManager, order: SalesOrder): Promise<boolean> {
+  return lockSalesDocumentRow(em, 'sales_orders', order.id, {
     tenantId: order.tenantId,
     organizationId: order.organizationId,
   })
@@ -463,9 +463,15 @@ async function assertShipmentOrderStatusAllowed(
   }
 }
 
-async function recomputeFulfilledQuantities(em: EntityManager, order: SalesOrder): Promise<void> {
+async function recomputeFulfilledQuantities(
+  em: EntityManager,
+  order: SalesOrder,
+  options: { orderLocked?: boolean } = {},
+): Promise<void> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  await lockOrderBeforeLines(em, order)
+  if (!options.orderLocked) {
+    await lockOrderBeforeLines(em, order)
+  }
   const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
     (entry) => isDispatchedShipmentStatus(entry.status),
   )
@@ -524,7 +530,8 @@ function assertOrderPaymentsNotFullyRefunded(
 
 async function lockAndReloadOrder(em: EntityManager, order: SalesOrder): Promise<SalesOrder> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  await lockOrderBeforeLines(em, order)
+  const lockedRow = await lockOrderBeforeLines(em, order)
+  if (!lockedRow) throw notFound('sales.shipments.not_found')
   const locked = await findOneWithDecryption(em, SalesOrder, { id: order.id, deletedAt: null, ...scope }, { refresh: true }, scope)
   if (!locked) throw notFound('sales.shipments.not_found')
   return locked
@@ -532,45 +539,151 @@ async function lockAndReloadOrder(em: EntityManager, order: SalesOrder): Promise
 
 async function loadShippedTotals(
   em: EntityManager,
-  order: SalesOrder,
+  order: { id: string; tenantId: string; organizationId: string },
   excludeShipmentId?: string | null
-): Promise<Map<string, number>> {
+): Promise<Map<string, ReturnType<typeof toDecimal>>> {
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  const shipments = (await findWithDecryption(em, SalesShipment, { order, deletedAt: null }, {}, scope)).filter(
+  const shipments = (await findWithDecryption(
+    em,
+    SalesShipment,
+    { order: order.id, deletedAt: null, ...scope },
+    {},
+    scope,
+  )).filter(
     (entry) => isActiveShipmentStatus(entry.status),
   )
   const shipmentIds = shipments
     .map((entry) => entry.id)
     .filter((id) => !excludeShipmentId || id !== excludeShipmentId)
   if (!shipmentIds.length) return new Map()
-  const items = await findWithDecryption(em, SalesShipmentItem, { shipment: { $in: shipmentIds } }, {}, scope)
-  return items.reduce<Map<string, number>>((acc, item) => {
+  const items = await findWithDecryption(
+    em,
+    SalesShipmentItem,
+    { shipment: { $in: shipmentIds }, ...scope },
+    {},
+    scope,
+  )
+  return items.reduce<Map<string, ReturnType<typeof toDecimal>>>((acc, item) => {
     const lineId =
       typeof item.orderLine === 'string'
         ? item.orderLine
         : item.orderLine?.id ?? (item as any).orderLineId ?? null
     if (!lineId) return acc
-    const next = (acc.get(lineId) ?? 0) + toNumber(item.quantity)
+    const qty = parseDecimal(item.quantity) ?? toDecimal(0)
+    const next = (acc.get(lineId) ?? toDecimal(0)).plus(qty)
     acc.set(lineId, next)
     return acc
   }, new Map())
 }
 
-async function assertShipmentItemsStillShippable(em: EntityManager, snapshot: ShipmentSnapshot): Promise<void> {
-  const lineIds = Array.from(new Set((snapshot.items ?? []).map((item) => item.orderLineId).filter(Boolean)))
+async function assertShipmentItemsStillShippable(
+  em: EntityManager,
+  snapshot: ShipmentSnapshot,
+  options: { orderLocked?: boolean } = {},
+): Promise<void> {
+  const items = Array.isArray(snapshot.items) ? snapshot.items : []
+  const lineIds = Array.from(new Set(items.map((item) => item.orderLineId).filter(Boolean)))
   if (!lineIds.length) return
   const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
-  const lines = await findWithDecryption(em, SalesOrderLine, { id: { $in: lineIds }, ...scope }, {}, scope)
-  const serviceLine = lines.find((line) => Boolean(line.serviceId))
-  if (!serviceLine) return
+  if (!options.orderLocked) {
+    const locked = await lockSalesDocumentRow(em, 'sales_orders', snapshot.orderId, scope)
+    if (!locked) throw notFound('sales.shipments.not_found')
+  }
+  const lines = await findWithDecryption(
+    em,
+    SalesOrderLine,
+    { id: { $in: lineIds }, order: snapshot.orderId, deletedAt: null, ...scope },
+    { lockMode: LockMode.PESSIMISTIC_WRITE },
+    scope,
+  )
   const { translate } = await resolveTranslations()
-  throw new CrudHttpError(409, {
-    error: translate(
-      'sales.shipments.undo_service_line',
-      'This shipment cannot be restored because line {{line}} is now a service.',
-      { line: String(serviceLine.lineNumber) },
-    ),
-  })
+  const serviceLine = lines.find((line) => Boolean(line.serviceId))
+  if (serviceLine) {
+    throw new CrudHttpError(409, {
+      error: translate(
+        'sales.shipments.undo_service_line',
+        'This shipment cannot be restored because line {{line}} is now a service.',
+        { line: String(serviceLine.lineNumber) },
+      ),
+    })
+  }
+  if (!isActiveShipmentStatus(snapshot.status)) return
+  const lineMap = new Map(lines.filter((line) => !line.deletedAt).map((line) => [line.id, line]))
+  const shippedTotals = await loadShippedTotals(
+    em,
+    { id: snapshot.orderId, tenantId: snapshot.tenantId, organizationId: snapshot.organizationId },
+    snapshot.id,
+  )
+  const requestedTotals = new Map<string, ReturnType<typeof toDecimal>>()
+  for (const item of items) {
+    const lineId = item.orderLineId
+    const quantity = parseDecimal(item.quantity) ?? toDecimal(0)
+    if (!lineId || quantity.lte(0)) continue
+    const line = lineMap.get(lineId)
+    if (!line) {
+      throw new CrudHttpError(409, {
+        error: translate(
+          'sales.shipments.undo_line_missing',
+          'This shipment cannot be restored because one of its order lines no longer exists.',
+        ),
+      })
+    }
+    const lineTotal = parseDecimal(line.quantity) ?? toDecimal(0)
+    const alreadyShipped = shippedTotals.get(lineId) ?? toDecimal(0)
+    const nextTotal = (requestedTotals.get(lineId) ?? toDecimal(0)).plus(quantity)
+    if (nextTotal.plus(alreadyShipped).gt(lineTotal)) {
+      throw new CrudHttpError(409, {
+        error: translate(
+          'sales.shipments.undo_quantity_exceeded',
+          'This shipment cannot be restored because it would exceed the remaining shippable quantity.',
+        ),
+      })
+    }
+    requestedTotals.set(lineId, nextTotal)
+  }
+}
+
+async function restoreShipmentWithGuards(
+  tx: EntityManager,
+  ctx: CommandRuntimeContext,
+  snapshot: ShipmentSnapshot,
+): Promise<void> {
+  const scope = { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId }
+  const locked = await lockSalesDocumentRow(tx, 'sales_orders', snapshot.orderId, scope)
+  if (!locked) {
+    throw notFound('sales.shipments.not_found')
+  }
+  const order = await findOneWithDecryption(
+    tx,
+    SalesOrder,
+    { id: snapshot.orderId, deletedAt: null, ...scope },
+    { refresh: true },
+    scope,
+  )
+  if (order && isActiveShipmentStatus(snapshot.status)) {
+    const { translate } = await resolveTranslations()
+    const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
+      code: order.currencyCode,
+      tenantId: order.tenantId,
+      organizationId: order.organizationId,
+    })
+    assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
+    if (isCancelledOrderStatus(order.status) && isBlockingShipment({ status: snapshot.status })) {
+      throw new CrudHttpError(409, {
+        error: translate(
+          'sales.shipments.undo_order_cancelled',
+          'This shipment cannot be restored because the order is cancelled.',
+        ),
+      })
+    }
+  }
+  await assertShipmentItemsStillShippable(tx, snapshot, { orderLocked: true })
+  await restoreShipmentSnapshot(tx, snapshot)
+  await tx.flush()
+  if (order) {
+    await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
+    await tx.flush()
+  }
 }
 
 async function validateShipmentItems(params: {
@@ -579,6 +692,7 @@ async function validateShipmentItems(params: {
   items?: ShipmentCreateInput['items']
   excludeShipmentId?: string | null
   lockOrderLines?: boolean
+  orderLocked?: boolean
   checkCapacity?: boolean
 }): Promise<{
   items: Array<{
@@ -589,13 +703,16 @@ async function validateShipmentItems(params: {
   }>
   lineMap: Map<string, SalesOrderLine>
 }> {
-  const { em, order, items, excludeShipmentId, lockOrderLines, checkCapacity = true } = params
+  const { em, order, items, excludeShipmentId, lockOrderLines, orderLocked = false, checkCapacity = true } = params
   const { translate } = await resolveTranslations()
   if (!items || !items.length) {
     throw new CrudHttpError(400, { error: translate('sales.shipments.items_required', 'Add at least one line to ship.') })
   }
   const scope = { tenantId: order.tenantId, organizationId: order.organizationId }
-  if (lockOrderLines) await lockOrderBeforeLines(em, order)
+  if (lockOrderLines && !orderLocked) {
+    const locked = await lockOrderBeforeLines(em, order)
+    if (!locked) throw notFound('sales.shipments.not_found')
+  }
   const orderLines = await findWithDecryption(
     em,
     SalesOrderLine,
@@ -604,12 +721,13 @@ async function validateShipmentItems(params: {
     scope,
   )
   const lineMap = new Map(orderLines.map((line) => [line.id, line]))
-  const shippedTotals = checkCapacity ? await loadShippedTotals(em, order, excludeShipmentId) : new Map<string, number>()
-  const requestedTotals = new Map<string, number>()
+  const shippedTotals = checkCapacity ? await loadShippedTotals(em, order, excludeShipmentId) : new Map<string, ReturnType<typeof toDecimal>>()
+  const requestedTotals = new Map<string, ReturnType<typeof toDecimal>>()
 
   for (const item of items) {
     const lineId = item.orderLineId
     const quantity = toNumber(item.quantity)
+    const quantityDecimal = parseDecimal(item.quantity) ?? toDecimal(0)
     if (!lineId || quantity <= 0) {
       throw new CrudHttpError(400, { error: translate('sales.shipments.items_required', 'Add at least one line to ship.') })
     }
@@ -627,10 +745,10 @@ async function validateShipmentItems(params: {
       })
     }
     if (checkCapacity) {
-      const lineTotal = toNumber(line.quantity)
-      const alreadyShipped = shippedTotals.get(lineId) ?? 0
-      const nextTotal = (requestedTotals.get(lineId) ?? 0) + quantity
-      if (nextTotal + alreadyShipped - 1e-6 > lineTotal) {
+      const lineTotal = parseDecimal(line.quantity) ?? toDecimal(0)
+      const alreadyShipped = shippedTotals.get(lineId) ?? toDecimal(0)
+      const nextTotal = (requestedTotals.get(lineId) ?? toDecimal(0)).plus(quantityDecimal)
+      if (nextTotal.plus(alreadyShipped).gt(lineTotal)) {
         throw new CrudHttpError(400, { error: translate('sales.shipments.quantity_exceeded', 'Cannot ship more than the remaining quantity.') })
       }
       requestedTotals.set(lineId, nextTotal)
@@ -661,6 +779,7 @@ function mergeAddressSnapshot(
 
 const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: string }> = {
   id: 'sales.shipments.create',
+  replayAuthorization: { features: ['sales.shipments.manage'] },
   async execute(rawInput, ctx) {
     const input = withExactAmounts(shipmentCreateSchema.parse(rawInput ?? {}), rawInput, SHIPMENT_EXACT_AMOUNT_FIELDS)
     ensureTenantScope(ctx, input.tenantId)
@@ -714,6 +833,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
         order,
         items: input.items,
         lockOrderLines: true,
+        orderLocked: true,
       })
       const positiveLines = [...lineMap.values()].filter((line) => !line.deletedAt && toNumber(line.quantity) > 0)
       if (workflowPolicy && positiveLines.length > 0
@@ -823,7 +943,7 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       }
       await refreshShipmentItemsSnapshot(tx, entity, { items: createdItems, lineMap })
       await tx.flush()
-      await recomputeFulfilledQuantities(tx, order)
+      await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
       await tx.flush()
       return entity
     })
@@ -875,20 +995,23 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
+      const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
+      const locked = await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
       const existing = await findOneWithDecryption(
         tx,
         SalesShipment,
-        { id: after.id },
-        { populate: ['order'] },
-        { tenantId: after.tenantId, organizationId: after.organizationId },
+        { id: after.id, deletedAt: null, ...scope },
+        { populate: ['order'], refresh: true },
+        scope,
       )
       if (!existing) return
       const order = existing.order as SalesOrder | null
-      await deleteShipmentWithItems(tx, existing)
-      if (order) {
-        await recomputeFulfilledQuantities(tx, order)
-        await tx.flush()
+      if (!locked || !order || order.deletedAt) {
+        throw notFound('sales.shipments.not_found')
       }
+      await deleteShipmentWithItems(tx, existing)
+      await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
+      await tx.flush()
     })
   },
   redo: async ({ ctx, logEntry }) => {
@@ -898,26 +1021,8 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
       throw new CrudHttpError(400, { error: '[internal] redo snapshot unavailable for sales.shipments.create' })
     }
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const { translate } = await resolveTranslations()
     await em.transactional(async (tx) => {
-      const scope = { tenantId: after.tenantId, organizationId: after.organizationId }
-      await lockSalesDocumentRow(tx, 'sales_orders', after.orderId, scope)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: after.orderId, ...scope }, { refresh: true }, scope)
-      if (order) {
-        const amountDecimalPlaces = await resolveCurrencyAmountDecimalPlaces(ctx.container, {
-          code: order.currencyCode,
-          tenantId: order.tenantId,
-          organizationId: order.organizationId,
-        })
-        assertOrderPaymentsNotFullyRefunded(order, translate, amountDecimalPlaces)
-      }
-      await assertShipmentItemsStillShippable(tx, after)
-      await restoreShipmentSnapshot(tx, after)
-      await tx.flush()
-      if (order) {
-        await recomputeFulfilledQuantities(tx, order)
-        await tx.flush()
-      }
+      await restoreShipmentWithGuards(tx, ctx, after)
     })
 
     const shipment = await findOneWithDecryption(
@@ -947,13 +1052,14 @@ const createShipmentCommand: CommandHandler<ShipmentCreateInput, { shipmentId: s
 
 const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: string }> = {
   id: 'sales.shipments.update',
+  replayAuthorization: { features: ['sales.shipments.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = shipmentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadShipmentSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'sales.shipments.not_found')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -968,24 +1074,44 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     let statusTransition = null as OrderStatusTransition | null
     let createdNotificationOrder = null as SalesOrder | null
     const shipment = await em.transactional(async (tx) => {
-      const shipmentEntity = await findOneWithDecryption(
+      const initialShipment = await findOneWithDecryption(
         tx,
         SalesShipment,
-        { id: input.id },
+        { id: input.id, deletedAt: null },
         { populate: ['order'] },
         { tenantId: input.tenantId, organizationId: input.organizationId },
       )
-      if (!shipmentEntity || !shipmentEntity.order) {
+      if (!initialShipment || !initialShipment.order) {
         throw notFound('sales.shipments.not_found')
       }
-      ensureSameScope(shipmentEntity, input.organizationId, input.tenantId)
-      const order = shipmentEntity.order as SalesOrder
-      if (input.orderId && input.orderId !== order.id) {
+      ensureSameScope(initialShipment, input.organizationId, input.tenantId)
+      const initialOrder = initialShipment.order as SalesOrder
+      if (input.orderId && input.orderId !== initialOrder.id) {
         throw new CrudHttpError(400, { error: 'sales.shipments.invalid_order' })
       }
       // Guard the parent order's aggregate version (Gap B): updating a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
+      await enforceSalesDocumentOptimisticLock(ctx, initialOrder, SALES_RESOURCE_KIND_ORDER)
+      const scope = { tenantId: initialShipment.tenantId, organizationId: initialShipment.organizationId }
+      const locked = await lockOrderBeforeLines(tx, initialOrder)
+      if (!locked) {
+        throw notFound('sales.shipments.not_found')
+      }
+      const shipmentEntity = await findOneWithDecryption(
+        tx,
+        SalesShipment,
+        { id: input.id, deletedAt: null, ...scope },
+        { populate: ['order'], refresh: true },
+        scope,
+      )
+      if (!shipmentEntity || !shipmentEntity.order) {
+        throw notFound('sales.shipments.not_found')
+      }
+      const order = shipmentEntity.order as SalesOrder
+      if (order.deletedAt) {
+        throw notFound('sales.shipments.not_found')
+      }
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
 
       // Check if order is financially closed - prevent modifications to shipments
@@ -1009,7 +1135,6 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
       if (isFullyPaid) {
         throw new CrudHttpError(422, { error: translate('sales.shipments.payment_completed', 'Cannot modify shipment: order payment is completed') })
       }
-      const scope = { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId }
       // Resolve the status label BEFORE mutating shipment scalars so this
       // dictionary read does not interleave with (and drop) the pending
       // shipment changeset under MikroORM v7 (SPEC-018 / #2453 class).
@@ -1029,6 +1154,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
             items: input.items,
             excludeShipmentId: shipmentEntity.id,
             lockOrderLines: true,
+            orderLocked: true,
             checkCapacity: nextShipmentIsActive,
           })
         : null
@@ -1083,6 +1209,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
             items: reactivationItems,
             excludeShipmentId: shipmentEntity.id,
             lockOrderLines: true,
+            orderLocked: true,
           })
         }
       }
@@ -1230,7 +1357,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
           : await findWithDecryption(tx, SalesShipmentItem, { shipment: shipmentEntity }, {}, { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId })
       await refreshShipmentItemsSnapshot(tx, shipmentEntity, { items: itemsForSnapshot, lineMap })
       await tx.flush()
-      await recomputeFulfilledQuantities(tx, order)
+      await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
       await tx.flush()
       return shipmentEntity
     })
@@ -1282,14 +1409,7 @@ const updateShipmentCommand: CommandHandler<ShipmentUpdateInput, { shipmentId: s
     if (!before) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
-      await assertShipmentItemsStillShippable(tx, before)
-      await restoreShipmentSnapshot(tx, before)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: before.orderId }, {}, { tenantId: before.tenantId, organizationId: before.organizationId })
-      await tx.flush()
-      if (order) {
-        await recomputeFulfilledQuantities(tx, order)
-        await tx.flush()
-      }
+      await restoreShipmentWithGuards(tx, ctx, before)
     })
   },
 }
@@ -1299,14 +1419,20 @@ const deleteShipmentCommand: CommandHandler<
   { shipmentId: string }
 > = {
   id: 'sales.shipments.delete',
+  replayAuthorization: { features: ['sales.shipments.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = shipmentUpdateSchema.parse(rawInput ?? {})
     if (!parsed.id) return {}
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadShipmentSnapshot(em, parsed.id)
     if (snapshot) {
+      const { translate } = await resolveTranslations()
       try {
-        ensureTenantScope(ctx, snapshot.tenantId)
+        ensureTenantScope(
+          ctx,
+          snapshot.tenantId,
+          translate('sales.shipments.not_found', 'Shipment not found'),
+        )
       } catch (error) {
         logShipmentDeleteScopeRejection(ctx, 'Tenant mismatch while preparing shipment delete', {
           shipmentId: snapshot.id,
@@ -1358,37 +1484,59 @@ const deleteShipmentCommand: CommandHandler<
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
     const { shipment, shipmentItems } = await em.transactional(async (tx) => {
-      const shipmentEntity = await findOneWithDecryption(
+      const initialShipment = await findOneWithDecryption(
         tx,
         SalesShipment,
-        { id: payload.id },
+        { id: payload.id, deletedAt: null },
         { populate: ['order'] },
         { tenantId: payload.tenantId, organizationId: payload.organizationId },
       )
-      if (!shipmentEntity || !shipmentEntity.order) {
+      if (!initialShipment || !initialShipment.order) {
         throw notFound(translate('sales.shipments.not_found', 'Shipment not found'))
       }
       try {
-        ensureSameScope(shipmentEntity, payload.organizationId, payload.tenantId)
+        ensureSameScope(initialShipment, payload.organizationId, payload.tenantId)
       } catch (error) {
         logShipmentDeleteScopeRejection(ctx, 'Shipment scope mismatch against payload', {
           shipmentId: payload.id,
-          shipmentOrganizationId: shipmentEntity.organizationId,
-          shipmentTenantId: shipmentEntity.tenantId,
+          shipmentOrganizationId: initialShipment.organizationId,
+          shipmentTenantId: initialShipment.tenantId,
           payloadOrganizationId: payload.organizationId,
           payloadTenantId: payload.tenantId,
         })
         throw error
       }
-      const order = shipmentEntity.order as SalesOrder
-      if (order.id !== payload.orderId) {
+      const initialOrder = initialShipment.order as SalesOrder
+      if (initialOrder.id !== payload.orderId) {
         throw new CrudHttpError(400, { error: translate('sales.shipments.invalid_order', 'Shipment does not belong to this order') })
       }
       // Guard the parent order's aggregate version (Gap B): deleting a shipment
       // recalculates the order's fulfilled quantities, so a stale parent must 409
       // before we touch it.
+      await enforceSalesDocumentOptimisticLock(ctx, initialOrder, SALES_RESOURCE_KIND_ORDER)
+      const scope = { tenantId: initialShipment.tenantId, organizationId: initialShipment.organizationId }
+      // Acquire the parent order lock BEFORE deleting shipment items/header so all
+      // shipment writers follow the same sales_orders -> sales_order_lines -> sales_shipments
+      // lock order and cannot AB-BA deadlock with concurrent updates.
+      const locked = await lockOrderBeforeLines(tx, initialOrder)
+      if (!locked) {
+        throw notFound(translate('sales.shipments.not_found', 'Shipment not found'))
+      }
+      const shipmentEntity = await findOneWithDecryption(
+        tx,
+        SalesShipment,
+        { id: payload.id, deletedAt: null, ...scope },
+        { populate: ['order'], refresh: true },
+        scope,
+      )
+      if (!shipmentEntity || !shipmentEntity.order) {
+        throw notFound(translate('sales.shipments.not_found', 'Shipment not found'))
+      }
+      const order = shipmentEntity.order as SalesOrder
+      if (order.deletedAt) {
+        throw notFound(translate('sales.shipments.not_found', 'Shipment not found'))
+      }
       await enforceSalesDocumentOptimisticLock(ctx, order, SALES_RESOURCE_KIND_ORDER)
-      const scope = { tenantId: shipmentEntity.tenantId, organizationId: shipmentEntity.organizationId }
       const items = await findWithDecryption(tx, SalesShipmentItem, { shipment: shipmentEntity }, {}, scope)
       await purgeRecordCustomFieldValues(
         tx,
@@ -1399,7 +1547,7 @@ const deleteShipmentCommand: CommandHandler<
       items.forEach((item) => tx.remove(item))
       tx.remove(shipmentEntity)
       await tx.flush()
-      await recomputeFulfilledQuantities(tx, order)
+      await recomputeFulfilledQuantities(tx, order, { orderLocked: true })
       await tx.flush()
       return { shipment: shipmentEntity, shipmentItems: items }
     })
@@ -1442,14 +1590,7 @@ const deleteShipmentCommand: CommandHandler<
     if (!snapshot) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
     await em.transactional(async (tx) => {
-      await assertShipmentItemsStillShippable(tx, snapshot)
-      await restoreShipmentSnapshot(tx, snapshot)
-      const order = await findOneWithDecryption(tx, SalesOrder, { id: snapshot.orderId }, {}, { tenantId: snapshot.tenantId, organizationId: snapshot.organizationId })
-      await tx.flush()
-      if (order) {
-        await recomputeFulfilledQuantities(tx, order)
-        await tx.flush()
-      }
+      await restoreShipmentWithGuards(tx, ctx, snapshot)
     })
   },
   buildLog: async ({ snapshots }) => {

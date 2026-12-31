@@ -2,16 +2,27 @@ import { createLogger } from '../logger'
 
 const logger = createLogger('shared').child({ component: 'encryption' })
 
-// Registration pattern for entity fields (for Turbopack compatibility)
+// Registration pattern for entity fields (for Turbopack compatibility).
+// Use globalThis so registrations survive multi-chunk module duplication across
+// API and RSC bundles, matching `entityIds.ts` and `../di/container.ts`.
 export type EntityFieldsRegistry = Record<string, Record<string, string>>
 
-let _entityFieldsRegistry: EntityFieldsRegistry | null = null
+const GLOBAL_ENTITY_FIELDS_KEY = '__openMercatoEntityFieldsRegistry__'
+
+type EntityFieldsGlobalScope = typeof globalThis & {
+  [GLOBAL_ENTITY_FIELDS_KEY]?: EntityFieldsRegistry | null
+}
+
+function entityFieldsGlobals(): EntityFieldsGlobalScope {
+  return globalThis as EntityFieldsGlobalScope
+}
 
 export function registerEntityFields(registry: EntityFieldsRegistry) {
-  if (_entityFieldsRegistry !== null && process.env.NODE_ENV === 'development') {
+  const globals = entityFieldsGlobals()
+  if ((globals[GLOBAL_ENTITY_FIELDS_KEY] ?? null) !== null && process.env.NODE_ENV === 'development') {
     logger.debug('Entity fields re-registered (this may occur during HMR)')
   }
-  _entityFieldsRegistry = registry
+  globals[GLOBAL_ENTITY_FIELDS_KEY] = registry
 }
 
 /**
@@ -22,13 +33,14 @@ export function registerEntityFields(registry: EntityFieldsRegistry) {
  *                               Default: true
  */
 export function getEntityFieldsRegistry(throwIfNotRegistered = true): EntityFieldsRegistry {
-  if (!_entityFieldsRegistry) {
+  const registry = entityFieldsGlobals()[GLOBAL_ENTITY_FIELDS_KEY] ?? null
+  if (!registry) {
     if (throwIfNotRegistered) {
       throw new Error('[Bootstrap] Entity fields not registered. Call registerEntityFields() at bootstrap.')
     }
     return {} as EntityFieldsRegistry
   }
-  return _entityFieldsRegistry
+  return registry
 }
 
 /**

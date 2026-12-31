@@ -13,6 +13,7 @@ import type { PushOptions } from '@open-mercato/core/modules/communication_chann
 import type { UserDevice } from '@open-mercato/core/modules/devices/data/entities'
 import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { PushNotificationDelivery } from '../data/entities'
 import { emitPushNotificationsEvent } from '../events'
 import { resolveStuckThresholdMs } from './reclaim-window'
@@ -269,14 +270,22 @@ export async function softDeleteUnregisteredDevice(
     tenantId: string
     userId: string
     organizationId: string | null
-    expectedPushToken?: { hash: string; updatedAt: Date | null }
+    expectedPushToken?: { hash: string; updatedAt: Date | null; provider?: string }
   },
   container: CommandRuntimeContext['container'] | undefined = undefined,
 ): Promise<void> {
+  await tryDeactivateUnregisteredDevice(resolve, input, container)
+}
+
+export async function tryDeactivateUnregisteredDevice(
+  resolve: Resolve,
+  input: Parameters<typeof softDeleteUnregisteredDevice>[1],
+  container?: CommandRuntimeContext['container'],
+): Promise<'deactivated' | 'unchanged' | 'failed'> {
   try {
     const effectiveContainer = container ?? createLegacyResolveContainer(resolve)
     const commandBus = effectiveContainer.resolve<CommandBus>('commandBus')
-    await commandBus.execute('devices.user_devices.deactivate', {
+    const response = await commandBus.execute<typeof input, { deactivated?: boolean }>('devices.user_devices.deactivate', {
       input,
       ctx: {
         container: effectiveContainer,
@@ -288,11 +297,14 @@ export async function softDeleteUnregisteredDevice(
         systemActor: true,
       } as never,
     })
+    return response?.result?.deactivated === true ? 'deactivated' : 'unchanged'
   } catch (error) {
+    getTelemetryRuntime()?.reportError(error, { module: 'push_notifications', code: 'push_notifications.device_deactivation_failed' })
     logger.error('Failed to deactivate unregistered device', {
       userDeviceId: input.id,
       error: error instanceof Error ? error.message : String(error),
     })
+    return 'failed'
   }
 }
 
@@ -373,10 +385,10 @@ export async function processPushDeliveryJob(
     undefined,
     { tenantId: job.tenantId, organizationId: job.organizationId ?? null },
   )
-  if (!device || !device.pushToken) {
+  if (!device?.pushToken || device.pushProvider !== delivery.provider) {
     const held = await applyFencedTransition(em, lease, {
       status: 'skipped',
-      lastError: 'device_unavailable',
+      lastError: device?.pushToken ? 'device_provider_changed' : 'device_unavailable',
       nextRetryAt: null,
     })
     return { status: held ? 'skipped' : delivery.status, deliveryId: delivery.id }
@@ -496,12 +508,14 @@ export async function processPushDeliveryJob(
         lastError: DEVICE_UNREGISTERED,
         providerResponse: result.metadata ?? null,
       })
+      if (outcome?.status !== 'failed') return outcome
       await softDeleteUnregisteredDevice(resolve, {
         id: device.id,
         tenantId: device.tenantId,
         userId: device.userId,
         organizationId: device.organizationId ?? null,
         expectedPushToken: {
+          provider: delivery.provider,
           hash: createHash('sha256').update(sentToken ?? '').digest('hex'),
           updatedAt: sentTokenUpdatedAt,
         },

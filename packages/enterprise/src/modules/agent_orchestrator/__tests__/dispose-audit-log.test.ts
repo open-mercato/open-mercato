@@ -127,6 +127,7 @@ function seed(
     agentId: AGENT_ID,
     workflowInstanceId: null,
     stepId: null,
+    source: 'runtime',
     disposition: 'pending',
     dispositionByUserId: null,
     dispositionRule: null,

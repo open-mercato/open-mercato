@@ -21,6 +21,8 @@ import {
 } from '../../lib/routeHelpers'
 
 import { readNotificationDeliverySettings, saveVersionedNotificationDeliverySettings } from '../../lib/deliverySettings'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 
 export const metadata = {
   GET: { requireAuth: true, requireFeatures: ['notifications.manage'] },
@@ -80,6 +82,12 @@ export async function POST(req: Request) {
 
   const container = await createRequestContainer()
   try {
+    await requireTenantWideWriteAccess({
+      container,
+      userId: auth.sub,
+      tenantId,
+      features: ['notifications.manage'],
+    })
     const instanceConfig = await resolveNotificationDeliveryConfig(container)
     if (!isAllowedNotificationAppUrl(parsed.data.appUrl, instanceConfig)) {
       return NextResponse.json(
@@ -105,6 +113,7 @@ export async function POST(req: Request) {
     if (!guarded.ok) return guarded.response
     return NextResponse.json({ ok: true, ...guarded.result })
   } catch (error) {
+    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
     const conflict = notificationCrudErrorResponse(error)
     if (conflict) return conflict
     return await toRouteErrorResponse(error, {

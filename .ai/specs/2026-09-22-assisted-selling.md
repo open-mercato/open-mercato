@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| **Status** | Specification (rev 6.8 — slice AS2b implemented 2026-12-22; rev 6.7 — slice AS6 implemented 2026-12-19; rev 6.6 — slice AS2a implemented 2026-12-18; rev 6.5 — one visibility event per proposal call 2026-11-23; rev 6.4 — one server-owned buyer context for proposal visibility and pricing 2026-11-21; rev 6.3 — Release 5 spec revision with the 2026-11-19 re-landing audit remediated; spec-only, not built on `main`; reference implementation closed PR #8268) |
+| **Status** | Specification (rev 6.9 — slice AS5 implemented 2026-12-23; rev 6.8 — slice AS2b implemented 2026-12-22; rev 6.7 — slice AS6 implemented 2026-12-19; rev 6.6 — slice AS2a implemented 2026-12-18; rev 6.5 — one visibility event per proposal call 2026-11-23; rev 6.4 — one server-owned buyer context for proposal visibility and pricing 2026-11-21; rev 6.3 — Release 5 spec revision with the 2026-11-19 re-landing audit remediated; spec-only, not built on `main`; reference implementation closed PR #8268) |
 | **Created** | 2026-09-22 |
 | **Suite** | [Ecommerce Suite Roadmap](./2026-08-14-ecommerce-suite-roadmap.md) — spec 13, **suite** Phase 4 |
 | **Release 5 scope** | Phase 1 (`mode` `rep \| off`, no AI entities), Phase 2 items 1, 2 (server side), 3 (full console) and 5, Phase 4 — §11 "Release 5" block (D-R5-11, D-R5-15, D-R5-16). Out: Phase 2 item 4, Phase 3, Phase 5 |
@@ -605,9 +605,9 @@ Authoring requires **both** features by design: `assisted_selling.proposals.auth
 
 Public, **cart-token bound**, rate limited per IP and per token. No ACL feature: the token holder is the buyer acting in their own conversation, and a guest has no ACL identity.
 
-**Scope comes from the host (rev 6.3).** Tenant, organization and store are derived from the request host through `ecommerce`'s `storeContextService.resolve(request)`, never from the body, the query or the token. The token is then resolved with `cartService.resolveBasketByToken({ token, tenantId, organizationId, storeId })`, and the basket's tenant, organization and `store_id` must equal the host-derived ones. A mismatch, an unknown host, or an absent `ecommerce` answers `404` with the unknown-cart body. A basket with no `store_id` answers `409 assisted_selling_unavailable`.
+**Scope comes from the host (rev 6.3).** Tenant, organization and store are derived from the request host through `ecommerce`'s `storeContextService.resolve(request)`, never from the body, the query or the token. The token is then resolved with `cartService.resolveBasketByToken({ token, tenantId, organizationId, storeId })`, and the basket's tenant, organization and `store_id` must equal the host-derived ones. A mismatch, an unknown host, or an absent `ecommerce` answers `404` with the unknown-cart body. A basket with no `store_id` never matches the host's store, so it answers the same `404` (rev 6.9).
 
-**Rate limits (rev 6.3, I8, D-R5-AS3).** Each route keeps **two buckets**, one keyed on the client IP and one keyed on `sha256(token)`, and a request must pass both. The client IP comes from the platform's `getClientIp` with the limiter's `trustProxyDepth`. When it cannot be resolved (#9398), the per-IP bucket is skipped and the per-token bucket alone applies; the module reports the misconfiguration once through `reportError`. **The limiter fails closed on all four routes:** when no `rateLimiterService` is registered, or the limiter errors, `GET /thread`, `POST /thread`, `POST /thread/messages` and `GET /thread/events` answer `503 rate_limiter_unavailable`. This matches the owner's fail-closed decision for the checkout pay-link routes: a deployment without a limiter cannot serve conversations at all, rather than serve them unthrottled.
+**Rate limits (rev 6.3, I8, D-R5-AS3).** Each route keeps **two buckets**, one keyed on the client IP and one keyed on `sha256(token)`, and a request must pass both. The client IP comes from the platform's `getClientIp` with the limiter's `trustProxyDepth`. When it cannot be resolved (#9398), the per-IP bucket is skipped and the per-token bucket alone applies; the module reports the misconfiguration once through `reportError`. Once per process: in production as an error with telemetry, otherwise as a warning. With `RATE_LIMIT_TRUST_PROXY_DEPTH` unset (the platform default, `0`), the client IP is never read and only the per-token buckets apply. A request without a token passes the per-IP bucket only, then answers `404` (rev 6.9, RL-10). **The limiter fails closed on all four routes:** when no `rateLimiterService` is registered, or the limiter errors, `GET /thread`, `POST /thread`, `POST /thread/messages` and `GET /thread/events` answer `503 rate_limiter_unavailable`. This matches the owner's fail-closed decision for the checkout pay-link routes: a deployment without a limiter cannot serve conversations at all, rather than serve them unthrottled.
 
 **Credential (rev 6, S8).** The token is the `X-Cart-Token` header and nothing else (`CART_TOKEN_HEADER`, `cart` §8.3, D-R4-6) — never a cookie and never a path segment. The platform reads no cookie for it; an integrator's storefront forwards the header. A request without the header, or with a token that resolves to no `kind = 'basket'` cart in the request's tenant, answers `404` with the unknown-resource body.
 
@@ -617,8 +617,8 @@ Paths below are relative to `/api/assisted_selling/storefront`.
 
 | Method | Path | Limit (per IP and per token) | Purpose |
 |---|---|---|---|
-| GET | `/thread` | 120/min | The open thread for this basket with participants, messages (`text`) and proposal ids; `404` when none exists |
-| POST | `/thread` | 10/min | Buyer opens a conversation: `201 { ok: true, result: { threadId, status, alreadyOpen: false } }`. When the basket already has an open thread, `200` with the same body and `alreadyOpen: true`, creating nothing. Refused with `409 assisted_selling_unavailable` when the live `mode` is `off` or the basket has no store |
+| GET | `/thread` | 120/min | The open thread for this basket: `thread`, `participants` (each with `displayName`, nullable, and `displayLabel`, never empty, §5.2; no actor ids), the newest 100 `messages` (`text`, oldest first) with `messagesTruncated` when older ones exist, and `proposalIds`; `404` when none exists (rev 6.9) |
+| POST | `/thread` | 10/min | Buyer opens a conversation: `201 { ok: true, result: { threadId, status, alreadyOpen: false } }`. When the basket already has an open thread, `200` with the same body and `alreadyOpen: true`, creating nothing. Refused with `409 assisted_selling_unavailable` when the live `mode` is `off`, and with `409 cart_not_active` when the basket is not `active` (rev 6.9) |
 | POST | `/thread/messages` | 30/min | Posts a buyer message (`bodyFormat: 'text'` only, S24); `404` when the basket has no open thread |
 | GET | `/thread/events?since=` | 240/min | Change signal, contract below. `304` when current |
 
@@ -632,11 +632,11 @@ Proposal read, preview, accept and reject are **not here** — they are `GET /ap
 { cursor: string; changed: boolean; threadUpdatedAt: string; proposalIds: string[] }
 ```
 
-- `cursor` is opaque to the client. It encodes the thread's `updated_at`, which every message, participant change and proposal status change on the thread advances.
-- **One clock (rev 6.3, I15).** The thread's `updated_at` and every proposal's `updated_at` are stamped by the database (`now()` in the writing statement), never by the application clock, so clock skew between instances cannot drop a proposal from `proposalIds`.
-- Every `200` carries `changed: true`; "unchanged" is always a `304`. The field stays in the shape so the Phase 5 stream can carry the same payload. `proposalIds` lists the thread's proposals whose `updated_at` is later than `since` (all of the thread's proposals when `since` is absent). After publication a proposal row changes only on a status transition or a successor link, so this is the set the client must re-read through `GET /api/cart/proposals`.
+- `cursor` is opaque to the client. It encodes the thread's `updated_at`, which every message, participant change and proposal status change on the thread advances. It is versioned (`v1`). A reassignment advances it too, because `assign` is optimistic-locked on the same column, so a `200` can follow a change the buyer cannot see. The client's re-read is then a no-op (rev 6.9).
+- **Clock skew (rev 6.9, D-AS5-2).** Writers stamp `updated_at` with the application clock. `proposalIds` therefore lists the proposals updated after `since` minus 120 seconds, so skew between instances cannot drop one. A proposal the client already re-read may be listed again.
+- Every `200` carries `changed: true`; "unchanged" is always a `304`. The field stays in the shape so the Phase 5 stream can carry the same payload. `proposalIds` lists the thread's proposals whose `updated_at` is later than `since` minus the skew window above (all of the thread's proposals when `since` is absent). After publication a proposal row changes only on a status transition or a successor link, so this is the set the client must re-read through `GET /api/cart/proposals`.
 - A `since` that is not a cursor this route issued answers `400`.
-- The response carries `ETag: "<cursor>"` and `Cache-Control: private, no-cache`. A request whose `If-None-Match` or `since` names the current cursor answers **`304`** with no body, before any message or proposal read — the cheap path is one indexed thread read.
+- The response carries `ETag: "<cursor>"` and `Cache-Control: private, no-cache`. A request whose `If-None-Match` or `since` names the current cursor answers **`304`** with no body, before any message or proposal read — the cheap path is one indexed thread read. `If-None-Match` uses weak comparison (RFC 9110): `W/"<cursor>"` and a list containing the cursor match.
 - No message body, line, price, participant name or proposal content ever appears in it, asserted against the response shape (§10).
 - With no open thread it answers `404`, like `GET /thread`, so a client that has no thread polls nothing.
 
@@ -826,10 +826,10 @@ Admin-facing namespace only. There is deliberately **no** `portal.*` feature: th
 | `401` | — | Staff routes without a principal; `POST /threads/:id/proposals` presented with only a cart token (R9) |
 | `403` | — | Missing feature (wildcard-aware) |
 | `404` | unknown-resource body | Record outside the caller's tenant or organizations; staff `POST /threads` with a proposal cart's id; settings for a store outside the caller's organizations; buyer route with no/unknown `X-Cart-Token`, a host-derived scope that does not match the basket, or `ecommerce` absent; **identified basket without the matching customer session (D-R5-13, D-R5-21)**; no open thread for the basket |
-| `409` | `assisted_selling_unavailable` | Live `mode` refuses the actor: opening, joining, authoring, re-authoring; buyer `POST /thread` under `off` or on a basket with no store |
+| `409` | `assisted_selling_unavailable` | Live `mode` refuses the actor: opening, joining, authoring, re-authoring; buyer `POST /thread` under `off` |
 | `409` | `thread_already_open` | Staff `POST /threads` on a basket with an open thread (body carries its id) |
 | `409` | `thread_closed` | Message, join, authoring or re-author on a `closed` thread (the §8.1 merge path excepted) |
-| `409` | `cart_not_active` | Staff `POST /threads` on a basket that is not `active` (raised by this module from the cart read's status) |
+| `409` | `cart_not_active` | Staff `POST /threads` on a basket that is not `active` (raised by this module from the cart read's status); buyer `POST /thread` on a basket that is not `active` |
 | `409` | `proposal_not_live` | Withdraw of a proposal that is not `published` |
 | `409` | `proposal_already_resolved` | Withdraw or re-author whose `cart.proposal.reject` finds the proposal cart already accepted or expired (§6.4); body carries the cart status |
 | `409` | `proposal_already_accepted` | Re-author of an `accepted` proposal (D-R5-25) |
@@ -1019,7 +1019,7 @@ Shipping in the same change, per `.ai/qa/AGENTS.md`. Self-contained: fixtures cr
 | Route | Release 5 cases beyond the common set |
 |---|---|
 | `GET /thread` | `404` with no thread; with a staff-opened thread shows the thread, the rep participant and the opening message (S6) |
-| `POST /thread` | Opens with `201` and `alreadyOpen: false`; `409 assisted_selling_unavailable` under `off` and for a basket with no store; with an open thread returns it `200` with `alreadyOpen: true` and creates nothing; two concurrent opens by one guest → one thread and one guest participant (D-R5-AS6) |
+| `POST /thread` | Opens with `201` and `alreadyOpen: false`; `409 assisted_selling_unavailable` under `off`; `409 cart_not_active` for a basket that is not `active`; a basket with no store answers `404`; with an open thread returns it `200` with `alreadyOpen: true` and creates nothing; two concurrent opens by one guest → one thread and one guest participant (D-R5-AS6) |
 | `POST /thread/messages` | `text` only; `404` without an open thread; works on an open thread after the store moved to `off` (§8.4) |
 | `GET /thread/events` | **ETag/304 (S25):** first call `200` with `ETag`; same `If-None-Match` → `304` with no body; `since` = current cursor → `304`; after a staff message → `200`, `changed: true`; every `200` carries `changed: true`; after a proposal is published, accepted or withdrawn → its id in `proposalIds`; an unparseable `since` → `400`; response shape has no body, line, price or name; `404` without a thread |
 
@@ -1208,7 +1208,7 @@ The buyer half stays API-level because Release 5 has no storefront (S16). The co
 
 Implementation order inside the release (cross-spec wave plan): Phase 1 with Phase 2 items 1, 2 and 5 in wave 4, after the cart seam; Phase 2 item 3 and Phase 4 in wave 5, after checkout B.4.
 
-**Re-land steps (rev 6.3).** Release 5 lands as one PR per step, in this order. Each step's PR carries its own integration tests from §10 and must pass its gate before the next step starts.
+**Re-land steps (rev 6.3).** Release 5 lands as one PR per step, in this order. AS5 follows AS2b directly, before AS3 and AS4 (RL-71, 2026-12-22). Each step's PR carries its own integration tests from §10 and must pass its gate before the next step starts.
 
 | Step | Scope | Gate |
 |---|---|---|
@@ -1218,7 +1218,7 @@ Implementation order inside the release (cross-spec wave plan): Phase 1 with Pha
 | **AS2b** — staff thread actions | `GET /threads/:id`; join (sets `assigned_actor_id` on the first rep join, §5.1, RL-49), leave, assign, messages (§6.1 rules: closed thread read-only, implicit join, race-safe participants), the live-mode check on joining; proofs of the concurrent cases as Playwright specs (RL-45) | §10.1 rows for these routes; TC-ASSIST-006 (the routes) and TC-ASSIST-007 (concurrent first joins, first posts, assigns) |
 | **AS3** — proposal authoring | Phase 1 items 4–5: authoring (§6.3 with compensation), withdraw and re-author (§6.4 reject-first and the saga), the counter rule (D-R5-AS2) | §10.2; the §10.1 proposal rows; the reject-first and two-connection counter cases of §10.3 |
 | **AS4** — lifecycle subscribers | Phase 1 items 6–7: the terminal-state subscriber (§6.6), the merge/adopt subscribers with re-author through the command bus, the supersede fallback, the collision policy and the system messages (§5.1, §8.1) | §10.3 terminal states; §10.4 lifecycle, including the audit-entry and trusted-scope cases |
-| **AS5** — buyer routes, `/thread/events` | Phase 2 items 1–2: the four buyer routes with host-derived scope, the identified binding, two rate-limit buckets and the fail-closed `503` (§6.2) | §10.1 buyer rows; the Phase 1 gate below, end to end |
+| **AS5** — buyer routes, `/thread/events` | Phase 2 items 1–2: the four buyer routes with host-derived scope, the identified binding, two rate-limit buckets and the fail-closed `503` (§6.2) | §10.1 buyer rows, with proposal fixture rows for `proposalIds` until AS3; TC-ASSIST-008 (the routes) and TC-ASSIST-009 (concurrent buyer opens and first posts). The Phase 1 gate runs end to end once AS3, AS4 and CA9b land |
 | **AS7** — rep console and settings page | Phase 2 item 3: inbox, thread page, composer, builder (§7, §7.1, §7.2) and the settings page (D-R5-AS4) | §10.5 including the settings-page path; the Phase 2 gate below |
 | **AS8** — attribution | Phase 4: the attribution entity, its indexes (D-R5-AS6), the split rule, the degraded path and the report (§5.5, §6.7) | §10.4 attribution cases; the Phase 4 gate below |
 
@@ -1304,7 +1304,7 @@ Surfaces it consumes or helps freeze elsewhere:
 - **Event ids (B3).** No id is removed. `assisted_selling.proposal.reopened` never shipped.
 - **Upgrade path for existing tenants.** `yarn mercato auth sync-role-acls` (grants, S20), the encryption backfill migration (§5.7), and the `assisted_selling.register-schedules` upgrade action (§5.10), each in an `upgrade-notes/unreleased/` fragment.
 
-**Rules for porting the reference implementation (PR #8268).** Where the reference differs from this spec, the spec wins. In particular: subscribers take scope from the trusted context (§5.1); per-record feature checks pass the record's organization (§6.1); the settings save uses `withAtomicFlush` and the store's organization (§5.6); every author-initiated ending rejects the cart first (§6.4); re-author on merge runs through the command bus and keeps its audit metadata (§8.1); staff erasure reads `payload.id` and basket purge erases every thread (§5.10); schedule registration never throws (§5.10); rate limits use two buckets (§6.2); `/thread/events` uses the database clock (§6.2); messages refuse a closed thread and join through the join path (§6.1); proposals in `GET /threads/:id` carry `updatedAt` (§6.1); no participant label literal is stored (§5.2); the merge subscriber imports no `auth` entity or type (§6.0); no `any` survives in route code; the console items of §7 are met.
+**Rules for porting the reference implementation (PR #8268).** Where the reference differs from this spec, the spec wins. In particular: subscribers take scope from the trusted context (§5.1); per-record feature checks pass the record's organization (§6.1); the settings save uses `withAtomicFlush` and the store's organization (§5.6); every author-initiated ending rejects the cart first (§6.4); re-author on merge runs through the command bus and keeps its audit metadata (§8.1); staff erasure reads `payload.id` and basket purge erases every thread (§5.10); schedule registration never throws (§5.10); rate limits use two buckets (§6.2); `/thread/events` allows 120 s of clock skew when it lists `proposalIds` (§6.2, rev 6.9); messages refuse a closed thread and join through the join path (§6.1); proposals in `GET /threads/:id` carry `updatedAt` (§6.1); no participant label literal is stored (§5.2); the merge subscriber imports no `auth` entity or type (§6.0); no `any` survives in route code; the console items of §7 are met.
 
 ---
 
@@ -1333,6 +1333,15 @@ Surfaces it consumes or helps freeze elsewhere:
 ---
 
 ## 13) Changelog
+
+### 2026-12-23 (rev 6.9 — slice AS5 implemented)
+
+Records how slice AS5 (#14190) implements the buyer routes of §6.2.
+
+- **Routes.** `GET` and `POST /storefront/thread`, `POST /thread/messages`, `GET /thread/events`, all bound to `X-Cart-Token` with host-derived scope and the D-R5-21 binding.
+- **Rate limits.** Two buckets per route, all four routes fail closed. An unknown client IP leaves the per-token bucket in force and is reported once (RL-10, #9398).
+- **Rules.** A storeless basket answers `404`, and a non-active basket refuses `POST /thread`. Buyer writes lock the thread row. Participant labels come from §5.2. The thread read returns the newest 100 messages (D-AS5-1). The cursor is opaque and versioned, `If-None-Match` matches weakly, and `proposalIds` allows 120 s of clock skew (D-AS5-2). A reassignment advances the cursor.
+- `customer_accounts` becomes an optional dependency. Proofs: unit suites; TC-ASSIST-008, TC-ASSIST-009. Upgrade note `2026-12-23-assisted-selling-buyer-thread-routes.md`.
 
 ### 2026-12-22 (rev 6.8 — slice AS2b implemented)
 

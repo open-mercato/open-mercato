@@ -27,6 +27,9 @@ const mockContainer = {
         afterMutationSuccess: mockAfterMutationSuccess,
       }
     }
+    if (token === 'rbacService') {
+      return { resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }) }
+    }
     return null
   }),
 }

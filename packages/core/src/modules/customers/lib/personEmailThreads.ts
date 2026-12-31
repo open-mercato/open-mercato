@@ -40,6 +40,7 @@ export type PersonEmailMessage = {
    * read someone else's outbound mail, direction alone is not the author either.
    */
   authoredByViewer: boolean
+  delivery?: { userChannelId: string; retryScheduled: boolean; deliveryFailureId: string | null }
   /** Display label of the sending colleague; null for the viewer's own mail and for inbound. */
   authorName: string | null
   to: string[]
@@ -144,6 +145,7 @@ export type EmailThreadMessageEntry = {
 
 export type BuildThreadMessageDtosOptions = {
   messageById: ReadonlyMap<string, JsonRecord>
+  personId?: string
   linkContextById: ReadonlyMap<string, EmailThreadLinkContext>
   viewerUserId: string | null
   authorNames: ReadonlyMap<string, string>
@@ -180,6 +182,13 @@ export function buildThreadMessageDtos(
     const meta = (link.channelMetadata ?? null) as JsonRecord | null
     const messageId = typeof link.messageId === 'string' ? (link.messageId as string) : null
     const message = messageId ? opts.messageById.get(messageId) ?? null : null
+    const retryScheduled = link.deliveryStatus === 'pending'
+    const deliveryFailureId = typeof meta?.deliveryFailureId === 'string' ? meta.deliveryFailureId : null
+    const delivery = authoredByViewer && opts.personId && meta?.crmPersonId === opts.personId &&
+      message?.senderUserId === opts.viewerUserId && typeof message?.sourceEntityId === 'string' &&
+      (retryScheduled || deliveryFailureId)
+      ? { userChannelId: message.sourceEntityId, retryScheduled, deliveryFailureId }
+      : null
 
     // Outbound addresses live in channelMetadata; inbound in channelPayload.
     // Prefer the direction-appropriate source, fall back to the other.
@@ -220,6 +229,7 @@ export function buildThreadMessageDtos(
       fromName: fromList[0]?.name ?? null,
       fromEmail: fromList[0]?.email ?? null,
       authoredByViewer,
+      ...(delivery ? { delivery } : {}),
       authorName: authoredByViewer ? null : authorUserId ? opts.authorNames.get(authorUserId) ?? null : null,
       to: toList.map((a) => a.email),
       cc: ccList.map((a) => a.email),
@@ -373,6 +383,7 @@ export async function buildPersonEmailThreads(
 
   const entries = buildThreadMessageDtos(links, {
     messageById,
+    personId,
     linkContextById: linkIdByInteraction,
     viewerUserId,
     authorNames,

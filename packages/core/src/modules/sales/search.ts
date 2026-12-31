@@ -198,6 +198,67 @@ const SALES_CHANNELS_URL = '/backend/sales/channels'
 const SALES_ORDERS_URL = '/backend/sales/orders'
 const SALES_QUOTES_URL = '/backend/sales/quotes'
 
+const SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS: readonly string[] = [
+  'customer.displayName',
+  'customer.companyName',
+  'customer.legalName',
+  'customer.name',
+  'customer.firstName',
+  'customer.lastName',
+  'customer.primaryEmail',
+  'customer.email',
+  'customer.primaryPhone',
+  'customer.phone',
+  'customer.taxId',
+  'customer.vatId',
+  'customer.personProfile.firstName',
+  'customer.personProfile.lastName',
+  'customer.personProfile.preferredName',
+  'customer.companyProfile.legalName',
+  'customer.companyProfile.brandName',
+  'contact.displayName',
+  'contact.name',
+  'contact.firstName',
+  'contact.lastName',
+  'contact.preferredName',
+  'contact.primaryEmail',
+  'contact.email',
+  'contact.primaryPhone',
+  'contact.phone',
+  'displayName',
+  'display_name',
+  'companyName',
+  'company_name',
+  'legalName',
+  'legal_name',
+  'name',
+  'firstName',
+  'first_name',
+  'lastName',
+  'last_name',
+  'primaryEmail',
+  'primary_email',
+  'email',
+  'primaryPhone',
+  'primary_phone',
+  'phone',
+  'taxId',
+  'tax_id',
+  'vatId',
+  'vat_id',
+]
+
+const SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS: string[] = [
+  'totals_snapshot',
+  'shipping_method_snapshot',
+  'payment_method_snapshot',
+  'delivery_window_snapshot',
+  'billing_address_snapshot',
+  'shipping_address_snapshot',
+  'address_custom_values',
+  'metadata',
+]
+
 function normalizeText(value: unknown): string | null {
   if (value === null || value === undefined) return null
   if (typeof value === 'string') {
@@ -626,7 +687,18 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         literalSearchFields: ['order_number'],
-        excluded: ['address_custom_values', 'addressCustomValues'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
+        tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
+        jsonTokenPaths: {
+          customer_snapshot: SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS,
+        },
         enumFields: ['status', 'fulfillment_status', 'payment_status', 'currency_code', 'totals_mode', 'amounts_mode'],
       },
       buildSource: async (ctx) => {
@@ -655,7 +727,18 @@ export const searchConfig: SearchModuleConfig = {
       priority: 10,
       fieldPolicy: {
         literalSearchFields: ['quote_number'],
-        excluded: ['address_custom_values', 'addressCustomValues'],
+        excluded: [
+          'address_custom_values',
+          'addressCustomValues',
+          'payment_method_snapshot',
+          'paymentMethodSnapshot',
+          'shipping_method_snapshot',
+          'shippingMethodSnapshot',
+        ],
+        tokenExcluded: SALES_DOCUMENT_TOKEN_EXCLUDED_FIELDS,
+        jsonTokenPaths: {
+          customer_snapshot: SALES_DOCUMENT_CUSTOMER_SNAPSHOT_TOKEN_PATHS,
+        },
         enumFields: ['status', 'currency_code', 'totals_mode', 'amounts_mode'],
       },
       buildSource: async (ctx) => {
@@ -684,6 +767,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['name', 'description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
+        tokenExcluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -713,6 +797,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['name', 'description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
+        tokenExcluded: ['uom_snapshot', 'metadata', 'catalog_snapshot', 'configuration', 'promotion_snapshot'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -739,6 +824,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.orders.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -760,6 +849,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.quotes.view'],
       enabled: true,
       priority: 6,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -849,6 +942,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata'],
+        tokenExcluded: ['uom_snapshot', 'metadata'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -901,6 +995,7 @@ export const searchConfig: SearchModuleConfig = {
       fieldPolicy: {
         searchable: ['description', 'quantity_unit', 'normalized_unit'],
         excluded: ['uom_snapshot', 'metadata'],
+        tokenExcluded: ['uom_snapshot', 'metadata'],
       },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
@@ -995,7 +1090,10 @@ export const searchConfig: SearchModuleConfig = {
       enabled: true,
       priority: 7,
       filterResults: filterVisibleSalesDocumentAddresses,
-      fieldPolicy: { excluded: ['custom_values', 'customValues'] },
+      fieldPolicy: {
+        excluded: ['custom_values', 'customValues'],
+        tokenExcluded: ['custom_values', 'customValues'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1023,6 +1121,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record
@@ -1065,6 +1167,10 @@ export const searchConfig: SearchModuleConfig = {
       aclFeatures: ['sales.settings.manage'],
       enabled: true,
       priority: 4,
+      fieldPolicy: {
+        excluded: ['metadata'],
+        tokenExcluded: ['metadata'],
+      },
       buildSource: async (ctx) => {
         const { t: translate } = await resolveTranslations()
         const record = ctx.record

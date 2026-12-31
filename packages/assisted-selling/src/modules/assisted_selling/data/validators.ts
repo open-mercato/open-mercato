@@ -68,3 +68,11 @@ export const assistedSellingMessagePostRequestSchema = z
   })
   .strict()
 export type AssistedSellingMessagePostRequest = z.infer<typeof assistedSellingMessagePostRequestSchema>
+
+export const assistedSellingBuyerThreadOpenRequestSchema = z.object({}).strict()
+export type AssistedSellingBuyerThreadOpenRequest = z.infer<typeof assistedSellingBuyerThreadOpenRequestSchema>
+
+export const assistedSellingBuyerMessagePostRequestSchema = assistedSellingMessagePostRequestSchema
+export type AssistedSellingBuyerMessagePostRequest = z.infer<typeof assistedSellingBuyerMessagePostRequestSchema>
+
+export const ASSISTED_SELLING_BUYER_THREAD_MESSAGE_LIMIT = 100

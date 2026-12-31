@@ -168,11 +168,15 @@ function setupLookups() {
         ) ?? null
       )
     }
+    return null
+  })
+  findWithDecryption.mockImplementation(async (_em, entity, where: Record<string, unknown>) => {
     if (entity === InventoryBalance) {
-      const locId = typeof where.location === 'string' ? where.location : (where.location as { id?: string } | undefined)?.id
+      const location = where.location as string | { id?: string; $in?: string[] } | undefined
+      const locationIds = typeof location === 'string' ? [location] : location?.$in ?? [location?.id]
       const lotId = typeof where.lot === 'string' ? where.lot : (where.lot as { id?: string } | null | undefined)?.id ?? null
-      if (locId === LOCATION_A_ID && lotId === OWN_LOT_ID) {
-        return {
+      if (locationIds.includes(LOCATION_A_ID) && lotId === OWN_LOT_ID) {
+        return [{
           id: 'balance-src',
           tenantId: TENANT,
           organizationId: ORG,
@@ -184,13 +188,11 @@ function setupLookups() {
           quantityOnHand: '10',
           quantityReserved: '0',
           quantityAllocated: '0',
-        }
+        }]
       }
-      return null
     }
-    return null
+    return []
   })
-  findWithDecryption.mockResolvedValue([])
 }
 
 describe('wms inventory mutation explicit lot-ID scoping', () => {

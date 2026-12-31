@@ -413,7 +413,7 @@ describe('reassignConversationCommand execute (personal-mailbox privacy, #3832)'
     const { promise, em, rbacService } = run({ userId: OTHER, features: ['communication_channels.*'] })
     expect(await promise).toMatchObject({ status: 'reassigned' })
     expect(em.flush).toHaveBeenCalledTimes(1)
-    expect(rbacService.loadAcl).toHaveBeenCalledWith(OTHER, { tenantId: TENANT, organizationId: null })
+    expect(rbacService.loadAcl).toHaveBeenCalledWith(OTHER, { tenantId: TENANT, organizationId: null, tenantWide: true })
   })
 
   it('denies a shared-channel thread to a caller without assign', async () => {

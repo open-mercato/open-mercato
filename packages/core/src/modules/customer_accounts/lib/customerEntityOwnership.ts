@@ -1,5 +1,8 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
+import type { CustomerUser } from '../data/entities'
+import { emitCustomerAccountsEvent } from '../events'
 import { isRegisteredModuleEntity } from './moduleEntityRegistration'
 
 export type CustomerEntityScope = {
@@ -14,6 +17,21 @@ async function getRegisteredCustomerEntity(em: EntityManager) {
 
 export async function isCustomerEntityRegistered(em: EntityManager): Promise<boolean> {
   return (await getRegisteredCustomerEntity(em)) !== null
+}
+
+export async function resolveUniqueCrmPersonForUser(
+  em: EntityManager,
+  user: Pick<CustomerUser, 'id' | 'email' | 'tenantId' | 'organizationId'>,
+): Promise<string | null> {
+  const { findUniquePersonByAddress } = await import('@open-mercato/core/modules/customers/lib/findPeopleByAddresses')
+  const scope = { tenantId: user.tenantId, organizationId: user.organizationId }
+  const { personEntityId, matchCount } = await findUniquePersonByAddress(em, user.email, scope)
+  if (matchCount > 1) {
+    await emitCustomerAccountsEvent('customer_accounts.user.crm_link_ambiguous', {
+      ...scope, id: user.id, userId: user.id, email: user.email.trim().toLowerCase(), matchCount,
+    }, organizationEventScope(user))
+  }
+  return personEntityId
 }
 
 /**

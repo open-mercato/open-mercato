@@ -1,5 +1,10 @@
 import { getPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
-import type { CommandHandler, CommandReplayAuthorizationArgs, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import {
   parseWithCustomFields,
@@ -23,6 +28,7 @@ import {
   UserAcl,
   Session,
   PasswordReset,
+  LoginToken,
   UserSidebarPreference,
   SidebarVariant,
 } from '@open-mercato/core/modules/auth/data/entities'
@@ -48,6 +54,7 @@ import {
 import { normalizeTenantId } from '@open-mercato/core/modules/auth/lib/tenantAccess'
 import { computeEmailHash, emailHashLookupValues } from '@open-mercato/core/modules/auth/lib/emailHash'
 import { isReservedInternalEmail } from '@open-mercato/core/modules/auth/lib/reservedEmails'
+import { isReservedExecutionPrincipalRoleName } from '@open-mercato/core/modules/auth/lib/reservedRoles'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { buildNotificationFromType } from '@open-mercato/core/modules/notifications/lib/notificationBuilder'
 import { resolveNotificationService } from '@open-mercato/core/modules/notifications/lib/notificationService'
@@ -68,7 +75,7 @@ import {
   assertActorCanAssignUserDestination,
   assertActorCanAccessUserTarget,
   assertActorCanGrantAcl,
-  createCurrentGrantChecks,
+  assertActorCanManageUserTarget,
   assertActorCanGrantRoleTokens,
   assertActorCanModifySuperAdminUserTarget,
   resolveUserDestinationRoles,
@@ -403,6 +410,10 @@ type CreateUserResult = { user: User; warning?: 'invite_email_failed' }
 const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResult> = {
   id: 'auth.users.create',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.delete'],
+    redoFeatures: ['auth.users.create'],
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('create', params),
   authorizeReplay: (params) => authorizeUserReplay('create', params),
   async execute(rawInput, ctx) {
@@ -603,6 +614,7 @@ const createUserCommand: CommandHandler<Record<string, unknown>, CreateUserResul
         await em.nativeDelete(UserRole, { user: userId })
         await em.nativeDelete(Session, { user: userId })
         await em.nativeDelete(PasswordReset, { user: userId })
+        await em.nativeDelete(LoginToken, { user: userId })
         await em.nativeDelete(UserSidebarPreference, { user: userId })
         await em.nativeDelete(SidebarVariant, { user: userId })
 
@@ -795,6 +807,9 @@ function isUniqueViolation(error: unknown): boolean {
 const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
   id: 'auth.users.update',
   atomicReplay: true,
+  replayAuthorization: {
+    custom: true,
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('update', params),
   authorizeReplay: (params) => authorizeUserReplay('update', params),
   async prepare(rawInput, ctx) {
@@ -1024,6 +1039,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (hashed || emailChanged) {
           await em.nativeDelete(PasswordReset, { user: String(user.id), usedAt: null })
         }
+        if (hashed || emailChanged || parsed.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: String(user.id), usedAt: null })
+        }
 
         if (Array.isArray(parsed.roles)) {
           await syncUserRoles(
@@ -1242,6 +1260,9 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
         if (updated && emailChanged) {
           await em.nativeDelete(Session, { user: userId })
           await em.nativeDelete(PasswordReset, { user: userId, usedAt: null })
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
+        } else if (updated && 'isConfirmed' in replayInput && before.isConfirmed === false) {
+          await em.nativeDelete(LoginToken, { user: userId, usedAt: null })
         }
 
         if (updated && Array.isArray(replayInput.roles)) {
@@ -1287,6 +1308,10 @@ const updateUserCommand: CommandHandler<Record<string, unknown>, User> = {
 const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, User> = {
   id: 'auth.users.delete',
   atomicReplay: true,
+  replayAuthorization: {
+    undoFeatures: ['auth.users.create'],
+    redoFeatures: ['auth.users.delete'],
+  },
   stabilizeReplay: (params) => stabilizeUserReplay('delete', params),
   authorizeReplay: (params) => authorizeUserReplay('delete', params),
   async prepare(input, ctx) {
@@ -1360,6 +1385,7 @@ const deleteUserCommand: CommandHandler<{ body?: Record<string, unknown>; query?
         await em.nativeDelete(UserRole, { user: id })
         await em.nativeDelete(Session, { user: id })
         await em.nativeDelete(PasswordReset, { user: id })
+        await em.nativeDelete(LoginToken, { user: id })
         await em.nativeDelete(UserSidebarPreference, { user: id })
         await em.nativeDelete(SidebarVariant, { user: id })
         const removed = await de.deleteOrmEntity({
@@ -1579,6 +1605,7 @@ function isSelfProfileReplay(
   return Object.keys(input).every((key) => allowedKeys.has(key) || input[key] === undefined)
 }
 
+
 async function authorizeUserReplay(
   commandKind: UserReplayCommandKind,
   params: CommandReplayAuthorizationArgs<unknown>,
@@ -1633,14 +1660,14 @@ async function authorizeUserReplay(
     {},
     { tenantId: null, organizationId: null },
   )
-  const rbacService = ctx.systemActor === true
+  const rbacService = ctx.systemActor === true && !ctx.auth
     ? null
     : ctx.container.resolve('rbacService') as RbacService
 
   if (rbacService && currentUser) {
-    const allowedIds = ctx.organizationScope?.allowedIds
-      ?? ctx.organizationIds
-      ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null)
+    const allowedIds = ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+      ? ctx.organizationScope.allowedIds
+      : (ctx.organizationIds ?? (ctx.auth?.orgId ? [ctx.auth.orgId] : null))
     await assertActorCanAccessUserTarget({
       em,
       rbacService,
@@ -1745,7 +1772,9 @@ async function authorizeUserReplay(
       actorUserId: ctx.auth?.sub,
       tenantId: ctx.auth?.tenantId ?? null,
       organizationId: ctx.auth?.orgId ?? null,
-      allowedOrganizationIds: ctx.organizationScope?.allowedIds ?? ctx.organizationIds,
+      allowedOrganizationIds: ctx.organizationScope && ctx.organizationScope.allowedIds !== undefined
+        ? ctx.organizationScope.allowedIds
+        : ctx.organizationIds,
       destinationTenantId: desiredState.tenantId,
       destinationOrganizationId: desiredState.organizationId,
       roles,
@@ -1766,6 +1795,7 @@ async function authorizeUserReplay(
       features: acl.features,
       isSuperAdmin: acl.isSuperAdmin,
       organizations: acl.organizations,
+      grantee: 'user',
     })
   }
 }
@@ -1969,6 +1999,21 @@ async function syncUserRoles(
     }),
   )
 
+  const isTechnicalUser = user.kind === 'service' || user.kind === 'agent'
+  if (!isTechnicalUser) {
+    for (const role of resolvedRoles) {
+      if (!currentRoleIds.has(String(role.id)) && isReservedExecutionPrincipalRoleName(role.name)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(400, {
+          error: translate(
+            'auth.users.errors.executionPrincipalRoleForbidden',
+            'Execution principal roles cannot be assigned to human users',
+          ),
+        })
+      }
+    }
+  }
+
   for (const [roleId, link] of currentRoleIds.entries()) {
     if (!desiredIds.has(roleId) && link) {
       em.remove(link)
@@ -2040,48 +2085,21 @@ function captureUserSnapshots(
   }
 }
 
-async function assertCommandActorCanManageCurrentUser(
+export async function assertCommandActorCanManageCurrentUser(
   ctx: CommandRuntimeContext,
   em: EntityManager,
   where: FilterQuery<User>,
   options?: { requireBoundRbac: boolean },
 ): Promise<void> {
   if (!ctx.auth || ctx.systemActor === true) return
-  const target = await findOneWithDecryption(
-    em, User, where, { refresh: true }, { tenantId: null, organizationId: null },
-  )
-  if (!target) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(404, { error: translate('auth.users.errors.notFound', 'User not found') })
-  }
-  if (ctx.auth.sub === String(target.id)) return
-
-  const tenantId = target.tenantId ? String(target.tenantId) : null
-  const organizationId = target.organizationId ? String(target.organizationId) : null
   const rbacService = ctx.container.resolve<RbacService>('rbacService')
-  const grantChecks = createCurrentGrantChecks({
+  await assertActorCanManageUserTarget({
     em,
     rbacService,
     actorUserId: ctx.auth.sub,
-    tenantId,
-    organizationId,
+    targetWhere: where,
     requireBoundRbac: options?.requireBoundRbac,
   })
-  const roles = await resolveUserDestinationRoles({
-    em,
-    targetUserId: String(target.id),
-    destinationTenantId: tenantId,
-    roleTokens: undefined,
-  })
-  await grantChecks.assertRoles(roles)
-  for (const acl of await loadUserAclSnapshots(em, String(target.id))) {
-    await grantChecks.assertAcl({
-      tenantId: acl.tenantId,
-      features: acl.features,
-      isSuperAdmin: acl.isSuperAdmin,
-      organizations: acl.organizations,
-    })
-  }
 }
 
 async function loadUserAclSnapshots(em: EntityManager, userId: string): Promise<UserAclSnapshot[]> {
@@ -2130,21 +2148,30 @@ async function invalidateUserCache(
   userId: string,
   tenantId?: string | null,
 ) {
+  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   try {
-    const rbacService = ctx.container.resolve('rbacService') as { invalidateUserCache: (uid: string) => Promise<void> }
-    await rbacService.invalidateUserCache(userId)
+    const rbacService = ctx.container.resolve('rbacService') as {
+      invalidateUserCache: (uid: string, tenantId?: string | null) => Promise<void>
+    }
+    await rbacService.invalidateUserCache(userId, effectiveTenantId)
   } catch {
     // RBAC not available
   }
 
   try {
     const cache = ctx.container.resolve('cache') as { deleteByTags?: (tags: string[]) => Promise<void> }
-    if (cache?.deleteByTags) await cache.deleteByTags([`rbac:user:${userId}`])
+    if (cache?.deleteByTags) {
+      const targetTenant = effectiveTenantId ?? getCurrentCacheTenant()
+      if (targetTenant === getCurrentCacheTenant()) {
+        await cache.deleteByTags([`rbac:user:${userId}`])
+      } else {
+        await runWithCacheTenant(targetTenant, () => cache.deleteByTags!([`rbac:user:${userId}`]))
+      }
+    }
   } catch {
     // cache not available
   }
 
-  const effectiveTenantId = tenantId ?? ctx.auth?.tenantId ?? null
   if (!effectiveTenantId) return
   try {
     const clearChannelInboxStates = tryResolve<MessagesClearChannelInboxStatesService>(

@@ -13,6 +13,16 @@ export const BASELINE_RESERVED_ROLE_NAMES: ReadonlySet<string> = new Set([
 ])
 
 /**
+ * Technical role-name prefixes reserved for non-interactive execution principals
+ * (`provisionExecutionPrincipal` and enterprise `agent_orchestrator`).
+ *
+ * Interactive role CRUD and human role assignment must never claim these prefixes
+ * so a role manager cannot pre-create or hijack a workflow/agent principal role
+ * and inherit features granted to it later (#13927).
+ */
+export const RESERVED_EXECUTION_PRINCIPAL_ROLE_PREFIXES = ['principal:', 'agent:'] as const
+
+/**
  * Normalizes a role name or seeded role key for case- and whitespace-insensitive
  * comparison (`trim().toLowerCase()`). Returns `null` for non-string or blank values.
  */
@@ -20,6 +30,16 @@ export function normalizeSeededRoleKey(name: string | null | undefined): string 
   if (typeof name !== 'string') return null
   const normalized = name.trim().toLowerCase()
   return normalized.length > 0 ? normalized : null
+}
+
+/**
+ * True when `name` uses a reserved execution-principal prefix (`principal:` or `agent:`).
+ * Comparison is case-insensitive and ignores leading/trailing whitespace.
+ */
+export function isReservedExecutionPrincipalRoleName(name: string | undefined | null): boolean {
+  const normalized = normalizeSeededRoleKey(name)
+  if (!normalized) return false
+  return RESERVED_EXECUTION_PRINCIPAL_ROLE_PREFIXES.some((prefix) => normalized.startsWith(prefix))
 }
 
 type ModuleWithDefaultRoleFeatures = Pick<Module, 'setup'>
@@ -49,8 +69,8 @@ export function collectReservedRoleNames(
 
 /**
  * True when `name` matches any built-in or enabled-module declared default role name
- * (case- and whitespace-insensitive). Custom roles MUST NOT be created with or
- * renamed to a reserved name.
+ * (case- and whitespace-insensitive), or a reserved execution-principal prefix.
+ * Custom roles MUST NOT be created with or renamed to a reserved name.
  */
 export function isReservedRoleName(
   name: string | null | undefined,
@@ -58,5 +78,5 @@ export function isReservedRoleName(
 ): boolean {
   const normalized = normalizeSeededRoleKey(name)
   if (!normalized) return false
-  return collectReservedRoleNames(modules).has(normalized)
+  return collectReservedRoleNames(modules).has(normalized) || isReservedExecutionPrincipalRoleName(normalized)
 }

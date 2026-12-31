@@ -26,6 +26,7 @@ import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { runOnPrimary } from '@open-mercato/shared/lib/db/read-routing'
+import { isTransientDbError } from '@open-mercato/shared/lib/db/pg-errors'
 import {
   parseEffectiveOrganizationHeader,
   type EffectiveOrganizationResolution,
@@ -370,6 +371,10 @@ export async function resolveOrganizationScope({
   try {
     acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: contextOrgId })
   } catch (err) {
+    if (isTransientDbError(err)) {
+      logger.warn('Transient DB error while resolving ACL for organization scope', { err, userId: auth.sub, tenantId })
+      throw err
+    }
     logger.error('Failed to resolve ACL for organization scope', { err, userId: auth.sub, tenantId })
     reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_acl_failed' })
     const failedScope: OrganizationScope = {
@@ -388,6 +393,10 @@ export async function resolveOrganizationScope({
     try {
       acl = await rbac.loadAcl(auth.sub, { tenantId, organizationId: actorOrgId })
     } catch (err) {
+      if (isTransientDbError(err)) {
+        logger.warn('Transient DB error while resolving ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
+        throw err
+      }
       logger.error('Failed to resolve ACL for clamped organization scope', { err, userId: auth.sub, tenantId })
       reportTelemetryError(err, { module: 'directory', code: 'directory.org_scope_clamped_acl_failed' })
       const failedScope: OrganizationScope = {
@@ -684,7 +693,7 @@ export async function resolveOrganizationScopeForRequest({
     let crossRequestCache = cache
     if (crossRequestCache && userId?.startsWith('api_key:')) {
       const key = await em.findOne(ApiKey, { id: userId.slice('api_key:'.length), deletedAt: null })
-      if (!key || isSessionBoundApiKey(key)) crossRequestCache = null
+      if (!key || isSessionBoundApiKey(key) || key.actingUserId != null) crossRequestCache = null
     }
     if (crossRequestCache && cacheKey && typeof crossRequestCache.get === 'function') {
       try {
@@ -1065,4 +1074,93 @@ function resolveFeatureCheckOrganizationId(
   return scope.selectedId
     ?? (authOrgId && (!Array.isArray(allowedOrganizationIds) || allowedOrganizationIds.includes(authOrgId)) ? authOrgId : null)
     ?? (Array.isArray(allowedOrganizationIds) && allowedOrganizationIds.length ? allowedOrganizationIds[0] : null)
+}
+
+export type DeletedOrganizationFeatureAccess = {
+  readonly filterOrganizationIds: (
+    organizations: readonly { readonly id: string; readonly ancestorIds?: readonly string[] | null }[],
+  ) => string[]
+}
+
+export type DeletedOrganizationTargetScopeInput = {
+  readonly tenantId: string | null | undefined
+  readonly targetOrganizationId: string | null | undefined
+  readonly recordedParentOrganizationId?: string | null
+  readonly access: DeletedOrganizationFeatureAccess
+  readonly isParentAllowed?: (parentOrganizationId: string) => boolean
+}
+
+export async function isDeletedOrganizationTargetInScope(
+  em: Pick<EntityManager, 'findOne'>,
+  input: DeletedOrganizationTargetScopeInput,
+): Promise<boolean> {
+  const tenantId = normalizeOrganizationId(input.tenantId)
+  const targetOrganizationId = normalizeOrganizationId(input.targetOrganizationId)
+  if (
+    !tenantId
+    || !targetOrganizationId
+    || !organizationIdSchema.safeParse(tenantId).success
+    || !organizationIdSchema.safeParse(targetOrganizationId).success
+  ) {
+    return false
+  }
+  const target = await em.findOne(
+    Organization,
+    {
+      id: targetOrganizationId,
+      tenant: tenantId,
+    } as FilterQuery<Organization>,
+  )
+  if (!target || target.deletedAt == null) return false
+  const targetId = String(target.id)
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
+  const recordedParentOrganizationId = normalizeOrganizationId(input.recordedParentOrganizationId)
+  if (
+    recordedParentOrganizationId
+    && organizationIdSchema.safeParse(recordedParentOrganizationId).success
+    && (ancestorIds.length === 0 || ancestorIds.includes(recordedParentOrganizationId))
+    && input.isParentAllowed?.(recordedParentOrganizationId) === true
+    && input.access.filterOrganizationIds([{
+      id: targetId,
+      ancestorIds: ancestorIds.length > 0 ? ancestorIds : [recordedParentOrganizationId],
+    }]).includes(targetId)
+  ) {
+    return true
+  }
+  return input.access.filterOrganizationIds([{ id: targetId, ancestorIds }]).includes(targetId)
+}
+
+export async function isOrganizationTargetAuthorizedByFeatureAccess(
+  em: Pick<EntityManager, 'findOne'> | null | undefined,
+  input: {
+    readonly tenantId: string | null | undefined
+    readonly targetOrganizationId: string | null | undefined
+    readonly access: DeletedOrganizationFeatureAccess
+  },
+): Promise<boolean> {
+  const tenantId = normalizeOrganizationId(input.tenantId)
+  const targetOrganizationId = normalizeOrganizationId(input.targetOrganizationId)
+  if (
+    !tenantId
+    || !targetOrganizationId
+    || !organizationIdSchema.safeParse(tenantId).success
+    || !organizationIdSchema.safeParse(targetOrganizationId).success
+  ) {
+    return false
+  }
+  if (input.access.filterOrganizationIds([{ id: targetOrganizationId, ancestorIds: [] }]).includes(targetOrganizationId)) {
+    return true
+  }
+  if (!em) return false
+  const target = await em.findOne(
+    Organization,
+    {
+      id: targetOrganizationId,
+      tenant: tenantId,
+    } as FilterQuery<Organization>,
+  )
+  if (!target) return false
+  const targetId = String(target.id)
+  const ancestorIds = Array.isArray(target.ancestorIds) ? target.ancestorIds : []
+  return input.access.filterOrganizationIds([{ id: targetId, ancestorIds }]).includes(targetId)
 }

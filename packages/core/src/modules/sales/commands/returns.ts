@@ -26,6 +26,7 @@ import { loadShippedQuantityByLine } from '../lib/shipments/snapshots'
 import { enforceSalesDocumentWorkflowPolicy } from '../lib/documentWorkflowPolicy'
 import { computeAvailableReturnQuantity } from '../lib/returnQuantity'
 import { assertOrderRecurrenceUnlocked } from '../lib/recurringOrderGuard'
+import { sanitizeMethodSnapshot } from '../lib/providers/sanitization'
 import {
   returnCreateSchema,
   returnUpdateSchema,
@@ -197,9 +198,11 @@ function buildCalculationContext(order: SalesOrder) {
     currencyCode: order.currencyCode,
     metadata: {
       shippingMethod: order.shippingMethodSnapshot
-        ? cloneJson(order.shippingMethodSnapshot as Record<string, unknown>)
+        ? sanitizeMethodSnapshot('shipping', order.shippingMethodSnapshot)
         : null,
-      paymentMethod: order.paymentMethodSnapshot ? cloneJson(order.paymentMethodSnapshot as Record<string, unknown>) : null,
+      paymentMethod: order.paymentMethodSnapshot
+        ? sanitizeMethodSnapshot('payment', order.paymentMethodSnapshot)
+        : null,
     },
   }
 }
@@ -671,6 +674,11 @@ function normalizeLinesInput(lines: ReturnCreateInput['lines']): ReturnLineInput
 
 const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string }> = {
   id: 'sales.returns.create',
+  replayAuthorization: {
+    selfUndoFeatures: ['sales.returns.create'],
+    undoFeatures: ['sales.returns.manage'],
+    redoFeatures: ['sales.returns.create'],
+  },
   async execute(rawInput, ctx) {
     const input = returnCreateSchema.parse(rawInput ?? {})
     ensureTenantScope(ctx, input.tenantId)
@@ -985,12 +993,14 @@ const createReturnCommand: CommandHandler<ReturnCreateInput, { returnId: string 
 
 const updateReturnCommand: CommandHandler<ReturnUpdateInput, { returnId: string }> = {
   id: 'sales.returns.update',
+  replayAuthorization: { features: ['sales.returns.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = returnUpdateSchema.parse(rawInput ?? {})
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadReturnHeaderSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('sales.returns.notFound', 'Return not found.'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -1111,12 +1121,17 @@ const updateReturnCommand: CommandHandler<ReturnUpdateInput, { returnId: string 
 
 const deleteReturnCommand: CommandHandler<ReturnDeleteInput, { returnId: string }> = {
   id: 'sales.returns.delete',
+  replayAuthorization: {
+    undoFeatures: ['sales.returns.create'],
+    redoFeatures: ['sales.returns.manage'],
+  },
   async prepare(rawInput, ctx) {
     const parsed = returnDeleteSchema.parse(rawInput ?? {})
     const em = ctx.container.resolve('em') as EntityManager
     const snapshot = await loadReturnSnapshot(em, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      const { translate } = await resolveTranslations()
+      ensureTenantScope(ctx, snapshot.tenantId, translate('sales.returns.notFound', 'Return not found.'))
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}

@@ -40,11 +40,12 @@ jest.mock('@open-mercato/queue', () => ({
     createModuleQueueMock(name, options),
 }))
 
-const handleInvokeAgentJobMock = jest.fn<Promise<void>, [unknown, unknown, unknown]>()
+const handleInvokeAgentJobMock = jest.fn<Promise<void>, [unknown, unknown, unknown, unknown]>()
 
 jest.mock('../activity-worker-handler', () => ({
+  ...jest.requireActual('../activity-worker-handler'),
   handleInvokeAgentJob: (...args: unknown[]) =>
-    handleInvokeAgentJobMock(args[0], args[1], args[2]),
+    handleInvokeAgentJobMock(args[0], args[1], args[2], args[3]),
   resumeParentAfterSubWorkflow: jest.fn(),
 }))
 
@@ -166,12 +167,13 @@ describe('workflow-invoke-agent worker', () => {
     const payload = makeInvokeAgentPayload()
     const { ctx, em } = makeWorkerCtx(WORKFLOW_INVOKE_AGENT_QUEUE_NAME)
 
-    await invokeAgentWorkerHandle(makeQueuedJob(payload), ctx)
+    await invokeAgentWorkerHandle(makeQueuedJob(payload), { ...ctx, attemptNumber: 3 })
 
     expect(handleInvokeAgentJobMock).toHaveBeenCalledTimes(1)
     const [passedEm, , passedPayload] = handleInvokeAgentJobMock.mock.calls[0]
     expect(passedEm).toBe(em)
     expect(passedPayload).toBe(payload)
+    expect(handleInvokeAgentJobMock.mock.calls[0][3]).toEqual({ attemptNumber: 3, maxAttempts: 3 })
   })
 
   it('warns and skips (no throw) on a non-invoke_agent job kind', async () => {
@@ -195,15 +197,43 @@ describe('workflow-invoke-agent worker', () => {
 })
 
 describe('workflow-activities worker drain bridge', () => {
-  it('still routes invoke_agent jobs to handleInvokeAgentJob', async () => {
+  it.each(['PAUSED', 'FORKED'])('runs the queued agent through the real dispatcher for a %s instance', async status => {
     const payload = makeInvokeAgentPayload()
     const { ctx, em } = makeWorkerCtx(WORKFLOW_ACTIVITIES_QUEUE_NAME)
+    const findOne = em.findOne as jest.Mock
+    findOne.mockResolvedValueOnce({ id: payload.workflowInstanceId, tenantId, organizationId, status })
+      .mockResolvedValueOnce({ id: payload.stepInstanceId, stepId, status: 'ACTIVE', branchInstanceId: status === 'FORKED' ? 'branch-1' : null })
+      .mockResolvedValueOnce({ id: 'branch-1', currentStepId: stepId, status: 'PAUSED' })
+    const invokeAgentForWorkflow = jest.fn().mockResolvedValue({ kind: 'user_task', proposalId: 'proposal' })
+    const container = { resolve: () => ({ invokeAgentForWorkflow }) } as unknown as AwilixContainer
 
-    await activitiesWorkerHandle(makeQueuedJob(payload), ctx)
+    await activitiesWorkerHandle(makeQueuedJob(payload), { ...ctx, container })
 
-    expect(handleInvokeAgentJobMock).toHaveBeenCalledTimes(1)
-    const [passedEm, , passedPayload] = handleInvokeAgentJobMock.mock.calls[0]
-    expect(passedEm).toBe(em)
-    expect(passedPayload).toBe(payload)
+    expect(findOne).toHaveBeenNthCalledWith(1, expect.anything(), expect.objectContaining({ id: payload.workflowInstanceId, tenantId, organizationId }))
+    if (status === 'FORKED') {
+      expect(findOne).toHaveBeenNthCalledWith(3, expect.anything(), {
+        id: 'branch-1', workflowInstanceId: payload.workflowInstanceId, tenantId, organizationId,
+        currentStepId: stepId, status: 'PAUSED',
+      })
+    }
+    expect(invokeAgentForWorkflow).toHaveBeenCalledTimes(1)
+    expect(invokeAgentForWorkflow).toHaveBeenCalledWith({
+      agentId: payload.agentId, input: payload.input, onResult: payload.onResult,
+      ctx: expect.objectContaining({ workflowInstanceId: payload.workflowInstanceId, invocationId: payload.stepInstanceId, stepId }),
+    })
+  })
+
+  it('skips an agent job belonging to a replaced fork generation', async () => {
+    const payload = makeInvokeAgentPayload()
+    const { ctx, em } = makeWorkerCtx(WORKFLOW_ACTIVITIES_QUEUE_NAME)
+    const findOne = em.findOne as jest.Mock
+    findOne.mockResolvedValueOnce({
+      id: payload.workflowInstanceId, tenantId, organizationId, status: 'FORKED',
+      metadata: { activeFork: { generationId: 'new', forkStepId: 'fork', branchIds: ['new-branch'] } },
+    }).mockResolvedValueOnce({ id: payload.stepInstanceId, stepId, status: 'ACTIVE', branchInstanceId: 'old-branch' })
+    const resolve = jest.fn()
+    await activitiesWorkerHandle(makeQueuedJob(payload), { ...ctx, container: { resolve } as unknown as AwilixContainer })
+    expect(findOne).toHaveBeenCalledTimes(2)
+    expect(resolve).not.toHaveBeenCalled()
   })
 })

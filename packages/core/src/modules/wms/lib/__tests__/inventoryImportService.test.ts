@@ -15,9 +15,11 @@ import {
 } from '../inventoryImportService'
 
 const findOneWithDecryption = jest.fn()
+const findWithDecryption = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: (...args: unknown[]) => findOneWithDecryption(...args),
+  findWithDecryption: (...args: unknown[]) => findWithDecryption(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/db/advisoryLock', () => ({
@@ -45,11 +47,11 @@ function createEm(legacyMovementRows: Array<{ id: string; row_number: string }> 
   }
 }
 
-function createCtx() {
+function createCtx(em = createEm()) {
   return {
     container: {
       resolve: (name: string) => {
-        if (name === 'em') return createEm()
+        if (name === 'em') return em
         if (name === 'queryEngine') return queryEngine
         if (name === 'commandBus') {
           return {
@@ -79,13 +81,10 @@ function mockWarehouseLocationVariant(currentOnHand = 0, options?: { locationAct
         ...(options?.locationActive !== undefined ? { isActive: options.locationActive } : {}),
       }
     }
-    if (entity === InventoryBalance) {
-      if (currentOnHand <= 0) return null
-      return { quantityOnHand: String(currentOnHand) }
-    }
     if (entity === InventoryLot) return null
     return null
   })
+  findWithDecryption.mockResolvedValue(currentOnHand > 0 ? [{ quantityOnHand: String(currentOnHand) }] : [])
   queryEngine.query.mockResolvedValue({
     items: [{ id: VARIANT_ID, sku: 'SKU-001' }],
   })
@@ -101,7 +100,21 @@ function mockTrackingProfile(profile: { trackLot: boolean; trackSerial: boolean 
 describe('validateInventoryImport', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
     queryEngine.query.mockReset()
+  })
+
+  it('flags ambiguous stock as a row error without suggesting an adjustment', async () => {
+    mockWarehouseLocationVariant()
+    findWithDecryption.mockResolvedValue([{ quantityOnHand: '2' }, { quantityOnHand: '3' }])
+    const result = await validateInventoryImport(createCtx(), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '5' }],
+    })
+    expect(result.rows[0]).toMatchObject({ status: 'error', errors: ['duplicate_balance'] })
+    expect(result.rows[0].resolved).toBeUndefined()
   })
 
   it('marks duplicate rows as errors by default', async () => {
@@ -268,7 +281,7 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.resolved?.delta).toBe(-3)
   })
 
-  it('scopes warehouse, location and lot lookups to tenant and organization and the current on-hand bucket lookup to the tenant', async () => {
+  it('scopes warehouses, locations, lots and live balances to both tenant and organization', async () => {
     mockWarehouseLocationVariant(8)
     const baseLookup = findOneWithDecryption.getMockImplementation()!
     findOneWithDecryption.mockImplementation(async (em: unknown, entity: unknown, where: Record<string, unknown>) => {
@@ -313,11 +326,10 @@ describe('validateInventoryImport', () => {
     for (const call of lotLookups) {
       expect(call[2]).toEqual(expect.objectContaining({ organizationId: ORG, tenantId: TENANT }))
     }
-    const balanceLookups = findOneWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
+    const balanceLookups = findWithDecryption.mock.calls.filter((call) => call[1] === InventoryBalance)
     expect(balanceLookups.length).toBeGreaterThan(0)
     for (const call of balanceLookups) {
-      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT }))
-      expect(call[2]).not.toHaveProperty('organizationId')
+      expect(call[2]).toEqual(expect.objectContaining({ tenantId: TENANT, organizationId: ORG }))
     }
   })
 
@@ -373,7 +385,7 @@ describe('validateInventoryImport', () => {
     expect(result.ok).toBe(false)
   })
 
-  it('still accepts a decimal quantity written with a dot', async () => {
+  it.each([['2.5', 2.5], ['1.00145', 1.0015]] as const)('previews the posted quantity for %s', async (quantity, posted) => {
     mockWarehouseLocationVariant(0)
     const ctx = createCtx()
     const result = await validateInventoryImport(ctx, {
@@ -384,14 +396,14 @@ describe('validateInventoryImport', () => {
           warehouseCode: 'WH-MAIN',
           locationCode: 'BIN-1',
           sku: 'SKU-001',
-          quantity: '2.5',
+          quantity,
         },
       ],
     })
 
     expect(result.rows[0]?.status).toBe('valid')
     expect(result.rows[0]?.errors).toHaveLength(0)
-    expect(result.rows[0]?.resolved?.delta).toBe(2.5)
+    expect(result.rows[0]?.resolved?.delta).toBe(posted)
   })
 
   it.each([
@@ -437,6 +449,55 @@ describe('validateInventoryImport', () => {
     expect(result.rows[0]?.status).toBe('warning')
     expect(result.rows[0]?.errors).toHaveLength(0)
     expect(result.rows[0]?.resolved?.delta).toBe(-3)
+  })
+
+  it('rejects duplicate, active and multi-unit serials in one batched import preview', async () => {
+    mockWarehouseLocationVariant()
+    mockTrackingProfile({ trackLot: false, trackSerial: true })
+    const lookup = findOneWithDecryption.getMockImplementation()
+    findOneWithDecryption.mockImplementation(async (manager, entity, where, ...rest) => {
+      if (entity === WarehouseLocation && where.code === 'BIN-2') {
+        return { id: 'second-bin', code: 'BIN-2', warehouse: WAREHOUSE_ID }
+      }
+      return lookup?.(manager, entity, where, ...rest)
+    })
+    const em = createEm([{ id: 'live-balance', row_number: '2' }])
+    const stock = { warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '1' }
+    const result = await validateInventoryImport(createCtx(em), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      rows: [
+        { ...stock, serialNumber: 'A' },
+        { ...stock, serialNumber: 'B' },
+        { ...stock, serialNumber: ' A ', locationCode: 'BIN-2' },
+        { ...stock, serialNumber: 'C', quantity: '2' },
+      ],
+    })
+    expect(result.summary).toMatchObject({ errorRows: 3, validRows: 1 })
+    expect(result.rows.map((row) => row.errors)).toEqual([
+      [], ['duplicate_serial'], ['duplicate_serial'], ['invalid_serial_quantity'],
+    ])
+    expect(em.execute).toHaveBeenCalledTimes(1)
+    expect(em.execute).toHaveBeenCalledWith(expect.stringContaining('quantity_on_hand > 0'), [
+      JSON.stringify([
+        { row_number: 1, catalog_variant_id: VARIANT_ID, serial_number: 'A' },
+        { row_number: 2, catalog_variant_id: VARIANT_ID, serial_number: 'B' },
+      ]),
+      ORG, TENANT,
+    ])
+  })
+
+  it('does not flag the current serial as a duplicate when reconciling unchanged stock', async () => {
+    mockWarehouseLocationVariant(1)
+    const em = createEm()
+    const result = await validateInventoryImport(createCtx(em), {
+      tenantId: TENANT,
+      organizationId: ORG,
+      mode: 'reconcile',
+      rows: [{ warehouseCode: 'WH-MAIN', locationCode: 'BIN-1', sku: 'SKU-001', quantity: '1', serialNumber: 'A' }],
+    })
+    expect(result.rows[0]).toMatchObject({ status: 'skip', errors: [] })
+    expect(em.execute).not.toHaveBeenCalled()
   })
 
   it('reads the tracking profile once per distinct variant instead of once per row', async () => {
@@ -572,6 +633,7 @@ describe('validateInventoryImport', () => {
 describe('applyInventoryImport', () => {
   beforeEach(() => {
     findOneWithDecryption.mockReset()
+    findWithDecryption.mockReset()
     queryEngine.query.mockReset()
   })
 

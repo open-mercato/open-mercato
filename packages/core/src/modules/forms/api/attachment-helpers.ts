@@ -8,13 +8,20 @@
 
 import { NextResponse } from 'next/server'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { createLogger } from '@open-mercato/shared/lib/logger'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { canRenderInlineAttachment } from '@open-mercato/core/modules/attachments/lib/security'
 import { FormSubmission, FormVersion } from '../data/entities'
 import { isFormCompilationError, type FormVersionCompiler } from '../services/form-version-compiler'
 import type { RolePolicyResolution, RolePolicyService } from '../services/role-policy-service'
-import { AttachmentServiceError, isAttachmentServiceError } from '../services/attachment-service'
+import { isAttachmentServiceError } from '../services/attachment-service'
 import { resolveMaxUploadBytes } from '../services/upload-validation'
+
+const logger = createLogger('forms').child({ component: 'api/attachments' })
 
 const MULTIPART_OVERHEAD_BYTES = 64 * 1024
 
@@ -51,7 +58,10 @@ export type FieldUploadConfig = {
   multiple: boolean
 }
 
-export function mapAttachmentError(error: unknown): NextResponse {
+export async function mapAttachmentError(error: unknown): Promise<NextResponse> {
+  if (isCrudHttpError(error)) {
+    return crudHttpErrorResponse(error)
+  }
   if (isAttachmentServiceError(error)) {
     return NextResponse.json({ error: error.code, message: error.message }, { status: error.httpStatus })
   }
@@ -61,7 +71,30 @@ export function mapAttachmentError(error: unknown): NextResponse {
       { status: 422 },
     )
   }
-  const message = error instanceof Error ? error.message : 'Unknown error'
+  logger.error('Form attachment request failed', { err: error })
+  try {
+    getTelemetryRuntime()?.reportError(error, {
+      module: 'forms',
+      code: 'forms.attachment_request_failed',
+    })
+  } catch (telemetryError) {
+    logger.warn('Failed to report attachment error to telemetry', { err: telemetryError })
+  }
+  let message = 'Something went wrong. Please try again.'
+  try {
+    const { translate } = await resolveTranslations()
+    message = translate('forms.errors.internal', message)
+  } catch (translationError) {
+    logger.warn('Failed to resolve translations for attachment error', { err: translationError })
+    try {
+      getTelemetryRuntime()?.reportError(translationError, {
+        module: 'forms',
+        code: 'forms.attachment_error_translation_failed',
+      })
+    } catch (telemetryError) {
+      logger.warn('Failed to report attachment translation error to telemetry', { err: telemetryError })
+    }
+  }
   return NextResponse.json({ error: 'INTERNAL_ERROR', message }, { status: 500 })
 }
 

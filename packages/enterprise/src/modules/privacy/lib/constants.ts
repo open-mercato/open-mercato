@@ -12,8 +12,8 @@ export const PRIVACY_RETENTION_RUNNER_SERVICE_DI_KEY = 'privacyRetentionRunnerSe
 export const PRIVACY_TENANT_PURGE_SERVICE_DI_KEY = 'privacyTenantPurgeService'
 export const PRIVACY_MAX_RETENTION_DAYS = 36_500
 
-export const PRIVACY_DISPATCH_QUEUE = 'privacy:dispatch-request-actions'
-export const PRIVACY_RETENTION_QUEUE = 'privacy:retention-sweep'
+export const PRIVACY_DISPATCH_QUEUE = 'privacy-dispatch-request-actions'
+export const PRIVACY_RETENTION_QUEUE = 'privacy-retention-sweep'
 export const PRIVACY_DATA_RETENTION_QUEUE = 'privacy-retention'
 export const PRIVACY_DATA_RETENTION_WORKER_ID = 'privacy:retention'
 export const PRIVACY_DATA_RETENTION_CRON = '17 3 * * *'

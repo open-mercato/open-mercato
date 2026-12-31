@@ -15,12 +15,16 @@
  *    terminal event.
  */
 
+import { LockMode } from '@mikro-orm/core'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands/types'
 import { CheckoutTransaction } from '../../data/entities'
 
 // Register the transaction commands
 import '../transactions'
+
+jest.mock('@open-mercato/shared/lib/encryption/find', () => ({ findOneWithDecryption: jest.fn() }))
 
 jest.mock('../../events', () => ({
   emitCheckoutEvent: jest.fn(async () => undefined),
@@ -135,6 +139,7 @@ function makeContext(em: MockEm): CommandRuntimeContext {
     container: {
       resolve: (token: string) => {
         if (token === 'em') return em
+        if (token === 'GatewayTransaction') return class GatewayTransaction {}
         return null
       },
     } as unknown as CommandRuntimeContext['container'],
@@ -169,6 +174,34 @@ async function runUpdateStatus(em: MockEm, status: string) {
 describe('updateTransactionStatusCommand — state-machine guard', () => {
   beforeEach(() => {
     jest.clearAllMocks()
+  })
+
+  it('does not count a direct completion after a short final capture', async () => {
+    const em = makeMockEm(makeTransaction('processing'))
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ unifiedStatus: 'captured', capturedAmount: '60', currencyCode: 'USD' })
+    await commandRegistry.get('checkout.transaction.updateStatus')!.execute({
+      ...baseInput('completed'), paymentStatus: 'captured', gatewayTransactionId: '123e4567-e89b-12d3-a456-426614174030',
+    }, makeContext(em))
+    expect(em.nativeUpdate).not.toHaveBeenCalled()
+    expect(linkCounterUpdateCalls(em)).toHaveLength(0)
+    expect(emitCheckoutEvent).not.toHaveBeenCalled()
+  })
+
+  it('locks the real settlement before completing and releases a refunded reservation without counting it', async () => {
+    const em = makeMockEm(makeTransaction('processing'))
+    const gatewayTransactionId = '123e4567-e89b-12d3-a456-426614174030'
+    jest.mocked(findOneWithDecryption).mockResolvedValueOnce({ unifiedStatus: 'refunded' })
+    await commandRegistry.get('checkout.transaction.updateStatus')!.execute(
+      { ...baseInput('completed'), paymentStatus: 'captured', gatewayTransactionId }, makeContext(em),
+    )
+    expect(findOneWithDecryption).toHaveBeenCalledWith(em, expect.anything(), {
+      id: gatewayTransactionId, paymentId: TX_ID, organizationId: ORG_ID, tenantId: TENANT_ID, deletedAt: null,
+    }, expect.objectContaining({ lockMode: LockMode.PESSIMISTIC_READ, refresh: true }), { organizationId: ORG_ID, tenantId: TENANT_ID })
+    expect(em.nativeUpdate).toHaveBeenCalledWith(CheckoutTransaction, expect.anything(),
+      expect.objectContaining({ status: 'cancelled', paymentStatus: 'refunded' }))
+    expect(linkCounterUpdateCalls(em)[0][1][0]).toBe(0)
+    expect(emitCheckoutEvent).toHaveBeenCalledTimes(1)
+    expect(emitCheckoutEvent.mock.calls[0][0]).toBe('checkout.transaction.cancelled')
   })
 
   describe('valid transitions', () => {

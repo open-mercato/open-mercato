@@ -9,6 +9,13 @@ function failParse(schema: z.ZodTypeAny, value: unknown): z.ZodError {
 }
 
 describe('normalizeDefinitionValidationIssues', () => {
+  test('maps the safe author-required refusal to localized actionable copy', () => {
+    expect(formatWorkflowValidationError({
+      code: 'WORKFLOW_EXECUTION_AUTHOR_REQUIRED', error: 'Failed to save',
+    }, 'Failed to save', key => key === 'workflows.errors.executionAuthorRequired' ? 'Autor musi zapisać wykonanie.' : key))
+      .toBe('Autor musi zapisać wykonanie.')
+  })
+
   test('invalid_type issue carries code, expected, and got', () => {
     const schema = z.object({ definition: z.object({ steps: z.array(z.object({ id: z.string() })) }) })
     const error = failParse(schema, { definition: 'not-an-object' })

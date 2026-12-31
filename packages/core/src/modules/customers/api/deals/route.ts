@@ -37,6 +37,7 @@ import { expandDealStatusAliases, isClosedDealStatus, type DealStatusVocabulary 
 import { resolveDealStatusFilterVocabulary, restoreDealStatusFilterVariants } from '../../lib/dealStatusFilters'
 import { resolveDealStatusVocabulary } from '../../lib/dealStatusVocabulary'
 import { fetchScopedTimingDealIds } from '../../lib/stuckDeals'
+import { expandCreatedAtDayRules } from '../../lib/createdAtDayFilter'
 import { DEAL_TYPE_FILTER_FIELD, keepScalarDealTypeFilterValuesLiteral, parseDealTypeFilterValues } from '../../lib/dealTypeConstants'
 import { findDefaultPipelineStage } from '../../lib/dictionaryDefaults'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -80,6 +81,8 @@ export const dealListQuerySchema = z
     ownerUserId: stringOrStringArray.optional(),
     expectedCloseAtFrom: z.string().optional(),
     expectedCloseAtTo: z.string().optional(),
+    closedAtFrom: z.string().datetime({ offset: true }).optional(),
+    closedAtTo: z.string().datetime({ offset: true }).optional(),
     isStuck: booleanQueryParam,
     isOverdue: booleanQueryParam,
     needsAttention: booleanQueryParam,
@@ -342,7 +345,10 @@ export async function buildDealListFilters(
 
   const liftedDealTypeFilters: Record<string, unknown>[] = []
   keepScalarDealTypeFilterValuesLiteral(query)
-  const advancedFilterTree = await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed)
+  const advancedFilterTree = expandCreatedAtDayRules(
+    await consumeAuthorizedAdvancedFilterState(query, ctx?.listFieldPolicy?.allows ?? isAdvancedFilterFieldAllowed),
+    'UTC',
+  )
   const resolvedVocabulary = expandedVocabulary
     ?? (await resolveDealStatusVocabulary(ctx?.container, ctx?.organizationScope?.tenantId ?? ctx?.auth?.tenantId)).vocabulary
   const statusInputs = query.status ? normalizeStringList(query.status) : []
@@ -509,6 +515,13 @@ export async function buildDealListFilters(
     filters.expected_close_at = range
   }
 
+  if (query.closedAtFrom || query.closedAtTo) {
+    filters.closed_at = {
+      ...(query.closedAtFrom ? { $gte: new Date(query.closedAtFrom) } : {}),
+      ...(query.closedAtTo ? { $lte: new Date(query.closedAtTo) } : {}),
+    }
+  }
+
   if (query.isOverdue && !query.needsAttention) {
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -647,7 +660,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
   enrichers: { entityId: 'customers.deal' },
   list: {
     schema: ownerListQuerySchema,
-    cacheScope: (_query, ctx) => hidesDealAmount(ctx) ? 'deal-value-mode-v1:amount-hidden' : 'deal-value-mode-v1',
+    cacheScope: (_query, ctx) => hidesDealAmount(ctx) ? 'deal-value-mode-v2:amount-hidden' : 'deal-value-mode-v2',
     entityId: E.customers.customer_deal,
     fields: (_query, ctx) => hidesDealAmount(ctx) ? dealListFields : [...dealListFields, ...dealCalculatedValueFields],
     decorateCustomFields: {
@@ -660,6 +673,7 @@ const crud = makeCrudRoute<unknown, unknown, DealListQuery>({
       value: 'value_amount',
       probability: 'probability',
       expectedCloseAt: 'expected_close_at',
+      closedAt: 'closed_at',
       status: 'status',
       pipelineStage: 'pipeline_stage',
       pipelineId: 'pipeline_id',
@@ -899,13 +913,14 @@ const dealListItemSchema = z
     pipeline_stage: z.string().nullable().optional(),
     pipeline_id: z.string().uuid().nullable().optional(),
     pipeline_stage_id: z.string().uuid().nullable().optional(),
-    value_amount: z.number().nullable().optional(),
+    value_amount: z.union([z.string(), z.number()]).nullable().optional(),
     value_currency: z.string().nullable().optional(),
     value_mode: dealValueModeSchema.optional(),
     calculated_value_amount: z.union([z.string(), z.number()]).nullable().optional(),
     calculated_value_currency_code: z.string().nullable().optional(),
     probability: z.number().nullable().optional(),
     expected_close_at: z.string().nullable().optional(),
+    closed_at: z.string().datetime({ offset: true }).nullable().optional(),
     owner_user_id: z.string().uuid().nullable().optional(),
     created_by_user_id: z
       .string()

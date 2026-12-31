@@ -140,3 +140,59 @@ it('fails closed when the authority lookup is unavailable', async () => {
   const entry = log()
   await expect(redact([entry])).resolves.toEqual([{ ...entry, ...suppressed }])
 })
+
+describe('BCC redaction in audit snapshots (#13961)', () => {
+  const bccUser1 = '40000000-0000-4000-8000-000000000003'
+  const bccUser2 = '40000000-0000-4000-8000-000000000004'
+  const toRow = { messageId, recipientUserId: viewerId, recipientType: 'to', deletedAt: null }
+  const bccRow1 = { messageId, recipientUserId: bccUser1, recipientType: 'bcc', deletedAt: null }
+  const bccRow2 = { messageId, recipientUserId: bccUser2, recipientType: 'bcc', deletedAt: null }
+
+  it('keeps all BCC recipients for the author', async () => {
+    loadRows.mockResolvedValueOnce([liveMessage()])
+    const entry = log({
+      snapshotAfter: snapshot({}, [toRow, bccRow1, bccRow2]),
+      changesJson: { recipients: { from: [], to: [toRow, bccRow1, bccRow2] } },
+    })
+
+    await expect(redact([entry], senderId)).resolves.toEqual([entry])
+  })
+
+  it('redacts all BCC recipients from snapshots and changesJson for a to recipient', async () => {
+    loadRows.mockResolvedValueOnce([liveMessage()]).mockResolvedValueOnce([toRow])
+    const entry = log({
+      snapshotAfter: snapshot({}, [toRow, bccRow1, bccRow2]),
+      changesJson: { recipients: { from: [], to: [toRow, bccRow1, bccRow2] } },
+    })
+
+    const [result] = await redact([entry], viewerId)
+    expect((result.snapshotAfter as { recipients: unknown[] }).recipients).toEqual([toRow])
+    expect((result.changesJson as { recipients: { to: unknown[] } }).recipients.to).toEqual([toRow])
+    expect(JSON.stringify(result)).not.toContain(bccUser1)
+    expect(JSON.stringify(result)).not.toContain(bccUser2)
+  })
+
+  it('keeps only the viewer own BCC row for a BCC recipient and hides other BCC recipients', async () => {
+    loadRows.mockResolvedValueOnce([liveMessage()]).mockResolvedValueOnce([bccRow1])
+    const entry = log({
+      snapshotAfter: snapshot({}, [toRow, bccRow1, bccRow2]),
+    })
+
+    const [result] = await redact([entry], bccUser1)
+    expect((result.snapshotAfter as { recipients: unknown[] }).recipients).toEqual([toRow, bccRow1])
+    expect(JSON.stringify(result)).not.toContain(bccUser2)
+  })
+
+  it('redacts all BCC recipients for a channel-thread non-participant viewer', async () => {
+    const publicFields = { visibility: 'public', sourceEntityType: EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE, threadId } as const
+    loadRows.mockResolvedValueOnce([liveMessage(publicFields)])
+    channelAccess.mockResolvedValueOnce(true)
+    const entry = log({
+      snapshotAfter: snapshot(publicFields, [toRow, bccRow1]),
+    })
+
+    const [result] = await redact([entry], viewerId)
+    expect((result.snapshotAfter as { recipients: unknown[] }).recipients).toEqual([toRow])
+    expect(JSON.stringify(result)).not.toContain(bccUser1)
+  })
+})

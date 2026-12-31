@@ -216,6 +216,7 @@ async function setProductMappingCustomFields(
 
 const createProductMappingCommand: CommandHandler<ScopedProductMappingCreateInput, ProductMappingCommandResult> = {
   id: 'eudr.product_mappings.create',
+  replayAuthorization: { features: ['eudr.mappings.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(productMappingCreateSchema, rawInput)
     const scope = parseScopedCommandInput(rawInput)
@@ -341,12 +342,13 @@ const updateProductMappingSnapshots = new WeakMap<ProductMappingCommandResult, {
 
 const updateProductMappingCommand: CommandHandler<ScopedProductMappingUpdateInput, ProductMappingCommandResult> = {
   id: 'eudr.product_mappings.update',
+  replayAuthorization: { features: ['eudr.mappings.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(productMappingUpdateSchema, rawInput)
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadProductMappingSnapshot(entityManager, parsed.id)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.productMappingNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -356,11 +358,11 @@ const updateProductMappingCommand: CommandHandler<ScopedProductMappingUpdateInpu
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     return entityManager.transactional(async (entityManager) => {
       const unlockedRecord = await entityManager.findOne(EudrProductMapping, { id: parsed.id, deletedAt: null })
-      if (!unlockedRecord) throw new CrudHttpError(404, { error: 'EUDR product mapping not found' })
-      ensureTenantScope(ctx, unlockedRecord.tenantId)
+      if (!unlockedRecord) throw new CrudHttpError(404, { error: 'eudr.errors.productMappingNotFound' })
+      ensureTenantScope(ctx, unlockedRecord.tenantId, 'eudr.errors.productMappingNotFound')
       ensureOrganizationScope(ctx, unlockedRecord.organizationId)
       const record = await lockForUndo(entityManager, EudrProductMapping, unlockedRecord)
-      if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'EUDR product mapping not found' })
+      if (!record || record.deletedAt) throw new CrudHttpError(404, { error: 'eudr.errors.productMappingNotFound' })
       const before = structuredClone(await buildProductMappingSnapshot(entityManager, record))
       await guardUpdateRedo(ctx, before)
 
@@ -487,12 +489,13 @@ const updateProductMappingCommand: CommandHandler<ScopedProductMappingUpdateInpu
 
 const deleteProductMappingCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, ProductMappingCommandResult> = {
   id: 'eudr.product_mappings.delete',
+  replayAuthorization: { features: ['eudr.mappings.manage'] },
   async prepare(input, ctx) {
     const entityId = requireId(input, 'EUDR product mapping id required')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const snapshot = await loadProductMappingSnapshot(entityManager, entityId)
     if (snapshot) {
-      ensureTenantScope(ctx, snapshot.tenantId)
+      ensureTenantScope(ctx, snapshot.tenantId, 'eudr.errors.productMappingNotFound')
       ensureOrganizationScope(ctx, snapshot.organizationId)
     }
     return snapshot ? { before: snapshot } : {}
@@ -501,8 +504,8 @@ const deleteProductMappingCommand: CommandHandler<{ body?: Record<string, unknow
     const entityId = requireId(input, 'EUDR product mapping id required')
     const entityManager = (ctx.container.resolve('em') as EntityManager).fork()
     const record = await entityManager.findOne(EudrProductMapping, { id: entityId, deletedAt: null })
-    if (!record) throw new CrudHttpError(404, { error: 'EUDR product mapping not found' })
-    ensureTenantScope(ctx, record.tenantId)
+    if (!record) throw new CrudHttpError(404, { error: 'eudr.errors.productMappingNotFound' })
+    ensureTenantScope(ctx, record.tenantId, 'eudr.errors.productMappingNotFound')
     ensureOrganizationScope(ctx, record.organizationId)
 
     const snapshot = await loadProductMappingSnapshot(entityManager, entityId)

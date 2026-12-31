@@ -368,4 +368,160 @@ describe('hot-path indexes (#2966)', () => {
       expect(snapshotIndexes).not.toContain(orderNumberIndexName)
     })
   })
+
+  /**
+   * WMS movements, balances, lots, and reservations partial composite indexes (#14320).
+   *
+   * Hot org-scoped queries on wms_inventory_movements, wms_inventory_balances,
+   * wms_inventory_lots, and wms_inventory_reservations fell back to sequential or
+   * skip-prefix scans when querying without warehouse_id or filtering by location,
+   * status/expires_at, or status/created_at.
+   */
+  describe('wms partial composite indexes (#14320)', () => {
+    const expectedIndexes = [
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_performed_at_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_performed_at_idx" on "wms_inventory_movements" ("organization_id", "performed_at" desc) where deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_location_from_performed_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_location_from_performed_idx" on "wms_inventory_movements" ("organization_id", "location_from_id", "performed_at" desc) where location_from_id is not null and deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_movements',
+        name: 'wms_inventory_movements_org_location_to_performed_idx',
+        entityExpression:
+          'create index "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_movements_org_location_to_performed_idx" on "wms_inventory_movements" ("organization_id", "location_to_id", "performed_at" desc) where location_to_id is not null and deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_balances',
+        name: 'wms_inventory_balances_org_variant_idx',
+        entityExpression:
+          'create index "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_balances_org_variant_idx" on "wms_inventory_balances" ("organization_id", "catalog_variant_id") where deleted_at is null',
+      },
+      {
+        table: 'wms_inventory_lots',
+        name: 'wms_inventory_lots_org_status_expires_idx',
+        entityExpression:
+          'create index "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+        migrationSql:
+          'create index concurrently "wms_inventory_lots_org_status_expires_idx" on "wms_inventory_lots" ("organization_id", "status", "expires_at") where deleted_at is null and expires_at is not null',
+      },
+      {
+        table: 'wms_inventory_reservations',
+        name: 'wms_inventory_reservations_org_status_created_idx',
+        entityExpression:
+          'create index "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
+        migrationSql:
+          'create index concurrently "wms_inventory_reservations_org_status_created_idx" on "wms_inventory_reservations" ("organization_id", "status", "created_at") where deleted_at is null',
+      },
+    ] as const
+
+    it('declares all six partial composite indexes on the WMS entities', () => {
+      const source = readEntities('wms')
+      for (const idx of expectedIndexes) {
+        expect(source).toContain(`name: '${idx.name}'`)
+        expect(source).toContain(idx.entityExpression)
+      }
+    })
+
+    it('creates all six partial composite indexes concurrently in a WMS migration', () => {
+      const sql = readAllMigrationSql('wms')
+      for (const idx of expectedIndexes) {
+        expect(sql).toContain(idx.migrationSql)
+      }
+    })
+
+    it('records all six partial composite indexes in the WMS schema snapshot', () => {
+      for (const idx of expectedIndexes) {
+        expect(readSnapshotIndexNames('wms', idx.table)).toContain(idx.name)
+      }
+    })
+  })
+
+  /**
+   * catalog_products and catalog_product_variant_prices sort/filter composite indexes (#14358).
+   *
+   * Catalog list queries sorting by title, sku, or updated_at and price list queries
+   * filtering/sorting by (currency_code, price_kind_id, updated_at desc) spilled heavily
+   * to temp files on Tier L datasets without covering composite indexes.
+   */
+  describe('catalog_products and catalog_product_variant_prices sort and filter indexes (#14358)', () => {
+    const expectedIndexes = [
+      {
+        table: 'catalog_products',
+        name: 'catalog_products_scope_title_idx',
+        entityExpression:
+          'create index "catalog_products_scope_title_idx" on "catalog_products" ("tenant_id", "organization_id", "title", "id") where "deleted_at" is null',
+        migrationSql:
+          'create index concurrently "catalog_products_scope_title_idx" on "catalog_products" ("tenant_id", "organization_id", "title", "id") where "deleted_at" is null',
+      },
+      {
+        table: 'catalog_products',
+        name: 'catalog_products_scope_sku_idx',
+        entityExpression:
+          'create index "catalog_products_scope_sku_idx" on "catalog_products" ("tenant_id", "organization_id", "sku", "id") where "deleted_at" is null',
+        migrationSql:
+          'create index concurrently "catalog_products_scope_sku_idx" on "catalog_products" ("tenant_id", "organization_id", "sku", "id") where "deleted_at" is null',
+      },
+      {
+        table: 'catalog_products',
+        name: 'catalog_products_scope_updated_at_idx',
+        entityExpression:
+          'create index "catalog_products_scope_updated_at_idx" on "catalog_products" ("tenant_id", "organization_id", "updated_at" desc, "id") where "deleted_at" is null',
+        migrationSql:
+          'create index concurrently "catalog_products_scope_updated_at_idx" on "catalog_products" ("tenant_id", "organization_id", "updated_at" desc, "id") where "deleted_at" is null',
+      },
+      {
+        table: 'catalog_product_variant_prices',
+        name: 'catalog_product_variant_prices_scope_filter_sort_idx',
+        entityExpression:
+          'create index "catalog_product_variant_prices_scope_filter_sort_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "currency_code", "price_kind_id", "updated_at" desc, "id")',
+        migrationSql:
+          'create index concurrently "catalog_product_variant_prices_scope_filter_sort_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "currency_code", "price_kind_id", "updated_at" desc, "id")',
+      },
+      {
+        table: 'catalog_product_variant_prices',
+        name: 'catalog_product_variant_prices_scope_updated_at_idx',
+        entityExpression:
+          'create index "catalog_product_variant_prices_scope_updated_at_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "updated_at" desc, "id")',
+        migrationSql:
+          'create index concurrently "catalog_product_variant_prices_scope_updated_at_idx" on "catalog_product_variant_prices" ("tenant_id", "organization_id", "updated_at" desc, "id")',
+      },
+    ] as const
+
+    it('declares all five composite indexes on CatalogProduct and CatalogProductPrice', () => {
+      const source = readEntities('catalog')
+      for (const idx of expectedIndexes) {
+        expect(source).toContain(`name: '${idx.name}'`)
+        expect(source).toContain(idx.entityExpression)
+      }
+    })
+
+    it('creates all five composite indexes concurrently in a catalog migration', () => {
+      const sql = readAllMigrationSql('catalog')
+      for (const idx of expectedIndexes) {
+        expect(sql).toContain(idx.migrationSql)
+      }
+      expect(sql).not.toMatch(/catalog_product_variant_prices[^\n]*deleted_at/)
+    })
+
+    it('records all five composite indexes in the catalog schema snapshot', () => {
+      for (const idx of expectedIndexes) {
+        expect(readSnapshotIndexNames('catalog', idx.table)).toContain(idx.name)
+      }
+    })
+  })
 })

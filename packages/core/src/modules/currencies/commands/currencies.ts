@@ -23,6 +23,7 @@ import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { buildCurrencyCommandWhere, ensureCurrencyCommandScope } from './scope'
 import {
   enforceBaseCurrencyFence,
+  enforceCurrencyReferenceFence,
   lockBaseCurrencyScope,
   readLiveBaseCurrencyIds,
   type BaseCurrencyChangeOperation,
@@ -265,6 +266,7 @@ function isDemotionByLegacyLog(payload: CurrencyUndoPayload | null): boolean {
 
 const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommandResult> = {
   id: 'currencies.currencies.create',
+  replayAuthorization: { features: ['currencies.manage'] },
   async execute(input, ctx) {
     const parsed = currencyCreateSchema.parse(input)
     ensureCurrencyCommandScope(ctx, parsed)
@@ -400,6 +402,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
           if (current.isBase) {
             restoredBaseId = await resolvePredecessorOrRefuse(em, scope, promoted ? predecessorIds : [])
           }
+          await enforceCurrencyReferenceFence(em, current)
           record = current
         },
         () => {
@@ -477,6 +480,7 @@ const createCurrencyCommand: CommandHandler<CurrencyCreateInput, CurrencyCommand
 
 const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommandResult> = {
   id: 'currencies.currencies.update',
+  replayAuthorization: { features: ['currencies.manage'] },
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
     currencyUpdateSchema.shape.id.parse(input.id)
@@ -558,6 +562,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           ) as Record<string, { from: unknown; to: unknown }>
 
           promoted = changes.isBase?.to === true
+          if (changes.code || changes.decimalPlaces) await enforceCurrencyReferenceFence(em, current)
           if (changes.isActive?.to === false && (record.isBase || promoted)) {
             logger.warn('[deprecated] Deactivating the base currency will be rejected in a future minor release', {
               currencyId: record.id,
@@ -664,6 +669,9 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
           if (demotedByLegacyLog && !current.isBase && !current.deletedAt) {
             repromote = (await findLiveBaseCurrencyIds(em, scope)).length === 0
           }
+          if (!current.deletedAt && (current.code !== before.code || current.decimalPlaces !== before.decimalPlaces)) {
+            await enforceCurrencyReferenceFence(em, current)
+          }
           record = current
         },
         () => {
@@ -690,6 +698,7 @@ const updateCurrencyCommand: CommandHandler<CurrencyUpdateInput, CurrencyCommand
 
 const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: string }> = {
   id: 'currencies.currencies.delete',
+  replayAuthorization: { features: ['currencies.manage'] },
   async prepare(input, ctx) {
     requireId(input.id, 'Currency ID is required')
     currencyDeleteSchema.shape.id.parse(input.id)
@@ -739,6 +748,7 @@ const deleteCurrencyCommand: CommandHandler<CurrencyDeleteInput, { currencyId: s
               error: `Cannot delete currency ${current.code} because it has ${activeRatesCount} active exchange rate(s). Please delete or deactivate the exchange rates first.`,
             })
           }
+          await enforceCurrencyReferenceFence(em, current)
           record = current
         },
         () => {

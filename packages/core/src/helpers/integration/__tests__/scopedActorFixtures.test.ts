@@ -1,5 +1,5 @@
 import type { APIRequestContext, APIResponse, Page } from '@playwright/test';
-import { apiRequest, getAuthToken } from '../api';
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '../api';
 import { setAuthSessionCookies } from '../auth';
 import {
   createOrganizationFixture,
@@ -11,11 +11,12 @@ import {
   setRoleAclFeatures,
 } from '../authFixtures';
 import { getTokenContext, readJsonSafe } from '../generalFixtures';
-import { createMinimalRoleUser, createMultiOrgAdmin } from '../scopedActorFixtures';
+import { createFreshOrgActor, createMinimalRoleUser, createMultiOrgAdmin } from '../scopedActorFixtures';
 
 jest.mock('../api', () => ({
   apiRequest: jest.fn(),
   getAuthToken: jest.fn(),
+  withCredentialIsolatedRequest: jest.fn(),
 }));
 jest.mock('../auth', () => ({
   setAuthSessionCookies: jest.fn(),
@@ -36,6 +37,7 @@ jest.mock('../generalFixtures', () => ({
 
 const mockedApiRequest = jest.mocked(apiRequest);
 const mockedGetAuthToken = jest.mocked(getAuthToken);
+const mockedWithCredentialIsolatedRequest = jest.mocked(withCredentialIsolatedRequest);
 const mockedSetAuthSessionCookies = jest.mocked(setAuthSessionCookies);
 const mockedCreateOrganizationFixture = jest.mocked(createOrganizationFixture);
 const mockedCreateRoleFixture = jest.mocked(createRoleFixture);
@@ -69,6 +71,11 @@ describe('scopedActorFixtures', () => {
       if (roleOrEmail === 'superadmin') return 'superadmin-token';
       if (roleOrEmail === 'admin') return 'admin-token';
       return 'actor-token';
+    });
+
+    mockedWithCredentialIsolatedRequest.mockImplementation(async (provideFixture) => {
+      callOrder.push('withCredentialIsolatedRequest');
+      return provideFixture(request);
     });
 
     mockedGetTokenContext.mockImplementation((token) => {
@@ -276,5 +283,55 @@ describe('scopedActorFixtures', () => {
     expect(mockedCreateOrganizationFixture).not.toHaveBeenCalled();
     expect(mockedCreateRoleFixture).not.toHaveBeenCalled();
     expect(mockedCreateUserFixture).not.toHaveBeenCalled();
+  });
+
+  it('creates fresh-org actor via isolated login and cleans up its fresh organization once', async () => {
+    mockedCreateOrganizationFixture.mockImplementationOnce(async () => {
+      callOrder.push('createOrganizationFixture');
+      return 'fresh-org-3';
+    });
+    mockedGetTokenContext.mockImplementation((token) => {
+      if (token === 'admin-token') {
+        return { tenantId: 'tenant-1', organizationId: 'home-org-1' };
+      }
+      return { tenantId: 'tenant-1', organizationId: 'fresh-org-3' };
+    });
+
+    const actor = await createFreshOrgActor(request, {
+      features: ['customers.companies.view'],
+      label: 'fresh-scope',
+    });
+
+    expect(callOrder).toEqual([
+      'getAuthToken:superadmin',
+      'getAuthToken:admin',
+      'createOrganizationFixture',
+      'createRoleFixture',
+      'setRoleAclFeatures',
+      'createUserFixture',
+      'withCredentialIsolatedRequest',
+      `getAuthToken:${actor.email}`,
+      'featureCheck',
+    ]);
+    expect(actor.homeOrgId).toBe('fresh-org-3');
+    expect(actor.otherOrgId).toBeNull();
+    expect(actor.selectedOrgHeaders).toEqual({
+      Cookie: 'om_selected_org=fresh-org-3',
+    });
+
+    callOrder.length = 0;
+    await actor.cleanup();
+    await actor.cleanup();
+
+    expect(callOrder).toEqual([
+      'deleteUserIfExists',
+      'deleteRoleIfExists',
+      'deleteOrganizationIfExists',
+      'deleteUserIfExists',
+      'deleteRoleIfExists',
+      'deleteOrganizationIfExists',
+    ]);
+    expect(mockedDeleteOrganizationIfExists).toHaveBeenNthCalledWith(1, request, 'superadmin-token', 'fresh-org-3');
+    expect(mockedDeleteOrganizationIfExists).toHaveBeenNthCalledWith(2, request, 'superadmin-token', null);
   });
 });

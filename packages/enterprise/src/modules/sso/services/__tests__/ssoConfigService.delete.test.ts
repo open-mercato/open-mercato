@@ -1,5 +1,4 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { SsoConfig } from '../../data/entities'
 import { emitSsoEvent } from '../../events'
 import { releaseDomainProofs } from '../../lib/domain-proofs'
@@ -33,13 +32,13 @@ function fixture() {
     flush: jest.fn().mockResolvedValue(undefined),
     transactional: jest.fn(async (callback: (tx: EntityManager) => Promise<unknown>) => callback(transaction as unknown as EntityManager)),
   }
+  const authorization = { assertFeature: jest.fn().mockResolvedValue('tenant-1') }
   const service = new SsoConfigService(
     em as unknown as EntityManager,
-    {} as TenantDataEncryptionService,
     {} as SsoProviderRegistry,
-    {} as SsoAuthorizationService,
+    authorization as unknown as SsoAuthorizationService,
   )
-  return { config, em, transaction, service }
+  return { config, em, transaction, authorization, service }
 }
 
 describe('SsoConfigService.delete', () => {

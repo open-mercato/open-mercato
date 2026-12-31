@@ -1,4 +1,7 @@
 import { createServer, type Server } from 'node:http'
+import { promises as fs } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { z } from 'zod'
 import type { AwilixContainer } from 'awilix'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
@@ -15,9 +18,10 @@ import { ApiKeyVerificationRateLimitError } from '@open-mercato/shared/lib/auth/
  * `extractApiKeyFromHeaders` and `hasRequiredFeatures` (real `../auth`), the tool
  * registry and `executeTool` (real `../tool-registry` / `../tool-executor`),
  * and `tools/list` ACL filtering (real `../mcp-exposure`) — runs for real. The
- * transport key's own `loadAcl` fixture resolves superadmin (the worst case for
+ * default fixture's own `loadAcl` resolves superadmin (the worst case for
  * list-time filtering) specifically so every assertion below proves the
- * per-call `_sessionToken` requirement, not an accident of a narrower list ACL.
+ * per-call `_sessionToken` requirement. A separate file fixture reproduces the
+ * roleless key issued to full-app OpenCode.
  */
 
 jest.mock('../tool-loader', () => ({
@@ -42,6 +46,7 @@ jest.mock('@open-mercato/core/modules/auth/lib/tenantEligibility', () => ({
 
 import { runMcpHttpServer } from '../http-server'
 import { McpClient } from '../mcp-client'
+import { DEFAULT_MCP_KEY_NAME } from '../mcp-transport-key'
 import { registerMcpTool, unregisterMcpTool } from '../tool-registry'
 import { TenantDataEncryptionError, TenantDataEncryptionErrorCode } from '@open-mercato/shared/lib/encryption/aes'
 import { EncryptionUnavailableError } from '@open-mercato/shared/lib/encryption/encryptionUnavailableError'
@@ -55,6 +60,16 @@ const TRANSPORT_KEY_RECORD = {
   tenantId: null,
   organizationId: null,
   createdBy: 'superadmin-user-1',
+}
+const ROLELESS_TRANSPORT = {
+  id: 'transport-only',
+  keyPrefix: 'omk_test',
+  name: DEFAULT_MCP_KEY_NAME,
+  tenantId: 'tenant-1',
+  organizationId: 'org-1',
+  createdBy: 'transport-owner',
+  sessionUserId: 'transport-owner',
+  rolesJson: [],
 }
 const RESTRICTED_SESSION_RECORD = {
   key: {
@@ -76,6 +91,11 @@ const confirmedSessionUser = {
 }
 const findOne = jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
   if (entity !== User) throw new Error('[internal] unexpected entity lookup')
+  if (where.id === ROLELESS_TRANSPORT.sessionUserId
+    && where.tenantId === ROLELESS_TRANSPORT.tenantId && where.organizationId === ROLELESS_TRANSPORT.organizationId
+    && where.isConfirmed === true && where.deletedAt === null) {
+    return { ...confirmedSessionUser, id: ROLELESS_TRANSPORT.sessionUserId }
+  }
   const matches = where.id === confirmedSessionUser.id
     && where.tenantId === confirmedSessionUser.tenantId
     && where.organizationId === confirmedSessionUser.organizationId
@@ -85,6 +105,9 @@ const findOne = jest.fn(async (entity: unknown, where: Record<string, unknown>) 
 })
 
 const loadAcl = jest.fn(async (userId: string) => {
+  if (userId === 'api_key:transport-only') {
+    return { isSuperAdmin: false, features: [], organizations: null }
+  }
   if (userId === 'api_key:session-restricted-1') {
     return { isSuperAdmin: false, features: ['allowed.feature'], organizations: null }
   }
@@ -319,6 +342,54 @@ describe('issue #5173 — MCP HTTP transport auth boundary over real HTTP + real
       findApiKeyBySecret.mockImplementation(lookup)
     }
   }, 20_000)
+
+  it('discovers tools with a provisioned roleless file key and only runs them under an authorized session', async () => {
+    const directory = await fs.mkdtemp(join(tmpdir(), 'mcp-transport-fixture-'))
+    const keyFile = join(directory, 'mcp-api-key')
+    const previousFile = process.env.MCP_SERVER_API_KEY_FILE
+    const lookup = findApiKeyBySecret.getMockImplementation()!
+    let client: McpClient | undefined
+    try {
+      await fs.writeFile(keyFile, TRANSPORT_KEY_SECRET, { mode: 0o600 })
+      delete process.env.MCP_SERVER_API_KEY
+      process.env.MCP_SERVER_API_KEY_FILE = keyFile
+      findApiKeyBySecret.mockImplementation(async (_manager: unknown, secret: string) =>
+        secret === TRANSPORT_KEY_SECRET ? ROLELESS_TRANSPORT : null,
+      )
+      client = await McpClient.connect({
+        transport: 'http',
+        url: `http://127.0.0.1:${port}/mcp`,
+        apiKeySecret: TRANSPORT_KEY_SECRET,
+      })
+      const tools = await client.listTools()
+      expect(tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['allowed_tool', 'restricted_tool']))
+      expect(loadAcl).toHaveBeenCalledWith('api_key:transport-only', { tenantId: 'tenant-1', organizationId: 'org-1' })
+      expect(JSON.stringify(tools)).not.toContain(TRANSPORT_KEY_SECRET)
+      await expect(client.callTool('allowed_tool', {})).resolves.toMatchObject({ success: false })
+      await expect(client.callTool('allowed_tool', { _sessionToken: 'sess_expired' })).resolves.toMatchObject({ success: false })
+      await expect(client.callTool('restricted_tool', { _sessionToken: RESTRICTED_SESSION_TOKEN })).resolves.toMatchObject({ success: false })
+      expect(allowedToolRuns).toBe(0)
+      expect(restrictedToolRuns).toBe(0)
+
+      await expect(client.callTool('allowed_tool', { _sessionToken: RESTRICTED_SESSION_TOKEN })).resolves.toMatchObject({
+        success: true, result: { ranAs: 'allowed' },
+      })
+      expect(allowedToolRuns).toBe(1)
+      expect(lastAllowedToolContext).toMatchObject({
+        userId: RESTRICTED_SESSION_RECORD.key.sessionUserId,
+        tenantId: RESTRICTED_SESSION_RECORD.key.tenantId,
+        organizationId: RESTRICTED_SESSION_RECORD.key.organizationId,
+        apiKeySecret: RESTRICTED_SESSION_RECORD.secret,
+      })
+    } finally {
+      await client?.close()
+      findApiKeyBySecret.mockImplementation(lookup)
+      process.env.MCP_SERVER_API_KEY = TRANSPORT_KEY_SECRET
+      if (previousFile === undefined) delete process.env.MCP_SERVER_API_KEY_FILE
+      else process.env.MCP_SERVER_API_KEY_FILE = previousFile
+      await fs.rm(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
 
   it('rejects a tool call from the superadmin-owned transport key alone — no header-only fallback exists', async () => {
     const result = await callTool({ apiKey: TRANSPORT_KEY_SECRET, args: {} }, 'restricted_tool')

@@ -121,6 +121,10 @@ export const REPO_WIDE_GUARDS = [
         scans: 'packages, apps, and the create-app template — feature guard literals resolve to declared ACL features (#11192)',
       },
       {
+        path: 'src/__tests__/command-replay-authorization-coverage.test.ts',
+        scans: 'apps/mercato, packages/*, and packages/create-app/template — every undoable/redoable CommandHandler declares a valid replayAuthorization policy, every referenced feature exists in a module acl.ts, and makeCrudRoute / custom-route / route-less command inventories maintain two-way parity (#10694, #13937)',
+      },
+      {
         path: 'src/__tests__/license-metadata-consistency.test.ts',
         scans: 'git-tracked files repo-wide — enterprise license headers',
       },
@@ -195,6 +199,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/__tests__/gdpr-enterprise-inert.test.ts',
         scans: 'OSS and Enterprise modules across packages/* and apps/* — Enterprise GDPR features stay inert when Enterprise modules are disabled (#11961)',
+      },
+      {
+        path: 'src/__tests__/route-auth-org-id-coverage.test.ts',
+        scans: 'every packages/*/src/modules/*/api tree and hardened scope helpers — direct auth.orgId, resolveActiveOrganizationId(auth), and resolveOrganizationScopeFilter(scope, auth) bypasses (#13899)',
       },
     ],
   },
@@ -305,6 +313,10 @@ export const REPO_WIDE_GUARDS = [
       {
         path: 'src/lib/di/__tests__/di-injection-mode.test.ts',
         scans: 'every di.ts and container.ts under packages/ and apps/ — argument-taking asFunction registrations that skip .proxy(), which CLASSIC injection resolves by parameter name and a bundler may rename. The registrations it guards live in core, enterprise and app modules rather than in shared, so the turbo filter never selects this workspace for the PRs that can break them (#5861).',
+      },
+      {
+        path: 'src/lib/di/__tests__/process-registrar-coverage.test.ts',
+        scans: 'every module and app di.ts under packages/ and apps/ (plus apps/mercato/src/modules.ts and compat shims) — ensures every enabled module registrar calls defineProcessDiRegistrar so OM_PROCESS_CONTAINER_ROOT=on does not silently fall back to legacy containers (#14347).',
       },
       {
         path: 'src/lib/retention/__tests__/schedule-uuid-guard.test.ts',
@@ -641,6 +653,10 @@ export const CROSS_PACKAGE_EXCEPTIONS = [
   {
     path: 'packages/enterprise/src/modules/maintenance/__tests__/store.test.ts',
     reason: 'Package-local unit test — `apps` is a synthetic temp-dir path and `process.cwd()` only asserts the argument passed to a mocked `createRequire`; it reads nothing outside packages/enterprise.',
+  },
+  {
+    path: 'packages/shared/src/lib/crud/__tests__/enricher-presence-cross-process.integration.test.ts',
+    reason: 'Package-local integration test — reads only its own `packages/shared/dist` build output and a per-test `mkdtemp` fixture directory; it does not audit or read other packages.',
   },
 ]
 

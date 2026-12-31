@@ -24,6 +24,7 @@ import { resolveTenantEncryptionService } from '@open-mercato/shared/lib/encrypt
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { encryptWithAesGcm, decryptWithAesGcm, looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
 import { getSharedApiKeyAuthCache } from '@open-mercato/shared/lib/auth/apiKeyAuthCache'
+import { isSessionOwnerEligibleByCheckers } from '@open-mercato/shared/lib/auth/sessionOwnerEligibility'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
@@ -206,6 +207,7 @@ export type CreateApiKeyInput = {
   expiresAt?: Date | null
   createdBy?: string | null
   sessionUserId?: string | null
+  actingUserId?: string | null
 }
 
 export type ApiKeyWithSecret = {
@@ -241,6 +243,15 @@ export async function createApiKey(
     authorizeRoles?: (roleIds: readonly string[]) => Promise<void> | void
   } = {},
 ): Promise<ApiKeyWithSecret> {
+  const hasActingUserId = input.actingUserId !== undefined && input.actingUserId !== null
+  const actingUserId = typeof input.actingUserId === 'string' ? input.actingUserId.trim() : ''
+  if (hasActingUserId && !actingUserId) {
+    throw new Error('actingUserId must be a non-empty string when provided.')
+  }
+  const normalizedSessionUserId = typeof input.sessionUserId === 'string' ? input.sessionUserId.trim() : ''
+  if (hasActingUserId && normalizedSessionUserId && normalizedSessionUserId !== actingUserId) {
+    throw new Error('actingUserId must match sessionUserId when both are provided.')
+  }
   const { secret, prefix } = generateApiKeySecret()
   const keyHash = await hashApiKey(secret)
   const roleIds = Array.from(new Set((input.roles ?? []).filter(Boolean))).sort((left, right) => left.localeCompare(right))
@@ -258,13 +269,14 @@ export async function createApiKey(
       rolesJson: roleIds,
       createdBy: input.createdBy ?? null,
       sessionUserId: input.sessionUserId ?? null,
+      actingUserId: hasActingUserId ? actingUserId : null,
       expiresAt: input.expiresAt ?? null,
       createdAt: new Date(),
     })
     em.persist(record)
   }], { transaction: true, label: 'api_keys.create' })
   if (opts.rbac) {
-    await opts.rbac.invalidateUserCache(`api_key:${record.id}`)
+    await opts.rbac.invalidateUserCache(`api_key:${record.id}`, record.tenantId ?? null)
   }
   return { record, secret }
 }
@@ -275,6 +287,7 @@ export async function deleteApiKey(
   opts: { rbac?: RbacService; authorize?: (record: ApiKey) => Promise<void> | void } = {},
 ): Promise<boolean> {
   let deletedId: string | null = null
+  let deletedTenantId: string | null = null
   await withAtomicFlush(em, [async () => {
     const records = await lockAuthorizationApiKeyRows(em, [id])
     const record = records.find((candidate) => String(candidate.id) === id)
@@ -283,11 +296,12 @@ export async function deleteApiKey(
     record.deletedAt = new Date()
     await em.persist(record).flush()
     deletedId = String(record.id)
+    deletedTenantId = record.tenantId ? String(record.tenantId) : null
   }], { transaction: true, label: 'api_keys.delete' })
   if (!deletedId) return false
   getSharedApiKeyAuthCache().invalidateByKeyId(deletedId)
   if (opts.rbac) {
-    await opts.rbac.invalidateUserCache(`api_key:${deletedId}`)
+    await opts.rbac.invalidateUserCache(`api_key:${deletedId}`, deletedTenantId)
   }
   return true
 }
@@ -447,68 +461,6 @@ export async function findApiKeyBySessionToken(
   return record
 }
 
-/**
- * Bind an OpenCode session id to the api_key row that owns this chat session.
- *
- * Called by the chat dispatcher the first time we see the `done` event for a
- * freshly minted session token. From that point on,
- * `findApiKeyByOpencodeSessionId(em, opencodeSessionId)` returns the same row,
- * which the ai-assistant runtime uses to assert ownership on every resume.
- *
- * Throws when the session token has been deleted/expired, and when the api_key
- * row is already bound to a DIFFERENT OpenCode session (defensive: this should
- * never happen in practice because each chat mints a new session token, but we
- * fail closed instead of silently overwriting).
- *
- * Idempotent when the row is already bound to the same OpenCode session id.
- */
-export async function bindOpencodeSessionToApiKey(
-  em: EntityManager,
-  sessionToken: string,
-  opencodeSessionId: string
-): Promise<void> {
-  if (!sessionToken) throw new Error('Session token not found or expired')
-  if (!opencodeSessionId) throw new Error('OpenCode session id is required')
-
-  const row = await findApiKeyBySessionToken(em, sessionToken)
-  if (!row) throw new Error('Session token not found or expired')
-
-  if (row.opencodeSessionId === opencodeSessionId) return
-  if (row.opencodeSessionId && row.opencodeSessionId !== opencodeSessionId) {
-    throw new Error('Session token already bound to a different OpenCode session')
-  }
-
-  row.opencodeSessionId = opencodeSessionId
-  await em.persist(row).flush()
-}
-
-/**
- * Find an api_key row by its bound OpenCode session id.
- *
- * Returns null if no active row matches, or if the matched row is expired
- * (same contract as `findApiKeyBySessionToken`). Uses
- * `findOneWithDecryption` so encrypted-at-rest fields on the row are decrypted
- * before the ai-assistant runtime inspects `sessionUserId` / `tenantId` /
- * `organizationId` for the ownership check.
- */
-export async function findApiKeyByOpencodeSessionId(
-  em: EntityManager,
-  opencodeSessionId: string
-): Promise<ApiKey | null> {
-  if (!opencodeSessionId) return null
-
-  const record = await findOneWithDecryption(
-    em,
-    ApiKey,
-    { opencodeSessionId, deletedAt: null } as any,
-  )
-
-  if (!record) return null
-  if (record.expiresAt && record.expiresAt.getTime() < Date.now()) return null
-
-  return record
-}
-
 async function isSessionOwnerEligible(em: EntityManager, record: ApiKey): Promise<boolean> {
   const ownerId = record.sessionUserId?.trim()
   const tenantId = record.tenantId ?? null
@@ -527,7 +479,12 @@ async function isSessionOwnerEligible(em: EntityManager, record: ApiKey): Promis
     isActive: true,
     deletedAt: null,
   }, { refresh: true }, scope)
-  return Boolean(tenant)
+  if (!tenant) return false
+  return isSessionOwnerEligibleByCheckers(em, {
+    userId: ownerId,
+    tenantId,
+    organizationId: scope.organizationId,
+  })
 }
 
 /**

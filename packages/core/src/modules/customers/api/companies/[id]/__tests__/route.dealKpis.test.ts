@@ -94,6 +94,7 @@ type DealRow = {
   status: string | null
   valueAmount: string | null
   valueCurrency: string | null
+  closureOutcome?: string | null
 }
 
 function buildDeal(row: DealRow) {
@@ -369,7 +370,7 @@ describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#824
     expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
   })
 
-  it('uses a closed deal currency when no active deal carries one', async () => {
+  it('leaves currencyless open amounts out of all monetary totals', async () => {
     mockBaseCurrencyRegistered = true
     mockBaseCurrencyService.resolveBaseCurrency.mockResolvedValue({ status: 'resolved', code: 'USD' })
     mockCompany()
@@ -381,11 +382,15 @@ describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#824
 
     const kpis = await fetchKpis()
 
-    expect(kpis.dealCurrency).toBe('GBP')
+    expect(kpis.dealCurrency).toBeNull()
+    expect(kpis.activeDealsValue).toBeNull()
+    expect(kpis.activeDealsBreakdown).toEqual({ totals: [], missingCurrencyCount: 1 })
+    expect(kpis.ltvValue).toBeNull()
+    expect(kpis.ltvBreakdown).toEqual({ totals: [{ currencyCode: 'GBP', amount: '900' }], missingCurrencyCount: 1 })
     expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
   })
 
-  it('treats a blank deal currency as missing and falls back to the base currency', async () => {
+  it('reports a blank deal currency as missing', async () => {
     mockBaseCurrencyRegistered = true
     mockBaseCurrencyService.resolveBaseCurrency.mockResolvedValue({ status: 'resolved', code: 'USD' })
     mockCompany()
@@ -393,7 +398,10 @@ describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#824
 
     const kpis = await fetchKpis()
 
-    expect(kpis.dealCurrency).toBe('USD')
+    expect(kpis.dealCurrency).toBeNull()
+    expect(kpis.activeDealsValue).toBeNull()
+    expect(kpis.activeDealsBreakdown.missingCurrencyCount).toBe(1)
+    expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
   })
 
   it('labels the won total with the won deal currency, not the active deals currency', async () => {
@@ -414,7 +422,7 @@ describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#824
     expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
   })
 
-  it('falls back to the base currency for a won total whose deals carry no currency', async () => {
+  it('does not infer a base currency for wins with unknown currency', async () => {
     mockBaseCurrencyRegistered = true
     mockBaseCurrencyService.resolveBaseCurrency.mockResolvedValue({ status: 'resolved', code: 'USD' })
     mockCompany()
@@ -426,8 +434,36 @@ describe('GET /api/customers/companies/[id] — deal KPI currency fallback (#824
     const kpis = await fetchKpis()
 
     expect(kpis.dealCurrency).toBe('EUR')
-    expect(kpis.ltvCurrency).toBe('USD')
-    expect(mockBaseCurrencyService.resolveBaseCurrency).toHaveBeenCalledTimes(1)
+    expect(kpis.ltvCurrency).toBeNull()
+    expect(kpis.ltvValue).toBeNull()
+    expect(kpis.ltvBreakdown).toEqual({ totals: [], missingCurrencyCount: 1 })
+    expect(mockBaseCurrencyService.resolveBaseCurrency).not.toHaveBeenCalled()
+  })
+
+  it('separates active and won currency totals, respecting explicit outcomes and exact decimal amounts', async () => {
+    mockCompany()
+    mockDealLinks([
+      { id: 'usd', status: 'open', valueAmount: '1200', valueCurrency: 'USD' },
+      { id: 'first-eur', status: 'open', valueAmount: '0.1', valueCurrency: 'eur ' },
+      { id: 'second-eur', status: 'open', valueAmount: '0.2', valueCurrency: 'EUR' },
+      { id: 'won-eur', status: 'win', valueAmount: '900', valueCurrency: 'EUR' },
+      { id: 'won-gbp', status: 'lost', closureOutcome: 'won', valueAmount: '800', valueCurrency: 'GBP' },
+      { id: 'lost', status: 'win', closureOutcome: 'lost', valueAmount: '500', valueCurrency: 'EUR' },
+    ])
+
+    const kpis = await fetchKpis()
+    expect(kpis).toMatchObject({
+      activeDealsCount: 3, completedDealsCount: 2,
+      activeDealsValue: null, dealCurrency: null, ltvValue: null, ltvCurrency: null,
+      activeDealsBreakdown: {
+        totals: [{ currencyCode: 'EUR', amount: '0.3' }, { currencyCode: 'USD', amount: '1200' }],
+        missingCurrencyCount: 0,
+      },
+      ltvBreakdown: {
+        totals: [{ currencyCode: 'EUR', amount: '900' }, { currencyCode: 'GBP', amount: '800' }],
+        missingCurrencyCount: 0,
+      },
+    })
   })
 
   it('reports no won-total currency without a base lookup when nothing has been won', async () => {

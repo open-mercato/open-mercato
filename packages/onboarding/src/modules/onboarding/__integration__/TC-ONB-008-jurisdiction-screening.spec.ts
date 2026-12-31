@@ -27,7 +27,6 @@ const EMAIL_CAPTURE_PATH =
 const DEFAULT_NOTICE = 'We are unable to provide services for this signup.';
 const DEFAULT_UNAVAILABLE_NOTICE = 'Self-service signup is temporarily unavailable. Please try again later.';
 const SYNTHETIC_DOMAIN_NOTICE = 'Synthetic domain restriction notice for automated QA.';
-const SIGNUP_PASSWORD = 'Str0ng!Passw0rd';
 
 const SYNTHETIC_RULES = [
   {
@@ -167,8 +166,6 @@ test.describe('TC-ONB-008: self-service jurisdiction screening', () => {
         await page.locator('#firstName').fill('Restricted');
         await page.locator('#lastName').fill('Applicant');
         await page.locator('#organizationName').fill(`Blocked Org ${unique}`);
-        await page.locator('#password').fill(SIGNUP_PASSWORD);
-        await page.locator('#confirmPassword').fill(SIGNUP_PASSWORD);
         await page.locator('#terms').click();
 
         const signupResponsePromise = page.waitForResponse(
@@ -192,8 +189,6 @@ test.describe('TC-ONB-008: self-service jurisdiction screening', () => {
             firstName: 'Blocked',
             lastName: 'Tld',
             organizationName: `Blocked TLD Org ${unique}`,
-            password: SIGNUP_PASSWORD,
-            confirmPassword: SIGNUP_PASSWORD,
             termsAccepted: true,
             marketingConsent: false,
             locale: 'pl',
@@ -237,8 +232,6 @@ test.describe('TC-ONB-008: self-service jurisdiction screening', () => {
             firstName: 'Allowed',
             lastName: 'Applicant',
             organizationName: `Allowed Org ${unique}`,
-            password: SIGNUP_PASSWORD,
-            confirmPassword: SIGNUP_PASSWORD,
             termsAccepted: true,
             marketingConsent: false,
             locale: 'en',
@@ -278,8 +271,6 @@ test.describe('TC-ONB-008: self-service jurisdiction screening', () => {
             firstName: 'Unavailable',
             lastName: 'Applicant',
             organizationName: `Unavailable Org ${unique}`,
-            password: SIGNUP_PASSWORD,
-            confirmPassword: SIGNUP_PASSWORD,
             termsAccepted: true,
             marketingConsent: false,
             locale: 'pl',

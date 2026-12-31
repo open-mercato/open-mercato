@@ -11,6 +11,7 @@ import type { CrudField, CrudFormGroup, CrudCustomFieldRenderProps } from '@open
 // ---------------------------------------------------------------------------
 
 export type ScheduleFormValues = {
+  updatedAt?: string
   name: string
   description?: string
   scopeType: 'system' | 'organization' | 'tenant'
@@ -25,6 +26,7 @@ export type ScheduleFormValues = {
 }
 
 export type TargetOptions = {
+  canManageSystem?: boolean
   queues: ComboboxOption[]
   commands: ComboboxOption[]
 }
@@ -150,7 +152,7 @@ export function scheduledJobFields(
     loadCommandOptions: (query?: string) => Promise<ComboboxOption[]>
     loadTimezoneOptions: (query?: string) => Promise<ComboboxOption[]>
   },
-  options?: { lockScope?: boolean }
+  options?: { lockScope?: boolean; lockTarget?: boolean; allowSystem?: boolean }
 ): CrudField[] {
   const lockScope = options?.lockScope ?? false
   return [
@@ -179,7 +181,7 @@ export function scheduledJobFields(
         ? t('scheduler.form.scope_type.locked_description', 'Scope is set when the schedule is created and cannot be changed afterwards.')
         : undefined,
       options: [
-        { value: 'system', label: t('scheduler.scope.system', 'System') },
+        ...(options?.allowSystem ? [{ value: 'system', label: t('scheduler.scope.system', 'System') }] : []),
         { value: 'organization', label: t('scheduler.scope.organization', 'Organization') },
         { value: 'tenant', label: t('scheduler.scope.tenant', 'Tenant') },
       ],
@@ -213,6 +215,7 @@ export function scheduledJobFields(
     },
     {
       id: 'targetType',
+      disabled: options?.lockTarget,
       type: 'select',
       label: t('scheduler.form.target_type', 'Target Type'),
       required: true,
@@ -223,6 +226,7 @@ export function scheduledJobFields(
     },
     {
       id: 'targetFields',
+      disabled: options?.lockTarget,
       type: 'custom',
       label: '',
       component: ({ values, setFormValue }) => {
@@ -243,7 +247,8 @@ export function scheduledJobFields(
                   onChange={(next) => setFormValue && setFormValue('targetQueue', next)}
                   placeholder={t('scheduler.form.target_queue.placeholder', 'Search queues...')}
                   loadSuggestions={loaders.loadQueueOptions}
-                  allowCustomValues={true}
+                  disabled={options?.lockTarget}
+                  allowCustomValues={false}
                 />
               </div>
             )}
@@ -258,6 +263,7 @@ export function scheduledJobFields(
                   onChange={(next) => setFormValue && setFormValue('targetCommand', next)}
                   placeholder={t('scheduler.form.target_command.placeholder', 'Search commands...')}
                   loadSuggestions={loaders.loadCommandOptions}
+                  disabled={options?.lockTarget}
                   allowCustomValues={false}
                 />
               </div>
@@ -268,10 +274,11 @@ export function scheduledJobFields(
     },
     {
       id: 'targetPayload',
+      disabled: options?.lockTarget,
       type: 'custom',
       label: t('scheduler.form.target_payload', 'Job Arguments (JSON)'),
       description: t('scheduler.form.target_payload.description', 'Optional JSON payload. Fields tenantId and organizationId are injected automatically at execution time.'),
-      component: (props) => <PayloadJsonEditor {...props} />,
+      component: (props) => <PayloadJsonEditor {...props} disabled={props.disabled || options?.lockTarget} />,
     },
   ]
 }

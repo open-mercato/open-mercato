@@ -542,6 +542,46 @@ describe('resolveOrganizationScope', () => {
         selectionRejected: true,
       })
     })
+
+    it.each([
+      ['pool connect timeout', new Error('timeout exceeded when trying to connect')],
+      ['SQLSTATE 53300', Object.assign(new Error('too many connections'), { code: '53300' })],
+    ])('rethrows transient DB errors (%s) from primary rbac.loadAcl (#14325)', async (_label, transientErr) => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = {
+        loadAcl: jest.fn().mockRejectedValue(transientErr),
+      } as unknown as RbacService
+
+      await expect(resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-1', tenantId: 'tenant-1', orgId: HOME_ID, isSuperAdmin: false }),
+        selectedId: ORG_B_ID,
+      })).rejects.toBe(transientErr)
+    })
+
+    it.each([
+      ['pool connect timeout', new Error('timeout exceeded when trying to connect')],
+      ['SQLSTATE 53300', { code: '53300' }],
+    ])('rethrows transient DB errors (%s) from clamped fallback rbac.loadAcl (#14325)', async (_label, transientErr) => {
+      const em = createMockEm(ALL_ORGS)
+      const rbac = {
+        loadAcl: jest.fn()
+          .mockResolvedValueOnce({ isSuperAdmin: false, features: [], organizations: [] })
+          .mockRejectedValueOnce(transientErr),
+      } as unknown as RbacService
+
+      await expect(resolveOrganizationScope({
+        em,
+        rbac,
+        auth: createAuth({ sub: 'user-scoped', tenantId: 'tenant-1', orgId: HOME_ID, isSuperAdmin: true }),
+        tenantId: 'tenant-2',
+        selectedId: ORG_B_ID,
+      })).rejects.toBe(transientErr)
+
+      expect(rbac.loadAcl).toHaveBeenNthCalledWith(1, 'user-scoped', { tenantId: 'tenant-2', organizationId: null })
+      expect(rbac.loadAcl).toHaveBeenNthCalledWith(2, 'user-scoped', { tenantId: 'tenant-1', organizationId: HOME_ID })
+    })
   })
 
   // Regression for issue #2228: scope resolution previously issued one
@@ -787,6 +827,56 @@ describe('resolveOrganizationScopeForRequest', () => {
         allowedIds: [],
         tenantId: 'actor-tenant',
       })
+      expect(cache.set).not.toHaveBeenCalled()
+    } finally {
+      if (prevTtl === undefined) delete process.env.OM_ORG_SCOPE_CACHE_TTL_MS
+      else process.env.OM_ORG_SCOPE_CACHE_TTL_MS = prevTtl
+    }
+  })
+
+  it.each([
+    ['primary loadAcl timeout', new Error('timeout exceeded when trying to connect'), false],
+    ['primary loadAcl SQLSTATE 53300', { code: '53300' }, false],
+    ['clamped fallback loadAcl timeout', new Error('timeout exceeded when trying to connect'), true],
+    ['clamped fallback loadAcl SQLSTATE 53300', { code: '53300' }, true],
+  ])('rethrows transient DB error (%s) from resolveOrganizationScopeForRequest without writing cache (#14325)', async (_label, transientErr, clampedFallback) => {
+    const prevTtl = process.env.OM_ORG_SCOPE_CACHE_TTL_MS
+    process.env.OM_ORG_SCOPE_CACHE_TTL_MS = '60000'
+    try {
+      const em = createMockEm([ORG_HOME, ORG_A])
+      const cache = {
+        get: jest.fn().mockResolvedValue(null),
+        set: jest.fn().mockResolvedValue(undefined),
+      }
+      const rbac = {
+        loadAcl: clampedFallback
+          ? jest.fn()
+            .mockResolvedValueOnce({ isSuperAdmin: false, features: [], organizations: [] })
+            .mockRejectedValueOnce(transientErr)
+          : jest.fn().mockRejectedValue(transientErr),
+      }
+      const container = {
+        resolve: (name: string) => {
+          if (name === 'em') return em
+          if (name === 'rbacService') return rbac
+          if (name === 'cache') return cache
+          throw new Error(`Unexpected dependency: ${name}`)
+        },
+      } as unknown as AwilixContainer
+
+      await expect(resolveOrganizationScopeForRequest({
+        container,
+        auth: {
+          sub: 'transient-user',
+          tenantId: 'actor-tenant',
+          orgId: HOME_ID,
+          isSuperAdmin: clampedFallback,
+        } as unknown as AuthContext,
+        ...(clampedFallback ? { tenantId: 'target-tenant' } : {}),
+        selectedId: ORG_A.id,
+      })).rejects.toBe(transientErr)
+
+      expect(rbac.loadAcl).toHaveBeenCalledTimes(clampedFallback ? 2 : 1)
       expect(cache.set).not.toHaveBeenCalled()
     } finally {
       if (prevTtl === undefined) delete process.env.OM_ORG_SCOPE_CACHE_TTL_MS

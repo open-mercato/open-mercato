@@ -1,6 +1,10 @@
 'use client'
 
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
+import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -58,6 +62,20 @@ function extractApiErrorMessage(err: unknown, fallback: string): string {
 }
 
 export default function CurrencyFetchingConfig() {
+  const scopeVersion = useOrganizationScopeVersion()
+  const { state, features } = useBackendChromePolicy()
+  const canManage = state === 'ready' && hasFeature(features, 'currencies.fetch.manage')
+  return (
+    <ScopedCurrencyFetchingConfig
+      key={`${scopeVersion}:${canManage}`}
+      scopeVersion={scopeVersion}
+      canManage={canManage}
+    />
+  )
+}
+
+function ScopedCurrencyFetchingConfig({ canManage, scopeVersion }: { canManage: boolean; scopeVersion: number }) {
+  const [requiresOrganization, setRequiresOrganization] = useState(false)
   const t = useT()
   const locale = useLocale()
   const [configs, setConfigs] = useState<FetchConfig[]>([])
@@ -70,12 +88,17 @@ export default function CurrencyFetchingConfig() {
   const pendingConfigPatchRef = useRef<Map<string, FetchConfigPatch>>(new Map())
   const latestUpdatedAtRef = useRef<Map<string, string | null | undefined>>(new Map())
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
     }
   }, [])
+
+  const isCurrent = useCallback(
+    () => mountedRef.current && scopeVersion === getCurrentOrganizationScopeVersion(),
+    [scopeVersion],
+  )
 
   const reconcileConfigs = useCallback((items: FetchConfig[]) => {
     const preserve = new Set<string>()
@@ -115,6 +138,7 @@ export default function CurrencyFetchingConfig() {
   const createProviderConfig = useCallback(async (provider: string) => {
     try {
       await runMutation({
+        isCurrent,
         operation: () => apiCall('/api/currencies/fetch-configs', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -131,39 +155,42 @@ export default function CurrencyFetchingConfig() {
         },
         mutationPayload: { provider, isEnabled: false, syncTime: '09:00' },
       })
-    } catch (err: any) {
-      // Ignore errors for duplicate providers
-      if (!err.message?.includes('already configured')) {
+    } catch (err) {
+      if (!(err instanceof Error) || !err.message.includes('already configured')) {
         throw err
       }
     }
-  }, [mutationContextId, retryLastMutation, runMutation])
+  }, [isCurrent, mutationContextId, retryLastMutation, runMutation])
 
   const initializeMissingProviders = useCallback(async (providers: string[]) => {
     setInitializing(true)
     try {
       for (const provider of providers) {
+        if (!isCurrent()) return
         await createProviderConfig(provider)
       }
-      // Reload configs after initialization
+      if (!isCurrent()) return
       const { result } = await apiCall('/api/currencies/fetch-configs')
-      if (result?.configs) {
+      if (isCurrent() && result?.configs) {
         const refreshed = result.configs as FetchConfig[]
         reconcileConfigs(refreshed)
       }
-    } catch (err: any) {
-      logger.error('Failed to initialize providers', { err })
+    } catch (err) {
+      if (isCurrent()) logger.error('Failed to initialize providers', { err })
     } finally {
       setInitializing(false)
     }
-  }, [createProviderConfig, reconcileConfigs])
+  }, [createProviderConfig, isCurrent, reconcileConfigs])
 
   const loadConfigs = useCallback(async () => {
     try {
-      const { result } = await apiCall('/api/currencies/fetch-configs')
+      const { result } = await apiCall<{ configs: FetchConfig[]; requiresOrganization?: boolean }>('/api/currencies/fetch-configs')
+      if (!isCurrent()) return
+      setRequiresOrganization(Boolean(result?.requiresOrganization))
+      if (result?.requiresOrganization) return
 
       if (result?.configs) {
-        const existingConfigs = result.configs as FetchConfig[]
+        const existingConfigs = result.configs
         reconcileConfigs(existingConfigs)
 
         // Check if we need to initialize any missing providers
@@ -173,16 +200,16 @@ export default function CurrencyFetchingConfig() {
         )
 
         // Auto-initialize missing providers
-        if (missingProviders.length > 0) {
+        if (canManage && missingProviders.length > 0) {
           await initializeMissingProviders(missingProviders)
         }
       }
-    } catch (err: any) {
-      flash(err.message || t('currencies.fetch.error_load_configs'), 'error')
+    } catch (err) {
+      if (isCurrent()) flash(extractApiErrorMessage(err, t('currencies.fetch.error_load_configs')), 'error')
     } finally {
       setLoading(false)
     }
-  }, [availableProviders, initializeMissingProviders, reconcileConfigs, t])
+  }, [availableProviders, canManage, initializeMissingProviders, isCurrent, reconcileConfigs, t])
 
   const applyConfigPatch = useCallback(async (
     configId: string,
@@ -204,13 +231,14 @@ export default function CurrencyFetchingConfig() {
     configPutInFlightRef.current.add(configId)
     let currentPatch: FetchConfigPatch | undefined = { ...patch }
     try {
-      while (currentPatch !== undefined && mountedRef.current) {
+      while (currentPatch !== undefined && isCurrent()) {
         const patchToSave: FetchConfigPatch = currentPatch
         const payload: { id: string; isEnabled?: boolean; syncTime?: string | null } = { id: configId }
         if (patchToSave.isEnabled !== undefined) payload.isEnabled = patchToSave.isEnabled
         if (patchToSave.syncTime !== undefined) payload.syncTime = patchToSave.syncTime || null
 
         await runMutation({
+          isCurrent,
           operation: async () => {
             const version = latestUpdatedAtRef.current.get(configId) ?? fallbackUpdatedAt
             const response = await withScopedApiRequestHeaders(
@@ -222,6 +250,7 @@ export default function CurrencyFetchingConfig() {
                   body: JSON.stringify(payload),
                 }),
             )
+            if (!isCurrent()) return response
             if (!response.ok) {
               throw Object.assign(new Error('[internal] currencies.fetchConfig.update failed'), {
                 status: response.status,
@@ -231,11 +260,9 @@ export default function CurrencyFetchingConfig() {
             const result = response.result as { config?: FetchConfig } | null
             if (result?.config) {
               latestUpdatedAtRef.current.set(configId, result.config.updatedAt)
-              if (mountedRef.current) {
-                setConfigs((prev) =>
-                  prev.map((c) => (c.id === configId ? (result.config as FetchConfig) : c))
-                )
-              }
+              setConfigs((prev) =>
+                prev.map((item) => (item.id === configId ? (result.config as FetchConfig) : item))
+              )
               if (patchToSave.isEnabled !== undefined) {
                 flash(
                   patchToSave.isEnabled
@@ -244,7 +271,7 @@ export default function CurrencyFetchingConfig() {
                   'success',
                 )
               }
-            } else if (mountedRef.current && patchToSave.syncTime !== undefined) {
+            } else if (patchToSave.syncTime !== undefined) {
               setConfigs((prev) =>
                 prev.map((c) => (
                   c.id === configId ? { ...c, syncTime: patchToSave.syncTime || null } : c
@@ -279,7 +306,7 @@ export default function CurrencyFetchingConfig() {
       }
     } catch (err: unknown) {
       pendingConfigPatchRef.current.delete(configId)
-      if (!extractOptimisticLockConflict(err)) {
+      if (isCurrent() && !extractOptimisticLockConflict(err)) {
         const fallbackMessage = currentPatch?.isEnabled !== undefined
           ? t('currencies.fetch.error_update_config')
           : t('currencies.fetch.error_update_sync_time')
@@ -287,7 +314,7 @@ export default function CurrencyFetchingConfig() {
       }
     } finally {
       configPutInFlightRef.current.delete(configId)
-      if (mountedRef.current && !pendingConfigPatchRef.current.has(configId)) {
+      if (isCurrent() && !pendingConfigPatchRef.current.has(configId)) {
         setDraftSyncTimes((prev) => {
           if (!(configId in prev)) return prev
           const next = { ...prev }
@@ -296,7 +323,7 @@ export default function CurrencyFetchingConfig() {
         })
       }
     }
-  }, [mutationContextId, retryLastMutation, runMutation, t])
+  }, [isCurrent, mutationContextId, retryLastMutation, runMutation, t])
 
   const toggleEnabled = useCallback((configId: string, currentValue: boolean, updatedAt?: string | null) => {
     return applyConfigPatch(configId, { isEnabled: !currentValue }, updatedAt)
@@ -311,6 +338,7 @@ export default function CurrencyFetchingConfig() {
 
     try {
       const call = await runMutation({
+        isCurrent,
         operation: () => apiCall('/api/currencies/fetch-rates', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -326,24 +354,30 @@ export default function CurrencyFetchingConfig() {
         mutationPayload: { providers: [provider] },
       })
 
-      const result = call.result as { byProvider?: Record<string, { count: number; errors?: string[] }> } | null
-      if (result) {
-        const byProvider = result.byProvider as Record<string, { count: number; errors?: string[] }>
-        const count = byProvider?.[provider]?.count || 0
-
-        if (count === 0) {
-          flash(t('currencies.fetch.sync_no_rates'), 'warning')
-        } else {
-          flash(t('currencies.fetch.sync_success', { count }), 'success')
-        }
-        await loadConfigs()
+      if (!isCurrent()) return
+      const result = call.result as {
+        byProvider?: Record<string, { count: number; errors?: string[]; reason?: string }>
+        errors?: string[]
+      } | null
+      const outcome = result?.byProvider?.[provider]
+      if (!outcome || outcome.errors?.length || result?.errors?.length || call.ok === false) {
+        flash(t('currencies.fetch.sync_error'), 'error')
+      } else if (outcome.reason === 'deleted') {
+        flash(t('currencies.fetch.sync_deleted'), 'warning')
+      } else if (outcome.reason === 'no_pairs') {
+        flash(t('currencies.fetch.sync_no_pairs'), 'warning')
+      } else if (outcome.count === 0) {
+        flash(t('currencies.fetch.sync_no_rates'), 'warning')
+      } else {
+        flash(t('currencies.fetch.sync_success', { count: outcome.count }), 'success')
       }
-    } catch (err: any) {
-      flash(err.message || t('currencies.fetch.sync_error'), 'error')
+      await loadConfigs()
+    } catch {
+      if (isCurrent()) flash(t('currencies.fetch.sync_error'), 'error')
     } finally {
       setFetching(null)
     }
-  }, [mutationContextId, retryLastMutation, runMutation, t, loadConfigs])
+  }, [isCurrent, mutationContextId, retryLastMutation, runMutation, t, loadConfigs])
 
   useEffect(() => {
     loadConfigs()
@@ -382,6 +416,10 @@ export default function CurrencyFetchingConfig() {
       return t('currencies.fetch.provider_raiffeisen_description')
     }
     return ''
+  }
+
+  if (requiresOrganization) {
+    return <Alert status="information">{t('currencies.fetch.select_organization')}</Alert>
   }
 
   if (loading || initializing) {
@@ -429,6 +467,8 @@ export default function CurrencyFetchingConfig() {
               </div>
 
               <Switch
+                disabled={!canManage}
+                aria-label={getProviderName(config.provider)}
                 checked={config.isEnabled}
                 onCheckedChange={() => toggleEnabled(config.id, config.isEnabled, config.updatedAt)}
               />
@@ -442,6 +482,7 @@ export default function CurrencyFetchingConfig() {
                       {t('currencies.fetch.sync_time')}:
                     </label>
                     <TimeInput
+                      disabled={!canManage}
                       value={syncTimeValue}
                       onChange={(time) => updateSyncTime(config.id, time, config.updatedAt)}
                     />
@@ -460,7 +501,7 @@ export default function CurrencyFetchingConfig() {
                   <Button
                     type="button"
                     onClick={() => fetchNow(config.provider)}
-                    disabled={fetching === config.provider}
+                    disabled={!canManage || fetching === config.provider}
                     size="default"
                     className="ml-auto min-w-32"
                   >
@@ -481,8 +522,8 @@ export default function CurrencyFetchingConfig() {
                   </div>
                 )}
 
-                {config.lastSyncMessage && config.lastSyncStatus === 'error' && (
-                  <Alert status="error" style="lighter" size="xs" className="mt-2">
+                {config.lastSyncMessage && (config.lastSyncStatus === 'error' || config.lastSyncStatus === 'partial') && (
+                  <Alert status={config.lastSyncStatus === 'error' ? 'error' : 'warning'} style="lighter" size="xs" className="mt-2">
                     {config.lastSyncMessage}
                   </Alert>
                 )}
@@ -497,12 +538,14 @@ export default function CurrencyFetchingConfig() {
             <p className="text-sm text-muted-foreground">
               {t('currencies.fetch.no_providers')}
             </p>
-            <Button
-              type="button"
-              onClick={() => initializeMissingProviders(availableProviders)}
-            >
-              {t('currencies.fetch.initialize_providers')}
-            </Button>
+            {canManage && (
+              <Button
+                type="button"
+                onClick={() => initializeMissingProviders(availableProviders)}
+              >
+                {t('currencies.fetch.initialize_providers')}
+              </Button>
+            )}
           </div>
         )}
       </div>
