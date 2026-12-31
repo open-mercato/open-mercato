@@ -16,9 +16,9 @@ import {
 import { inspectTenantEncryptionSecret } from '@open-mercato/shared/lib/encryption/keyPolicy'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { createSeedNamespace, seedRecordId } from '@open-mercato/shared/lib/perfSeed'
-import { PERF_PROFILES } from '../lib/perfSeed/profile'
-import { resolveThreadCount, rootMessageIdForThread } from '../lib/perfSeed/generator'
-import { MESSAGE_SEED_SUITE } from '../lib/perfSeed/types'
+import { PERF_PROFILES } from '../lib/profile'
+import { resolveThreadCount, rootMessageIdForThread } from '../lib/generator'
+import { MESSAGE_SEED_SUITE } from '../lib/types'
 
 export const integrationMeta = {
   dependsOnModules: ['messages', 'auth', 'directory', 'entities'],
@@ -28,6 +28,7 @@ const currentDir = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(currentDir, '..', '..', '..', '..', '..', '..')
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'dist', 'bin.js')
 const appDir = path.join(repoRoot, 'apps', 'mercato')
+const seedCli = path.join(repoRoot, 'packages', 'perf-seed', 'src', 'cli.ts')
 
 const ENCRYPTION_ENV = {
   TENANT_DATA_ENCRYPTION: 'yes',
@@ -48,6 +49,15 @@ if (inspectTenantEncryptionSecret(effectiveCliEnv) !== 'ok') {
 
 function runMercato(args: string[]): string {
   return execFileSync(process.execPath, [cliBin, ...args], {
+    cwd: appDir,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: cliEnv,
+  })
+}
+
+function runSeed(args: string[]): string {
+  return execFileSync(process.execPath, ['--import', 'tsx', seedCli, ...args], {
     cwd: appDir,
     encoding: 'utf8',
     timeout: 60_000,
@@ -98,7 +108,6 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
 
     const seedArgs = [
       'messages',
-      'seed-perf',
       '--tier',
       'XS',
       '--scale',
@@ -141,7 +150,7 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
       )
 
     const runRejected = (args: string[]) =>
-      spawnSync(process.execPath, [cliBin, ...args], {
+      spawnSync(process.execPath, ['--import', 'tsx', seedCli, ...args], {
         cwd: appDir,
         encoding: 'utf8',
         env: cliEnv,
@@ -185,7 +194,7 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
     await writeFile(ownersFile, JSON.stringify({ owners: [{ userId }] }))
     activateEncryptionMaps(tenantId, organizationId)
     const validArgs = [...seedArgs, '--tenant', tenantId, '--org', organizationId]
-    expect(runMercato(validArgs)).toContain('verification passed')
+    expect(runSeed(validArgs)).toContain('verification passed')
 
     const seededMessages = await readMessages()
     expect(seededMessages.length).toBeGreaterThanOrEqual(13)
@@ -254,11 +263,11 @@ test('messages seed-perf enforces tenant scope, encrypts text and jsonb at rest,
       ),
     )
 
-    expect(runMercato([...validArgs, '--resume'])).toContain('verification passed')
+    expect(runSeed([...validArgs, '--resume'])).toContain('verification passed')
     expect(await readMessages()).toEqual(seededMessages)
 
     // Second resume on completed checkpoint is also a no-op
-    expect(runMercato([...validArgs, '--resume'])).toContain('resuming at thread 13/13')
+    expect(runSeed([...validArgs, '--resume'])).toContain('resuming at thread 13/13')
     expect(await readMessages()).toEqual(seededMessages)
   } finally {
     try {

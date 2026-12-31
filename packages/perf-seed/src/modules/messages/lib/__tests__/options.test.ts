@@ -107,7 +107,7 @@ describe('messages perfSeed options', () => {
       expect(unsupportedLinkExisting.message).toMatch(/--link-existing/i)
     }
 
-    expect(SEED_PERF_USAGE).toContain('Usage: mercato messages seed-perf')
+    expect(SEED_PERF_USAGE).toContain('Usage: yarn perf:seed messages')
     expect(SEED_PERF_USAGE).toContain('--dry-run')
     expect(SEED_PERF_USAGE).not.toContain('--link-existing')
   })

@@ -6,11 +6,11 @@ import {
   parseAnchorDate,
   seedRecordId,
 } from '@open-mercato/shared/lib/perfSeed'
-import { hashAuthToken } from '../../../auth/lib/tokenHash'
+import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import {
   EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE,
   SEND_AS_USER_SOURCE_ENTITY_TYPE,
-} from '../messageSourceEntityTypes'
+} from '@open-mercato/core/modules/messages/lib/messageSourceEntityTypes'
 import {
   BODY_SNIPPETS,
   CHANNEL_MODE_CYCLE,

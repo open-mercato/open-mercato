@@ -1,0 +1,20 @@
+import messagesSeeder from './modules/messages/command'
+import { runSeeder } from './lib/runSeeder'
+
+const seeders = { messages: messagesSeeder }
+
+const [suite, ...argv] = process.argv.slice(2)
+const seeder = Object.hasOwn(seeders, suite ?? '') ? seeders[suite as keyof typeof seeders] : null
+
+if (!seeder) {
+  process.stderr.write(`Usage: yarn perf:seed <${Object.keys(seeders).join('|')}> --tenant <uuid> --org <uuid> --tier <XS|S|M|L>\n`)
+  process.exit(2)
+}
+
+runSeeder(seeder, argv, `perf-seed:${suite}`).then(
+  (code) => process.exit(code),
+  (error: unknown) => {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(1)
+  },
+)

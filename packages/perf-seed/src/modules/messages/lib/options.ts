@@ -15,7 +15,9 @@ export const MESSAGES_SEED_PERF_OPTIONS_CONFIG: SeedPerfOptionsConfig<PerfProfil
   requireOwnersFile: false,
 }
 
-export const SEED_PERF_USAGE = formatSeedPerfUsage(MESSAGES_SEED_PERF_OPTIONS_CONFIG).replace(' [--link-existing]', '')
+export const SEED_PERF_USAGE = formatSeedPerfUsage(MESSAGES_SEED_PERF_OPTIONS_CONFIG)
+  .replace('mercato messages seed-perf', 'yarn perf:seed messages')
+  .replace(' [--link-existing]', '')
 
 export type SeedPerfOptions = BaseSeedPerfOptions<PerfProfileId>
 

@@ -12762,6 +12762,26 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@open-mercato/perf-seed@workspace:packages/perf-seed":
+  version: 0.0.0-use.local
+  resolution: "@open-mercato/perf-seed@workspace:packages/perf-seed"
+  dependencies:
+    "@mikro-orm/postgresql": "npm:^7.1.14"
+    "@open-mercato/cli": "workspace:*"
+    "@open-mercato/core": "workspace:*"
+    "@open-mercato/events": "workspace:*"
+    "@open-mercato/queue": "workspace:*"
+    "@open-mercato/scheduler": "workspace:*"
+    "@open-mercato/shared": "workspace:*"
+    "@types/jest": "npm:^30.0.0"
+    jest: "npm:^30.4.2"
+    ts-jest: "npm:^29.4.12"
+    tsx: "npm:^4.23.12"
+    typescript: "npm:7.0.2"
+    zod: "npm:^4.6.6"
+  languageName: unknown
+  linkType: soft
+
 "@open-mercato/product-configurator@workspace:*, @open-mercato/product-configurator@workspace:packages/product-configurator":
   version: 0.0.0-use.local
   resolution: "@open-mercato/product-configurator@workspace:packages/product-configurator"

@@ -13,7 +13,7 @@ import {
   type SqlRow,
   type TableSchemaInfo,
 } from '@open-mercato/shared/lib/perfSeed'
-import { Message, MessageExternalParticipant } from '../../data/entities'
+import { Message, MessageExternalParticipant } from '@open-mercato/core/modules/messages/data/entities'
 import { buildThreadBundle } from './generator'
 import {
   ENCRYPTION_ENTITY_BY_TABLE,

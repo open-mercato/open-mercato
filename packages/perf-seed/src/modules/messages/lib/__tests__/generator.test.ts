@@ -6,7 +6,7 @@ import {
   planThread,
   resolveThreadCount,
 } from '../generator'
-import { messageActionDataSchema } from '../../../data/validators'
+import { messageActionDataSchema } from '@open-mercato/core/modules/messages/data/validators'
 import {
   BODY_SNIPPETS,
   MESSAGE_PRIORITIES,

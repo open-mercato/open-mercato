@@ -23,7 +23,7 @@ import type {
   MessageStatus,
   RecipientStatus,
   RecipientType,
-} from '../../data/entities'
+} from '@open-mercato/core/modules/messages/data/entities'
 import type { MessageTypeId, PerfProfile } from './profile'
 
 export {
@@ -55,7 +55,7 @@ export {
 export const MESSAGE_SEED_SUITE = 'messages' as const
 
 /**
- * Insert order for all tables covered by `mercato messages seed-perf`.
+ * Insert order for all tables covered by `yarn perf:seed messages`.
  * `messages` MUST be inserted first because `message_external_participants` has
  * an explicit foreign key (`message_id -> messages.id`) and child tables link by `message_id`.
  */

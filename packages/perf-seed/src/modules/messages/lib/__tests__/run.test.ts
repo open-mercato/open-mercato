@@ -312,16 +312,15 @@ describe('messages perfSeed run orchestration', () => {
     expect(catalog.searchTerms.noMatch.length).toBeGreaterThan(0)
   })
 
-  it('registers seed-perf in cli.ts with tenant-or-maintenance access and sets process.exitCode', async () => {
-    const { default: commands } = await import('../../../cli')
-    const seedPerf = commands.find((entry) => entry.command === 'seed-perf')
-    expect(seedPerf).toBeDefined()
-    expect(seedPerf?.databaseAccess).toBe('tenant-or-maintenance')
+  it('exposes the messages seeder command with tenant-or-maintenance access and sets process.exitCode', async () => {
+    const { default: seedPerf } = await import('../../command')
+    expect(seedPerf.command).toBe('messages')
+    expect(seedPerf.databaseAccess).toBe('tenant-or-maintenance')
 
     const originalExitCode = process.exitCode
     const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation(() => true)
     try {
-      await seedPerf?.run([
+      await seedPerf.run([
         '--tenant',
         TENANT_ID,
         '--org',
