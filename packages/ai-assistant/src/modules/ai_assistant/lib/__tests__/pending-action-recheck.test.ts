@@ -16,12 +16,17 @@ import type { AiToolDefinition } from '../types'
 import type { AiPendingAction } from '../../data/entities'
 
 const findWithDecryptionMock = jest.fn()
+const resolveAiToolScopeMock = jest.fn()
 
 jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findWithDecryption: (em: unknown, entity: unknown, ...rest: unknown[]) => (
     (entity as { name?: string } | undefined)?.name === 'AttachmentPartition' ? Promise.resolve([]) : findWithDecryptionMock(em, entity, ...rest)
   ),
   findOneWithDecryption: jest.fn(),
+}))
+
+jest.mock('@open-mercato/core/modules/directory/utils/aiToolScope', () => ({
+  resolveAiToolScope: (...args: unknown[]) => resolveAiToolScopeMock(...args),
 }))
 
 jest.mock('@open-mercato/core/modules/attachments/data/entities', () => ({
@@ -234,6 +239,42 @@ describe('pending-action-recheck guards', () => {
         makeCtx(),
       )
       expect(result).toMatchObject({ ok: false, status: 403, code: 'attachment_cross_tenant' })
+    })
+
+    it('rejects attachments outside allowed organizations for an org-less caller (#13997)', async () => {
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: ['org-b'],
+        denyAll: false,
+        where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
+      })
+      findWithDecryptionMock.mockResolvedValueOnce([
+        { id: 'a-org-a', tenantId: 'tenant-1', organizationId: 'org-a' },
+      ])
+      const result = await checkAttachmentScope(
+        makeAction({ attachmentIds: ['a-org-a'] }),
+        makeCtx({ organizationId: null, userId: 'api_key:key-1' }),
+      )
+      expect(result).toMatchObject({ ok: false, status: 403, code: 'attachment_cross_tenant' })
+    })
+
+    it('allows attachments within allowed organizations for an org-less caller (#13997)', async () => {
+      resolveAiToolScopeMock.mockResolvedValueOnce({
+        tenantId: 'tenant-1',
+        organizationId: null,
+        organizationIds: ['org-b'],
+        denyAll: false,
+        where: { tenantId: 'tenant-1', organizationId: { $in: ['org-b'] } },
+      })
+      findWithDecryptionMock.mockResolvedValueOnce([
+        { id: 'a-org-b', tenantId: 'tenant-1', organizationId: 'org-b' },
+      ])
+      const result = await checkAttachmentScope(
+        makeAction({ attachmentIds: ['a-org-b'] }),
+        makeCtx({ organizationId: null, userId: 'api_key:key-1' }),
+      )
+      expect(result.ok).toBe(true)
     })
   })
 
