@@ -27,7 +27,8 @@
 | 3 | 3.1 | Real-Postgres suites: checkout submit saga and promotions outer transaction | inline | done | af88d40eac |
 | 3 | 3.2 | Guards, generate, upgrade-notes fragment | inline | done | fb71d06887 |
 | 3 | 3.3 | Checkout spec §21 entry (CH4a implemented) | inline | done | 426d152f86 |
-| 3 | 3.4-review-fix | Review fixes: the order-create payload sales accepts, an exhausted resume cancels the found order, cancel conflicts, the slot-pin guard | inline | done | (this commit) |
+| 3 | 3.4-review-fix | Review fixes: the order-create payload sales accepts, an exhausted resume cancels the found order, cancel conflicts, the slot-pin guard | inline | done | 0ec602d7f0 |
+| 3 | 3.5-gate-fix | Final gate: register the checkout dispatchers of `sales.orders.create` / `.update` in the command-replay coverage inventory | inline | done | (this commit) |
 
 Prompt Step N maps to row N in table order (prompt Step 1 = 1.1 … Step 11 = 3.3).
 

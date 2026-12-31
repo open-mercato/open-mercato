@@ -1096,6 +1096,7 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
     { path: 'packages/core/src/modules/warranty_claims/commands/claims.ts', kind: 'non-route' },
   ],
   'sales.orders.create': [
+    { path: 'packages/checkout/src/modules/checkout/commands/submit.ts', kind: 'non-route' },
     { path: 'packages/core/src/modules/sales/inbox-actions.ts', kind: 'indirect-dispatcher' },
     { path: 'packages/core/src/modules/warranty_claims/commands/claims.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
@@ -1108,6 +1109,7 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
     { path: 'packages/core/src/modules/sales/inbox-actions.ts', kind: 'indirect-dispatcher' },
   ],
   'sales.orders.update': [
+    { path: 'packages/checkout/src/modules/checkout/commands/submitCompensation.ts', kind: 'non-route' },
     { path: 'packages/core/src/modules/sales/inbox-actions.ts', kind: 'indirect-dispatcher' },
     { path: 'packages/promotions/src/modules/promotions/subscribers/order-confirmed-usage-reinstate.ts', kind: 'non-route' },
     { path: 'packages/sync-shopify/src/modules/sync_shopify/lib/importer.ts', kind: 'non-route' },
