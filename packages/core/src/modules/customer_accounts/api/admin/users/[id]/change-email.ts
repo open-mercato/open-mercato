@@ -13,8 +13,10 @@ import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
 import { enforceCommandOptimisticLockWithGuards } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import {
+  authorizeAdminUserRequest,
+  findAuthorizedAdminCustomerUser,
+} from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
 import { adminChangeEmailSchema } from '@open-mercato/core/modules/customer_accounts/data/validators'
 import {
   CustomerUserService,
@@ -131,14 +133,13 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], {
-    tenantId: auth.tenantId,
-    organizationId: auth.orgId,
+  const authorization = await authorizeAdminUserRequest({
+    container,
+    auth,
+    request: req,
+    requiredFeatures: ['customer_accounts.manage'],
   })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
+  if (!authorization.ok) return authorization.response
 
   let body: unknown
   try {
@@ -155,21 +156,15 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     )
   }
 
-  if (!auth.tenantId || !auth.orgId) {
-    return NextResponse.json({ ok: false, error: 'User not found' }, { status: 404 })
-  }
-
   const em = container.resolve('em') as EntityManager
   const { translate } = await resolveTranslations()
 
-  const lookup = await findAdminScopedCustomerUser({
-    container,
+  const lookup = await findAuthorizedAdminCustomerUser({
+    authorized: authorization.authorized,
     auth,
-    request: req,
     em,
     userId: params.id,
     requiredFeatures: ['customer_accounts.manage'],
-    mutation: true,
     includeDeleted: true,
   })
   if (!lookup.ok) return lookup.response
@@ -400,6 +395,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found in tenant/organization scope', schema: errorSchema },
     { status: 409, description: 'Email already taken in tenant, user is anonymized, or optimistic-lock conflict', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

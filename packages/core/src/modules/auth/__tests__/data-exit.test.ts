@@ -29,6 +29,7 @@ const ALLOWED_NON_SECRET_HASH_COLUMNS = new Set([
 const EXPECTED_EXCLUDED_ENTITIES = [
   'auth:app_initialization',
   'auth:consent_subject',
+  'auth:login_token',
   'auth:password_reset',
   'auth:session',
 ]
@@ -134,7 +135,7 @@ describe('auth data-exit GDPR return declaration', () => {
   it('covers 100% of auth ORM entities and migration snapshot tables with disjoint policies and safe columns', () => {
     const { entities, snapshotTables } = loadAuthOrmAndSnapshot()
     expect(entities).toHaveLength(snapshotTables.length)
-    expect(entities).toHaveLength(14)
+    expect(entities).toHaveLength(15)
 
     const declaredEntities = authDataExit.gdprReturn?.entities ?? {}
     const excludedEntities = authDataExit.exclude ?? {}

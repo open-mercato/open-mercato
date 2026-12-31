@@ -36,6 +36,10 @@ import {
   isAgentDefinitionStaleError,
 } from '../runtime/errors'
 import { DEFINITION_HASH_PREFIX } from '../trace/definitionHash'
+import {
+  AUTHOR_INSPECT_CATALOG_TOOL_ID,
+  AUTHOR_PROPOSE_DRAFT_TOOL_ID,
+} from '../authoring/authoringConstants'
 
 export { AGENT_DEFINITION_STALE_CODE, AgentDefinitionStaleError, isAgentDefinitionStaleError }
 
@@ -68,6 +72,8 @@ export const INTERNAL_AO_TOOL_IDS = [
   'agent_orchestrator.submit_outcome',
   FILE_AGENT_LOAD_SKILL_TOOL_ID,
   FILE_AGENT_RUN_SKILL_SCRIPT_TOOL_ID,
+  AUTHOR_INSPECT_CATALOG_TOOL_ID,
+  AUTHOR_PROPOSE_DRAFT_TOOL_ID,
 ] as const
 
 const INTERNAL_AO_TOOL_SET: ReadonlySet<string> = new Set(INTERNAL_AO_TOOL_IDS)

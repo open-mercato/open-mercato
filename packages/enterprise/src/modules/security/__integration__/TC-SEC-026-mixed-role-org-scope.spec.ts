@@ -94,7 +94,7 @@ test('TC-SEC-026: mixed org-restricted security role + unrestricted companion ro
     unrestrictedSecRoleId = await createRoleFixture(request, superadminToken, { name: unrestrictedSecRoleName, tenantId })
     await setRoleAclFeatures(request, superadminToken, {
       roleId: unrestrictedSecRoleId,
-      features: ['security.admin.manage', 'security.sudo.view', 'security.sudo.manage'],
+      features: ['security.admin.manage', 'security.sudo.view', 'security.sudo.manage', 'dashboards.view'],
       organizations: null,
     })
 

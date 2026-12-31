@@ -324,6 +324,28 @@ describe('compileAgentDefinition', () => {
         { deps: makeDeps() },
       ),
     ).rejects.toMatchObject({ status: 422, code: 'agent_definition_invalid_model_settings' })
+
+    // Accepts reasoningEffort alongside maxOutputTokens and rejects invalid reasoningEffort values.
+    const compiledWithReasoning = await compileAgentDefinition(
+      {
+        ...base,
+        defaultProvider: 'openai',
+        defaultModel: 'gpt-5-mini',
+        modelSettings: { maxOutputTokens: 4096, reasoningEffort: 'high' },
+      },
+      { deps: makeDeps() },
+    )
+    expect(compiledWithReasoning.entry.modelSettings).toEqual({
+      maxOutputTokens: 4096,
+      reasoningEffort: 'high',
+    })
+
+    await expect(
+      compileAgentDefinition(
+        { ...base, modelSettings: { reasoningEffort: 'ultra' } },
+        { deps: makeDeps() },
+      ),
+    ).rejects.toMatchObject({ status: 422, code: 'agent_definition_invalid_model_settings' })
   })
 
   it('validates strict required/non-nullable proposal envelope and allowedActions const/enum subset', async () => {

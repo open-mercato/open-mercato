@@ -46,6 +46,7 @@ function registerFixtureCommands() {
     const handler: CommandHandler<FixtureInput, FixtureResult> = {
       id: commandId,
       isUndoable: undoable,
+      replayAuthorization: { features: ['example.todos.manage'] },
       prepare: () => ({ before: { fixture: 'before' } }),
       async execute(input, ctx) {
         const em = ctx.container.resolve<EntityManager>('em')

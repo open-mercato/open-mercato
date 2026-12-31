@@ -6,6 +6,7 @@ import {
   LOW_CONFIDENCE_REVIEW_THRESHOLD,
   loadRunReviewStatusMap,
 } from '../../lib/guardrails/integrity/reviewAcknowledgement'
+import { loadChildRunCountMap } from '../../lib/trace/runHierarchy'
 import {
   runIdPrefixRange,
   runIntegrityOutcomeSchema,
@@ -77,6 +78,7 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       'currency',
       'input_tokens',
       'output_tokens',
+      'parent_run_id',
       'workflow_instance_id',
       'proposal_id',
       'invoker_kind',
@@ -121,6 +123,17 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       // different facts and a run may legitimately disagree with its agent's declaration.
       if (query.agentType) filters.agent_type = { $eq: query.agentType }
       if (query.workflowInstanceId) filters.workflow_instance_id = { $eq: query.workflowInstanceId }
+      const andClauses: Array<Record<string, unknown>> = []
+      if (query.parentRunId && query.topLevelOnly === true) {
+        andClauses.push(
+          { parent_run_id: { $eq: query.parentRunId } },
+          { parent_run_id: { $eq: null } },
+        )
+      } else if (query.parentRunId) {
+        filters.parent_run_id = { $eq: query.parentRunId }
+      } else if (query.topLevelOnly === true) {
+        filters.parent_run_id = { $eq: null }
+      }
       if (query.flagged) filters.flagged_at = { $ne: null }
       if (query.entryPoint) filters.entry_point = { $eq: query.entryPoint }
       if (query.correlationId) filters.correlation_id = { $eq: query.correlationId }
@@ -147,7 +160,10 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
       } else if (query.filter === 'not-applicable') {
         // Runs whose integrity outcome is not-applicable (an abstention), for
         // sampling abstentions without notifications. ANDed with any other filter.
-        filters.$and = [{ integrity_outcome: { $eq: 'not_applicable' } }]
+        andClauses.push({ integrity_outcome: { $eq: 'not_applicable' } })
+      }
+      if (andClauses.length > 0) {
+        filters.$and = andClauses
       }
       return filters
     },
@@ -163,16 +179,18 @@ const crud = makeCrudRoute<never, never, z.infer<typeof runListQuerySchema>>({
         .map((item) => (typeof item.id === 'string' ? item.id : null))
         .filter((id): id is string => Boolean(id))
       if (runIds.length === 0) return
-      // Fork isolates the batch Kysely read from any CRUD-route EM state.
+      // Fork isolates the batch Kysely reads from any CRUD-route EM state.
       const em = (ctx.container.resolve('em') as EntityManager).fork()
-      const reviewMap = await loadRunReviewStatusMap(
-        em,
-        { tenantId, organizationIds: ctx.organizationIds ?? null },
-        runIds,
-      )
+      const lookupScope = { tenantId, organizationIds: ctx.organizationIds ?? null }
+      const [reviewMap, childCountMap] = await Promise.all([
+        loadRunReviewStatusMap(em, lookupScope, runIds),
+        loadChildRunCountMap(em, lookupScope, runIds),
+      ])
       for (const item of items) {
         const id = typeof item.id === 'string' ? item.id : null
         item.review = id ? (reviewMap.get(id) ?? null) : null
+        item.parentRunId = typeof item.parent_run_id === 'string' ? item.parent_run_id : null
+        item.childRunCount = id ? (childCountMap.get(id) ?? 0) : 0
       }
     },
   },
@@ -203,6 +221,9 @@ const runListItemSchema = z.object({
   currency: z.string().nullable().optional(),
   input_tokens: z.number().nullable().optional(),
   output_tokens: z.number().nullable().optional(),
+  parent_run_id: z.string().uuid().nullable().optional(),
+  parentRunId: z.string().uuid().nullable().optional(),
+  childRunCount: z.number().int().nonnegative().optional(),
   workflow_instance_id: z.string().uuid().nullable().optional(),
   proposal_id: z.string().uuid().nullable().optional(),
   invoker_kind: z.string().nullable().optional(),
