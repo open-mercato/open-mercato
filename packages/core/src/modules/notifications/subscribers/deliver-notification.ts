@@ -1,6 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { Notification } from '../data/entities'
+<<<<<<< HEAD
 import { NOTIFICATION_EVENTS } from '../lib/events'
+=======
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { deliverNotificationOnce } from '../lib/deliveryState'
+import { NOTIFICATION_EVENTS, type NotificationCreatedPayload } from '../lib/events'
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 import { DEFAULT_NOTIFICATION_DELIVERY_CONFIG, resolveNotificationDeliveryConfig, resolveNotificationPanelUrl } from '../lib/deliveryConfig'
 import { getNotificationDeliveryStrategies, type NotificationDeliveryContext } from '../lib/deliveryStrategies'
 import { resolveEffectiveChannels } from '../lib/shouldDeliver'
@@ -220,6 +226,7 @@ export default async function handle(payload: NotificationCreatedPayload, ctx: R
         debug('failed to persist recomputed channels', err)
       }
     }
+    const failures: unknown[] = []
     for (const strategy of strategies) {
       if (targetChannels && !targetChannels.includes(strategy.id)) {
         debug('channel not targeted', strategy.id)
@@ -253,13 +260,14 @@ export default async function handle(payload: NotificationCreatedPayload, ctx: R
           debug('strategy not configured', strategy.id)
           continue
         }
-        await strategy.deliver(context)
+        await deliverNotificationOnce(em, notification, strategy.id, () => strategy.deliver(context))
       } catch (error) {
-        logger.error('Delivery strategy failed', { strategyId: strategy.id, err: error })
+        failures.push(error)
       }
     }
+    if (failures.length) throw new AggregateError(failures, '[internal] Notification delivery failed')
   } catch (err) {
-    logger.error('Failed to deliver notification', { notificationId: payload.notificationId, recipientUserId: notification.recipientUserId, err })
+    getTelemetryRuntime()?.reportError(err, { module: 'notifications', code: 'notifications.delivery_failed' })
     throw err
   }
 

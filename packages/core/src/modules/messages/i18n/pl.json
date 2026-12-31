@@ -202,6 +202,13 @@
   "messages.nav.inbox": "Wiadomości",
   "messages.notifications.new.body": "Otrzymano nową wiadomość od {from}: {title}",
   "messages.notifications.new.title": "Nowa wiadomość",
+<<<<<<< HEAD
+=======
+  "messages.notifications.scheduledSendFailed.body": "Wysyłka kilka razy się nie powiodła, więc wiadomość wróciła do szkiców. Otwórz ją, aby wysłać ponownie.",
+  "messages.notifications.scheduledSendFailed.budgetExceeded": "Osiągnięto dzienny limit wiadomości e-mail do odbiorców zewnętrznych, więc nic nie zostało wysłane, a wiadomość wróciła do szkiców. Wyślij ją ponownie później.",
+  "messages.notifications.scheduledSendFailed.invalid": "Wiadomość wróciła do wersji roboczych. Przed wysłaniem sprawdź odbiorców, temat i treść wiadomości.",
+  "messages.notifications.scheduledSendFailed.title": "Zaplanowana wiadomość nie została wysłana: {subject}",
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   "messages.objectPreview.fallback.subtitle": "{type} • {id}",
   "messages.objectPreview.fallback.title": "Powiązany obiekt",
   "messages.objects.actions.approve": "Zatwierdź",

@@ -77,6 +77,19 @@ const EXTENDED_TEST_TIMEOUTS_MS: Record<string, number> = {
   'packages/core/src/modules/catalog/__integration__/TC-CAT-OMNI-007-variant-persistence-ui.spec.ts': 60_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-12644-exists-tasks.spec.ts': 90_000,
   'packages/core/src/modules/customers/__integration__/TC-CRM-8989-root-workload.spec.ts': 60_000,
+<<<<<<< HEAD
+=======
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-001.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-002.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-003.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-004.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-005.spec.ts': 60_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-006.spec.ts': 90_000,
+  'packages/core/src/modules/customers/__integration__/TC-CRM-EMAIL-SUM-007.spec.ts': 60_000,
+  'packages/core/src/modules/dashboards/__integration__/TC-DASH-013-seed-defaults-tenant-role.spec.ts': 120_000,
+  'packages/core/src/modules/entities/__integration__/TC-ENTITIES-9106-relation-options-security.spec.ts': 60_000,
+  'packages/core/src/modules/entities/__integration__/TC-KMS-READY-001.spec.ts': 120_000,
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   'packages/core/src/modules/sales/__integration__/TC-SALES-055-recurrence-scope.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-10567-order-undo-audit.spec.ts': 60_000,
   'packages/core/src/modules/sales/__integration__/TC-SALES-10676-converted-order-search.spec.ts': 60_000,

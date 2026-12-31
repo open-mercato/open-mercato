@@ -4,6 +4,14 @@ export const privacy: PrivacyModuleDeclaration = {
   dataClasses: [
     {
       id: 'notifications.user_notifications',
+<<<<<<< HEAD
+=======
+      retentionPolicy: {
+        mode: 'operational',
+        scheduleKeys: ['notifications:retention-prune'],
+        reason: 'The schedule prunes resolved and expired notifications together with channel delivery state. Preferences follow the user lifecycle.',
+      },
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       subjectKinds: ['auth:user'],
       identifierKinds: ['user_id'],
       tables: ['notifications', 'notification_preferences'],

@@ -7,7 +7,6 @@ jest.mock('@open-mercato/shared/lib/encryption/find', () => ({
   findOneWithDecryption: jest.fn(),
 }))
 
-// eslint-disable-next-line @typescript-eslint/no-var-requires
 const { enrichers } = require('../enrichers') as typeof import('../enrichers')
 
 const PAYLOAD_ENRICHER_ID = 'communication_channels.message-channel'
@@ -154,4 +153,40 @@ describe('communication_channels message-channel-payload enricher', () => {
 
     expect(payload.sanitizedHtml).toBeNull()
   })
+<<<<<<< HEAD
+=======
+
+  describe.each(['pending', 'failed'])('BCC in %s mailbox link metadata', (deliveryStatus) => {
+    const legacyLink = () => ({
+      messageId: 'msg-bcc',
+      deliveryStatus,
+      channelContentType: 'text/plain',
+      channelPayload: { text: 'Hi' },
+      channelMetadata: {
+        to: ['a@example.com'], cc: ['c@example.com'], bcc: ['hidden@example.com'], subject: 'Quote',
+        rejected: ['hidden@example.com'],
+        lastErrorMetadata: { accepted: [], rejected: ['hidden@example.com'], rejectedTransient: ['hidden@example.com'] },
+      },
+    })
+
+    it('hides BCC from a recipient who is not the author', async () => {
+      findWithDecryptionMock.mockResolvedValue([legacyLink()])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'author-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata).toEqual({ to: ['a@example.com'], cc: ['c@example.com'], subject: 'Quote' })
+      expect(JSON.stringify(out)).not.toContain('hidden@example.com')
+    })
+
+    it('keeps BCC for the author', async () => {
+      findWithDecryptionMock.mockResolvedValue([legacyLink()])
+
+      const out = await enrichOne({ id: 'msg-bcc' }, 'user-1')
+      const payload = out._channelPayload as { channelMetadata: Record<string, unknown> }
+
+      expect(payload.channelMetadata.bcc).toEqual(['hidden@example.com'])
+    })
+  })
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 })

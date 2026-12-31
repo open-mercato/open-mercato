@@ -202,6 +202,13 @@
   "messages.nav.inbox": "Mensajes",
   "messages.notifications.new.body": "Has recibido un nuevo mensaje de {from}: {title}",
   "messages.notifications.new.title": "Nuevo mensaje",
+<<<<<<< HEAD
+=======
+  "messages.notifications.scheduledSendFailed.body": "El envío falló varias veces, así que el mensaje volvió a tus borradores. Ábrelo para enviarlo de nuevo.",
+  "messages.notifications.scheduledSendFailed.budgetExceeded": "Se alcanzó el límite diario de correos externos, así que no se envió nada y el mensaje volvió a tus borradores. Envíalo de nuevo más tarde.",
+  "messages.notifications.scheduledSendFailed.invalid": "El mensaje volvió a tus borradores. Revisa los destinatarios, el asunto y el mensaje antes de enviarlo.",
+  "messages.notifications.scheduledSendFailed.title": "Mensaje programado no enviado: {subject}",
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   "messages.objectPreview.fallback.subtitle": "{type} • {id}",
   "messages.objectPreview.fallback.title": "Objeto vinculado",
   "messages.objects.actions.approve": "Aprobar",

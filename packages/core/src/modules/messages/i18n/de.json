@@ -202,6 +202,13 @@
   "messages.nav.inbox": "Nachrichten",
   "messages.notifications.new.body": "Sie haben eine neue Nachricht von {from} erhalten: {title}",
   "messages.notifications.new.title": "Neue Nachricht",
+<<<<<<< HEAD
+=======
+  "messages.notifications.scheduledSendFailed.body": "Der Versand ist mehrmals fehlgeschlagen, daher wurde die Nachricht in Ihre Entwürfe verschoben. Öffnen Sie sie, um sie erneut zu senden.",
+  "messages.notifications.scheduledSendFailed.budgetExceeded": "Das Tageslimit für externe E-Mails wurde erreicht, daher wurde nichts gesendet und die Nachricht wurde in Ihre Entwürfe verschoben. Senden Sie sie später erneut.",
+  "messages.notifications.scheduledSendFailed.invalid": "Die Nachricht wurde zurück in Ihre Entwürfe verschoben. Prüfen Sie vor dem Senden die Empfänger, den Betreff und die Nachricht.",
+  "messages.notifications.scheduledSendFailed.title": "Geplante Nachricht nicht gesendet: {subject}",
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   "messages.objectPreview.fallback.subtitle": "{type} • {id}",
   "messages.objectPreview.fallback.title": "Verknüpftes Objekt",
   "messages.objects.actions.approve": "Genehmigen",

@@ -32,6 +32,11 @@ import {
 } from '../openapi'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../lib/externalEmailBudget'
+<<<<<<< HEAD
+=======
+import { resolveDraftRouting } from '../../lib/externalParticipants'
+import { getOutboundPolicyErrorResponse } from '../../lib/outboundPolicy'
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 
 const draftErrorResponseSchema = errorResponseSchema.extend({
   fieldErrors: z.record(z.string(), z.string()).optional(),
@@ -360,7 +365,18 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     return Response.json({ error: 'Only draft messages can be edited' }, { status: 409 })
   }
 
+<<<<<<< HEAD
   if (input.isDraft === false && input.senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
+=======
+  if (input.scheduledAt) {
+    const scheduleRefusal = await refuseUnsupportedSchedule(ctx.container, message.organizationId)
+    if (scheduleRefusal) return scheduleRefusal
+  }
+
+  const finalVisibility = input.visibility !== undefined ? input.visibility : message.visibility
+  const { senderChannelId } = resolveDraftRouting(message, input)
+  if (input.isDraft === false && senderChannelId && !(await canUseMessageEmailFeature(ctx, scope))) {
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     const { t } = await resolveTranslations()
     const error = t('messages.errors.senderUnavailable', 'Sending from your own mailbox is not available.')
     return Response.json({ error, fieldErrors: { senderChannelId: error } }, { status: 403 })
@@ -454,6 +470,10 @@ export async function PATCH(req: Request, { params }: { params: { id: string } }
     if (error instanceof Error) {
       if (error.message === 'Message type cannot be created by users') {
         return Response.json({ error: error.message }, { status: 400 })
+      }
+      if (['at least one recipient is required', 'subject is required', 'body is required'].includes(error.message)) {
+        const { translate } = await resolveTranslations()
+        return Response.json({ error: translate('messages.errors.invalidComposePayload', 'Invalid message payload') }, { status: 422 })
       }
       if (error.message === 'Only draft messages can be edited') {
         return Response.json({ error: error.message }, { status: 409 })

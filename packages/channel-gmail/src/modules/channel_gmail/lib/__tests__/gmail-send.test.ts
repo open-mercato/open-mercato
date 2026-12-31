@@ -110,6 +110,24 @@ describe('FetchGmailApiClient.sendRawMessage', () => {
     expect(requestTimeouts[1]).toBeGreaterThan(requestTimeouts[0])
   })
 
+  it.each([64, GMAIL_SIMPLE_SEND_MAX_RAW_CHARS + 4])('submits a send once on an ambiguous timeout (encoded size %i)', async (size) => {
+    stubFetch(() => {
+      throw new DOMException('response lost', 'TimeoutError')
+    })
+    await expect(getGmailApiClient().sendRawMessage({ accessToken: 'test' }, { rawBase64Url: 'A'.repeat(size) }))
+      .rejects.toMatchObject({ status: 599, transient: false, detail: 'delivery_outcome_unknown' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].init.method).toBe('POST')
+    expect(calls[0].url.includes('/upload/')).toBe(size > GMAIL_SIMPLE_SEND_MAX_RAW_CHARS)
+  })
+
+  it('does not resubmit a send after an ambiguous server error', async () => {
+    stubFetch(() => jsonResponse(503, 'unavailable'))
+    await expect(getGmailApiClient().sendRawMessage({ accessToken: 'test' }, { rawBase64Url: 'QQ' }))
+      .rejects.toMatchObject({ status: 503, transient: false, detail: 'delivery_outcome_unknown' })
+    expect(calls).toHaveLength(1)
+  })
+
   it('retries a 429, which Gmail returns before accepting the message', async () => {
     stubFetch((_call, index) => (index === 0 ? jsonResponse(429, '') : jsonResponse(200, { id: 'm3', threadId: 't3' })))
 

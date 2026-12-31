@@ -275,6 +275,14 @@ function resolveOutboundFromAddress(
   return typeof configured === 'string' && configured.trim().length > 0 ? configured : payload.from
 }
 
+<<<<<<< HEAD
+=======
+function rejectedAddressKeys(value: unknown): Set<string> {
+  if (!Array.isArray(value)) return new Set()
+  return new Set(value.filter((entry): entry is string => typeof entry === 'string').map((address) => address.toLowerCase()))
+}
+
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 /**
  * Send one system email now through the resolved provider. `body` is passed when the email was
  * rendered earlier (queued delivery); otherwise it is rendered here, after channel resolution.
@@ -318,6 +326,7 @@ export async function deliverSystemEmail(
     },
   })
 
+<<<<<<< HEAD
   const sendResult = await adapter.sendMessage({
     content: converted.content,
     credentials,
@@ -332,6 +341,47 @@ export async function deliverSystemEmail(
     throw new Error(sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${channel.providerKey}`)
   }
   return { providerKey: channel.providerKey }
+=======
+  let sendResult: Awaited<ReturnType<typeof adapter.sendMessage>>
+  try {
+    sendResult = await adapter.sendMessage({
+      content: converted.content,
+      credentials,
+      scope: {
+        tenantId: payload.tenantId ?? 'system',
+        organizationId: payload.organizationId ?? payload.tenantId ?? 'system',
+      },
+      metadata: converted.metadata,
+    })
+  } catch (sendError) {
+    const classification = classifyOutboundError(sendError)
+    throw new EmailSendError(classification.message, { transient: classification.transient })
+  }
+
+  const providerKey = channel.providerKey
+  const recipients = payload.recipients ?? [payload.to]
+  if (sendResult.status !== 'failed') return { providerKey, result: { accepted: recipients, rejected: [] } }
+
+  const error = sendResult.error ?? `SYSTEM_EMAIL_SEND_FAILED: ${providerKey}`
+  const rejectedKeys = rejectedAddressKeys(sendResult.metadata?.rejected)
+  const temporary = rejectedAddressKeys(sendResult.metadata?.rejectedTransient)
+  const accepted = recipients.filter((address) => !rejectedKeys.has(address.toLowerCase()))
+  const rejected = recipients
+    .filter((address) => rejectedKeys.has(address.toLowerCase()))
+    .map((address) => ({
+      address,
+      error,
+      ...(temporary.has(address.toLowerCase()) ? { transient: true, retryAt: sendResult.retryAt } : {}),
+    }))
+  if (rejected.length === 0 || accepted.length === 0) {
+    throw new EmailSendError(error, {
+      transient: sendResult.transient ?? classifyOutboundError(new Error(error)).transient,
+      retryAt: sendResult.retryAt,
+      ...(rejected.length ? { rejected } : {}),
+    })
+  }
+  return { providerKey, result: { accepted, rejected, retryAt: sendResult.retryAt } }
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 }
 
 export async function sendSystemEmail(

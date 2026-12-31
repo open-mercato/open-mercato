@@ -5,7 +5,7 @@ Issue: [#11160](https://github.com/open-mercato/open-mercato/issues/11160)
 
 ## TLDR
 
-A connected IMAP or Gmail channel ingests its INBOX and nothing else. This spec adds an optional, per-channel `inboundSources` setting: a short list of IMAP mailbox paths or Gmail label ids. With the setting, the built-in poller, Gmail push sync and history import read only those sources. A channel without the setting keeps today's provider calls and cursor shape. The change is additive: new optional adapter fields and methods, a new capability flag, two nullable columns, a new route and a new ACL feature.
+A connected IMAP or Gmail channel ingests its INBOX and nothing else. This spec adds an optional, per-channel `inboundSources` setting: a short list of IMAP mailbox paths or Gmail label ids. With the setting, the built-in poller, Gmail push sync and history import read only those sources. A channel without the setting keeps the default INBOX polling calls and cursor shape. The change is additive: new optional adapter fields and methods, a new capability flag, two nullable columns, a new route and a new ACL feature.
 
 ## Overview
 
@@ -87,7 +87,9 @@ interface ChannelAdapter {
 - Default channel: unchanged code path (`selectInbox`, `fetchUidRange` on INBOX, same cursor).
 - With the setting: cursor keeps INBOX in the top-level `uidValidity` / `uidNext` (only when INBOX is configured; otherwise those fields are cleared) and other folders in an additive `folders: { [path]: { uidValidity, uidNext } }` map, plus `folderRotation`. `fetchHistory` reconciles the map with the configured set on every call: a folder without a start bootstraps at this poll, a removed folder is dropped. The schema is `.passthrough()`, so a downgrade ignores the map and those folders bootstrap again later.
 - One connection per tick issues a STATUS for each configured folder; a folder that fails STATUS or SELECT is reported in `sourceIssues` and keeps its cursor; the others continue.
-- Fallback external id outside INBOX for a message without `Message-ID`: `imap:<encodeURIComponent(path)>:<uidValidity>:<uid>@<account>`. INBOX keeps `imap:<uid>@<account>`. Such a message moved between two configured folders may be ingested twice (accepted: no stable identity exists).
+- When the MIME `Message-ID` is missing, polling and history import use `imap:<encodeURIComponent(path)>:<uidValidity>:<uid>@<account>` for all mailboxes, including `INBOX`. An INBOX without a known UIDVALIDITY keeps `imap:<uid>@<account>`. The same message moved between folders can still be ingested twice.
+- A qualified INBOX fallback also carries the older key in `channelMetadata.legacyExternalMessageId`. Ingest checks the current key first. It treats an older inbound row as a replay only within the same tenant, organization, channel and provider, with the same sender, To, CC and BCC addresses by role, provider timestamp, subject and message bodies. Old keys do not record UIDVALIDITY, so identical copies with the same timestamps cannot be distinguished during this transition.
+- Default INBOX history import records UIDVALIDITY in the cursor when available and verifies it during SEARCH and FETCH. A changed mailbox stops a running import so a new search can obtain fresh UIDs.
 - `importHistory` with the setting searches each configured folder (D15).
 
 ### Reading — Gmail
@@ -100,6 +102,19 @@ interface ChannelAdapter {
   - `registerPush` watches the configured labels with `labelFilterBehavior: 'include'`; `applyPushNotification` passes `inboundSources` into its own `fetchHistory` call.
   - Once per poll with the setting, `users.labels.list` checks that configured labels exist; missing ones go to `sourceIssues` and are left out of the walk.
 
+<<<<<<< HEAD
+=======
+A watch response initializes the history cursor only when the mailbox has no sync position. Registration and renewal keep any saved cursor and pending page. When a temporary RAW failure interrupts a page, the cursor records the completed prefix. A poll with partial progress waits for the next scheduled tick. A poll without progress passes the error to the worker for backoff. Permanent errors follow the channel error path. History import retries the remaining entries from its own checkpoint and fails visibly if it cannot progress.
+
+### Gmail inbound size limits
+
+Gmail limits RAW MIME to 36 MiB before base64url decoding. The REST client reads the RAW response through a capped stream with room for its base64url encoding and JSON metadata. History, message and label list responses have a 2 MiB limit. Oversized history and message list responses fail the read and leave the checkpoint available for retry. Messages above the RAW limit or too large to fit in an empty batch are skipped and recorded in telemetry without their content.
+
+Poll, push and backlog import share a 64 MiB message budget per returned batch. Each message counts for the larger of its decoded MIME size and its serialized normalized size. Import admits results in provider order and allows up to two concurrent capped reads. A split retains the same page token and records the IDs consumed from that provider page. Message list continuations retain the page's original request size. The next slice re-reads the page, tests IDs against the checkpoint and advances only after the remaining entries are consumed. A label selection change clears the page checkpoint. Import also retains the remaining candidate allowance and selected-label deduplication IDs for the split batch. Old cursors remain readable, and import continues to leave the live history cursor alone.
+
+The Gmail regression tests exercise capped mocked response reads, history retries after a split, expired-history fallback with default and selected labels, and import continuation with its query, token, message cap and selected-label deduplication.
+
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 ### Changing the setting
 
 `PUT /api/communication_channels/channels/{id}/inbound-sources`:
@@ -336,6 +351,13 @@ Provider behaviour (IMAP folders, Gmail labels, SENT/DRAFT rule, cursor reconcil
 
 ## Changelog
 
+<<<<<<< HEAD
+=======
+- 2026-12-26 — Qualified INBOX fallback identities with UIDVALIDITY and compared recipient addresses by role for older imports. Gmail watch renewal preserves sync progress. Temporary RAW read failures, including dropped connections, retain the unprocessed reference (#14418).
+
+- 2026-12-19 — Bounded Gmail inbound response and message batch sizes with resumable provider pages (#13189).
+
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 - 2026-11-29 — Proposed per-channel inbound sources for IMAP folders and Gmail labels (#11160), with resolved decisions D1–D16.
 - 2026-11-29 — Revised after the specification review on #11176: ingest fence for poll, push and history import (D7), rollback procedure, watch registration converges on the newest setting (D14), explicit shared-channel access matrix with independent delegation (D6), acceptance criteria. Also folded in the security review of the implementation branch: rate limit on both routes, the change runs as a registered, action-logged command, INBOX canonicalized case-insensitively for both providers (D3).
 - 2026-11-29 — Second specification review on #11176: the fence now holds `FOR SHARE` across each bounded ingest batch (no check-to-write window), and watch registration that exhausts its attempts marks the channel `pushReconcilePending` and schedules a reconciliation run.

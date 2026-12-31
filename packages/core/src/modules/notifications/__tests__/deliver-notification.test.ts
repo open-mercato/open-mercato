@@ -1,3 +1,7 @@
+jest.mock('../lib/deliveryState', () => ({
+  deliverNotificationOnce: (_manager: unknown, _record: unknown, _channel: string, deliver: () => Promise<void>) => deliver(),
+}))
+
 import type { Notification } from '../data/entities'
 import type { NotificationDeliveryConfig } from '../lib/deliveryConfig'
 import type { NotificationDeliveryStrategy } from '../lib/deliveryStrategies'

@@ -89,6 +89,7 @@ export type DeliverOutboundMessageResult =
       providerKey: string
       error: string
       transient: boolean
+      retryAt?: string
       /**
        * True when the failure was a 401 / invalid_grant — the channel was
        * flipped to `requires_reauth`. The worker uses this to attempt one
@@ -100,9 +101,12 @@ export type DeliverOutboundMessageResult =
 export const COMMUNICATION_CHANNELS_DELIVER_OUTBOUND_COMMAND_ID =
   'communication_channels.message.deliver_outbound'
 
-function omitRawMessage(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
+function omitTransportDetails(metadata: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!metadata) return {}
-  return Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'rawMessage'))
+  const excluded = addressSet(metadata.accepted).size > 0
+    ? ['rawMessage']
+    : ['rawMessage', 'accepted', 'rejected', 'rejectedTransient']
+  return Object.fromEntries(Object.entries(metadata).filter(([key]) => !excluded.includes(key)))
 }
 
 const DELIVERED_LINK_STATUSES = ['queued', 'sent', 'delivered', 'read']
@@ -152,6 +156,7 @@ async function claimOutboundDeliveryLink(
         AND tenant_id = ?::uuid
         AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
         AND delivery_status IN ('pending', 'failed')
+        AND (delivery_status <> 'failed' OR channel_metadata->>'lastError' IS DISTINCT FROM 'delivery_outcome_unknown')
         AND (
           (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) IS NULL
           OR (CASE WHEN jsonb_typeof(channel_metadata) = 'object' THEN channel_metadata->>'deliveryClaimExpiresAt' END) <= ?::text
@@ -189,6 +194,7 @@ async function recordClaimedDeliveryFailure(
         AND tenant_id = ?::uuid
         AND ((?::uuid IS NULL AND organization_id IS NULL) OR organization_id = ?::uuid)
         AND delivery_status NOT IN ('queued', 'sent', 'delivered', 'read')
+        AND (delivery_status <> 'failed' OR channel_metadata->>'lastError' IS DISTINCT FROM 'delivery_outcome_unknown')
         AND (
           (?::text IS NOT NULL AND channel_metadata->>'deliveryClaimToken' = ?::text)
           OR (
@@ -304,6 +310,10 @@ const deliverOutboundMessageCommand: CommandHandler<
       return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
     }
 
+    if (link?.deliveryStatus === 'failed' && link.channelMetadata?.lastError === 'delivery_outcome_unknown' && !input.acceptedDelivery) {
+      return { status: 'not_due', messageId: message.id, channelLinkId: link.id }
+    }
+
     const routing = await resolveOutboundRouting(em, { message, link, scope: dscope })
     if (!routing) return NO_THREAD_MAPPING_RESULT
     const { mapping, channel } = routing
@@ -381,17 +391,35 @@ const deliverOutboundMessageCommand: CommandHandler<
     }
 
     if (!adapter) {
-      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = link.channelMetadata ?? {}
+      const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
       const error = 'email_delivery_disabled'
-      link.deliveryStatus = 'failed'
-      link.channelMetadata = {
+      const disabledMetadata = {
         ...previousMetadata,
         lastError: error,
         lastErrorAt: new Date().toISOString(),
         transient: false,
         requiresReauth: false,
       }
+<<<<<<< HEAD
       await em.flush()
+=======
+      const recorded = await recordClaimedDeliveryFailure(em, {
+        linkId: link.id,
+        scope: dscope,
+        claimToken: null,
+        metadata: disabledMetadata,
+      })
+      if (!recorded) return { status: 'already_delivered', messageId: message.id, channelLinkId: link.id }
+      link.deliveryStatus = 'failed'
+      link.channelMetadata = disabledMetadata
+      const settlement = participants.length > 0
+        ? { failed: participants.map((participant) => ({ id: participant.id, error })) }
+        : null
+      if (settlement) {
+        await settleExternalParticipants(em, participantScope, settlement, { claimedUntil })
+        await recordExternalDeliverySummary(em, participantScope, { error })
+      }
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       const failure = {
         messageId: message.id,
         channelLinkId: link.id,
@@ -696,7 +724,7 @@ const deliverOutboundMessageCommand: CommandHandler<
           tenantId: input.scope.tenantId,
           organizationId: channel.organizationId ?? input.scope.tenantId,
         },
-        metadata: converted.metadata,
+        metadata: isProviderNativeChannel ? { ...converted.metadata, deliveryId: link.id } : converted.metadata,
       })
 
       if (sendResult.status === 'failed') {
@@ -707,12 +735,43 @@ const deliverOutboundMessageCommand: CommandHandler<
       // (8) Failure path — classify, persist, emit, return.
       const classification = classifyOutboundError(sendErr)
       const requiresReauth = isReauthError(classification)
+<<<<<<< HEAD
+=======
+      const providerRetryAt = (sendErr as { retryAt?: unknown } | null)?.retryAt
+      const retryAt = providerRetryAt instanceof Date && Number.isFinite(providerRetryAt.getTime()) ? providerRetryAt : undefined
+      let settlement: ExternalParticipantSettlement | null = null
+      if (participants.length > 0) {
+        const rejected = addressSet(failedSendResult?.metadata?.rejected)
+        const temporary = failedSendResult?.metadata?.rejectedTransient
+        if (Array.isArray(temporary) && participants.every((participant) => rejected.has(participant.email.trim().toLowerCase()))) {
+          settlement = planRejectedParticipants(participants, {
+            error: classification.message,
+            transientAddresses: addressSet(temporary),
+            messageSentAt: message.sentAt ?? null,
+            retryAt,
+            delayMs: input.transientRetryDelayMs,
+          })
+        } else {
+          settlement = planParticipantFailure(participants.map((participant) => participant.id), {
+            error: classification.message,
+            transient: classification.transient,
+            requiresReauth,
+            forcedRefresh: Boolean(input.forceCredentialRefresh),
+            messageSentAt: message.sentAt ?? null,
+            retryAt,
+            delayMs: input.transientRetryDelayMs,
+          })
+        }
+      }
+      const retries = settlement?.retry ?? []
+      const nextDeliveryStatus: 'pending' | 'failed' = retries.length > 0 ? 'pending' : 'failed'
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       const { lastErrorMetadata: _lastErrorMetadata, ...previousMetadata } = omitDeliveryClaim(link.channelMetadata ?? undefined)
       const externalMessageId = stringOrUndefined(failedSendResult?.externalMessageId)
       const messageId = stripBrackets(stringOrUndefined(failedSendResult?.metadata?.messageId) ?? externalMessageId)
       const nextFailureMetadata = {
         ...previousMetadata,
-        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitRawMessage(failedSendResult.metadata) } : {}),
+        ...(failedSendResult?.metadata ? { lastErrorMetadata: omitTransportDetails(failedSendResult.metadata) } : {}),
         ...(externalMessageId ? { externalMessageId } : {}),
         ...(messageId ? { messageId } : {}),
         lastError: classification.message,
@@ -798,10 +857,33 @@ const deliverOutboundMessageCommand: CommandHandler<
         error: classification.message,
         transient: classification.transient,
         requiresReauth,
+<<<<<<< HEAD
+=======
+        ...(!settlement && retryAt ? { retryAt: retryAt.toISOString() } : {}),
+        ...(settlement
+          ? {
+              participantDelivery: {
+                nextAttemptAt: retries.length > 0
+                  ? new Date(Math.min(...retries.map((entry) => entry.nextAttemptAt.getTime()))).toISOString()
+                  : null,
+              },
+            }
+          : {}),
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       }
     }
 
     const providerMessageId = stringOrUndefined(sendResult.metadata?.providerMessageId)
+<<<<<<< HEAD
+=======
+    const rejectionSettlement = planRejectedParticipants(participantOutcome.rejected, {
+      error: (sendResult.error ?? 'Rejected by the mail server').slice(0, MAX_RECEIPT_PARTICIPANT_ERROR_LENGTH),
+      transientAddresses: addressSet((sendResult.metadata as Record<string, unknown> | undefined)?.rejectedTransient),
+      messageSentAt: message.sentAt ?? null,
+      retryAt: sendResult.retryAt,
+      delayMs: input.transientRetryDelayMs,
+    })
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     const receipt: AcceptedOutboundDelivery = {
       messageId: message.id,
       channelLinkId: link.id,
@@ -825,6 +907,74 @@ const deliverOutboundMessageCommand: CommandHandler<
   },
 }
 
+<<<<<<< HEAD
+=======
+/**
+ * Participant outcome of a failed link delivery. A reauth failure is retried once
+ * right away (the worker forces a credential refresh) and fails every participant
+ * once that refresh did not help; a transient failure waits for the provider's
+ * retry time or the delay, inside the delivery window; anything else fails.
+ */
+export function planParticipantFailure(
+  participantIds: string[],
+  failure: {
+    error: string
+    transient: boolean
+    requiresReauth: boolean
+    forcedRefresh: boolean
+    messageSentAt: Date | null
+    retryAt?: Date
+    delayMs?: number
+  },
+  now: Date = new Date(),
+): ExternalParticipantSettlement {
+  const failAll = (error: string): ExternalParticipantSettlement => ({ failed: participantIds.map((id) => ({ id, error })) })
+  if (failure.requiresReauth) {
+    return failure.forcedRefresh
+      ? failAll(failure.error)
+      : { retry: participantIds.map((id) => ({ id, error: failure.error, nextAttemptAt: now })) }
+  }
+  if (!failure.transient) return failAll(failure.error)
+  const plan = planTransientRetry({ messageSentAt: failure.messageSentAt, retryAt: failure.retryAt, delayMs: failure.delayMs, now })
+  if ('expired' in plan) return failAll(DELIVERY_WINDOW_EXCEEDED_ERROR)
+  return { retry: participantIds.map((id) => ({ id, error: failure.error, nextAttemptAt: plan.nextAttemptAt })) }
+}
+
+/**
+ * Outcome of recipients a send did not reach. A recipient the
+ * relay refused temporarily (SMTP 4xx, reported in `metadata.rejectedTransient`) is
+ * retried inside the delivery window; every other rejection is final.
+ */
+export function planRejectedParticipants(
+  rejected: Array<{ id: string; email: string }>,
+  context: { error: string; transientAddresses: Set<string>; messageSentAt: Date | null; retryAt?: Date; delayMs?: number },
+  now: Date = new Date(),
+): Pick<ExternalParticipantSettlement, 'failed' | 'retry'> {
+  const isTransient = (participant: { email: string }) => context.transientAddresses.has(participant.email.trim().toLowerCase())
+  const permanent = rejected.filter((participant) => !isTransient(participant))
+  const transient = rejected.filter(isTransient)
+  const transientPlan = transient.length > 0
+    ? planParticipantFailure(
+      transient.map((participant) => participant.id),
+      {
+        error: context.error,
+        transient: true,
+        requiresReauth: false,
+        forcedRefresh: false,
+        messageSentAt: context.messageSentAt,
+        retryAt: context.retryAt,
+        delayMs: context.delayMs,
+      },
+      now,
+    )
+    : {}
+  return {
+    failed: [...permanent.map((participant) => ({ id: participant.id, error: context.error })), ...(transientPlan.failed ?? [])],
+    ...(transientPlan.retry?.length ? { retry: transientPlan.retry } : {}),
+  }
+}
+
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
 type AcceptedDeliveryContext = {
   message: Message
   link: MessageChannelLink
@@ -853,7 +1003,17 @@ function applyAcceptedDelivery(
   link.externalMessageId = externalRowId
   link.channelMetadata = {
     ...omitDeliveryClaim(link.channelMetadata ?? undefined),
+<<<<<<< HEAD
     ...omitRawMessage(convertedMetadata),
+=======
+    ...omitTransportDetails(convertedMetadata),
+    ...(participants ? { to: participants.to, cc: participants.cc } : {}),
+  }
+  delete deliveredMetadata.lastErrorMetadata
+  if (participants) delete deliveredMetadata.bcc
+  link.channelMetadata = {
+    ...deliveredMetadata,
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     externalMessageId: receipt.externalMessageId,
     messageId: receipt.messageIdHeader,
     ...(providerMessageId ? { providerMessageId } : {}),

@@ -37,6 +37,7 @@ import { assertSafeNotificationHref, sanitizeNotificationActions } from './safeH
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getNotificationType } from './notification-type-registry'
 import { getNotificationTypeOverrides, type NotificationTypeOverrides } from './typeOverrides'
+import { confirmDispatch, markDispatchPending, needsDispatch } from './deliveryState'
 import { getNotificationDeliveryStrategies } from './deliveryStrategies'
 import { resolveEffectiveChannels } from './shouldDeliver'
 import {
@@ -164,6 +165,8 @@ function applyNotificationContent(
   notification.sourceEntityId = input.sourceEntityId
   notification.linkHref = linkHref
   notification.groupKey = input.groupKey
+  notification.data = input.data ?? null
+  notification.pushOptions = input.pushOptions ?? null
   notification.channels = channels
   notification.expiresAt = input.expiresAt ? new Date(input.expiresAt) : null
   notification.tenantId = ctx.tenantId
@@ -260,7 +263,11 @@ async function createOrRefreshNotification(
 
     if (existing) {
       applyNotificationContent(existing, input, recipientUserId, ctx, channels)
+<<<<<<< HEAD
       return existing
+=======
+      return { notification: existing, refreshed: !needsDispatch(existing) }
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     }
   }
 
@@ -430,6 +437,50 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     return resolved
   }
 
+<<<<<<< HEAD
+=======
+  const emitRead = async (notification: Notification, ctx: NotificationServiceContext) => {
+    await eventBus.emit(NOTIFICATION_EVENTS.READ, {
+      notificationId: notification.id,
+      userId: ctx.userId,
+      tenantId: ctx.tenantId,
+    }, organizationEventScope(notification))
+
+    if (!isInAppVisible(notification.channels, notification.expiresAt)) return
+    await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
+      tenantId: notification.tenantId,
+      organizationId: notification.organizationId ?? null,
+      recipientUserId: notification.recipientUserId,
+      notification: toNotificationDto(notification),
+    }, notificationSseScope(notification))
+  }
+
+  const publishBatch = async (
+    writes: NotificationWrite[],
+    ctx: NotificationServiceContext,
+    batch = true,
+  ): Promise<Notification[]> => {
+    const notifications = writes.map(({ notification }) => notification)
+    let published = 0
+    try {
+      await invalidateNotificationCache(container, ctx, 'created')
+      for (const { notification, refreshed } of writes) {
+        await emitNotificationCreated(eventBus, notification, ctx, refreshed)
+        published += 1
+        if (needsDispatch(notification)) await confirmDispatch(rootEm, notification)
+      }
+    } catch (error) {
+      for (const { notification, refreshed } of writes.slice(published)) {
+        if (notification.groupKey && !refreshed) await markDispatchPending(rootEm, notification)
+      }
+      if (batch && published > 0) await emitNotificationSseEvents(eventBus, notifications.slice(0, published), ctx)
+      throw error
+    }
+    if (batch) await emitNotificationSseEvents(eventBus, notifications, ctx)
+    return notifications
+  }
+
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   return {
     async create(input, ctx) {
       const { recipientUserId, ...content } = input
@@ -442,10 +493,14 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         return entity
       })
 
+<<<<<<< HEAD
       await invalidateNotificationCache(container, ctx, 'created')
       // Always emit the domain event (drives the deliver subscriber → push/email/…). Only bump the
       // live in-app bell when this notification is actually visible in-app.
       await emitNotificationCreated(eventBus, notification, ctx)
+=======
+      await publishBatch([{ notification, refreshed }], ctx, false)
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       if (isInAppVisible(notification.channels, notification.expiresAt)) {
         await eventBus.emit(NOTIFICATION_SSE_EVENTS.CREATED, {
           tenantId: notification.tenantId,
@@ -463,6 +518,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         throw new Error('[internal] Notification group key is required for deduplicated batch delivery')
       }
       const recipientUserIds = Array.from(new Set(input.recipientUserIds))
+      const retries: NotificationWrite[] = []
       if (options?.skipExistingGroup) recipientUserIds.sort((left, right) => left.localeCompare(right))
       const { recipientUserIds: _recipientUserIds, ...content } = input
       const notifications: Notification[] = []
@@ -483,7 +539,10 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
               type: content.type,
               groupKey: content.groupKey,
             })
-            if (existing) continue
+            if (existing) {
+              if (needsDispatch(existing)) retries.push({ notification: existing, refreshed: false })
+              continue
+            }
           }
           const notification = await createOrRefreshNotification(tx, content, recipientUserId, ctx, channels)
           notifications.push(notification)
@@ -491,12 +550,18 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         await tx.flush()
       })
 
+<<<<<<< HEAD
       if (options?.skipExistingGroup && notifications.length === 0) return []
       await invalidateNotificationCache(container, ctx, 'created')
       await emitNotificationCreatedBatch(eventBus, notifications, ctx)
       await emitNotificationSseEvents(eventBus, notifications, ctx)
 
       return notifications
+=======
+      if (!options?.skipExistingGroup) return publishBatch(writes, ctx)
+      if (writes.length || retries.length) await publishBatch([...writes, ...retries], ctx)
+      return writes.map(({ notification }) => notification)
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     },
 
     async createForRole(input, ctx) {
@@ -650,11 +715,15 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         await em.flush()
 
         await invalidateNotificationCache(container, ctx, 'updated', notification.id)
+<<<<<<< HEAD
         await eventBus.emit(NOTIFICATION_EVENTS.READ, {
           notificationId: notification.id,
           userId: ctx.userId,
           tenantId: ctx.tenantId,
         })
+=======
+        await emitRead(notification, ctx)
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       }
 
       return notification
@@ -693,6 +762,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       })
 
       for (const notification of notifications) {
+<<<<<<< HEAD
         await eventBus.emit(NOTIFICATION_EVENTS.READ, {
           notificationId: notification.id,
           userId: ctx.userId,
@@ -705,6 +775,9 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
           recipientUserId: notification.recipientUserId,
           notification: toNotificationDto(notification),
         })
+=======
+        await emitRead(notification, ctx)
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
       }
 
       return updatedRows.length

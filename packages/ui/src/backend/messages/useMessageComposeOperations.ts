@@ -39,10 +39,7 @@ type ComposeOperationParams = {
   body: string
   bodyFormat: 'text' | 'markdown'
   sendViaEmail: boolean
-  /**
-   * Chosen alternative sender, or empty for the platform sender. Sent only on a
-   * real send: a draft is not delivered, so routing it is meaningless.
-   */
+  /** Chosen mailbox, or empty for the platform sender. */
   senderChannelId: string
   attachmentRecordId?: string
   contextObject: MessageComposerContextObject | null
@@ -119,7 +116,17 @@ function buildComposePayload(
     && params.visibility === 'internal',
   )
   const publicMessage = params.visibility === 'public'
+<<<<<<< HEAD
   const senderChannelId = !input.isDraft && publicMessage ? params.senderChannelId || undefined : undefined
+=======
+  const editingDraft = 'messageId' in params && Boolean(params.messageId)
+  const savingDraft = editingDraft && input.isDraft
+  const switchingToInternal = editingDraft && params.defaultValues?.visibility === 'public' && !publicMessage
+  const externalEmails = publicMessage && (params.externalEmails.length > 0 || savingDraft) ? params.externalEmails : undefined
+  const senderChannelId = publicMessage && params.senderChannelId
+    ? params.senderChannelId
+    : editingDraft && params.defaultValues?.senderChannelId ? null : undefined
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
   const sourceEntityType = params.contextObject?.sourceEntityType ?? params.defaultValues?.sourceEntityType
   const sourceEntityId = params.contextObject?.sourceEntityId ?? params.defaultValues?.sourceEntityId
   const selectedContextActionOption = params.contextActionOptions.find((option) => option.id === params.contextActionType)
@@ -147,7 +154,12 @@ function buildComposePayload(
     type: params.messageType,
     priority: params.priority,
     visibility: preserveStoredVisibility ? undefined : params.visibility,
+<<<<<<< HEAD
     externalEmail: publicMessage ? params.externalEmail.trim() : undefined,
+=======
+    externalEmails: switchingToInternal ? [] : externalEmails,
+    sendSeparately: publicMessage ? params.sendSeparately : undefined,
+>>>>>>> ca0b4bb4f6 (fix(communications): preserve scheduled recipients, inbox progress and notification delivery (#14418) (#14422))
     externalName: undefined,
     recipients: publicMessage ? [] : mapRecipients(params.recipientIds),
     subject: params.subject.trim(),
@@ -161,6 +173,7 @@ function buildComposePayload(
     sendViaEmail: params.sendViaEmail,
     senderChannelId,
     isDraft: input.isDraft,
+    ...(savingDraft && params.defaultValues?.scheduledAt ? { scheduledAt: null } : {}),
   }
 }
 
