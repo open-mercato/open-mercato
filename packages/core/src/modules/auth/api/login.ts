@@ -25,6 +25,13 @@ const loginRateLimitConfig = readEndpointRateLimitConfig('LOGIN', {
 const loginIpRateLimitConfig = readEndpointRateLimitConfig('LOGIN_IP', {
   points: 20, duration: 60, blockDuration: 60, keyPrefix: 'login-ip',
 })
+<<<<<<< HEAD
+=======
+const loginAccountRateLimitConfig = readEndpointRateLimitConfig('LOGIN_ACCOUNT', {
+  points: 15, duration: 300, keyPrefix: 'login-account',
+})
+const LOGIN_BODY_MAX_BYTES = 16 * 1024
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
 
 export const metadata = { requireAuth: false }
 
@@ -115,9 +122,30 @@ async function handleLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.crossSiteRequest', 'This sign-in request did not come from this application. Open the sign-in page and try again.') }, { status: 403 })
   }
   const { email, password, remember, tenantIdRaw, requiredRoles, redirectTo } = await parseLoginForm(req)
+<<<<<<< HEAD
   // Rate limit — two layers, both checked before validation and DB work
   const { error: rateLimitError, compoundKey: rateLimitCompoundKey } = await checkAuthRateLimit({
     req, ipConfig: loginIpRateLimitConfig, compoundConfig: loginRateLimitConfig, compoundIdentifier: email,
+=======
+  // Rate limit — enforce all layers pre-auth before validation and DB work.
+  // Without a trusted client IP (e.g., RATE_LIMIT_TRUST_PROXY_DEPTH=0), returning browsers
+  // presenting a valid HMAC-signed `om_rl_client` cookie bound to this email get an isolated
+  // bucket while anonymous callers stay strictly pre-auth limited on `global:<emailHash>` (#10695).
+  // Across distinct IPs / IPv6 prefixes, `LOGIN_ACCOUNT` slows distributed guessing without
+  // permanently locking out accounts, while returning browsers with a valid `om_rl_client`
+  // cookie bypass the shared anonymous per-account bucket (#13907).
+  const compoundConfig = requireShared ? { ...loginRateLimitConfig, requireShared } : loginRateLimitConfig
+  const accountConfig = requireShared ? { ...loginAccountRateLimitConfig, requireShared } : loginAccountRateLimitConfig
+  const {
+    error: rateLimitError,
+    compoundKey: rateLimitCompoundKey,
+    accountKey: rateLimitAccountKey,
+  } = await checkAuthRateLimit({
+    req, requireShared, ipConfig: loginIpRateLimitConfig, compoundConfig, accountConfig, compoundIdentifier: email,
+    isolateByIdentifierWithoutTrustedIp: true, ipCheck: 'untrusted-only',
+    useSignedClientCookieWithoutTrustedIp: true,
+    bypassAccountLimitWithSignedClientCookie: true,
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
   })
   if (rateLimitError) return rateLimitError
   const parsed = userLoginSchema.pick({ email: true, password: true, tenantId: true }).safeParse({
@@ -199,6 +227,29 @@ async function handleLoginRequest(req: Request) {
     return NextResponse.json({ ok: false, error: translate('auth.login.errors.invalidCredentials', 'Invalid email or password') }, { status: 401 })
   }
   const { session: loginSession, token: sessionRefreshToken } = createdSession
+<<<<<<< HEAD
+=======
+  try {
+    await auth.updateLastLoginAt(user)
+    if (typeof auth.rehashPasswordIfNeeded === 'function') {
+      await auth.rehashPasswordIfNeeded(user, parsed.data.password)
+    }
+    if (rateLimitCompoundKey) {
+      await resetAuthRateLimit(rateLimitCompoundKey, compoundConfig)
+    }
+    if (rateLimitAccountKey) {
+      await resetAuthRateLimit(rateLimitAccountKey, accountConfig)
+    }
+  } catch (error) {
+    await revokeProvisionalSession(auth, String(loginSession.id))
+    throw error
+  }
+  const loginScope = {
+    tenantId: resolvedTenantId,
+    organizationId: user.organizationId ? String(user.organizationId) : null,
+  }
+  const sessionEmail = looksLikeEncryptedPayload(user.email) ? parsed.data.email : user.email
+>>>>>>> 5c10918d63 (fix(auth): group IPv6 /64 prefixes and add per-account and recipient rate limits (#13907) (#14226))
   const token = signJwt({
     sub: String(user.id),
     sid: String(loginSession.id),

@@ -5,7 +5,9 @@ const mockCreateToken = jest.fn()
 const mockSendEmail = jest.fn()
 const mockEmit = jest.fn()
 const mockLoggerError = jest.fn()
+const mockLoggerWarn = jest.fn()
 const mockReportError = jest.fn()
+const mockConsumeEmailBudget = jest.fn()
 
 const mockContainer = {
   resolve: jest.fn((token: string) => {
@@ -23,12 +25,21 @@ jest.mock('@open-mercato/core/modules/customer_accounts/lib/authLinkEmails', () 
   sendCustomerMagicLinkEmail: (...args: unknown[]) => mockSendEmail(...args),
 }))
 
+jest.mock('@open-mercato/core/modules/customer_accounts/lib/authLinkEmailBudget', () => ({
+  consumeCustomerAuthLinkEmailBudget: (...args: unknown[]) => mockConsumeEmailBudget(...args),
+}))
+
 jest.mock('@open-mercato/core/modules/customer_accounts/events', () => ({
   emitCustomerAccountsEvent: (...args: unknown[]) => mockEmit(...args),
 }))
 
 jest.mock('@open-mercato/shared/lib/logger', () => ({
-  createLogger: () => ({ child: () => ({ error: (...args: unknown[]) => mockLoggerError(...args) }) }),
+  createLogger: () => ({
+    child: () => ({
+      error: (...args: unknown[]) => mockLoggerError(...args),
+      warn: (...args: unknown[]) => mockLoggerWarn(...args),
+    }),
+  }),
 }))
 
 jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
@@ -51,6 +62,7 @@ describe('customer_accounts:magic-link-delivery worker (#8889)', () => {
   beforeEach(() => {
     jest.clearAllMocks()
     mockFindByEmail.mockResolvedValue({ id: userId, tenantId, organizationId: orgId, email: 'buyer@example.com' })
+    mockConsumeEmailBudget.mockResolvedValue(true)
     mockCreateToken.mockResolvedValue('raw-one-time-token')
     mockSendEmail.mockResolvedValue(undefined)
     mockEmit.mockResolvedValue(undefined)
@@ -120,5 +132,20 @@ describe('customer_accounts:magic-link-delivery worker (#8889)', () => {
       module: 'customer_accounts',
       code: 'customer_accounts.magic_link_email_failed',
     })
+  })
+
+  it('skips token minting and email delivery when the per-recipient email budget is exhausted', async () => {
+    mockConsumeEmailBudget.mockResolvedValueOnce(false)
+
+    await expect(handle(makeJob('buyer@example.com'), ctx)).resolves.toBeUndefined()
+
+    expect(mockConsumeEmailBudget).toHaveBeenCalledWith(mockContainer, 'magic-link', {
+      email: 'buyer@example.com',
+      tenantId,
+    })
+    expect(mockCreateToken).not.toHaveBeenCalled()
+    expect(mockSendEmail).not.toHaveBeenCalled()
+    expect(mockEmit).not.toHaveBeenCalled()
+    expect(mockLoggerWarn).toHaveBeenCalledTimes(1)
   })
 })
