@@ -115,3 +115,35 @@ it.each(['delete', 'reassign'] as const)(
     ).resolves.toEqual({ ok: true })
   },
 )
+
+it('enforces record access read and write modes on deal attachments without leaking cache across modes', async () => {
+  const decide = jest.fn(async () => ({ kind: 'unrestricted' as const }))
+  const decideWrite = jest.fn(async () => ({ kind: 'deny' as const, reason: 'read-only-share' }))
+  const queryHook = {
+    governs: (entityId: string) => entityId === 'customers:customer_deal',
+    decide,
+    decideWrite,
+  }
+  const container = {
+    hasRegistration: (key: string) => key === 'accessScopeQueryHook',
+    resolve: (key: string) => (key === 'accessScopeQueryHook' ? queryHook : null),
+  } as unknown as AttachmentAccessInput['container']
+  const sharedCache = new Map<string, unknown>()
+  findOwner.mockResolvedValue([{ id: recordId }])
+
+  const readInput = {
+    ...makeInput(dealResolver.targetEntity, ['customers.deals.view', 'customers.deals.manage']),
+    container,
+    cache: sharedCache,
+  }
+  await expect(dealResolver.resolve(readInput)).resolves.toEqual({ ok: true })
+  expect(decide).toHaveBeenCalledTimes(1)
+
+  await expect(dealResolver.resolve({ ...readInput, action: 'delete' }))
+    .resolves.toMatchObject({ ok: false, status: 403, reason: 'customer_manage_required' })
+  expect(decideWrite).toHaveBeenCalledTimes(1)
+
+  decide.mockResolvedValueOnce({ kind: 'deny', reason: 'not-owner' })
+  await expect(dealResolver.resolve({ ...readInput, cache: new Map() }))
+    .resolves.toMatchObject({ ok: false, status: 404, reason: 'customer_record_not_found' })
+})

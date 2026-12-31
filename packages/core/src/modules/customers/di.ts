@@ -14,7 +14,7 @@ import { crmOutreachOutboundPolicy } from './lib/outreachSuppression'
 import { createCalendarEventTypeRegistry } from './calendar-event-types'
 import { resolveCatalogEventType, resolveScopedCalendarEventTypes } from './lib/calendar/eventTypeResolver'
 import type { OrganizationHierarchyService } from '@open-mercato/shared/lib/auth/principal-service'
-import { CustomerEntity, CustomerAddress, CustomerInteraction, CustomerPersonProfile } from './data/entities'
+import { CustomerEntity, CustomerAddress, CustomerDeal, CustomerInteraction, CustomerPersonProfile } from './data/entities'
 import { loadCustomerAuditRedactionContext, redactCustomerAuditEntry } from './lib/auditRedaction'
 import { createCustomersEmailThreadSummaryPrivacyHandler } from './lib/emailThreadSummaryPrivacy'
 import type { EmailThreadSummaryEventBus } from './lib/emailThreadSummaryStore'
@@ -116,6 +116,7 @@ export function register(container: AppContainer) {
     customerReferenceReader: asValue(customerReferenceReader),
     customerInteractionReader: asValue(customerInteractionReader),
     CustomerEntity: asValue(CustomerEntity),
+    CustomerDeal: asValue(CustomerDeal),
     CustomerAddress: asValue(CustomerAddress),
     CustomerInteraction: asValue(CustomerInteraction),
     inboundEmailContactLookup: asScopedService((container) =>

@@ -592,7 +592,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // These reads only depend on the resolved company + scope + email visibility
   // filter, so dispatch them together to avoid a server-side request waterfall
   // before the detail surface can render (issue #3203).
-  const [profile, addresses, tagAssignments, labelAssignments, comments, loadedInteractionRows, relationshipTypes] = await Promise.all([
+  const [profile, addresses, tagAssignments, labelAssignments, loadedComments, loadedInteractionRows, relationshipTypes] = await Promise.all([
     company.companyProfile
       ? findOneWithDecryption(
           em,
@@ -692,11 +692,18 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       organizationId: company.organizationId,
     }),
   ])
-  const canonicalInteractionRows = await recordAccess.filterRows(
-    E.customers.customer_interaction,
-    loadedInteractionRows,
-    (interaction) => interaction.id,
-  )
+  const [comments, canonicalInteractionRows] = await Promise.all([
+    recordAccess.filterRows(
+      E.customers.customer_comment,
+      loadedComments,
+      (comment) => comment.id,
+    ),
+    recordAccess.filterRows(
+      E.customers.customer_interaction,
+      loadedInteractionRows,
+      (interaction) => interaction.id,
+    ),
+  ])
   const canonicalActiveInteractions = canonicalInteractionRows.filter((interaction) => !interaction.deletedAt)
   const canonicalInteractions = shouldLoadCanonicalInteractions
     ? await hydrateCanonicalInteractions({
@@ -958,11 +965,23 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       tenantId: company.tenantId,
     }, interactionFlags.unified) : 0,
     view.activities && !includeComments
-      ? em.count(CustomerComment, {
-          entity: company.id,
-          organizationId: company.organizationId,
-          tenantId: company.tenantId,
-        })
+      ? (recordAccess.isActive
+          ? em.find(
+              CustomerComment,
+              {
+                entity: company.id,
+                organizationId: company.organizationId,
+                tenantId: company.tenantId,
+              },
+              { fields: ['id'] },
+            ).then((rows) =>
+              recordAccess.filterIds(E.customers.customer_comment, rows.map((row) => row.id)).then((ids) => ids.length),
+            )
+          : em.count(CustomerComment, {
+              entity: company.id,
+              organizationId: company.organizationId,
+              tenantId: company.tenantId,
+            }))
       : comments.length,
     view.activities && !includeAddresses
       ? em.count(CustomerAddress, {

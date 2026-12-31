@@ -688,14 +688,21 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           )
         : Promise.resolve<CustomerInteraction[]>([]),
     ])
-    const canonicalInteractionRows = await recordAccess.filterRows(
-      E.customers.customer_interaction,
-      loadedInteractionRows,
-      (interaction) => interaction.id,
-    )
+    const [filteredComments, canonicalInteractionRows] = await Promise.all([
+      recordAccess.filterRows(
+        E.customers.customer_comment,
+        commentsResult,
+        (comment) => comment.id,
+      ),
+      recordAccess.filterRows(
+        E.customers.customer_interaction,
+        loadedInteractionRows,
+        (interaction) => interaction.id,
+      ),
+    ])
     addresses = addressesResult
     tagAssignments = tagAssignmentsResult
-    comments = commentsResult
+    comments = filteredComments
     profiler.mark('addresses_loaded', { count: addresses.length })
     profiler.mark('tags_loaded', { count: tagAssignments.length })
     profiler.mark('labels_loaded', { count: labelAssignments.length })
@@ -908,11 +915,23 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       dealsCount,
     ] = await Promise.all([
       view.activities && !includeComments
-        ? em.count(CustomerComment, {
-            entity: person.id,
-            organizationId: person.organizationId,
-            tenantId: person.tenantId,
-          })
+        ? (recordAccess.isActive
+            ? em.find(
+                CustomerComment,
+                {
+                  entity: person.id,
+                  organizationId: person.organizationId,
+                  tenantId: person.tenantId,
+                },
+                { fields: ['id'] },
+              ).then((rows) =>
+                recordAccess.filterIds(E.customers.customer_comment, rows.map((row) => row.id)).then((ids) => ids.length),
+              )
+            : em.count(CustomerComment, {
+                entity: person.id,
+                organizationId: person.organizationId,
+                tenantId: person.tenantId,
+              }))
         : comments.length,
       view.activities ? em.count(CustomerInteraction, {
         entity: person.id,
