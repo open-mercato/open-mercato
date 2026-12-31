@@ -6,6 +6,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { CommandInterceptorContext } from '@open-mercato/shared/lib/commands/command-interceptor'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { transactionStub } from './support/transactionStub'
 import { AccessScopeDimension, AccessScopeGrant, AccessScopeReportingLine } from '../data/entities'
 import { User, UserAcl, UserRole } from '@open-mercato/core/modules/auth/data/entities'
 import { DictionaryEntry } from '@open-mercato/core/modules/dictionaries/data/entities'
@@ -256,6 +257,7 @@ describe('B3 & m4: grant create escalation on displaced role grants & orphaned r
       deletedAt: null,
     }
     const em = {
+      ...transactionStub(),
       findOne: jest.fn(async (entity: unknown, filter: Record<string, unknown>) => {
         if (entity === UserRole) return { id: 'link-1', user: USER_A, role: ROLE_A }
         if (entity === AccessScopeGrant && filter.subjectKind === 'role_assignment') return null
@@ -323,6 +325,7 @@ describe('B3 & m4: grant create escalation on displaced role grants & orphaned r
       deletedAt: null as Date | null,
     }
     const deleteEm = {
+      ...transactionStub(),
       findOne: jest.fn(async (entity: unknown) => (entity === AccessScopeGrant ? orphanGrant : null)),
       find: jest.fn(async (_entity: unknown, filter: Record<string, unknown>) => {
         if (filter && 'role' in filter) return [{ featuresJson: ['customers.deals.view'], organizationsJson: [ORG_A] }]
@@ -744,6 +747,7 @@ describe('M10, m9 & m10: GET /grants dictionary filter, caller-scoped label enri
     const em = {
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === AccessScopeDimension && where.code === 'custom.tier') return customDim
+        if ((entity as { name?: string }).name === 'User') return { id: USER_A, tenantId: TENANT, organizationId: ORG_A }
         return null
       }),
       find: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {

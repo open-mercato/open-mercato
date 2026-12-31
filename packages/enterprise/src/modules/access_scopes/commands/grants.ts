@@ -1,11 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { CommandHandler, CommandRuntimeContext, CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { emitCrudSideEffects, emitCrudUndoSideEffects } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
+import { acquireAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { getConcreteFeatureIds } from '@open-mercato/shared/security/enabledModulesRegistry'
@@ -279,6 +281,26 @@ function forkEm(ctx: CommandRuntimeContext): EntityManager {
   return ctx.container.resolve<EntityManager>('em').fork()
 }
 
+/**
+ * Serializes grant changes of one tenant. Authorization compares a change with sibling grants of the same
+ * user and role, so the comparison and the write must not interleave with another grant change.
+ */
+async function withGrantLock(
+  em: EntityManager,
+  tenantId: string,
+  label: string,
+  authorize: () => Promise<void>,
+  apply: () => void,
+): Promise<void> {
+  await withAtomicFlush(em, [
+    async () => {
+      await acquireAdvisoryXactLock(em, `access_scopes_grants:${tenantId}`)
+      await authorize()
+    },
+    apply,
+  ], { transaction: true, label })
+}
+
 async function requireTenantId(ctx: CommandRuntimeContext): Promise<string> {
   const tenantId = ctx.auth?.tenantId ?? null
   if (tenantId) return tenantId
@@ -378,6 +400,7 @@ async function authorizeReplayOfLog(
   logEntry: CommandUndoLogEntry,
   operation: 'undo' | 'redo',
   commandKind: 'create' | 'update' | 'delete',
+  lockedEm?: EntityManager,
 ): Promise<void> {
   const tenantId = await requireTenantId(ctx)
   const payload = extractUndoPayload<GrantUndoPayload>(logEntry)
@@ -452,7 +475,7 @@ async function authorizeReplayOfLog(
     }
   }
 
-  const em = forkEm(ctx)
+  const em = lockedEm ?? forkEm(ctx)
   if (toSnapshot !== null) {
     await assertKnownRestrictionDimensions(em, tenantId, toSnapshot.restrictions)
   }
@@ -509,14 +532,12 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const input = accessScopeGrantCreateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
     const em = forkEm(ctx)
-    const subject = await loadGrantSubject(em, tenantId, input.subjectKind, input.subjectId, input.roleId ?? null)
     const shape: GrantShape = {
       featurePatterns: input.featurePatterns ?? null,
       organizationIds: input.organizationIds ?? null,
       includeDescendants: input.includeDescendants ?? false,
       restrictions: input.restrictions ?? {},
     }
-    await assertKnownRestrictionDimensions(em, tenantId, shape.restrictions)
     const candidate: AccessScopeGrantSnapshot = {
       id: '',
       tenantId,
@@ -532,27 +553,34 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
       note: input.note ?? null,
       updatedAt: '',
     }
-    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, null, candidate), {
-      before: null,
-      next: candidate,
+    let created: AccessScopeGrant | null = null
+    await withGrantLock(em, tenantId, 'access_scopes.grants.create', async () => {
+      const subject = await loadGrantSubject(em, tenantId, input.subjectKind, input.subjectId, input.roleId ?? null)
+      await assertKnownRestrictionDimensions(em, tenantId, shape.restrictions)
+      await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, null, candidate), {
+        before: null,
+        next: candidate,
+      })
+    }, () => {
+      created = em.create(AccessScopeGrant, {
+        tenantId,
+        subjectKind: input.subjectKind,
+        subjectId: input.subjectId,
+        roleId: input.subjectKind === 'role_assignment' ? input.roleId ?? null : null,
+        featurePatterns: shape.featurePatterns,
+        organizationIds: shape.organizationIds,
+        includeDescendants: shape.includeDescendants,
+        replacesGeneral: input.replacesGeneral ?? false,
+        restrictions: shape.restrictions,
+        source: input.source ?? 'manual',
+        note: input.note ?? null,
+      })
+      em.persist(created)
     })
-    const grant = em.create(AccessScopeGrant, {
-      tenantId,
-      subjectKind: input.subjectKind,
-      subjectId: input.subjectId,
-      roleId: input.subjectKind === 'role_assignment' ? input.roleId ?? null : null,
-      featurePatterns: shape.featurePatterns,
-      organizationIds: shape.organizationIds,
-      includeDescendants: shape.includeDescendants,
-      replacesGeneral: input.replacesGeneral ?? false,
-      restrictions: shape.restrictions,
-      source: input.source ?? 'manual',
-      note: input.note ?? null,
-    })
-    em.persist(grant)
-    await em.flush()
+    const grant = created as AccessScopeGrant | null
+    if (!grant) throw new Error('[internal] access scope grant was not created')
     await emitGrantSideEffects(ctx, 'created', grant)
-    await invalidateForSubject(ctx, subject)
+    await invalidateForSubject(ctx, resolveSubjectForInvalidation(candidate))
     return { id: grant.id, updatedAt: grant.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -571,17 +599,23 @@ const createGrantCommand: CommandHandler<AccessScopeGrantCreateInput, { id: stri
     const tenantId = await requireTenantId(ctx)
     if (payload?.after?.tenantId && payload.after.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    const grant = await findOneWithDecryption(em, AccessScopeGrant, { id, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
+    let target: AccessScopeGrant | null = null
+    await withGrantLock(em, tenantId, 'access_scopes.grants.create.undo', async () => {
+      target = await findLiveGrant(em, id, tenantId)
+      if (!target) return
+      if (payload?.after?.updatedAt && target.updatedAt.toISOString() !== payload.after.updatedAt) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('access_scopes.errors.grantUndoConflict', 'This grant was modified and cannot be undone.'),
+          code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+        })
+      }
+      await authorizeReplayOfLog(ctx, logEntry, 'undo', 'create', em)
+    }, () => {
+      if (target) target.deletedAt = new Date()
+    })
+    const grant = target as AccessScopeGrant | null
     if (!grant) return
-    if (payload?.after?.updatedAt && grant.updatedAt.toISOString() !== payload.after.updatedAt) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('access_scopes.errors.grantUndoConflict', 'This grant was modified and cannot be undone.'),
-        code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
-      })
-    }
-    grant.deletedAt = new Date()
-    await em.flush()
     await emitGrantSideEffects(ctx, 'deleted', grant, true)
     await invalidateForSubject(ctx, resolveSubjectForInvalidation(snapshotGrant(grant)))
   },
@@ -600,28 +634,35 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     const input = accessScopeGrantUpdateSchema.parse(rawInput)
     const tenantId = await requireTenantId(ctx)
     const em = forkEm(ctx)
-    const grant = await findLiveGrant(em, input.id, tenantId)
-    if (!grant) return grantNotFound()
-    const before = snapshotGrant(grant)
-    const next: AccessScopeGrantSnapshot = {
-      ...before,
-      featurePatterns: input.featurePatterns !== undefined ? input.featurePatterns : before.featurePatterns,
-      organizationIds: input.organizationIds !== undefined ? input.organizationIds : before.organizationIds,
-      includeDescendants: input.includeDescendants ?? before.includeDescendants,
-      replacesGeneral: input.replacesGeneral ?? before.replacesGeneral,
-      restrictions: input.restrictions ?? before.restrictions,
-      note: input.note !== undefined ? input.note : before.note,
-    }
-    if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
-    const subject = await loadGrantSubject(em, tenantId, grant.subjectKind, grant.subjectId, grant.roleId ?? null)
-    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, next), {
-      before,
-      next,
+    let change: { grant: AccessScopeGrant; next: AccessScopeGrantSnapshot } | null = null
+    await withGrantLock(em, tenantId, 'access_scopes.grants.update', async () => {
+      const stored = await findLiveGrant(em, input.id, tenantId)
+      if (!stored) return grantNotFound()
+      const before = snapshotGrant(stored)
+      const next: AccessScopeGrantSnapshot = {
+        ...before,
+        featurePatterns: input.featurePatterns !== undefined ? input.featurePatterns : before.featurePatterns,
+        organizationIds: input.organizationIds !== undefined ? input.organizationIds : before.organizationIds,
+        includeDescendants: input.includeDescendants ?? before.includeDescendants,
+        replacesGeneral: input.replacesGeneral ?? before.replacesGeneral,
+        restrictions: input.restrictions ?? before.restrictions,
+        note: input.note !== undefined ? input.note : before.note,
+      }
+      if (input.restrictions !== undefined) await assertKnownRestrictionDimensions(em, tenantId, input.restrictions)
+      const subject = await loadGrantSubject(em, tenantId, stored.subjectKind, stored.subjectId, stored.roleId ?? null)
+      await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, next), {
+        before,
+        next,
+      })
+      change = { grant: stored, next }
+    }, () => {
+      if (change) applySnapshot(change.grant, change.next)
     })
-    applySnapshot(grant, next)
-    await em.flush()
+    const applied = change as { grant: AccessScopeGrant; next: AccessScopeGrantSnapshot } | null
+    if (!applied) return grantNotFound()
+    const { grant } = applied
     await emitGrantSideEffects(ctx, 'updated', grant)
-    await invalidateForSubject(ctx, subject)
+    await invalidateForSubject(ctx, resolveSubjectForInvalidation(applied.next))
     return { id: grant.id, updatedAt: grant.updatedAt.toISOString() }
   },
   captureAfter: async (_input, result, ctx) => {
@@ -642,17 +683,23 @@ const updateGrantCommand: CommandHandler<AccessScopeGrantUpdateInput, { id: stri
     const tenantId = await requireTenantId(ctx)
     if (before.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
-    const grant = await findOneWithDecryption(em, AccessScopeGrant, { id: before.id, tenantId, deletedAt: null }, {}, { tenantId, organizationId: null })
-    if (!grant || (after?.updatedAt && grant.updatedAt.toISOString() !== after.updatedAt)) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('access_scopes.errors.grantUndoConflict', 'This grant was deleted or modified and cannot be undone.'),
-        code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
-      })
-    }
-    applySnapshot(grant, before)
-    await em.flush()
+    let target: AccessScopeGrant | null = null
+    await withGrantLock(em, tenantId, 'access_scopes.grants.update.undo', async () => {
+      await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
+      target = await findLiveGrant(em, before.id, tenantId)
+      if (!target || (after?.updatedAt && target.updatedAt.toISOString() !== after.updatedAt)) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('access_scopes.errors.grantUndoConflict', 'This grant was deleted or modified and cannot be undone.'),
+          code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+        })
+      }
+      await authorizeReplayOfLog(ctx, logEntry, 'undo', 'update', em)
+    }, () => {
+      if (target) applySnapshot(target, before)
+    })
+    const grant = target as AccessScopeGrant | null
+    if (!grant) return
     await emitGrantSideEffects(ctx, 'updated', grant, true)
     await invalidateForSubject(ctx, resolveSubjectForInvalidation(before))
   },
@@ -672,25 +719,30 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     const id = typeof rawInput?.id === 'string' ? rawInput.id : null
     if (!id) return grantNotFound()
     const em = forkEm(ctx)
-    const grant = await findLiveGrant(em, id, tenantId)
-    if (!grant) return grantNotFound()
-    const before = snapshotGrant(grant)
-    const subject = await loadGrantSubject(
-      em,
-      tenantId,
-      grant.subjectKind,
-      grant.subjectId,
-      grant.roleId ?? null,
-      { allowOrphaned: true },
-    )
-    await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, null), {
-      before,
-      next: null,
+    let target: AccessScopeGrant | null = null
+    await withGrantLock(em, tenantId, 'access_scopes.grants.delete', async () => {
+      target = await findLiveGrant(em, id, tenantId)
+      if (!target) return grantNotFound()
+      const before = snapshotGrant(target)
+      const subject = await loadGrantSubject(
+        em,
+        tenantId,
+        target.subjectKind,
+        target.subjectId,
+        target.roleId ?? null,
+        { allowOrphaned: true },
+      )
+      await authorizeGrantChange(ctx, em, subject, await buildChangeShapesForTransition(em, subject, before, null), {
+        before,
+        next: null,
+      })
+    }, () => {
+      if (target) target.deletedAt = new Date()
     })
-    grant.deletedAt = new Date()
-    await em.flush()
+    const grant = target as AccessScopeGrant | null
+    if (!grant) return grantNotFound()
     await emitGrantSideEffects(ctx, 'deleted', grant)
-    await invalidateForSubject(ctx, subject)
+    await invalidateForSubject(ctx, resolveSubjectForInvalidation(snapshotGrant(grant)))
     return { id: grant.id }
   },
   buildLog: async ({ snapshots }) => {
@@ -704,19 +756,26 @@ const deleteGrantCommand: CommandHandler<GrantDeleteInput, { id: string }> = {
     const tenantId = await requireTenantId(ctx)
     if (before.tenantId !== tenantId) await grantNotFound()
     const em = forkEm(ctx)
-    await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
-    const grant = await findOneWithDecryption(em, AccessScopeGrant, { id: before.id, tenantId }, {}, { tenantId, organizationId: null })
+    let target: AccessScopeGrant | null = null
+    await withGrantLock(em, tenantId, 'access_scopes.grants.delete.undo', async () => {
+      await assertKnownRestrictionDimensions(em, tenantId, before.restrictions)
+      target = await findOneWithDecryption(em, AccessScopeGrant, { id: before.id, tenantId }, {}, { tenantId, organizationId: null })
+      if (!target) return
+      if (target.deletedAt === null) {
+        const { translate } = await resolveTranslations()
+        throw new CrudHttpError(409, {
+          error: translate('access_scopes.errors.grantUndoConflict', 'This grant is already active and cannot be restored.'),
+          code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
+        })
+      }
+      await authorizeReplayOfLog(ctx, logEntry, 'undo', 'delete', em)
+    }, () => {
+      if (!target) return
+      applySnapshot(target, before)
+      target.deletedAt = null
+    })
+    const grant = target as AccessScopeGrant | null
     if (!grant) return
-    if (grant.deletedAt === null) {
-      const { translate } = await resolveTranslations()
-      throw new CrudHttpError(409, {
-        error: translate('access_scopes.errors.grantUndoConflict', 'This grant is already active and cannot be restored.'),
-        code: 'ACCESS_SCOPE_REPLAY_CONFLICT',
-      })
-    }
-    applySnapshot(grant, before)
-    grant.deletedAt = null
-    await em.flush()
     await emitGrantSideEffects(ctx, 'created', grant, true)
     await invalidateForSubject(ctx, resolveSubjectForInvalidation(before))
   },

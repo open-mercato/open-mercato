@@ -26,6 +26,7 @@ const administration = {
 
 jest.mock('../services/grantAdministration', () => administration)
 
+import { transactionStub } from './support/transactionStub'
 import { AccessScopeGrant } from '../data/entities'
 import { createGrantCommand, deleteGrantCommand, updateGrantCommand } from '../commands/grants'
 
@@ -40,6 +41,7 @@ type StoredGrant = Record<string, unknown> & { id: string; updatedAt: Date; dele
 function createContext(existing: StoredGrant | null = null) {
   const persisted: StoredGrant[] = []
   const em = {
+    ...transactionStub(),
     create: jest.fn((_entity: unknown, data: Record<string, unknown>) => ({
       id: GRANT,
       updatedAt: new Date('2026-12-11T00:00:00.000Z'),

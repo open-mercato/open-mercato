@@ -8,6 +8,7 @@ import type { CommandInterceptorContext } from '@open-mercato/shared/lib/command
 import type { InterceptorContext, InterceptorRequest } from '@open-mercato/shared/lib/crud/api-interceptor'
 import { bindRouteFeatureContext } from '@open-mercato/shared/lib/access'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { transactionStub } from './support/transactionStub'
 import { AccessScopeGrant } from '../data/entities'
 import { defineCommandBinding, defineFieldBinding, defineParentBinding, defineRelationshipBinding, defineRoute } from '../lib/declarations'
 import { ACCESS_SCOPE_ERROR_CODES, createDeclaredCommandBefore, createDeclaredCommandBeforeUndo, createDeclaredRouteBefore } from '../lib/recordInterceptors'
@@ -48,6 +49,7 @@ describe('C2 & H4 — grant delete/narrowing anti-escalation and replay authoriz
       deletedAt: null,
     }
     const em = {
+      ...transactionStub(),
       fork() { return this },
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === AccessScopeGrant) {
@@ -112,6 +114,7 @@ describe('C2 & H4 — grant delete/narrowing anti-escalation and replay authoriz
       deletedAt: null,
     }
     const em = {
+      ...transactionStub(),
       fork() { return this },
       findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
         if (entity === AccessScopeGrant && where.id === GRANT_ID) return storedGrant
@@ -186,6 +189,7 @@ describe('C2 & H4 — grant delete/narrowing anti-escalation and replay authoriz
     const afterSnapshot = { ...baseSnapshot, note: 'edited', updatedAt: '2026-12-02T00:00:00.000Z' }
     let liveRow: Record<string, unknown> | null = null
     const em = {
+      ...transactionStub(),
       fork: () => em,
       findOne: jest.fn(async (entity: { name?: string }, filter: Record<string, unknown>) => {
         if (entity.name === 'AccessScopeGrant') {
