@@ -216,6 +216,7 @@ export const enabledModules: ModuleEntry[] = [
   { id: 'scheduler', from: '@open-mercato/scheduler' },
   // To enable Inbox Ops, run yarn add @open-mercato/inbox-ops, then uncomment the registration.
   // { id: 'inbox_ops', from: '@open-mercato/inbox-ops' },
+  { id: 'reports', from: '@open-mercato/core' },
   { id: 'payment_gateways', from: '@open-mercato/core' },
   { id: 'checkout', from: '@open-mercato/checkout' },
   { id: 'documents', from: '@open-mercato/documents' },

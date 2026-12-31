@@ -1,0 +1,3 @@
+// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing
+
+exports[`buildAggregateStatement grouped statement: snapshot + bound params 1`] = `"with "src" as (select "b"."status" as "d0", "b"."grand_total_gross_amount" as "v0" from "sales_orders" as "b" where ("b"."tenant_id" = $1 and "b"."organization_id" = $2 and "b"."deleted_at" is null and "b"."status" in ($3, $4))), "grouped" as (select "d0" as "d0", coalesce(sum("v0"), 0) as "m0", count(*) as "m1", 0 as "_g0" from "src" group by "d0"), "filtered" as (select * from "grouped"), "ranked" as (select *, row_number() over (order by "d0" asc nulls last) as "_rn" from "filtered") select "d0", "m0", "m1", "_g0", "_rn", false as "_other" from "ranked" where "_rn" <= $5 order by "_rn""`;

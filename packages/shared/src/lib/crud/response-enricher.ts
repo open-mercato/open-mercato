@@ -63,6 +63,12 @@ export interface EnricherQueryEngineConfig {
   engines?: Array<'basic' | 'hybrid'>
   /** Which query shapes to enrich. Default: ['list', 'detail']. */
   applyOn?: Array<'list' | 'detail'>
+  /**
+   * True when the enricher only adds `_`-namespaced fields and never drops,
+   * hides or rewrites rows, so SQL aggregation (reports) over the entity
+   * stays row-safe. Default false.
+   */
+  aggregateSafe?: boolean
 }
 
 /**

@@ -12,6 +12,11 @@ export interface SyncSubscriberMetadata {
   sync: true
   priority?: number
   id?: string
+  /**
+   * `*.queried` subscribers: true when the subscriber never drops or hides rows,
+   * so SQL aggregation (reports) over the entity is row-safe. Default false.
+   */
+  aggregateSafe?: boolean
 }
 
 export interface SyncSubscriberEntry {

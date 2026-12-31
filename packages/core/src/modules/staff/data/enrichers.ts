@@ -59,7 +59,7 @@ function withQueryEngineSurface<TRecord, TEnriched>(
     ...enricher,
     id: `${enricher.id}.query-engine`,
     targetEntity: enricher.targetEntity.replace(/:/g, '.'),
-    queryEngine: { enabled: true },
+    queryEngine: { enabled: true, aggregateSafe: true },
   }
 }
 

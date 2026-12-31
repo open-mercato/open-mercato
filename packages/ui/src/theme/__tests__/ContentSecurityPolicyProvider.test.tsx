@@ -47,3 +47,27 @@ it('adds the document nonce to dynamic brand styles', () => {
   render(<ContentSecurityPolicyProvider nonce="documentNonce"><BrandStyleRuntime /></ContentSecurityPolicyProvider>)
   expect(document.getElementById(BRAND_STYLE_ELEMENT_ID)).toHaveAttribute('nonce', 'documentNonce')
 })
+
+it('turns off zod schema compilation (eval) under a CSP nonce', () => {
+  const { z } = jest.requireActual<typeof import('zod')>('zod')
+  z.config({ jitless: false })
+  render(<ContentSecurityPolicyProvider nonce="documentNonce"><span /></ContentSecurityPolicyProvider>)
+  expect(z.config().jitless).toBe(true)
+})
+
+it('puts the document nonce on the style elements of the Select and ScrollArea viewports', async () => {
+  const { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } = await import('../../primitives/select')
+  const { ScrollAreaRoot, ScrollAreaViewport } = await import('../../primitives/scroll-area')
+  render(
+    <ContentSecurityPolicyProvider nonce="documentNonce">
+      <Select defaultValue="a" open>
+        <SelectTrigger><SelectValue /></SelectTrigger>
+        <SelectContent><SelectItem value="a">A</SelectItem></SelectContent>
+      </Select>
+      <ScrollAreaRoot><ScrollAreaViewport>content</ScrollAreaViewport></ScrollAreaRoot>
+    </ContentSecurityPolicyProvider>,
+  )
+  const styles = Array.from(document.querySelectorAll('style'))
+  expect(styles.length).toBeGreaterThanOrEqual(2)
+  for (const style of styles) expect(style).toHaveAttribute('nonce', 'documentNonce')
+})

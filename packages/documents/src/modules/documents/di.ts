@@ -15,6 +15,7 @@ import {
   DocumentVersion,
   DocumentWatcher,
 } from './data/entities'
+import { pdfRendererService } from './lib/pdfRenderer'
 import { createDocumentsPrivacyHandler } from './lib/privacy'
 import { createActorPrivacyHandler } from './lib/actorPrivacy'
 
@@ -31,6 +32,7 @@ export function register(container: AppContainer) {
     DocumentTemplate: asValue(DocumentTemplate),
     DocumentVersion: asValue(DocumentVersion),
     DocumentWatcher: asValue(DocumentWatcher),
+    pdfRenderer: asValue(pdfRendererService),
     documentsActorPrivacyHandler: asScopedService((scope) =>
       createActorPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),

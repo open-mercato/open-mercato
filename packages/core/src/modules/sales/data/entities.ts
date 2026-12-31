@@ -339,6 +339,10 @@ export class SalesTaxRate {
 @Index({ name: 'sales_orders_fulfillment_status_idx', properties: ['organizationId', 'tenantId', 'fulfillmentStatus'] })
 @Index({ name: 'sales_orders_payment_status_idx', properties: ['organizationId', 'tenantId', 'paymentStatus'] })
 @Index({
+  name: 'sales_orders_org_placed_idx',
+  expression: 'create index "sales_orders_org_placed_idx" on "sales_orders" ("organization_id", "tenant_id", "placed_at" desc, "id") where deleted_at is null',
+})
+@Index({
   name: 'sales_orders_channel_scope_idx',
   expression:
     'create index "sales_orders_channel_scope_idx" on "sales_orders" ("organization_id", "tenant_id", "channel_id") where "channel_id" is not null and "deleted_at" is null',

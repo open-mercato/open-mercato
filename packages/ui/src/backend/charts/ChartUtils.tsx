@@ -81,6 +81,8 @@ interface ChartTooltipContentProps {
   label?: string
   labelFormatter?: (label: string, payload: unknown[]) => React.ReactNode
   valueFormatter?: (value: number) => string
+  /** Per-entry formatter (by `dataKey`); wins over `valueFormatter` when given. */
+  entryValueFormatter?: (value: number, dataKey: string | undefined) => string
   hideLabel?: boolean
   indicator?: 'line' | 'dot' | 'dashed'
   nameKey?: string
@@ -93,6 +95,7 @@ export function ChartTooltipContent({
   label,
   labelFormatter,
   valueFormatter = (value) => value.toLocaleString(),
+  entryValueFormatter,
   hideLabel = false,
   indicator = 'dot',
   nameKey,
@@ -140,7 +143,7 @@ export function ChartTooltipContent({
                 <span className="text-sm text-muted-foreground">{name}</span>
               </div>
               <span className="text-sm font-medium tabular-nums">
-                {valueFormatter(item.value)}
+                {entryValueFormatter ? entryValueFormatter(item.value, item.dataKey) : valueFormatter(item.value)}
               </span>
             </div>
           )
