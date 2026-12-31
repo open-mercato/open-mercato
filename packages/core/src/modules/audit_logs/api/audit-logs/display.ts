@@ -91,20 +91,61 @@ export async function loadAuditLogActorNames(
   return actorNames
 }
 
+function readOrganizationTenantId(
+  organization: Organization & { tenantId?: string | null },
+): string | null {
+  const direct = organization.tenantId
+  if (typeof direct === 'string' && direct.trim().length > 0) return direct.trim()
+  const tenantRef = organization.tenant as unknown
+  if (typeof tenantRef === 'string' && tenantRef.trim().length > 0) return tenantRef.trim()
+  if (tenantRef && typeof tenantRef === 'object' && 'id' in tenantRef) {
+    const id = (tenantRef as { id?: unknown }).id
+    if (typeof id === 'string' && id.trim().length > 0) return id.trim()
+  }
+  return null
+}
+
 export async function loadAuditLogDisplayMaps(
   em: EntityManager,
   entries: readonly DisplayEntry[],
   options?: { translate?: TranslateWithFallbackFn },
 ): Promise<DisplayMaps> {
   const tenantIds = toUniqueArray(entries.flatMap(({ tenantId }) => tenantId ? [tenantId] : []))
-  const organizationIds = toUniqueArray(entries.flatMap(({ organizationId }) => organizationId ? [organizationId] : []))
+  const orgIdsByTenant = new Map<string, Set<string>>()
+  for (const entry of entries) {
+    const tenantId = typeof entry.tenantId === 'string' ? entry.tenantId.trim() : ''
+    const organizationId = typeof entry.organizationId === 'string' ? entry.organizationId.trim() : ''
+    if (!tenantId || !organizationId) continue
+    let ids = orgIdsByTenant.get(tenantId)
+    if (!ids) {
+      ids = new Set<string>()
+      orgIdsByTenant.set(tenantId, ids)
+    }
+    ids.add(organizationId)
+  }
+  const organizationWhere: FilterQuery<Organization> | null =
+    orgIdsByTenant.size === 0
+      ? null
+      : orgIdsByTenant.size === 1
+        ? (() => {
+            const [[tenantId, ids]] = orgIdsByTenant.entries()
+            return { tenant: tenantId, id: { $in: Array.from(ids) }, deletedAt: null }
+          })()
+        : {
+            $or: Array.from(orgIdsByTenant.entries()).map(([tenantId, ids]) => ({
+              tenant: tenantId,
+              id: { $in: Array.from(ids) },
+              deletedAt: null,
+            })),
+          }
+
   const [actors, tenants, organizations] = await Promise.all([
     loadAuditLogActorNames(em, entries, options),
     tenantIds.length
       ? findWithDecryption(em, Tenant, { id: { $in: tenantIds }, deletedAt: null })
       : Promise.resolve([]),
-    organizationIds.length
-      ? findWithDecryption(em, Organization, { id: { $in: organizationIds }, deletedAt: null })
+    organizationWhere
+      ? findWithDecryption(em, Organization, organizationWhere)
       : Promise.resolve([]),
   ])
 
@@ -116,6 +157,8 @@ export async function loadAuditLogDisplayMaps(
 
   const organizationsMap = organizations.reduce<Record<string, string>>((acc, organization) => {
     const id = String(organization.id)
+    const orgTenantId = readOrganizationTenantId(organization)
+    if (!orgTenantId || !orgIdsByTenant.get(orgTenantId)?.has(id)) return acc
     acc[id] = typeof organization.name === 'string' && organization.name.length ? organization.name : id
     return acc
   }, {})

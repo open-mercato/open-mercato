@@ -198,4 +198,97 @@ describe('loadAuditLogDisplayMaps', () => {
     expect(em.find).not.toHaveBeenCalledWith(ApiKey, expect.anything(), expect.anything())
     expect(maps.actors['key-1']).toBeUndefined()
   })
+
+  it('scopes organization name lookups to the entry tenant and hides foreign organization names (#14963)', async () => {
+    const tenantOneId = '11111111-1111-4111-8111-111111111111'
+    const tenantTwoId = '22222222-2222-4222-8222-222222222222'
+    const ownOrgId = '33333333-3333-4333-8333-333333333333'
+    const foreignOrgId = '44444444-4444-4444-8444-444444444444'
+    const em = makeEm({
+      organizations: [
+        { id: ownOrgId, name: 'Tenant One Org', tenant: { id: tenantOneId }, deletedAt: null },
+        { id: foreignOrgId, name: 'Secret Foreign Org', tenant: { id: tenantTwoId }, deletedAt: null },
+      ],
+    })
+
+    const maps = await loadAuditLogDisplayMaps(em, [
+      {
+        id: 'own-entry',
+        actorUserId: null,
+        contextJson: null,
+        tenantId: tenantOneId,
+        organizationId: ownOrgId,
+      },
+      {
+        id: 'foreign-entry',
+        actorUserId: null,
+        contextJson: null,
+        tenantId: tenantOneId,
+        organizationId: foreignOrgId,
+      },
+    ])
+
+    expect(em.find).toHaveBeenCalledWith(
+      Organization,
+      { tenant: tenantOneId, id: { $in: [ownOrgId, foreignOrgId] }, deletedAt: null },
+      undefined,
+    )
+    expect(maps.organizations).toEqual({ [ownOrgId]: 'Tenant One Org' })
+    expect(maps.organizations[foreignOrgId]).toBeUndefined()
+  })
+
+  it('does not query or resolve organization names when entries have no tenantId', async () => {
+    const foreignOrgId = '55555555-5555-4555-8555-555555555555'
+    const em = makeEm({
+      organizations: [
+        { id: foreignOrgId, name: 'Secret Foreign Org', tenant: { id: 'tenant-2' }, deletedAt: null },
+      ],
+    })
+
+    const maps = await loadAuditLogDisplayMaps(em, [
+      {
+        id: 'tenantless-entry',
+        actorUserId: null,
+        contextJson: null,
+        tenantId: null,
+        organizationId: foreignOrgId,
+      },
+    ])
+
+    expect(em.find).not.toHaveBeenCalledWith(Organization, expect.anything(), expect.anything())
+    expect(maps.organizations).toEqual({})
+  })
+
+  it('scopes multi-tenant audit batches with per-tenant organization filters', async () => {
+    const tenantOneId = '66666666-6666-4666-8666-666666666666'
+    const tenantTwoId = '77777777-7777-4777-8777-777777777777'
+    const orgOneId = '88888888-8888-4888-8888-888888888888'
+    const orgTwoId = '99999999-9999-4999-8999-999999999999'
+    const em = makeEm({
+      organizations: [
+        { id: orgOneId, name: 'Org One', tenant: { id: tenantOneId }, deletedAt: null },
+        { id: orgTwoId, name: 'Org Two', tenant: { id: tenantTwoId }, deletedAt: null },
+      ],
+    })
+
+    const maps = await loadAuditLogDisplayMaps(em, [
+      { id: 'entry-1', actorUserId: null, contextJson: null, tenantId: tenantOneId, organizationId: orgOneId },
+      { id: 'entry-2', actorUserId: null, contextJson: null, tenantId: tenantTwoId, organizationId: orgTwoId },
+    ])
+
+    expect(em.find).toHaveBeenCalledWith(
+      Organization,
+      {
+        $or: [
+          { tenant: tenantOneId, id: { $in: [orgOneId] }, deletedAt: null },
+          { tenant: tenantTwoId, id: { $in: [orgTwoId] }, deletedAt: null },
+        ],
+      },
+      undefined,
+    )
+    expect(maps.organizations).toEqual({
+      [orgOneId]: 'Org One',
+      [orgTwoId]: 'Org Two',
+    })
+  })
 })

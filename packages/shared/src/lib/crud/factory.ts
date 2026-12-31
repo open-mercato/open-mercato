@@ -24,6 +24,8 @@ import {
   ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
   resolveActiveOrganizationId,
 } from '@open-mercato/shared/lib/auth/organizationScope'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
+import { ensureOrganizationBelongsToTenant } from '@open-mercato/shared/lib/commands/scope'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
@@ -65,7 +67,7 @@ import {
 } from './custom-field-definition-index'
 import { serializeExport, normalizeExportFormat, defaultExportFilename, ensureColumns, disambiguateExportColumns, type CrudExportFormat, type PreparedExport } from './exporters'
 import { hasCrudExportFilters, logDataExport } from './export-audit'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from './errors'
+import { CrudHttpError, forbidden, isCrudHttpError, translateCrudErrorBody } from './errors'
 import { tryResolve } from '../di/tryResolve'
 import { isTenantDataEncryptionEnabled } from '../encryption/toggles'
 import { resolveEncryptionWriteHttpError } from '../encryption/encryptionWriteHttpError'
@@ -2210,11 +2212,81 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
     return auth
   }
 
+  function readExplicitOrganizationId(payload: unknown): string | null {
+    if (!isRecord(payload)) return null
+    const organization = ormCfg.orgField ? payload[ormCfg.orgField] : undefined
+    for (const value of [organization, payload.organizationId, payload.organization_id]) {
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value.trim()
+      }
+    }
+    return null
+  }
+
+  function readExplicitTenantId(payload: unknown): string | null {
+    if (!isRecord(payload)) return null
+    const tenant = ormCfg.tenantField ? payload[ormCfg.tenantField] : undefined
+    for (const value of [tenant, payload.tenantId, payload.tenant_id]) {
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return value.trim()
+      }
+    }
+    return null
+  }
+
   function bodyNamesOrganization(body: unknown): boolean {
-    if (!isRecord(body)) return false
-    const organization = ormCfg.orgField ? body[ormCfg.orgField] : undefined
-    return [organization, body.organizationId, body.organization_id]
-      .some((value) => typeof value === 'string' && value.trim().length > 0)
+    return readExplicitOrganizationId(body) !== null
+  }
+
+  async function ensureRequestedCreateOrganizationBelongsToTenant(
+    ctx: CrudCtx,
+    body: unknown,
+    interceptedBody: unknown,
+    input: unknown,
+    previouslyValidated?: { tenantId: string; organizationId: string } | null,
+  ): Promise<{ tenantId: string; organizationId: string } | null> {
+    if (!ormCfg.orgField || !ctx.auth) return null
+    const isSuperAdmin = ctx.auth.isSuperAdmin === true
+    const scope = ctx.organizationScope
+    if (!isUnrestrictedOrganizationScope({ isSuperAdmin, allowedOrganizationIds: scope?.allowedIds })) {
+      return null
+    }
+    const targetOrganizationId = readExplicitOrganizationId(input)
+      ?? readExplicitOrganizationId(interceptedBody)
+      ?? readExplicitOrganizationId(body)
+    if (!targetOrganizationId) return null
+    const targetTenantId = readExplicitTenantId(input)
+      ?? scope?.tenantId
+      ?? ctx.auth.tenantId
+      ?? null
+    if (!targetTenantId) {
+      throw forbidden()
+    }
+    if (
+      previouslyValidated
+      && previouslyValidated.tenantId === targetTenantId
+      && previouslyValidated.organizationId === targetOrganizationId
+    ) {
+      return previouslyValidated
+    }
+    const matchesVerifiedSelection =
+      Boolean(scope?.selectedId)
+      && targetOrganizationId === scope?.selectedId
+      && targetTenantId === scope?.tenantId
+    if (matchesVerifiedSelection) {
+      return { tenantId: targetTenantId, organizationId: targetOrganizationId }
+    }
+    const organizationRequested =
+      bodyNamesOrganization(body)
+      || bodyNamesOrganization(interceptedBody)
+      || targetOrganizationId !== (ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null)
+    if (!organizationRequested) return null
+    const em = ctx.container.resolve('em') as EntityManager
+    await ensureOrganizationBelongsToTenant(em, {
+      tenantId: targetTenantId,
+      organizationId: targetOrganizationId,
+    })
+    return { tenantId: targetTenantId, organizationId: targetOrganizationId }
   }
 
   async function withHomeOrganization(
@@ -3520,6 +3592,12 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
         const ctx = await withHomeOrganization(requestCtx, rawAuth, request, body, reparsed)
         if (!ctx.auth) return json({ error: 'Unauthorized' }, { status: 401 })
         let input = action.mapInput ? await action.mapInput({ parsed: reparsed, raw: interceptedBody, ctx }) : reparsed
+        const validatedCreateOrganization = await ensureRequestedCreateOrganizationBelongsToTenant(
+          ctx,
+          body,
+          interceptedBody,
+          input,
+        )
         const userMetadata = action.metadata ? await action.metadata({ input, parsed: reparsed, raw: interceptedBody, ctx }) : null
 
         // Sync before-event (*.creating) — command path
@@ -3567,6 +3645,13 @@ export function makeCrudRoute<TCreate = any, TUpdate = any, TList = any>(opts: C
           createCmdGuardAfterCallbacks = guardResult.afterSuccessCallbacks
         }
 
+        await ensureRequestedCreateOrganizationBelongsToTenant(
+          ctx,
+          body,
+          interceptedBody,
+          input,
+          validatedCreateOrganization,
+        )
         const baseMetadata: CommandLogMetadata = {
           tenantId: ctx.auth?.tenantId ?? null,
           organizationId: ctx.selectedOrganizationId ?? ctx.auth.orgId ?? null,
