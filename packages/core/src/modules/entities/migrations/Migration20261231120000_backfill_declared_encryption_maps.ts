@@ -808,6 +808,20 @@ const BACKFILL_MAPS: readonly ModuleEncryptionMap[] = [
     ]
   },
   {
+    entityId: 'inbox_ops:inbox_proposal_action',
+    fields: [
+      {
+        field: 'description'
+      },
+      {
+        field: 'payload'
+      },
+      {
+        field: 'execution_error'
+      }
+    ]
+  },
+  {
     entityId: 'inbox_ops:inbox_settings',
     fields: [
       {

@@ -233,7 +233,7 @@ export function EncryptionManager({ entityFieldsById = EMPTY_ENTITY_FIELDS_BY_ID
       if (!trimmed.length) {
         throw new Error(t('entities.encryption.errors.noFields', 'Add at least one field to encrypt'))
       }
-      const payload = { entityId: selectedEntityId, fields: trimmed, isActive }
+      const payload = { entityId: selectedEntityId, fields: trimmed, isActive: isMapLocked ? true : isActive }
       // Route the write through the guarded mutation helper so global injection
       // modules (mutation guard, record-lock conflict handling) can run, and send
       // the loaded map's version so a stale tab cannot silently overwrite a newer

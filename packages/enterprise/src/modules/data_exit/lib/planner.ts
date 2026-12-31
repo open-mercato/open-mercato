@@ -329,7 +329,7 @@ export function buildDataExitPlan(input: PlanInput): DataExitPlan {
     unresolvedSources,
     externalObjectSources,
     omittedColumns,
-    ...(profile === 'gdpr_return' ? { omittedNestedPaths } : {}),
+    ...(usePlainAllowlist ? { omittedNestedPaths } : {}),
     readable,
   }
 }

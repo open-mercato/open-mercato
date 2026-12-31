@@ -171,6 +171,7 @@ const revokeApiKey: ModuleCli = {
     const id = args.id
     if (!id) {
       console.error('Usage: mercato api_keys revoke --id <uuid>')
+      process.exitCode = 1
       return
     }
     const { resolve } = await createRequestContainer()
@@ -179,6 +180,7 @@ const revokeApiKey: ModuleCli = {
     const deleted = await deleteApiKey(em, id, { rbac })
     if (!deleted) {
       console.error(`API key not found or already revoked: ${id}`)
+      process.exitCode = 1
       return
     }
     console.log(`Revoked API key: ${id}`)
@@ -190,11 +192,13 @@ const revokeAllApiKeys: ModuleCli = {
   async run(rest) {
     const args = parseArgs(rest)
     const tenantId = args.tenantId || args.tenant || null
+    const organizationId = args.organizationId || args.org || null
     const userId = args.userId || args.user || null
     const all = args.all === 'true'
 
-    if (!tenantId && !userId && !all) {
-      console.error('Usage: mercato api_keys revoke-all (--tenant <uuid> | --user <uuid> | --all)')
+    if (!tenantId && !organizationId && !userId && !all) {
+      console.error('Usage: mercato api_keys revoke-all (--tenant <uuid> | --org <uuid> | --user <uuid> | --all)')
+      process.exitCode = 1
       return
     }
 
@@ -203,6 +207,7 @@ const revokeAllApiKeys: ModuleCli = {
     const rbac = resolve('rbacService') as any
     const where: Record<string, unknown> = { deletedAt: null }
     if (tenantId) where.tenantId = tenantId
+    if (organizationId) where.organizationId = organizationId
     if (userId) where.createdBy = userId
 
     const records = await em.find(ApiKey, where)

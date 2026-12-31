@@ -15,7 +15,8 @@ const MAX_SCAN_DEPTH = 32
 export function containsEncryptedPayloadShape(value: unknown, depth = 0, seen = new WeakSet<object>()): boolean {
   if (value === null || value === undefined) return false
   if (typeof value === 'string') {
-    return isEncryptedPayloadShape(value) || isRotationCiphertextShape(value)
+    const trimmed = value.trim()
+    return trimmed.length > 0 && (isEncryptedPayloadShape(trimmed) || isRotationCiphertextShape(trimmed))
   }
   if (typeof value !== 'object' || depth >= MAX_SCAN_DEPTH) return false
   if (seen.has(value)) return false

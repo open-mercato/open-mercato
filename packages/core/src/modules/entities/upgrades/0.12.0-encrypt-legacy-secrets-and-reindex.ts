@@ -6,7 +6,11 @@ import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encrypti
 import type { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { upsertEncryptionMaps, invalidateEncryptionMapScopes } from '../lib/encryption-maps'
-import { filterIndexDocumentForStorage } from '@open-mercato/core/modules/query_index/lib/document'
+import {
+  filterIndexDocumentForStorage,
+  rebuildAggregateSearchField,
+} from '@open-mercato/core/modules/query_index/lib/document'
+import { DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES } from '@open-mercato/core/modules/query_index/lib/entity-exclusions'
 
 const SECRET_BACKFILL_TABLES: ReadonlyArray<{
   entityId: string
@@ -43,13 +47,17 @@ async function tableExists(em: EntityManager, table: string): Promise<boolean> {
   return Boolean(rows?.[0]?.exists)
 }
 
-async function getExistingColumns(em: EntityManager, table: string): Promise<Set<string>> {
+async function getColumnTypes(em: EntityManager, table: string): Promise<Map<string, string>> {
   const conn = em.getConnection()
-  const rows = await conn.execute<Array<{ column_name: string }>>(
-    `select column_name from information_schema.columns where table_schema = 'public' and table_name = ?`,
+  const rows = await conn.execute<Array<{ column_name: string; data_type: string }>>(
+    `select column_name, data_type from information_schema.columns where table_schema = 'public' and table_name = ?`,
     [table],
   )
-  return new Set((rows ?? []).map((row) => row.column_name))
+  return new Map((rows ?? []).map((row) => [row.column_name, (row.data_type ?? '').toLowerCase()]))
+}
+
+function isJsonColumnType(dataType: string | undefined): boolean {
+  return dataType === 'json' || dataType === 'jsonb'
 }
 
 async function encryptLegacyRowsForTable(
@@ -59,11 +67,11 @@ async function encryptLegacyRowsForTable(
   spec: (typeof SECRET_BACKFILL_TABLES)[number],
 ): Promise<void> {
   if (!(await tableExists(em, spec.table))) return
-  const columns = await getExistingColumns(em, spec.table)
-  if (!columns.has('id') || !columns.has('tenant_id')) return
-  const targetFields = spec.fields.filter((field) => columns.has(field))
+  const columnTypes = await getColumnTypes(em, spec.table)
+  if (!columnTypes.has('id') || !columnTypes.has('tenant_id')) return
+  const targetFields = spec.fields.filter((field) => columnTypes.has(field))
   if (!targetFields.length) return
-  const hasOrg = columns.has('organization_id')
+  const hasOrg = columnTypes.has('organization_id')
   const selectCols = ['id', ...(hasOrg ? ['organization_id'] : []), ...targetFields]
     .map((col) => `"${col}"`)
     .join(', ')
@@ -83,9 +91,23 @@ async function encryptLegacyRowsForTable(
       orgId,
       { em },
     )
-    const setClauses = targetFields.map((field) => `"${field}" = ?`).join(', ')
+    const setClauses = targetFields
+      .map((field) => {
+        const colType = columnTypes.get(field)
+        if (colType === 'jsonb') return `"${field}" = ?::jsonb`
+        if (colType === 'json') return `"${field}" = ?::json`
+        return `"${field}" = ?`
+      })
+      .join(', ')
     const params = [
-      ...targetFields.map((field) => sealed[field] ?? null),
+      ...targetFields.map((field) => {
+        const value = sealed[field] ?? null
+        if (value === null) return null
+        if (isJsonColumnType(columnTypes.get(field))) {
+          return JSON.stringify(value)
+        }
+        return value
+      }),
       row.id,
       tenantId,
     ]
@@ -97,11 +119,29 @@ async function encryptLegacyRowsForTable(
 }
 
 async function scrubSearchIndexSecrets(em: EntityManager, tenantId: string): Promise<void> {
-  if (!(await tableExists(em, 'entity_indexes'))) return
   const conn = em.getConnection()
-  const rows = await conn.execute<Array<{ id: string; entity_type: string; doc: unknown }>>(
-    `select id, entity_type, doc from entity_indexes where tenant_id = ? and (
+  const excludedTypes = Array.from(DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES)
+  const hasEntityIndexes = await tableExists(em, 'entity_indexes')
+  const hasSearchTokens = await tableExists(em, 'search_tokens')
+
+  if (hasEntityIndexes && excludedTypes.length > 0) {
+    await conn.execute(
+      `delete from entity_indexes where tenant_id = ? and entity_type = any(?::text[])`,
+      [tenantId, excludedTypes],
+    )
+  }
+  if (hasSearchTokens && excludedTypes.length > 0) {
+    await conn.execute(
+      `delete from search_tokens where tenant_id = ? and entity_type = any(?::text[])`,
+      [tenantId, excludedTypes],
+    )
+  }
+  if (!hasEntityIndexes) return
+
+  const rows = await conn.execute<Array<{ id: string; entity_id: string; entity_type: string; doc: unknown }>>(
+    `select id, entity_id, entity_type, doc from entity_indexes where tenant_id = ? and (
       doc::text ilike '%providerSettings%'
+      or doc::text ilike '%gatewaySettings%'
       or doc::text ilike '%secretKey%'
       or doc::text ilike '%secret_key%'
       or doc::text ilike '%client_secret%'
@@ -113,11 +153,18 @@ async function scrubSearchIndexSecrets(em: EntityManager, tenantId: string): Pro
   )
   for (const row of rows ?? []) {
     if (!row.doc || typeof row.doc !== 'object' || Array.isArray(row.doc)) continue
-    const cleaned = filterIndexDocumentForStorage(row.doc as Record<string, unknown>, undefined, row.entity_type)
+    const filtered = filterIndexDocumentForStorage(row.doc as Record<string, unknown>, undefined, row.entity_type)
+    const rebuilt = rebuildAggregateSearchField(filtered, { entityType: row.entity_type })
     await conn.execute(
       `update entity_indexes set doc = ?::jsonb where id = ? and tenant_id = ?`,
-      [JSON.stringify(cleaned), row.id, tenantId],
+      [JSON.stringify(rebuilt), row.id, tenantId],
     )
+    if (hasSearchTokens && row.entity_id) {
+      await conn.execute(
+        `delete from search_tokens where tenant_id = ? and entity_type = ? and entity_id = ?`,
+        [tenantId, row.entity_type, row.entity_id],
+      )
+    }
   }
 }
 

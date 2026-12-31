@@ -107,7 +107,7 @@ describe('workflows ACL dependency declarations', () => {
     }
   })
 
-  test('employee defaults grant the task-inbox surface (#4231)', () => {
+  test('employee defaults grant the task-inbox surface without full workflow instance context (#4231)', () => {
     const employeeGrants = workflowsSetup.defaultRoleFeatures?.employee ?? []
     expect(employeeGrants).toEqual(
       expect.arrayContaining([
@@ -116,9 +116,9 @@ describe('workflows ACL dependency declarations', () => {
         'workflows.tasks.view',
         'workflows.tasks.claim',
         'workflows.tasks.complete',
-        'workflows.instances.view',
       ]),
     )
+    expect(employeeGrants).not.toContain('workflows.instances.view')
   })
 
   test('admin defaults cover the context-write feature through the module wildcard', () => {

@@ -58,11 +58,37 @@ export async function POST(req: NextRequest) {
     const container = await getAiRequestContainer(req)
     const em = container.resolve<EntityManager>('em')
 
-    if (body.password !== undefined && typeof em?.findOne === 'function') {
+    if (typeof em?.findOne === 'function') {
       const user = await em.findOne(User, { id: auth.sub, tenantId: auth.tenantId, deletedAt: null })
-      if (!user?.passwordHash || !(await compare(body.password, user.passwordHash))) {
+      if (user?.passwordHash) {
+        if (!body.password || !(await compare(body.password, user.passwordHash))) {
+          const { t } = await resolveTranslations()
+          return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+        }
+      } else if (user && body.password !== undefined) {
         const { t } = await resolveTranslations()
         return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+      } else if (user && !user.passwordHash) {
+        let sudoService: { validateToken?: (token: string, target: string, opts?: Record<string, unknown>) => Promise<boolean> } | null = null
+        try {
+          sudoService = container.resolve('sudoChallengeService')
+        } catch {
+          sudoService = null
+        }
+        if (sudoService?.validateToken) {
+          const sudoToken = req.headers.get('x-sudo-token') ?? ''
+          const sudoValid = sudoToken
+            ? await sudoService.validateToken(sudoToken, 'api_keys.create', {
+                expectedUserId: auth.sub,
+                tenantId: auth.tenantId,
+                organizationId: auth.orgId ?? null,
+              })
+            : false
+          if (!sudoValid) {
+            const { t } = await resolveTranslations()
+            return NextResponse.json({ error: t('api.errors.forbidden') }, { status: 403 })
+          }
+        }
       }
     }
 
@@ -117,6 +143,7 @@ const responseSchema = z.object({
   tenantId: z.string().uuid().nullable(),
   organizationId: z.string().uuid().nullable(),
   roles: z.array(z.string()).describe('Role ids inherited from the calling user.'),
+  expiresAt: z.string().datetime().describe('ISO-8601 expiration timestamp (default 90 days, max 365 days).'),
 })
 
 const errorSchema = z.object({ error: z.string() })
@@ -125,17 +152,23 @@ export const openApi: OpenApiRouteDoc = {
   tag: 'AI Assistant',
   summary: 'Create MCP API key',
   description:
-    'Creates a persistent MCP API key that inherits the calling user\'s roles, for use in an MCP client `.mcp.json`.',
+    'Creates a time-limited MCP API key (default 90 days, max 365 days) that inherits the calling user\'s roles, requiring password confirmation for password-authenticated accounts.',
   methods: {
     POST: {
       summary: 'Generate MCP API key',
       description:
-        'Generates a persistent `omk_` API key scoped to the calling user\'s tenant/organization and carrying the caller\'s own roles, so the key has the same ACL as the user.',
+        'Generates a time-limited `omk_` API key scoped to the calling user\'s tenant/organization and carrying the caller\'s own roles.',
+      requestBody: {
+        contentType: 'application/json',
+        schema: bodySchema,
+      },
       responses: [
         { status: 200, description: 'API key created', schema: responseSchema },
       ],
       errors: [
+        { status: 400, description: 'Invalid key request or expiry outside allowed bounds', schema: errorSchema },
         { status: 401, description: 'Unauthorized', schema: errorSchema },
+        { status: 403, description: 'Forbidden or password verification failed', schema: errorSchema },
         { status: 500, description: 'Failed to create MCP API key', schema: errorSchema },
       ],
     },

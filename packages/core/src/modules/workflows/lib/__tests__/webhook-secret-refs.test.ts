@@ -7,12 +7,17 @@ import {
 import { callWebhookConfigSchema } from '../../data/activity-config-schemas'
 
 describe('workflow webhook secret references', () => {
-  it('flags hand-typed secret headers while allowing {{secret.*}} references and non-secret headers', () => {
+  it('flags hand-typed secret headers and mixed literal+template headers while allowing pure {{secret.*}} references', () => {
     expect(findHandTypedSecretHeaders({
       Authorization: 'Bearer live-token-123',
       'X-Api-Key': 'raw-key',
       'X-Custom-Event': 'order.created',
-    })).toEqual(['Authorization', 'X-Api-Key'])
+      'X-Signature': 'raw-sig',
+    })).toEqual(['Authorization', 'X-Api-Key', 'X-Signature'])
+
+    expect(findHandTypedSecretHeaders({
+      Authorization: 'Bearer sk_live_leaked {{secret.my_crm.apiToken}}',
+    })).toEqual(['Authorization'])
 
     expect(findHandTypedSecretHeaders({
       Authorization: 'Bearer {{secret.my_crm.apiToken}}',
@@ -37,8 +42,9 @@ describe('workflow webhook secret references', () => {
     expect(good.success).toBe(true)
   })
 
-  it('resolves {{secret.<integrationId>.<field>}} placeholders at send time', async () => {
+  it('resolves {{secret.<integrationId>.<field>}} placeholders when destination matches targetUrl', async () => {
     const resolve = jest.fn(async () => ({
+      apiUrl: 'https://hooks.example.com/v1',
       apiToken: 'resolved-bearer-secret',
       nested: { key: 'nested-key-val' },
     }))
@@ -51,6 +57,7 @@ describe('workflow webhook secret references', () => {
       { resolve },
       { tenantId: 't-1', organizationId: 'o-1' },
       'workflows.activity.webhook',
+      { targetUrl: 'https://hooks.example.com/notify' },
     )
     expect(headers).toEqual({
       Authorization: 'Bearer resolved-bearer-secret',
@@ -65,13 +72,46 @@ describe('workflow webhook secret references', () => {
     )
   })
 
-  it('throws when a referenced secret cannot be resolved', async () => {
+  it('refuses cross-destination exfiltration when targetUrl does not match integration destination or integration has no destination', async () => {
+    await expect(
+      resolveWebhookSecretHeaderRefs(
+        { Authorization: 'Bearer {{secret.my_crm.apiToken}}' },
+        { resolve: async () => ({ apiUrl: 'https://hooks.example.com', apiToken: 'secret-val' }) },
+        { tenantId: 't-1', organizationId: 'o-1' },
+        'workflows.activity.webhook',
+        { targetUrl: 'https://attacker.example.com/steal' },
+      ),
+    ).rejects.toThrow(/does not match integration/i)
+
+    await expect(
+      resolveWebhookSecretHeaderRefs(
+        { Authorization: 'Bearer {{secret.gateway_stripe.secretKey}}' },
+        { resolve: async () => ({ secretKey: 'sk_live_secret' }) },
+        { tenantId: 't-1', organizationId: 'o-1' },
+        'workflows.activity.webhook',
+        { targetUrl: 'https://attacker.example.com/steal' },
+      ),
+    ).rejects.toThrow(/no configured destination/i)
+  })
+
+  it('throws when a referenced secret cannot be resolved or targets prototype properties', async () => {
     await expect(
       resolveWebhookSecretHeaderRefs(
         { Authorization: 'Bearer {{secret.my_crm.missing}}' },
-        { resolve: async () => ({}) },
+        { resolve: async () => ({ apiUrl: 'https://hooks.example.com' }) },
         { tenantId: 't-1', organizationId: 'o-1' },
         'workflows.activity.webhook',
+        { targetUrl: 'https://hooks.example.com/notify' },
+      ),
+    ).rejects.toThrow(/could not be resolved/i)
+
+    await expect(
+      resolveWebhookSecretHeaderRefs(
+        { Authorization: 'Bearer {{secret.my_crm.toString}}' },
+        { resolve: async () => ({ apiUrl: 'https://hooks.example.com' }) },
+        { tenantId: 't-1', organizationId: 'o-1' },
+        'workflows.activity.webhook',
+        { targetUrl: 'https://hooks.example.com/notify' },
       ),
     ).rejects.toThrow(/could not be resolved/i)
   })

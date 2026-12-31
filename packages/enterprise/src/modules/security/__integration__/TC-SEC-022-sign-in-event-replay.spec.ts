@@ -4,6 +4,7 @@ import { withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integr
 import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { drainIntegrationQueue } from '@open-mercato/core/helpers/integration/queue'
 import { parseBooleanWithDefault } from '@open-mercato/shared/lib/boolean'
+import { deriveStaffSignInAttemptId } from '@open-mercato/shared/lib/events/staff-sign-in'
 import {
   chromeWindows, createActivityFixture, enqueueActivityJob, expectActivityCount, expectLoginToken,
   fixtureIp, getActivity, getOwnActivity, signIn, signInActivityTest as test,
@@ -57,7 +58,8 @@ test('TC-SEC-022: projects verification before queued insert and ignores duplica
         persistentDeliveredInline: false,
       })
     }
-    await enqueueLogin({ ...payload, attemptId: claims.sid })
+    const expectedAttemptId = deriveStaffSignInAttemptId(claims.sid!)
+    await enqueueLogin({ ...payload, attemptId: expectedAttemptId })
     await enqueueLogin(payload)
     await enqueueLogin({ ...payload, attemptId: randomUUID(), occurredAt: new Date(0).toISOString() })
     await drainIntegrationQueue('events')
@@ -65,7 +67,7 @@ test('TC-SEC-022: projects verification before queued insert and ignores duplica
     expect((await getActivity(request, fixture.adminToken, query)).total).toBe(2)
     const intents = await withClient((client) => client.query(
       'select id from security_sign_in_notification_intents where tenant_id = $1 and user_id = $2 and source_attempt_id = $3',
-      [scope.tenantId, actor.userId, claims.sid],
+      [scope.tenantId, actor.userId, expectedAttemptId],
     ))
     expect(intents.rows).toHaveLength(1)
   } finally {

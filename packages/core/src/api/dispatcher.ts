@@ -1221,41 +1221,77 @@ async function routeAdmittedRequest(
         }
       }
       if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
-        const contentType = (req.headers.get('content-type') ?? '').toLowerCase()
-        if (contentType.includes('application/json')) {
-          try {
-            const parsedBody = await req.clone().json()
-            if (containsEncryptedPayloadShape(parsedBody)) {
-              const { t } = await resolveTranslations()
-              return NextResponse.json(
-                {
-                  error: t('api.errors.invalidPayload', 'Invalid payload.'),
-                  code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
-                },
-                { status: 400 },
-              )
-            }
-          } catch {
-            // Invalid or empty JSON is handled by the route handler itself.
+        const rejectCiphertextInput = async () => {
+          const { t } = await resolveTranslations()
+          return NextResponse.json(
+            {
+              error: t('api.errors.invalidPayload', 'Invalid payload.'),
+              code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
+            },
+            { status: 400 },
+          )
+        }
+
+        for (const paramValue of new URL(req.url).searchParams.values()) {
+          if (containsEncryptedPayloadShape(paramValue)) {
+            return await rejectCiphertextInput()
           }
-        } else if (contentType.includes('application/x-www-form-urlencoded')) {
-          try {
-            const textBody = await req.clone().text()
-            const params = new URLSearchParams(textBody)
-            for (const value of params.values()) {
-              if (containsEncryptedPayloadShape(value)) {
-                const { t } = await resolveTranslations()
-                return NextResponse.json(
-                  {
-                    error: t('api.errors.invalidPayload', 'Invalid payload.'),
-                    code: ENCRYPTED_PAYLOAD_INPUT_ERROR_CODE,
-                  },
-                  { status: 400 },
-                )
+        }
+
+        const MAX_CIPHERTEXT_INSPECT_BYTES = 1024 * 1024
+        const contentLengthHeader = req.headers.get('content-length')
+        const contentLength = contentLengthHeader ? Number(contentLengthHeader) : Number.NaN
+        const withinInspectLimit = !Number.isFinite(contentLength) || contentLength <= MAX_CIPHERTEXT_INSPECT_BYTES
+        if (withinInspectLimit) {
+          const contentType = (req.headers.get('content-type') ?? '').toLowerCase()
+          if (contentType.includes('multipart/form-data')) {
+            try {
+              const formData = await req.clone().formData()
+              for (const entry of formData.values()) {
+                if (typeof entry === 'string' && containsEncryptedPayloadShape(entry)) {
+                  return await rejectCiphertextInput()
+                }
               }
+            } catch {
+              // Unreadable multipart bodies are handled by the route handler itself.
             }
-          } catch {
-            // Ignore unreadable form bodies and let the route handler respond.
+          } else if (contentType.includes('application/x-www-form-urlencoded')) {
+            try {
+              const textBody = await req.clone().text()
+              if (textBody.length <= MAX_CIPHERTEXT_INSPECT_BYTES) {
+                const params = new URLSearchParams(textBody)
+                for (const value of params.values()) {
+                  if (containsEncryptedPayloadShape(value)) {
+                    return await rejectCiphertextInput()
+                  }
+                }
+              }
+            } catch {
+              // Ignore unreadable form bodies and let the route handler respond.
+            }
+          } else {
+            try {
+              const textBody = await req.clone().text()
+              if (textBody.length > 0 && textBody.length <= MAX_CIPHERTEXT_INSPECT_BYTES) {
+                const trimmed = textBody.trim()
+                if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) {
+                  try {
+                    const parsedBody = JSON.parse(trimmed)
+                    if (containsEncryptedPayloadShape(parsedBody)) {
+                      return await rejectCiphertextInput()
+                    }
+                  } catch {
+                    if (containsEncryptedPayloadShape(trimmed)) {
+                      return await rejectCiphertextInput()
+                    }
+                  }
+                } else if (containsEncryptedPayloadShape(trimmed)) {
+                  return await rejectCiphertextInput()
+                }
+              }
+            } catch {
+              // Invalid or unreadable body is handled by the route handler itself.
+            }
           }
         }
       }

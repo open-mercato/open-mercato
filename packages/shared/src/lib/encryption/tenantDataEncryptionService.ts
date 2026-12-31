@@ -714,15 +714,36 @@ export class TenantDataEncryptionService {
     this.strictWriteDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalStrictWriteDeks
     this.inflightStrictWriteDeks = opts?.isolatedKeyCache ? new Map() : TenantDataEncryptionService.globalInflightStrictWriteDeks
     const declaredMaps = opts?.defaultEncryptionMaps ?? tryGetModules()?.flatMap((module) => module.defaultEncryptionMaps ?? []) ?? []
+    const mergedDeclaredMaps = new Map<string, ModuleEncryptionMap>()
     for (const map of declaredMaps) {
       const keyedFields = map.fields.flatMap((rule) => rule.requireKeyedHash && rule.hashField ? [toSnakeCase(rule.hashField)] : [])
-      if (keyedFields.length) this.keyedHashFields.set(map.entityId, new Set(keyedFields))
+      if (keyedFields.length) {
+        const existingKeyed = this.keyedHashFields.get(map.entityId) ?? new Set<string>()
+        for (const f of keyedFields) existingKeyed.add(f)
+        this.keyedHashFields.set(map.entityId, existingKeyed)
+      }
+      const prev = mergedDeclaredMaps.get(map.entityId)
+      if (!prev) {
+        mergedDeclaredMaps.set(map.entityId, { ...map, fields: [...map.fields] })
+      } else {
+        const seen = new Set(prev.fields.map((f) => toSnakeCase(f.field)))
+        const mergedFields = [...prev.fields]
+        for (const f of map.fields) {
+          if (!seen.has(toSnakeCase(f.field))) {
+            seen.add(toSnakeCase(f.field))
+            mergedFields.push(f)
+          }
+        }
+        mergedDeclaredMaps.set(map.entityId, {
+          ...prev,
+          keyScope: prev.keyScope === 'system' || map.keyScope === 'system' ? 'system' : prev.keyScope,
+          fields: mergedFields,
+        })
+      }
     }
-    this.declaredDefaultMaps = new Map(
-      declaredMaps.map((map) => [map.entityId, map]),
-    )
+    this.declaredDefaultMaps = mergedDeclaredMaps
     this.systemDefaultMaps = new Map(
-      declaredMaps
+      [...mergedDeclaredMaps.values()]
         .filter((map) => map.keyScope === 'system')
         .map((map) => [map.entityId, map]),
     )
@@ -1551,13 +1572,19 @@ export class TenantDataEncryptionService {
       field: field.field,
       hashField: field.hashField ?? null,
     }))
-    const coveredFields = new Set(existingFields.map((field) => toSnakeCase(field.field)))
+    const existingByKey = new Map(existingFields.map((field) => [toSnakeCase(field.field), field]))
     for (const field of declared.fields) {
-      if (!coveredFields.has(toSnakeCase(field.field))) {
-        existingFields.push({
+      const norm = toSnakeCase(field.field)
+      const current = existingByKey.get(norm)
+      if (!current) {
+        const added: EncryptedFieldRule = {
           field: field.field,
           hashField: field.hashField ?? null,
-        })
+        }
+        existingFields.push(added)
+        existingByKey.set(norm, added)
+      } else if (!current.hashField && field.hashField && !field.requireKeyedHash) {
+        current.hashField = field.hashField
       }
     }
     return {
@@ -1813,7 +1840,12 @@ export class TenantDataEncryptionService {
       const key = findKey(clone, rule.field)
       if (!key) continue
       const value = clone[key]
-      if (typeof value !== 'string') continue
+      if (typeof value !== 'string') {
+        if (value !== null && value !== undefined && typeof value === 'object' && aadContext) {
+          warnPlaintextRead(aadContext.entityId, rule.field)
+        }
+        continue
+      }
       if (value.length > 0 && !isEncryptedPayloadShape(value)) {
         if (aadContext) warnPlaintextRead(aadContext.entityId, rule.field)
         continue

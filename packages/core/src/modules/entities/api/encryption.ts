@@ -112,13 +112,29 @@ export async function GET(req: Request) {
 
   const mandatoryRules = getDeclaredMandatoryRules(entityId)
   const mandatoryFields = mandatoryRules.map((rule) => rule.field)
+  const mergedFields: Array<{ field: string; hashField: string | null }> = (record?.fieldsJson ?? []).map((entry) => ({
+    field: entry.field,
+    hashField: entry.hashField ?? null,
+  }))
+  const mergedByField = new Map(mergedFields.map((entry) => [normalizeFieldToken(entry.field), entry]))
+  for (const rule of mandatoryRules) {
+    const key = normalizeFieldToken(rule.field)
+    const existingEntry = mergedByField.get(key)
+    if (!existingEntry) {
+      const added = { field: rule.field, hashField: rule.hashField ?? null }
+      mergedFields.push(added)
+      mergedByField.set(key, added)
+    } else if (!existingEntry.hashField && rule.hashField) {
+      existingEntry.hashField = rule.hashField
+    }
+  }
 
   return NextResponse.json({
     entityId,
     tenantId,
     organizationId,
-    fields: record?.fieldsJson ?? mandatoryRules.map((rule) => ({ field: rule.field, hashField: rule.hashField ?? null })),
-    isActive: record?.isActive ?? true,
+    fields: mergedFields,
+    isActive: mandatoryFields.length > 0 ? true : (record?.isActive ?? true),
     mandatoryFields,
     locked: mandatoryFields.length > 0,
     updatedAt: toIsoOrNull(record?.updatedAt),

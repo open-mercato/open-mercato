@@ -50,9 +50,11 @@ import {
   setVariableConfigSchema,
 } from '../data/activity-config-schemas'
 import {
+  containsSecretRefTemplate,
   resolveWebhookSecretHeaderRefs,
   type CredentialsResolverLike,
 } from './webhook-secret-refs'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import {
   buildSetVariableContextPatch,
@@ -1641,6 +1643,8 @@ export type CallWebhookDeps = {
   signal?: AbortSignal
   timeoutMs?: number
   container?: AwilixContainer
+  em?: PostgreSqlEntityManager
+  grantedFeatures?: readonly string[]
 }
 
 const WEBHOOK_TIMEOUT_MS = 30_000
@@ -1687,18 +1691,39 @@ export async function executeCallWebhook(
     throw new Error(`CALL_WEBHOOK config invalid: ${issues}`)
   }
   const { url, method, headers: rawHeaders, body } = parsed.data
-  const credentialsService = deps.container
-    ? tryResolve<CredentialsResolverLike>(deps.container, 'integrationCredentialsService')
-    : null
-  const headers = await resolveWebhookSecretHeaderRefs(
-    rawHeaders ?? {},
-    credentialsService,
-    {
-      tenantId: context.workflowInstance.tenantId,
-      organizationId: context.workflowInstance.organizationId,
-    },
-    'workflows.call_webhook',
+  const hasSecretRef = Object.values(rawHeaders ?? {}).some(
+    (value) => typeof value === 'string' && containsSecretRefTemplate(value),
   )
+  let headers = rawHeaders ?? {}
+  if (hasSecretRef) {
+    let grantedFeatures: readonly string[] | undefined = deps.grantedFeatures
+    if (!grantedFeatures && deps.em) {
+      const definition = await loadInstanceDefinition(deps.em, context.workflowInstance)
+      if (definitionDeclaresGrant(definition) && Array.isArray((definition as { grantedFeatures?: unknown })?.grantedFeatures)) {
+        grantedFeatures = (definition as { grantedFeatures: string[] }).grantedFeatures
+      }
+    }
+    const canResolveSecrets = Array.isArray(grantedFeatures)
+      && (hasFeature(grantedFeatures, 'integrations.credentials.manage') || hasFeature(grantedFeatures, 'integrations.manage'))
+    if (!canResolveSecrets) {
+      throw new Error(
+        'CALL_WEBHOOK {{secret.*}} references require an explicit workflow definition grant for integrations.credentials.manage',
+      )
+    }
+    const credentialsService = deps.container
+      ? tryResolve<CredentialsResolverLike>(deps.container, 'integrationCredentialsService')
+      : null
+    headers = await resolveWebhookSecretHeaderRefs(
+      rawHeaders ?? {},
+      credentialsService,
+      {
+        tenantId: context.workflowInstance.tenantId,
+        organizationId: context.workflowInstance.organizationId,
+      },
+      'workflows.call_webhook',
+      { targetUrl: url },
+    )
+  }
 
   const allowPrivate = deps.allowPrivate ?? isAllowPrivateWorkflowWebhookUrlsEnabled()
 
@@ -2475,7 +2500,22 @@ export async function executeCallApi(
   // runs under the initiating user's ambient roles (no explicit definition
   // `grantedFeatures`), refuse secret/credential/key/auth management endpoints.
   if (actingUserId !== null) {
-    const pathname = new URL(requestUrl).pathname.toLowerCase()
+    let normalizedPath = new URL(requestUrl).pathname
+    for (let decodePass = 0; decodePass < 2; decodePass += 1) {
+      let decoded: string
+      try {
+        decoded = decodeURIComponent(normalizedPath)
+      } catch {
+        throw new CallApiRefusalError(
+          `[CALL_API] Refusing to invoke endpoint with malformed percent-encoding under initiator permissions.`,
+        )
+      }
+      if (decoded === normalizedPath) break
+      normalizedPath = decoded
+    }
+    const collapsed = normalizedPath.replace(/\/+/g, '/').toLowerCase()
+    const apiIdx = collapsed.indexOf('/api/')
+    const pathname = apiIdx >= 0 ? collapsed.slice(apiIdx) : collapsed
     const isRestrictedSecretEndpoint =
       pathname === '/api/webhooks'
       || pathname.startsWith('/api/webhooks/')
@@ -2485,8 +2525,19 @@ export async function executeCallApi(
       || pathname.startsWith('/api/ai_assistant/mcp-key/')
       || pathname === '/api/entities/encryption'
       || pathname.startsWith('/api/entities/encryption/')
+      || pathname === '/api/integrations'
+      || pathname.startsWith('/api/integrations/')
+      || pathname === '/api/sso'
+      || pathname.startsWith('/api/sso/')
+      || pathname === '/api/security'
+      || pathname.startsWith('/api/security/')
+      || pathname === '/api/data_exit'
+      || pathname.startsWith('/api/data_exit/')
+      || pathname === '/api/inbox_ops'
+      || pathname.startsWith('/api/inbox_ops/')
+      || pathname === '/api/storage-providers'
+      || pathname.startsWith('/api/storage-providers/')
       || pathname.startsWith('/api/auth/')
-      || /^\/api\/integrations\/[^/]+\/credentials(?:\/|$)/.test(pathname)
     if (isRestrictedSecretEndpoint) {
       throw new CallApiRefusalError(
         `[CALL_API] Refusing to invoke sensitive endpoint "${pathname}" under initiator permissions. ` +

@@ -18,19 +18,24 @@ const SENSITIVE_LOCAL_ONLY_KEYS = new Set([
 
 const APP_ONLY_SECRET_KEYS = new Set([
   'JWT_SECRET',
+  'JWT_SECRET_FILE',
   'AUTH_SECRET',
+  'AUTH_SECRET_FILE',
   'NEXTAUTH_SECRET',
+  'NEXTAUTH_SECRET_FILE',
   'AUTH_TOKEN_SECRET',
+  'AUTH_TOKEN_SECRET_FILE',
 ])
 
 export function assertEnvFileSafeInGit(envFile: string): void {
-  const dir = dirname(envFile)
+  const resolved = resolve(envFile)
+  const dir = dirname(resolved)
   const inGitRepo = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: dir,
     stdio: 'ignore',
   })
   if (inGitRepo.status !== 0) return
-  const tracked = spawnSync('git', ['ls-files', '--error-unmatch', envFile], {
+  const tracked = spawnSync('git', ['ls-files', '--error-unmatch', '--', resolved], {
     cwd: dir,
     stdio: 'ignore',
   })
@@ -39,7 +44,7 @@ export function assertEnvFileSafeInGit(envFile: string): void {
       `Refusing to use ${envFile} because it is tracked by Git. Remove it from Git (\`git rm --cached ${envFile}\`), rotate any leaked secrets, and ensure .gitignore ignores .env*.`,
     )
   }
-  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', envFile], {
+  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', '--', resolved], {
     cwd: dir,
     stdio: 'ignore',
   })
@@ -157,8 +162,9 @@ export function formatVariablePlan(
 }
 
 export function writeGeneratedSecrets(envFile: string, secrets: Record<string, string>): void {
-  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', envFile], {
-    cwd: dirname(envFile),
+  const resolved = resolve(envFile)
+  const ignoreCheck = spawnSync('git', ['check-ignore', '--quiet', '--', resolved], {
+    cwd: dirname(resolved),
     stdio: 'ignore',
   })
   if (ignoreCheck.status !== 0) {

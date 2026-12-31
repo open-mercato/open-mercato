@@ -914,6 +914,25 @@ export function createScopedCredentialsService(
       assertAllowed(integrationId)
       return service.resolveById(rowId, integrationId, scope, { caller: options?.caller ?? policy.caller })
     },
+    async save(integrationId, credentials, scope, options) {
+      assertAllowed(integrationId)
+      return service.save(integrationId, credentials, scope, options)
+    },
+    async saveById(rowId, integrationId, credentials, scope) {
+      assertAllowed(integrationId)
+      return service.saveById(rowId, integrationId, credentials, scope)
+    },
+    async saveInstance(integrationId, instanceKey, credentials, scope) {
+      assertAllowed(integrationId)
+      return service.saveInstance(integrationId, instanceKey, credentials, scope)
+    },
+    async saveField(integrationId, fieldKey, value, scope, options) {
+      assertAllowed(integrationId)
+      return service.saveField(integrationId, fieldKey, value, scope, options)
+    },
+    async deleteForUser() {
+      throw new CredentialsAccessDeniedError('*', policy.caller)
+    },
   }
 }
 

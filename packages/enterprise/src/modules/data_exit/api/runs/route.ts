@@ -204,6 +204,11 @@ export async function POST(req: Request) {
   ) {
     return apiError('plain_forbidden', 403)
   }
+  if (!isSubjectRun && effectiveMode === 'plain' && (!archivePassword || archivePassword.trim().length === 0)) {
+    return apiError('validation_failed', 400, {
+      fieldErrors: { archivePassword: ['Archive password is required for plain (decrypted) exports.'] },
+    })
+  }
   let run: DataExitRun
   try {
     run = await createRunRecord(ctx.em, {

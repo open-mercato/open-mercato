@@ -1,4 +1,9 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import {
+  assertEnvFileSafeInGit,
   computeRailwayVariables,
   generateProtectedSecrets,
   parseEnvFile,
@@ -93,5 +98,32 @@ SINGLE='x'
     expect(workerVars.CUSTOM_WORKER_FLAG).toBe('yes')
     expect(workerVars.QUEUE_PAYLOAD_ENCRYPTION_KEY).toBe('queue-key')
     expect(workerVars.QUEUE_PAYLOAD_ENCRYPTION_MODE).toBe('write')
+  })
+
+  it('assertEnvFileSafeInGit rejects tracked or unignored env files and accepts ignored ones including relative subdirs', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'om-railway-env-'))
+    const prevCwd = process.cwd()
+    try {
+      spawnSync('git', ['init'], { cwd: dir, stdio: 'ignore' })
+      spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' })
+      spawnSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' })
+      writeFileSync(join(dir, '.gitignore'), '.env.*\n!.env.example\n', 'utf8')
+      mkdirSync(join(dir, 'sub'), { recursive: true })
+
+      const ignoredPath = join(dir, 'sub', '.env.production')
+      writeFileSync(ignoredPath, 'FOO=bar\n', 'utf8')
+      process.chdir(dir)
+      expect(() => assertEnvFileSafeInGit('sub/.env.production')).not.toThrow()
+
+      const unignoredPath = join(dir, 'sub', 'custom.env')
+      writeFileSync(unignoredPath, 'FOO=bar\n', 'utf8')
+      expect(() => assertEnvFileSafeInGit('sub/custom.env')).toThrow(/not ignored by Git/i)
+
+      spawnSync('git', ['add', '-f', 'sub/.env.production'], { cwd: dir, stdio: 'ignore' })
+      expect(() => assertEnvFileSafeInGit('sub/.env.production')).toThrow(/tracked by Git/i)
+    } finally {
+      process.chdir(prevCwd)
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

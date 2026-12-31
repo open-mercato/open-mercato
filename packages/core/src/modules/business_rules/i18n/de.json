@@ -405,6 +405,7 @@
   "business_rules.validation.action.indexError": "Aktion {{index}}: {{errors}}",
   "business_rules.validation.action.invalidWebhookUrl": "Geben Sie eine gültige Webhook-URL ein.",
   "business_rules.validation.action.required": "Aktion ist erforderlich",
+  "business_rules.validation.action.secretHeaderNotAllowed": "Header \"{header}\" darf kein Klartext-Geheimnis enthalten. Verwenden Sie stattdessen eine Referenz {{secret.<integrationId>.<field>}}.",
   "business_rules.validation.action.typeRequired": "Aktionstyp ist erforderlich",
   "business_rules.validation.action.unknownType": "Unbekannter Aktionstyp \"{{type}}\". Gültige Typen sind: {{validTypes}}",
   "business_rules.validation.actionTypes.ALLOW_TRANSITION": "Übergang erlauben",

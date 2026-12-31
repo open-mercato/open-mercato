@@ -191,22 +191,8 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       const canRevealSecrets = cacheWebhookSecretAccess(ctx.container, auth)
 
       if (search) {
-        const searchableOrganizations = scopedOrganizationIds ?? (
-          await qb.clone().select('organizationId', true).execute<Pick<WebhookEntity, 'organizationId'>[]>('all')
-        ).map((item) => item.organizationId)
-        const access = await Promise.all(searchableOrganizations.map((organizationId) =>
-          canRevealSecrets({ tenantId, organizationId }),
-        ))
-        const urlSearchOrganizations = searchableOrganizations.filter((_, index) => access[index])
         const pattern = { $ilike: `%${escapeLikePattern(search)}%` }
-        qb.andWhere(urlSearchOrganizations.length > 0
-          ? {
-            $or: [
-              { name: pattern },
-              { organizationId: { $in: urlSearchOrganizations }, url: pattern },
-            ],
-          }
-          : { name: pattern })
+        qb.andWhere({ name: pattern })
       }
 
       qb.select([

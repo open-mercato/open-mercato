@@ -17,7 +17,9 @@ describe('security hardening regressions', () => {
       const v2 = encryptWithAesGcm('secret-value', dek, { aad }).raw
 
       expect(containsEncryptedPayloadShape(v1)).toBe(true)
+      expect(containsEncryptedPayloadShape(`  ${v1}\n`)).toBe(true)
       expect(containsEncryptedPayloadShape(v2)).toBe(true)
+      expect(containsEncryptedPayloadShape(` ${v2} `)).toBe(true)
       expect(containsEncryptedPayloadShape({ profile: { displayName: v1 } })).toBe(true)
       expect(containsEncryptedPayloadShape({ items: [{ note: v2 }] })).toBe(true)
       expect(containsEncryptedPayloadShape({ profile: { displayName: 'Jane Doe', note: 'a:b:c:v1' } })).toBe(false)
@@ -50,9 +52,17 @@ describe('security hardening regressions', () => {
         new Error('connect ECONNREFUSED redis://default:s3cr3tPass@redis.internal:6379'),
         { config: { headers: { Authorization: 'Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature123' } } },
       )
+      const sharedMeta = { status: 'passed', bypass: false }
       const redacted = redactLogData({
         accessToken: 'tok-1',
         apiKey: 'omk_01234567.0123456789abcdef0123456789abcdef',
+        apiKeyId: 'key-id-123',
+        apiKeyPrefix: 'omk_01234567',
+        dekVersion: 2,
+        passed: true,
+        bypassCache: true,
+        first: sharedMeta,
+        second: sharedMeta,
         clientSecret: 'cs-1',
         headers: { Authorization: 'Bearer secret-token' },
         credentials: { refreshToken: 'rt-1', nested: { deep: { password: 'pw-1' } } },
@@ -64,6 +74,13 @@ describe('security hardening regressions', () => {
 
       expect(redacted.accessToken).toBe(LOG_REDACT_CENSOR)
       expect(redacted.apiKey).toBe(LOG_REDACT_CENSOR)
+      expect(redacted.apiKeyId).toBe('key-id-123')
+      expect(redacted.apiKeyPrefix).toBe('omk_01234567')
+      expect(redacted.dekVersion).toBe(2)
+      expect(redacted.passed).toBe(true)
+      expect(redacted.bypassCache).toBe(true)
+      expect(redacted.first).toEqual({ status: 'passed', bypass: false })
+      expect(redacted.second).toEqual({ status: 'passed', bypass: false })
       expect(redacted.clientSecret).toBe(LOG_REDACT_CENSOR)
       expect(redacted.headers.Authorization).toBe(LOG_REDACT_CENSOR)
       expect(redacted.credentials).toBe(LOG_REDACT_CENSOR)
@@ -74,6 +91,10 @@ describe('security hardening regressions', () => {
       expect(redacted.output_tokens).toBe(45)
       expect(redacted.tokenCount).toBe(165)
       expect(redactLogString('Stripe key sk_live_1234567890abcdef1234 leaked')).toBe('Stripe key [Redacted] leaked')
+      expect(redactLogString('Header Token abcdef1234567890 sent')).toBe('Header Token [Redacted] sent')
+      expect(redactLogString('HTTP 400: {"access_token": "live_secret", "client_secret": "cs_123"}')).toBe(
+        'HTTP 400: {"access_token":"[Redacted]", "client_secret":"[Redacted]"}',
+      )
     })
   })
 

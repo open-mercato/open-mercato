@@ -58,7 +58,7 @@ async function readLookupSource(
   if (!deks.length) throw new Error(`[internal] No data-encryption key is available for ${location}. Restore key access and retry.`)
   for (const dek of deks) {
     const plaintext = decryptWithAesGcm(stored, dek.key)
-    if (plaintext !== null) return decryptWithAesGcm(plaintext, dek.key) ?? plaintext
+    if (plaintext !== null) return plaintext
   }
   throw new Error(`[internal] Cannot decrypt ${location} during lookup rehashing. Restore the correct data-encryption key and retry.`)
 }

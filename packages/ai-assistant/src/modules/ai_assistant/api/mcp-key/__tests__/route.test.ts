@@ -142,4 +142,30 @@ describe('POST /api/ai_assistant/mcp-key', () => {
     const json = (await response.json()) as Record<string, unknown>
     expect(json.error).toBe('Failed to create MCP API key')
   })
+
+  it('requires password verification when the user has a passwordHash and rejects missing or wrong passwords', async () => {
+    const bcrypt = await import('bcryptjs')
+    const passwordHash = await bcrypt.hash('CorrectHorseBatteryStaple!', 4)
+    createRequestContainerMock.mockResolvedValue({
+      resolve: (name: string) =>
+        name === 'em'
+          ? { findOne: jest.fn(async () => ({ id: 'user-1', tenantId: 'tenant-1', passwordHash })) }
+          : null,
+    })
+
+    const missingPw = await POST(buildRequest({ name: 'Key' }) as any)
+    expect(missingPw.status).toBe(403)
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+
+    const wrongPw = await POST(buildRequest({ name: 'Key', password: 'wrong' }) as any)
+    expect(wrongPw.status).toBe(403)
+    expect(createApiKeyMock).not.toHaveBeenCalled()
+
+    const goodPw = await POST(buildRequest({ name: 'Key', password: 'CorrectHorseBatteryStaple!', ttlDays: 30 }) as any)
+    expect(goodPw.status).toBe(200)
+    const json = (await goodPw.json()) as Record<string, unknown>
+    expect(typeof json.expiresAt).toBe('string')
+    const [, input] = createApiKeyMock.mock.calls[0]
+    expect(input.expiresAt).toBeInstanceOf(Date)
+  })
 })

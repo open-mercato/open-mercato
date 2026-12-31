@@ -188,6 +188,25 @@ describe('Local queue payload encryption', () => {
       await writer.close()
     }
   })
+
+  it('defaults to write mode whenever QUEUE_PAYLOAD_ENCRYPTION_KEY or QUEUE_PAYLOAD_ENCRYPTION_KEY_FILE is set without an explicit mode', async () => {
+    const keyFile = path.join(baseDir, 'queue-key.txt')
+    const key = randomBytes(32).toString('base64')
+    await writeFile(keyFile, `${key}\n`, { mode: 0o600 })
+    delete process.env.QUEUE_PAYLOAD_ENCRYPTION_KEY
+    delete process.env.QUEUE_PAYLOAD_ENCRYPTION_MODE
+    process.env.QUEUE_PAYLOAD_ENCRYPTION_KEY_FILE = keyFile
+
+    const queue = openQueue()
+    try {
+      await queue.enqueue(event)
+      const raw = await readFile(queueFile(), 'utf8')
+      expect(raw).toContain('"sealedPayload"')
+      expect(raw).not.toContain('person@example.test')
+    } finally {
+      await queue.close()
+    }
+  })
 })
 
 const testWithRedis = redisUrl ? it : it.skip

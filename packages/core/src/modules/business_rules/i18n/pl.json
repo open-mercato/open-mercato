@@ -405,6 +405,7 @@
   "business_rules.validation.action.indexError": "Akcja {{index}}: {{errors}}",
   "business_rules.validation.action.invalidWebhookUrl": "Podaj poprawny adres URL webhooka.",
   "business_rules.validation.action.required": "Akcja jest wymagana",
+  "business_rules.validation.action.secretHeaderNotAllowed": "Nagłówek \"{header}\" nie może zawierać jawnego sekretu. Użyj referencji {{secret.<integrationId>.<field>}}.",
   "business_rules.validation.action.typeRequired": "Typ akcji jest wymagany",
   "business_rules.validation.action.unknownType": "Nieznany typ akcji \"{{type}}\". Prawidłowe typy to: {{validTypes}}",
   "business_rules.validation.actionTypes.ALLOW_TRANSITION": "Zezwól na przejście",

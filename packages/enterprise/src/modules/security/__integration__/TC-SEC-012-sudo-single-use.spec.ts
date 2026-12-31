@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   buildSudoScopeCookie,
   createPasswordSudoConfig,
@@ -53,7 +53,10 @@ test.describe('TC-SEC-012: Sudo session single-use CAS', () => {
 
       const stored = await readSudoSession(sessionId)
       expect(stored?.verifiedAt).toBeInstanceOf(Date)
-      expect(stored?.sessionToken).toBe(winner?.body.sudoToken)
+      expect(stored?.sessionToken).not.toBe(winner?.body.sudoToken)
+      expect(stored?.sessionToken).toBe(
+        createHash('sha256').update(winner!.body.sudoToken!).digest('hex'),
+      )
     } finally {
       await deleteSudoFixtures({
         configIds: configId ? [configId] : [],

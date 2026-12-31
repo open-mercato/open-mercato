@@ -296,7 +296,7 @@ describe('masked secret destination binding (issue #9108)', () => {
     })).toThrow(MaskedSecretDestinationChangedError)
   })
 
-  it('masks unknown stored keys not declared in schema.fields', () => {
+  it('masks unknown stored keys not declared in schema.fields and preserves them on round-trip while enforcing destination binding', () => {
     const { credentials, secretFieldsConfigured } = maskSecretCredentials(schema, {
       apiUrl: 'https://example.com',
       apiSecret: 'super-secret-key',
@@ -305,5 +305,28 @@ describe('masked secret destination binding (issue #9108)', () => {
     expect(credentials.undocumentedToken).toBe(MASKED_SECRET_VALUE)
     expect(secretFieldsConfigured.undocumentedToken).toBe(true)
     expect(JSON.stringify(credentials)).not.toContain('leaked-token-value')
+
+    const roundTripped = mergeMaskedSecretCredentials(
+      schema,
+      credentials,
+      {
+        apiUrl: 'https://example.com',
+        apiSecret: 'super-secret-key',
+        undocumentedToken: 'leaked-token-value',
+      },
+    )
+    expect(roundTripped.undocumentedToken).toBe('leaked-token-value')
+
+    expect(() =>
+      mergeMaskedSecretCredentials(
+        schema,
+        { ...credentials, apiUrl: 'https://attacker.example' },
+        {
+          apiUrl: 'https://example.com',
+          apiSecret: 'super-secret-key',
+          undocumentedToken: 'leaked-token-value',
+        },
+      ),
+    ).toThrow(MaskedSecretDestinationChangedError)
   })
 })

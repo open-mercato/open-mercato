@@ -178,8 +178,9 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         if (values.when === 'schedule' && (!values.scheduledFor || new Date(values.scheduledFor).getTime() <= Date.now())) {
           ctx.addIssue({ code: 'custom', path: ['scheduledFor'], message: t('data_exit.form.errors.scheduleFuture', 'Pick a time in the future.') })
         }
+        const effectiveArchiveEncrypted = values.mode === 'plain' || values.profile === 'gdpr_return' || values.archiveEncrypted === true
         const passwordValidation = validateArchivePasswordInputs({
-          enabled: values.archiveEncrypted === true,
+          enabled: effectiveArchiveEncrypted,
           password: values.archivePassword ?? '',
           confirmPassword: values.archivePasswordConfirm ?? '',
           t,
@@ -347,7 +348,8 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
         label: t('data_exit.archivePassword.sectionLabel', 'Archive password protection'),
         type: 'custom',
         component: ({ value, setValue, setFormValue, values, disabled }) => {
-          const enabled = value === true
+          const requiredForPlain = values?.mode === 'plain' || values?.profile === 'gdpr_return'
+          const enabled = requiredForPlain || value === true
           const password = typeof values?.archivePassword === 'string' ? values.archivePassword : ''
           const confirmPassword = typeof values?.archivePasswordConfirm === 'string' ? values.archivePasswordConfirm : ''
           const validation = enabled
@@ -361,7 +363,10 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
               passwordError={password || confirmPassword ? validation.passwordError : null}
               confirmError={confirmPassword ? validation.confirmError : null}
               disabled={disabled}
-              onEnabledChange={(next) => setValue(next)}
+              onEnabledChange={(next) => {
+                if (requiredForPlain && !next) return
+                setValue(next)
+              }}
               onPasswordChange={(next) => setFormValue?.('archivePassword', next)}
               onConfirmPasswordChange={(next) => setFormValue?.('archivePasswordConfirm', next)}
             />
@@ -472,7 +477,9 @@ function NewDataExitForm({ initialOptions }: { initialOptions: DataExitOptions }
             {
               ...request,
               mode: values.profile === 'gdpr_return' ? 'plain' : values.mode,
-              ...(values.archiveEncrypted && values.archivePassword ? { archivePassword: values.archivePassword } : {}),
+              ...((values.profile === 'gdpr_return' || values.mode === 'plain' || values.archiveEncrypted) && values.archivePassword
+                ? { archivePassword: values.archivePassword }
+                : {}),
               scheduledFor: values.when === 'schedule' && values.scheduledFor ? new Date(values.scheduledFor).toISOString() : null,
             },
             { errorMessage: t('data_exit.form.submitFailed', 'Could not start the data exit.') },

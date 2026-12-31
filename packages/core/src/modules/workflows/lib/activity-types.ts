@@ -311,6 +311,7 @@ export function registerBuiltinActivityTypes(): void {
       signal: deps.signal,
       timeoutMs: deps.timeoutMs,
       container: deps.container,
+      em: deps.em,
     }),
     async: { capable: true },
     mock: (config) => {

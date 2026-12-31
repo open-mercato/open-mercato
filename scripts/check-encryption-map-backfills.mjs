@@ -2,7 +2,8 @@
 /**
  * Strict CI check ensuring every tenant-scoped encryption rule declared in
  * `packages/<pkg>/src/modules/<module>/encryption.ts` is covered by at least one
- * migration backfill (`buildEncryptionMapBackfillSql` or `encryption_maps`).
+ * migration backfill (`buildEncryptionMapBackfillSql` or `encryption_maps`) for
+ * that exact `(entityId, field)` pair.
  *
  * Exits non-zero when any declared `(entityId, field)` lacks a migration backfill.
  */
@@ -25,17 +26,62 @@ function walk(dir, predicate, out = []) {
   return out
 }
 
-function mentionsLiteral(source, value) {
-  return source.includes(`'${value}'`) || source.includes(`"${value}"`) || source.includes(`\`${value}\``)
-}
+function extractEntityFieldBlocks(source, filePath) {
+  const coverage = new Map()
+  const addField = (entityId, field) => {
+    let set = coverage.get(entityId)
+    if (!set) {
+      set = new Set()
+      coverage.set(entityId, set)
+    }
+    set.add(field)
+  }
 
-function isBackfilledByMigration(migrationSources, entityId, field) {
-  return migrationSources.some(
-    (source) =>
-      (source.includes('encryption_maps') || source.includes('buildEncryptionMapBackfillSql')) &&
-      mentionsLiteral(source, entityId) &&
-      mentionsLiteral(source, field),
-  )
+  // Pattern 1: structured `{ entityId: '...', fields: [ { field: '...' }, ... ] }`
+  const structuredPattern = /entityId:\s*['"]([^'"]+)['"]([\s\S]*?)fields:\s*\[([\s\S]*?)\]/g
+  let match
+  while ((match = structuredPattern.exec(source)) !== null) {
+    const entityId = match[1]
+    const fieldsBlock = match[3]
+    const fieldPattern = /field:\s*['"]([^'"]+)['"]/g
+    let fieldMatch
+    while ((fieldMatch = fieldPattern.exec(fieldsBlock)) !== null) {
+      addField(entityId, fieldMatch[1])
+    }
+  }
+
+  // Pattern 2: inline SQL statements binding `'entityId'` directly with a `'[{"field":...}]'::jsonb` literal
+  const sqlTuplePattern = /['"]([a-z0-9_]+:[a-z0-9_]+)['"][^;]*?'(\[[^\]]*"field"[^\]]*\])'::jsonb/g
+  let sqlMatch
+  while ((sqlMatch = sqlTuplePattern.exec(source)) !== null) {
+    const entityId = sqlMatch[1]
+    const jsonLiteral = sqlMatch[2]
+    const jsonFieldPattern = /"field"\s*:\s*"([^"]+)"/g
+    let fieldMatch
+    while ((fieldMatch = jsonFieldPattern.exec(jsonLiteral)) !== null) {
+      addField(entityId, fieldMatch[1])
+    }
+  }
+
+  // Pattern 3: migrations importing `defaultEncryptionMaps` from sibling `../encryption`
+  if (
+    filePath &&
+    source.includes('defaultEncryptionMaps') &&
+    source.includes('buildEncryptionMapBackfillSql') &&
+    /from\s+['"]\.\.\/encryption['"]/.test(source)
+  ) {
+    const siblingEnc = path.resolve(path.dirname(filePath), '..', 'encryption.ts')
+    if (fs.existsSync(siblingEnc)) {
+      const siblingMaps = extractDeclaredMaps(siblingEnc)
+      for (const map of siblingMaps) {
+        if (source.includes(`'${map.entityId}'`) || source.includes(`"${map.entityId}"`)) {
+          for (const field of map.fields) addField(map.entityId, field)
+        }
+      }
+    }
+  }
+
+  return coverage
 }
 
 function extractDeclaredMaps(filePath) {
@@ -64,18 +110,36 @@ function extractDeclaredMaps(filePath) {
 const packagesDir = path.join(ROOT, 'packages')
 const encryptionFiles = walk(
   packagesDir,
-  (p) => p.endsWith(`${path.sep}encryption.ts`) && p.includes(`${path.sep}src${path.sep}modules${path.sep}`) && !p.includes(`${path.sep}create-app${path.sep}template${path.sep}`),
+  (p) =>
+    p.endsWith(`${path.sep}encryption.ts`) &&
+    p.includes(`${path.sep}src${path.sep}modules${path.sep}`) &&
+    !p.includes(`${path.sep}create-app${path.sep}template${path.sep}`),
 )
 const migrationFiles = walk(
   packagesDir,
   (p) => p.includes(`${path.sep}migrations${path.sep}`) && p.endsWith('.ts') && !p.endsWith('.test.ts'),
 )
-const migrationSources = migrationFiles.map((filePath) => fs.readFileSync(filePath, 'utf8'))
+
+const coveredByEntity = new Map()
+for (const filePath of migrationFiles) {
+  const source = fs.readFileSync(filePath, 'utf8')
+  if (!source.includes('encryption_maps') && !source.includes('buildEncryptionMapBackfillSql')) continue
+  const fileCoverage = extractEntityFieldBlocks(source, filePath)
+  for (const [entityId, fields] of fileCoverage.entries()) {
+    let set = coveredByEntity.get(entityId)
+    if (!set) {
+      set = new Set()
+      coveredByEntity.set(entityId, set)
+    }
+    for (const field of fields) set.add(field)
+  }
+}
 
 const missing = []
 for (const encFile of encryptionFiles) {
   for (const map of extractDeclaredMaps(encFile)) {
-    const uncovered = map.fields.filter((field) => !isBackfilledByMigration(migrationSources, map.entityId, field))
+    const coveredFields = coveredByEntity.get(map.entityId) ?? new Set()
+    const uncovered = map.fields.filter((field) => !coveredFields.has(field))
     if (uncovered.length > 0) {
       missing.push({ ...map, uncovered })
     }

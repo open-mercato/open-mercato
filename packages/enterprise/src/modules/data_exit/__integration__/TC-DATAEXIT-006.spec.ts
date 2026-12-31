@@ -26,7 +26,11 @@ for (const mode of ['encrypted', 'plain'] as const) {
 
       const definition = await apiRequest(request, 'POST', '/api/entities/entities', {
         token: ownerToken,
-        data: { entityId, label: 'Data Exit QA Entity' },
+        data: {
+          entityId,
+          label: 'Data Exit QA Entity',
+          privacyPolicyJson: { gdprReturnFieldKeys: ['secret_label', 'public_label'] },
+        },
       })
       expect(definition.status()).toBe(200)
       cleanup.unshift(async () => {

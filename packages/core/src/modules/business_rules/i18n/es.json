@@ -405,6 +405,7 @@
   "business_rules.validation.action.indexError": "Acción {{index}}: {{errors}}",
   "business_rules.validation.action.invalidWebhookUrl": "Introduce una URL de webhook válida.",
   "business_rules.validation.action.required": "La acción es obligatoria",
+  "business_rules.validation.action.secretHeaderNotAllowed": "El encabezado \"{header}\" no puede almacenar un secreto literal. Usa una referencia {{secret.<integrationId>.<field>}}.",
   "business_rules.validation.action.typeRequired": "El tipo de acción es obligatorio",
   "business_rules.validation.action.unknownType": "Tipo de acción desconocido \"{{type}}\". Los tipos válidos son: {{validTypes}}",
   "business_rules.validation.actionTypes.ALLOW_TRANSITION": "Permitir transición",

@@ -73,7 +73,10 @@ export class DataExitExportCliArgumentError extends Error {
   }
 }
 
-export function parseExportArgs(rest: string[]): ExportCliArgs {
+export function parseExportArgs(
+  rest: string[],
+  options: { requireArchivePassword?: boolean } = {},
+): ExportCliArgs {
   const { values } = parseArgs({
     args: rest,
     strict: true,
@@ -114,7 +117,7 @@ export function parseExportArgs(rest: string[]): ExportCliArgs {
         .refine((value) => value.trim().length > 0, { message: 'Archive password cannot be blank.' })
         .parse(values['archive-password'])
     : null
-  if (mode === 'plain' && !archivePassword) {
+  if (options.requireArchivePassword !== false && mode === 'plain' && !archivePassword) {
     throw new Error('Archive password (--archive-password) is required for plain (decrypted) exports.')
   }
   return {

@@ -160,8 +160,6 @@ export const DENIED_COLUMNS: ReadonlySet<string> = new Set([
   'target_url',
   'response_headers',
   'response_body',
-  'config_json',
-  'value_json',
   'evidence_json',
   'success_actions',
   'failure_actions',

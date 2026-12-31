@@ -172,27 +172,37 @@ export function mergeMaskedSecretCredentials(
 ): Record<string, unknown> {
   const merged: Record<string, unknown> = { ...incoming }
   const unchangedSecretFieldSet = new Set(unchangedSecretFields)
-  const reusedSecretFields = (schema?.fields ?? []).filter((field) => (
-    isSecretField(field.type)
-    && hasPresentValue(existing[field.key])
-    && (incoming[field.key] === MASKED_SECRET_VALUE
-      || (!Object.prototype.hasOwnProperty.call(incoming, field.key) && unchangedSecretFieldSet.has(field.key)))
-  ))
-  if (reusedSecretFields.length > 0 && hasChangedDestination(schema, incoming, existing)) {
-    throw new MaskedSecretDestinationChangedError(reusedSecretFields.map((field) => field.key))
+  const declaredKeys = new Set((schema?.fields ?? []).map((field) => field.key))
+
+  const secretKeysToCheck = new Set<string>(
+    (schema?.fields ?? []).filter((field) => isSecretField(field.type)).map((field) => field.key),
+  )
+  for (const key of new Set([...Object.keys(existing), ...Object.keys(incoming)])) {
+    if (declaredKeys.has(key)) continue
+    if (schema !== undefined || isSensitiveLogKey(key)) {
+      secretKeysToCheck.add(key)
+    }
   }
 
-  for (const field of schema?.fields ?? []) {
-    if (!isSecretField(field.type)) continue
-    const hasIncomingValue = Object.prototype.hasOwnProperty.call(merged, field.key)
-    const submittedMask = merged[field.key] === MASKED_SECRET_VALUE
-    const explicitlyUnchanged = !hasIncomingValue && unchangedSecretFieldSet.has(field.key)
+  const reusedSecretFields = [...secretKeysToCheck].filter((key) => (
+    hasPresentValue(existing[key])
+    && (incoming[key] === MASKED_SECRET_VALUE
+      || (!Object.prototype.hasOwnProperty.call(incoming, key) && unchangedSecretFieldSet.has(key)))
+  ))
+  if (reusedSecretFields.length > 0 && hasChangedDestination(schema, incoming, existing)) {
+    throw new MaskedSecretDestinationChangedError(reusedSecretFields)
+  }
+
+  for (const key of secretKeysToCheck) {
+    const hasIncomingValue = Object.prototype.hasOwnProperty.call(merged, key)
+    const submittedMask = merged[key] === MASKED_SECRET_VALUE
+    const explicitlyUnchanged = !hasIncomingValue && unchangedSecretFieldSet.has(key)
     if (!submittedMask && !explicitlyUnchanged) continue
 
-    if (hasPresentValue(existing[field.key])) {
-      merged[field.key] = existing[field.key]
+    if (hasPresentValue(existing[key])) {
+      merged[key] = existing[key]
     } else {
-      delete merged[field.key]
+      delete merged[key]
     }
   }
 

@@ -158,6 +158,7 @@ export function filterIndexDocumentForStorage(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [field, value] of Object.entries(doc)) {
+    if (NESTED_INDEX_SECRET_KEY_RE.test(field)) continue
     const keepTopLevel = field.startsWith('cf:')
       || field.startsWith('l10n:')
       || !isSearchFieldBlocklisted(field, entityType, config)
@@ -317,6 +318,7 @@ export function buildIndexDocument(
   const entityType = options.entityType ?? null
   const doc: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(omitCustomerLookupHashes(baseRow, options.entityType))) {
+    if (NESTED_INDEX_SECRET_KEY_RE.test(key)) continue
     doc[key] = stripNestedSecretsForIndex(value, entityType, config)
   }
 
