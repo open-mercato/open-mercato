@@ -592,9 +592,16 @@ function resolveScopeFromUpdate<T extends { organizationId: string; tenantId: st
   patch: { organizationId?: string; tenantId?: string },
   ctx: Parameters<typeof ensureTenantScope>[0]
 ): { organizationId: string; tenantId: string } {
+  ensureTenantScope(ctx, entity.tenantId, notFoundMessage)
   const organizationId = patch.organizationId ?? entity.organizationId
   const tenantId = patch.tenantId ?? entity.tenantId
+<<<<<<< HEAD
   ensureTenantScope(ctx, tenantId)
+=======
+  if (tenantId !== entity.tenantId) {
+    ensureTenantScope(ctx, tenantId, notFoundMessage)
+  }
+>>>>>>> 9b5aa89e33 (fix(sales,auth): return 404 for cross-tenant tax rates and superadmin users (#14964) (#15028))
   ensureOrganizationScope(ctx, organizationId)
   ensureSameScope(entity, organizationId, tenantId)
   return { organizationId, tenantId }
