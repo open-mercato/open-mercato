@@ -595,7 +595,9 @@ export async function acquireUntrustedAdmission(
       sharedExhausted = await isUnverifiedExhausted(rateLimiterService, state, sharedScopeId, sharedScope, now)
     }
     if (sharedExhausted && hasSharedNegativeMatch) {
-      const throttled = await chargeUnverifiedFailure(container, req, sharedScope, fingerprint)
+      const throttled = await chargeUnverifiedFailure(container, req, sharedScope, fingerprint, {
+        alignToAdmissionHeaders: true,
+      })
       if (throttled) {
         return { allowed: false, response: throttled }
       }

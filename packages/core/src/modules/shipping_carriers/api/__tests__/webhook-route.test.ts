@@ -683,23 +683,26 @@ describe('shipping carrier webhook route security', () => {
       }
       expect(findWithDecryption).toHaveBeenCalledTimes(10)
 
-      // No 401-vs-429 or rate-limit-header existence oracle: a 1-request bad-signature probe on
-      // an established existing shipment returns the exact same 429 status and rate-limit headers
-      // as an unrecognized non-existing shipment once provider admission is drained.
-      const unrecognizedBadSig = await POST(
-        createMockRequest(JSON.stringify({ shipmentId: 'ship_unknown_oracle_probe', probe: 'bad' }), { 'x-test-signature': 'wrong' }),
-        { params: { provider: 'shippo' } },
-      )
-      const existingBadSig = await POST(
-        createMockRequest(JSON.stringify({ shipmentId: 'ship_valid', probe: 'bad' }), { 'x-test-signature': 'wrong' }),
-        { params: { provider: 'shippo' } },
-      )
-      expect(existingBadSig.status).toBe(429)
-      expect(existingBadSig.status).toBe(unrecognizedBadSig.status)
-      expect(existingBadSig.headers.get('x-ratelimit-limit')).toBe(unrecognizedBadSig.headers.get('x-ratelimit-limit'))
-      expect(existingBadSig.headers.get('x-ratelimit-remaining')).toBe(unrecognizedBadSig.headers.get('x-ratelimit-remaining'))
-      expect(existingBadSig.headers.get('retry-after')).toBe(unrecognizedBadSig.headers.get('retry-after'))
-      expect(existingBadSig.headers.get('x-ratelimit-reset')).toBe(unrecognizedBadSig.headers.get('x-ratelimit-reset'))
+      // No 401-vs-429 or rate-limit-header existence oracle: both initial and replayed
+      // bad-signature probes on an established existing shipment return the exact same 429 status
+      // and rate-limit headers as an unrecognized non-existing shipment once provider admission is
+      // drained.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const unrecognizedBadSig = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: 'ship_unknown_oracle_probe', probe: 'bad' }), { 'x-test-signature': 'wrong' }),
+          { params: { provider: 'shippo' } },
+        )
+        const existingBadSig = await POST(
+          createMockRequest(JSON.stringify({ shipmentId: 'ship_valid', probe: 'bad' }), { 'x-test-signature': 'wrong' }),
+          { params: { provider: 'shippo' } },
+        )
+        expect(existingBadSig.status).toBe(429)
+        expect(existingBadSig.status).toBe(unrecognizedBadSig.status)
+        expect(existingBadSig.headers.get('x-ratelimit-limit')).toBe(unrecognizedBadSig.headers.get('x-ratelimit-limit'))
+        expect(existingBadSig.headers.get('x-ratelimit-remaining')).toBe(unrecognizedBadSig.headers.get('x-ratelimit-remaining'))
+        expect(existingBadSig.headers.get('retry-after')).toBe(unrecognizedBadSig.headers.get('retry-after'))
+        expect(existingBadSig.headers.get('x-ratelimit-reset')).toBe(unrecognizedBadSig.headers.get('x-ratelimit-reset'))
+      }
 
       // 4. Flooding a known shipment (ship_flooded) bounds further ship_flooded probes BEFORE DB
       //    lookup, credentials, or verification while keeping ship_valid completely isolated.
