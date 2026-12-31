@@ -1,5 +1,12 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { User } from '@open-mercato/core/modules/auth/data/entities'
+<<<<<<< HEAD
+=======
+import { Organization } from '@open-mercato/core/modules/directory/data/entities'
+import { POST } from '@open-mercato/core/modules/auth/api/login'
+import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { createPasswordHasher, setPasswordHasher } from '@open-mercato/shared/lib/auth/passwordHasher'
+>>>>>>> acd6fa07a0 (fix(auth): run bcrypt password checks in worker pool behind concurrency limit (#13968) (#14574))
 import { compare } from 'bcryptjs'
 import { asValue, createContainer, InjectionMode } from 'awilix'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -24,6 +31,16 @@ describe('SSO-scoped password verification', () => {
     jest.mocked(compare).mockImplementation(async () => true)
     jest.mocked(findOneWithDecryption).mockReset()
     jest.mocked(findOneWithDecryption).mockResolvedValue(null)
+    setPasswordHasher(createPasswordHasher(undefined, {
+      bcrypt: {
+        compare: (password, storedHash) => compare(password, storedHash),
+        hash: async () => STORED_HASH,
+      },
+    }))
+  })
+
+  afterEach(() => {
+    setPasswordHasher(null)
   })
 
   it('denies a correct password while a deactivation is outstanding in the account scope', async () => {
