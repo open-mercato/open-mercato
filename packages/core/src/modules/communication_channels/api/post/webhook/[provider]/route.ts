@@ -13,6 +13,14 @@ import type { InboundProcessorPayload } from '../../../../workers/inbound-proces
 import type { ReactionInboundJob } from '../../../../lib/reaction-processor-types'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { readBoundedRequestBody, WebhookBodyTooLargeError } from '@open-mercato/shared/lib/webhooks'
+<<<<<<< HEAD
+=======
+import { resolveChannelCredentials } from '../../../../lib/channel-credentials'
+import { isChannelOwnerActive } from '../../../../lib/owner-active'
+import { emitCommunicationChannelsEvent } from '../../../../events'
+
+const DELIVERY_STATUS_REASON_MAX_LENGTH = 500
+>>>>>>> 017a1457ba (fix(communication_channels,calendar_sync,sso): stop mailbox and calendar sync for deactivated users (#13938) (#14522))
 
 const logger = createLogger('communication_channels').child({ component: 'inbound-webhook' })
 
@@ -150,6 +158,16 @@ export async function POST(req: Request, { params }: RouteContext): Promise<Resp
       throw (
         lastVerificationError ?? new Error('Webhook verification failed: no matching channel')
       )
+    }
+
+    if (
+      matchedChannel.userId &&
+      !(await isChannelOwnerActive(em, matchedChannel.userId, {
+        tenantId: matchedScope.tenantId,
+        organizationId: matchedChannel.organizationId ?? null,
+      }))
+    ) {
+      return NextResponse.json({ received: true, queued: false }, { status: 202 })
     }
 
     // Dispatch by event type:

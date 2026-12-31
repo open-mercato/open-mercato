@@ -1,5 +1,6 @@
 import handler, { POLL_CHANNEL_MAX_ATTEMPTS, metadata, type PollChannelJobPayload } from '../poll-channel'
 import type { QueuedJob } from '@open-mercato/queue'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { ChannelIngestDeadLetter } from '../../data/entities'
 
 const mockReportError = jest.fn()
@@ -802,5 +803,116 @@ describe('poll-channel concurrent jobs for the same channel', () => {
     expect(dbRow.channelState).toEqual({ uidValidity: 7, uidNext: 5 })
     expect(dbRow.lastPolledAt).toEqual(lastPolledAt)
     expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('skips polling when the personal channel owner is deactivated without calling fetchHistory (#13938)', async () => {
+    const fetchHistory = jest.fn(async () => ({ messages: [] }))
+    const credentialsResolve = jest.fn(async () => ({ accessToken: 'secret' }))
+    const channel = {
+      id: '11111111-1111-1111-1111-111111111111',
+      tenantId: '22222222-2222-2222-2222-222222222222',
+      organizationId: '33333333-3333-3333-3333-333333333333',
+      userId: 'user-deactivated',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      credentialsRef: 'cred-1',
+      capabilities: { realtimePush: false },
+      channelState: null,
+      lastPolledAt: null,
+    }
+    const em = {
+      findOne: jest.fn(async (entity: unknown, where: Record<string, unknown>) => {
+        if (entity === User) {
+          expect(where).toMatchObject({ id: 'user-deactivated', isConfirmed: true, deletedAt: null })
+          return null
+        }
+        return channel
+      }),
+      flush: jest.fn(async () => undefined),
+      fork: jest.fn((): unknown => em),
+    }
+    const ctx = {
+      jobId: 'job-deactivated',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: ((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'channelAdapterRegistry') return { get: () => ({ fetchHistory }) }
+        if (name === 'integrationCredentialsService') return { resolve: credentialsResolve }
+        return null
+      }) as <T>(name: string) => T,
+    }
+
+    await handler(
+      {
+        id: 'job-deactivated',
+        createdAt: new Date().toISOString(),
+        payload: {
+          channelId: channel.id,
+          scope: { tenantId: channel.tenantId, organizationId: channel.organizationId },
+          attempt: 1,
+        },
+      },
+      ctx,
+    )
+
+    expect(credentialsResolve).not.toHaveBeenCalled()
+    expect(fetchHistory).not.toHaveBeenCalled()
+    expect(enqueueMock).not.toHaveBeenCalled()
+  })
+
+  it('continues polling when the personal channel owner is active (#13938)', async () => {
+    const fetchHistory = jest.fn(async () => ({ messages: [], hasMore: false }))
+    const channel = {
+      id: '11111111-1111-1111-1111-111111111111',
+      tenantId: '22222222-2222-2222-2222-222222222222',
+      organizationId: '33333333-3333-3333-3333-333333333333',
+      userId: 'user-active',
+      isActive: true,
+      status: 'connected',
+      providerKey: 'imap',
+      channelType: 'email',
+      credentialsRef: null,
+      capabilities: { realtimePush: false },
+      channelState: null,
+      lastPolledAt: null,
+    }
+    const em = {
+      findOne: jest.fn(async (entity: unknown) => {
+        if (entity === User) return { id: 'user-active' }
+        return channel
+      }),
+      flush: jest.fn(async () => undefined),
+      fork: jest.fn((): unknown => em),
+      transactional: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(em)),
+    }
+    const ctx = {
+      jobId: 'job-active',
+      attemptNumber: 1,
+      queueName: 'communication-channels-poll',
+      resolve: ((name: string) => {
+        if (name === 'em') return { fork: () => em }
+        if (name === 'channelAdapterRegistry') return { get: () => ({ fetchHistory }) }
+        if (name === 'commandBus') return { execute: jest.fn(async () => ({ result: {} })) }
+        return null
+      }) as <T>(name: string) => T,
+    }
+
+    await handler(
+      {
+        id: 'job-active',
+        createdAt: new Date().toISOString(),
+        payload: {
+          channelId: channel.id,
+          scope: { tenantId: channel.tenantId, organizationId: channel.organizationId },
+          attempt: 1,
+        },
+      },
+      ctx,
+    )
+
+    expect(fetchHistory).toHaveBeenCalledTimes(1)
   })
 })
