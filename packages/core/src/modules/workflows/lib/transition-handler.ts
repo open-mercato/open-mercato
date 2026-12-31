@@ -679,10 +679,49 @@ export async function executeTransitionForToken(
         organizationId: instance.organizationId,
       })
 
+      // Outside an enclosing transaction (e.g. signal/task/timer/condition
+      // handlers), an async job enqueued above may finish and see the
+      // pre-flush RUNNING status before `em.flush()` commits
+      // WAITING_FOR_ACTIVITIES. Reconcile once now that the wait state is
+      // persisted; the pessimistic lock ensures only one caller resumes.
+      const hasTransactionProbe =
+        typeof (em as { isInTransaction?: unknown }).isInTransaction === 'function' ||
+        typeof (em as { getContext?: unknown }).getContext === 'function'
+      const inTransaction =
+        typeof (em as { isInTransaction?: () => boolean }).isInTransaction === 'function'
+          ? (em as { isInTransaction: () => boolean }).isInTransaction()
+          : Boolean(
+              (em as { getContext?: (create?: boolean) => { getTransactionContext?: () => unknown } | undefined })
+                .getContext?.(false)?.getTransactionContext?.(),
+            )
+      let pausedForActivities = true
+      if (hasTransactionProbe && !inTransaction && pendingJobIds.length > 0) {
+        const { reconcileWorkflowAfterActivities } = await import('./workflow-executor')
+        const reconcile = await reconcileWorkflowAfterActivities(
+          em,
+          container,
+          instance.id,
+          branchInstanceId,
+        )
+        pausedForActivities = !reconcile.waitCleared && reconcile.outcome !== 'not_waiting'
+        if (reconcile.error !== undefined) {
+          logger.error('Failed to reconcile async activities after parking transition', {
+            instanceId: instance.id,
+            branchInstanceId,
+            waitCleared: reconcile.waitCleared,
+            err: reconcile.error,
+          })
+          reportError(reconcile.error, {
+            module: 'workflows',
+            code: 'workflows.async_activity_reconcile_failed',
+          })
+        }
+      }
+
       // Return WITHOUT executing step
       return {
         success: true,
-        pausedForActivities: true,
+        pausedForActivities,
         nextStepId: toStepId,
         conditionsEvaluated: {
           preConditions: true,
