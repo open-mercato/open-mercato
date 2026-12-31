@@ -9,7 +9,7 @@ import { Input } from '@open-mercato/ui/primitives/input'
 import { Label } from '@open-mercato/ui/primitives/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@open-mercato/ui/primitives/select'
 import { Tag } from '@open-mercato/ui/primitives/tag'
-import { useT } from '@open-mercato/shared/lib/i18n/context'
+import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { orbPaletteSwatchStyle, resolveOrbPalette } from '../orbPalettes'
 import { formatUsdEstimate } from '../orbTokenEstimate'
@@ -34,6 +34,7 @@ export function ModelInspector({
   onChange,
 }: ModelInspectorProps) {
   const t = useT()
+  const locale = useLocale()
   const [modelQuery, setModelQuery] = React.useState('')
   const [modalityFilter, setModalityFilter] = React.useState<ModalityFilter>('all')
   const [showAdvanced, setShowAdvanced] = React.useState(false)
@@ -248,8 +249,8 @@ export function ModelInspector({
                     {model.pricing ? (
                       <span className="block text-xs text-muted-foreground">
                         {t('agent_orchestrator.authoring.model.pricingRate', '{inPrice} in, {outPrice} out / 1M', {
-                          inPrice: formatUsdEstimate(model.pricing.inputPerMillionUsd),
-                          outPrice: formatUsdEstimate(model.pricing.outputPerMillionUsd),
+                          inPrice: formatUsdEstimate(model.pricing.inputPerMillionUsd, locale),
+                          outPrice: formatUsdEstimate(model.pricing.outputPerMillionUsd, locale),
                         })}
                       </span>
                     ) : null}

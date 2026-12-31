@@ -33,7 +33,7 @@ export function ToolsInspector({
   const [moduleFilter, setModuleFilter] = React.useState<string>(ALL_MODULES)
 
   const modules = React.useMemo(
-    () => Array.from(new Set(catalogTools.map((tool) => tool.moduleId))).sort(),
+    () => Array.from(new Set(catalogTools.map((tool) => tool.moduleId))).sort((a, b) => a.localeCompare(b)),
     [catalogTools],
   )
 

@@ -201,7 +201,7 @@ export function AgentDefinitionEditorClient({ mode, agentId }: AgentDefinitionEd
           ? t('agent_orchestrator.authoring.slots.instructionsTooLong', 'Too long (max 32,768 chars)')
           : tokens.instructionsCostPerRunUsd !== null
             ? t('agent_orchestrator.authoring.slots.costPerRun', '{cost} / run', {
-                cost: formatUsdEstimate(tokens.instructionsCostPerRunUsd),
+                cost: formatUsdEstimate(tokens.instructionsCostPerRunUsd, locale),
               })
             : t('agent_orchestrator.authoring.slots.encrypted', 'Encrypted at rest'),
       configured: instructionsOk,

@@ -56,7 +56,7 @@ export function AccessInspector({
         set.add(feat)
       }
     }
-    return Array.from(set).sort()
+    return Array.from(set).sort((a, b) => a.localeCompare(b))
   }, [catalogTools, form.tools, inheritedTools])
 
   const selectableFeatures = React.useMemo(() => {

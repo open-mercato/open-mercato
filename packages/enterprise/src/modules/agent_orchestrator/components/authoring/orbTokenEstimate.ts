@@ -27,12 +27,12 @@ export function estimateTokensClient(text: string): number {
   return result
 }
 
-export function formatUsdEstimate(amount: number | null): string {
+export function formatUsdEstimate(amount: number | null, locale?: string): string {
   if (amount === null || !Number.isFinite(amount)) return '—'
   if (amount === 0) return '$0.00'
   if (amount < 0.0001) return '<$0.0001'
   if (amount < 1) return `$${Number(amount.toPrecision(3)).toString()}`
-  return `$${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  return `$${amount.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 export function resolveEffectiveModelItem(

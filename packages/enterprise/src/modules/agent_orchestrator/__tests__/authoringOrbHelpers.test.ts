@@ -105,6 +105,7 @@ describe('orbTokenEstimate', () => {
     expect(formatUsdEstimate(null)).toBe('—')
     expect(formatUsdEstimate(0.00001)).toBe('<$0.0001')
     expect(formatUsdEstimate(0.0123)).toBe('$0.0123')
+    expect(formatUsdEstimate(1234.5, 'en')).toBe('$1,234.50')
 
     const form = {
       ...initialCreateForm(),

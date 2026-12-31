@@ -71,7 +71,7 @@ export function InstructionsInspector({
             {t('agent_orchestrator.authoring.instructions.costPerRunLabel', 'Cost / run')}
           </div>
           <div className="mt-0.5 text-base font-semibold tabular-nums text-foreground">
-            {formatUsdEstimate(tokens.instructionsCostPerRunUsd)}
+            {formatUsdEstimate(tokens.instructionsCostPerRunUsd, locale)}
           </div>
         </div>
         <div className="rounded-lg border border-border bg-muted/50 p-2.5">
