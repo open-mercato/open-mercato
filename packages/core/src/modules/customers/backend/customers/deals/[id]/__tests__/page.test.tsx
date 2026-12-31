@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as React from 'react'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
@@ -50,7 +50,12 @@ const customFieldDisplayMock = jest.fn(
   (_entityId: string, _options: { includeDictionaryEntries: boolean }) => ({ definitions: [], dictionaryMapsByKey: {} }),
 )
 const collapsibleZoneLayoutMock = jest.fn(
-  ({ zone1, zone2 }: { zone1: React.ReactNode; zone2: React.ReactNode }) => <div>{zone1}{zone2}</div>,
+  ({ zone1, zone2 }: { zone1: React.ReactNode; zone2: React.ReactNode }) => (
+    <div>
+      <div data-testid="collapsible-zone-1">{zone1}</div>
+      <div data-testid="collapsible-zone-2">{zone2}</div>
+    </div>
+  ),
 )
 const dealDetailTabsPropsCapture: {
   current: { injectedTabs?: Array<{ id: string; label: string; priority?: number }> } | null
@@ -831,6 +836,33 @@ describe('DealDetailPage', () => {
         expect.objectContaining({ id: 'custom' }),
       ],
     }))
+  })
+
+  it('renders DealDetailTabs inside CollapsibleZoneLayout zone2 so tabs stay attached to tab content when stacked (#15151)', async () => {
+    grantedFeatures = [...grantedFeatures, 'customers.companies.view']
+
+    renderWithProviders(<DealDetailPage params={{ id: 'deal-123' }} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('collapsible-zone-1')).toBeInTheDocument()
+      expect(screen.getByTestId('collapsible-zone-2')).toBeInTheDocument()
+    })
+
+    const zone1 = screen.getByTestId('collapsible-zone-1')
+    const zone2 = screen.getByTestId('collapsible-zone-2')
+
+    // Form lives strictly in zone1; tab navigation and tab content live together in zone2.
+    expect(within(zone1).getByText('form')).toBeInTheDocument()
+    expect(within(zone1).queryByTestId('active-tab')).not.toBeInTheDocument()
+    expect(within(zone2).queryByText('form')).not.toBeInTheDocument()
+    expect(within(zone2).getByTestId('active-tab')).toHaveTextContent('activities')
+
+    fireEvent.click(within(zone2).getByRole('button', { name: 'tab-companies' }))
+
+    await waitFor(() => {
+      expect(within(zone2).getByTestId('active-tab')).toHaveTextContent('companies')
+      expect(within(zone2).getByText('Companies')).toBeInTheDocument()
+    })
   })
 
   it('persists tab changes to the URL search params', async () => {
