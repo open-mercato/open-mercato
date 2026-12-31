@@ -114,6 +114,8 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
     const cleanup = createCleanup()
     let superadminToken: string | null = null
     let originalSettings: NotificationSettingsBody['settings'] | null = null
+    let settingsMutated = false
+    let lastSavedUpdatedAt: string | null = null
 
     try {
       superadminToken = await getAuthToken(request, 'superadmin')
@@ -129,6 +131,7 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
       const initialBody = await readJsonSafe<NotificationSettingsBody>(initialRes)
       expect(initialBody?.settings).toBeTruthy()
       originalSettings = initialBody!.settings
+      lastSavedUpdatedAt = initialBody?.updatedAt ?? null
 
       // Unauthenticated GET and POST fail with 401.
       const unauthGet = await withCredentialIsolatedRequest((isolated) =>
@@ -371,8 +374,11 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         selectedOrgId: orgB,
         data: { ...originalSettings, panelPath: '/backend/notifications-orgb-ok' },
       })
+      if (twOrgBPost.ok()) settingsMutated = true
+      const twOrgBPostBody = await readJsonSafe<NotificationSettingsUpdateBody>(twOrgBPost)
+      if (twOrgBPostBody?.updatedAt) lastSavedUpdatedAt = twOrgBPostBody.updatedAt
       expect(twOrgBPost.status(), 'tenant-wide POST under Org B must return 200').toBe(200)
-      expect(await readJsonSafe<NotificationSettingsUpdateBody>(twOrgBPost)).toMatchObject({
+      expect(twOrgBPostBody).toMatchObject({
         ok: true,
         settings: { panelPath: '/backend/notifications-orgb-ok' },
       })
@@ -389,8 +395,11 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         selectedOrgId: ALL_ORGANIZATIONS_COOKIE_VALUE,
         data: { ...originalSettings, panelPath: '/backend/notifications-all-ok' },
       })
+      if (twAllPost.ok()) settingsMutated = true
+      const twAllPostBody = await readJsonSafe<NotificationSettingsUpdateBody>(twAllPost)
+      if (twAllPostBody?.updatedAt) lastSavedUpdatedAt = twAllPostBody.updatedAt
       expect(twAllPost.status(), 'tenant-wide POST under __all__ must return 200').toBe(200)
-      expect(await readJsonSafe<NotificationSettingsUpdateBody>(twAllPost)).toMatchObject({
+      expect(twAllPostBody).toMatchObject({
         ok: true,
         settings: { panelPath: '/backend/notifications-all-ok' },
       })
@@ -430,8 +439,11 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         selectedOrgId: ALL_ORGANIZATIONS_COOKIE_VALUE,
         data: { ...originalSettings, panelPath: '/backend/notifications-sa-all' },
       })
+      if (saAllPost.ok()) settingsMutated = true
+      const saAllPostBody = await readJsonSafe<NotificationSettingsUpdateBody>(saAllPost)
+      if (saAllPostBody?.updatedAt) lastSavedUpdatedAt = saAllPostBody.updatedAt
       expect(saAllPost.status(), 'superadmin POST under __all__ must return 200').toBe(200)
-      expect(await readJsonSafe<NotificationSettingsUpdateBody>(saAllPost)).toMatchObject({
+      expect(saAllPostBody).toMatchObject({
         ok: true,
         settings: { panelPath: '/backend/notifications-sa-all' },
       })
@@ -445,8 +457,10 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
           data: { ...originalSettings, panelPath: '/backend/notifications-sa-nocookie' },
         })
         const postBody = await readJsonSafe<NotificationSettingsUpdateBody>(postRes)
-        return { getStatus: getRes.status(), postStatus: postRes.status(), postBody }
+        return { getStatus: getRes.status(), postOk: postRes.ok(), postStatus: postRes.status(), postBody }
       })
+      if (saNoCookie.postOk) settingsMutated = true
+      if (saNoCookie.postBody?.updatedAt) lastSavedUpdatedAt = saNoCookie.postBody.updatedAt
       expect(saNoCookie.getStatus, 'superadmin GET with no org cookie must return 200').toBe(200)
       expect(saNoCookie.postStatus, 'superadmin POST with no org cookie must return 200').toBe(200)
       expect(saNoCookie.postBody).toMatchObject({
@@ -454,14 +468,25 @@ test.describe('TC-NOTIF-SETTINGS-ORG-SCOPE: authorized organization scope in /ap
         settings: { panelPath: '/backend/notifications-sa-nocookie' },
       })
     } finally {
-      if (superadminToken && originalSettings) {
-        await apiRequestWithSelectedOrg(request, 'POST', PATH, {
-          token: superadminToken,
-          selectedOrgId: ALL_ORGANIZATIONS_COOKIE_VALUE,
-          data: originalSettings,
-        }).catch(() => undefined)
+      try {
+        if (settingsMutated && superadminToken && originalSettings) {
+          const restoreRes = await withCredentialIsolatedRequest((isolated) =>
+            apiRequest(isolated, 'POST', PATH, {
+              token: superadminToken!,
+              headers: {
+                Cookie: `${SELECTED_ORGANIZATION_COOKIE}=${ALL_ORGANIZATIONS_COOKIE_VALUE}`,
+                ...(lastSavedUpdatedAt
+                  ? { 'x-om-ext-optimistic-lock-expected-updated-at': lastSavedUpdatedAt }
+                  : {}),
+              },
+              data: originalSettings,
+            }),
+          )
+          expect(restoreRes.status(), 'restore original notification delivery settings must succeed').toBe(200)
+        }
+      } finally {
+        await runCleanup(request, cleanup)
       }
-      await runCleanup(request, cleanup)
     }
   })
 })
