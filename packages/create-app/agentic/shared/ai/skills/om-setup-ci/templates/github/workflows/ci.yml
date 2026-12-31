@@ -83,14 +83,15 @@ jobs:
           classify workflows '^\.github/'
 
   # ── Dependency audit (SCA) ──────────────────────────────────────────────────
-  # Runs only when dependencies change, and fails only on advisories the change
-  # INTRODUCES (compared with the base lockfile). Advisories already present on
-  # the base branch are owned by the nightly .github/workflows/audit.yml, which
-  # keeps a tracking issue open until they are fixed.
+  # Runs when dependencies change — failing only on advisories the change
+  # INTRODUCES (compared with the base lockfile) — and on manual
+  # workflow_dispatch runs (full audit without a baseline). Advisories already
+  # present on the base branch are owned by the nightly
+  # .github/workflows/audit.yml, which keeps a tracking issue open until fixed.
   audit:
     name: Dependency audit
     needs: changes
-    if: needs.changes.outputs.dependencies == 'true'
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.dependencies == 'true'
     runs-on: __OM_RUNNER__
     timeout-minutes: 10
     steps:

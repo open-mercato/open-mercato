@@ -11,7 +11,7 @@ import {
   AGENT_ATTACHMENT_ERROR_STATUS,
   AGENT_DEFINITION_STALE_CODE,
   AgentGuardrailBlockedError,
-  AgentNotFoundError,
+  isAgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
   isAgentAttachmentError,
@@ -337,7 +337,7 @@ export async function agentRunErrorResponse(
   }
   if (isAgentAttachmentError(err)) return agentAttachmentErrorResponse(err, options)
   if (isCrudHttpError(err)) return crudHttpErrorResponse(err)
-  if (err instanceof AgentNotFoundError) {
+  if (isAgentNotFoundError(err)) {
     return NextResponse.json({ error: 'Agent not found', code: 'agent_not_found' }, { status: 404 })
   }
   if (isAgentInvokeDeniedError(err)) {

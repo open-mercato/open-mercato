@@ -1,8 +1,11 @@
 import { NextResponse } from 'next/server'
 import type { AwilixContainer } from 'awilix'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import { isAllOrganizationsSelection } from '@open-mercato/core/modules/directory/constants'
 import { parseSelectedOrganizationCookie } from '@open-mercato/core/modules/directory/utils/scopeCookies'
 import {
@@ -193,5 +196,90 @@ export function buildChannelCommandOrgContext(
     selectedOrganizationId: targetOrganizationId,
     organizationIds:
       resolved.orgFilter.organizationIds ?? (targetOrganizationId ? [targetOrganizationId] : null),
+  }
+}
+
+type FeatureOrgAccessRbacServiceLike = {
+  resolveFeatureOrganizationAccess?: (
+    userId: string,
+    features: readonly string[],
+    input: { tenantId: string | null },
+  ) => Promise<{ unrestricted: boolean }>
+}
+
+/**
+ * Returns true when the resolved channel request scope has a non-empty tenant
+ * and unrestricted access to all organizations (`allowedIds === null`).
+ *
+ * Relies on the freshly resolved ACL (`scope.allowedIds === null`), never a
+ * stale JWT `isSuperAdmin` claim.
+ */
+export function hasUnrestrictedChannelOrganizationScope(
+  resolved: ResolvedChannelRequestOrgScope,
+): boolean {
+  if (resolved.isEmpty) return false
+  if (typeof resolved.scope.tenantId !== 'string' || resolved.scope.tenantId.trim().length === 0) {
+    return false
+  }
+  return isUnrestrictedOrganizationScope({
+    isSuperAdmin: false,
+    allowedOrganizationIds: resolved.scope.allowedIds,
+  })
+}
+
+/**
+ * Verifies that the caller may mutate or delete a tenant-wide org-less channel
+ * (`organization_id IS NULL`): requires unrestricted organization scope in the
+ * resolved tenant, plus defense-in-depth verification via
+ * `rbacService.resolveFeatureOrganizationAccess` (required; fails closed if
+ * unavailable) so a caller with an unrelated all-org role plus an org-limited
+ * admin role cannot bypass organization boundaries.
+ *
+ * An all-org tenant admin who selected one organization in the top switcher
+ * still has `scope.allowedIds === null`, so key rotation and other tenant-wide
+ * writes keep working from any selected organization.
+ */
+export async function hasTenantWideChannelWriteAccess(params: {
+  container: AwilixContainer
+  auth: NonNullable<AuthContext>
+  orgScope: ResolvedChannelRequestOrgScope
+  requiredFeatures: readonly string[]
+}): Promise<boolean> {
+  const { container, auth, orgScope, requiredFeatures } = params
+  if (!hasUnrestrictedChannelOrganizationScope(orgScope)) {
+    return false
+  }
+  const tenantId = orgScope.scope.tenantId
+  const userId = typeof auth.sub === 'string' && auth.sub.trim().length > 0 ? auth.sub.trim() : null
+  if (!tenantId || !userId) return false
+
+  let rbacService: FeatureOrgAccessRbacServiceLike | null = null
+  const hasRegistration = (container as { hasRegistration?: (key: string) => boolean }).hasRegistration
+  try {
+    rbacService = typeof hasRegistration === 'function'
+      ? (tryResolve<FeatureOrgAccessRbacServiceLike>(container, 'rbacService') ?? null)
+      : ((container.resolve('rbacService', { allowUnregistered: true }) as FeatureOrgAccessRbacServiceLike | null | undefined) ?? null)
+  } catch (err) {
+    reportTelemetryError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.tenant_wide_write_rbac_resolve_failed',
+    })
+    return false
+  }
+
+  if (!rbacService || typeof rbacService.resolveFeatureOrganizationAccess !== 'function') {
+    return false
+  }
+  try {
+    const access = await rbacService.resolveFeatureOrganizationAccess(userId, requiredFeatures, {
+      tenantId,
+    })
+    return access.unrestricted === true
+  } catch (err) {
+    reportTelemetryError(err, {
+      module: 'communication_channels',
+      code: 'communication_channels.tenant_wide_write_access_check_failed',
+    })
+    return false
   }
 }

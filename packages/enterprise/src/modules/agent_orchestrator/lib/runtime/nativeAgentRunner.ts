@@ -726,6 +726,7 @@ export class NativeAgentRunner {
               ...(entry.loop ? { loop: entry.loop } : {}),
               output: { schemaName: entry.id.replace(/\W+/g, '_'), schema: entry.modelSchema ?? entry.schema },
               ...(entry.requiredFeatures ? { requiredFeatures: entry.requiredFeatures } : {}),
+              ...(entry.acceptedMediaTypes?.length ? { acceptedMediaTypes: [...entry.acceptedMediaTypes] } : {}),
             })
           : undefined
 

@@ -1499,8 +1499,12 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (parsed.interactionType !== undefined) interaction.interactionType = parsed.interactionType
       if (parsed.title !== undefined) interaction.title = parsed.title ?? null
       if (parsed.body !== undefined) {
-        if (!parsed.body || parsed.bodyFormat !== undefined || parsed.body !== interaction.body) {
-          interaction.bodyFormat = parsed.body ? parsed.bodyFormat ?? null : null
+        if (!parsed.body) {
+          interaction.bodyFormat = null
+        } else if (parsed.bodyFormat !== undefined) {
+          interaction.bodyFormat = parsed.bodyFormat ?? null
+        } else if (parsed.body !== interaction.body && interaction.bodyFormat !== 'text') {
+          interaction.bodyFormat = null
         }
         interaction.body = parsed.body
       }

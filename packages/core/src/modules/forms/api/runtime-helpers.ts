@@ -222,8 +222,11 @@ export function buildSubmitMetadata(
 ): Record<string, unknown> {
   const ip = resolveTrustedFormsClientIp(req, options)
   const userAgent = req.headers.get('user-agent') || null
+  const sanitizedClientMetadata = clientMetadata ? { ...clientMetadata } : {}
+  delete sanitizedClientMetadata.distributionId
+  delete sanitizedClientMetadata.distribution_id
   return {
-    ...(clientMetadata ?? {}),
+    ...sanitizedClientMetadata,
     ip,
     userAgent,
     serverSubmittedAt: new Date().toISOString(),

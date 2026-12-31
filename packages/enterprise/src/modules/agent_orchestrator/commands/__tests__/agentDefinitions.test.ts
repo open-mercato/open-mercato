@@ -472,6 +472,80 @@ describe('commands/agentDefinitions — lifecycle, atomicReplay undo/redo, anti-
     expect(invalidate).toHaveBeenCalledTimes(8)
   })
 
+  it('persists attachment settings through create, update, undo, redo and publish', async () => {
+    const db = createFakeDb()
+    const fields = {
+      tenantId: TENANT,
+      organizationId: ORG,
+      label: 'Invoice Reader',
+      description: '',
+      agentType: 'researcher' as const,
+      resultKind: 'research' as const,
+      instructions: 'Read invoices.',
+      tools: [],
+      skills: [],
+      outcomeSchema: RESEARCH_SCHEMA,
+    }
+    const createInput = {
+      ...fields,
+      slug: 'invoice_reader',
+      acceptedMediaTypes: ['pdf' as const, 'image' as const],
+      attachmentLimits: { maxCount: 2, maxPdfBytes: 1024 },
+    }
+    const created = await createAgentDefinitionCommand.execute(createInput, makeCtx({ em: db.em }))
+    expect(created.item).toMatchObject({
+      acceptedMediaTypes: ['pdf', 'image'],
+      attachmentLimits: { maxCount: 2, maxPdfBytes: 1024 },
+    })
+    expect(db.rows[0]).toMatchObject({
+      acceptedMediaTypes: ['pdf', 'image'],
+      attachmentLimits: { maxCount: 2, maxPdfBytes: 1024 },
+    })
+
+    const updateInput = {
+      ...fields,
+      agentId: 'custom.invoice_reader',
+      acceptedMediaTypes: ['file' as const],
+      attachmentLimits: { maxTextBytes: 2048 },
+    }
+    const updateCtx = makeCtx({ em: db.em, expectedUpdatedAt: created.item.updatedAt })
+    const updated = await updateAgentDefinitionCommand.execute(updateInput, updateCtx)
+    const updateLog = toLogEntry(
+      await updateAgentDefinitionCommand.buildLog!({ input: updateInput, result: updated, ctx: updateCtx, snapshots: {} }),
+    )
+    expect(db.rows[0]).toMatchObject({ acceptedMediaTypes: ['file'], attachmentLimits: { maxTextBytes: 2048 } })
+
+    const replayCtx = makeCtx({ em: db.em, transactional: true })
+    await runAtomicReplay(db.em, async () => {
+      await updateAgentDefinitionCommand.undo!({ input: updateInput, ctx: replayCtx, logEntry: updateLog })
+    })
+    expect(db.rows[0]).toMatchObject({
+      acceptedMediaTypes: ['pdf', 'image'],
+      attachmentLimits: { maxCount: 2, maxPdfBytes: 1024 },
+    })
+    await runAtomicReplay(db.em, async () => {
+      await updateAgentDefinitionCommand.redo!({ input: updateInput, ctx: replayCtx, logEntry: updateLog })
+    })
+    expect(db.rows[0]).toMatchObject({ acceptedMediaTypes: ['file'], attachmentLimits: { maxTextBytes: 2048 } })
+
+    const published = await publishAgentDefinitionCommand.execute(
+      { tenantId: TENANT, organizationId: ORG, agentId: 'custom.invoice_reader' },
+      makeCtx({ em: db.em, expectedUpdatedAt: (db.rows[0].updatedAt as Date).toISOString() }),
+    )
+    expect(published.item).toMatchObject({
+      lifecycle: 'published',
+      acceptedMediaTypes: ['file'],
+      attachmentLimits: { maxTextBytes: 2048 },
+    })
+
+    const cleared = await updateAgentDefinitionCommand.execute(
+      { ...updateInput, acceptedMediaTypes: null, attachmentLimits: null },
+      makeCtx({ em: db.em, expectedUpdatedAt: published.item.updatedAt }),
+    )
+    expect(cleared.autoCreated).toBe(true)
+    expect(cleared.item).toMatchObject({ lifecycle: 'draft', acceptedMediaTypes: null, attachmentLimits: null })
+  })
+
   it.each(['create', 'update', 'publish', 'archive', 'delete'] as const)(
     'rolls back %s and its commit effects when the command bus cannot persist the audit log',
     async (operation) => {
