@@ -2,19 +2,18 @@ import { normalizeIsoToken } from '@open-mercato/shared/lib/crud/optimistic-lock
 import { OPTIMISTIC_LOCK_CONFLICT_CODE, OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
-import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
 import { buildSudoAuthScopeFromAuth } from '../../commands/sudoConfig.shared'
 import type { SudoChallengeConfig } from '../../data/entities'
 import type { SudoAuthScope } from '../../lib/sudo-config-scope'
 import { isSudoRequiredError, requireSudo } from '../../lib/sudo-middleware'
 import type { SudoChallengeService, SudoChallengeServiceError } from '../../services/SudoChallengeService'
+import { attachTenantAndOrganizationNames } from '../_scopeNames'
 import { localizeSecurityApiBody, securityApiError } from '../i18n'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
@@ -73,28 +72,7 @@ export async function attachSudoConfigScopeNames(
   container: RequestContainer,
   configs: SudoChallengeConfig[],
 ): Promise<Array<ReturnType<typeof toSudoConfigResponse>>> {
-  const items = configs.map(toSudoConfigResponse)
-  if (!items.length) return items
-
-  const tenantIds = new Set<string>()
-  const organizationIds = new Set<string>()
-  for (const item of items) {
-    if (item.tenantId) tenantIds.add(item.tenantId)
-    if (item.organizationId) organizationIds.add(item.organizationId)
-  }
-  const em = container.resolve<EntityManager>('em')
-  const [tenants, organizations] = await Promise.all([
-    tenantIds.size ? em.find(Tenant, { id: { $in: [...tenantIds] }, deletedAt: null }) : [],
-    organizationIds.size ? em.find(Organization, { id: { $in: [...organizationIds] }, deletedAt: null }) : [],
-  ])
-  const tenantNames = new Map(tenants.map(({ id, name }) => [id, name || id] as const))
-  const organizationNames = new Map(organizations.map(({ id, name }) => [id, name || id] as const))
-
-  return items.map((item) => ({
-    ...item,
-    tenantName: item.tenantId ? tenantNames.get(item.tenantId) ?? item.tenantId : null,
-    organizationName: item.organizationId ? organizationNames.get(item.organizationId) ?? item.organizationId : null,
-  }))
+  return attachTenantAndOrganizationNames(container, configs.map(toSudoConfigResponse))
 }
 
 export async function resolveSudoContext(req: Request): Promise<SudoRequestContext | NextResponse> {
