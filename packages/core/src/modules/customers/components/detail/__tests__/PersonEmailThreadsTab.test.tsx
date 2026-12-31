@@ -64,6 +64,39 @@ it.each([
   expect(screen.queryByRole('button', { name: 'New email' })).not.toBeInTheDocument()
 })
 
+it('skips fetching email-threads and share state when canViewThreads is false (#13962)', async () => {
+  mockChannelsEnabled = true
+  mockShareRead.mockClear()
+  const mockApiCall = jest.mocked(apiCall)
+  mockApiCall.mockReset()
+  mockApiCall.mockResolvedValue({
+    ok: true,
+    result: { items: [] },
+    status: 200,
+    cacheStatus: null,
+    response: new Response(),
+  })
+
+  renderWithProviders(
+    <PersonEmailThreadsTab
+      personId="person-1"
+      canViewThreads={false}
+      canCompose
+      canConnectMailbox
+    />,
+  )
+
+  await waitFor(() => {
+    expect(screen.getByRole('link', { name: 'Connect your mailbox' })).toBeInTheDocument()
+  })
+
+  expect(mockApiCall.mock.calls.map(([url]) => url)).toEqual([
+    '/api/communication_channels/me/channels',
+  ])
+  expect(mockShareRead).not.toHaveBeenCalled()
+  expect(screen.queryByText('Failed to load emails')).not.toBeInTheDocument()
+})
+
 describe('email reconciliation', () => {
   const mockRead = jest.mocked(apiCall)
   const response = (subject?: string) => ({

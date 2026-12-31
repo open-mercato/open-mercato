@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { hashAuthToken } from '@open-mercato/core/modules/auth/lib/tokenHash'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
 export const AUTH_DEVICE_COOKIE = 'om_device_id'
 export const AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365 // 365 days
@@ -36,7 +37,7 @@ function readCookieHeaderValues(req: Pick<Request, 'headers'>, cookieName: strin
 export function buildAuthDeviceCookieOptions() {
   return {
     httpOnly: true,
-    path: '/api',
+    path: withBasePath('/api'),
     sameSite: 'lax' as const,
     secure: process.env.NODE_ENV === 'production',
     maxAge: AUTH_DEVICE_COOKIE_MAX_AGE_SECONDS,
@@ -125,6 +126,6 @@ export function expireLegacyAuthDeviceCookie(response: Response): void {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : ''
   response.headers.append(
     'Set-Cookie',
-    `${AUTH_DEVICE_COOKIE}=; Path=/api/auth; Max-Age=0; HttpOnly; SameSite=Lax${secure}`,
+    `${AUTH_DEVICE_COOKIE}=; Path=${withBasePath('/api/auth')}; Max-Age=0; HttpOnly; SameSite=Lax${secure}`,
   )
 }

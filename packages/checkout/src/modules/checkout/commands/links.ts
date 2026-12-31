@@ -105,6 +105,11 @@ const createLinkCommand: CommandHandler<Record<string, unknown>, { id: string; s
   },
   atomicWrite: true,
   atomicReplay: true,
+  replayAuthorization: {
+    selfUndoFeatures: ['checkout.create'],
+    undoFeatures: ['checkout.delete'],
+    redoFeatures: ['checkout.create'],
+  },
   async execute(rawInput, ctx) {
     const { parsed, customFields } = parseCheckoutInput(withSimpleCheckoutPricingDefault(rawInput), createLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
@@ -338,6 +343,7 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
   atomicWrite: true,
   atomicReplay: true,
   prepareSnapshotInsideTransaction: true,
+  replayAuthorization: { features: ['checkout.edit'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseCheckoutInput(rawInput, updateLinkSchema.parse)
     const scope = resolveCommandScope(ctx)
@@ -562,6 +568,10 @@ const updateLinkCommand: CommandHandler<Record<string, unknown>, { ok: true; slu
 
 const deleteLinkCommand: CommandHandler<Record<string, unknown>, { ok: true }> = {
   id: 'checkout.link.delete',
+  replayAuthorization: {
+    undoFeatures: ['checkout.create'],
+    redoFeatures: ['checkout.delete'],
+  },
   async prepare(rawInput, ctx) {
     const linkId = readCommandId(rawInput, 'Link id is required')
     const scope = resolveCommandScope(ctx)

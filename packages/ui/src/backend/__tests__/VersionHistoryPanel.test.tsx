@@ -3,7 +3,10 @@
  */
 import { screen, waitFor } from '@testing-library/react'
 import { fireEvent } from '@testing-library/react'
+import * as React from 'react'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
+import { Button } from '../../primitives/button'
+import { raiseCrudError } from '../utils/serverErrors'
 import { VersionHistoryPanel } from '../version-history/VersionHistoryPanel'
 import type { VersionHistoryEntry } from '../version-history/types'
 
@@ -184,6 +187,110 @@ describe('VersionHistoryPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.redo' }))
 
       expect(await screen.findByRole('alert')).toHaveTextContent('Redo refused by the server.')
+    })
+
+    it('shows the translated permission message when undo returns 403 Forbidden', async () => {
+      apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+
+      renderPanel(buildEntry({}))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.undo' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to undo this change.")
+    })
+
+    it('shows the translated permission message when redo returns 403 Forbidden', async () => {
+      apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+
+      renderPanel(buildEntry({ executionState: 'undone', undoToken: null }))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.redo' }))
+
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to redo this change.")
+    })
+
+    it('shows the translated permission message on empty-body 403 raised via raiseCrudError for undo and redo (m7)', async () => {
+      apiCallOrThrowMock.mockImplementationOnce(
+        async (_url: string, _init: unknown, opts?: { errorMessage?: string }) =>
+          raiseCrudError(new Response('', { status: 403 }), opts?.errorMessage),
+      )
+
+      const undoView = renderPanel(buildEntry({}))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.undo' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to undo this change.")
+      undoView.unmount()
+
+      apiCallOrThrowMock.mockImplementationOnce(
+        async (_url: string, _init: unknown, opts?: { errorMessage?: string }) =>
+          raiseCrudError(new Response('', { status: 403 }), opts?.errorMessage),
+      )
+
+      const redoView = renderPanel(buildEntry({ executionState: 'undone', undoToken: null }))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.redo' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to redo this change.")
+      redoView.unmount()
+
+      // Also maps Request failed (403) when raiseCrudError was called without a fallback message
+      apiCallOrThrowMock.mockImplementationOnce(async () => raiseCrudError(new Response('', { status: 403 })))
+      renderPanel(buildEntry({}))
+      fireEvent.click(screen.getByRole('button', { name: 'audit_logs.actions.undo' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to undo this change.")
+    })
+
+    it.each(['Escape', 'close button'])('restores opener focus after a refused undo and closing with %s', async (closeMethod) => {
+      apiCallOrThrowMock.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+
+      function HistoryHarness() {
+        const [open, setOpen] = React.useState(false)
+        return (
+          <>
+            <Button type="button" onClick={() => setOpen(true)}>Open history</Button>
+            <VersionHistoryPanel
+              open={open}
+              onOpenChange={setOpen}
+              entries={[buildEntry({})]}
+              isLoading={false}
+              error={null}
+              hasMore={false}
+              onLoadMore={() => undefined}
+              t={t}
+              canUndoRedo
+              autoCheckAcl={false}
+            />
+          </>
+        )
+      }
+
+      renderWithProviders(<HistoryHarness />)
+      const opener = screen.getByRole('button', { name: 'Open history' })
+      opener.focus()
+      fireEvent.click(opener)
+      const undoButton = screen.getByRole('button', { name: 'audit_logs.actions.undo' })
+      undoButton.focus()
+      fireEvent.click(undoButton)
+      expect(await screen.findByRole('alert')).toHaveTextContent("You don't have permission to undo this change.")
+      await waitFor(() => expect(undoButton).not.toBeDisabled())
+
+      if (closeMethod === 'Escape') {
+        fireEvent.keyDown(document, { key: 'Escape' })
+      } else {
+        const closeButton = screen.getByRole('button', { name: 'audit_logs.version_history.close' })
+        closeButton.focus()
+        fireEvent.click(closeButton)
+      }
+
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(opener).toHaveFocus())
+    })
+
+    it('does not restore focus to an opener that was removed before the panel unmounted', () => {
+      const opener = document.createElement('button')
+      document.body.append(opener)
+      opener.focus()
+      const { unmount } = renderPanel(buildEntry({}))
+      const focus = jest.spyOn(opener, 'focus')
+      opener.remove()
+
+      expect(() => unmount()).not.toThrow()
+      expect(focus).not.toHaveBeenCalled()
     })
   })
 })

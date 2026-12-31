@@ -302,6 +302,7 @@ function lineLogTarget(snapshot: CheckoutCartTemplateLineSnapshot | null | undef
 
 const createCartTemplateLineCommand: CommandHandler<Record<string, unknown>, CartTemplateLineResult> = {
   id: 'checkout.cartTemplate.create',
+  replayAuthorization: { features: ['checkout.edit'] },
   stabilizeReplay: async ({ ctx, logEntry }) => {
     const saved = extractUndoPayload<CartTemplateLineUndoPayload>(logEntry)
     const snapshot = saved?.before ?? saved?.after
@@ -373,6 +374,7 @@ const createCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
 
 const updateCartTemplateLineCommand: CommandHandler<Record<string, unknown>, CartTemplateLineResult> = {
   id: 'checkout.cartTemplate.update',
+  replayAuthorization: { features: ['checkout.edit'] },
   stabilizeReplay: async ({ ctx, logEntry }) => {
     const saved = extractUndoPayload<CartTemplateLineUndoPayload>(logEntry)
     const snapshot = saved?.before ?? saved?.after
@@ -434,6 +436,7 @@ const updateCartTemplateLineCommand: CommandHandler<Record<string, unknown>, Car
 
 const deleteCartTemplateLineCommand: CommandHandler<Record<string, unknown>, CartTemplateLineResult> = {
   id: 'checkout.cartTemplate.delete',
+  replayAuthorization: { features: ['checkout.edit'] },
   stabilizeReplay: async ({ ctx, logEntry }) => {
     const saved = extractUndoPayload<CartTemplateLineUndoPayload>(logEntry)
     const snapshot = saved?.before ?? saved?.after
@@ -495,6 +498,7 @@ function captureOrder(linkId: string, scope: CheckoutScope, rows: CheckoutLinkCa
 
 const reorderCartTemplateLinesCommand: CommandHandler<Record<string, unknown>, { linkId: string }> = {
   id: 'checkout.cartTemplate.reorder',
+  replayAuthorization: { features: ['checkout.edit'] },
   stabilizeReplay: async ({ ctx, logEntry }) => {
     const saved = extractUndoPayload<CartTemplateReorderUndoPayload>(logEntry)
     const snapshot = saved?.before ?? saved?.after

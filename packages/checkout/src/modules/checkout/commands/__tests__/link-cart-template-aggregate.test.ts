@@ -123,10 +123,14 @@ function fixture() {
       return true
     },
   }
+  const grantedFeatures = new Set(['checkout.view', 'checkout.create', 'checkout.edit', 'checkout.delete'])
+  const rbacService = {
+    userHasAllFeatures: async (_userId: string, required: string[]) => required.every((feature) => grantedFeatures.has(feature)),
+  }
   const container = createContainer()
   const bus = new CommandBus()
   const engine = new DefaultDataEngine(em as unknown as EntityManager, container)
-  container.register({ em: asValue(em), dataEngine: asValue(engine), commandBus: asValue(bus), actionLogService: asValue(service),
+  container.register({ em: asValue(em), dataEngine: asValue(engine), commandBus: asValue(bus), actionLogService: asValue(service), rbacService: asValue(rbacService),
     paymentGatewayDescriptorService: asValue({}),
     currencyPrecisionService: asValue({ getCurrency: async ({ code }: { code: string }) => ({ code, decimalPlaces: 2, symbol: null }), getDecimalPlaces: async () => 2 }),
   })
@@ -147,7 +151,7 @@ function fixture() {
     const input = (source.commandPayload as { __redoInput: Row }).__redoInput
     return bus.execute(source.commandId, { input, ctx, redoLogEntry: source })
   }
-  return { state, em, ctx, bus, create, update, redo, liveLines, service, fail: (stage: typeof failure) => { failure = stage } }
+  return { state, em, ctx, bus, create, update, redo, liveLines, service, grantedFeatures, fail: (stage: typeof failure) => { failure = stage } }
 }
 
 function line(name: string, productId = PRODUCT_ID): Row {
@@ -199,6 +203,18 @@ test('undo and redo of the returned create operation keep stable parent and line
   expect((replay.result as { id: string }).id).toBe(created.result.id)
   expect(lineState(setup)).toEqual(before)
   await setup.bus.undo(replay.logEntry.undoToken, setup.ctx)
+  expect(setup.liveLines()).toEqual([])
+})
+
+test('aggregate replay fails closed and changes nothing when the actor lacks checkout.edit for the line children', async () => {
+  const setup = fixture()
+  const created = await setup.create()
+  const before = structuredClone(setup.state)
+  setup.grantedFeatures.delete('checkout.edit')
+  await expect(setup.bus.undo(created.logEntry.undoToken, setup.ctx)).rejects.toMatchObject({ status: 403 })
+  expect(setup.state).toEqual(before)
+  setup.grantedFeatures.add('checkout.edit')
+  await setup.bus.undo(created.logEntry.undoToken, setup.ctx)
   expect(setup.liveLines()).toEqual([])
 })
 
