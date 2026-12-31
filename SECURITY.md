@@ -64,6 +64,8 @@ Release packages are published to npm with provenance attestation (`--provenance
 
 Production releases require explicit approval from a named reviewer in the `production` GitHub Environment before the publish job runs — a single compromised maintainer account cannot unilaterally push a release.
 
+Stable releases use npm Trusted Publishing, so no npm token is stored. The release GitHub App credentials live in 1Password and are loaded through 1Password Credential Broker: a job proves its repository and GitHub environment with a GitHub OIDC token and receives the secrets of one 1Password Environment. Release, Release cut and Backport run in `release-automation`, which must be restricted to the protected `main` and `release/v*` branches; Release publish runs in `production`. The GitHub secret `OP_INTEGRATION_KEY` only decrypts; it opens nothing without a matching run.
+
 Sensitive paths (CI/CD workflows, release scripts, auth modules) are protected by CODEOWNERS and require `@open-mercato/maintainers` team sign-off on every PR.
 
 ## Security-Related Resources
