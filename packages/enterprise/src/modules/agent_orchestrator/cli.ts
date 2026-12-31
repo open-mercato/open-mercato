@@ -1005,7 +1005,7 @@ const evalGate: ModuleCli = {
     if ((replayFailsOnMiss || (mocks !== null && !missesRunLive)) && result.errorCount > 0) {
       console.error('')
       console.error(
-        `${result.errorCount} case run(s) errored under fixture replay: a model or tool fixture, or a mock, is missing or does not match. Re-record or complete the fixtures.`,
+        `${result.errorCount} case run(s) errored in a run that replays fixtures or stored mocks, so they were not measured and the gate fails. Check the case errors: a missing or non-matching fixture or mock is one cause, a provider error is another.`,
       )
       process.exitCode = 1
       return

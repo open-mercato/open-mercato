@@ -1100,6 +1100,7 @@
   "agent_orchestrator.evalCases.empty.title": "Noch keine Evaluierungsfälle",
   "agent_orchestrator.evalCases.flash.actionError": "Der Vorgang ist fehlgeschlagen.",
   "agent_orchestrator.evalCases.flash.approved": "Evaluierungsfall genehmigt.",
+  "agent_orchestrator.evalCases.flash.approvedOverLimit": "Fall genehmigt, aber die genehmigten Fälle belegen jetzt {size} KB und überschreiten das Limit des Eval-Sets von {limit} KB. Evaluierungsläufe aus der Datenbank schlagen fehl, bis Sie Fälle verkleinern oder archivieren oder OM_AGENT_EVAL_SET_MAX_BYTES erhöhen.",
   "agent_orchestrator.evalCases.flash.archived": "Evaluierungsfall archiviert.",
   "agent_orchestrator.evalCases.flash.created": "Evaluierungsfall erstellt.",
   "agent_orchestrator.evalCases.flash.saved": "Fall gespeichert.",

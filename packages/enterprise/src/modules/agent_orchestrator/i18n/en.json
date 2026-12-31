@@ -1100,6 +1100,7 @@
   "agent_orchestrator.evalCases.empty.title": "No eval cases yet",
   "agent_orchestrator.evalCases.flash.actionError": "The operation failed.",
   "agent_orchestrator.evalCases.flash.approved": "Eval case approved.",
+  "agent_orchestrator.evalCases.flash.approvedOverLimit": "Case approved, but the approved cases now take {size} KB, above the {limit} KB eval set limit. Database evaluation runs will fail until you shrink or archive cases, or raise OM_AGENT_EVAL_SET_MAX_BYTES.",
   "agent_orchestrator.evalCases.flash.archived": "Eval case archived.",
   "agent_orchestrator.evalCases.flash.created": "Eval case created.",
   "agent_orchestrator.evalCases.flash.saved": "Case saved.",

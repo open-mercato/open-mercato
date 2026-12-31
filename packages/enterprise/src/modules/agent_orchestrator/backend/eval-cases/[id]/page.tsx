@@ -18,6 +18,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { formatDateTime } from '../../../components/types'
+import { formatEvalSetOverflow, type EvalCaseStatusResult } from '../../../components/evalSetOverflow'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import type { StoredCaseMocks } from '../../../lib/eval/caseMocks'
 import { EvalCaseDrawer } from '../../agents/[id]/components/EvalCaseDrawer'
@@ -207,25 +208,30 @@ export default function EvalCaseDetailPage({ params }: { params?: { id?: string 
     if (!detail) return
     setIsBusy(true)
     try {
-      await runMutation({
+      const call = await runMutation({
         operation: () =>
           withScopedApiRequestHeaders(
             buildOptimisticLockHeader(detail.updatedAt),
-            () => apiCallOrThrow(
+            () => apiCallOrThrow<EvalCaseStatusResult>(
               `/api/agent_orchestrator/eval-cases/${encodeURIComponent(detail.id)}/${action}`,
               { method: 'POST' },
             ),
           ),
         context: { retryLastMutation },
       })
-      flash(
-        t(
-          action === 'approve'
-            ? 'agent_orchestrator.evalCases.flash.approved'
-            : 'agent_orchestrator.evalCases.flash.archived',
-        ),
-        'success',
-      )
+      const overflow = call.result?.evalSetOverflow
+      if (overflow) {
+        flash(formatEvalSetOverflow(t, overflow), 'warning')
+      } else {
+        flash(
+          t(
+            action === 'approve'
+              ? 'agent_orchestrator.evalCases.flash.approved'
+              : 'agent_orchestrator.evalCases.flash.archived',
+          ),
+          'success',
+        )
+      }
       await load({ silent: true })
     } catch (err) {
       if (!surfaceRecordConflict(err, t)) {

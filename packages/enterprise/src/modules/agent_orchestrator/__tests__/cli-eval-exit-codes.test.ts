@@ -239,7 +239,7 @@ describe('agent_orchestrator eval CLI exit codes and reports', () => {
     it('exits 1 when offline replay leaves a case unmeasured, even though the stored outcome passed', async () => {
       mockRunEvalGate.mockResolvedValue(gateResult({ passScore: 1, errorCount: 2 }))
       expect(await runReplayEval([...pinnedGate, '--replay', reportDir, '--offline', 'true'])).toBe(1)
-      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('2 case run(s) errored under fixture replay'))
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('2 case run(s) errored in a run that replays'))
     })
 
     it('exits 1 on an errored case under tool-only replay that errors on a miss', async () => {

@@ -1100,6 +1100,7 @@
   "agent_orchestrator.evalCases.empty.title": "Aún no hay casos de evaluación",
   "agent_orchestrator.evalCases.flash.actionError": "La operación falló.",
   "agent_orchestrator.evalCases.flash.approved": "Caso de evaluación aprobado.",
+  "agent_orchestrator.evalCases.flash.approvedOverLimit": "Caso aprobado, pero los casos aprobados ocupan ahora {size} KB, por encima del límite de {limit} KB del conjunto de evaluación. Las ejecuciones de evaluación desde la base de datos fallarán hasta que reduzca o archive casos, o aumente OM_AGENT_EVAL_SET_MAX_BYTES.",
   "agent_orchestrator.evalCases.flash.archived": "Caso de evaluación archivado.",
   "agent_orchestrator.evalCases.flash.created": "Caso de evaluación creado.",
   "agent_orchestrator.evalCases.flash.saved": "Caso guardado.",

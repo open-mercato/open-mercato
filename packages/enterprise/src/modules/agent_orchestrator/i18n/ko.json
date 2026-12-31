@@ -1100,6 +1100,7 @@
   "agent_orchestrator.evalCases.empty.title": "평가 케이스 없음",
   "agent_orchestrator.evalCases.flash.actionError": "작업에 실패했습니다.",
   "agent_orchestrator.evalCases.flash.approved": "평가 케이스를 승인했습니다.",
+  "agent_orchestrator.evalCases.flash.approvedOverLimit": "케이스를 승인했지만 승인된 케이스가 현재 {size} KB로 평가 세트 한도 {limit} KB를 초과합니다. 케이스를 줄이거나 보관하거나 OM_AGENT_EVAL_SET_MAX_BYTES를 늘릴 때까지 데이터베이스 평가 실행은 실패합니다.",
   "agent_orchestrator.evalCases.flash.archived": "평가 케이스를 보관했습니다.",
   "agent_orchestrator.evalCases.flash.created": "평가 케이스를 만들었습니다.",
   "agent_orchestrator.evalCases.flash.saved": "케이스를 저장했습니다.",

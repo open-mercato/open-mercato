@@ -1100,6 +1100,7 @@
   "agent_orchestrator.evalCases.empty.title": "Brak przypadków ewaluacji",
   "agent_orchestrator.evalCases.flash.actionError": "Operacja nie powiodła się.",
   "agent_orchestrator.evalCases.flash.approved": "Przypadek zatwierdzony.",
+  "agent_orchestrator.evalCases.flash.approvedOverLimit": "Przypadek zatwierdzony, ale zatwierdzone przypadki zajmują teraz {size} KB, ponad limit zestawu ewaluacyjnego {limit} KB. Uruchomienia ewaluacji z bazy będą kończyć się błędem, dopóki nie zmniejszysz lub nie zarchiwizujesz przypadków albo nie zwiększysz OM_AGENT_EVAL_SET_MAX_BYTES.",
   "agent_orchestrator.evalCases.flash.archived": "Przypadek zarchiwizowany.",
   "agent_orchestrator.evalCases.flash.created": "Przypadek utworzony.",
   "agent_orchestrator.evalCases.flash.saved": "Przypadek zapisany.",

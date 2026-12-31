@@ -385,7 +385,7 @@ Not designed here and not built in this PR. This section only records why the sh
 - **Scenario**: Many large mocks push all approved cases over 5 MB, so a run cannot start.
 - **Severity**: Low
 - **Affected area**: One agent's runs
-- **Mitigation**: 256 KB limit per case and the existing clear error.
+- **Mitigation**: 256 KB limit per case, a warning when approving a case takes the set over the limit (`evalSetOverflow` on the approve response), and the existing run error.
 - **Residual risk**: About 20 cases at the maximum reach the default limit, which can be raised with the existing setting.
 
 #### Two people edit the same case
