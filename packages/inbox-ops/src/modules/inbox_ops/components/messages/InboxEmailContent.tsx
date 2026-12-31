@@ -4,24 +4,57 @@ import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import type { MessageContentProps } from '@open-mercato/shared/modules/messages/types'
 import { Badge } from '@open-mercato/ui/primitives/badge'
+import { formatExternalEmailSender } from '../../lib/externalSender'
 import { EmailAttachmentsList } from '../attachments/EmailAttachmentsList'
+
+type InboxEmailMessage = MessageContentProps['message'] & {
+  externalEmail?: string | null
+  externalName?: string | null
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function readSnapshotString(
+  snapshot: Record<string, unknown> | undefined,
+  keys: readonly string[],
+): string | null {
+  if (!snapshot) return null
+  for (const key of keys) {
+    const value = readNonEmptyString(snapshot[key])
+    if (value) return value
+  }
+  return null
+}
 
 export function InboxEmailContent({ message, objects }: MessageContentProps) {
   const t = useT()
   // The mirrored Message links its email as an `inbox_ops`/`inbox_email` object; the attachments are
   // listed from the email itself (never copied onto the Message) and hidden when the viewer may not read it.
-  const emailId = objects?.find((object) => object.entityModule === 'inbox_ops' && object.entityType === 'inbox_email')?.entityId ?? null
+  const emailObject = objects?.find((object) => object.entityModule === 'inbox_ops' && object.entityType === 'inbox_email') ?? null
+  const emailId = emailObject?.entityId ?? null
   const locale = useLocale()
+  const inboxMessage = message as InboxEmailMessage
+  // Never render `message.senderName`: it comes from the platform `senderUserId`
+  // (absent for SYSTEM_SENDER_USER_ID, or a mistakenly attributed staff member on legacy records).
+  const externalEmail = readNonEmptyString(inboxMessage.externalEmail)
+    ?? readSnapshotString(emailObject?.snapshot, ['externalEmail', 'forwardedByAddress', 'from'])
+  const externalName = readNonEmptyString(inboxMessage.externalName)
+    ?? readSnapshotString(emailObject?.snapshot, ['externalName', 'forwardedByName'])
+  const externalSender = formatExternalEmailSender(externalName, externalEmail)
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center gap-2">
+    <div className="space-y-4" data-testid="inbox-email-content">
+      <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline" className="text-xs">
           {t('inbox_ops.title', 'AI Inbox Actions')}
         </Badge>
-        {message.senderName ? (
-          <span className="text-sm text-muted-foreground">
-            {message.senderName}
+        {externalSender ? (
+          <span className="text-sm text-muted-foreground break-all">
+            {externalSender}
           </span>
         ) : null}
       </div>

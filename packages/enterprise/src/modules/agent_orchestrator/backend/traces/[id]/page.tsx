@@ -4,14 +4,23 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
-import { Check, CheckCheck, X, MinusCircle, ChevronRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
+import { Check, CheckCheck, X, MinusCircle, ChevronRight, CornerDownRight, Timer, Hash, Coins, Wrench, Play, Flag, ListTree, Plus, RotateCcw, Workflow, Inbox, ClipboardCheck, GitCompare } from 'lucide-react'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { hasFeature } from '@open-mercato/shared/security/features'
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@open-mercato/ui/primitives/breadcrumb'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { Popover, PopoverTrigger, PopoverContent } from '@open-mercato/ui/primitives/popover'
 import { SimpleTooltip } from '@open-mercato/ui/primitives/tooltip'
 import { StatusBadge } from '@open-mercato/ui/primitives/status-badge'
+import { Tag } from '@open-mercato/ui/primitives/tag'
 import { LoadingMessage, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { apiCall, apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
@@ -57,6 +66,7 @@ import { RunCopyMenu } from '../../../components/trace/RunCopyMenu'
 import { OtelTraceLink } from '../../../components/trace/OtelTraceLink'
 import { RunActionsCard } from '../../../components/trace/RunActionsCard'
 import { RunFilesCard } from '../../../components/trace/RunFilesCard'
+import { RunHierarchySection } from '../../../components/trace/RunHierarchySection'
 import { TraceExplorer } from '../../../components/trace/TraceExplorer'
 import { isRunGated } from '../../../components/trace/runGate'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
@@ -680,8 +690,48 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
               run.runtime,
             ].filter(Boolean).join(' — ')
             const agentLabel = agentLabelFor(agentLabels, run.agentId)
+            const parentRunId = detail.parentRun?.id ?? run.parentRunId ?? null
+            const parentRunLabel = detail.parentRun
+              ? `${agentLabelFor(agentLabels, detail.parentRun.agentId)} (${detail.parentRun.externalRunId ?? `RUN-${detail.parentRun.id.slice(0, 8)}`})`
+              : parentRunId
+                ? `RUN-${parentRunId.slice(0, 8)}`
+                : null
             return (
               <div className="space-y-6">
+                {parentRunId && parentRunLabel ? (
+                  <Breadcrumb
+                    divider="arrow"
+                    aria-label={t('agent_orchestrator.traces.hierarchy.breadcrumbLabel', 'Run hierarchy')}
+                    data-testid="trace-detail-hierarchy-breadcrumb"
+                  >
+                    <BreadcrumbList>
+                      <BreadcrumbItem>
+                        <BreadcrumbLink asChild>
+                          <Link href="/backend/traces">{t('agent_orchestrator.traces.title')}</Link>
+                        </BreadcrumbLink>
+                      </BreadcrumbItem>
+                      <BreadcrumbSeparator />
+                      <BreadcrumbItem>
+                        <BreadcrumbLink asChild>
+                          <Link
+                            href={`/backend/traces/${encodeURIComponent(parentRunId)}`}
+                            data-testid="trace-detail-parent-link"
+                          >
+                            <span className="text-muted-foreground">
+                              {t('agent_orchestrator.traces.hierarchy.parentRun', 'Parent run')}:
+                            </span>{' '}
+                            {parentRunLabel}
+                          </Link>
+                        </BreadcrumbLink>
+                      </BreadcrumbItem>
+                      <BreadcrumbSeparator />
+                      <BreadcrumbItem>
+                        <BreadcrumbPage>{`${agentLabel} (${runLabel})`}</BreadcrumbPage>
+                      </BreadcrumbItem>
+                    </BreadcrumbList>
+                  </Breadcrumb>
+                ) : null}
+
                 {/* Header + run stats — one card */}
                 <section className="overflow-hidden rounded-xl border border-border bg-card shadow-sm">
                   <div className="p-5">
@@ -691,9 +741,20 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                       <StatusBadge variant={runStatusVariant(run.status)}>
                         {t(runStatusLabelKey(run.status))}
                       </StatusBadge>
+                      {parentRunId ? (
+                        <span data-testid="trace-detail-subagent-badge">
+                          <Tag variant="neutral" leading={<CornerDownRight className="size-3" aria-hidden="true" />}>
+                            {t('agent_orchestrator.traces.badge.subAgent', 'Sub-agent')}
+                          </Tag>
+                        </span>
+                      ) : null}
                       {run.source === 'eval' ? (
                         <span data-testid="trace-detail-eval-badge">
                           <StatusBadge variant="info">{t('agent_orchestrator.traces.badge.eval')}</StatusBadge>
+                        </span>
+                      ) : run.source === 'draft' ? (
+                        <span data-testid="trace-detail-draft-badge">
+                          <StatusBadge variant="warning">{t('agent_orchestrator.traces.badge.draft', 'Draft')}</StatusBadge>
                         </span>
                       ) : null}
                     </div>
@@ -729,8 +790,8 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <h1 className="text-2xl font-bold tracking-tight text-foreground">
+                    <div className="min-w-0 max-w-full">
+                      <h1 className="text-2xl font-bold tracking-tight text-foreground [overflow-wrap:anywhere]">
                         <Link
                           href={`/backend/agents/${encodeURIComponent(run.agentId)}`}
                           className="underline-offset-4 hover:underline"
@@ -739,7 +800,7 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                           {agentLabel}
                         </Link>
                       </h1>
-                      {subtitle ? <p className="mt-0.5 font-mono text-sm text-muted-foreground">{subtitle}</p> : null}
+                      {subtitle ? <p className="mt-0.5 font-mono text-sm text-muted-foreground [overflow-wrap:anywhere]">{subtitle}</p> : null}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
                       {detail.proposals.length === 1 ? (
@@ -836,16 +897,25 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                         {t('agent_orchestrator.trace.compareWith')}
                       </Button>
                       <RunCopyMenu run={run} spans={detail.spans} canViewContent={canViewContent} />
-                      <SimpleTooltip side="bottom" content={t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')}>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => void rerunAgent()}
-                          disabled={rerunning}
-                        >
-                          <RotateCcw className="size-4" />
-                          {t('agent_orchestrator.traces.detail.actionRerun')}
-                        </Button>
+                      <SimpleTooltip
+                        side="bottom"
+                        content={
+                          run.source === 'draft'
+                            ? t('agent_orchestrator.traces.detail.actionRerunDraftDisabled', 'Draft runs cannot be re-run')
+                            : t('agent_orchestrator.traces.detail.actionRerunTooltip', 'Re-run this agent with the same input')
+                        }
+                      >
+                        <span className="inline-flex" tabIndex={run.source === 'draft' ? 0 : undefined}>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void rerunAgent()}
+                            disabled={rerunning || run.source === 'draft'}
+                          >
+                            <RotateCcw className="size-4" />
+                            {t('agent_orchestrator.traces.detail.actionRerun')}
+                          </Button>
+                        </span>
                       </SimpleTooltip>
                       {reviewEligible && !detail.review && canManageGuardrails ? (
                         <SimpleTooltip
@@ -948,12 +1018,24 @@ export default function AgentRunTracePage({ params }: { params?: { id?: string }
                   </div>
                 </section>
 
+                <RunHierarchySection
+                  currentRunId={run.id}
+                  childRuns={detail.childRuns}
+                  workflowRuns={detail.workflowRuns}
+                  workflowInstanceId={run.workflowInstanceId}
+                  agentLabels={agentLabels}
+                />
+
                 <TraceExplorer
+                  key={run.id}
                   run={run}
                   agentLabel={agentLabel}
                   spans={detail.spans}
                   toolCalls={detail.toolCalls}
                   canViewContent={canViewContent}
+                  parentRun={detail.parentRun}
+                  childRuns={detail.childRuns}
+                  agentLabels={agentLabels}
                 />
 
                 <LlmStepMetadataCard runId={run.id} spans={detail.spans} currency={run.currency} />

@@ -83,6 +83,9 @@ export const updateAutoApprovalPolicyCommand: CommandHandler<
 > = {
   id: UPDATE_AUTO_APPROVAL_POLICY_COMMAND_ID,
   isUndoable: true,
+  replayAuthorization: {
+    features: ['agent_orchestrator.agents.manage'],
+  },
   async prepare(rawInput, ctx) {
     const input = updateAutoApprovalPolicySchema.parse(rawInput)
     const record = await readTenantConfigRow(ctx.container, {

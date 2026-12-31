@@ -22,6 +22,8 @@ import {
 import { describeEnterpriseStorageDriverContract } from '@open-mercato/enterprise-storage-kit/conformance'
 import packageJson from '../../package.json'
 import azureBlobStorageDriver, {
+  AZURE_BLOB_ALLOWED_CONTAINERS_ENV,
+  AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS,
   AZURE_BLOB_ALLOWED_CREDENTIAL_PREFIXES_ENV,
   AZURE_BLOB_DRIVER_KEY,
   AZURE_BLOB_PROVIDER_ID,
@@ -335,6 +337,10 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
         'pathPrefix',
         'credentialsEnvPrefix',
       ])
+      expect(
+        validated.driver.configFields.find((f) => f.key === 'container')
+          ?.superAdminOrAllowlistedOnly,
+      ).toBe(true)
       expect(
         validated.driver.configFields.find((f) => f.key === 'credentialsEnvPrefix')
           ?.superAdminOrAllowlistedOnly,
@@ -1124,6 +1130,166 @@ describe('@open-mercato/enterprise-storage-azure-blob', () => {
         expect(missingErr.code).toBe('invalid_config')
         expect(missingErr.missing).toEqual(['MISSING_AZ_CONNECTION_STRING', 'MISSING_AZ_ACCOUNT_NAME'])
       }
+    })
+
+    it('restricts tenant-chosen container overrides when using operator credentials', async () => {
+      const enterpriseEnv = createBaseEnv()
+
+      // Non-superadmin or undefined isSuperAdmin cannot override container to another container
+      for (const superAdminFlag of [false, undefined] as const) {
+        expect(
+          () =>
+            new AzureBlobStorageDriver({
+              settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+              config: { container: 'operator-backup-container' },
+              env: enterpriseEnv,
+              ...(superAdminFlag !== undefined ? { isSuperAdmin: superAdminFlag } : {}),
+            }),
+        ).toThrow(expect.objectContaining({ code: 'permission_denied' }))
+      }
+
+      // Same container as operator default is allowed
+      const sameContainerDriver = new AzureBlobStorageDriver({
+        settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+        config: { container: 'attachments' },
+        env: enterpriseEnv,
+        isSuperAdmin: false,
+      })
+      expect(sameContainerDriver.getContainer()).toBe('attachments')
+
+      // Allowlisted container via OM_STORAGE_AZURE_ALLOWED_CONTAINERS is allowed
+      const allowlistedDriver = new AzureBlobStorageDriver({
+        settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+        config: { container: 'tenant-approved-container' },
+        env: { ...enterpriseEnv, [AZURE_BLOB_ALLOWED_CONTAINERS_ENV]: 'tenant-approved-container' },
+        isSuperAdmin: false,
+      })
+      expect(allowlistedDriver.getContainer()).toBe('tenant-approved-container')
+
+      // Allowlisted container via OM_STORAGE_AZURE_BLOB_ALLOWED_CONTAINERS alias is allowed
+      const aliasAllowlistedDriver = new AzureBlobStorageDriver({
+        settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+        config: { container: 'tenant-alias-container' },
+        env: { ...enterpriseEnv, [AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS]: 'tenant-alias-container' },
+        isSuperAdmin: false,
+      })
+      expect(aliasAllowlistedDriver.getContainer()).toBe('tenant-alias-container')
+
+      // Allowlisted container via settings.allowedContainers is allowed
+      const settingsAllowlistedDriver = new AzureBlobStorageDriver({
+        settings: {
+          container: 'attachments',
+          accountName: 'testacct',
+          accountKey: TEST_ACCOUNT_KEY,
+          allowedContainers: ['settings-approved-container'],
+        },
+        config: { container: 'settings-approved-container' },
+        env: enterpriseEnv,
+        isSuperAdmin: false,
+      })
+      expect(settingsAllowlistedDriver.getContainer()).toBe('settings-approved-container')
+
+      // Invalid container in OM_STORAGE_AZURE_ALLOWED_CONTAINERS or alias fails closed with invalid_settings
+      expect(
+        () =>
+          new AzureBlobStorageDriver({
+            settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+            config: { container: 'tenant-approved-container' },
+            env: { ...enterpriseEnv, [AZURE_BLOB_ALLOWED_CONTAINERS_ENV]: '$web' },
+            isSuperAdmin: false,
+          }),
+      ).toThrow(expect.objectContaining({ code: 'invalid_settings' }))
+
+      expect(
+        () =>
+          new AzureBlobStorageDriver({
+            settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+            config: { container: 'tenant-approved-container' },
+            env: { ...enterpriseEnv, [AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS]: '$web' },
+            isSuperAdmin: false,
+          }),
+      ).toThrow(
+        expect.objectContaining({
+          code: 'invalid_settings',
+          message: expect.stringContaining(AZURE_BLOB_ALLOWED_CONTAINERS_ENV_ALIAS),
+        }),
+      )
+
+      expect(
+        azureBlobSettingsSchema.safeParse({
+          container: 'attachments',
+          accountName: 'testacct',
+          allowedContainers: 'INVALID_UPPERCASE',
+        }).success,
+      ).toBe(false)
+
+      // Superadmin can choose a custom container
+      const superDriver = new AzureBlobStorageDriver({
+        settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+        config: { container: 'superadmin-container' },
+        env: enterpriseEnv,
+        isSuperAdmin: true,
+      })
+      expect(superDriver.getContainer()).toBe('superadmin-container')
+
+      // Definition create() does not elevate trustedCredentialsEnvPrefix to isSuperAdmin
+      expect(() =>
+        azureBlobStorageDriver.create(
+          {
+            settings: { container: 'attachments', accountName: 'testacct', accountKey: TEST_ACCOUNT_KEY },
+            config: { container: 'operator-backup-container' },
+            rawConfig: { container: 'operator-backup-container' },
+          },
+          {
+            logger: SILENT_LOGGER,
+            env: enterpriseEnv,
+            trustedCredentialsEnvPrefix: true,
+          } as Parameters<typeof azureBlobStorageDriver.create>[1],
+        ),
+      ).toThrow(expect.objectContaining({ code: 'permission_denied' }))
+
+      // Storage host resolution enforces the same restriction (including with trustedPartitionConfig: true)
+      registerStorageProviderManifest([
+        defineStorageProviderRegistration({
+          packageMetadata: packageJson,
+          load: async () => azureBlobStorageDriver,
+          settings: (env = process.env) => readAzureBlobSettingsFromEnv(env),
+        }),
+      ])
+
+      await expect(
+        resolveStorageProvider(AZURE_BLOB_DRIVER_KEY, {
+          env: enterpriseEnv,
+          config: { container: 'operator-backup-container' },
+          isSuperAdmin: false,
+          scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+
+      await expect(
+        resolveStorageProvider(AZURE_BLOB_DRIVER_KEY, {
+          env: enterpriseEnv,
+          config: { container: 'operator-backup-container' },
+          trustedPartitionConfig: true,
+          scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+        }),
+      ).rejects.toMatchObject({ code: 'permission_denied' })
+
+      const resolvedAllow = await resolveStorageProvider(AZURE_BLOB_DRIVER_KEY, {
+        env: { ...enterpriseEnv, [AZURE_BLOB_ALLOWED_CONTAINERS_ENV]: 'tenant-approved-container' },
+        config: { container: 'tenant-approved-container' },
+        isSuperAdmin: false,
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+      })
+      expect((resolvedAllow as AzureBlobStorageDriver).getContainer()).toBe('tenant-approved-container')
+
+      const resolvedSuper = await resolveStorageProvider(AZURE_BLOB_DRIVER_KEY, {
+        env: enterpriseEnv,
+        config: { container: 'superadmin-container' },
+        isSuperAdmin: true,
+        scope: { organizationId: TEST_ORG_ID, tenantId: TEST_TENANT_ID },
+      })
+      expect((resolvedSuper as AzureBlobStorageDriver).getContainer()).toBe('superadmin-container')
     })
 
     it('filters foreign-tenant blobs out of listObjects and supports pagination & StorageProviderService integration', async () => {

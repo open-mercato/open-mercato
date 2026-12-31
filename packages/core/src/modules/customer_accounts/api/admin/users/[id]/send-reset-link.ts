@@ -4,11 +4,10 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { CustomerTokenService } from '@open-mercato/core/modules/customer_accounts/services/customerTokenService'
 import { emitCustomerAccountsEvent } from '@open-mercato/core/modules/customer_accounts/events'
-import { findAdminScopedCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminOrganizationScope'
+import { resolveAuthorizedAdminCustomerUser } from '@open-mercato/core/modules/customer_accounts/lib/adminUserRequestScope'
 import { resolveCustomerPortalRoot } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
 
 export const metadata = {}
@@ -20,21 +19,14 @@ export async function POST(req: Request, { params }: { params: { id: string } })
   }
 
   const container = await createRequestContainer()
-  const rbacService = container.resolve('rbacService') as RbacService
-  const hasAccess = await rbacService.userHasAllFeatures(auth.sub, ['customer_accounts.manage'], { tenantId: auth.tenantId, organizationId: auth.orgId })
-  if (!hasAccess) {
-    return NextResponse.json({ ok: false, error: 'Insufficient permissions' }, { status: 403 })
-  }
-
   const em = container.resolve('em') as EntityManager
-  const lookup = await findAdminScopedCustomerUser({
+  const lookup = await resolveAuthorizedAdminCustomerUser({
     container,
     auth,
     request: req,
     em,
     userId: params.id,
     requiredFeatures: ['customer_accounts.manage'],
-    mutation: true,
   })
   if (!lookup.ok) return lookup.response
   const user = lookup.user
@@ -61,7 +53,7 @@ export async function POST(req: Request, { params }: { params: { id: string } })
 }
 
 const successSchema = z.object({ ok: z.literal(true), resetLink: z.string(), resolvedResetLink: z.string().optional() })
-const errorSchema = z.object({ ok: z.literal(false), error: z.string() })
+const errorSchema = z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() })
 
 const methodDoc: OpenApiMethodDoc = {
   summary: 'Send password reset link for customer user (admin)',
@@ -72,6 +64,7 @@ const methodDoc: OpenApiMethodDoc = {
     { status: 401, description: 'Not authenticated', schema: errorSchema },
     { status: 403, description: 'Insufficient permissions', schema: errorSchema },
     { status: 404, description: 'User not found', schema: errorSchema },
+    { status: 422, description: 'Selected organization is no longer available', schema: errorSchema },
   ],
 }
 

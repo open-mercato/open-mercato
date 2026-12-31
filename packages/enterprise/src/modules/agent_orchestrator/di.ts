@@ -6,6 +6,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import type { CacheStrategy } from '@open-mercato/cache'
 import type { AppContainer } from '@open-mercato/shared/lib/di/container'
 import {
+  createAgentDefinitionsPrivacyHandler,
   createAgentDelegationsPrivacyHandler,
   createAgentOrchestratorPrivacyHandler,
   type WorkflowTerminalDeleter,
@@ -18,6 +19,7 @@ import {
   AgentSpan,
   AgentToolCall,
   AgentCorrection,
+  AgentDefinition,
   AgentEvalCase,
   AgentEvalAssertion,
   AgentEvalCaseRun,
@@ -85,10 +87,12 @@ import {
 import { createOtelExportHealthDestinationResolver } from './lib/trace/otel/exportDestination'
 import type { DispositionService } from './lib/disposition/dispositionService'
 import { registerWorkInboxSources } from '@open-mercato/core/modules/workflows/lib/work-inbox/provider'
+import { registerActionLogRedactor } from '@open-mercato/core/modules/audit_logs/lib/actionLogRedaction'
 import {
   agentDispositionWorkInboxSource,
   AGENT_ORCHESTRATOR_MODULE_ID,
 } from './lib/workInbox/agentDispositionSource'
+import { agentDefinitionActionLogRedactor } from './lib/authoring/agentDefinitionActionLogRedactor'
 
 // Registered at module-DI load time (top-level, like the core `user_task`
 // source) so the queue is present before the first work-inbox request resolves
@@ -108,6 +112,7 @@ registerWorkInboxSources([
 function registerLegacy(container: AppContainer) {
   warnIfAgentInvokeEnforcementDisabled()
   warnIfAgentIntegrityShadowMode()
+  registerActionLogRedactor(container, agentDefinitionActionLogRedactor)
   container.register({
     AgentRun: asValue(AgentRun),
     AgentRunArtifact: asValue(AgentRunArtifact),
@@ -115,6 +120,7 @@ function registerLegacy(container: AppContainer) {
     AgentSpan: asValue(AgentSpan),
     AgentToolCall: asValue(AgentToolCall),
     AgentCorrection: asValue(AgentCorrection),
+    AgentDefinition: asValue(AgentDefinition),
     AgentEvalCase: asValue(AgentEvalCase),
     AgentEvalAssertion: asValue(AgentEvalAssertion),
     AgentEvalSuiteRun: asValue(AgentEvalSuiteRun),
@@ -262,6 +268,9 @@ function registerLegacy(container: AppContainer) {
     ),
     agentDelegationsPrivacyHandler: asScopedService((scope) =>
       createAgentDelegationsPrivacyHandler(scope.resolve<EntityManager>('em')),
+    ),
+    agentDefinitionsPrivacyHandler: asScopedService((scope) =>
+      createAgentDefinitionsPrivacyHandler(scope.resolve<EntityManager>('em')),
     ),
     [AGENT_ARTIFACT_DATA_EXIT_SERVICE_DI_KEY]: asScopedService((scope) =>
       createAgentArtifactDataExitService(scope),

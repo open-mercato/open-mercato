@@ -150,7 +150,7 @@ maybe('agent_orchestrator write races on PostgreSQL', () => {
         ...scope,
         runId: randomUUID(),
         agentId: 'deals.health_check',
-        source: 'agent',
+        source: 'runtime',
         disposition: 'pending',
         confidence: 0.7,
         payload: OPTION_PAYLOAD,

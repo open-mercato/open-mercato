@@ -12,6 +12,7 @@ import type { CacheService } from '@open-mercato/cache'
 import { matchEventPattern } from '@open-mercato/shared/lib/events/patterns'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { testLinearRegex } from '@open-mercato/shared/lib/regex/linear'
+import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
 import {
   WorkflowEventTrigger,
   WorkflowDefinition,
@@ -745,6 +746,13 @@ export function resetTriggerDebounceState(): void {
   getTriggerDebounceState().clear()
 }
 
+const TRIGGER_CONCURRENCY_LOCK_NAMESPACE = 'workflows_event_trigger_concurrency'
+const TRIGGER_CONCURRENCY_LOCK_MAX_HOLDERS = 4
+
+function buildConcurrencyLockKey(trigger: UnifiedTrigger): string {
+  return `${TRIGGER_CONCURRENCY_LOCK_NAMESPACE}:${trigger.tenantId}:${trigger.organizationId}:${trigger.workflowDefinitionId}`
+}
+
 /**
  * Check if max concurrent instances limit is reached.
  */
@@ -754,13 +762,9 @@ async function checkConcurrencyLimit(
 ): Promise<boolean> {
   const maxInstances = trigger.config?.maxConcurrentInstances
 
-  if (!maxInstances) return true // No limit
+  if (!maxInstances || maxInstances <= 0) return true // No limit
 
-  // Serialize count + start even for code-only definitions without a row.
-  await (em as PostgreSqlEntityManager).execute(
-    'select pg_advisory_xact_lock(hashtextextended(?, 0))',
-    [['workflows.trigger', trigger.tenantId, trigger.organizationId, trigger.workflowDefinitionId].join(':')],
-  )
+  // Count active instances for this trigger's workflow definition
   const runningCount = await em.count(WorkflowInstance, {
     definitionId: trigger.workflowDefinitionId,
     status: { $in: [...ACTIVE_WORKFLOW_INSTANCE_STATUSES] },
@@ -835,8 +839,7 @@ export async function processEventTriggers(
         },
       }
 
-      // Start workflow
-      const start = (tx: EntityManager) => startWorkflow(tx, {
+      const startOptions = {
         workflowId: trigger.workflowId,
         version: trigger.workflowVersion,
         initialContext,
@@ -854,12 +857,35 @@ export async function processEventTriggers(
         },
         tenantId: context.tenantId,
         organizationId: context.organizationId,
-      }, container)
+      }
 
-      const instance = trigger.config?.maxConcurrentInstances
-        ? await em.transactional(async tx => await checkConcurrencyLimit(tx, trigger) ? start(tx) : null)
-        : await start(em)
+      // Start workflow. When maxConcurrentInstances is configured, serialize the
+      // active-run count and start insert under a transaction-level advisory lock
+      // per workflow definition and organization so concurrent events cannot
+      // observe a stale count and exceed the limit.
+      const hasConcurrencyLimit =
+        typeof trigger.config?.maxConcurrentInstances === 'number' &&
+        trigger.config.maxConcurrentInstances > 0
+
+      const instance = hasConcurrencyLimit
+        ? await withAdvisoryXactLock(
+            em as unknown as PostgreSqlEntityManager,
+            buildConcurrencyLockKey(trigger),
+            async (txEm) => {
+              const canStart = await checkConcurrencyLimit(txEm, trigger)
+              if (!canStart) return null
+              return startWorkflow(
+                txEm,
+                { ...startOptions, deferLifecycleEventsUntilCommit: true },
+                container,
+              )
+            },
+            { maxConcurrentHolders: TRIGGER_CONCURRENCY_LOCK_MAX_HOLDERS },
+          )
+        : await startWorkflow(em, startOptions, container)
+
       if (!instance) {
+        logger.debug('Skipping trigger: max concurrent instances reached', { triggerId: trigger.id, triggerName: trigger.name })
         releaseTriggerDebounceWindow(trigger, context.payload)
         result.skipped++
         continue
