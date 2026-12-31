@@ -5,7 +5,7 @@ import type { AwilixContainer } from 'awilix'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import type { AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
+import { resolveAgentEffectiveTools, type AgentRegistryEntry } from '../../../lib/sdk/defineAgent'
 import { getStaticAgent, resolveAgentRegistry } from '../../../lib/sdk/agentRegistry'
 import { resolveAgentDefinitionSource } from '../../../lib/sdk/agentDefinitionSource'
 import { getSkillEntry, ensureSkillsLoaded } from '../../../lib/sdk/defineSkill'
@@ -71,6 +71,8 @@ const agentDetailSchema = z.object({
   instructionsRedacted: z.boolean().optional(),
   sampleInput: z.unknown().optional(),
   tools: z.array(z.string()),
+  /** Every tool a run may call: own, skill, delegation and file-skill tools. */
+  effectiveTools: z.array(z.string()),
   skills: z.array(z.string()),
   acceptedMediaTypes: z.array(z.enum(['image', 'pdf', 'file'])),
   skillDetails: z.array(skillDetailSchema),
@@ -214,6 +216,7 @@ export async function GET(req: Request, ctx: RouteContext) {
     ...(redactSensitive ? { instructionsRedacted: true } : {}),
     ...(source === 'ui' && hasAuthor && entry.sampleInput !== undefined ? { sampleInput: entry.sampleInput } : {}),
     tools: entry.tools,
+    effectiveTools: resolveAgentEffectiveTools(entry),
     skills: entry.skills,
     acceptedMediaTypes: entry.acceptedMediaTypes ? [...entry.acceptedMediaTypes] : [],
     skillDetails,

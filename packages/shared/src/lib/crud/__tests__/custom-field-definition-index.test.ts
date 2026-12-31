@@ -1,9 +1,12 @@
 import {
   buildCustomFieldDefinitionIndexFromRows,
   canReuseCustomFieldDefinitions,
+  isCustomFieldDefinitionInOrganizationScope,
   resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldQueryOrganizationScope,
   resolveCustomFieldSearchMetaFromDefinitions,
   selectDefinitionForRecord,
+  stripInvisibleCustomFieldKeysFromRecords,
   type CustomFieldDefinitionRow,
   type CustomFieldDefinitionSummary,
 } from '../custom-field-definition-index'
@@ -264,5 +267,36 @@ describe('resolveCustomFieldSearchMetaFromDefinitions', () => {
       encryptedKeys: new Set(['tier']),
       multilineKeys: new Set(['tier']),
     })
+  })
+})
+
+describe('organization-scoped custom field visibility', () => {
+  it('treats shared definitions as visible and org-owned definitions as visible only in candidate orgs', () => {
+    expect(isCustomFieldDefinitionInOrganizationScope(null, ['org-a'])).toBe(true)
+    expect(isCustomFieldDefinitionInOrganizationScope('org-a', ['org-a'])).toBe(true)
+    expect(isCustomFieldDefinitionInOrganizationScope('org-b', ['org-a'])).toBe(false)
+    expect(isCustomFieldDefinitionInOrganizationScope('org-b', [])).toBe(false)
+    expect(isCustomFieldDefinitionInOrganizationScope('org-b', null)).toBe(true)
+    expect(resolveCustomFieldQueryOrganizationScope(undefined, undefined)).toBeNull()
+    expect(resolveCustomFieldQueryOrganizationScope(undefined, 'org-a')).toEqual(['org-a'])
+    expect(resolveCustomFieldQueryOrganizationScope(['org-a'], null)).toEqual(['org-a'])
+    expect(resolveCustomFieldQueryOrganizationScope([], null)).toEqual([])
+    expect(resolveCustomFieldQueryOrganizationScope([], 'org-a')).toEqual([])
+    expect(resolveCustomFieldQueryOrganizationScope([null, ''], null)).toEqual([])
+  })
+
+  it('drops cf_* keys a record organization cannot see', () => {
+    const index = buildCustomFieldDefinitionIndexFromRows([
+      row({ key: 'shared', entityId: 'demo:entity', tenantId: 't1', organizationId: null }),
+      row({ key: 'local', entityId: 'demo:entity', tenantId: 't1', organizationId: 'org-a' }),
+      row({ key: 'foreign', entityId: 'demo:entity', tenantId: 't1', organizationId: 'org-b' }),
+    ], { organizationIds: ['org-a', 'org-b'] })
+    const records = [
+      { id: '1', organization_id: 'org-a', cf_shared: 's', cf_local: null, cf_foreign: null },
+      { id: '2', organization_id: 'org-b', cf_shared: 's', cf_local: null, cf_foreign: null },
+    ]
+    stripInvisibleCustomFieldKeysFromRecords(records, index, null, 't1')
+    expect(records[0]).toEqual({ id: '1', organization_id: 'org-a', cf_shared: 's', cf_local: null })
+    expect(records[1]).toEqual({ id: '2', organization_id: 'org-b', cf_shared: 's', cf_foreign: null })
   })
 })

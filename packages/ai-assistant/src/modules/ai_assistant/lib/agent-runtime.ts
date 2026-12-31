@@ -1842,7 +1842,7 @@ export async function composeSystemPromptWithMeta(
   tenantId: string | null,
   organizationId: string | null,
   userId?: string | null,
-  options?: { skipPromptOverride?: boolean },
+  options?: { skipPromptOverride?: boolean; conversationId?: string | null },
 ): Promise<ComposedSystemPromptWithMeta> {
   const resolvedBase = options?.skipPromptOverride
     ? { prompt: agent.systemPrompt, override: null }
@@ -1878,6 +1878,7 @@ export async function composeSystemPromptWithMeta(
     tenantId,
     organizationId,
     userId: userId ?? null,
+    ...(options?.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
   }
   try {
     const hydrated = await resolve(hydrationInput)
@@ -2573,6 +2574,7 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
     input.authContext.tenantId,
     input.authContext.organizationId,
     input.authContext.userId,
+    { conversationId: effectiveSessionId },
   )
   // Untrusted attachment extracts are injected into delimited user message parts
   // (never into the privileged system prompt) to prevent prompt injection (`AI-11`).
@@ -2633,7 +2635,10 @@ export async function runAiAgentText(input: RunAiAgentTextInput): Promise<Respon
   await reportPromptResolved(observe, agent.id, runPromptContext)
   const effectiveCallSettings = mergeCallSettings(agent.modelSettings, input.callSettings)
   const hasCallSettings = Object.keys(effectiveCallSettings).length > 0
-  const sdkCallSettings = toSdkCallSettings(effectiveCallSettings, resolvedModel.providerOptions)
+  const sdkCallSettings = toSdkCallSettings(effectiveCallSettings, resolvedModel.providerOptions, {
+    providerId: resolvedModel.providerId,
+    modelId: resolvedModel.modelId,
+  })
   const { providerOptions: modelProviderOptions, ...sdkCallSettingsWithoutProviderOptions } = sdkCallSettings
   const modelCallHooks = createModelCallObserverHooks(observe, {
     agentId: agent.id,
@@ -3432,6 +3437,10 @@ export async function runAiAgentObject<TSchema = unknown>(
   const { providerOptions: objectProviderOptions, ...objectCallSettings } = toSdkCallSettings(
     effectiveCallSettings,
     resolvedObjectModel.providerOptions,
+    {
+      providerId: resolvedObjectModel.providerId,
+      modelId: resolvedObjectModel.modelId,
+    },
   )
   const sdkCallSettings = {
     ...objectCallSettings,

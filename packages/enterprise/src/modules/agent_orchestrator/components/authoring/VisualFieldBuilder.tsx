@@ -83,8 +83,9 @@ export function VisualFieldBuilder({
           className="space-y-2 rounded-lg border border-border bg-card p-3"
           data-testid={`visual-field-row-${field.name}`}
         >
-          <div className="grid gap-2 sm:grid-cols-[minmax(0,1.2fr)_130px_auto_auto_auto] sm:items-center">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
+              className="min-w-36 flex-1"
               value={field.name}
               disabled={disabled}
               onChange={(e) => updateRow(field.id, { name: e.target.value })}
@@ -96,7 +97,7 @@ export function VisualFieldBuilder({
               disabled={disabled}
               onValueChange={(value) => updateRow(field.id, { type: value as VisualFieldType })}
             >
-              <SelectTrigger aria-label={t('agent_orchestrator.authoring.outcome.fieldType', 'Field type')}>
+              <SelectTrigger className="w-32" aria-label={t('agent_orchestrator.authoring.outcome.fieldType', 'Field type')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

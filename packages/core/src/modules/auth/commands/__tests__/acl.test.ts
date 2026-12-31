@@ -770,12 +770,19 @@ describe('auth ACL audit commands', () => {
       })
     })
 
-    it('allows a restricted admin to edit a deny-all user override (organizations: []) while refusing the same empty list on a role ACL', async () => {
+    it('allows a restricted admin to edit a deny-all user override or role ACL (organizations: []) while refusing an unrestricted role ACL', async () => {
       const existingDenyAll: AclRow = {
         id: 'acl-deny-all',
         isSuperAdmin: false,
         featuresJson: ['audit_logs.view_self'],
         organizationsJson: [],
+        tenantId,
+      }
+      const existingUnrestricted: AclRow = {
+        id: 'acl-unrestricted',
+        isSuperAdmin: false,
+        featuresJson: ['audit_logs.view_self'],
+        organizationsJson: null,
         tenantId,
       }
       const restrictedActor = {
@@ -794,12 +801,22 @@ describe('auth ACL audit commands', () => {
         tenantId,
       })
 
-      const roleHarness = makeHarness(existingDenyAll, restrictedActor)
+      const denyAllRoleHarness = makeHarness(existingDenyAll, restrictedActor)
       await expect(roleHandler().execute({
         ...roleInput,
         features: ['audit_logs.view_self'],
         organizations: [],
-      }, roleHarness.ctx)).rejects.toMatchObject({ status: 403 })
+      }, denyAllRoleHarness.ctx)).resolves.toMatchObject({
+        resourceId: roleId,
+        tenantId,
+      })
+
+      const unrestrictedRoleHarness = makeHarness(existingUnrestricted, restrictedActor)
+      await expect(roleHandler().execute({
+        ...roleInput,
+        features: ['audit_logs.view_self'],
+        organizations: ['org-1'],
+      }, unrestrictedRoleHarness.ctx)).rejects.toMatchObject({ status: 403 })
     })
   })
 

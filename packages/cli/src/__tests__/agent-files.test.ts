@@ -250,4 +250,91 @@ describe('agent-files generator (Phase 4 sub-agents)', () => {
     const badExt = createAgentFilesExtension()
     expect(() => badExt.scanModule(makeCtx(badRepo, 'agent_examples'))).toThrow(/acceptedMediaTypes/i)
   })
+
+  it('emits validated modelSettings from AGENT.md frontmatter and rejects providerOptions or invalid values', () => {
+    const repo = makeRepo()
+    created.push(repo.root)
+    writeAgent(path.join(repo.appBase, 'agents', 'with_model_settings'), {
+      claude: [
+        '---',
+        'id: deals.tuned',
+        'label: Tuned deal check',
+        'description: Uses explicit modelSettings.',
+        'modelSettings:',
+        '  temperature: 0.2',
+        '  maxOutputTokens: 4096',
+        '  reasoningEffort: medium',
+        '  stopSequences: ["Ticket #123", "END, NOW", "DONE"] # trailing YAML comment',
+        '---',
+        'Assess deal.',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+
+    const extension = createAgentFilesExtension()
+    extension.scanModule(makeCtx(repo, 'agent_examples'))
+    extension.generateOutput()
+
+    const manifest = fs.readFileSync(repo.manifestPath, 'utf8')
+    expect(manifest).toContain(
+      'modelSettings: {"temperature":0.2,"maxOutputTokens":4096,"stopSequences":["Ticket #123","END, NOW","DONE"],"reasoningEffort":"medium"}',
+    )
+
+    const singleQuotedRepo = makeRepo()
+    created.push(singleQuotedRepo.root)
+    writeAgent(path.join(singleQuotedRepo.appBase, 'agents', 'single_quoted_hash'), {
+      claude: [
+        '---',
+        'id: deals.hash_single',
+        'label: Single quoted hash',
+        'description: Uses single-quoted stop sequence with # and trailing comment.',
+        'modelSettings:',
+        "  stopSequences: ['Ticket #123', 'Ref #456'] # trailing YAML comment",
+        '---',
+        'Assess deal.',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const singleQuotedExt = createAgentFilesExtension()
+    singleQuotedExt.scanModule(makeCtx(singleQuotedRepo, 'agent_examples'))
+    singleQuotedExt.generateOutput()
+    expect(fs.readFileSync(singleQuotedRepo.manifestPath, 'utf8')).toContain(
+      'modelSettings: {"stopSequences":["Ticket #123","Ref #456"]}',
+    )
+
+    const badRepo = makeRepo()
+    created.push(badRepo.root)
+    writeAgent(path.join(badRepo.appBase, 'agents', 'bad_settings'), {
+      claude: [
+        '---',
+        'id: deals.bad_settings',
+        'label: Bad settings',
+        'description: Uses forbidden providerOptions.',
+        'modelSettings: {"providerOptions": {"openai": {"user": "x"}}}',
+        '---',
+        'body',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const badExt = createAgentFilesExtension()
+    expect(() => badExt.scanModule(makeCtx(badRepo, 'agent_examples'))).toThrow(/invalid modelSettings/i)
+
+    const emptyStopRepo = makeRepo()
+    created.push(emptyStopRepo.root)
+    writeAgent(path.join(emptyStopRepo.appBase, 'agents', 'empty_stop'), {
+      claude: [
+        '---',
+        'id: deals.empty_stop',
+        'label: Empty stop sequence',
+        'description: Uses empty stop sequence.',
+        'modelSettings:',
+        '  stopSequences: ["END", ""]',
+        '---',
+        'body',
+      ].join('\n'),
+      outcome: SUB_OUTCOME,
+    })
+    const emptyStopExt = createAgentFilesExtension()
+    expect(() => emptyStopExt.scanModule(makeCtx(emptyStopRepo, 'agent_examples'))).toThrow(/invalid modelSettings/i)
+  })
 })

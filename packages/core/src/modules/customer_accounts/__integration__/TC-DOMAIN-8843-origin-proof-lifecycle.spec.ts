@@ -428,7 +428,7 @@ test.describe('TC-DOMAIN-8843: domain origin-proof lifecycle through UI and guar
       )
       createdMappingIds.push(idB)
 
-      // 2. Same-tenant org boundary: orgA1-only actor sees only A1 and is denied (403) on A2.
+      // 2. Same-tenant org boundary: orgA1-only actor sees only A1 and is denied on A2 (403; DELETE hides existence with 404).
       const listA1 = await apiRequest(request, 'GET', MAPPINGS_PATH, { token: tokenA1 })
       expect(listA1.status()).toBe(200)
       const listA1Body = await readJsonSafe<{ domainMappings: DomainMappingResponseRow[] }>(listA1)
@@ -441,7 +441,7 @@ test.describe('TC-DOMAIN-8843: domain origin-proof lifecycle through UI and guar
       })).status()).toBe(403)
       expect((await apiRequest(request, 'POST', `${MAPPINGS_PATH}/${idA2}/verify`, { token: tokenA1 })).status()).toBe(403)
       expect((await apiRequest(request, 'POST', `${MAPPINGS_PATH}/${idA2}/health-check`, { token: tokenA1 })).status()).toBe(403)
-      expect((await apiRequest(request, 'DELETE', `${MAPPINGS_PATH}?id=${idA2}`, { token: tokenA1 })).status()).toBe(403)
+      expect((await apiRequest(request, 'DELETE', `${MAPPINGS_PATH}?id=${idA2}`, { token: tokenA1 })).status()).toBe(404)
 
       // 3. Missing-feature refusal on all guarded APIs + settings UI route.
       expect((await apiRequest(request, 'GET', MAPPINGS_PATH, { token: tokenNoFeature })).status()).toBe(403)

@@ -4,9 +4,16 @@ import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { CrudEventsConfig, CrudIndexerConfig } from '@open-mercato/shared/lib/crud/types'
 import { E } from '#generated/entities.ids.generated'
 import { UserDevice } from '../data/entities'
-import type { CommandReplayAuthorizationArgs } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandReplayScope,
+  CommandRuntimeContext,
+  CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { forbidden } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
@@ -155,29 +162,173 @@ const deviceReplaySchemas = {
   deactivate: deactivateDeviceCommandSchema,
 }
 
-export async function authorizeDeviceReplay(
+function normalizeNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function extractStoredDeviceRedoInput(logEntry: CommandUndoLogEntry): unknown {
+  const payload = logEntry.commandPayload
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const record = payload as Record<string, unknown>
+  if ('__redoInput' in record && record.__redoInput && typeof record.__redoInput === 'object') {
+    return record.__redoInput
+  }
+  return null
+}
+
+async function hasDevicesAdminFeature(
+  rbacService: Partial<RbacService>,
+  em: EntityManager,
+  userId: string,
+  scope: { tenantId: string; organizationId: string | null },
+): Promise<boolean> {
+  if (scope.organizationId === null) {
+    if (typeof rbacService.resolveFeatureOrganizationAccessWithEntityManager === 'function') {
+      const access = await rbacService.resolveFeatureOrganizationAccessWithEntityManager(
+        em,
+        userId,
+        ['devices.admin'],
+        { tenantId: scope.tenantId },
+      )
+      return access?.unrestricted === true
+    }
+    return false
+  }
+  if (typeof rbacService.userHasAllFeaturesWithEntityManager === 'function') {
+    return rbacService.userHasAllFeaturesWithEntityManager(em, userId, ['devices.admin'], scope)
+  }
+  return false
+}
+
+function resolveAuthoritativeDeviceOrganizationId(params: {
+  commandKind: DeviceReplayCommandKind
+  device: UserDevice | null
+  replayInput: { organizationId?: string | null } | null
+  snapshots: DeviceUndoPayload | null
+}): string | null {
+  const { commandKind, device, replayInput, snapshots } = params
+  if (device) {
+    return normalizeNonEmptyString(device.organizationId)
+  }
+  if (replayInput && 'organizationId' in replayInput && replayInput.organizationId !== undefined) {
+    return normalizeNonEmptyString(replayInput.organizationId)
+  }
+  const primarySnapshot = commandKind === 'register' ? snapshots?.after : snapshots?.before
+  if (primarySnapshot && 'organizationId' in primarySnapshot && primarySnapshot.organizationId !== undefined) {
+    return normalizeNonEmptyString(primarySnapshot.organizationId)
+  }
+  const secondarySnapshot = commandKind === 'register' ? snapshots?.before : snapshots?.after
+  if (secondarySnapshot && 'organizationId' in secondarySnapshot && secondarySnapshot.organizationId !== undefined) {
+    return normalizeNonEmptyString(secondarySnapshot.organizationId)
+  }
+  return null
+}
+
+export async function resolveDeviceReplayScope(
   commandKind: DeviceReplayCommandKind,
-  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
-): Promise<void> {
-  const auth = ctx.auth
-  if (!auth?.tenantId || !auth.sub || auth.isApiKey) {
-    const { translate } = await resolveTranslations()
-    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
-  }
-  if (logEntry.tenantId) ensureTenantScope(ctx, logEntry.tenantId)
-  const replayInput = operation === 'redo' ? deviceReplaySchemas[commandKind].parse(input) : null
-  if (replayInput) {
-    ensureTenantScope(ctx, replayInput.tenantId)
-    if (replayInput.organizationId) ensureOrganizationScope(ctx, replayInput.organizationId)
-  }
+  params: {
+    operation: CommandReplayOperation
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em: unknown
+  },
+): Promise<CommandReplayScope> {
+  const { operation, ctx, logEntry } = params
   const snapshots = extractUndoPayload<DeviceUndoPayload>(logEntry)
+  let replayInput: ReturnType<(typeof deviceReplaySchemas)[DeviceReplayCommandKind]['parse']> | null = null
+  if (operation === 'redo') {
+    const candidate = extractStoredDeviceRedoInput(logEntry)
+    if (candidate !== null && candidate !== undefined) {
+      const parsed = deviceReplaySchemas[commandKind].safeParse(candidate)
+      if (parsed.success) replayInput = parsed.data
+    }
+  }
+
   const undoResourceId = commandKind === 'register' ? snapshots?.after?.id : snapshots?.before?.id
   const resourceId = replayInput && 'id' in replayInput
     ? replayInput.id
     : operation === 'undo'
       ? undoResourceId ?? logEntry.resourceId
       : logEntry.resourceId
-  const em = ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager)
+
+  const authTenantId = normalizeNonEmptyString(ctx.auth?.tenantId)
+  const fallbackTenantId = normalizeNonEmptyString(replayInput?.tenantId)
+    ?? normalizeNonEmptyString(snapshots?.after?.tenantId)
+    ?? normalizeNonEmptyString(snapshots?.before?.tenantId)
+    ?? normalizeNonEmptyString(logEntry.tenantId)
+    ?? authTenantId
+
+  const em = (params.em && typeof (params.em as Partial<EntityManager>).findOne === 'function')
+    ? (params.em as EntityManager)
+    : (ctx.transactionalEm ?? tryResolve<EntityManager>(ctx.container, 'em') ?? null)
+
+  let device: UserDevice | null = null
+  if (resourceId && authTenantId && em) {
+    device = await findOneWithDecryption(
+      em,
+      UserDevice,
+      { id: resourceId, tenantId: authTenantId },
+      { disableIdentityMap: true },
+      { tenantId: authTenantId, organizationId: null },
+    )
+  }
+
+  const tenantId = normalizeNonEmptyString(device?.tenantId) ?? fallbackTenantId
+  const organizationId = resolveAuthoritativeDeviceOrganizationId({
+    commandKind,
+    device,
+    replayInput,
+    snapshots,
+  })
+  return { tenantId, organizationId }
+}
+
+async function verifyDeviceReplayAccess(
+  commandKind: DeviceReplayCommandKind,
+  params: {
+    operation: CommandReplayOperation
+    input: unknown
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em?: unknown
+  },
+): Promise<void> {
+  const { operation, input, ctx, logEntry } = params
+  if (ctx.systemActor === true && !ctx.auth) return
+  const auth = ctx.auth
+  if (!auth?.tenantId || !auth.sub || auth.isApiKey) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+  }
+  if (logEntry.tenantId) ensureTenantScope(ctx, logEntry.tenantId)
+
+  const replayInput = operation === 'redo'
+    ? deviceReplaySchemas[commandKind].parse(input)
+    : null
+  if (replayInput) {
+    ensureTenantScope(ctx, replayInput.tenantId)
+    if (replayInput.organizationId) ensureOrganizationScope(ctx, replayInput.organizationId)
+  }
+
+  const snapshots = extractUndoPayload<DeviceUndoPayload>(logEntry)
+  if (snapshots?.before?.tenantId) ensureTenantScope(ctx, snapshots.before.tenantId)
+  if (snapshots?.after?.tenantId) ensureTenantScope(ctx, snapshots.after.tenantId)
+  if (snapshots?.before?.organizationId) ensureOrganizationScope(ctx, snapshots.before.organizationId)
+  if (snapshots?.after?.organizationId) ensureOrganizationScope(ctx, snapshots.after.organizationId)
+
+  const undoResourceId = commandKind === 'register' ? snapshots?.after?.id : snapshots?.before?.id
+  const resourceId = replayInput && 'id' in replayInput
+    ? replayInput.id
+    : operation === 'undo'
+      ? undoResourceId ?? logEntry.resourceId
+      : logEntry.resourceId
+
+  const em = (params.em && typeof (params.em as Partial<EntityManager>).findOne === 'function')
+    ? (params.em as EntityManager)
+    : (ctx.transactionalEm ?? (ctx.container.resolve('em') as EntityManager))
+
   const device = resourceId
     ? await findOneWithDecryption(
         em,
@@ -187,26 +338,73 @@ export async function authorizeDeviceReplay(
         { tenantId: auth.tenantId, organizationId: null },
       )
     : null
+
   const targetUserIds = new Set<string>()
   if (device) {
     if (device.organizationId) ensureOrganizationScope(ctx, device.organizationId)
-    targetUserIds.add(device.userId)
+    const deviceUserId = normalizeNonEmptyString(device.userId)
+    if (deviceUserId) targetUserIds.add(deviceUserId)
   }
-  if (commandKind === 'register' && replayInput) targetUserIds.add(replayInput.userId)
-  const authorizedOrganizationId =
-    ctx.selectedOrganizationId
-    ?? device?.organizationId
-    ?? replayInput?.organizationId
-    ?? null
-  for (const targetUserId of targetUserIds) {
-    if (targetUserId === auth.sub) continue
+  const beforeUserId = normalizeNonEmptyString(snapshots?.before?.userId)
+  if (beforeUserId) targetUserIds.add(beforeUserId)
+  const afterUserId = normalizeNonEmptyString(snapshots?.after?.userId)
+  if (afterUserId) targetUserIds.add(afterUserId)
+  if (replayInput && 'userId' in replayInput) {
+    const inputUserId = normalizeNonEmptyString(replayInput.userId)
+    if (inputUserId) targetUserIds.add(inputUserId)
+  }
+
+  const nonSelfTargetUserIds = Array.from(targetUserIds).filter((userId) => userId !== auth.sub)
+  const requiresAdmin = targetUserIds.size === 0 || nonSelfTargetUserIds.length > 0
+  if (!requiresAdmin) return
+
+  const rbacService = tryResolve<RbacService>(ctx.container, 'rbacService') ?? null
+  if (!rbacService) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+  }
+
+  const targetOrganizationId = resolveAuthoritativeDeviceOrganizationId({
+    commandKind,
+    device,
+    replayInput,
+    snapshots,
+  })
+  if (targetOrganizationId) {
+    ensureOrganizationScope(ctx, targetOrganizationId)
+  }
+
+  const hasAdmin = await hasDevicesAdminFeature(
+    rbacService,
+    em,
+    auth.sub,
+    { tenantId: auth.tenantId, organizationId: targetOrganizationId },
+  )
+  if (!hasAdmin) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('devices.errors.forbidden', 'Access denied'))
+  }
+
+  for (const targetUserId of nonSelfTargetUserIds) {
     await assertActorCanModifySuperAdminUserTarget({
       em,
-      rbacService: ctx.container.resolve('rbacService') as RbacService,
+      rbacService,
       actorUserId: auth.sub,
       tenantId: auth.tenantId,
-      organizationId: authorizedOrganizationId,
+      organizationId: targetOrganizationId,
       targetUserId,
     })
   }
+}
+
+export async function authorizeDeviceReplay(
+  commandKind: DeviceReplayCommandKind,
+  { operation, input, ctx, logEntry }: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> {
+  await verifyDeviceReplayAccess(commandKind, {
+    operation,
+    input,
+    ctx,
+    logEntry,
+  })
 }

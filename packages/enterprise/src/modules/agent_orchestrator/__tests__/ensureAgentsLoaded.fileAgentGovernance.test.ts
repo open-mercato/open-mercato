@@ -98,6 +98,16 @@ jest.mock('../generated/file-agents.generated', () => ({
       governance: { principal: { roleFeatures: ['customers.deals.view'], toolAcl: 'caller' } },
     }),
     descriptor('gov.ungoverned'),
+    descriptor('gov.frontmatter_settings', {
+      modelSettings: { maxOutputTokens: 2048, reasoningEffort: 'medium', temperature: 0.3 },
+    }),
+    descriptor('gov.frontmatter_plus_governance', {
+      modelSettings: { maxOutputTokens: 2048, reasoningEffort: 'medium', temperature: 0.3 },
+      governance: { modelSettings: { temperature: 0.1, seed: 9 } },
+    }),
+    descriptor('gov.frontmatter_invalid_provider_options', {
+      modelSettings: { providerOptions: { openai: { user: 'x' } } },
+    }),
     descriptor('gov.parent', {
       subAgents: ['gov.child'],
       subAgentDescriptors: [
@@ -181,4 +191,35 @@ test('a sub-agent carries its own GOVERNANCE.json and fails closed on its own', 
   expect(registeredDefinition('gov.child')?.modelSettings).toEqual({ temperature: 0.2 })
   expect(getAgentEntry('gov.parent')?.untrustedInputs).toBeUndefined()
   expect(getAgentEntry('gov.child_invalid')).toBeUndefined()
+})
+
+test('AGENT.md frontmatter modelSettings flows to entry and native definition, merges under GOVERNANCE.json, and rejects raw providerOptions', () => {
+  const fromFrontmatter = getAgentEntry('gov.frontmatter_settings')
+  expect(fromFrontmatter?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.3,
+  })
+  expect(registeredDefinition('gov.frontmatter_settings')?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.3,
+  })
+
+  const merged = getAgentEntry('gov.frontmatter_plus_governance')
+  expect(merged?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.1,
+    seed: 9,
+  })
+  expect(registeredDefinition('gov.frontmatter_plus_governance')?.modelSettings).toEqual({
+    maxOutputTokens: 2048,
+    reasoningEffort: 'medium',
+    temperature: 0.1,
+    seed: 9,
+  })
+
+  expect(getAgentEntry('gov.frontmatter_invalid_provider_options')).toBeUndefined()
+  expect(registeredDefinition('gov.frontmatter_invalid_provider_options')).toBeUndefined()
 })
