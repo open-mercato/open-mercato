@@ -12,7 +12,7 @@ const otherTenantId = '44444444-4444-4444-8444-444444444444'
 const getRecordMock = jest.fn()
 const setValueMock = jest.fn()
 const invalidateMock = jest.fn()
-const userHasAllFeaturesMock = jest.fn()
+const resolveFeatureOrgAccessWithEmMock = jest.fn()
 
 const container = {
   resolve: jest.fn((name: string) => {
@@ -25,7 +25,8 @@ const container = {
     }
     if (name === 'rbacService') {
       return {
-        userHasAllFeaturesWithEntityManager: (...args: unknown[]) => userHasAllFeaturesMock(...args),
+        resolveFeatureOrganizationAccessWithEntityManager: (...args: unknown[]) =>
+          resolveFeatureOrgAccessWithEmMock(...args),
         resolveFeatureOrganizationAccess: async () => ({ unrestricted: true, filterOrganizationIds: () => [] }),
       }
     }
@@ -123,7 +124,7 @@ describe('configs.date_locale.update command', () => {
       handler().authorizeReplay!({ operation, input: { tenantId, settings: next }, ctx: context, logEntry } as never)
 
     beforeEach(() => {
-      userHasAllFeaturesMock.mockResolvedValue(true)
+      resolveFeatureOrgAccessWithEmMock.mockResolvedValue({ unrestricted: true })
       findOneMock.mockResolvedValue({ valueJson: next })
       flushMock.mockResolvedValue(undefined)
       invalidateCacheTenants.length = 0
@@ -132,15 +133,18 @@ describe('configs.date_locale.update command', () => {
       })
     })
 
-    it('runs undo and redo inside the replay transaction', () => {
+    it('runs undo and redo inside the replay transaction and declares tenant-wide replayAuthorization', () => {
       expect(handler().atomicReplay).toBe(true)
+      expect(handler().replayAuthorization).toEqual({
+        features: ['configs.date_locale.manage'],
+        tenantWide: true,
+      })
     })
 
-    it('allows undo while the actor can still manage the settings and nothing changed since', async () => {
+    it('allows undo while the actor has tenant-wide manage access and nothing changed since', async () => {
       await expect(authorize('undo')).resolves.toBeUndefined()
-      expect(userHasAllFeaturesMock).toHaveBeenCalledWith(em, 'user-1', ['configs.date_locale.manage'], {
+      expect(resolveFeatureOrgAccessWithEmMock).toHaveBeenCalledWith(em, 'user-1', ['configs.date_locale.manage'], {
         tenantId,
-        organizationId: null,
       })
       expect(findOneMock).toHaveBeenCalledWith(
         expect.anything(),
@@ -149,8 +153,8 @@ describe('configs.date_locale.update command', () => {
       )
     })
 
-    it('refuses undo after the actor lost the manage feature', async () => {
-      userHasAllFeaturesMock.mockResolvedValue(false)
+    it('refuses undo when the actor lacks tenant-wide unrestricted manage access', async () => {
+      resolveFeatureOrgAccessWithEmMock.mockResolvedValue({ unrestricted: false })
       await expect(authorize('undo')).rejects.toMatchObject({ status: 403 })
       expect(findOneMock).not.toHaveBeenCalled()
     })
@@ -175,15 +179,30 @@ describe('configs.date_locale.update command', () => {
     it('refuses replay for another tenant', async () => {
       const otherCtx = { ...replayCtx, auth: { tenantId: otherTenantId, sub: 'user-1', orgId: null } } as unknown as CommandRuntimeContext
       await expect(authorize('undo', otherCtx)).rejects.toMatchObject({ status: 404 })
-      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+      expect(resolveFeatureOrgAccessWithEmMock).not.toHaveBeenCalled()
     })
 
-    it('skips the feature check for a system actor but still rejects stale state', async () => {
-      const systemCtx = { ...replayCtx, systemActor: true } as unknown as CommandRuntimeContext
+    it('skips the feature check for a pure system actor (auth: null) but still rejects stale state', async () => {
+      const systemCtx = {
+        ...replayCtx,
+        auth: null,
+        organizationScope: { tenantId, selectedId: null, filterIds: null, allowedIds: null },
+        systemActor: true,
+      } as unknown as CommandRuntimeContext
       await expect(authorize('undo', systemCtx)).resolves.toBeUndefined()
-      expect(userHasAllFeaturesMock).not.toHaveBeenCalled()
+      expect(resolveFeatureOrgAccessWithEmMock).not.toHaveBeenCalled()
       findOneMock.mockResolvedValue({ valueJson: previous })
       await expect(authorize('undo', systemCtx)).rejects.toMatchObject({ status: 409 })
+    })
+
+    it('still enforces tenant-wide RBAC when systemActor is true alongside non-null auth', async () => {
+      resolveFeatureOrgAccessWithEmMock.mockResolvedValue({ unrestricted: false })
+      const mixedCtx = { ...replayCtx, systemActor: true } as unknown as CommandRuntimeContext
+      await expect(authorize('undo', mixedCtx)).rejects.toMatchObject({ status: 403 })
+      expect(resolveFeatureOrgAccessWithEmMock).toHaveBeenCalledWith(em, 'user-1', ['configs.date_locale.manage'], {
+        tenantId,
+      })
+      expect(findOneMock).not.toHaveBeenCalled()
     })
 
     it('writes the restored settings through the transaction and drops the cached value', async () => {

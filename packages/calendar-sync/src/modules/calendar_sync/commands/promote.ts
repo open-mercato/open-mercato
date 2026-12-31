@@ -1,10 +1,21 @@
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { executeInteractionUpdateWithWatermark } from '../lib/apply-normalized-event'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { commandOrganizationId } from '../lib/organization'
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { registerCommand, type CommandHandler } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
-import { badRequest, CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { badRequest, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
   CalendarConnection,
@@ -27,6 +38,7 @@ export type PromoteCommandInput = {
 type PromotionResult = {
   interactionId: string
   created: boolean
+  primaryLinkId?: string
   addedPersonIds?: string[]
   attachedLinkId?: string
 }
@@ -38,8 +50,212 @@ type PromoteUndoPayload = {
   }
 }
 
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager | null {
+  if (explicitEm && typeof explicitEm === 'object') return explicitEm as EntityManager
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  try {
+    const resolved = tryResolve<EntityManager>(ctx.container, 'em')
+    if (!resolved || typeof resolved !== 'object') return null
+    return typeof resolved.fork === 'function' ? resolved.fork() : resolved
+  } catch (error) {
+    reportTelemetryError(error, { module: 'calendar_sync', code: 'calendar_sync.replay_em_unavailable' })
+    return null
+  }
+}
+
+function readStoredPromoteInput(
+  operation: CommandReplayOperation,
+  input: unknown,
+  logEntry: CommandUndoLogEntry,
+): PromoteCommandInput | null {
+  const fromLog =
+    logEntry.commandPayload && typeof logEntry.commandPayload === 'object' && !Array.isArray(logEntry.commandPayload)
+      ? (logEntry.commandPayload as Record<string, unknown>).__redoInput
+      : null
+  let parsedLog: PromoteCommandInput | null = null
+  if (fromLog !== null && fromLog !== undefined) {
+    const logResult = calendarExternalEventPromoteSchema.safeParse(fromLog)
+    if (!logResult.success) return null
+    parsedLog = logResult.data
+  }
+  if (operation !== 'redo') {
+    return parsedLog
+  }
+  let parsedInput: PromoteCommandInput | null = null
+  if (input !== null && input !== undefined) {
+    const inputResult = calendarExternalEventPromoteSchema.safeParse(input)
+    if (!inputResult.success) return null
+    parsedInput = inputResult.data
+  }
+  const consistent = resolveConsistentId([parsedInput?.externalEventId, parsedLog?.externalEventId])
+  if (!consistent.ok) return null
+  return parsedInput ?? parsedLog
+}
+
+function resolveConsistentId(values: readonly (string | null | undefined)[]): { ok: true; value: string | null } | { ok: false } {
+  let resolved: string | null = null
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed) continue
+    if (resolved !== null && resolved !== trimmed) return { ok: false }
+    resolved = trimmed
+  }
+  return { ok: true, value: resolved }
+}
+
+async function evaluatePromoteReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorUserId = typeof ctx.auth?.sub === 'string' && ctx.auth.isApiKey !== true ? ctx.auth.sub.trim() : ''
+  if (!actorUserId) return false
+  const em = resolveReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const payload = extractUndoPayload<PromoteUndoPayload>(logEntry)
+  const after = payload?.after ?? null
+  const storedInput = readStoredPromoteInput(operation, input, logEntry)
+  if (operation === 'redo' && !storedInput) return false
+
+  const tenantIdRes = resolveConsistentId([after?.tenantId, logEntry.tenantId])
+  const orgIdRes = resolveConsistentId([after?.organizationId, logEntry.organizationId])
+  if (!tenantIdRes.ok || !tenantIdRes.value || !orgIdRes.ok || !orgIdRes.value) {
+    return false
+  }
+  const tenantId = tenantIdRes.value
+  const organizationId = orgIdRes.value
+
+  const actorTenantId = typeof ctx.auth?.tenantId === 'string' ? ctx.auth.tenantId.trim() : ''
+  if (!actorTenantId || actorTenantId !== tenantId) return false
+  if (
+    ctx.organizationScope
+    && (ctx.organizationScope.selectionRejected === true || isExplicitlyEmptyOrganizationScope(ctx.organizationScope))
+  ) {
+    return false
+  }
+
+  try {
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+    if (operation === 'redo' && commandOrganizationId(ctx) !== organizationId) {
+      return false
+    }
+  } catch (err) {
+    if (isCrudHttpError(err)) return false
+    throw err
+  }
+
+  if (operation === 'redo') {
+    if (!storedInput?.externalEventId) return false
+    const externalEvent = await em.findOne(
+      CalendarExternalEvent,
+      {
+        id: storedInput.externalEventId,
+        tenantId,
+        organizationId,
+        deletedAt: null,
+      },
+      { populate: ['link'] },
+    )
+    if (!externalEvent) return false
+    const conn = await em.findOne(CalendarConnection, {
+      id: externalEvent.connectionId,
+      tenantId,
+      organizationId,
+      deletedAt: null,
+    })
+    if (!conn) return false
+    const isPrivate = Boolean(externalEvent.isPrivate || externalEvent.link?.isPrivate)
+    return (
+      conn.userId === actorUserId
+      || !isExternalEventRedactedForViewer(
+        { ownerUserId: externalEvent.ownerUserId, isPrivate },
+        conn,
+        actorUserId,
+      )
+    )
+  }
+
+  const interactionId = after?.interactionId ?? (typeof logEntry.resourceId === 'string' ? logEntry.resourceId : null)
+  const isLinkAllowed = (candidate: CalendarEventLink): boolean => {
+    if (!candidate.connection || candidate.connection.deletedAt != null) return false
+    if (candidate.connection.tenantId && candidate.connection.tenantId !== tenantId) return false
+    if (candidate.connection.organizationId && candidate.connection.organizationId !== organizationId) return false
+    return (
+      candidate.connection.userId === actorUserId
+      || !isExternalEventRedactedForViewer(
+        { ownerUserId: candidate.connection.userId, isPrivate: candidate.isPrivate },
+        candidate.connection,
+        actorUserId,
+      )
+    )
+  }
+
+  const loadInteractionLinks = async (targetInteractionId: string): Promise<CalendarEventLink[]> => {
+    if (typeof em.find === 'function') {
+      return em.find(
+        CalendarEventLink,
+        { interactionId: targetInteractionId, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'] },
+      )
+    }
+    const single = await em.findOne(
+      CalendarEventLink,
+      { interactionId: targetInteractionId, tenantId, organizationId, deletedAt: null },
+      { populate: ['connection'] },
+    )
+    return single ? [single] : []
+  }
+
+  if (after?.created === false) {
+    const attachedLinkId = typeof after.attachedLinkId === 'string' && after.attachedLinkId.trim()
+      ? after.attachedLinkId.trim()
+      : null
+    if (attachedLinkId) {
+      const link = await em.findOne(
+        CalendarEventLink,
+        { id: attachedLinkId, tenantId, organizationId, deletedAt: null },
+        { populate: ['connection'] },
+      )
+      if (!link || !isLinkAllowed(link)) return false
+      if (!after.addedPersonIds?.length) return true
+    }
+    if (!interactionId) return false
+    const resolvedLinks = await loadInteractionLinks(interactionId)
+    if (!resolvedLinks.length) return false
+    return resolvedLinks.every((candidate) => isLinkAllowed(candidate))
+  }
+
+  if (!interactionId) return false
+  const resolvedLinks = await loadInteractionLinks(interactionId)
+  if (!resolvedLinks.length) return false
+  return resolvedLinks.every((candidate) => isLinkAllowed(candidate))
+}
+
+const authorizePromoteReplay = async (
+  args: CommandReplayAuthorizationArgs<PromoteCommandInput>,
+): Promise<void> => {
+  const allowed = await evaluatePromoteReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw forbidden()
+}
+
 const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
   id: 'calendar_sync.external_event.promote',
+  replayAuthorization: {
+    features: ['calendar_sync.view', 'customers.interactions.manage'],
+  },
+  authorizeReplay: authorizePromoteReplay,
   async execute(rawInput, ctx) {
     const bodyParsed = calendarExternalEventPromoteSchema.parse(rawInput)
     const externalEventId = bodyParsed.externalEventId
@@ -143,8 +359,11 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
     })
 
     return {
-      interactionId: result.interactionId, created: result.created,
-      addedPersonIds: result.addedPersonIds, attachedLinkId: result.attachedLinkId,
+      interactionId: result.interactionId,
+      created: result.created,
+      primaryLinkId: result.primaryLinkId,
+      addedPersonIds: result.addedPersonIds,
+      attachedLinkId: result.attachedLinkId,
     }
   },
   buildLog: async ({ result, ctx }) => {
@@ -158,6 +377,8 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
       ),
       resourceKind: 'calendar_sync.external_event',
       resourceId: result.interactionId,
+      tenantId,
+      organizationId,
       snapshotAfter: result,
       payload: {
         undo: {
@@ -166,6 +387,7 @@ const promoteCommand: CommandHandler<PromoteCommandInput, PromotionResult> = {
             tenantId,
             organizationId,
             created: result.created,
+            primaryLinkId: result.primaryLinkId,
             addedPersonIds: result.addedPersonIds,
             attachedLinkId: result.attachedLinkId,
           },
