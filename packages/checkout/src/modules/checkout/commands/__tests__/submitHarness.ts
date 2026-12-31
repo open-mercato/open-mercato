@@ -431,6 +431,7 @@ export function lockResult(overrides: Row = {}): Row {
       payableGross: eur('36.90'),
     },
     appliedPromotions: [],
+    codeTypes: {},
     ...overrides,
   }
 }

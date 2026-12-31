@@ -49,6 +49,7 @@ import {
   stockReservationKeyFor,
   submitError,
   submitInterruptedError,
+  trustedPromotionsContext,
   trustedSubmitContext,
   withSubmitTransaction,
   type SubmitScope,
@@ -133,6 +134,8 @@ export type SubmitLockResult = SubmitScope & {
     payableGross: MoneySnapshot
   }
   appliedPromotions: EvaluatedPromotion[]
+  /** The entered codes' kinds from the pricing input; `promotions.code.use` needs them. */
+  codeTypes: Record<string, 'static' | 'dynamic'>
 }
 
 function toIso(value: Date | string | null | undefined): string | null {
@@ -540,6 +543,7 @@ type PricedSubmit = {
   snapshot: SubmitCartSnapshot
   pricing: SubmitLockResult['pricing']
   appliedPromotions: EvaluatedPromotion[]
+  codeTypes: SubmitLockResult['codeTypes']
 }
 
 function totalsContext(scope: SubmitScope, sessionId: string, currency: Currency) {
@@ -629,6 +633,7 @@ async function priceLockedCart(
       payableGross: price.quotedTotals.payableGross,
     },
     appliedPromotions: price.appliedPromotions,
+    codeTypes: Object.fromEntries(pricingInput.promotion.codes.map((code) => [code.id, code.type])),
   }
 }
 
@@ -673,6 +678,7 @@ const lockSessionCommand: CommandHandler<unknown, SubmitLockResult> = {
         snapshot: { lines: priced.snapshot.lines, adjustments: priced.snapshot.adjustments, appliedCodes: priced.snapshot.appliedCodes },
         pricing: priced.pricing,
         appliedPromotions: priced.appliedPromotions,
+        codeTypes: priced.codeTypes,
       }
     } catch (error) {
       throw markSubmitFailure(error, { atStep: '2', compensate: true })
@@ -1074,4 +1080,132 @@ const createDocumentCommand: CommandHandler<unknown, SubmitDocumentResult> = {
 
 registerCommand(createDocumentCommand)
 
-export { createDocumentCommand, lockSessionCommand, reserveStockCommand }
+export type SubmitFinalizeInput = SubmitStepInput & { stock: SubmitStockResult; document: SubmitDocumentResult }
+
+export type SubmitFinalizeResult = { status: 'finalized'; promotionIds: string[]; codeIds: string[] }
+
+type CommitResult = {
+  status: 'committed' | 'recovered' | 'stock_lost'
+  shortfall: Array<{ catalogProductId: string; catalogVariantId: string | null; requested: number; available: number }>
+}
+
+/** §7.2 step 6c: each distinct applied code once, in ascending `codeId` order (a stable lock order). */
+export function distinctAppliedCodes(codes: SubmitLockResult['snapshot']['appliedCodes']) {
+  const byId = new Map<string, SubmitLockResult['snapshot']['appliedCodes'][number]>()
+  for (const code of codes) if (!byId.has(code.codeId)) byId.set(code.codeId, code)
+  return Array.from(byId.values()).sort((left, right) => (left.codeId < right.codeId ? -1 : left.codeId > right.codeId ? 1 : 0))
+}
+
+function promotionUnavailable(salesOrderId: string, details?: Record<string, unknown>): CrudHttpError {
+  return submitError(409, 'promotion_unavailable', 'a promotion can no longer be applied', {
+    atStep: '6c',
+    compensate: true,
+    salesOrderId,
+  }, details)
+}
+
+/**
+ * `checkout.session.finalize` (§11, §7.2 steps 6a and 6c), the order outcome before payment.
+ * 6a commits the stock hold to the order; `stock_lost` cancels the order. 6c is one transaction
+ * under the attempt's checkpoint predicate (§7.5): usage for the evaluated promotions first,
+ * then each code once, then the `finalized` checkpoint. A refused code or an exceeded budget
+ * rolls all of 6c back, so no promotion write survives a cancelled order.
+ */
+const finalizeCommand: CommandHandler<unknown, SubmitFinalizeResult> = {
+  id: 'checkout.session.finalize',
+  isUndoable: false,
+  async execute(rawInput, ctx: CommandRuntimeContext) {
+    const lock = readStepInput(rawInput)
+    const { stock, document } = rawInput as SubmitFinalizeInput
+    const scope = scopeOf(lock)
+    const container = ctx.container as AwilixContainer
+    const em = container.resolve('em') as EntityManager
+    const salesOrderId = document.salesOrderId
+    const trusted = trustedSubmitContext(container, scope, 'checkout.submit')
+
+    if (!stock.skipped && tryResolve(container, 'policyResolutionService')) {
+      let committed: CommitResult
+      try {
+        committed = await executeCommand<Record<string, unknown>, CommitResult>(
+          container,
+          'availability.commit',
+          { ...scope, idempotencyKey: lock.stockReservationKey, orderId: salesOrderId },
+          trusted,
+        )
+      } catch (error) {
+        throw markSubmitFailure(error, { atStep: '6a', compensate: true, salesOrderId })
+      }
+      if (committed.status === 'stock_lost') {
+        throw submitError(409, 'stock_shortfall', 'the stock hold lapsed and the stock is gone', {
+          atStep: '6a',
+          compensate: true,
+          notify: true,
+          salesOrderId,
+        }, { lines: committed.shortfall })
+      }
+    }
+
+    const promotionsPresent = Boolean(tryResolve(container, 'promotionsService'))
+    const promotions = promotionsPresent ? lock.appliedPromotions : []
+    const codes = promotionsPresent ? distinctAppliedCodes(lock.snapshot.appliedCodes) : []
+    const customerId = lock.cart.customerId ?? null
+    try {
+      await withSubmitTransaction(em, async (trx, lifetime) => {
+        const promotionsCtx = joinTransaction(trustedPromotionsContext(trusted, scope), trx, lifetime)
+        if (promotions.length > 0) {
+          const usage = await executeCommand<Record<string, unknown>, { ok: boolean; budgetExceeded: string[] }>(
+            container,
+            'promotions.usage.register',
+            { orderId: salesOrderId, orderType: 'order', customerId, currency: lock.currencyCode, appliedPromotions: promotions },
+            promotionsCtx,
+          )
+          if (usage.budgetExceeded.length > 0) throw promotionUnavailable(salesOrderId, { promotionIds: usage.budgetExceeded })
+        }
+        for (const code of codes) {
+          try {
+            await executeCommand(
+              container,
+              'promotions.code.use',
+              {
+                codeId: code.codeId,
+                codeString: code.codeString,
+                cartId: lock.cartId,
+                orderId: salesOrderId,
+                customerId,
+                type: lock.codeTypes[code.codeId] ?? 'static',
+              },
+              promotionsCtx,
+            )
+          } catch (error) {
+            if (isCrudHttpError(error) && error.status === 422) throw promotionUnavailable(salesOrderId, { codeIds: [code.codeId] })
+            throw error
+          }
+        }
+        await writeStepCheckpoint(trx, lock, '6c', 'document_created', { submitProgress: 'finalized' })
+        await writeSessionEvent(trx, {
+          ...scope,
+          sessionId: lock.sessionId,
+          kind: 'promotions_registered',
+          actor: 'system',
+          payload: {
+            attempt: lock.attempt,
+            salesOrderId,
+            promotionIds: promotions.map((applied) => applied.promotionId),
+            codeIds: codes.map((code) => code.codeId),
+          },
+        })
+      })
+    } catch (error) {
+      throw markSubmitFailure(error, { atStep: '6c', compensate: true, salesOrderId })
+    }
+    return {
+      status: 'finalized',
+      promotionIds: promotions.map((applied) => applied.promotionId),
+      codeIds: codes.map((code) => code.codeId),
+    }
+  },
+}
+
+registerCommand(finalizeCommand)
+
+export { createDocumentCommand, finalizeCommand, lockSessionCommand, reserveStockCommand }
