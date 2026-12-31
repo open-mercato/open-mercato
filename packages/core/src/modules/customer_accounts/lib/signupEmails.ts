@@ -4,12 +4,30 @@ import { defaultLocale, locales, type Locale } from '@open-mercato/shared/lib/i1
 import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { loadDictionary } from '@open-mercato/shared/lib/i18n/server'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
-import { sendEmail } from '@open-mercato/shared/lib/email/send'
+import { sendEmail, type SendEmailOptions } from '@open-mercato/shared/lib/email/send'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
 import CustomerSignupVerificationEmail from '@open-mercato/core/modules/customer_accounts/emails/CustomerSignupVerificationEmail'
 import CustomerExistingAccountEmail from '@open-mercato/core/modules/customer_accounts/emails/CustomerExistingAccountEmail'
 import { findOrganizationInTenant } from '@open-mercato/core/modules/customer_accounts/lib/organizationLookup'
 import { urlForCustomerOrg } from '@open-mercato/core/modules/customer_accounts/lib/customerUrl'
+
+const SIGNUP_EMAIL_DELIVERY_TIMEOUT_MS = 30_000
+
+async function deliverSignupEmail(options: SendEmailOptions): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      sendEmail(options),
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('[internal] Customer signup email delivery timed out'))
+        }, SIGNUP_EMAIL_DELIVERY_TIMEOUT_MS)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export type CustomerSignupVerificationEmailInput = {
   container: AppContainer
@@ -82,7 +100,7 @@ export async function sendCustomerSignupVerificationEmail(
     ),
   }
 
-  await sendEmail({
+  await deliverSignupEmail({
     to: input.email,
     subject,
     react: CustomerSignupVerificationEmail({ verifyUrl, copy }),
@@ -121,7 +139,7 @@ export async function sendCustomerExistingAccountEmail(
     ),
   }
 
-  await sendEmail({
+  await deliverSignupEmail({
     to: input.email,
     subject,
     react: CustomerExistingAccountEmail({ loginUrl, copy }),

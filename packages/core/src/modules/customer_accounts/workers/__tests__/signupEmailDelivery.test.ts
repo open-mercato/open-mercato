@@ -312,4 +312,46 @@ describe('customer_accounts:signup-email-delivery worker (#14973)', () => {
       code: 'customer_accounts.signup_email_encryption_unavailable',
     })
   })
+
+  it.each(['verification', 'existing-account'] as const)(
+    'times out hung %s delivery for retry, handles late rejection, and permits the next job',
+    async (kind) => {
+      jest.useFakeTimers()
+      try {
+        let rejectDelivery: ((error: Error) => void) | undefined
+        mockSendEmail.mockReturnValueOnce(new Promise<never>((_resolve, reject) => {
+          rejectDelivery = reject
+        }))
+
+        const job = makeJob({ kind, userId, tenantId, organizationId, locale: 'en' })
+        const failure = expect(handle(job, ctx)).rejects.toThrow(
+          '[internal] Customer signup email delivery timed out',
+        )
+
+        await jest.advanceTimersByTimeAsync(29_999)
+        expect(mockReportError).not.toHaveBeenCalled()
+        await jest.advanceTimersByTimeAsync(1)
+        await failure
+
+        expect(mockLoggerError).toHaveBeenCalledTimes(1)
+        expect(mockReportError).toHaveBeenCalledWith(expect.any(Error), {
+          module: 'customer_accounts',
+          code: kind === 'verification'
+            ? 'customer_accounts.signup_verification_email_failed'
+            : 'customer_accounts.signup_existing_account_email_failed',
+        })
+        expect(jest.getTimerCount()).toBe(0)
+
+        rejectDelivery?.(new Error('late provider rejection'))
+        await jest.advanceTimersByTimeAsync(0)
+        await expect(handle(job, ctx)).resolves.toBeUndefined()
+
+        expect(mockSendEmail).toHaveBeenCalledTimes(2)
+        expect(mockReportError).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+      } finally {
+        jest.useRealTimers()
+      }
+    },
+  )
 })
