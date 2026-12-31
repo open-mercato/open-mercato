@@ -81,6 +81,7 @@ export function FieldPolicyDialog({ open, onOpenChange, item, isSaving, onSubmit
   }
 
   const update = (patch: Partial<FieldPolicyDraft>) => setDraft((current) => ({ ...current, ...patch }))
+  const isDerived = item.derivedFrom !== null
   const protectsValue = draft.access === 'masked' || draft.access === 'hidden'
 
   return (
@@ -169,7 +170,7 @@ export function FieldPolicyDialog({ open, onOpenChange, item, isSaving, onSubmit
               </div>
             </div>
           ) : null}
-          {draft.access !== 'visible' ? (
+          {protectsValue || (draft.access === 'read_only' && !isDerived) ? (
             <div className="space-y-3">
               {protectsValue ? (
                 <div className="space-y-1">
@@ -180,14 +181,16 @@ export function FieldPolicyDialog({ open, onOpenChange, item, isSaving, onSubmit
                   </p>
                 </div>
               ) : null}
-              <div className="space-y-1">
-                <Label htmlFor="field-policy-edit">{t('access_scopes.fieldPolicies.editFeatures', 'Additional edit features')}</Label>
-                <Input id="field-policy-edit" value={draft.editFeatures} onChange={(event) => update({ editFeatures: event.target.value })} disabled={isSaving} />
-                <p className="text-xs text-muted-foreground">
-                  {t('access_scopes.fieldPolicies.builtInFeature', 'Always unlocks: {feature}', { feature: item.unlockFeatures.edit })}
-                </p>
-              </div>
-              {protectsValue ? (
+              {!isDerived ? (
+                <div className="space-y-1">
+                  <Label htmlFor="field-policy-edit">{t('access_scopes.fieldPolicies.editFeatures', 'Additional edit features')}</Label>
+                  <Input id="field-policy-edit" value={draft.editFeatures} onChange={(event) => update({ editFeatures: event.target.value })} disabled={isSaving} />
+                  <p className="text-xs text-muted-foreground">
+                    {t('access_scopes.fieldPolicies.builtInFeature', 'Always unlocks: {feature}', { feature: item.unlockFeatures.edit })}
+                  </p>
+                </div>
+              ) : null}
+              {protectsValue && !isDerived ? (
                 <SwitchField
                   label={t('access_scopes.fieldPolicies.revealRequiresAction', 'Keep masked until the user chooses Reveal')}
                   description={t('access_scopes.fieldPolicies.revealRequiresActionHint', 'Holders of a reveal feature see the mask in lists and reveal each value on demand.')}

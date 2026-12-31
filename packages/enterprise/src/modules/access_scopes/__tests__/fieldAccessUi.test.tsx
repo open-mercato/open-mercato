@@ -290,3 +290,44 @@ describe('checker field layer view', () => {
     expect((screen.getByTestId('effective-access-field-weighted_value')).textContent).toContain('Computed from value_amount')
   })
 })
+
+describe('derived field policy', () => {
+  const derived = fieldItem({
+    field: 'weighted_value',
+    derivedFrom: ['value_amount', 'probability'],
+    configured: true,
+    defaultAccess: 'masked',
+    revealFeatures: ['crm.reveal'],
+    editFeatures: ['crm.edit'],
+    revealRequiresAction: true,
+    updatedAt: UPDATED_AT,
+  })
+
+  test('hides and clears the edit features and the reveal-on-demand switch', async () => {
+    mockPageLoad([derived])
+    readMock.mockResolvedValue({ ok: true })
+    renderWithProviders(<FieldPoliciesPage />)
+    fireEvent.click(await screen.findByTestId('field-policy-edit-weighted_value'))
+    await screen.findByTestId('field-policy-dialog')
+    expect(screen.getByLabelText('Additional reveal features')).toBeTruthy()
+    expect(screen.queryByLabelText('Additional edit features')).toBeNull()
+    expect(screen.queryByText('Keep masked until the user chooses Reveal')).toBeNull()
+    fireEvent.click(screen.getByTestId('field-policy-save'))
+    await waitFor(() => expect(readMock).toHaveBeenCalledTimes(1))
+    expect(JSON.parse(readMock.mock.calls[0][1].body)).toMatchObject({
+      field: 'weighted_value',
+      revealFeatures: ['crm.reveal'],
+      editFeatures: [],
+      revealRequiresAction: false,
+    })
+  })
+
+  test('keeps both settings on a stored field', async () => {
+    mockPageLoad([fieldItem({ configured: true, defaultAccess: 'masked', updatedAt: UPDATED_AT })])
+    renderWithProviders(<FieldPoliciesPage />)
+    fireEvent.click(await screen.findByTestId('field-policy-edit-value_amount'))
+    await screen.findByTestId('field-policy-dialog')
+    expect(screen.getByLabelText('Additional edit features')).toBeTruthy()
+    expect(screen.getByText('Keep masked until the user chooses Reveal')).toBeTruthy()
+  })
+})

@@ -41,6 +41,7 @@ export type FieldPolicySubmission =
 
 const FEATURE_PATTERN = /^[a-z0-9_:.*-]+$/
 
+/** A derived field is never writable or revealed on demand, so its draft drops those two settings. */
 export function draftFromItem(item: AccessScopeFieldPolicyItem): FieldPolicyDraft {
   const rule = item.maskRule
   return {
@@ -51,8 +52,8 @@ export function draftFromItem(item: AccessScopeFieldPolicyItem): FieldPolicyDraf
     pattern: rule?.kind === 'regex' ? rule.pattern : '',
     replacement: rule?.kind === 'regex' ? rule.replacement : '',
     revealFeatures: item.revealFeatures.join(', '),
-    editFeatures: item.editFeatures.join(', '),
-    revealRequiresAction: item.revealRequiresAction,
+    editFeatures: item.derivedFrom === null ? item.editFeatures.join(', ') : '',
+    revealRequiresAction: item.derivedFrom === null && item.revealRequiresAction,
   }
 }
 
