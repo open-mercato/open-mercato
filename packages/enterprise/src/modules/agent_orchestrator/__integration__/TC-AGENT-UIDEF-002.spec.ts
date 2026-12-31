@@ -86,6 +86,11 @@ test.describe('TC-AGENT-UIDEF-002: UI-defined agent authoring UI', () => {
 
       // 2. Fill identity & behavior fields (clicking slot tiles in the 10-slot orb stage)
       await expect(page.getByTestId('agent-definition-editor')).toBeVisible({ timeout: 15_000 })
+      const catalog = await readJsonSafe<{ tools: unknown[]; skills: unknown[] }>(probeRes)
+      const availableTools = Math.min(catalog?.tools.length ?? 0, 50)
+      const availableSkills = Math.min(catalog?.skills.length ?? 0, 20)
+      await expect(page.getByTestId('agent-slot-tools')).toContainText(`0 of ${availableTools}`)
+      await expect(page.getByTestId('agent-slot-skills')).toContainText(`0 of ${availableSkills}`)
       await page.locator('#agent-def-label').fill('E2E UI Agent')
       await page.locator('#agent-def-slug').fill(slug)
       await page.locator('#agent-def-description').fill('Created via Playwright UI test')
@@ -380,7 +385,13 @@ test('TC-AGENT-UIDEF-002: saves attachment limits and shows the inline Save & Te
     await expect(result).toContainText('Inline result', { timeout: 15_000 })
     await expect(result.getByRole('link', { name: 'Trace' })).toHaveAttribute('href', `/backend/traces/${runId}`)
     await expect(page).toHaveURL(new RegExp(`/backend/agents/${encodeURIComponent(agentId)}/edit`))
-    expect(runRequests).toEqual([{ input: {}, lifecycle: 'draft' }])
+    expect(runRequests).toEqual([
+      {
+        input: {},
+        lifecycle: 'draft',
+        clientRunId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i),
+      },
+    ])
 
     const detail = await apiRequest(request, 'GET', `${BASE_PATH}/${encodeURIComponent(agentId)}`, { token })
     const body = await readJsonSafe<{ draft: Record<string, unknown> }>(detail)

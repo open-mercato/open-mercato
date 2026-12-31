@@ -20,6 +20,7 @@ import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { EvalCaseLabel } from '../../../../components/EvalCaseLabel'
 import { formatDateTime, formatDurationMs } from '../../../../components/types'
 import {
   evalCaseRunStatusVariant,
@@ -202,6 +203,13 @@ export function EvalResultsDrawer({ open, onOpenChange, suiteRunId, agentLabel }
                               : 'rounded-lg border border-border bg-background px-3 py-2'
                           }
                         >
+                          <EvalCaseLabel
+                            caseId={caseRun.evalCaseId}
+                            name={caseRun.evalCaseName}
+                            caseKey={caseRun.evalCaseKey}
+                            deleted={caseRun.evalCaseDeleted}
+                            className="mb-1.5"
+                          />
                           <div className="flex flex-wrap items-center gap-2">
                             <StatusBadge variant={evalCaseRunStatusVariant[caseRun.status]} dot>
                               {t(`agent_orchestrator.evalRuns.caseStatus.${caseRun.status}`)}

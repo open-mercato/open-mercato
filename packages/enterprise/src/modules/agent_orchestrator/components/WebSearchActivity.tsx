@@ -33,6 +33,8 @@ export type WebSearchProgressEvent = {
 export type WebSearchActivityProps = {
   /** Only show steps for this run; omit to follow whatever is running. */
   runId?: string | null
+  /** Also drop steps that name no run, for views that must show this run only. */
+  requireRunMatch?: boolean
   /** Cap on adapter rows so a long run cannot grow the DOM without bound. */
   maxSteps?: number
   className?: string
@@ -81,7 +83,7 @@ const FAILED_EVENTS = new Set(['blocked', 'timeout', 'error', 'unavailable', 'em
 
 const DEFAULT_MAX_STEPS = 40
 
-export function WebSearchActivity({ runId, maxSteps = DEFAULT_MAX_STEPS, className }: WebSearchActivityProps) {
+export function WebSearchActivity({ runId, requireRunMatch, maxSteps = DEFAULT_MAX_STEPS, className }: WebSearchActivityProps) {
   const t = useT()
   const scopeVersion = useOrganizationScopeVersion()
   const [state, setState] = React.useState<ActivityState>(EMPTY_STATE)
@@ -93,7 +95,7 @@ export function WebSearchActivity({ runId, maxSteps = DEFAULT_MAX_STEPS, classNa
   useAppEvent('agent_orchestrator.web_search.progress', (event) => {
     const payload = event.payload as WebSearchProgressEvent | undefined
     if (!payload?.event) return
-    if (runId && payload.runId && payload.runId !== runId) return
+    if (runId && payload.runId !== runId && (requireRunMatch || payload.runId)) return
 
     setState((current) => {
       const query = payload.query ?? current.query

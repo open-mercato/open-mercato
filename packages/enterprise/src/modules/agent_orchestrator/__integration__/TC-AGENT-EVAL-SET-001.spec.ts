@@ -639,7 +639,8 @@ test.describe('TC-AGENT-EVAL-SET-001: eval-set import, export and eval-run setti
 
       await loginAs(page, ADMIN_EMAIL, ADMIN_PASSWORD)
       await page.goto(`/backend/eval-cases/${encodeURIComponent(caseId)}`, { waitUntil: 'domcontentloaded' })
-      await expect(page.getByRole('heading', { level: 1, name: agentId })).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByRole('heading', { level: 1, name: 'QA case-ui' })).toBeVisible({ timeout: 15_000 })
+      await expect(page.getByText(agentId).first()).toBeVisible()
       await expect(page.getByText('Eval-set file').first()).toBeVisible()
     } finally {
       await deleteEvalSetRowsForAgent(agentId).catch(() => undefined)

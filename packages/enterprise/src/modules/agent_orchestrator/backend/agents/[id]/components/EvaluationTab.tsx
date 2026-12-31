@@ -631,7 +631,16 @@ export default function EvaluationTab({ agentId, agentLabel, active, initialSect
       id: 'cases',
       header: t('agent_orchestrator.evalRuns.col.cases'),
       enableSorting: false,
-      cell: ({ row }) => <span className="text-sm tabular-nums text-foreground">{row.original.caseCount}</span>,
+      cell: ({ row }) => (
+        <span className="text-sm tabular-nums text-foreground">
+          {row.original.repeatCount > 1
+            ? t('agent_orchestrator.evalRuns.detail.caseCountValue', undefined, {
+                cases: row.original.caseCount / row.original.repeatCount,
+                repeats: row.original.repeatCount,
+              })
+            : row.original.caseCount}
+        </span>
+      ),
     },
     {
       id: 'when',

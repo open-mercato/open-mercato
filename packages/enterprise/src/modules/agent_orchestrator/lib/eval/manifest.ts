@@ -382,15 +382,17 @@ export async function loadEvalSetSnapshotRef(
   return findSnapshotRef(em, { ...scope, id: snapshotId })
 }
 
-const SNAPSHOT_FILE_CASE_NAMES_CACHE_MAX_ENTRIES = 256
-const snapshotFileCaseNameCache = new Map<string, ReadonlyMap<string, string>>()
+export type EvalSetSnapshotCaseLabel = { key: string; name: string | null }
 
-function snapshotCaseNameCacheKey(scope: ManifestScope, snapshotId: string): string {
+const SNAPSHOT_CASE_LABELS_CACHE_MAX_ENTRIES = 256
+const snapshotCaseLabelCache = new Map<string, ReadonlyMap<string, EvalSetSnapshotCaseLabel>>()
+
+function snapshotCaseLabelCacheKey(scope: ManifestScope, snapshotId: string): string {
   return `${scope.tenantId}:${scope.organizationId}:${snapshotId}`
 }
 
-function extractManifestCaseNames(manifest: unknown): Map<string, string> {
-  const caseNameById = new Map<string, string>()
+function extractManifestCaseLabels(manifest: unknown): Map<string, EvalSetSnapshotCaseLabel> {
+  const labelById = new Map<string, EvalSetSnapshotCaseLabel>()
   const manifestCases =
     manifest && typeof manifest === 'object' && !Array.isArray(manifest) && Array.isArray((manifest as { cases?: unknown }).cases)
       ? (manifest as { cases: unknown[] }).cases
@@ -398,41 +400,44 @@ function extractManifestCaseNames(manifest: unknown): Map<string, string> {
   for (const entry of manifestCases) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
     const record = entry as { id?: unknown; key?: unknown; name?: unknown }
-    if (typeof record.name !== 'string' || !record.name.trim()) continue
-    if (typeof record.key === 'string' && record.key) caseNameById.set(record.key, record.name)
-    if (typeof record.id === 'string' && record.id) caseNameById.set(record.id, record.name)
+    const id = typeof record.id === 'string' && record.id ? record.id : null
+    const key = typeof record.key === 'string' && record.key ? record.key : id
+    if (!key) continue
+    const name = typeof record.name === 'string' && record.name.trim() ? record.name : null
+    labelById.set(key, { key, name })
+    if (id) labelById.set(id, { key, name })
   }
-  return caseNameById
+  return labelById
 }
 
-export function resetEvalSetSnapshotCaseNameCache(): void {
-  snapshotFileCaseNameCache.clear()
+export function resetEvalSetSnapshotCaseLabelCache(): void {
+  snapshotCaseLabelCache.clear()
 }
 
-export function evictEvalSetSnapshotCaseNames(
+export function evictEvalSetSnapshotCaseLabels(
   snapshots: ReadonlyArray<{ id: string; tenantId: string; organizationId: string }>,
 ): void {
   for (const snapshot of snapshots) {
-    snapshotFileCaseNameCache.delete(snapshotCaseNameCacheKey(snapshot, snapshot.id))
+    snapshotCaseLabelCache.delete(snapshotCaseLabelCacheKey(snapshot, snapshot.id))
   }
 }
 
 /**
- * Loads the immutable `id/key -> name` lookup for a file-backed snapshot manifest,
- * caching the compact name map (never the full manifest body) per `(tenant, org, snapshot)`
+ * Loads the immutable `id/key -> { key, name }` lookup of a snapshot manifest,
+ * caching the compact label map (never the full manifest body) per `(tenant, org, snapshot)`
  * so live-progress polling of `GET /eval-runs/[id]` does not re-query and re-decrypt
  * the manifest on every request.
  */
-export async function loadEvalSetSnapshotFileCaseNames(
+export async function loadEvalSetSnapshotCaseLabels(
   em: EntityManager,
   scope: ManifestScope,
   snapshotId: string,
-): Promise<ReadonlyMap<string, string>> {
-  const key = snapshotCaseNameCacheKey(scope, snapshotId)
-  const cached = snapshotFileCaseNameCache.get(key)
+): Promise<ReadonlyMap<string, EvalSetSnapshotCaseLabel>> {
+  const key = snapshotCaseLabelCacheKey(scope, snapshotId)
+  const cached = snapshotCaseLabelCache.get(key)
   if (cached) {
-    snapshotFileCaseNameCache.delete(key)
-    snapshotFileCaseNameCache.set(key, cached)
+    snapshotCaseLabelCache.delete(key)
+    snapshotCaseLabelCache.set(key, cached)
     return cached
   }
   const snapshot = await findOneWithDecryption(
@@ -442,15 +447,15 @@ export async function loadEvalSetSnapshotFileCaseNames(
     { fields: ['id', 'manifest'] },
     scope,
   )
-  const names = extractManifestCaseNames(snapshot?.manifest)
+  const labels = extractManifestCaseLabels(snapshot?.manifest)
   if (snapshot) {
-    if (snapshotFileCaseNameCache.size >= SNAPSHOT_FILE_CASE_NAMES_CACHE_MAX_ENTRIES) {
-      const oldest = snapshotFileCaseNameCache.keys().next()
-      if (!oldest.done) snapshotFileCaseNameCache.delete(oldest.value)
+    if (snapshotCaseLabelCache.size >= SNAPSHOT_CASE_LABELS_CACHE_MAX_ENTRIES) {
+      const oldest = snapshotCaseLabelCache.keys().next()
+      if (!oldest.done) snapshotCaseLabelCache.delete(oldest.value)
     }
-    snapshotFileCaseNameCache.set(key, names)
+    snapshotCaseLabelCache.set(key, labels)
   }
-  return names
+  return labels
 }
 
 async function verifiedSnapshotManifest(
