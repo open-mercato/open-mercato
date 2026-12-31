@@ -147,6 +147,7 @@
   "business_rules.logs.detail.ruleInfo": "Rule Information",
   "business_rules.logs.detail.summary": "Execution Summary",
   "business_rules.logs.detail.title": "Execution Log Details",
+  "business_rules.logs.errors.entryNotFound": "Log entry not found",
   "business_rules.logs.errors.fetchFailed": "Failed to fetch execution log",
   "business_rules.logs.errors.loadFailed": "Failed to load execution log",
   "business_rules.logs.errors.notFound": "Execution log not found",

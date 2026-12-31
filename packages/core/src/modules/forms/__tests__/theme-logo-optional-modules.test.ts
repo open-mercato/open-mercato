@@ -44,7 +44,10 @@ describe('Forms with optional peer modules disabled', () => {
     findOne.mockResolvedValue({ id: 'form-id' })
     hasRegistration.mockReturnValue(false)
     buildContext.mockResolvedValue({
-      ctx: { container: { resolve: () => ({ findOne }), hasRegistration } },
+      ctx: {
+        auth: { tenantId: 'tenant-id', isSuperAdmin: false },
+        container: { resolve: () => ({ findOne }), hasRegistration },
+      },
       organizationId: 'org-id',
       tenantId: 'tenant-id',
       translate: (key: string) => `translated:${key}`,

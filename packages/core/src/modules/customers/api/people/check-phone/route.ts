@@ -11,6 +11,7 @@ import { CustomerEntity } from '../../../data/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { isEncryptedPayloadShape } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { isTenantDataEncryptionEnabled } from '@open-mercato/shared/lib/encryption/toggles'
 import { MATCH_CANDIDATE_LIMIT } from '../../../lib/findPeopleByAddresses'
 import {
@@ -72,16 +73,22 @@ export async function GET(req: Request) {
   }
 
   const organizationIds = Array.from(allowedOrgIds)
-  const where = {
-    kind: 'person' as const,
-    deletedAt: null,
-    primaryPhone: { $ne: null },
-    organizationId: { $in: organizationIds },
-    ...(auth.tenantId ? { tenantId: auth.tenantId } : {}),
+  const tenantScope = resolveDetailTenantScope(
+    {
+      kind: 'person' as const,
+      deletedAt: null,
+      primaryPhone: { $ne: null },
+      organizationId: { $in: organizationIds },
+    },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    return NextResponse.json({ match: null })
   }
+  const where = tenantScope.where
   const fields = ['id', 'displayName', 'primaryPhone', 'tenantId', 'organizationId'] as const
   const decryptScope = {
-    tenantId: auth.tenantId ?? null,
+    tenantId: tenantScope.tenantId,
     organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null,
   }
   const digits = parse.data.digits

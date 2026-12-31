@@ -705,3 +705,104 @@ describe('GET /api/customers/deals/[id]?include=stages action-log fallback read 
     listScoped.mockRestore()
   })
 })
+
+describe('GET /api/customers/deals/[id] structural tenant scope (#2825)', () => {
+  const dealId = '550e8400-e29b-41d4-a716-446655440000'
+
+  beforeEach(() => {
+    jest.resetModules()
+    mockGetAuthFromRequest.mockReset()
+    mockResolveOrganizationScopeForRequest.mockReset()
+    mockFindOneWithDecryption.mockReset()
+    mockFindWithDecryption.mockReset()
+    mockLoadCustomFieldValues.mockReset()
+    mockUserHasAllFeatures.mockReset()
+    mockEm.find.mockReset()
+    mockEm.findOne.mockReset()
+  })
+
+  it('denies non-super-admin principals with null tenantId before querying or decrypting', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'api-key-1',
+      tenantId: null,
+      orgId: null,
+      isApiKey: true,
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      filterIds: null,
+      selectedId: null,
+      tenantId: null,
+    })
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/deals/${dealId}`),
+      { params: { id: dealId } },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+  })
+
+  it('injects caller tenantId directly into the WHERE clause for tenant-bound reads', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'user-1',
+      tenantId: 'tenant-1',
+      orgId: 'org-1',
+      isApiKey: false,
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      filterIds: ['org-1'],
+      selectedId: 'org-1',
+      tenantId: 'tenant-1',
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/deals/${dealId}`),
+      { params: { id: dealId } },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: dealId,
+      deletedAt: null,
+      tenantId: 'tenant-1',
+    })
+  })
+
+  it('allows explicit super-admin with null tenantId to query without a tenantId filter', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'super-1',
+      tenantId: null,
+      orgId: null,
+      isApiKey: false,
+      isSuperAdmin: true,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      filterIds: null,
+      selectedId: null,
+      tenantId: null,
+    })
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+
+    const { GET } = await import('../route')
+    const response = await GET(
+      new Request(`http://localhost/api/customers/deals/${dealId}`),
+      { params: { id: dealId } },
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: dealId,
+      deletedAt: null,
+    })
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).not.toHaveProperty('tenantId')
+  })
+})

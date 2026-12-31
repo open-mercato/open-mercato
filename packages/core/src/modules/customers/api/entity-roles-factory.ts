@@ -5,6 +5,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isOrganizationReadAccessAllowed } from '@open-mercato/core/modules/directory/utils/organizationScopeGuard'
@@ -127,14 +128,21 @@ async function resolveEntityRouteScope(
   entityId: string,
   translate: Translator,
 ) {
+  const tenantScope = resolveDetailTenantScope(
+    { id: entityId, kind: entityType, deletedAt: null },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
+  }
   const entity = await findOneWithDecryption(
     em,
     CustomerEntity,
-    { id: entityId, kind: entityType, tenantId: auth.tenantId, deletedAt: null },
+    tenantScope.where,
     undefined,
-    { tenantId: auth.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
   )
-  if (!entity || entity.tenantId !== auth.tenantId) {
+  if (!entity || (tenantScope.tenantId !== null && entity.tenantId !== tenantScope.tenantId)) {
     throw notFound(translate('customers.errors.customer_not_found', 'Customer not found'))
   }
   ensureRouteOrganizationAccess(entity.organizationId, scope, auth, translate('customers.errors.customer_not_found', 'Customer not found'))
@@ -154,16 +162,23 @@ async function resolveRoleRouteScope(
   roleId: string,
   translate: Translator,
 ) {
+  const tenantScope = resolveDetailTenantScope(
+    { id: roleId, entityType, entityId, deletedAt: null },
+    auth,
+  )
+  if (!tenantScope.allowed) {
+    throw notFound(translate('customers.errors.role_not_found', 'Role not found'))
+  }
   const role = await findOneWithDecryption(
     em,
     CustomerEntityRole,
-    { id: roleId, tenantId: auth.tenantId, entityType, entityId, deletedAt: null },
+    tenantScope.where,
     undefined,
-    { tenantId: auth.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: resolveSingleOrganizationIdOrDeny(scope, auth) ?? null },
   )
   if (
     !role ||
-    role.tenantId !== auth.tenantId ||
+    (tenantScope.tenantId !== null && role.tenantId !== tenantScope.tenantId) ||
     role.entityType !== entityType ||
     role.entityId !== entityId
   ) {
@@ -275,18 +290,20 @@ export function createEntityRolesHandlers(entityType: EntityType) {
       )
 
       const userIds = Array.from(new Set(roles.map((role) => role.userId).filter((value): value is string => typeof value === 'string' && value.length > 0)))
-      const users = userIds.length
+      const usersTenantScope = userIds.length
+        ? resolveDetailTenantScope(
+            { id: { $in: userIds }, deletedAt: null },
+            { tenantId: targetScope.tenantId, isSuperAdmin: auth.isSuperAdmin === true },
+          )
+        : null
+      const users = usersTenantScope?.allowed
         ? await findWithDecryption(
             em,
             User,
-            {
-              id: { $in: userIds },
-              deletedAt: null,
-              ...(targetScope.tenantId ? { tenantId: targetScope.tenantId } : {}),
-            },
+            usersTenantScope.where,
             undefined,
             {
-              tenantId: targetScope.tenantId,
+              tenantId: usersTenantScope.tenantId,
               organizationId: targetScope.organizationId,
             },
           )

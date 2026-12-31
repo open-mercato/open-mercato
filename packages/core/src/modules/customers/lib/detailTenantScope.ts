@@ -1,9 +1,11 @@
+import {
+  resolveDetailTenantScope,
+  type DetailTenantAuthScope,
+} from '@open-mercato/shared/lib/crud/detailTenantScope'
+
 export type CustomerDetailKind = 'person' | 'company'
 
-export type CustomerDetailAuthScope = {
-  tenantId?: string | null
-  isSuperAdmin?: boolean
-}
+export type CustomerDetailAuthScope = DetailTenantAuthScope
 
 export type CustomerDetailWhere = {
   id: string
@@ -21,16 +23,9 @@ export function resolveCustomerDetailTenantScope(
   kind: CustomerDetailKind,
   auth: CustomerDetailAuthScope,
 ): CustomerDetailTenantScopeResult {
-  const tenantId = auth.tenantId ?? null
-  const base: CustomerDetailWhere = { id, kind, deletedAt: null }
-
-  if (tenantId) {
-    return { allowed: true, where: { ...base, tenantId } }
+  const result = resolveDetailTenantScope({ id, kind, deletedAt: null }, auth)
+  if (!result.allowed) {
+    return { allowed: false, where: null }
   }
-
-  if (auth.isSuperAdmin === true) {
-    return { allowed: true, where: base }
-  }
-
-  return { allowed: false, where: null }
+  return { allowed: true, where: result.where }
 }

@@ -547,4 +547,38 @@ describe('GET /api/customers/deals/[id]/stats', () => {
       })
     })
   })
+
+  it('denies non-super-admin principals with null tenantId before querying or decrypting (#2825)', async () => {
+    mockGetAuthFromRequest.mockResolvedValue({
+      sub: 'api-key-1',
+      tenantId: null,
+      orgId: null,
+      isApiKey: true,
+      isSuperAdmin: false,
+    })
+    mockResolveOrganizationScopeForRequest.mockResolvedValue({
+      filterIds: null,
+      selectedId: null,
+      tenantId: null,
+    })
+
+    const response = await readStats()
+
+    expect(response.status).toBe(404)
+    expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('injects caller tenantId into the WHERE clause for tenant-bound reads (#2825)', async () => {
+    mockFindOneWithDecryption.mockResolvedValueOnce(null)
+
+    const response = await readStats()
+
+    expect(response.status).toBe(404)
+    expect(mockFindOneWithDecryption).toHaveBeenCalledTimes(1)
+    expect(mockFindOneWithDecryption.mock.calls[0][2]).toEqual({
+      id: dealId,
+      deletedAt: null,
+      tenantId: 'tenant-1',
+    })
+  })
 })

@@ -24,6 +24,8 @@ import { E } from '#generated/entities.ids.generated'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { dealReopenFeatures, isDealClosedForReopen } from '../../../lib/dealReopen'
 import { resolveEffectivePipelineStage } from '../../../lib/effectiveDealPipelineStage'
@@ -384,18 +386,20 @@ export async function GET(request: Request, context: { params?: Record<string, u
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const em = (container.resolve('em') as EntityManager)
 
+  const tenantScope = resolveDetailTenantScope({ id: parsedParams.data.id, deletedAt: null }, auth)
+  if (!tenantScope.allowed) {
+    const { translate } = await resolveTranslations()
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
   const deal = await findOneWithDecryption(
     em,
     CustomerDeal,
-    { id: parsedParams.data.id, deletedAt: null, ...(auth.tenantId ? { tenantId: auth.tenantId } : {}) },
+    tenantScope.where,
     {},
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: auth.orgId ?? null },
   )
   if (!deal) {
-    return notFound('Deal not found')
-  }
-
-  if (auth.tenantId && deal.tenantId && auth.tenantId !== deal.tenantId) {
     return notFound('Deal not found')
   }
 

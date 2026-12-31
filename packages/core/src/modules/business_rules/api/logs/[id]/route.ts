@@ -7,6 +7,8 @@ import { RuleExecutionLog } from '../../../data/entities'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { executionResultSchema } from '../../../data/validators'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { extractLogEventType } from '../../../lib/execution-log'
 
 const paramsSchema = z.object({
@@ -60,28 +62,40 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
 
-  const filters: Record<string, any> = {
+  const baseFilters: Record<string, any> = {
     id: parse.data.id,
-    tenantId: auth.tenantId,
   }
 
   // Organization filter is optional for logs (can be null)
   if (auth.orgId) {
-    filters.organizationId = auth.orgId
+    baseFilters.organizationId = auth.orgId
+  }
+
+  const tenantScope = resolveDetailTenantScope(baseFilters, auth)
+  if (!tenantScope.allowed) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.logs.errors.entryNotFound', 'Log entry not found') },
+      { status: 404 },
+    )
   }
 
   const log = await findOneWithDecryption(
     em,
     RuleExecutionLog,
-    filters,
+    tenantScope.where,
     {
       populate: ['rule'],
     },
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: auth.orgId ?? null },
   )
 
   if (!log) {
-    return NextResponse.json({ error: 'Log entry not found' }, { status: 404 })
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('business_rules.logs.errors.entryNotFound', 'Log entry not found') },
+      { status: 404 },
+    )
   }
 
   const response = {

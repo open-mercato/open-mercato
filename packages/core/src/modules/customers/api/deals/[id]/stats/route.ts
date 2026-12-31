@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { runWithCacheTenant } from '@open-mercato/cache'
 import { buildCollectionTags, debugCrudCache, isCrudCacheEnabled, resolveCrudCache } from '@open-mercato/shared/lib/crud/cache'
+import { resolveDetailTenantScope } from '@open-mercato/shared/lib/crud/detailTenantScope'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
@@ -125,12 +126,17 @@ export async function GET(request: Request, context: { params?: Record<string, u
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request })
   const em = (container.resolve('em') as EntityManager)
+  const tenantScope = resolveDetailTenantScope({ id: parsedParams.data.id, deletedAt: null }, auth)
+  if (!tenantScope.allowed) {
+    return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))
+  }
+
   const deal = await findOneWithDecryption(
     em,
     CustomerDeal,
-    { id: parsedParams.data.id, tenantId: auth.tenantId ?? null, deletedAt: null },
+    tenantScope.where,
     {},
-    { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null },
+    { tenantId: tenantScope.tenantId, organizationId: auth.orgId ?? null },
   )
   if (!deal) {
     return notFound(translate('customers.errors.deal_not_found', 'Deal not found'))

@@ -147,6 +147,7 @@
   "business_rules.logs.detail.ruleInfo": "Regelinformationen",
   "business_rules.logs.detail.summary": "Ausführungszusammenfassung",
   "business_rules.logs.detail.title": "Ausführungsprotokolldetails",
+  "business_rules.logs.errors.entryNotFound": "Protokolleintrag nicht gefunden",
   "business_rules.logs.errors.fetchFailed": "Ausführungsprotokoll konnte nicht abgerufen werden",
   "business_rules.logs.errors.loadFailed": "Ausführungsprotokoll konnte nicht geladen werden",
   "business_rules.logs.errors.notFound": "Ausführungsprotokoll nicht gefunden",
