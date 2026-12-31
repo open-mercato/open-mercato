@@ -322,7 +322,8 @@
     "fast-xml-parser": "5.12.1",
     "sharp": "0.35.5",
     "apache-ignite-client/long": "5.3.2",
-    "apache-ignite-client/decimal.js": "10.6.0"
+    "apache-ignite-client/decimal.js": "10.6.0",
+    "parse5": "8.1.1"
   },
   "dependenciesMeta": {
     "@datadog/pprof": {
