@@ -125,6 +125,11 @@ function createCtx(
         if (name === 'dataEngine') {
           return dataEngine
         }
+<<<<<<< HEAD
+=======
+        if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (name === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
+>>>>>>> eacdea1125 (fix(wms): verify organization belongs to tenant on warehouse and configuration creates (#14688))
         throw new Error(`unexpected resolve: ${name}`)
       },
     },
