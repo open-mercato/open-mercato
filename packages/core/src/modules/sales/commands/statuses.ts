@@ -46,6 +46,7 @@ function registerStatusDictionaryCommands(kind: SalesDictionaryKind): void {
     commandPrefix: definition.commandPrefix,
     resourceKind: definition.resourceKind,
     translationKeyPrefix: definition.commandPrefix,
+    requiredFeatures: ['sales.settings.manage'],
     createSchema: statusDictionaryCreateSchema,
     updateSchema: statusDictionaryUpdateSchema,
     ensureScope,

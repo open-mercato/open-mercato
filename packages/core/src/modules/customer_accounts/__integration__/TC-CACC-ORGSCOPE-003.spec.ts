@@ -199,9 +199,11 @@ test.describe('TC-CACC-ORGSCOPE-003: customer user writes require manage in the 
         cookie: rejectedScope,
         data: { displayName: `Fallback overwrite ${suffix}` },
       })
-      expect(rejectedUpdate.status(), 'PUT with a rejected organization selection').toBe(403)
+      expect(rejectedUpdate.status(), 'PUT with a rejected organization selection').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(rejectedUpdate)).toMatchObject({ code: 'organization_selection_invalid' })
       const rejectedDelete = await scopedRequest(request, 'DELETE', homePath, { token: staffToken, cookie: rejectedScope })
-      expect(rejectedDelete.status(), 'DELETE with a rejected organization selection').toBe(403)
+      expect(rejectedDelete.status(), 'DELETE with a rejected organization selection').toBe(422)
+      expect(await readJsonSafe<{ code?: string }>(rejectedDelete)).toMatchObject({ code: 'organization_selection_invalid' })
 
       const homeAfter = await readJsonSafe<CustomerUserDetail>(
         await scopedRequest(request, 'GET', homePath, { token: adminToken, cookie: homeScope }),

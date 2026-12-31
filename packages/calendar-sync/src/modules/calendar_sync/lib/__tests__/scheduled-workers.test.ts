@@ -14,6 +14,7 @@ import horizonRoll from '../../workers/horizon-roll'
 import pollTick from '../../workers/poll-tick'
 import statusCleanup from '../../workers/status-cleanup'
 import { handleInteractionRestored } from '../demotion'
+import { findActiveCalendarOwnerIds } from '../channel-reader'
 import { recoverInterruptedOperations } from '../recovery'
 import { enqueueInboundSync, enqueueLifecycleReconcile, enqueuePromote } from '../queues'
 
@@ -27,9 +28,15 @@ jest.mock('../queues', () => ({
   enqueuePromote: jest.fn(),
   enqueueLifecycleReconcile: jest.fn(),
 }))
-jest.mock('../channel-reader', () => ({ readChannelsByIds: async () => new Map() }))
+jest.mock('../channel-reader', () => ({
+  readChannelsByIds: async () => new Map(),
+  findActiveCalendarOwnerIds: jest.fn(async (_em: unknown, userIds: Iterable<string | null | undefined>) =>
+    new Set(Array.from(userIds).filter((id): id is string => typeof id === 'string' && id.length > 0)),
+  ),
+}))
 jest.mock('../lifecycle', () => ({
-  deriveDesiredConnectionState: () => ({ status: 'active' }),
+  deriveDesiredConnectionState: (_channel: unknown, _conn: unknown, options?: { ownerActive?: boolean }) =>
+    options?.ownerActive === false ? { status: 'paused', pausedReason: 'disconnect', lastError: null } : { status: 'active' },
   isSetupAttemptEligible: () => true,
 }))
 jest.mock('../demotion', () => ({ handleInteractionRestored: jest.fn() }))
@@ -143,7 +150,7 @@ it('matches attendees only after decrypting the promoted event in the job scope'
     jest.mocked(resolveTenantEncryptionService).mockReturnValue({ isEnabled: () => true, decryptEntityPayload } as never)
     const matchPeopleByEmails = jest.fn(async () => new Map())
     jest.mocked(createRuntimeApplyDeps).mockReturnValue({ personMatcher: { matchPeopleByEmails } } as never)
-    const link = { id: randomUUID(), placement: 'external', connection: { status: 'active' } }
+    const link = { id: randomUUID(), placement: 'external', connection: { status: 'active', shareEventDetails: true } }
     const event = {
       ...scope,
       attendees: 'enc:opaque',
@@ -159,4 +166,30 @@ it('matches attendees only after decrypting the promoted event in the job scope'
     if (previous === undefined) delete process.env.TENANT_DATA_ENCRYPTION
     else process.env.TENANT_DATA_ENCRYPTION = previous
   }
+})
+
+it('skips deactivated owners in poll-tick (enqueuing lifecycle reconcile instead of inbound sync) and horizon-roll (#13938)', async () => {
+  const activeUserId = randomUUID()
+  const deactivatedUserId = randomUUID()
+  const activeConn = { ...scope, id: 'conn-1', channelId: randomUUID(), userId: activeUserId, status: 'active' }
+  const deactivatedConn = { ...scope, id: 'conn-2', channelId: randomUUID(), userId: deactivatedUserId, status: 'active' }
+  jest.mocked(findActiveCalendarOwnerIds).mockResolvedValue(new Set([activeUserId]))
+
+  const find = jest.fn(async (entity) => {
+    if (entity === CalendarConnection) return [activeConn, deactivatedConn]
+    return []
+  })
+  const em = { fork: () => ({ find }) }
+
+  await pollTick(job, { resolve: () => em } as never)
+  expect(enqueueInboundSync).toHaveBeenCalledTimes(1)
+  expect(enqueueInboundSync).toHaveBeenCalledWith({ connectionId: activeConn.id, tenantId: scope.tenantId })
+  expect(enqueueLifecycleReconcile).toHaveBeenCalledWith({ channelId: deactivatedConn.channelId, tenantId: scope.tenantId })
+
+  jest.mocked(enqueueInboundSync).mockClear()
+  jest.mocked(enqueueLifecycleReconcile).mockClear()
+
+  await horizonRoll(job, { resolve: () => em } as never)
+  expect(enqueueInboundSync).toHaveBeenCalledTimes(1)
+  expect(enqueueInboundSync).toHaveBeenCalledWith({ connectionId: activeConn.id, tenantId: scope.tenantId })
 })
