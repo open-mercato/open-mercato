@@ -74,13 +74,35 @@ test('grants are authorized in the organizations where they take effect', async 
     expect(await readUserAcl()).toMatchObject({ hasCustomAcl: true, features: [homeOnly], organizations: [home] })
 
     const emptyRole = await createRole('editable', [], [home])
-    const putRoleAcl = (features: string[], scope: string[]) =>
+    const putRoleAcl = (features: string[], scope: string[] | null) =>
       apiRequest(request, 'PUT', '/api/auth/roles/acl', {
         token, data: { roleId: emptyRole, features, organizations: scope },
       })
     expect((await putRoleAcl([homeOnly], [other])).status()).toBe(403)
-    expect((await putRoleAcl([homeOnly], [])).status()).toBe(403)
+    expect((await putRoleAcl([homeOnly], null)).status()).toBe(403)
+    expect((await putRoleAcl([homeOnly], [])).status()).toBe(200)
     expect((await putRoleAcl([shared], [home, other])).status()).toBe(200)
+
+    // Cross-role empty-organization isolation: adding org `other` to a featureless spare
+    // role must never activate features from a deny-all (`organizations: []`) role in `other`.
+    const powerRole = await createRole('power-empty-orgs', ['customers.companies.view'], [])
+    const anchorRole = await createRole('anchor-home', [], [home])
+    const spareRole = await createRole('spare-empty', [], [])
+    const victim = await createUser('victim', home, [powerRole, anchorRole, spareRole])
+    const orgBAdminRole = await createRole('other-acl-admin', ['auth.acl.manage', 'auth.roles.list', 'auth.roles.manage'], [other])
+    const orgBAdmin = await createUser('other-admin', other, [orgBAdminRole])
+    const orgBAdminToken = await getAuthToken(request, orgBAdmin.email, password)
+    const updateSpare = await apiRequest(request, 'PUT', '/api/auth/roles/acl', {
+      token: orgBAdminToken,
+      data: { roleId: spareRole, features: [], organizations: [other] },
+    })
+    expect(updateSpare.status()).toBe(200)
+    const victimToken = await getAuthToken(request, victim.email, password)
+    const victimProbeInOther = await apiRequest(request, 'GET', '/api/customers/companies?pageSize=10', {
+      token: victimToken,
+      headers: { Cookie: `om_selected_org=${other}` },
+    })
+    expect(victimProbeInOther.status()).toBe(403)
 
     const homeRole = await createRole('assign-home', [homeOnly], [home])
     const otherRole = await createRole('assign-other', [homeOnly], [other])

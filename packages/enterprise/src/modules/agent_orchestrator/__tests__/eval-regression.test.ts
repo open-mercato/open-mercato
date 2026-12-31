@@ -149,6 +149,12 @@ describe('diffSuiteRuns', () => {
     expect(comparison.totals).toEqual({ regressed: 1, fixed: 1, changed: 0, added: 1, removed: 1, unchanged: 1 })
   })
 
+  it('marks only cases without any label as deleted', () => {
+    const partial = new Map([...labels].filter(([caseId]) => caseId !== 'c-gone'))
+    const deleted = diffSuiteRuns(base, head, assertions, partial).cases.filter((entry) => entry.deleted)
+    expect(deleted.map((entry) => entry.caseId)).toEqual(['c-gone'])
+  })
+
   it('lists the assertions that flipped on a case', () => {
     const regressed = comparison.cases.find((entry) => entry.key === 'regress')
     expect(regressed?.flippedAssertions).toEqual([

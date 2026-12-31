@@ -706,6 +706,9 @@ Per `BACKWARD_COMPATIBILITY.md`:
 
 ## Changelog
 
+### 2026-12-31
+- **Authoring diagnostics follow-up:** the Skills counter reports selected of *available* skills; a failed draft test shows the LLM provider's message under the localized error (also in Playground); a model the provider no longer serves answers `503 provider_model_unavailable`; `agent_run_failed` carries `reason` only for provider errors; a native run started with `clientRunId` streams `agent_orchestrator.run.progress` to its starter, shown inline in the editor; cancelling during the pre-test save no longer starts the run.
+
 ### 2026-12-30
 - **Orb-centric 10-slot authoring UI redesign (`/backend/agents/new` & `/backend/agents/[id]/edit`):** Replaced the stacked-cards layout with an interactive 5+5 radial ring (`Identity`, `Instructions`, `Tools`, `Skills`, `Attachments` on the left; `Model`, `Output & Actions`, `Caseload facts`, `Access`, `Sample input` on the right) connected with perpendicular radial SVG lines to a WebGL/CSS reactive Orb stage (`AgentStageRing` + `AgentOrbCanvas`) and a contextual right-hand inspector.
 - **Inline `Save & Test` / `Test draft` flow:** Added a single primary orb-stage runner (`Save & Test` when create/unsaved/no draft, `Test draft` when clean) that saves in place (promoting `/new` via `history.replaceState`), executes `POST /api/agent_orchestrator/agents/:id/run` with `lifecycle: 'draft'`, animates the orb, and renders structured results, declared Caseload facts, and deep links to Trace & Playground inline.

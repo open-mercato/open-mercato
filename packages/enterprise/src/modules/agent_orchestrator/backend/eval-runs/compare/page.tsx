@@ -20,6 +20,7 @@ import { useT, useLocale } from '@open-mercato/shared/lib/i18n/context'
 import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-settings'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
+import { EvalCaseLabel } from '../../../components/EvalCaseLabel'
 import { formatDateTime } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { evalSuiteOutcomeVariant, formatPassScore } from '../../../components/evalRunTypes'
@@ -507,11 +508,14 @@ export default function EvalRunComparePage() {
                     <TableBody>
                       {visibleCases.map((entry) => (
                         <TableRow key={entry.caseId} data-testid={`eval-compare-case-${entry.caseId}`}>
-                          <TableCell>
-                            <span className="block font-medium text-foreground">{entry.name ?? entry.key}</span>
-                            {entry.name && entry.key !== entry.caseId ? (
-                              <span className="block font-mono text-xs text-muted-foreground">{entry.key}</span>
-                            ) : null}
+                          <TableCell className="max-w-48">
+                            <EvalCaseLabel
+                              caseId={entry.caseId}
+                              name={entry.name}
+                              caseKey={entry.key !== entry.caseId ? entry.key : null}
+                              deleted={entry.deleted}
+                              layout="stacked"
+                            />
                           </TableCell>
                           <TableCell>
                             <StatusBadge variant={caseChangeVariant[entry.change]}>

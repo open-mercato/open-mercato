@@ -96,6 +96,15 @@ export const modelUnavailableErrorSchema = agentRunErrorSchema.extend({
   code: z.enum(['no_provider_configured', 'api_key_missing', 'provider_rejected']),
 })
 
+/**
+ * 503 body when the provider no longer serves the configured model (deprecated,
+ * removed, or unknown to this account).
+ */
+export const providerModelUnavailableErrorSchema = agentRunErrorSchema.extend({
+  code: z.literal('provider_model_unavailable'),
+  reason: z.string().optional(),
+})
+
 /** 503 body when a UI-defined agent references a removed or forbidden tool/skill. */
 export const agentDefinitionStaleErrorSchema = agentRunErrorSchema.extend({
   code: z.literal(AGENT_DEFINITION_STALE_CODE),
@@ -261,6 +270,35 @@ function isProviderSchemaRejection(err: unknown): boolean {
   return typeof candidate.message === 'string' && SCHEMA_REJECTION.test(candidate.message)
 }
 
+const MODEL_UNAVAILABLE_STATUSES = new Set([400, 404, 410])
+const MODEL_UNAVAILABLE =
+  /model_not_found|\bmodels?\b[^\n]{0,120}?\b(deprecated|decommissioned|retired|does not exist|not found|no longer (available|supported))/i
+const ANTHROPIC_UNKNOWN_MODEL = /"not_found_error"[^}]*"message"\s*:\s*"model:/
+
+function isProviderModelUnavailable(err: unknown): boolean {
+  const unwrapped = unwrapRetryError(err)
+  if (!unwrapped || typeof unwrapped !== 'object') return false
+  const candidate = unwrapped as { name?: unknown; statusCode?: unknown; message?: unknown; responseBody?: unknown }
+  if (candidate.name !== 'AI_APICallError') return false
+  if (typeof candidate.statusCode !== 'number' || !MODEL_UNAVAILABLE_STATUSES.has(candidate.statusCode)) return false
+  const message = typeof candidate.message === 'string' ? candidate.message : ''
+  const body = typeof candidate.responseBody === 'string' ? candidate.responseBody : ''
+  return MODEL_UNAVAILABLE.test(message) || body.includes('"model_not_found"') || ANTHROPIC_UNKNOWN_MODEL.test(body)
+}
+
+/**
+ * The `reason` of an unclassified failure is disclosed only when the LLM provider
+ * wrote it: any other error (ORM, filesystem, our own bug) can carry SQL,
+ * values or paths, and stays in the server log.
+ */
+function providerErrorReason(err: unknown): string | null {
+  const unwrapped = unwrapRetryError(err)
+  if (!unwrapped || typeof unwrapped !== 'object') return null
+  const candidate = unwrapped as { name?: unknown; message?: unknown }
+  if (candidate.name !== 'AI_APICallError' || typeof candidate.message !== 'string') return null
+  return `${candidate.name}: ${candidate.message}`.slice(0, 300)
+}
+
 function isProviderRefusal(err: unknown): boolean {
   const unwrapped = unwrapRetryError(err)
   if (!unwrapped || typeof unwrapped !== 'object') return false
@@ -273,18 +311,25 @@ function isProviderRefusal(err: unknown): boolean {
 }
 
 export type ParsedAgentRunRequest =
-  | { ok: true; input: unknown; callSettings?: AiAgentHttpCallSettings; lifecycle?: 'published' | 'draft' }
+  | {
+      ok: true
+      input: unknown
+      callSettings?: AiAgentHttpCallSettings
+      lifecycle?: 'published' | 'draft'
+      clientRunId?: string
+    }
   | { ok: false; response: NextResponse }
 
 export function parseAgentRunRequest(body: unknown): ParsedAgentRunRequest {
   const parsed = agentRunRequestSchema.safeParse(body)
   if (parsed.success) {
-    const { input, callSettings, lifecycle } = parsed.data
+    const { input, callSettings, lifecycle, clientRunId } = parsed.data
     return {
       ok: true,
       input,
       ...(callSettings ? { callSettings } : {}),
       ...(lifecycle ? { lifecycle } : {}),
+      ...(clientRunId ? { clientRunId } : {}),
     }
   }
   return {
@@ -313,10 +358,10 @@ export function createRunIdObserver(): { onRunPersisted: (runId: string) => void
 
 export type AgentRunErrorResponseOptions = {
   /**
-   * Include the unclassified error's name and message as `reason` on the 500
-   * body. Staff doors keep it (default `true`); the agent-token door, whose
-   * callers are external principals, passes `false` — the server log keeps the
-   * detail.
+   * Include `reason` on the error bodies that carry one. An unclassified
+   * failure has one only when the LLM provider wrote the message. Staff doors
+   * keep it (default `true`); the agent-token door, whose callers are external
+   * principals, passes `false` — the server log keeps the detail.
    */
   exposeReason?: boolean
 }
@@ -433,6 +478,18 @@ export async function agentRunErrorResponse(
       { status: 503 },
     )
   }
+  if (isProviderModelUnavailable(err)) {
+    logger.error('LLM provider does not serve the configured model', { agentId, runId, err })
+    const reason = providerErrorReason(err)
+    return NextResponse.json(
+      {
+        error: 'The configured model is not available from the LLM provider',
+        code: 'provider_model_unavailable',
+        ...(options.exposeReason === false || !reason ? {} : { reason }),
+      },
+      { status: 503 },
+    )
+  }
   // The provider refused the agent's structured-output schema: an authoring or
   // platform defect, not a bad model answer and not a missing provider. Named so
   // the author can find it; the reason is the provider's message (which names the
@@ -455,23 +512,16 @@ export async function agentRunErrorResponse(
   // invisible in CI too. A failing run then reported only "expected 200,
   // received 500", which names nothing.
   //
-  // It answers with its own body now, carrying the error's name and a
-  // truncated message. Every door is gated on the run capability, the message is
-  // operational detail ("provider refused", "column does not exist"), and the
-  // provider's response body — which echoes the request — is never included.
+  // It answers with its own body now. The full error goes to the server log;
+  // `reason` reaches the client only when the provider wrote it, and never the
+  // provider's response body, which echoes the request.
   logger.error('Agent run failed with an unclassified error', { agentId, runId, err })
-  if (options.exposeReason === false) {
-    return NextResponse.json(
-      { error: 'The agent run failed unexpectedly', code: 'agent_run_failed' },
-      { status: 500 },
-    )
-  }
-  const reason = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+  const reason = options.exposeReason === false ? null : providerErrorReason(err)
   return NextResponse.json(
     {
       error: 'The agent run failed unexpectedly',
       code: 'agent_run_failed',
-      reason: reason.slice(0, 300),
+      ...(reason ? { reason } : {}),
     },
     { status: 500 },
   )

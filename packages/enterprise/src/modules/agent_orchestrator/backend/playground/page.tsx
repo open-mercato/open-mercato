@@ -33,6 +33,7 @@ import { WebSearchActivity } from '../../components/WebSearchActivity'
 import { mapAdHocProposal, mapAgent, type AgentView } from '../../components/types'
 import { toolPanelStateFromResponse, type ToolPanelState } from '../../components/playgroundToolCalls'
 import { runErrorStateFromBody } from '../../components/playgroundRunError'
+import { RunErrorDetail } from '../../components/RunErrorDetail'
 import { Chip, TYPE_ICON, RUNTIME_ICON, resolveAgentIcon } from '../../components/agentChips'
 import { PlaygroundEvalPanel } from './PlaygroundEvalPanel'
 import { PlaygroundDraftBanner } from '../../components/authoring/PlaygroundDraftBanner'
@@ -211,6 +212,7 @@ export default function AgentPlaygroundPage() {
   const [proposalId, setProposalId] = React.useState<string | null>(null)
   const [toolPanel, setToolPanel] = React.useState<ToolPanelState>({ mode: 'idle' })
   const [error, setError] = React.useState<string | null>(null)
+  const [errorDetail, setErrorDetail] = React.useState<string | null>(null)
   const [guardrailBlock, setGuardrailBlock] = React.useState<{ guardrailKind: string; phase: string } | null>(null)
 
   React.useEffect(() => {
@@ -230,6 +232,7 @@ export default function AgentPlaygroundPage() {
       setProposalId(null)
       setToolPanel({ mode: 'idle' })
       setError(null)
+      setErrorDetail(null)
       setGuardrailBlock(null)
     }
     async function load() {
@@ -356,6 +359,7 @@ export default function AgentPlaygroundPage() {
     }
     const runScope = lastScopeVersionRef.current
     setError(null)
+    setErrorDetail(null)
     setGuardrailBlock(null)
     setRunning(true)
     setResult(null)
@@ -384,6 +388,7 @@ export default function AgentPlaygroundPage() {
         if (errorState.kind === 'guardrail') {
           setGuardrailBlock({ guardrailKind: errorState.guardrailKind, phase: errorState.phase })
         } else {
+          setErrorDetail(errorState.detail ?? null)
           setError(
             errorState.messageKey
               ? t(errorState.messageKey)
@@ -664,6 +669,7 @@ export default function AgentPlaygroundPage() {
               {error ? (
                 <Alert status="error" style="light">
                   {error}
+                  <RunErrorDetail detail={errorDetail} />
                 </Alert>
               ) : null}
 
