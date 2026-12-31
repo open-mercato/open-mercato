@@ -9,6 +9,25 @@ import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimi
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers'
+<<<<<<< HEAD
+=======
+import type { EntityManager } from '@mikro-orm/postgresql'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { CommunicationChannel } from '../../../../../data/entities'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
+import {
+  buildChannelCommandOrgContext,
+  hasTenantWideChannelWriteAccess,
+  isOutOfScopeOrglessPersonalChannel,
+  organizationAccessDeniedResponse,
+  resolveChannelRequestOrgScope,
+  withScopedAuthOrg,
+} from '../../../../../lib/request-org-scope'
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
 import {
   COMMUNICATION_CHANNELS_SET_INBOUND_SOURCES_COMMAND_ID,
   type SetInboundSourcesCommandInput,
@@ -100,6 +119,77 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   if (limited) return limited
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
+=======
+  const orgScope = await resolveChannelRequestOrgScope({ container, auth, request: req })
+  if (!orgScope.ok) return orgScope.response
+  if (orgScope.isEmpty) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
+      { status: 404 },
+    )
+  }
+  const { orgFilter, organizationId } = orgScope
+  const em = container.resolve('em') as EntityManager
+  const channel = await findOneWithDecryption(
+    em,
+    CommunicationChannel,
+    {
+      id,
+      tenantId: auth.tenantId as string,
+      ...channelOrgScopeWhereFromFilter(orgFilter),
+      deletedAt: null,
+    },
+    undefined,
+    { tenantId: auth.tenantId as string, organizationId },
+  )
+  if (!channel || isOutOfScopeOrglessPersonalChannel(channel, orgScope)) {
+    const { translate } = await resolveTranslations()
+    return NextResponse.json(
+      { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
+      { status: 404 },
+    )
+  }
+  const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
+  const targetOrganizationId = channelOrgId ?? organizationId
+  const userFeatures = await loadInboundSourcesUserFeatures(
+    container,
+    auth.sub as string,
+    auth.tenantId as string,
+    targetOrganizationId,
+  )
+  if ((channel as { userId?: string | null }).userId == null && channelOrgId === null) {
+    try {
+      assertCanManageChannel(
+        { userId: null },
+        auth.sub as string,
+        userFeatures,
+        'communication_channels.channel.inbound_sources.manage',
+      )
+    } catch (err) {
+      if (err instanceof ChannelAccessDeniedError) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
+          { status: 404 },
+        )
+      }
+      throw err
+    }
+    if (
+      !(await hasTenantWideChannelWriteAccess({
+        container,
+        auth,
+        orgScope,
+        requiredFeatures: ['communication_channels.channel.inbound_sources.manage'],
+      }))
+    ) {
+      return organizationAccessDeniedResponse()
+    }
+  }
+
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
   const guard = await validateRouteMutationGuard({
     container,
     req,
@@ -113,8 +203,11 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   })
   if ('response' in guard) return guard.response
 
+<<<<<<< HEAD
   const organizationId = (auth as { orgId?: string | null }).orgId ?? null
   const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, organizationId)
+=======
+>>>>>>> 6613900ff3 (fix(communication_channels): require all-organization access to modify or delete tenant-wide channels (#14666) (#14692))
   const commandBus = container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<SetInboundSourcesCommandInput, SetInboundSourcesResult>(
@@ -172,6 +265,7 @@ export const openApi = {
         { status: 200, description: 'Setting saved (or already at that value)', schema: responseSchema },
         { status: 400, description: 'Invalid channel id, or the provider cannot read selected sources' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found or not manageable by the caller' },
         { status: 409, description: 'Stale version (optimistic lock), `channel_not_connected`, or `inbound_sources_changed` (another save changed the selection between validation and the lock)' },
         { status: 422, description: 'Invalid, unknown or non-inbound sources' },
