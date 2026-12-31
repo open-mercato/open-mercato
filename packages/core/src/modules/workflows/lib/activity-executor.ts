@@ -1,3 +1,4 @@
+import { posix as posixPath } from 'node:path'
 import { fetchWithApiKeyVerificationRetry } from '@open-mercato/shared/lib/auth/apiKeyVerificationFetch'
 /**
  * Workflows Module - Activity Executor Service
@@ -2502,39 +2503,7 @@ export async function executeCallApi(
   // runs under the initiating user's ambient roles (no explicit definition
   // `grantedFeatures`), refuse secret/credential/key/auth management endpoints.
   if (actingUserId !== null) {
-    let normalizedPath = new URL(requestUrl).pathname
-    for (let decodePass = 0; decodePass < 2; decodePass += 1) {
-      let decoded: string
-      try {
-        decoded = decodeURIComponent(normalizedPath)
-      } catch {
-        if (decodePass === 0) {
-          throw new CallApiRefusalError(
-            `[CALL_API] Refusing to invoke endpoint with malformed percent-encoding under initiator permissions.`,
-          )
-        }
-        // A literal '%' decoded from a valid '%25' (for example '100%25%20cotton' -> '100% cotton')
-        // is not malformed input; only re-decode valid %XX octets on the second pass.
-        decoded = normalizedPath.replace(/%[0-9a-fA-F]{2}/g, (match) => {
-          try {
-            return decodeURIComponent(match)
-          } catch {
-            return match
-          }
-        })
-      }
-      if (decoded === normalizedPath) break
-      normalizedPath = decoded
-    }
-    const collapsed = normalizedPath.replace(/\/+/g, '/').toLowerCase()
-    const apiIdx = collapsed.indexOf('/api/')
-    const pathname = apiIdx >= 0 ? collapsed.slice(apiIdx) : collapsed
-    if (isRestrictedCallApiEndpoint(pathname)) {
-      throw new CallApiRefusalError(
-        `[CALL_API] Refusing to invoke sensitive endpoint "${pathname}" under initiator permissions. ` +
-        `Declare explicit workflow definition grantedFeatures to authorize access.`,
-      )
-    }
+    assertAllowedInitiatorCallApiUrl(requestUrl)
   }
 
   const effectiveTimeoutMs =
@@ -2576,12 +2545,16 @@ export async function executeCallApi(
         let response: Response | undefined
         let fixtureRecorded = false
         try {
-          const guarded = await fetchCallApiWithGuardedRedirects(requestUrl, {
-            method,
-            headers: requestHeaders,
-            body: body ? JSON.stringify(body) : undefined,
-            signal: effectiveSignal,
-          })
+          const guarded = await fetchCallApiWithGuardedRedirects(
+            requestUrl,
+            {
+              method,
+              headers: requestHeaders,
+              body: body ? JSON.stringify(body) : undefined,
+              signal: effectiveSignal,
+            },
+            actingUserId !== null ? assertAllowedInitiatorCallApiUrl : undefined,
+          )
           response = guarded.response
           const responseUrl = guarded.url
 
@@ -2928,6 +2901,50 @@ async function resolveCallApiUrl(endpoint: string): Promise<URL> {
   return unwrapCallApiEndpointResolution(resolveConcreteCallApiUrl(endpoint, appUrl))
 }
 
+function assertAllowedInitiatorCallApiUrl(targetUrl: URL | string): void {
+  let normalizedPath = (targetUrl instanceof URL ? targetUrl : new URL(targetUrl)).pathname
+  for (let decodePass = 0; decodePass < 2; decodePass += 1) {
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(normalizedPath)
+    } catch {
+      if (decodePass === 0) {
+        throw new CallApiRefusalError(
+          `[CALL_API] Refusing to invoke endpoint with malformed percent-encoding under initiator permissions.`,
+        )
+      }
+      // A literal '%' decoded from a valid '%25' (for example '100%25%20cotton' -> '100% cotton')
+      // is not malformed input; only re-decode valid %XX octets on the second pass.
+      decoded = normalizedPath.replace(/%[0-9a-fA-F]{2}/g, (match) => {
+        try {
+          return decodeURIComponent(match)
+        } catch {
+          return match
+        }
+      })
+    }
+    if (decoded === normalizedPath) break
+    normalizedPath = decoded
+  }
+  if (/[\x00-\x1f\x7f]/.test(normalizedPath)) {
+    throw new CallApiRefusalError(
+      `[CALL_API] Refusing to invoke endpoint containing control characters under initiator permissions.`,
+    )
+  }
+  const collapsed = posixPath
+    .normalize(normalizedPath.replace(/\\/g, '/'))
+    .replace(/\/+/g, '/')
+    .toLowerCase()
+  const apiIdx = collapsed.indexOf('/api/')
+  const pathname = apiIdx >= 0 ? collapsed.slice(apiIdx) : collapsed
+  if (isRestrictedCallApiEndpoint(pathname)) {
+    throw new CallApiRefusalError(
+      `[CALL_API] Refusing to invoke sensitive endpoint "${pathname}" under initiator permissions. ` +
+      `Declare explicit workflow definition grantedFeatures to authorize access.`,
+    )
+  }
+}
+
 /**
  * Send a CALL_API request without letting fetch follow redirects on its own.
  * A redirect is followed only when its target passes `resolveCallApiUrl`, so the
@@ -2936,6 +2953,7 @@ async function resolveCallApiUrl(endpoint: string): Promise<URL> {
 async function fetchCallApiWithGuardedRedirects(
   initialUrl: URL,
   init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal },
+  assertAllowedRedirectTarget?: (targetUrl: URL) => void,
 ): Promise<{ response: Response; url: URL }> {
   let url = initialUrl
   let { method, headers, body } = init
@@ -2977,6 +2995,12 @@ async function fetchCallApiWithGuardedRedirects(
     } catch {
       await response.body?.cancel().catch(() => undefined)
       throw await refuse()
+    }
+    try {
+      assertAllowedRedirectTarget?.(url)
+    } catch (error) {
+      await response.body?.cancel().catch(() => undefined)
+      throw error
     }
 
     await response.body?.cancel().catch(() => undefined)

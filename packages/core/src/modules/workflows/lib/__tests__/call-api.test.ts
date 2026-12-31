@@ -1533,5 +1533,47 @@ describe('executeCallApi', () => {
       expect(mockFetch).not.toHaveBeenCalled()
       expect(createdApiKeys).toHaveLength(0)
     })
+
+    it.each([
+      ['encoded dot-slash traversal', '/api/customers/..%2fwebhooks'],
+      ['double-encoded dot traversal', '/api/customers/%252e%252e/webhooks'],
+      ['double-encoded slash traversal', '/api/customers/..%252fwebhooks'],
+      ['encoded backslash traversal', '/api/customers/..%5cwebhooks'],
+      ['mixed literal percent and traversal', '/api/customers/100%25%20cotton/..%2f..%2fwebhooks'],
+      ['double-encoded sensitive route with literal percent', '/api/%2577ebhooks/100%25%20cotton'],
+      ['null byte suffix', '/api/webhooks%00'],
+      ['exact /api/auth root', '/api/auth'],
+    ])('refuses restricted endpoint evasion (%s) under initiator permissions', async (_label, endpoint) => {
+      await expect(
+        executeCallApi(
+          mockEm,
+          { endpoint },
+          mockContext,
+          mockContainer,
+        ),
+      ).rejects.toThrow(/Refusing to invoke/)
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(createdApiKeys).toHaveLength(0)
+    })
+
+    it('refuses a 302 redirect to a restricted endpoint under initiator permissions', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 302,
+        statusText: 'Found',
+        headers: new Headers({ location: '/api/webhooks' }),
+        body: { cancel: jest.fn().mockResolvedValue(undefined) },
+      })
+
+      await expect(
+        executeCallApi(
+          mockEm,
+          { endpoint: '/api/catalog/products' },
+          mockContext,
+          mockContainer,
+        ),
+      ).rejects.toThrow(/Refusing to invoke sensitive endpoint "\/api\/webhooks"/)
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+    })
   })
 })

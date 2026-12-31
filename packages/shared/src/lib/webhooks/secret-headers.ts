@@ -8,6 +8,7 @@ const ANCHORED_SECRET_REF_VALUE_RE = /^(?:(?:Bearer|Basic|Token|ApiKey)\s+)?\{\{
 const SENSITIVE_WEBHOOK_HEADER_RE = /^(?:authorization|proxy-authorization|cookie|set-cookie|token|x-auth|x-signature|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-webhook-secret|x-secret(?:-.+)?|.+-(?:token|secret|key|password|credential|signature))$/i
 
 const RESTRICTED_CALL_API_PREFIXES = [
+  '/api/auth',
   '/api/webhooks',
   '/api/api_keys',
   '/api/ai_assistant/mcp-key',
@@ -51,7 +52,6 @@ export function hasWebhookSecretResolutionFeature(
  * `CALL_API` refuses to invoke under implicit initiator permissions.
  */
 export function isRestrictedCallApiEndpoint(pathname: string): boolean {
-  if (pathname.startsWith('/api/auth/')) return true
   return RESTRICTED_CALL_API_PREFIXES.some(
     (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
   )
