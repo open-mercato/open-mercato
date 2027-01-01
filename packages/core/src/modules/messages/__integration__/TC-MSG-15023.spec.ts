@@ -45,7 +45,7 @@ test.describe('TC-MSG-15023: Draft and scheduled message edit recipient label', 
       draftId = typeof saveBody.id === 'string' ? saveBody.id : null
       expect(draftId).toBeTruthy()
 
-      await expect(page).toHaveURL(/\/backend\/messages/, { timeout: 10_000 })
+      await expect(page).toHaveURL(/\/backend\/messages(?:\?|$)/, { timeout: 10_000 })
       await selectMessageFolder(page, 'Drafts')
       await searchMessages(page, subject)
 

@@ -2336,6 +2336,17 @@ describe('messages /api/messages/[id] GET — tenant-scoped sender User lookups 
       { params: { id: detailMsgId } },
     )
     expect(recipientView.status).toBe(200)
+    const recipientViewBody = await recipientView.json() as {
+      recipients: Array<{ userId: string; email?: string | null; name?: string | null; type: string }>
+    }
+    expect(recipientViewBody.recipients).toEqual([
+      expect.objectContaining({
+        userId: toRecipientId,
+        email: 'employee@acme.com',
+        name: 'Employee One',
+        type: 'to',
+      }),
+    ])
     const recipientLookupCalls = findWithDecryptionMock.mock.calls.filter(([, entity]) => entity === User)
     expect(recipientLookupCalls).toHaveLength(1)
     expect(recipientLookupCalls[0][2]).toEqual({ id: { $in: [toRecipientId] }, tenantId: detailTenantId })

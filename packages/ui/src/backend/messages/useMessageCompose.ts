@@ -396,7 +396,9 @@ export function useMessageCompose({
     if (isOpenRef.current) return
     isOpenRef.current = true
 
-    const nextRecipients = defaultValues?.recipients?.filter((value) => typeof value === 'string' && value.trim().length > 0) ?? []
+    const nextRecipients = defaultValues?.recipients
+      ?.map((value) => (typeof value === 'string' ? value.trim() : ''))
+      .filter((value) => value.length > 0) ?? []
     const dedupedRecipients = Array.from(new Set(nextRecipients))
 
     setRecipientIds(dedupedRecipients)
