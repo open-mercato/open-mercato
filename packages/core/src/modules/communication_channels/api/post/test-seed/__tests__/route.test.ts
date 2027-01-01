@@ -732,11 +732,21 @@ describe('POST /api/communication_channels/test-seed — authorized organization
     expect(emitSharedRes.status).toBe(403)
     expect(mockEmitEvent).not.toHaveBeenCalled()
 
-    // Non-__all__ seed-system-channel without connect_tenant_channel is also denied.
-    mockUserHasAllFeatures.mockResolvedValueOnce(false)
+    // Non-__all__ seed-system-channel without any elevated channel feature is denied,
+    // while communication_channels.admin in a concrete org is allowed.
+    mockUserHasAllFeatures.mockResolvedValue(false)
     const deniedSystemSeed = await POST(
       scopedRequest({ action: 'seed-system-channel' }, `om_selected_org=${OTHER_ORG}`),
     )
     expect(deniedSystemSeed.status).toBe(403)
+
+    mockUserHasAllFeatures.mockImplementation(
+      async (_userId: string, features: string[]) => features.includes('communication_channels.admin'),
+    )
+    const adminSystemSeed = await POST(
+      scopedRequest({ action: 'seed-system-channel' }, `om_selected_org=${OTHER_ORG}`),
+    )
+    // Passes RBAC and reaches credentials service lookup (503 in mock container without credentials service).
+    expect(adminSystemSeed.status).toBe(503)
   })
 })

@@ -515,23 +515,29 @@ export async function POST(req: Request): Promise<Response> {
     const rbac = container.resolve<
       Pick<RbacService, 'userHasAllFeatures'> & OAuthFeatureAccessRbacLike
     >('rbacService')
-    const canConnectTenant = await rbac.userHasAllFeatures(
-      userId,
-      ['communication_channels.connect_tenant_channel'],
-      { tenantId, organizationId },
-    )
-    if (!canConnectTenant) {
-      return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+    const elevatedFeatures = [
+      'communication_channels.connect_tenant_channel',
+      'communication_channels.admin',
+      'communication_channels.manage',
+    ] as const
+    let canSeedSystemChannel = false
+    for (const feature of elevatedFeatures) {
+      const granted = await rbac.userHasAllFeatures(userId, [feature], { tenantId, organizationId })
+      if (!granted) continue
+      if (
+        organizationId !== null ||
+        (await hasUnrestrictedOAuthFeatureAccess({
+          rbac,
+          userId,
+          features: [feature],
+          tenantId,
+        }))
+      ) {
+        canSeedSystemChannel = true
+        break
+      }
     }
-    if (
-      organizationId === null &&
-      !(await hasUnrestrictedOAuthFeatureAccess({
-        rbac,
-        userId,
-        features: ['communication_channels.connect_tenant_channel'],
-        tenantId,
-      }))
-    ) {
+    if (!canSeedSystemChannel) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     const em = (container.resolve('em') as EntityManager).fork()
