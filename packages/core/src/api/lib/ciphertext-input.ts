@@ -85,8 +85,13 @@ function guardDecodedMethods(
 type NextStreamingRequestInit = NonNullable<ConstructorParameters<typeof NextRequest>[1]> & { duplex: 'half' }
 
 function guardedStreamingRequest(request: NextRequest, body: ReadableStream<Uint8Array>, reject: (failure: CiphertextInputFailure) => never): NextRequest {
-  const requestInit: NextStreamingRequestInit = { body, duplex: 'half' }
-  const guarded = new NextRequest(request, requestInit)
+  const requestInit: NextStreamingRequestInit = {
+    method: request.method,
+    headers: new Headers(request.headers),
+    body,
+    duplex: 'half',
+  }
+  const guarded = new NextRequest(request.url, requestInit)
   guardDecodedMethods(guarded, guarded, reject, false)
   return guarded
 }
@@ -271,7 +276,6 @@ export async function prepareCiphertextInputGuard(request: NextRequest): Promise
     guardedRequest = guardOpaqueBody(request, reject)
     return guard
   }
-  guardDecodedMethods(request, request, reject, true)
 
   const contentLength = Number(request.headers.get('content-length'))
   if (contentLength > MAX_TEXT_BYTES) {

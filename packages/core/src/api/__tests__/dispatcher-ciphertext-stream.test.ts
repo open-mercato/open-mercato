@@ -399,3 +399,79 @@ it('does not treat a closing delimiter inside disguised JSON as an empty form', 
   expect(response.status).toBe(400)
   expect(persisted).not.toHaveBeenCalled()
 })
+
+describe('Next.js App Router Proxy NextRequest compatibility', () => {
+  function wrapLikeNextAppRouteProxy(inner: NextRequest): NextRequest {
+    const cloneSym = Symbol('next.clone')
+    const handlers: ProxyHandler<NextRequest> = {
+      get(target, prop) {
+        if (prop === 'clone') {
+          const cached = (target as unknown as Record<symbol, unknown>)[cloneSym]
+          if (typeof cached === 'function') return cached
+          const fn = () => new Proxy(target.clone(), handlers)
+          ;(target as unknown as Record<symbol, unknown>)[cloneSym] = fn
+          return fn
+        }
+        const value = Reflect.get(target, prop, target)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    }
+    return new Proxy(inner, handlers)
+  }
+
+  it('handles JSON POST requests wrapped in Next.js App Router Proxy without clone recursion', async () => {
+    const dispatcher = createApiDispatcher({
+      bootstrap: jest.fn(),
+      apiRouteFacades: [{
+        moduleId: 'test',
+        kind: 'route-file',
+        path: '/test/proxy-json',
+        methods: ['POST'],
+        load: async () => ({
+          metadata: { POST: { requireAuth: false } },
+          POST: async (req: NextRequest) => NextResponse.json({ echoed: await req.json() }),
+        }),
+      }],
+    })
+    const inner = new NextRequest('http://localhost/api/test/proxy-json', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ok: true }),
+    })
+    const res = await dispatcher.POST(wrapLikeNextAppRouteProxy(inner), {
+      params: Promise.resolve({ slug: ['test', 'proxy-json'] }),
+    })
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ echoed: { ok: true } })
+  })
+
+  it('handles multipart POST requests wrapped in Next.js App Router Proxy without private slot error', async () => {
+    const boundary = 'ProxyMultipartBoundary'
+    const dispatcher = createApiDispatcher({
+      bootstrap: jest.fn(),
+      apiRouteFacades: [{
+        moduleId: 'test',
+        kind: 'route-file',
+        path: '/test/proxy-multipart',
+        methods: ['POST'],
+        load: async () => ({
+          metadata: { POST: { requireAuth: false } },
+          POST: async (req: NextRequest) => {
+            const fd = await req.formData()
+            return NextResponse.json({ note: fd.get('note') })
+          },
+        }),
+      }],
+    })
+    const inner = new NextRequest('http://localhost/api/test/proxy-multipart', {
+      method: 'POST',
+      headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+      body: `--${boundary}\r\nContent-Disposition: form-data; name="note"\r\n\r\nhello\r\n--${boundary}--\r\n`,
+    })
+    const res = await dispatcher.POST(wrapLikeNextAppRouteProxy(inner), {
+      params: Promise.resolve({ slug: ['test', 'proxy-multipart'] }),
+    })
+    expect(res.status).toBe(200)
+    await expect(res.json()).resolves.toEqual({ note: 'hello' })
+  })
+})
