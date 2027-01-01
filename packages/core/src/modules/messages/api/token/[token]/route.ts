@@ -134,18 +134,20 @@ async function resolveAuthorizedViewerScope({
   req,
   recipientUserId,
   tenantScope,
+  preResolvedOrgScope,
 }: {
   container: Awaited<ReturnType<typeof createRequestContainer>>
   auth: AuthContext
   req: Request
   recipientUserId: string
   tenantScope: { tenantId: string; organizationId: string | null }
+  preResolvedOrgScope?: OrganizationScope | null
 }): Promise<{ tenantId: string; organizationId: string | null; userId: string } | null> {
   const viewerId = resolveAuthenticatedUserId(auth)
   if (!auth || !auth.sub || !viewerId || viewerId !== recipientUserId || auth.tenantId !== tenantScope.tenantId) {
     return null
   }
-  const orgScope = await resolveOrganizationScopeForRequest({
+  const orgScope = preResolvedOrgScope ?? await resolveOrganizationScopeForRequest({
     container,
     auth,
     request: req,
@@ -181,11 +183,25 @@ export async function GET(req: Request, { params }: { params: { token: string } 
   )
   const requiresAuth = objects.some((item) => item.actionRequired)
   const auth = await getAuthFromRequest(req)
+  let preResolvedOrgScope: OrganizationScope | null = null
   if (requiresAuth) {
     if (!auth) {
       return Response.json({ requiresAuth: true })
     }
-    if (resolveAuthenticatedUserId(auth) !== access.recipientUserId) {
+    if (
+      !auth.sub
+      || resolveAuthenticatedUserId(auth) !== access.recipientUserId
+      || auth.tenantId !== tenantScope.tenantId
+    ) {
+      return Response.json({ error: 'Forbidden', requiresAuth: true }, { status: 403 })
+    }
+    preResolvedOrgScope = await resolveOrganizationScopeForRequest({
+      container,
+      auth,
+      request: req,
+      tenantId: tenantScope.tenantId,
+    })
+    if (!isOrganizationAuthorizedByScope(preResolvedOrgScope, tenantScope)) {
       return Response.json({ error: 'Forbidden', requiresAuth: true }, { status: 403 })
     }
   }
@@ -197,9 +213,9 @@ export async function GET(req: Request, { params }: { params: { token: string } 
       ctx: {
         container,
         auth: requiresAuth ? auth : null,
-        organizationScope: null,
-        selectedOrganizationId: null,
-        organizationIds: null,
+        organizationScope: requiresAuth ? preResolvedOrgScope : null,
+        selectedOrganizationId: requiresAuth ? (preResolvedOrgScope?.selectedId ?? null) : null,
+        organizationIds: requiresAuth ? (preResolvedOrgScope?.filterIds ?? null) : null,
         request: req,
       },
     })
@@ -229,13 +245,19 @@ export async function GET(req: Request, { params }: { params: { token: string } 
     tenantId: message.tenantId,
     organizationId: normalizeOrganizationId(message.organizationId),
   }
-  const viewerScope = await resolveAuthorizedViewerScope({
-    container,
-    auth,
-    req,
-    recipientUserId: commandResult.recipientUserId,
-    tenantScope: messageScope,
-  })
+  const canReusePreResolvedScope = preResolvedOrgScope !== null
+    && messageScope.tenantId === tenantScope.tenantId
+    && messageScope.organizationId === tenantScope.organizationId
+  const viewerScope = objects.length > 0
+    ? await resolveAuthorizedViewerScope({
+      container,
+      auth,
+      req,
+      recipientUserId: commandResult.recipientUserId,
+      tenantScope: messageScope,
+      preResolvedOrgScope: canReusePreResolvedScope ? preResolvedOrgScope : null,
+    })
+    : null
   const grantedFeatures = viewerScope ? await resolveMessageViewerFeatures(container, viewerScope) : undefined
   const objectSnapshots = await Promise.all(objects.map(async (item) => viewerScope
     ? (await resolveMessageObjectPresentation(item, viewerScope, container, grantedFeatures, {
@@ -282,6 +304,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Message detail via token',
           schema: messageTokenResponseSchema,
         },
+        { status: 403, description: 'Forbidden' },
         { status: 404, description: 'Invalid or expired link' },
         { status: 409, description: 'Token usage exceeded' },
         { status: 410, description: 'Token expired' },

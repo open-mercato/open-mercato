@@ -14,7 +14,7 @@ import { withClient } from '@open-mercato/core/helpers/integration/dbFixtures'
 import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   deleteMessageAccessTokenIfExists,
-  deleteMessageIfExists,
+  readMessageAccessTokenUseCount,
   seedMessageAccessToken,
 } from './helpers'
 
@@ -30,15 +30,23 @@ export const integrationMeta = {
  *    snapshots for a message in Org A (even though home `auth.orgId` is Org A), receives
  *    snapshots for an authorized message in Org B, and receives `snapshot: null` when
  *    sending an unauthorized or stale `om_selected_org` cookie (`selectionRejected`).
- * 2. Multi-org recipient (granted Org A + Org B, home Org A) selecting Org B via
+ * 2. Action-required (`requiresAuth: true`) tokens reject cross-org, explicitly-empty,
+ *    and `selectionRejected` callers with `403` before consuming the token (`use_count = 0`),
+ *    while allowing authorized recipients (`200` + `use_count = 1`).
+ * 3. Org hierarchy descendant expansion authorizes a message in `orgChild` when the
+ *    recipient's authorized scope covers `orgParent`.
+ * 4. Multi-org recipient (granted Org A + Org B, home Org A) selecting Org B via
  *    `om_selected_org` receives `snapshot: null` for a message in Org A and receives the
  *    snapshot when selecting Org A.
- * 3. Recipient with explicitly empty organization scope (`organizations: []`, home Org A)
+ * 5. Recipient with explicitly empty organization scope (`organizations: []`, home Org A)
  *    fails closed and receives `snapshot: null` even for a message in their home Org A.
- * 4. Superadmin with `__all__` (or no org cookie) receives snapshots for messages in Org B
+ * 6. Non-superadmin callers with mixed unrestricted (`messages.view`) + org-restricted
+ *    (`customers.people.view` in Org B only) roles never receive `customers.people.view`
+ *    snapshots on a tenant-wide (`organization_id = null`) message under `om_selected_org=__all__`.
+ * 7. Superadmin with `__all__` or with no org cookie receives snapshots for messages in Org B
  *    and for tenant-wide (`organization_id = null`) messages, while narrowing to Org A or
- *    sending a nonexistent org cookie withholds the Org B snapshot.
- * 5. Unauthenticated requests to a non-action token (`requiresAuth: false`) still return
+ *    sending a nonexistent org cookie withholds the snapshot.
+ * 8. Unauthenticated requests to a non-action token (`requiresAuth: false`) still return
  *    200 with the message payload and `snapshot: null`.
  */
 
@@ -48,6 +56,7 @@ const ALL_ORGS = '__all__'
 type TokenResponseBody = {
   id?: string
   subject?: string
+  error?: string
   requiresAuth?: boolean
   recipientUserId?: string
   objects?: Array<{
@@ -61,7 +70,7 @@ type Cleanup = {
   superadminToken: string | null
   tenantId: string | null
   tokens: string[]
-  messages: Array<{ id: string; organizationId: string | null }>
+  messages: Array<{ id: string; organizationId: string | null; hardDeleteInDb?: boolean }>
   people: Array<{ id: string; organizationId: string }>
   userIds: string[]
   roleIds: string[]
@@ -121,7 +130,9 @@ async function createMessageWithObjectSnapshot(
     personId: string
     subject: string
     snapshot: Record<string, unknown>
+    actionRequired?: boolean
     nullOrganizationAfterCreate?: boolean
+    hardDeleteInDb?: boolean
   },
 ): Promise<string> {
   const response = await apiRequest(request, 'POST', '/api/messages', {
@@ -149,12 +160,13 @@ async function createMessageWithObjectSnapshot(
   cleanup.messages.push({
     id: messageId,
     organizationId: input.nullOrganizationAfterCreate ? null : input.organizationId,
+    hardDeleteInDb: input.hardDeleteInDb || input.nullOrganizationAfterCreate,
   })
 
   await withClient(async (client) => {
     await client.query(
-      `update message_objects set entity_snapshot = $1::jsonb where message_id = $2 and entity_id = $3`,
-      [JSON.stringify(input.snapshot), messageId, input.personId],
+      `update message_objects set entity_snapshot = $1::jsonb, action_required = $4 where message_id = $2 and entity_id = $3`,
+      [JSON.stringify(input.snapshot), messageId, input.personId, input.actionRequired === true],
     )
     if (input.nullOrganizationAfterCreate) {
       await client.query(`update messages set organization_id = null where id = $1`, [messageId])
@@ -207,18 +219,18 @@ async function runCleanup(request: APIRequestContext, cleanup: Cleanup): Promise
     await deleteMessageAccessTokenIfExists(token, { baseUrl: BASE_URL })
   }
   if (cleanup.messages.length > 0) {
-    const nullOrgMessageIds = cleanup.messages
-      .filter((entry) => entry.organizationId === null)
+    const dbDeleteMessageIds = cleanup.messages
+      .filter((entry) => entry.hardDeleteInDb || entry.organizationId === null)
       .map((entry) => entry.id)
-    if (nullOrgMessageIds.length > 0) {
+    if (dbDeleteMessageIds.length > 0) {
       await withClient(async (client) => {
-        await client.query('delete from message_objects where message_id = any($1::uuid[])', [nullOrgMessageIds])
-        await client.query('delete from message_recipients where message_id = any($1::uuid[])', [nullOrgMessageIds])
-        await client.query('delete from messages where id = any($1::uuid[])', [nullOrgMessageIds])
+        await client.query('delete from message_objects where message_id = any($1::uuid[])', [dbDeleteMessageIds])
+        await client.query('delete from message_recipients where message_id = any($1::uuid[])', [dbDeleteMessageIds])
+        await client.query('delete from messages where id = any($1::uuid[])', [dbDeleteMessageIds])
       }).catch(() => undefined)
     }
     for (const msg of cleanup.messages) {
-      if (msg.organizationId !== null && cleanup.superadminToken && cleanup.tenantId) {
+      if (!msg.hardDeleteInDb && msg.organizationId !== null && cleanup.superadminToken && cleanup.tenantId) {
         await apiRequest(request, 'DELETE', `/api/messages/${encodeURIComponent(msg.id)}`, {
           token: cleanup.superadminToken,
           headers: tenantOrgCookieHeaders(cleanup.tenantId, msg.organizationId),
@@ -240,13 +252,13 @@ async function runCleanup(request: APIRequestContext, cleanup: Cleanup): Promise
   for (const roleId of cleanup.roleIds) {
     await deleteRoleIfExists(request, cleanup.superadminToken, roleId)
   }
-  for (const orgId of cleanup.organizationIds) {
+  for (const orgId of [...cleanup.organizationIds].reverse()) {
     await deleteOrganizationIfExists(request, cleanup.superadminToken, orgId)
   }
 }
 
 test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', () => {
-  test('enforces authorized organization scope for object snapshots while preserving public non-action token access', async ({
+  test('enforces authorized organization scope for object snapshots and action-required tokens while preserving public non-action token access', async ({
     request,
   }) => {
     const cleanup = createCleanup()
@@ -254,10 +266,8 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
 
     try {
       const superadminToken = await getAuthToken(request, 'superadmin')
-      const adminToken = await getAuthToken(request, 'admin')
-      const adminScope = getTokenScope(adminToken)
       const superadminScope = getTokenScope(superadminToken)
-      const tenantId = adminScope.tenantId
+      const tenantId = superadminScope.tenantId
 
       cleanup.superadminToken = superadminToken
       cleanup.tenantId = tenantId
@@ -273,6 +283,13 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         tenantId,
       })
       cleanup.organizationIds.push(orgB)
+
+      const orgBChild = await createOrganizationFixture(request, superadminToken, {
+        name: `MsgTokenScope Org B Child ${stamp}`,
+        tenantId,
+        parentId: orgB,
+      })
+      cleanup.organizationIds.push(orgBChild)
 
       const roleOrgBOnly = await createRoleFixture(request, superadminToken, {
         name: `msg_tok_orgb_${stamp}`,
@@ -307,6 +324,17 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         organizations: [],
       })
 
+      const roleAllOrgsMessagesOnly = await createRoleFixture(request, superadminToken, {
+        name: `msg_tok_all_msg_${stamp}`,
+        tenantId,
+      })
+      cleanup.roleIds.push(roleAllOrgsMessagesOnly)
+      await setRoleAclFeatures(request, superadminToken, {
+        roleId: roleAllOrgsMessagesOnly,
+        features: ['messages.view'],
+        organizations: null,
+      })
+
       const crossOrgUser = await createUserWithRoles(request, superadminToken, cleanup, {
         label: 'cross-org',
         homeOrganizationId: orgA,
@@ -322,16 +350,23 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         homeOrganizationId: orgA,
         roleIds: [roleEmptyScope],
       })
+      const mixedTenantWideUser = await createUserWithRoles(request, superadminToken, cleanup, {
+        label: 'mixed-tenant-wide',
+        homeOrganizationId: orgA,
+        roleIds: [roleAllOrgsMessagesOnly, roleOrgBOnly],
+      })
 
       const personA = await createPersonInOrg(request, superadminToken, tenantId, orgA, `A-${stamp}`, cleanup)
       const personB = await createPersonInOrg(request, superadminToken, tenantId, orgB, `B-${stamp}`, cleanup)
+      const personBChild = await createPersonInOrg(request, superadminToken, tenantId, orgBChild, `BC-${stamp}`, cleanup)
 
       const snapshotA = { label: `org-a-confidential-${stamp}` }
       const snapshotB = { label: `org-b-confidential-${stamp}` }
+      const snapshotBChild = { label: `org-b-child-confidential-${stamp}` }
       const snapshotNullOrg = { label: `tenant-wide-confidential-${stamp}` }
       const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
 
-      // 1. Cross-org recipient (home Org A, role restricted to Org B)
+      // 1. Cross-org recipient (home Org A, role restricted to Org B + descendant Org B Child)
       const msgCrossOrgA = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
         tenantId,
         organizationId: orgA,
@@ -348,10 +383,19 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         subject: `Cross-org Org B ${stamp}`,
         snapshot: snapshotB,
       })
+      const msgCrossOrgBChild = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
+        tenantId,
+        organizationId: orgBChild,
+        recipientUserId: crossOrgUser.userId,
+        personId: personBChild,
+        subject: `Cross-org Org B Child ${stamp}`,
+        snapshot: snapshotBChild,
+      })
 
       const tokenCrossOrgA = `tc-msg-scope-cross-a-${stamp}-${randomUUID().slice(0, 8)}`
       const tokenCrossOrgB = `tc-msg-scope-cross-b-${stamp}-${randomUUID().slice(0, 8)}`
-      cleanup.tokens.push(tokenCrossOrgA, tokenCrossOrgB)
+      const tokenCrossOrgBChild = `tc-msg-scope-cross-bc-${stamp}-${randomUUID().slice(0, 8)}`
+      cleanup.tokens.push(tokenCrossOrgA, tokenCrossOrgB, tokenCrossOrgBChild)
       await seedMessageAccessToken({
         messageId: msgCrossOrgA,
         recipientUserId: crossOrgUser.userId,
@@ -363,6 +407,13 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         messageId: msgCrossOrgB,
         recipientUserId: crossOrgUser.userId,
         token: tokenCrossOrgB,
+        expiresAt,
+        baseUrl: BASE_URL,
+      })
+      await seedMessageAccessToken({
+        messageId: msgCrossOrgBChild,
+        recipientUserId: crossOrgUser.userId,
+        token: tokenCrossOrgBChild,
         expiresAt,
         baseUrl: BASE_URL,
       })
@@ -388,6 +439,14 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
       expect(crossOrgBResult.status).toBe(200)
       expect(crossOrgBResult.body?.objects?.[0]?.snapshot).toEqual(snapshotB)
 
+      // Parent -> child descendant organization expansion authorizes Org B Child message
+      const crossOrgBChildResult = await fetchTokenEndpoint(tokenCrossOrgBChild, {
+        bearerToken: crossOrgUser.token,
+        cookie: `om_selected_org=${orgB}`,
+      })
+      expect(crossOrgBChildResult.status).toBe(200)
+      expect(crossOrgBChildResult.body?.objects?.[0]?.snapshot).toEqual(snapshotBChild)
+
       // Cross-org caller with unauthorized om_selected_org=orgA -> selectionRejected -> snapshot withheld
       const crossOrgBRejected = await fetchTokenEndpoint(tokenCrossOrgB, {
         bearerToken: crossOrgUser.token,
@@ -404,7 +463,71 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
       expect(crossOrgBStale.status).toBe(200)
       expect(crossOrgBStale.body?.objects?.[0]?.snapshot).toBeNull()
 
-      // 2. Multi-org recipient (Org A + Org B, home Org A) respects active om_selected_org selection
+      // 2. Action-required (`requiresAuth: true`) tokens enforce authorized org scope BEFORE token consumption
+      const msgActionOrgA = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
+        tenantId,
+        organizationId: orgA,
+        recipientUserId: crossOrgUser.userId,
+        personId: personA,
+        subject: `Action Org A ${stamp}`,
+        snapshot: snapshotA,
+        actionRequired: true,
+      })
+      const msgActionOrgB = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
+        tenantId,
+        organizationId: orgB,
+        recipientUserId: crossOrgUser.userId,
+        personId: personB,
+        subject: `Action Org B ${stamp}`,
+        snapshot: snapshotB,
+        actionRequired: true,
+      })
+      const tokenActionOrgA = `tc-msg-scope-act-a-${stamp}-${randomUUID().slice(0, 8)}`
+      const tokenActionOrgB = `tc-msg-scope-act-b-${stamp}-${randomUUID().slice(0, 8)}`
+      cleanup.tokens.push(tokenActionOrgA, tokenActionOrgB)
+      await seedMessageAccessToken({
+        messageId: msgActionOrgA,
+        recipientUserId: crossOrgUser.userId,
+        token: tokenActionOrgA,
+        expiresAt,
+        baseUrl: BASE_URL,
+      })
+      await seedMessageAccessToken({
+        messageId: msgActionOrgB,
+        recipientUserId: crossOrgUser.userId,
+        token: tokenActionOrgB,
+        expiresAt,
+        baseUrl: BASE_URL,
+      })
+
+      // Cross-org caller (home Org A, role Org B) denied 403 on action-required Org A token without consuming it
+      const actionCrossOrgDenied = await fetchTokenEndpoint(tokenActionOrgA, {
+        bearerToken: crossOrgUser.token,
+      })
+      expect(actionCrossOrgDenied.status).toBe(403)
+      expect(actionCrossOrgDenied.body).toEqual({ error: 'Forbidden', requiresAuth: true })
+      expect(await readMessageAccessTokenUseCount(tokenActionOrgA, { baseUrl: BASE_URL })).toBe(0)
+
+      // Rejected selection denied 403 on action-required Org B token without consuming it
+      const actionRejectedDenied = await fetchTokenEndpoint(tokenActionOrgB, {
+        bearerToken: crossOrgUser.token,
+        cookie: `om_selected_org=${orgA}`,
+      })
+      expect(actionRejectedDenied.status).toBe(403)
+      expect(actionRejectedDenied.body).toEqual({ error: 'Forbidden', requiresAuth: true })
+      expect(await readMessageAccessTokenUseCount(tokenActionOrgB, { baseUrl: BASE_URL })).toBe(0)
+
+      // Authorized caller on action-required Org B token succeeds (200) with snapshot and consumes token
+      const actionAuthorized = await fetchTokenEndpoint(tokenActionOrgB, {
+        bearerToken: crossOrgUser.token,
+        cookie: `om_selected_org=${orgB}`,
+      })
+      expect(actionAuthorized.status).toBe(200)
+      expect(actionAuthorized.body?.requiresAuth).toBe(true)
+      expect(actionAuthorized.body?.objects?.[0]?.snapshot).toEqual(snapshotB)
+      expect(await readMessageAccessTokenUseCount(tokenActionOrgB, { baseUrl: BASE_URL })).toBe(1)
+
+      // 3. Multi-org recipient (Org A + Org B, home Org A) respects active om_selected_org selection
       const msgMultiOrgA = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
         tenantId,
         organizationId: orgA,
@@ -439,7 +562,7 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
       expect(multiOrgScopedToA.status).toBe(200)
       expect(multiOrgScopedToA.body?.objects?.[0]?.snapshot).toEqual(snapshotA)
 
-      // 3. Explicitly empty organization scope (`organizations: []`, home Org A) fails closed
+      // 4. Explicitly empty organization scope (`organizations: []`, home Org A) fails closed
       const msgEmptyScopeA = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
         tenantId,
         organizationId: orgA,
@@ -464,7 +587,36 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
       expect(emptyScopeResult.status).toBe(200)
       expect(emptyScopeResult.body?.objects?.[0]?.snapshot).toBeNull()
 
-      // 4. Superadmin all-orgs access for Org B and null-org messages, plus narrowed/rejected selection
+      // 5. Non-superadmin tenant-wide (`organization_id = null`) isolation:
+      //    org-restricted `customers.people.view` in Org B must NOT leak into a null-org message
+      const msgMixedNullOrg = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
+        tenantId,
+        organizationId: orgA,
+        recipientUserId: mixedTenantWideUser.userId,
+        personId: personA,
+        subject: `Mixed tenant-wide null org ${stamp}`,
+        snapshot: snapshotNullOrg,
+        nullOrganizationAfterCreate: true,
+      })
+      const tokenMixedNullOrg = `tc-msg-scope-mixed-null-${stamp}-${randomUUID().slice(0, 8)}`
+      cleanup.tokens.push(tokenMixedNullOrg)
+      await seedMessageAccessToken({
+        messageId: msgMixedNullOrg,
+        recipientUserId: mixedTenantWideUser.userId,
+        token: tokenMixedNullOrg,
+        expiresAt,
+        baseUrl: BASE_URL,
+      })
+
+      const mixedNullOrgResult = await fetchTokenEndpoint(tokenMixedNullOrg, {
+        bearerToken: mixedTenantWideUser.token,
+        cookie: `om_selected_org=${ALL_ORGS}`,
+      })
+      expect(mixedNullOrgResult.status).toBe(200)
+      expect(mixedNullOrgResult.body?.objects?.[0]?.snapshot).toBeNull()
+
+      // 6. Superadmin all-orgs (`__all__` and no org cookie) access for Org B and null-org messages,
+      //    plus narrowed and rejected org selection
       const msgSuperadminOrgB = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
         tenantId,
         organizationId: orgB,
@@ -472,6 +624,7 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         personId: personB,
         subject: `Superadmin Org B ${stamp}`,
         snapshot: snapshotB,
+        hardDeleteInDb: true,
       })
       const msgSuperadminNullOrg = await createMessageWithObjectSnapshot(request, superadminToken, cleanup, {
         tenantId,
@@ -500,6 +653,18 @@ test.describe('TC-API-MSG-TOKEN-ORG-SCOPE: Message token authorized org scope', 
         expiresAt,
         baseUrl: BASE_URL,
       })
+
+      const superadminNoCookieB = await fetchTokenEndpoint(tokenSuperadminOrgB, {
+        bearerToken: superadminToken,
+      })
+      expect(superadminNoCookieB.status).toBe(200)
+      expect(superadminNoCookieB.body?.objects?.[0]?.snapshot).toEqual(snapshotB)
+
+      const superadminNoCookieNull = await fetchTokenEndpoint(tokenSuperadminNullOrg, {
+        bearerToken: superadminToken,
+      })
+      expect(superadminNoCookieNull.status).toBe(200)
+      expect(superadminNoCookieNull.body?.objects?.[0]?.snapshot).toEqual(snapshotNullOrg)
 
       const superadminAllOrgsB = await fetchTokenEndpoint(tokenSuperadminOrgB, {
         bearerToken: superadminToken,
