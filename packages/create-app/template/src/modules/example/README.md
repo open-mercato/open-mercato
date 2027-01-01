@@ -1,14 +1,12 @@
 # `example` — canonical reference module
 
-**This module does not run.** Its source ships in every built-in scaffold (`classic`, `empty`, `crm`) so you can read a real, compiling implementation of every framework extension point, but it is **not** listed in `src/modules.ts`. No route, page, migration, seed, ACL grant, event, widget, worker, or navigation entry is loaded until you explicitly enable it.
+**Disabled by default.** The source ships in every built-in scaffold. To inspect the demo locally, choose the instructions for your app.
 
-To run it locally (for inspection only, never as a starting point for your own feature):
+- **Open Mercato monorepo** — set `OM_ENABLE_EXAMPLE_MODULE=true` before generation and keep it set when building and running the app. This also enables `example_customers_sync`. The integration runner enables both automatically with `OM_INTEGRATION_TEST=true`.
+- **Standalone app** — add this entry to the existing `enabledModules` array in `src/modules.ts`:
 
 ```ts
-// src/modules.ts
-export default [
-  { id: 'example', from: '@app' },
-]
+{ id: 'example', from: '@app' },
 ```
 
 Then generate the runtime registries and apply this module's committed migrations before starting the app:

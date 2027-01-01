@@ -10,14 +10,15 @@ description: Capability-by-capability index of the example module — the canoni
 ## What this module is — and is not
 
 - **It is the canonical app-local teaching module.** One minimal, real declaration per mechanism, kept in sync as the framework evolves.
-- **Its source ships everywhere.** The same tree exists in the monorepo (`apps/mercato/src/modules/example/`), in the `create-mercato-app` template, and in every built-in standalone preset (`classic`, `empty`, `crm`).
-- **It is source-present but runtime-disabled by default — in every layout, including this monorepo.** No route, page, migration, seed, ACL grant, event, widget, worker, or navigation entry loads until you explicitly enable it. To run it locally for inspection:
+- **Its source ships everywhere.** The same tree exists in the monorepo (`apps/mercato/src/modules/example/`), the `create-mercato-app` template and every built-in standalone preset.
+- **The module is disabled by default.** To inspect the demo locally, choose the instructions for your app.
+
+  **Monorepo** — set `OM_ENABLE_EXAMPLE_MODULE=true` before generation and keep it set when building and running the app. This also enables `example_customers_sync`. For the production Docker image, build with `--build-arg OM_ENABLE_EXAMPLE_MODULE=true`. The integration runner enables both modules automatically with `OM_INTEGRATION_TEST=true`.
+
+  **Standalone app** — add this entry to the existing `enabledModules` array in `src/modules.ts`:
 
   ```ts
-  // src/modules.ts
-  export default [
-    { id: 'example', from: '@app' },
-  ]
+  { id: 'example', from: '@app' },
   ```
 
   Then regenerate the runtime registries and apply its committed migrations before starting the app:

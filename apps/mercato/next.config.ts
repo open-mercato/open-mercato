@@ -168,6 +168,11 @@ const nextConfig: NextConfig & { agentRules?: boolean } = {
   // Mirror server-only env vars that client components must observe. Keep this
   // list minimal — anything added here is inlined into the client bundle.
   env: {
+    // ClientBootstrap needs the example widget overrides even on integration builds.
+    OM_ENABLE_EXAMPLE_MODULE: String(
+      parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+      || parseBooleanWithDefault(process.env.OM_ENABLE_EXAMPLE_MODULE, false),
+    ),
     OM_SEARCH_MIN_LEN: process.env.OM_SEARCH_MIN_LEN,
     OM_DEV_SERVER_LOOPBACK_FRAMING: '',
     NEXT_PUBLIC_OM_BASE_PATH: omBasePath,

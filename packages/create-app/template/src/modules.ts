@@ -295,7 +295,8 @@ export const enabledModules: ModuleEntry[] = [
   // { id: 'forms', from: '@open-mercato/core' },
 ]
 
-if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
+const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+if (integrationTest) {
   enabledModules.push({ id: 'ratelimit_probe', from: '@app' })
 }
 

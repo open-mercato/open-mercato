@@ -199,28 +199,27 @@ export const enabledModules: ModuleEntry[] = [
   // Listed after customer_accounts/portal because its portal pages and public
   // runner resolve customer auth through them.
   { id: 'forms', from: '@open-mercato/core' },
-  {
+]
+
+const integrationTest = parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+if (integrationTest || parseBooleanWithDefault(process.env.OM_ENABLE_EXAMPLE_MODULE, false)) {
+  enabledModules.push({
     id: 'example',
     from: '@app',
     overrides: {
       acl: {
         features: { 'example.manage': null },
       },
-      // Keep the real-bootstrap nav override probe isolated from normal app behavior. The integration
-      // runner sets OM_INTEGRATION_TEST, while development and production keep Example at the tail.
-      nav: parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)
+      // Only integration tests move the Example group to the front.
+      nav: integrationTest
         ? { groupOrder: ['example.nav.group'] }
         : undefined,
       // An empty setup override is a no-op that still makes the setup domain dispatch, which is what
       // TC-AUTH-SETUP-OVERRIDE-I18N-001 needs to guard locale-only registrations (#7243).
-      setup: parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false) ? {} : undefined,
+      setup: integrationTest ? {} : undefined,
       widgets: {
-        // Client-side override probe (#5844). Deliberately ungated: a `process.env.OM_*`
-        // guard would resolve on the server and evaluate to `false` in the browser, where
-        // Next inlines no server-only value — the widget would then reappear the moment
-        // `ClientBootstrap` re-registered the injection registry, and the probe would
-        // report a product bug that is really a probe bug.
-        //
+        // ClientBootstrap re-applies this filter after hydration (#5844).
+        // next.config.ts mirrors the module opt-in into the browser bundle.
         // Keyed by the generated registry `key`, NOT by `example.injection.override-probe`:
         // injection tables reference the `widgetId`, so this spelling only reaches the
         // table filter through the alias resolution added for #5152.
@@ -239,10 +238,10 @@ export const enabledModules: ModuleEntry[] = [
         },
       },
     },
-  },
-]
+  })
+}
 
-if (parseBooleanWithDefault(process.env.OM_INTEGRATION_TEST, false)) {
+if (integrationTest) {
   enabledModules.push({ id: 'ratelimit_probe', from: '@app' })
 }
 
