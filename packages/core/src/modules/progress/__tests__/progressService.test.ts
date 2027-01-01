@@ -605,6 +605,49 @@ describe('progress service', () => {
     expect(eventBus.emit).not.toHaveBeenCalled()
   })
 
+  it('serializes increments and the terminal flush while an earlier delta is in flight', async () => {
+    const em = buildEm()
+    const job = { ...baseCtx, id: 'job-1', status: 'running', totalCount: 100, processedCount: 0, progressPercent: 0 }
+    em.findOneOrFail.mockImplementation(async () => ({ ...job }))
+    em.findOne.mockImplementation(async () => ({ ...job }))
+    const service = createProgressService(em as never, { emit: jest.fn() })
+    let release!: () => void
+    const blocked = new Promise<void>((resolve) => { release = resolve })
+    let started!: () => void
+    const writing = new Promise<void>((resolve) => { started = resolve })
+    em.nativeUpdate.mockImplementation(async (_entity, _filter, update) => {
+      if (job.processedCount === 1) {
+        started()
+        await blocked
+      }
+      if (update.processedCount) job.processedCount += Number(update.processedCount.sql.split(' + ')[1])
+      if (update.status) job.status = update.status
+      return 1
+    })
+    await service.incrementProgress(job.id, 1, baseCtx)
+    const first = service.incrementProgress(job.id, 1, baseCtx)
+    await writing
+    const second = service.incrementProgress(job.id, 1, baseCtx)
+    const complete = service.completeJob(job.id, undefined, baseCtx)
+    release()
+    await Promise.all([first, second, complete])
+    expect(job).toMatchObject({ processedCount: 3, status: 'completed' })
+  })
+
+  it('retains failed increments once but never retries a committed delta after a reload failure', async () => {
+    const em = buildEm()
+    const job = { ...baseCtx, id: 'job-1', status: 'running', totalCount: 100, processedCount: 0, progressPercent: 0 }
+    em.findOneOrFail.mockResolvedValue(job)
+    em.nativeUpdate.mockRejectedValueOnce(new Error('write failed'))
+    em.findOne.mockRejectedValueOnce(new Error('reload failed'))
+    const service = createProgressService(em as never, { emit: jest.fn() })
+    await expect(service.incrementProgress(job.id, 1, baseCtx)).rejects.toThrow('write failed')
+    await expect(service.incrementProgress(job.id, 1, baseCtx)).rejects.toThrow('reload failed')
+    await service.incrementProgress(job.id, 1, baseCtx)
+    expect(em.nativeUpdate.mock.calls.map((call) => call[2].processedCount.sql))
+      .toEqual(['processed_count + 1', 'processed_count + 2', 'processed_count + 1'])
+  })
+
   it('incrementProgress — adds delta, persists an atomic SQL increment, emits JOB_UPDATED', async () => {
     const em = buildEm()
     const eventBus = { emit: jest.fn().mockResolvedValue(undefined) }

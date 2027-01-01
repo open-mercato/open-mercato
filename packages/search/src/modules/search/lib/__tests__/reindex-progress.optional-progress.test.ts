@@ -78,7 +78,11 @@ describe('reindex progress helpers with a progress service', () => {
     expect(service.startJob).toHaveBeenCalledWith('job-new', expect.objectContaining({ tenantId: 'tenant-123' }))
   })
 
+<<<<<<< HEAD
   test('completes, fails and cancels the active progress job', async () => {
+=======
+  test('completes and fails active jobs and settles vector cancellation', async () => {
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
     const em = makeEm({ id: 'job-1' })
     const service = makeProgressService()
 
@@ -88,6 +92,29 @@ describe('reindex progress helpers with a progress service', () => {
 
     expect(service.completeJob).toHaveBeenCalledWith('job-1', { resultSummary: { recordsIndexed: 3 } }, expect.anything())
     expect(service.failJob).toHaveBeenCalledWith('job-1', { errorMessage: 'boom' }, expect.anything())
+<<<<<<< HEAD
     expect(service.cancelJob).toHaveBeenCalledWith('job-1', expect.objectContaining({ userId: 'user-789' }))
+=======
+    expect(service.cancelJob).not.toHaveBeenCalled()
+    expect(service.markCancelled).toHaveBeenCalledWith('job-1', expect.objectContaining({ userId: 'user-789' }))
+  })
+
+  test('settles only the captured fulltext job with the requester as actor', async () => {
+    const em = makeEm({ id: 'replacement' })
+    const service = makeProgressService()
+
+    const cancellation = {
+      em: asEm(em), progressService: asService(service), ...scope, userId: 'user-789',
+    }
+    await cancelReindexProgress({ ...cancellation, progressJobId: 'original' })
+    await cancelReindexProgress({ ...cancellation, progressJobId: null })
+
+    expect(em.findOne).not.toHaveBeenCalled()
+    expect(service.cancelJob).not.toHaveBeenCalled()
+    expect(service.markCancelled).toHaveBeenCalledTimes(1)
+    expect(service.markCancelled).toHaveBeenCalledWith('original', {
+      tenantId: 'tenant-123', organizationId: 'org-456', userId: 'user-789',
+    })
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
   })
 })

@@ -13,8 +13,19 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { recordIndexerLog } from '@open-mercato/shared/lib/indexers/status-log'
 import { recordIndexerError } from '@open-mercato/shared/lib/indexers/error-log'
 import type { ProgressService } from '@open-mercato/core/modules/progress/lib/progressService'
+import { creditReindexBatch } from '../lib/reindex-batch'
 import { searchDebug, searchDebugWarn, searchError, searchWarn } from '../../../lib/debug'
+<<<<<<< HEAD
 import { clearReindexLock, isReindexLockDrained, updateReindexProgress } from '../lib/reindex-lock'
+=======
+import {
+  clearReindexLock,
+  getActiveFulltextReindexLock,
+  isManagedFulltextReindex,
+  isReindexLockDrained,
+  updateReindexProgress,
+} from '../lib/reindex-lock'
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 import {
   completeReindexProgress,
   hasActiveReindexProgress,
@@ -319,7 +330,11 @@ export async function handleFulltextIndexJob(
 
     // ========== BATCH-INDEX: Load fresh data, write the whole batch in one call ==========
     if (jobType === 'batch-index') {
+<<<<<<< HEAD
       const { records, organizationId } = job.payload
+=======
+      const { records, organizationId, reindexGeneration, batchIndex } = job.payload
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
       if (!records || records.length === 0) {
         searchDebugWarn('fulltext-index.worker', 'Skipping batch-index with no records', {
           jobId: jobCtx.jobId,
@@ -340,6 +355,7 @@ export async function handleFulltextIndexJob(
         strategyId: 'fulltext',
       })
 
+<<<<<<< HEAD
       await advanceFulltextReindexProgress({
         db,
         em,
@@ -348,6 +364,25 @@ export async function handleFulltextIndexJob(
         organizationId: organizationId ?? null,
         delta: records.length,
       })
+=======
+      if (reindexGeneration && isManagedFulltextReindex(reindexGeneration) && em) {
+        await creditReindexBatch({
+          em, progressService, type: 'fulltext', tenantId, organizationId: payloadOrganizationId,
+          generation: reindexGeneration, batchIndex, count: records.length,
+        })
+      } else if (db && legacyGeneration && (legacyProgressJob?.createdAt.getTime() ?? Date.parse(legacyGeneration)) <= Date.parse(job.createdAt)) {
+        await advanceFulltextReindexProgress({
+          db,
+          em,
+          progressService,
+          tenantId,
+          organizationId: payloadOrganizationId,
+          delta: records.length,
+          generation: legacyGeneration,
+          progressJobId: legacyProgressJob?.id ?? null,
+        })
+      }
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 
       searchDebug('fulltext-index.worker', 'Batch indexed to fulltext', {
         jobId: jobCtx.jobId,

@@ -3,6 +3,18 @@ import { buildPasswordSchema } from '@open-mercato/shared/lib/auth/passwordPolic
 
 const passwordSchema = buildPasswordSchema()
 
+<<<<<<< HEAD
+=======
+export const authDeleteIdSchema = z.string().uuid().transform((id) => id.toLowerCase()).optional()
+
+const userViewField = z.enum(['email', 'name', 'organizationName', 'tenantName', 'roles', 'isConfirmed'])
+
+export const userExportViewSchema = z.object({
+  viewIds: z.array(z.string().uuid().toLowerCase()).min(1).max(100),
+  viewFields: z.array(userViewField).min(1).max(userViewField.options.length),
+})
+
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 // Core auth validators
 export const userLoginSchema = z.object({
   email: z.string().email(),

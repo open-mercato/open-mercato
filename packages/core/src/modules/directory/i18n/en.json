@@ -75,6 +75,7 @@
   "directory.organizations.errors.nameTooLong": "Name must contain at most 200 characters",
   "directory.organizations.errors.orgIdRequired": "Organization identifier is required",
   "directory.organizations.errors.replayCycle": "The organization hierarchy changed since this action, so it can't be reverted without making an organization its own ancestor.",
+  "directory.organizations.errors.replayStale": "This organization or one of its parent links changed after this action. Undo would overwrite a later edit.",
   "directory.organizations.errors.slugUnavailable": "This organization slug is already in use.",
   "directory.organizations.errors.tenantRequired": "Tenant selection is required for super administrators",
   "directory.organizations.flash.created": "Organization created",

@@ -184,6 +184,10 @@ export async function incrementReindexProgress(params: {
       userId: null,
     },
   )
+<<<<<<< HEAD
+=======
+  if (updated.status === 'cancelled' || updated.status === 'failed') return false
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
   if (updated.totalCount && updated.processedCount >= updated.totalCount) {
     await params.progressService.completeJob(
       updated.id,
@@ -268,6 +272,7 @@ export async function cancelReindexProgress(params: {
   userId?: string | null
 }): Promise<void> {
   if (!params.progressService) return
+<<<<<<< HEAD
   const current = await findActiveJob(params.em, params.type, params.tenantId, params.organizationId)
   if (!current) return
   await params.progressService.cancelJob(
@@ -278,4 +283,16 @@ export async function cancelReindexProgress(params: {
       userId: params.userId ?? null,
     },
   )
+=======
+  const jobId = params.progressJobId === undefined
+    ? (await findActiveReindexProgressJob(params.em, params.type, params.tenantId, params.organizationId))?.id
+    : params.progressJobId
+  if (!jobId) return
+  const scope = {
+    tenantId: params.tenantId,
+    organizationId: params.organizationId ?? null,
+    userId: params.userId ?? null,
+  }
+  await params.progressService.markCancelled(jobId, scope)
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 }

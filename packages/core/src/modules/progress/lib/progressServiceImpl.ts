@@ -273,11 +273,11 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
       }
     }
 
-    const persistedJob = usesAtomicIncrement ? (await loadFreshJob(job.id, ctx)) ?? job : job
-    entry.job = persistedJob
     entry.pendingDelta = 0
     entry.absoluteCountsPending = false
     entry.lastPersistedAt = now
+    const persistedJob = usesAtomicIncrement ? (await loadFreshJob(job.id, ctx)) ?? job : job
+    entry.job = persistedJob
 
     if (shouldBroadcast) {
       await eventBus.emit(PROGRESS_EVENTS.JOB_UPDATED, {
@@ -375,7 +375,26 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
     return persistedJob
   }
 
-  return {
+  const pendingWrites = new Map<string, Promise<void>>()
+
+  function serializeJobWrite<Args extends unknown[]>(
+    write: (jobId: string, ...args: Args) => Promise<ProgressJob>,
+  ) {
+    return async (jobId: string, ...args: Args) => {
+      const previous = pendingWrites.get(jobId)
+      const { promise: current, resolve: release } = Promise.withResolvers<void>()
+      pendingWrites.set(jobId, current)
+      try {
+        if (previous) await previous
+        return await write(jobId, ...args)
+      } finally {
+        if (pendingWrites.get(jobId) === current) pendingWrites.delete(jobId)
+        release()
+      }
+    }
+  }
+
+  const service: Required<ProgressService> = {
     async createJob(input, ctx) {
       if (Array.isArray(ctx.organizationIds)) {
         const organizationId = typeof ctx.organizationId === 'string' && ctx.organizationId.trim().length > 0
@@ -906,5 +925,16 @@ export function createProgressService(em: EntityManager, eventBus: { emit: (even
 
       return failedCount
     },
+  }
+
+  return {
+    ...service,
+    updateProgress: serializeJobWrite(service.updateProgress),
+    incrementProgress: serializeJobWrite(service.incrementProgress),
+    completeJob: serializeJobWrite(service.completeJob),
+    failJob: serializeJobWrite(service.failJob),
+    failJobGuarded: serializeJobWrite(service.failJobGuarded),
+    cancelJob: serializeJobWrite(service.cancelJob),
+    markCancelled: serializeJobWrite(service.markCancelled),
   }
 }

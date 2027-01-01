@@ -1,15 +1,18 @@
+import { createHash } from 'node:crypto'
 import { hasPersistedWorkspace, runOnboardingIdentity, runOnboardingTenant, withOnboardingSlowStepWarning, withOnboardingTimeout } from './tenant-continuation'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { SearchIndexer } from '@open-mercato/search'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { flattenSystemEntityIds } from '@open-mercato/shared/lib/entities/system-entities'
 import { getEntityIds } from '@open-mercato/shared/lib/encryption/entityIds'
+import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared/security/enabledModulesRegistry'
 import { getModules } from '@open-mercato/shared/lib/modules/registry'
 import type { OnboardingRequest } from '@open-mercato/onboarding/modules/onboarding/data/entities'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import { sendWorkspaceReadyEmail } from '@open-mercato/onboarding/modules/onboarding/lib/ready-email'
 import { isUniqueViolation } from '@open-mercato/shared/lib/crud/errors'
 import { PREPARATION_CLAIM_STALE_MS } from '@open-mercato/onboarding/modules/onboarding/lib/preparation-claim'
+import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('onboarding').child({ component: 'verify' })
@@ -122,12 +125,13 @@ type PersistentEventBus = {
   emitEvent: (
     event: string,
     payload: unknown,
-    options?: { persistent?: boolean; deliverInline?: boolean; tenantId?: string },
+    options?: { persistent?: boolean; deliverInline?: boolean; tenantId?: string; enqueue?: { jobId: string } },
   ) => Promise<void>
 }
 
 async function enqueueQueryIndexRebuild(args: {
   container: { resolve: <T = unknown>(name: string) => T }
+  requestId: string
   tenantId: string
 }) {
   // Hand the heavy query-index rebuild to the durable queue instead of running
@@ -148,9 +152,9 @@ async function enqueueQueryIndexRebuild(args: {
   } catch {
     eventBus = null
   }
-  if (!eventBus) return
-
   const entityIds = flattenSystemEntityIds(getEntityIds())
+  if (!eventBus) return entityIds.length === 0 || (hasEnabledModulesRegistry() && !isModuleEnabled('query_index'))
+  let submitted = true
   for (const entityType of entityIds) {
     try {
       // deliverInline: false is load-bearing here. A bare `{ persistent: true }`
@@ -160,6 +164,7 @@ async function enqueueQueryIndexRebuild(args: {
       // the request's already-committed em, spamming "Transaction is already
       // committed" from the vector-purge status-log prune). Enqueue-only hands
       // the rebuild to the worker and returns immediately.
+      const jobId = createHash('sha256').update(`onboarding:${args.tenantId}:${args.requestId}:${entityType}`).digest('base64url')
       await eventBus.emitEvent(
         'query_index.reindex',
         {
@@ -167,9 +172,11 @@ async function enqueueQueryIndexRebuild(args: {
           tenantId: args.tenantId,
           force: true,
         },
-        { persistent: true, deliverInline: false, tenantId: args.tenantId },
+        { persistent: true, deliverInline: false, tenantId: args.tenantId, enqueue: { jobId: `onboarding-${jobId}` } },
       )
     } catch (error) {
+      submitted = false
+      getTelemetryRuntime()?.reportError(error, { module: 'onboarding', code: 'onboarding.index_enqueue_failed' })
       logger.error('Failed to enqueue query index rebuild', {
         entityType,
         tenantId: args.tenantId,
@@ -177,6 +184,7 @@ async function enqueueQueryIndexRebuild(args: {
       })
     }
   }
+  return submitted
 }
 
 export async function runDeferredProvisioning(args: {
@@ -247,7 +255,7 @@ export async function runDeferredProvisioning(args: {
     if (typeof heartbeat.unref === 'function') heartbeat.unref()
 
     try {
-      const modules = getModules()
+      const modules = current.processingStartedAt ? [] : getModules()
 
       for (const mod of modules) {
         if (!mod.setup?.seedExamples) continue
@@ -299,10 +307,13 @@ export async function runDeferredProvisioning(args: {
       if (!latest || latest.status !== 'completed' || latest.preparationCompletedAt
         || latest.tenantId !== verified.tenantId || latest.organizationId !== verified.organizationId
         || latest.tokenHash !== verified.tokenHash) return
-      await enqueueQueryIndexRebuild({
+      if (!latest.processingStartedAt && !await service.startIndexProcessing(latest)) return
+      const submitted = await enqueueQueryIndexRebuild({
         container,
+        requestId: args.requestId,
         tenantId: args.tenantId,
       })
+      if (!submitted) return
 
       await markWorkspaceReady({
         requestId: args.requestId,

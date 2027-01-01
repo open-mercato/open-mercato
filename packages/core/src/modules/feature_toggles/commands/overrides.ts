@@ -3,7 +3,7 @@ import { registerCommand } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { LockMode } from '@mikro-orm/core'
 import { FeatureToggle } from '../data/entities'
-import { ProcessedChangeOverrideStateInput, processedChangeOverrideStateSchema } from '../data/validators'
+import { matchesToggleType, ProcessedChangeOverrideStateInput, processedChangeOverrideStateSchema } from '../data/validators'
 import { FeatureToggleOverride } from '../data/entities'
 import { buildChanges } from '@open-mercato/shared/lib/commands/helpers'
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
@@ -103,6 +103,59 @@ async function throwOverrideRedoConflict(): Promise<never> {
   ))
 }
 
+<<<<<<< HEAD
+=======
+async function lockOverrideParent(em: EntityManager, toggleId: string) {
+  const toggle = await findOneWithDecryption(em, FeatureToggle, { id: toggleId, deletedAt: null }, {
+    lockMode: LockMode.PESSIMISTIC_READ, refresh: true,
+  })
+  if (!toggle) {
+    const { translate } = await resolveTranslations()
+    throw notFound(translate('api.errors.notFound'))
+  }
+  return toggle
+}
+
+async function validateOverride(toggle: FeatureToggle, value: unknown) {
+  if (matchesToggleType(toggle.type, value)) return
+  const { translate } = await resolveTranslations()
+  throw badRequest(translate('feature_toggles.errors.invalidValue'))
+}
+
+function verifyOverrideReplayTenantScope(
+  args: Pick<CommandReplayAuthorizationArgs<unknown>, 'operation' | 'input' | 'ctx' | 'logEntry'>,
+): string {
+  const { operation, input, ctx, logEntry } = args
+  const payload = extractUndoPayload<OverrideUndoPayload>(logEntry)
+  const beforeTenant = typeof payload?.before?.tenantId === 'string' && payload.before.tenantId.trim().length > 0
+    ? payload.before.tenantId.trim()
+    : null
+  const afterTenant = typeof payload?.after?.tenantId === 'string' && payload.after.tenantId.trim().length > 0
+    ? payload.after.tenantId.trim()
+    : null
+  const logTenant = typeof logEntry.tenantId === 'string' && logEntry.tenantId.trim().length > 0
+    ? logEntry.tenantId.trim()
+    : null
+  const inputRecord = input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>)
+    : null
+  const inputTenant = operation === 'redo' && typeof inputRecord?.tenantId === 'string' && inputRecord.tenantId.trim().length > 0
+    ? inputRecord.tenantId.trim()
+    : null
+
+  const candidates = [logTenant, beforeTenant, afterTenant, inputTenant].filter(
+    (value): value is string => value !== null,
+  )
+  if (candidates.length === 0) throw forbidden('Forbidden')
+  const canonicalTenant = candidates[0]
+  if (candidates.some((value) => value !== canonicalTenant)) {
+    throw forbidden('Forbidden')
+  }
+  ensureTenantScope(ctx, canonicalTenant)
+  return canonicalTenant
+}
+
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInput, ChangeOverrideStateResult> = {
   id: 'feature_toggles.overrides.changeState',
   async prepare(rawInput, ctx) {
@@ -121,57 +174,48 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
       features: ['feature_toggles.manage'],
       systemActor: ctx.systemActor === true,
     })
-    const em = ctx.container.resolve('em') as EntityManager
-    const toggle = await em.findOne(FeatureToggle, { id: input.toggleId, deletedAt: null })
-    if (!toggle) {
-      throw new CrudHttpError(404, { error: 'Feature toggle not found' })
-    }
+    const manager = ctx.container.resolve('em') as EntityManager
     const expected = readOptimisticLockExpected(ctx.request ?? null)
     const expectsAbsent = isNotYetSavedVersion(expected)
-    const existing = await em.findOne(FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId })
-    if (existing) {
-      await enforceCommandOptimisticLockWithGuards(ctx.container, {
-        resourceKind: OVERRIDE_RESOURCE_KIND,
-        resourceId: existing.id,
-        current: existing.updatedAt ?? null,
-        request: ctx.request ?? null,
+    const { toggle, override, noChange } = await manager.transactional(async (em) => {
+      const toggle = await lockOverrideParent(em, input.toggleId)
+      const existing = await findOneWithDecryption(em, FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId }, {
+        lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true,
+      }, { tenantId: input.tenantId })
+      if (existing) {
+        await enforceCommandOptimisticLockWithGuards(ctx.container, {
+          resourceKind: OVERRIDE_RESOURCE_KIND,
+          resourceId: existing.id,
+          current: existing.updatedAt ?? null,
+          request: ctx.request ?? null,
+        })
+      }
+      if (!input.isOverride) {
+        if (!existing && expectsAbsent) return { toggle, override: null, noChange: true }
+        await em.nativeDelete(FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId })
+        return { toggle, override: null, noChange: false }
+      }
+      await validateOverride(toggle, input.overrideValue)
+      const override = existing ?? em.create(FeatureToggleOverride, {
+        toggle,
+        tenantId: input.tenantId,
+        value: input.overrideValue,
       })
-    }
-    const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
-
-    if (!input.isOverride) {
-      if (!existing && expectsAbsent) return { overrideToggleId: null, updatedAt: null, noChange: true }
-      await em.nativeDelete(FeatureToggleOverride, { toggle: input.toggleId, tenantId: input.tenantId })
-      await em.flush()
-      await featureTogglesService.invalidateIsEnabledCacheByKey(toggle.identifier, input.tenantId)
-      return { overrideToggleId: null, updatedAt: null }
-    }
-
-    if (existing) {
-      existing.value = input.overrideValue
-      await em.flush()
-      await featureTogglesService.invalidateIsEnabledCacheByKey(existing.toggle.identifier, input.tenantId)
-      return { overrideToggleId: existing.id, updatedAt: toIsoOrNull(existing.updatedAt) }
-    }
-
-    const override = em.create(FeatureToggleOverride, {
-      toggle,
-      tenantId: input.tenantId,
-      value: input.overrideValue
-    })
-    try {
-      await em.flush()
-    } catch (error) {
+      if (existing) existing.value = input.overrideValue
+      return { toggle, override, noChange: false }
+    }).catch(async (error: unknown) => {
       if (!expectsAbsent || getUniqueViolationConstraint(error) !== OVERRIDE_UNIQUE_CONSTRAINT) throw error
       throw optimisticLockConflictFromUniqueViolation(error, {
         expected,
-        current: await readWinnerUpdatedAt(em, input.toggleId, input.tenantId),
+        current: await readWinnerUpdatedAt(manager, input.toggleId, input.tenantId),
         constraintName: OVERRIDE_UNIQUE_CONSTRAINT,
         resourceKind: OVERRIDE_RESOURCE_KIND,
       }) ?? error
-    }
-    await featureTogglesService.invalidateIsEnabledCacheByKey(override.toggle.identifier, input.tenantId)
-    return { overrideToggleId: override.id, updatedAt: toIsoOrNull(override.updatedAt) }
+    })
+    if (noChange) return { overrideToggleId: null, updatedAt: null, noChange: true }
+    const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
+    await featureTogglesService.invalidateIsEnabledCacheByKey(toggle.identifier, input.tenantId)
+    return { overrideToggleId: override?.id ?? null, updatedAt: toIsoOrNull(override?.updatedAt) }
   },
   buildLog: async ({ snapshots, ctx, result }) => {
     const before = snapshots.before as OverrideSnapshot | undefined
@@ -211,12 +255,16 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
 
     const em = (ctx.container.resolve('em') as EntityManager).fork()
 
+    let identifier: string | undefined
     await withAtomicFlush(em, [
       async () => {
-        const existing = await em.findOne(
+        const toggle = await lockOverrideParent(em, before.toggleId)
+        identifier = toggle.identifier
+        const existing = await findOneWithDecryption(em,
           FeatureToggleOverride,
           { toggle: before.toggleId, tenantId: before.tenantId },
           { lockMode: LockMode.PESSIMISTIC_WRITE },
+          { tenantId: before.tenantId },
         )
         const currentId = existing?.id ?? null
         const currentUpdatedAt = existing?.updatedAt ? existing.updatedAt.toISOString() : null
@@ -226,6 +274,7 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
           await throwOverrideUndoConflict()
         }
 
+        if (before.id) await validateOverride(toggle, before.value)
         if (!before.id) {
           await em.nativeDelete(FeatureToggleOverride, { toggle: before.toggleId, tenantId: before.tenantId })
         } else if (existing) {
@@ -241,10 +290,9 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
       },
     ], { transaction: true, label: 'feature_toggles.overrides.changeState.undo' })
 
-    const toggle = await findOneWithDecryption(em, FeatureToggle, { id: before.toggleId })
-    if (toggle) {
+    if (identifier) {
       const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
-      await featureTogglesService.invalidateIsEnabledCacheByKey(toggle.identifier, before.tenantId)
+      await featureTogglesService.invalidateIsEnabledCacheByKey(identifier, before.tenantId)
     }
   },
   redo: async ({ input: rawInput, logEntry, ctx }) => {
@@ -257,30 +305,26 @@ const changeOverrideStateCommand: CommandHandler<ProcessedChangeOverrideStateInp
       throw badRequest('[internal] invalid redo snapshot for override creation')
     }
 
-    const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const toggle = await findOneWithDecryption(em, FeatureToggle, { id: after.toggleId, deletedAt: null })
-    if (!toggle) {
-      const { translate } = await resolveTranslations()
-      throw notFound(translate('api.errors.notFound', 'Not Found'))
-    }
-
-    const existing = await findOneWithDecryption(em, FeatureToggleOverride, { toggle: after.toggleId, tenantId: after.tenantId }, undefined, { tenantId: after.tenantId })
-    if (existing) await throwOverrideRedoConflict()
-
-    const override = em.create(FeatureToggleOverride, {
-      id: after.id,
-      toggle,
-      tenantId: after.tenantId,
-      value: after.value,
-    })
-    try {
-      await em.flush()
-    } catch (error) {
+    const manager = ctx.container.resolve('em') as EntityManager
+    const override = await manager.transactional(async (em) => {
+      const toggle = await lockOverrideParent(em, after.toggleId)
+      const existing = await findOneWithDecryption(em, FeatureToggleOverride, {
+        toggle: after.toggleId, tenantId: after.tenantId,
+      }, undefined, { tenantId: after.tenantId })
+      if (existing) await throwOverrideRedoConflict()
+      await validateOverride(toggle, after.value)
+      return em.create(FeatureToggleOverride, {
+        id: after.id,
+        toggle,
+        tenantId: after.tenantId,
+        value: after.value,
+      })
+    }).catch(async (error: unknown) => {
       if (isUniqueViolation(error)) await throwOverrideRedoConflict()
       throw error
-    }
+    })
     const featureTogglesService = ctx.container.resolve('featureTogglesService') as FeatureTogglesService
-    await featureTogglesService.invalidateIsEnabledCacheByKey(toggle.identifier, after.tenantId)
+    await featureTogglesService.invalidateIsEnabledCacheByKey(override.toggle.identifier, after.tenantId)
     return { overrideToggleId: override.id, updatedAt: toIsoOrNull(override.updatedAt) }
   },
 }
