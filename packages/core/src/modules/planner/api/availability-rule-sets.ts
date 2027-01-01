@@ -4,11 +4,16 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { resolveCrudRecordId, parseScopedCommandInput } from '@open-mercato/shared/lib/api/scoped'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE } from '@open-mercato/shared/lib/auth/organizationScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 import { PlannerAvailabilityRuleSet } from '../data/entities'
 import { plannerAvailabilityRuleSetCreateSchema, plannerAvailabilityRuleSetUpdateSchema } from '../data/validators'
+import {
+  hasExplicitBodyOrganizationId,
+  resolveAuthorizedPlannerCrudWriteScope,
+} from '../lib/authorizedOrgScope'
 import { E } from '#generated/entities.ids.generated'
 import { createPlannerCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
 
@@ -96,14 +101,28 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        const input = parseScopedCommandInput(plannerAvailabilityRuleSetCreateSchema, raw ?? {}, ctx, translate)
-        const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
+        const writeScope = resolveAuthorizedPlannerCrudWriteScope(ctx, translate, {
+          allowSuperAdminUnselected: true,
+        })
+        if (!writeScope.organizationId && !hasExplicitBodyOrganizationId(raw)) {
+          throw new CrudHttpError(400, {
+            error: translate('planner.availability.errors.organizationRequired', 'Organization context is required'),
+            code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          })
+        }
+        const input = parseScopedCommandInput(
+          plannerAvailabilityRuleSetCreateSchema,
+          raw ?? {},
+          writeScope.ctx,
+          translate,
+        )
+        const selectedOrganizationId = writeScope.organizationId
         if (input.organizationId !== selectedOrganizationId) {
-          const userId = ctx.auth?.sub ?? null
+          const userId = writeScope.ctx.auth?.sub ?? null
           let allowed = false
           if (userId) {
             try {
-              const rbac = ctx.container.resolve<RbacService | undefined>('rbacService', { allowUnregistered: true })
+              const rbac = writeScope.ctx.container.resolve<RbacService | undefined>('rbacService', { allowUnregistered: true })
               if (rbac?.userHasAllFeatures) {
                 allowed = (await rbac.userHasAllFeatures(
                   userId,
@@ -136,7 +155,16 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ raw, ctx }) => {
         const { translate } = await resolveTranslations()
-        return parseScopedCommandInput(plannerAvailabilityRuleSetUpdateSchema, raw ?? {}, ctx, translate)
+        const writeScope = resolveAuthorizedPlannerCrudWriteScope(ctx, translate, {
+          allowSuperAdminUnselected: true,
+        })
+        return parseScopedCommandInput(
+          plannerAvailabilityRuleSetUpdateSchema,
+          raw ?? {},
+          writeScope.ctx,
+          translate,
+          { requireOrganization: writeScope.organizationId !== null },
+        )
       },
       response: () => ({ ok: true }),
     },
@@ -145,6 +173,9 @@ const crud = makeCrudRoute({
       schema: rawBodySchema,
       mapInput: async ({ parsed, ctx }) => {
         const { translate } = await resolveTranslations()
+        resolveAuthorizedPlannerCrudWriteScope(ctx, translate, {
+          allowSuperAdminUnselected: true,
+        })
         const id = resolveCrudRecordId(parsed, ctx, translate)
         return { id }
       },
