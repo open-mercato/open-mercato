@@ -7,6 +7,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { ResourcesResource, ResourcesResourceTagAssignment, ResourcesResourceTag } from '../data/entities'
 import { resourcesResourceCreateSchema, resourcesResourceUpdateSchema } from '../data/validators'
 import { sanitizeSearchTerm, parseBooleanFlag } from './helpers'
+import { resolveAuthorizedCrudReadScope } from '../lib/authorizedOrgScope'
 import { E } from '#generated/entities.ids.generated'
 import { createResourcesCrudOpenApi, createPagedListResponseSchema, defaultOkResponseSchema } from './openapi'
 
@@ -123,18 +124,18 @@ const crud = makeCrudRoute({
           .map((value) => value.trim())
           .filter((value) => value.length > 0)
         if (tagIds.length > 0) {
+          const readScope = resolveAuthorizedCrudReadScope(ctx)
+          if (!readScope) {
+            filters[F.id] = { $in: [] }
+            return filters
+          }
           const em = (ctx.container.resolve('em') as EntityManager).fork()
           const assignmentFilters: Record<string, unknown> = {
             tag: { $in: tagIds },
+            tenantId: readScope.tenantId,
           }
-          const scopeTenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
-          const organizationIds = ctx.organizationIds ?? ctx.organizationScope?.filterIds ?? null
-          const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
-          if (scopeTenantId) assignmentFilters.tenantId = scopeTenantId
-          if (Array.isArray(organizationIds) && organizationIds.length > 0) {
-            assignmentFilters.organizationId = { $in: organizationIds }
-          } else if (selectedOrganizationId) {
-            assignmentFilters.organizationId = selectedOrganizationId
+          if (readScope.organizationIds !== null) {
+            assignmentFilters.organizationId = { $in: readScope.organizationIds }
           }
           const assignments = await em.find(ResourcesResourceTagAssignment, assignmentFilters, { fields: ['resource'] })
           const resourceIds = assignments.map((assignment) => assignment.resource.id)
@@ -154,10 +155,24 @@ const crud = makeCrudRoute({
         .map((item) => (typeof item.id === 'string' ? item.id : null))
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
       if (resourceIds.length === 0) return
+      const readScope = resolveAuthorizedCrudReadScope(ctx)
+      if (!readScope) {
+        items.forEach((item) => {
+          item.tags = []
+        })
+        return
+      }
       const em = (ctx.container.resolve('em') as EntityManager).fork()
+      const assignmentWhere: Record<string, unknown> = {
+        resource: { $in: resourceIds },
+        tenantId: readScope.tenantId,
+      }
+      if (readScope.organizationIds !== null) {
+        assignmentWhere.organizationId = { $in: readScope.organizationIds }
+      }
       const assignments = await em.find(
         ResourcesResourceTagAssignment,
-        { resource: { $in: resourceIds } },
+        assignmentWhere,
         { populate: ['tag'] },
       )
       const tagById = new Map<string, { id: string; label: string; color?: string | null }>()

@@ -2,6 +2,7 @@ import type { Kysely } from 'kysely'
 import { sql } from 'kysely'
 import { parseBooleanFromUnknown } from '@open-mercato/shared/lib/boolean'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import { resolveAuthorizedCrudReadScope } from '../lib/authorizedOrgScope'
 
 type ResourceCountDatabase = {
   resources_resources: {
@@ -43,9 +44,14 @@ export async function attachResourceTypeCounts(
     .filter((id): id is string => typeof id === 'string' && id.length > 0)
   if (!typeIds.length) return
 
-  const tenantId = ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null
-  const orgIds = ctx.organizationIds ?? ctx.organizationScope?.filterIds ?? null
-  const singleOrgId = ctx.selectedOrganizationId ?? ctx.organizationScope?.selectedId ?? null
+  const readScope = resolveAuthorizedCrudReadScope(ctx)
+  if (!readScope) {
+    for (const item of items) {
+      if (typeof item.id !== 'string') continue
+      item.resourceCount = 0
+    }
+    return
+  }
 
   const db = (ctx.container.resolve('em') as unknown as KyselyCapableEntityManager).getKysely()
   let query = db
@@ -53,11 +59,9 @@ export async function attachResourceTypeCounts(
     .select(['resource_type_id', sql<string>`count(*)`.as('count')])
     .where('resource_type_id', 'in', typeIds)
     .where('deleted_at', 'is', null)
-  if (tenantId) query = query.where('tenant_id', '=', tenantId)
-  if (Array.isArray(orgIds) && orgIds.length > 0) {
-    query = query.where('organization_id', 'in', orgIds)
-  } else if (singleOrgId) {
-    query = query.where('organization_id', '=', singleOrgId)
+    .where('tenant_id', '=', readScope.tenantId)
+  if (readScope.organizationIds !== null) {
+    query = query.where('organization_id', 'in', readScope.organizationIds)
   }
   const rows = (await query.groupBy('resource_type_id').execute()) as ResourceCountRow[]
 

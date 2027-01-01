@@ -20,6 +20,7 @@ import { resourcesResourceTypeCrudEvents } from '../lib/crud'
 import { lockResourceType } from '../lib/resourceTypeLock'
 import { makeCreateRedo } from '@open-mercato/shared/lib/commands/redo'
 import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload } from './shared'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 import { E } from '#generated/entities.ids.generated'
 
 const resourceTypeCrudIndexer: CrudIndexerConfig<ResourcesResourceType> = {
@@ -249,7 +250,7 @@ const updateResourceTypeCommand: CommandHandler<ResourcesResourceTypeUpdateInput
       ResourcesResourceType,
       { id: parsed.id, deletedAt: null },
       undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
+      { tenantId: ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
     )
     const { translate } = await resolveTranslations()
     const notFoundMsg = translate('resources.resourceTypes.errors.notFound', 'Resource type not found.')
@@ -397,7 +398,7 @@ const deleteResourceTypeCommand: CommandHandler<{ id?: string }, { resourceTypeI
       ResourcesResourceType,
       { id, deletedAt: null },
       undefined,
-      { tenantId: ctx.auth?.tenantId ?? null, organizationId: ctx.auth?.orgId ?? null },
+      { tenantId: ctx.auth?.tenantId ?? null, organizationId: resolveCommandOrganizationId(ctx) },
     )
     const { translate } = await resolveTranslations()
     const notFoundMsg = translate('resources.resourceTypes.errors.notFound', 'Resource type not found.')

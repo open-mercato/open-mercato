@@ -31,7 +31,7 @@ import {
   type ResourcesResourceActivityUpdateInput,
 } from '../data/validators'
 import { resourcesResourceActivityCrudEvents } from '../lib/crud'
-import { ensureOrganizationScope, ensureTenantScope, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
+import { ensureOrganizationScope, ensureSameScope, ensureTenantScope, extractUndoPayload, requireResource, resolveResourceAuthorUserId } from './shared'
 import { E } from '#generated/entities.ids.generated'
 
 const ACTIVITY_ENTITY_ID = E.resources.resources_resource_activity
@@ -126,6 +126,7 @@ const createActivityCommand: CommandHandler<ResourcesResourceActivityCreateInput
     const resource = await requireResource(em, parsed.entityId, 'Resource not found')
     ensureTenantScope(ctx, resource.tenantId)
     ensureOrganizationScope(ctx, resource.organizationId)
+    ensureSameScope(resource, parsed.organizationId, parsed.tenantId)
     const normalizedAuthor = await resolveResourceAuthorUserId(em, parsed.authorUserId, ctx, {
       tenantId: resource.tenantId,
       organizationId: resource.organizationId,
@@ -326,6 +327,7 @@ const updateActivityCommand: CommandHandler<ResourcesResourceActivityUpdateInput
       const resource = await requireResource(em, parsed.entityId, 'Resource not found')
       ensureTenantScope(ctx, resource.tenantId)
       ensureOrganizationScope(ctx, resource.organizationId)
+      ensureSameScope(resource, activity.organizationId, activity.tenantId)
       activity.resource = resource
     }
     if (parsed.activityType !== undefined) activity.activityType = parsed.activityType

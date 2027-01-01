@@ -13,6 +13,7 @@ import {
   type ResourcesResourceTagUpdateInput,
 } from '../data/validators'
 import { ensureOrganizationScope, ensureTenantScope } from './shared'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 
 const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId: string }> = {
   id: 'resources.resourceTags.create',
@@ -50,8 +51,8 @@ const createTagCommand: CommandHandler<ResourcesResourceTagCreateInput, { tagId:
       actionLabel: translate('resources.audit.resourceTags.create', 'Create resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? null,
-      tenantId: input?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: input?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: input?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: input?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -92,14 +93,28 @@ const updateTagCommand: CommandHandler<ResourcesResourceTagUpdateInput, { tagId:
       actionLabel: translate('resources.audit.resourceTags.update', 'Update resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
-      tenantId: tag?.tenantId ?? ctx.auth?.tenantId ?? null,
-      organizationId: tag?.organizationId ?? ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: tag?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: tag?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
 
 const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
   id: 'resources.resourceTags.delete',
+  async prepare(input, ctx) {
+    const id = typeof input?.id === 'string' ? input.id : null
+    if (!id) return {}
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    const tag = await em.findOne(ResourcesResourceTag, { id })
+    if (!tag) return {}
+    return {
+      before: {
+        id: tag.id,
+        tenantId: tag.tenantId,
+        organizationId: tag.organizationId,
+      },
+    }
+  },
   async execute(input, ctx) {
     const id = typeof input?.id === 'string' ? input.id : null
     if (!id) throw new CrudHttpError(400, { error: 'Tag id is required' })
@@ -118,14 +133,15 @@ const deleteTagCommand: CommandHandler<{ id?: string }, { tagId: string }> = {
     ], { transaction: true })
     return { tagId: id }
   },
-  buildLog: async ({ input, result, ctx }) => {
+  buildLog: async ({ input, result, snapshots, ctx }) => {
     const { translate } = await resolveTranslations()
+    const before = snapshots?.before as { tenantId?: string | null; organizationId?: string | null } | undefined
     return {
       actionLabel: translate('resources.audit.resourceTags.delete', 'Delete resource tag'),
       resourceKind: 'resources.resourceTag',
       resourceId: result?.tagId ?? input?.id ?? null,
-      tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null,
+      tenantId: before?.tenantId ?? ctx.organizationScope?.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: before?.organizationId ?? resolveCommandOrganizationId(ctx),
     }
   },
 }
