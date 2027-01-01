@@ -4,9 +4,8 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
@@ -15,6 +14,17 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { InventoryImportMappingError, parseInventoryImportCsv } from '../../../lib/inventoryImportCsv'
 import { applyInventoryImport, validateInventoryImport } from '../../../lib/inventoryImportService'
 import { enqueueInventoryImport, getInventoryImportJob } from '../../../lib/inventoryImportJobs'
+import {
+  WMS_UUID_PATTERN,
+  assertExplicitBodyTenantId,
+  buildWmsCrudErrorResponse,
+  isOrganizationAllowedByScope,
+  normalizeScopeId,
+  parseExplicitBodyOrganizationId,
+  readJsonObjectBody,
+  resolveAuthorizedWmsSingleOrgScope,
+  type WmsScopeTranslateFn,
+} from '../../../lib/authorizedOrgScope'
 import {
   inventoryImportApplySchema,
   inventoryImportWriteRowSchema,
@@ -45,44 +55,59 @@ type ImportRouteOptions = {
   mode: 'validate' | 'apply'
 }
 
+type ResolvedImportContext = {
+  ctx: CommandRuntimeContext
+  tenantId: string
+  organizationId: string
+}
+
 /**
- * Fail-closed scope guard for inventory import payloads. Unlike the shared
- * `ensureOrganizationScope` (which short-circuits for tenant-wide admins with
- * `allowedIds === null`), this rejects payloads whose `organizationId`/`tenantId`
- * fall outside the caller's actively selected scope so cross-organization imports
+ * Fail-closed scope guard for inventory import payloads. Rejects any payload
+ * whose `organizationId` or `tenantId` does not match the caller's authorized
+ * single-organization scope so cross-organization or cross-tenant imports
  * cannot be smuggled through the request body.
  */
 function assertImportScope(
-  ctx: CommandRuntimeContext,
+  resolved: ResolvedImportContext,
   input: { organizationId: string; tenantId: string },
-  translate: (key: string, fallback?: string) => string,
+  translate: WmsScopeTranslateFn,
 ): void {
-  const forbidden = () =>
-    new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
-  if (ctx.auth?.isSuperAdmin === true) return
-
-  const actorTenantId = ctx.auth?.tenantId ?? null
-  if (!actorTenantId || actorTenantId !== input.tenantId) {
-    throw forbidden()
+  const deny = () => forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+  if (input.tenantId !== resolved.tenantId) {
+    throw deny()
   }
-
-  const allowedIds = ctx.organizationScope?.allowedIds ?? null
-  if (Array.isArray(allowedIds)) {
-    if (!allowedIds.includes(input.organizationId)) throw forbidden()
-    return
-  }
-
-  const selectedOrganizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!selectedOrganizationId || selectedOrganizationId !== input.organizationId) {
-    throw forbidden()
+  if (
+    input.organizationId !== resolved.organizationId
+    || !isOrganizationAllowedByScope(resolved.ctx.organizationScope, input.organizationId)
+  ) {
+    throw deny()
   }
 }
 
-async function buildImportContext(request: Request): Promise<CommandRuntimeContext> {
+function assertRawImportBodyScope(
+  body: Record<string, unknown>,
+  resolved: ResolvedImportContext,
+  translate: WmsScopeTranslateFn,
+): void {
+  assertExplicitBodyTenantId(body, resolved.tenantId, translate)
+  const bodyOrganizationId = parseExplicitBodyOrganizationId(body, translate)
+  if (bodyOrganizationId && WMS_UUID_PATTERN.test(bodyOrganizationId)) {
+    if (
+      bodyOrganizationId !== resolved.organizationId
+      || !isOrganizationAllowedByScope(resolved.ctx.organizationScope, bodyOrganizationId)
+    ) {
+      throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+    }
+  }
+}
+
+async function buildImportContext(
+  request: Request,
+  translate: WmsScopeTranslateFn,
+): Promise<ResolvedImportContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(request)
-  const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth || !normalizeScopeId(auth.sub) || !normalizeScopeId(auth.tenantId)) {
     throw new CrudHttpError(401, { error: translate('wms.errors.unauthorized', 'Unauthorized') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({
@@ -90,13 +115,25 @@ async function buildImportContext(request: Request): Promise<CommandRuntimeConte
     auth,
     request,
   })
-  return {
+  const authorized = await resolveAuthorizedWmsSingleOrgScope({
     container,
     auth,
     organizationScope,
-    selectedOrganizationId: resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null,
-    organizationIds: organizationScope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
     request,
+    translate,
+  })
+  const ctx: CommandRuntimeContext = {
+    container,
+    auth: authorized.scopedAuth,
+    organizationScope: authorized.organizationScope,
+    selectedOrganizationId: authorized.organizationId,
+    organizationIds: authorized.organizationIds,
+    request,
+  }
+  return {
+    ctx,
+    tenantId: authorized.tenantId,
+    organizationId: authorized.organizationId,
   }
 }
 
@@ -104,8 +141,8 @@ export async function readWmsInventoryImportJob(request: Request) {
   const { translate } = await resolveTranslations()
   try {
     const progressJobId = z.string().uuid().safeParse(new URL(request.url).searchParams.get('progressJobId'))
-    const ctx = await buildImportContext(request)
-    const job = progressJobId.success ? await getInventoryImportJob(ctx, progressJobId.data) : null
+    const resolved = await buildImportContext(request, translate)
+    const job = progressJobId.success ? await getInventoryImportJob(resolved.ctx, progressJobId.data) : null
     if (!job) return NextResponse.json({ error: translate('wms.backend.inventory.import.errors.jobNotFound', 'Import job not found.') }, { status: 404 })
     return NextResponse.json({
       progressJobId: job.id,
@@ -116,18 +153,36 @@ export async function readWmsInventoryImportJob(request: Request) {
       error: job.errorMessage,
     }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (error) {
-    if (isCrudHttpError(error)) return NextResponse.json(error.body, { status: error.status })
+    if (isCrudHttpError(error)) return buildWmsCrudErrorResponse(error)
     throw error
   }
 }
 
-async function parseValidatePayload(request: Request): Promise<z.infer<typeof inventoryImportValidateSchema>> {
-  const { translate } = await resolveTranslations()
+async function parseValidatePayload(
+  request: Request,
+  resolved: ResolvedImportContext,
+  translate: WmsScopeTranslateFn,
+): Promise<z.infer<typeof inventoryImportValidateSchema>> {
   const contentType = request.headers.get('content-type') ?? ''
   if (contentType.includes('multipart/form-data')) {
     const formData = await request.formData()
-    const organizationId = String(formData.get('organizationId') ?? '').trim()
-    const tenantId = String(formData.get('tenantId') ?? '').trim()
+    const rawOrganizationId = formData.get('organizationId')
+    const rawTenantId = formData.get('tenantId')
+    const organizationId = typeof rawOrganizationId === 'string' ? rawOrganizationId.trim() : ''
+    const tenantId = typeof rawTenantId === 'string' ? rawTenantId.trim() : ''
+    if (tenantId && WMS_UUID_PATTERN.test(tenantId) && tenantId !== resolved.tenantId) {
+      throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+    }
+    if (
+      organizationId
+      && WMS_UUID_PATTERN.test(organizationId)
+      && (
+        organizationId !== resolved.organizationId
+        || !isOrganizationAllowedByScope(resolved.ctx.organizationScope, organizationId)
+      )
+    ) {
+      throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
+    }
     const importBatchIdRaw = String(formData.get('importBatchId') ?? '').trim()
     const skipDuplicatesRaw = String(formData.get('skipDuplicates') ?? '').trim()
     const modeRaw = String(formData.get('mode') ?? '').trim()
@@ -149,7 +204,8 @@ async function parseValidatePayload(request: Request): Promise<z.infer<typeof in
     })
   }
 
-  const body = (await readJsonSafe<Record<string, unknown>>(request, {})) ?? {}
+  const body = readJsonObjectBody(await readJsonSafe<unknown>(request, {}))
+  assertRawImportBodyScope(body, resolved, translate)
   if (typeof body.csv === 'string' && body.csv.trim().length > 0) {
     const rows = parseInventoryImportCsv(body.csv)
     return inventoryImportValidateSchema.parse({
@@ -163,27 +219,28 @@ async function parseValidatePayload(request: Request): Promise<z.infer<typeof in
 export async function executeWmsInventoryImportRoute(options: ImportRouteOptions) {
   const { translate } = await resolveTranslations()
   try {
-    const ctx = await buildImportContext(options.request)
+    const resolved = await buildImportContext(options.request, translate)
+    const { ctx } = resolved
     const auth = ctx.auth
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: translate('wms.errors.unauthorized', 'Unauthorized') })
     }
 
     if (options.mode === 'validate') {
-      const parsed = await parseValidatePayload(options.request)
-      assertImportScope(ctx, parsed, translate)
+      const parsed = await parseValidatePayload(options.request, resolved, translate)
+      assertImportScope(resolved, parsed, translate)
       const result = await validateInventoryImport(ctx, parsed)
       return NextResponse.json(result)
     }
 
-    const parsed = inventoryImportApplyRequestSchema.parse(
-      (await readJsonSafe<Record<string, unknown>>(options.request, {})) ?? {},
-    )
-    assertImportScope(ctx, parsed, translate)
+    const rawBody = readJsonObjectBody(await readJsonSafe<unknown>(options.request, {}))
+    assertRawImportBodyScope(rawBody, resolved, translate)
+    const parsed = inventoryImportApplyRequestSchema.parse(rawBody)
+    assertImportScope(resolved, parsed, translate)
     const guard = await runRouteMutationGuards({
       container: ctx.container,
       req: options.request,
-      auth: { userId: auth.sub, tenantId: auth.tenantId, organizationId: ctx.selectedOrganizationId },
+      auth: { userId: auth.sub, tenantId: resolved.tenantId, organizationId: resolved.organizationId },
       legacyOperation: 'custom',
       input: {
         resourceKind: 'wms.inventory',
@@ -203,9 +260,9 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
       : parsed
     const background = new URL(options.request.url).searchParams.get('async') === '1'
     if (background && (
-      auth.isApiKey || auth.tenantId !== input.tenantId || ctx.selectedOrganizationId !== input.organizationId
+      auth.isApiKey || resolved.tenantId !== input.tenantId || resolved.organizationId !== input.organizationId
     )) {
-      throw new CrudHttpError(403, { error: translate('wms.errors.forbidden', 'Forbidden') })
+      throw forbidden(translate('wms.errors.forbidden', 'Forbidden'))
     }
 
     const serverInput = { ...input, performedBy: auth.isApiKey && auth.keyId ? auth.keyId : auth.sub }
@@ -233,14 +290,14 @@ export async function executeWmsInventoryImportRoute(options: ImportRouteOptions
         em: ctx.container.resolve('em'),
         container: ctx.container,
         userId: auth.sub,
-        organizationId: ctx.selectedOrganizationId,
-        tenantId: auth.tenantId,
+        organizationId: resolved.organizationId,
+        tenantId: resolved.tenantId,
       },
     })
     return NextResponse.json(intercepted.body, { status: intercepted.statusCode, headers: intercepted.headers })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return buildWmsCrudErrorResponse(error)
     }
     if (error instanceof InventoryImportMappingError) {
       return NextResponse.json(
