@@ -656,7 +656,7 @@ describe('GET /api/communication_channels/oauth/[provider]/callback — calendar
     expect(new URL(res.headers.get('location')!).searchParams.get('code')).toBe('forbidden')
     expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
       USER_ID,
-      ['calendar_sync.connect'],
+      ['communication_channels.connect_user_channel', 'calendar_sync.connect'],
       { tenantId: TENANT_ID },
     )
     expect(mockExchangeOAuthCode).not.toHaveBeenCalled()

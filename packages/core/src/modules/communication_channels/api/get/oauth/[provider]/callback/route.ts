@@ -289,7 +289,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
       !(await hasUnrestrictedOAuthFeatureAccess({
         rbac,
         userId: auth.sub as string,
-        features: extraRequiredFeatures,
+        features: requiredFeatures,
         tenantId: statePayload.tenantId,
       }))
     ) {

@@ -280,12 +280,15 @@ export async function POST(req: Request, context: RouteContext): Promise<Respons
         { status: 403 },
       )
     }
+    const requiredFeatures = Array.from(
+      new Set([...metadata.POST.requireFeatures, ...extraRequiredFeatures]),
+    )
     if (
       policyOrganizationId === null &&
       !(await hasUnrestrictedOAuthFeatureAccess({
         rbac,
         userId: auth.sub as string,
-        features: extraRequiredFeatures,
+        features: requiredFeatures,
         tenantId: auth.tenantId as string,
       }))
     ) {

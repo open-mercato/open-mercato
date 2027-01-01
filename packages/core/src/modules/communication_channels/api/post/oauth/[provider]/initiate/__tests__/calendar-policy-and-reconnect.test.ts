@@ -646,7 +646,7 @@ describe('POST /api/communication_channels/oauth/[provider]/initiate — calenda
     expect((await res.json()).code).toBe('missing_required_feature')
     expect(mockResolveFeatureOrganizationAccess).toHaveBeenCalledWith(
       USER_ID,
-      ['calendar_sync.connect'],
+      ['communication_channels.connect_user_channel', 'calendar_sync.connect'],
       { tenantId: TENANT_ID },
     )
     expect(mockBuildOAuthAuthorizeUrl).not.toHaveBeenCalled()

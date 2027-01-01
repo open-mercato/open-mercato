@@ -19,7 +19,7 @@ import { expectId, getTokenScope, readJsonSafe } from '@open-mercato/core/helper
 import { isChannelSeedingAvailable } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
 export const integrationMeta = {
-  dependsOnModules: ['auth', 'directory', 'communication_channels', 'integrations', 'channel_gmail'],
+  dependsOnModules: ['auth', 'directory', 'communication_channels', 'messages', 'integrations', 'channel_gmail'],
 }
 
 const TEST_SEED_PATH = '/api/communication_channels/test-seed'
@@ -135,7 +135,10 @@ test.describe('TC-CHANNEL-OAUTH-TEST-SEED-ORG-SCOPE: communication_channels oaut
           },
         },
       )
-      const orgBCredsConfigured = saveOrgBCreds.status() === 200
+      expect(
+        saveOrgBCreds.status(),
+        'saving isolated Org B Gmail OAuth credentials should return 200',
+      ).toBe(200)
 
       await withCredentialIsolatedRequest(async (userCtx) => {
         // 1. OAuth status: authorized selected org succeeds; unauthorized selection fails closed with 403.
@@ -145,10 +148,7 @@ test.describe('TC-CHANNEL-OAUTH-TEST-SEED-ORG-SCOPE: communication_channels oaut
         })
         expect(statusOrgB.status(), 'OAuth status for permitted Org B should return 200').toBe(200)
         const statusOrgBBody = await readJsonSafe<{ configured?: boolean }>(statusOrgB)
-        expect(typeof statusOrgBBody?.configured).toBe('boolean')
-        if (orgBCredsConfigured) {
-          expect(statusOrgBBody?.configured).toBe(true)
-        }
+        expect(statusOrgBBody?.configured).toBe(true)
 
         const statusUnauthorized = await apiRequestWithSelectedOrg(userCtx, 'GET', OAUTH_STATUS_PATH, {
           token: userToken!,
@@ -159,7 +159,7 @@ test.describe('TC-CHANNEL-OAUTH-TEST-SEED-ORG-SCOPE: communication_channels oaut
           'OAuth status with unauthorized om_selected_org must fail closed with 403',
         ).toBe(403)
 
-        // 2. OAuth initiate & callback: permitted Org B mints a signed state cookie (when configured),
+        // 2. OAuth initiate & callback: permitted Org B mints a signed state cookie,
         //    and switching to home Org A on callback is rejected with 302 code=organization_mismatch.
         const initiateOrgB = await apiRequestWithSelectedOrg(userCtx, 'POST', OAUTH_INITIATE_PATH, {
           token: userToken!,
@@ -167,34 +167,32 @@ test.describe('TC-CHANNEL-OAUTH-TEST-SEED-ORG-SCOPE: communication_channels oaut
           data: {},
         })
         expect(
-          orgBCredsConfigured ? [200] : [200, 409],
-          'OAuth initiate for permitted Org B should pass org scope validation',
-        ).toContain(initiateOrgB.status())
+          initiateOrgB.status(),
+          'OAuth initiate for permitted Org B should return 200',
+        ).toBe(200)
 
-        if (initiateOrgB.status() === 200) {
-          const initiateOrgBBody = await readJsonSafe<{ authorizeUrl?: string }>(initiateOrgB)
-          const authorizeUrl = new URL(initiateOrgBBody?.authorizeUrl ?? '')
-          const stateParam = authorizeUrl.searchParams.get('state')
-          const stateCookie = extractStateCookieValue(initiateOrgB.headers()['set-cookie'])
-          expect(stateParam, 'OAuth initiate should emit a state parameter').toBeTruthy()
-          expect(stateCookie, 'OAuth initiate should emit a signed state cookie').toBeTruthy()
+        const initiateOrgBBody = await readJsonSafe<{ authorizeUrl?: string }>(initiateOrgB)
+        const authorizeUrl = new URL(initiateOrgBBody?.authorizeUrl ?? '')
+        const stateParam = authorizeUrl.searchParams.get('state')
+        const stateCookie = extractStateCookieValue(initiateOrgB.headers()['set-cookie'])
+        expect(stateParam, 'OAuth initiate should emit a state parameter').toBeTruthy()
+        expect(stateCookie, 'OAuth initiate should emit a signed state cookie').toBeTruthy()
 
-          const callbackOrgSwitch = await userCtx.fetch(
-            `${OAUTH_CALLBACK_PATH}?code=qa-test-code&state=${encodeURIComponent(stateParam!)}`,
-            {
-              method: 'GET',
-              maxRedirects: 0,
-              headers: {
-                Authorization: `Bearer ${userToken!}`,
-                Cookie: `om_cc_oauth_state=${stateCookie}; om_selected_org=${orgAId!}`,
-              },
+        const callbackOrgSwitch = await userCtx.fetch(
+          `${OAUTH_CALLBACK_PATH}?code=qa-test-code&state=${encodeURIComponent(stateParam!)}`,
+          {
+            method: 'GET',
+            maxRedirects: 0,
+            headers: {
+              Authorization: `Bearer ${userToken!}`,
+              Cookie: `om_cc_oauth_state=${stateCookie}; om_selected_org=${orgAId!}`,
             },
-          )
-          expect(callbackOrgSwitch.status(), 'OAuth callback on org switch should redirect 302').toBe(302)
-          const switchLocation = new URL(callbackOrgSwitch.headers()['location'] ?? '', 'http://localhost')
-          expect(switchLocation.searchParams.get('oauth')).toBe('error')
-          expect(switchLocation.searchParams.get('code')).toBe('organization_mismatch')
-        }
+          },
+        )
+        expect(callbackOrgSwitch.status(), 'OAuth callback on org switch should redirect 302').toBe(302)
+        const switchLocation = new URL(callbackOrgSwitch.headers()['location'] ?? '', 'http://localhost')
+        expect(switchLocation.searchParams.get('oauth')).toBe('error')
+        expect(switchLocation.searchParams.get('code')).toBe('organization_mismatch')
 
         const initiateUnauthorized = await apiRequestWithSelectedOrg(userCtx, 'POST', OAUTH_INITIATE_PATH, {
           token: userToken!,
