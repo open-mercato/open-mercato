@@ -212,11 +212,11 @@ async function authorizeTargetUser(
 
   const targetOrganizationId = normalizeScopeId(user.organizationId)
   const organizationId = targetOrganizationId ?? deriveAuthorizedOrganizationId(organizationScope)
-  const organizationIds = Array.isArray(organizationScope.filterIds)
-    ? organizationScope.filterIds
-    : organizationId
-      ? [organizationId]
-      : null
+  const organizationIds = organizationId
+    ? (Array.isArray(organizationScope.filterIds) && organizationScope.filterIds.includes(organizationId)
+        ? organizationScope.filterIds
+        : [organizationId])
+    : (Array.isArray(organizationScope.filterIds) ? organizationScope.filterIds : null)
 
   return { ok: true, organizationId, organizationIds }
 }

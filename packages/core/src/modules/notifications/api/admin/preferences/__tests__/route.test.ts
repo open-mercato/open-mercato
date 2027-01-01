@@ -436,7 +436,36 @@ describe('PUT /api/notifications/admin/preferences', () => {
       { tenantId: string; organizationId: string | null; organizationIds: string[] | null; userId: string },
     ]
     expect(guardScope.organizationId).toBe(ORG_C)
+    expect(guardScope.organizationIds).toEqual([ORG_B, ORG_C])
     expect(guardScope.organizationId).not.toBe(HOME_ORG_A)
+    expect(emitNotificationEventMock).toHaveBeenCalledWith(
+      'notifications.preference.updated',
+      { tenantId: TENANT, organizationId: ORG_C, userId: TARGET_USER },
+      { tenantId: TENANT, organizationId: ORG_C },
+    )
+  })
+
+  it('keeps organizationIds consistent with target organization when multi-org admin has another org selected', async () => {
+    resolveOrganizationScopeForRequestMock.mockResolvedValueOnce({
+      selectedId: ORG_B,
+      filterIds: [ORG_B],
+      allowedIds: [ORG_B, ORG_C],
+      tenantId: TENANT,
+    })
+    findOneWithDecryptionMock.mockResolvedValueOnce({
+      id: TARGET_USER,
+      tenantId: TENANT,
+      organizationId: ORG_C,
+    })
+
+    const response = await PUT(putRequest(validPayload, `om_selected_org=${ORG_B}`))
+    expect(response.status).toBe(200)
+    const [, guardScope] = runGuardedNotificationWriteMock.mock.calls[0] as unknown[] as [
+      unknown,
+      { tenantId: string; organizationId: string | null; organizationIds: string[] | null; userId: string },
+    ]
+    expect(guardScope.organizationId).toBe(ORG_C)
+    expect(guardScope.organizationIds).toEqual([ORG_C])
     expect(emitNotificationEventMock).toHaveBeenCalledWith(
       'notifications.preference.updated',
       { tenantId: TENANT, organizationId: ORG_C, userId: TARGET_USER },
@@ -461,9 +490,10 @@ describe('PUT /api/notifications/admin/preferences', () => {
     expect(response.status).toBe(200)
     const [, guardScope] = runGuardedNotificationWriteMock.mock.calls[0] as unknown[] as [
       unknown,
-      { tenantId: string; organizationId: string | null; userId: string },
+      { tenantId: string; organizationId: string | null; organizationIds: string[] | null; userId: string },
     ]
     expect(guardScope.organizationId).toBe(ORG_B)
+    expect(guardScope.organizationIds).toEqual([ORG_B])
     expect(emitNotificationEventMock).toHaveBeenCalledWith(
       'notifications.preference.updated',
       { tenantId: TENANT, organizationId: ORG_B, userId: TARGET_USER },

@@ -56,6 +56,25 @@ function createCleanup(): Cleanup {
   return { superadminToken: null, userIds: [], roleIds: [], organizationIds: [] }
 }
 
+async function createTargetUser(
+  request: APIRequestContext,
+  superadminToken: string,
+  cleanup: Cleanup,
+  input: { label: string; homeOrganizationId: string; roleIds: string[] },
+): Promise<{ userId: string }> {
+  const stamp = randomUUID().slice(0, 8)
+  const email = `tc-notif-admin-prefs-${input.label}-${stamp}@example.com`
+  const password = `Aa1!${randomBytes(16).toString('hex')}`
+  const userId = await createUserFixture(request, superadminToken, {
+    email,
+    password,
+    organizationId: input.homeOrganizationId,
+    roles: input.roleIds,
+  })
+  cleanup.userIds.push(userId)
+  return { userId }
+}
+
 async function createUserWithRoles(
   request: APIRequestContext,
   superadminToken: string,
@@ -144,17 +163,17 @@ test.describe('TC-NOTIF-ADMIN-PREFS-ORG-SCOPE: authorized org scope in /api/noti
         features: ['notifications.view'],
       })
 
-      const targetA = await createUserWithRoles(request, superadminToken, cleanup, {
+      const targetA = await createTargetUser(request, superadminToken, cleanup, {
         label: 'target-a',
         homeOrganizationId: orgA,
         roleIds: [targetRoleId],
       })
-      const targetB = await createUserWithRoles(request, superadminToken, cleanup, {
+      const targetB = await createTargetUser(request, superadminToken, cleanup, {
         label: 'target-b',
         homeOrganizationId: orgB,
         roleIds: [targetRoleId],
       })
-      const targetC = await createUserWithRoles(request, superadminToken, cleanup, {
+      const targetC = await createTargetUser(request, superadminToken, cleanup, {
         label: 'target-c',
         homeOrganizationId: orgC,
         roleIds: [targetRoleId],
@@ -225,19 +244,17 @@ test.describe('TC-NOTIF-ADMIN-PREFS-ORG-SCOPE: authorized org scope in /api/noti
 
       // Without an org switcher cookie, scope must resolve to authorized Org B (never raw home Org A):
       // targetB succeeds (200) while targetA (admin's own home org) is refused (403).
-      const restrictedNoCookieGetB = await apiRequest(
-        request,
-        'GET',
-        `${PATH}?userId=${encodeURIComponent(targetB.userId)}`,
-        { token: restrictedAdmin.token },
+      const restrictedNoCookieGetB = await withCredentialIsolatedRequest((isolated) =>
+        apiRequest(isolated, 'GET', `${PATH}?userId=${encodeURIComponent(targetB.userId)}`, {
+          token: restrictedAdmin.token,
+        }),
       )
       expect(restrictedNoCookieGetB.status(), 'restricted admin without org cookie can GET targetB in authorized Org B').toBe(200)
 
-      const restrictedNoCookieGetA = await apiRequest(
-        request,
-        'GET',
-        `${PATH}?userId=${encodeURIComponent(targetA.userId)}`,
-        { token: restrictedAdmin.token },
+      const restrictedNoCookieGetA = await withCredentialIsolatedRequest((isolated) =>
+        apiRequest(isolated, 'GET', `${PATH}?userId=${encodeURIComponent(targetA.userId)}`, {
+          token: restrictedAdmin.token,
+        }),
       )
       expect(restrictedNoCookieGetA.status(), 'restricted admin without org cookie cannot GET targetA in unauthorized home Org A').toBe(403)
 
@@ -358,21 +375,22 @@ test.describe('TC-NOTIF-ADMIN-PREFS-ORG-SCOPE: authorized org scope in /api/noti
         roleIds: [emptyScopeRoleId],
       })
 
-      const emptyGetMissing = await apiRequest(
-        request,
-        'GET',
-        `${PATH}?userId=${encodeURIComponent(randomUUID())}`,
-        { token: emptyScopeAdmin.token },
+      const emptyGetMissing = await withCredentialIsolatedRequest((isolated) =>
+        apiRequest(isolated, 'GET', `${PATH}?userId=${encodeURIComponent(randomUUID())}`, {
+          token: emptyScopeAdmin.token,
+        }),
       )
       expect(emptyGetMissing.status(), 'empty-scope caller GET missing user must return 403 (no 404 oracle)').toBe(403)
 
-      const emptyPutExisting = await apiRequest(request, 'PUT', PATH, {
-        token: emptyScopeAdmin.token,
-        data: {
-          userId: targetA.userId,
-          preferences: [{ notificationTypeId: typeOrgADenied, channel: 'email', enabled: false }],
-        },
-      })
+      const emptyPutExisting = await withCredentialIsolatedRequest((isolated) =>
+        apiRequest(isolated, 'PUT', PATH, {
+          token: emptyScopeAdmin.token,
+          data: {
+            userId: targetA.userId,
+            preferences: [{ notificationTypeId: typeOrgADenied, channel: 'email', enabled: false }],
+          },
+        }),
+      )
       expect(emptyPutExisting.status(), 'empty-scope caller PUT must return 403').toBe(403)
 
       // 5. Multi-org restricted admin (home Org A, role in [Org B, Org C]).
