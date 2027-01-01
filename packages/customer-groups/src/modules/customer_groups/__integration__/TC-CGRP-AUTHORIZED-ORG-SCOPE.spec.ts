@@ -12,6 +12,9 @@ import {
   setRoleAclFeatures,
 } from '@open-mercato/core/helpers/integration/authFixtures'
 import {
+  generateUniqueCurrencyCode,
+} from '@open-mercato/core/helpers/integration/currenciesFixtures'
+import {
   createCustomerGroupFixture,
   deleteCustomerGroupIfExists,
   deleteCustomerGroupMembershipIfExists,
@@ -191,21 +194,19 @@ test('TC-CGRP-AUTHORIZED-ORG-SCOPE: customer_groups routes enforce authorized or
       )
 
       // Seed currencies, companies, credit accounts, groups, and memberships in Org A and Org B.
-      const randomCurrencyCode = (): string => {
-        const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
-        const bytes = randomUUID().replace(/-/g, '')
-        return [0, 2, 4].map((offset) => alphabet[parseInt(bytes.slice(offset, offset + 2), 16) % alphabet.length]).join('')
-      }
       let currencyCode = ''
       for (let attempt = 0; attempt < 5 && !currencyAId; attempt += 1) {
-        const candidate = randomCurrencyCode()
+        const candidate = generateUniqueCurrencyCode()
         const res = await isolatedCall<{ id?: string }>((isolated) =>
           apiRequestWithSelectedOrg(isolated, 'POST', CURRENCIES_PATH, {
             token: superadmin,
             selectedOrgId: orgA!,
             data: {
+              organizationId: orgA,
+              tenantId,
               code: candidate,
               name: `QA Cgrp Scope Cur A ${stamp}`,
+              symbol: null,
               decimalPlaces: 2,
             },
           }),
@@ -222,8 +223,11 @@ test('TC-CGRP-AUTHORIZED-ORG-SCOPE: customer_groups routes enforce authorized or
           token: superadmin,
           selectedOrgId: orgB!,
           data: {
+            organizationId: orgB,
+            tenantId,
             code: currencyCode,
             name: `QA Cgrp Scope Cur B ${stamp}`,
+            symbol: null,
             decimalPlaces: 2,
           },
         }),
@@ -233,7 +237,7 @@ test('TC-CGRP-AUTHORIZED-ORG-SCOPE: customer_groups routes enforce authorized or
       const currencyA = { id: currencyAId!, code: currencyCode }
       const currencyB = { id: currencyBId, code: currencyCode }
 
-      const compARes = await isolatedCall<{ id?: string }>((isolated) =>
+      const compARes = await isolatedCall<{ id?: string; entityId?: string; companyId?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', COMPANIES_PATH, {
           token: superadmin,
           selectedOrgId: orgA!,
@@ -241,9 +245,9 @@ test('TC-CGRP-AUTHORIZED-ORG-SCOPE: customer_groups routes enforce authorized or
         }),
       )
       expect(compARes.status).toBe(201)
-      companyAId = expectId(compARes.body?.id, 'companyAId')
+      companyAId = expectId(compARes.body?.id ?? compARes.body?.entityId ?? compARes.body?.companyId, 'companyAId')
 
-      const compBRes = await isolatedCall<{ id?: string }>((isolated) =>
+      const compBRes = await isolatedCall<{ id?: string; entityId?: string; companyId?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', COMPANIES_PATH, {
           token: superadmin,
           selectedOrgId: orgB!,
@@ -251,7 +255,7 @@ test('TC-CGRP-AUTHORIZED-ORG-SCOPE: customer_groups routes enforce authorized or
         }),
       )
       expect(compBRes.status).toBe(201)
-      companyBId = expectId(compBRes.body?.id, 'companyBId')
+      companyBId = expectId(compBRes.body?.id ?? compBRes.body?.entityId ?? compBRes.body?.companyId, 'companyBId')
 
       const acctARes = await isolatedCall<{ id?: string }>((isolated) =>
         apiRequestWithSelectedOrg(isolated, 'POST', CREDIT_ACCOUNTS_PATH, {
