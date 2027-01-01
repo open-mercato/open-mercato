@@ -122,7 +122,7 @@ describe('resolveRequestOrganizationId', () => {
     expect((error as { status: number }).status).toBe(403)
   })
 
-  it('rejects with 403 on non-superadmin cross-tenant scope mismatch and allows verified superadmin cross-tenant scope', async () => {
+  it('rejects with 403 on non-superadmin cross-tenant scope mismatch (even when selectionRejected is also true) and allows verified superadmin cross-tenant scope', async () => {
     resolveScope.mockResolvedValue({
       selectedId: SELECTED_ORG,
       filterIds: [SELECTED_ORG],
@@ -132,6 +132,17 @@ describe('resolveRequestOrganizationId', () => {
     const error = await resolveRequestOrganizationId({ req, auth, container }).catch((err: unknown) => err)
     expect(isCrudHttpError(error)).toBe(true)
     expect((error as { status: number }).status).toBe(403)
+
+    resolveScope.mockResolvedValueOnce({
+      selectedId: HOME_ORG,
+      filterIds: [HOME_ORG],
+      allowedIds: null,
+      tenantId: OTHER_TENANT,
+      selectionRejected: true,
+    })
+    const crossTenantRejectedError = await resolveRequestOrganizationId({ req, auth, container }).catch((err: unknown) => err)
+    expect(isCrudHttpError(crossTenantRejectedError)).toBe(true)
+    expect((crossTenantRejectedError as { status: number }).status).toBe(403)
 
     await expect(
       resolveRequestOrganizationId({ req, auth: { ...auth, isSuperAdmin: true }, container }),

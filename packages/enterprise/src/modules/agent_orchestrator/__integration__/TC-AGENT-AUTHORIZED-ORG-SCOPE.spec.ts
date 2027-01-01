@@ -207,7 +207,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           severity: 'warn',
         },
       })
-      expect(assertionOrgARes.status()).toBe(403)
+      expect(assertionOrgARes.status()).toBe(422)
+      expect(await readJsonSafe(assertionOrgARes)).toMatchObject({ code: 'organization_selection_invalid' })
 
       const assertionStaleRes = await apiRequest(request, 'POST', EVAL_ASSERTIONS_PATH, {
         token: orgBOnlyToken,
@@ -221,7 +222,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           severity: 'warn',
         },
       })
-      expect([403, 422]).toContain(assertionStaleRes.status())
+      expect(assertionStaleRes.status()).toBe(422)
+      expect(await readJsonSafe(assertionStaleRes)).toMatchObject({ code: 'organization_selection_invalid' })
 
       // Confirm zero eval assertions were written into home orgA.
       const orgAAssertionsAfterReject = await apiRequest(request, 'GET', EVAL_ASSERTIONS_PATH, {
@@ -292,7 +294,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           input: { dealId: `blocked-${stamp}` },
         },
       })
-      expect(caseOrgARes.status()).toBe(403)
+      expect(caseOrgARes.status()).toBe(422)
+      expect(await readJsonSafe(caseOrgARes)).toMatchObject({ code: 'organization_selection_invalid' })
 
       const caseStaleRes = await apiRequest(request, 'POST', EVAL_CASES_PATH, {
         token: orgBOnlyToken,
@@ -303,7 +306,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           input: { dealId: `blocked-${stamp}` },
         },
       })
-      expect([403, 422]).toContain(caseStaleRes.status())
+      expect(caseStaleRes.status()).toBe(422)
+      expect(await readJsonSafe(caseStaleRes)).toMatchObject({ code: 'organization_selection_invalid' })
 
       const orgACasesAfterReject = await apiRequest(request, 'GET', EVAL_CASES_PATH, {
         token: superadmin,
@@ -366,7 +370,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           enabled: true,
         },
       })
-      expect(processOrgARes.status()).toBe(403)
+      expect(processOrgARes.status()).toBe(422)
+      expect(await readJsonSafe(processOrgARes)).toMatchObject({ code: 'organization_selection_invalid' })
 
       const processStaleRes = await apiRequest(request, 'POST', PROCESSES_PATH, {
         token: orgBOnlyToken,
@@ -379,7 +384,8 @@ test('TC-AGENT-AUTHORIZED-ORG-SCOPE: eval and process routes enforce authorized 
           enabled: true,
         },
       })
-      expect([403, 422]).toContain(processStaleRes.status())
+      expect(processStaleRes.status()).toBe(422)
+      expect(await readJsonSafe(processStaleRes)).toMatchObject({ code: 'organization_selection_invalid' })
 
       const orgAProcessesAfterReject = await apiRequest(request, 'GET', PROCESSES_PATH, {
         token: superadmin,

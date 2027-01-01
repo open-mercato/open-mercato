@@ -11,7 +11,7 @@ import {
   isAllOrganizationsSelection,
   parseSelectedOrganizationCookie,
 } from '@open-mercato/shared/lib/scope/cookies'
-import { CrudHttpError, forbidden } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import {
@@ -105,13 +105,17 @@ export async function assertValidRequestOrganizationSelection(
   req?: Request,
   options?: { allowEmptyScope?: boolean },
 ): Promise<void> {
-  if (scope?.selectionRejected === true && !isFeatureRejectedSelection(scope)) {
-    const message = await translatedSelectionInvalidMessage()
-    throw organizationSelectionInvalidError(req, message)
+  try {
+    assertValidRequestOrganizationScope(scope, auth, req, {
+      allowEmptyScope: options?.allowEmptyScope,
+    })
+  } catch (err) {
+    if (isCrudHttpError(err) && err.status === 422 && err.body?.code === 'organization_selection_invalid') {
+      const message = await translatedSelectionInvalidMessage()
+      throw organizationSelectionInvalidError(req, message)
+    }
+    throw err
   }
-  assertValidRequestOrganizationScope(scope, auth, req, {
-    allowEmptyScope: options?.allowEmptyScope,
-  })
 }
 
 export function isOrganizationAllowedInScope(

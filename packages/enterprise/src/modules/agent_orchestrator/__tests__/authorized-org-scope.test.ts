@@ -1,14 +1,15 @@
 /** @jest-environment node */
-import type { CrudFactoryOptions } from '@open-mercato/shared/lib/crud/factory'
+import type { AwilixContainer } from 'awilix'
+import type { CrudCtx, CrudFactoryOptions } from '@open-mercato/shared/lib/crud/factory'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 
-const capturedCrudConfigs: Array<CrudFactoryOptions<any, any, any>> = []
+const capturedCrudConfigs: Array<CrudFactoryOptions<unknown, unknown, unknown>> = []
 
 jest.mock('@open-mercato/shared/lib/crud/factory', () => {
   const actual = jest.requireActual('@open-mercato/shared/lib/crud/factory')
   return {
     ...actual,
-    makeCrudRoute: jest.fn((opts: CrudFactoryOptions<any, any, any>) => {
+    makeCrudRoute: jest.fn((opts: CrudFactoryOptions<unknown, unknown, unknown>) => {
       capturedCrudConfigs.push(opts)
       return actual.makeCrudRoute(opts)
     }),
@@ -133,9 +134,9 @@ const evalAssertionsCrud = capturedCrudConfigs[0]
 const evalCasesCrud = capturedCrudConfigs[1]
 const processesCrud = capturedCrudConfigs[2]
 
-function buildCrudCtx(overrides: Record<string, unknown> = {}) {
+function buildCrudCtx(overrides: Partial<CrudCtx> = {}): CrudCtx {
   return {
-    container: { resolve: jest.fn() },
+    container: { resolve: jest.fn() } as unknown as AwilixContainer,
     auth: { sub: USER_ID, tenantId: TENANT, orgId: HOME_ORG_A },
     organizationScope: {
       selectedId: AUTHORIZED_ORG_B,
@@ -147,7 +148,7 @@ function buildCrudCtx(overrides: Record<string, unknown> = {}) {
     organizationIds: [AUTHORIZED_ORG_B],
     request: new Request('http://localhost/api/agent_orchestrator/test', { method: 'POST' }),
     ...overrides,
-  } as any
+  }
 }
 
 beforeEach(() => {
@@ -166,7 +167,7 @@ describe('GHSA-gc7f-6wj9-chc2: CRUD create routes never fall back to raw auth.or
   const cases = [
     {
       name: 'eval-assertions',
-      map: (ctx: any) =>
+      map: (ctx: CrudCtx) =>
         evalAssertionsCrud.create!.mapToEntity(
           {
             key: 'output_present',
@@ -181,7 +182,7 @@ describe('GHSA-gc7f-6wj9-chc2: CRUD create routes never fall back to raw auth.or
     },
     {
       name: 'eval-cases',
-      map: (ctx: any) =>
+      map: (ctx: CrudCtx) =>
         evalCasesCrud.create!.mapToEntity(
           {
             agentDefinitionId: 'deals.health_check',
@@ -193,7 +194,7 @@ describe('GHSA-gc7f-6wj9-chc2: CRUD create routes never fall back to raw auth.or
     },
     {
       name: 'processes',
-      map: (ctx: any) =>
+      map: (ctx: CrudCtx) =>
         processesCrud.create!.mapToEntity(
           {
             name: 'Process 1',
@@ -311,7 +312,7 @@ describe('GHSA-gc7f-6wj9-chc2: CRUD create routes never fall back to raw auth.or
       },
       organizationIds: [AUTHORIZED_ORG_B],
     })
-    await expect(processesCrud.hooks!.beforeCreate!(input as any, allOrgsCtx)).rejects.toMatchObject({
+    await expect(processesCrud.hooks!.beforeCreate!(input, allOrgsCtx)).rejects.toMatchObject({
       status: 400,
       body: { code: 'organization_scope_required' },
     })
@@ -321,7 +322,7 @@ describe('GHSA-gc7f-6wj9-chc2: CRUD create routes never fall back to raw auth.or
       organizationScope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT },
       organizationIds: [],
     })
-    await expect(processesCrud.hooks!.beforeCreate!(input as any, emptyCtx)).rejects.toMatchObject({
+    await expect(processesCrud.hooks!.beforeCreate!(input, emptyCtx)).rejects.toMatchObject({
       status: 403,
     })
   })
@@ -335,7 +336,7 @@ describe('processes hooks.afterList authorized organization grouping', () => {
       getConnection: () => ({ execute }),
     }
     const ctx = buildCrudCtx({
-      container: { resolve: (token: string) => (token === 'em' ? em : null) },
+      container: { resolve: (token: string) => (token === 'em' ? em : null) } as unknown as AwilixContainer,
       selectedOrganizationId: null,
       organizationScope: {
         selectedId: null,
@@ -367,7 +368,7 @@ describe('processes hooks.afterList authorized organization grouping', () => {
   it('skips all projection queries when organization scope is empty or rejected', async () => {
     const em = { fork: () => em, getConnection: () => ({ execute: jest.fn(async () => []) }) }
     const ctx = buildCrudCtx({
-      container: { resolve: (token: string) => (token === 'em' ? em : null) },
+      container: { resolve: (token: string) => (token === 'em' ? em : null) } as unknown as AwilixContainer,
       selectedOrganizationId: null,
       organizationScope: { selectedId: null, filterIds: [], allowedIds: [], tenantId: TENANT },
       organizationIds: [],
