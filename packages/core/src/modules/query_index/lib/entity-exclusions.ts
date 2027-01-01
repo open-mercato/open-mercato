@@ -35,6 +35,8 @@ export const DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES: ReadonlySet<string> = ne
   'audit_logs:action_log',
   'business_rules:rule_execution_log',
   'communication_channels:channel_ingest_dead_letter',
+  'communication_channels:external_conversation',
+  'communication_channels:external_message',
   'communication_channels:message_channel_link',
   'communication_channels:system_email_delivery',
   'data_sync:sync_cursor',

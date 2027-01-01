@@ -1750,6 +1750,23 @@
           "enumItems": [],
           "mappedType": "text"
         },
+        "sender_identifier_hash": {
+          "name": "sender_identifier_hash",
+          "type": "text",
+          "unsigned": false,
+          "autoincrement": false,
+          "primary": false,
+          "nullable": true,
+          "unique": false,
+          "length": null,
+          "precision": null,
+          "scale": null,
+          "default": null,
+          "comment": null,
+          "collation": null,
+          "enumItems": [],
+          "mappedType": "text"
+        },
         "tenant_id": {
           "name": "tenant_id",
           "type": "uuid",
@@ -1810,6 +1827,15 @@
           "keyName": "external_messages_pkey",
           "primary": true,
           "unique": true
+        },
+        {
+          "columnNames": [],
+          "composite": false,
+          "constraint": false,
+          "keyName": "external_messages_tenant_sender_identifier_hash_idx",
+          "primary": false,
+          "unique": false,
+          "expression": "create index \"external_messages_tenant_sender_identifier_hash_idx\" on \"external_messages\" (\"tenant_id\", \"sender_identifier_hash\") where \"sender_identifier_hash\" is not null"
         }
       ],
       "checks": [],

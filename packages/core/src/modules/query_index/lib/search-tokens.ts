@@ -52,7 +52,13 @@ import { isQueryIndexEntityExcluded } from './entity-exclusions'
 
 const logger = createLogger('query_index').child({ component: 'search-tokens' })
 
-const TOKEN_EXCLUDED_ENTITY_TYPES = new Set(['audit_logs:action_log', 'audit_logs:access_log'])
+const TOKEN_EXCLUDED_ENTITY_TYPES = new Set([
+  'audit_logs:action_log',
+  'audit_logs:access_log',
+  'communication_channels:external_conversation',
+  'communication_channels:external_message',
+  'communication_channels:message_channel_link',
+])
 
 export const SEARCH_TOKEN_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

@@ -226,6 +226,7 @@ type AssignmentScope = ReassignConversationInput['scope'] & {
 }
 
 const assignmentLock = { lockMode: LockMode.PESSIMISTIC_WRITE, refresh: true } as const
+const conversationAssignmentFields = ['id', 'assignedUserId', 'tenantId', 'organizationId', 'updatedAt'] as const
 
 /** Locks conversations before mappings, in the same order as provider reference adoption. */
 async function lockMailboxAssignments(em: EntityManager, scope: AssignmentScope, mappingIds?: string[]) {
@@ -247,7 +248,7 @@ async function lockMailboxAssignments(em: EntityManager, scope: AssignmentScope,
     em,
     ExternalConversation,
     { ...mailboxFilter, id: { $in: candidates.map((mapping) => mapping.externalConversationId) } },
-    options,
+    { ...options, fields: [...conversationAssignmentFields] },
     dscope,
   )
   if (conversations.length !== candidates.length) return null
@@ -860,7 +861,7 @@ const reassignConversationCommand: CommandHandler<
           tenantId,
           organizationId: mapping.organizationId ?? null,
         },
-        assignmentLock,
+        { ...assignmentLock, fields: [...conversationAssignmentFields] },
         dscope,
       )
       const lockedMapping = await findOneWithDecryption(

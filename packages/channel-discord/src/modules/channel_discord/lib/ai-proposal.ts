@@ -197,11 +197,17 @@ export async function resolveDiscordProposalReviewer(params: {
   }
 
   if (externalConversationId) {
-    const conversation = await em.findOne(ExternalConversation, {
-      id: externalConversationId,
-      tenantId: scope.tenantId,
-      ...orgScope,
-    })
+    const conversation = await findOneWithDecryption(
+      em,
+      ExternalConversation,
+      {
+        id: externalConversationId,
+        tenantId: scope.tenantId,
+        ...orgScope,
+      },
+      { fields: ['id', 'assignedUserId'] },
+      { tenantId: scope.tenantId, organizationId: scope.organizationId ?? null },
+    )
     const accepted = await acceptCandidate(conversation?.assignedUserId, 'conversation_assignee')
     if (accepted) return accepted
   }

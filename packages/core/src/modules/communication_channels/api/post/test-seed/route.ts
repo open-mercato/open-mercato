@@ -6,7 +6,7 @@ import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { CommandBus } from '@open-mercato/shared/lib/commands'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
-import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
@@ -369,20 +369,33 @@ export async function POST(req: Request): Promise<Response> {
 
   if (body.action === 'inspect-message-links') {
     const em = (container.resolve('em') as EntityManager).fork()
-    const links = await em.find(MessageChannelLink, {
-      messageId: body.messageId,
-      tenantId,
-      organizationId,
-    })
+    const dscope = { tenantId, organizationId }
+    const links = await findWithDecryption(
+      em,
+      MessageChannelLink,
+      {
+        messageId: body.messageId,
+        tenantId,
+        organizationId,
+      },
+      undefined,
+      dscope,
+    )
     const conversationIds = links
       .map((link) => link.externalConversationId)
       .filter((id): id is string => Boolean(id))
     const mappings = conversationIds.length
-      ? await em.find(ChannelThreadMapping, {
-          externalConversationId: { $in: conversationIds },
-          tenantId,
-          organizationId,
-        })
+      ? await findWithDecryption(
+          em,
+          ChannelThreadMapping,
+          {
+            externalConversationId: { $in: conversationIds },
+            tenantId,
+            organizationId,
+          },
+          undefined,
+          dscope,
+        )
       : []
     return NextResponse.json({
       links: links.map((link) => ({

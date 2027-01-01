@@ -310,9 +310,14 @@ export class ExternalConversation {
 @Entity({ tableName: 'external_messages' })
 @Index({ name: 'external_messages_conversation_idx', properties: ['conversationId'] })
 @Index({ name: 'external_messages_channel_external_idx', properties: ['channelId', 'externalMessageId'] })
+@Index({
+  name: 'external_messages_tenant_sender_identifier_hash_idx',
+  expression:
+    `create index "external_messages_tenant_sender_identifier_hash_idx" on "external_messages" ("tenant_id", "sender_identifier_hash") where "sender_identifier_hash" is not null`,
+})
 @Unique({ name: 'external_messages_channel_external_uq', properties: ['channelId', 'externalMessageId'] })
 export class ExternalMessage {
-  [OptionalProps]?: 'createdAt' | 'senderIdentifier' | 'senderDisplayName' | 'providerTimestamp' | 'organizationId'
+  [OptionalProps]?: 'createdAt' | 'senderIdentifier' | 'senderIdentifierHash' | 'senderDisplayName' | 'providerTimestamp' | 'organizationId'
 
   @PrimaryKey({ type: 'uuid', defaultRaw: 'gen_random_uuid()' })
   id!: string
@@ -331,6 +336,9 @@ export class ExternalMessage {
 
   @Property({ name: 'sender_identifier', type: 'text', nullable: true })
   senderIdentifier?: string | null
+
+  @Property({ name: 'sender_identifier_hash', type: 'text', nullable: true, hidden: true })
+  senderIdentifierHash: string | null = null
 
   @Property({ name: 'sender_display_name', type: 'text', nullable: true })
   senderDisplayName?: string | null

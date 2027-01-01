@@ -12,24 +12,20 @@ import type { ModuleEncryptionMap } from '@open-mercato/shared/modules/encryptio
  * column is encrypted at rest. Reads use `findWithDecryption` per the
  * `packages/core/AGENTS.md` Encryption section.
  *
- * At-rest posture for the OTHER PII-bearing hub columns (deliberate, reviewed):
- *   - The canonical email content is already encrypted in its PRIMARY stores —
- *     `messages.message` (subject/body/external_email+hash; see
- *     messages/encryption.ts) and `customers.customer_interaction` (title/body).
- *   - The hub keeps SECONDARY copies that are currently PLAINTEXT at rest:
- *     `external_messages.sender_identifier`/`sender_display_name`,
- *     `external_conversations.subject`, and `message_channel_links.channel_payload`.
- *     The per-user access-control layer governs who can READ these; at-rest
- *     encryption is a separate concern tracked as a follow-up (it requires
- *     auditing every read path — the `_channelPayload` enricher and the
- *     channel-payload renderer read these — to route through `findWithDecryption`).
- *   - `message_channel_links.channel_metadata` MUST stay plaintext: the thread
- *     matcher and sent-folder dedup query `channel_metadata->>'messageId'` BY
- *     VALUE, and an encrypted column is not queryable by value (§16 footgun).
- *   - `external_messages.sender_identifier` similarly needs a deterministic
- *     `*_hash` blind-index column before it can be encrypted, because inbound
- *     contact resolution looks addresses up by value (see the address blind-index
- *     follow-up in customers/lib/findPeopleByAddresses.ts).
+ * Hub secondary email/message copies encrypted at rest (#11166):
+ *   - `message_channel_links.channel_payload` (json): inbound subject, from/to/cc/bcc,
+ *     HTML and text body, outbound body, and provider-native payloads. The subscriber
+ *     restores decrypted JSON objects on load (`findWithDecryption` / `findOneWithDecryption`).
+ *   - `external_conversations.subject`: conversation subject line.
+ *   - `external_messages.sender_display_name` and `sender_identifier`: sender PII, with a
+ *     keyed-only blind index in `sender_identifier_hash` (`requireKeyedHash: true`) backed
+ *     by the tenant-scoped partial index `external_messages_tenant_sender_identifier_hash_idx`.
+ *     Privacy lookup matches via `lookupHashCandidates(value)` + decrypted verification and
+ *     an exhaustive null-hash fallback scan. Use `mercato communication_channels fill-lookup-hashes`
+ *     to populate missing hashes on already-sealed rows.
+ *   - `message_channel_links.channel_metadata` intentionally stays plaintext: the thread
+ *     matcher and Sent-folder dedup query `channel_metadata->>'messageId'` by value, and an
+ *     encrypted column is not queryable by value.
  *
  * `SystemEmailDelivery` content columns hold queued system emails, whose rendered bodies carry
  * one-time links (password reset, invitations); they are encrypted for the retry window and purged
@@ -52,6 +48,21 @@ export const defaultEncryptionMaps: ModuleEncryptionMap[] = [
       { field: 'text_body' },
       { field: 'attachments' },
       { field: 'reply_to' },
+    ],
+  },
+  {
+    entityId: 'communication_channels:message_channel_link',
+    fields: [{ field: 'channel_payload' }],
+  },
+  {
+    entityId: 'communication_channels:external_conversation',
+    fields: [{ field: 'subject' }],
+  },
+  {
+    entityId: 'communication_channels:external_message',
+    fields: [
+      { field: 'sender_display_name' },
+      { field: 'sender_identifier', hashField: 'sender_identifier_hash', requireKeyedHash: true },
     ],
   },
 ]

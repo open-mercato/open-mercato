@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
-import { looksLikeEncryptedPayload } from '@open-mercato/shared/lib/encryption/aes'
+import { isEncryptedPayloadShape, looksLikeEncryptedPayload, lookupHashCandidates } from '@open-mercato/shared/lib/encryption/aes'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
+import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   getLookupValuesByKind,
   normalizePrivacyIdentifierValue,
@@ -26,9 +27,18 @@ import {
 } from '../data/entities'
 import { bumpChannelLifecycleGeneration } from './lifecycle-generation'
 
+const logger = createLogger('communication_channels').child({ component: 'privacy' })
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SCAN_BATCH_SIZE = 500
 const DEFAULT_SCAN_BUDGET_MS = 30_000
+
+export type ExternalMessageLookupScanStats = {
+  hashScanned: number
+  hashMatched: number
+  fallbackScanned: number
+  fallbackMatched: number
+  incomplete: boolean
+}
 
 function toIso(value: Date | string | null | undefined): string | null {
   if (!value) return null
@@ -69,6 +79,152 @@ function identifierMatchesLookup(
     if (digits.length >= 6 && phoneDigitsSet.has(digits)) return true
   }
   return false
+}
+
+export async function findExternalMessagesByLookup(
+  targetEm: EntityManager,
+  scope: PrivacyScope,
+  lookup: {
+    emails: readonly string[]
+    phones: readonly string[]
+  },
+  opts?: PrivacyFindSubjectsOptions,
+): Promise<{ messages: ExternalMessage[]; stats: ExternalMessageLookupScanStats }> {
+  const stats: ExternalMessageLookupScanStats = {
+    hashScanned: 0,
+    hashMatched: 0,
+    fallbackScanned: 0,
+    fallbackMatched: 0,
+    incomplete: false,
+  }
+  if (!scope.tenantId) return { messages: [], stats }
+
+  const emailSet = new Set(lookup.emails.map((email) => email.trim().toLowerCase()).filter(Boolean))
+  const rawPhones = lookup.phones.map((phone) => phone.trim()).filter(Boolean)
+  const phoneNormalizedSet = new Set(
+    rawPhones.map((phone) => normalizePrivacyIdentifierValue(phone, 'phone_e164')).filter(Boolean),
+  )
+  const phoneDigitsSet = new Set(
+    rawPhones.map((phone) => normalizePhoneDigits(phone)).filter((digits) => digits.length >= 6),
+  )
+  if (emailSet.size === 0 && phoneNormalizedSet.size === 0 && phoneDigitsSet.size === 0) {
+    return { messages: [], stats }
+  }
+
+  const base = scopeWhere(scope)
+  const decryptScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
+  const messageMap = new Map<string, ExternalMessage>()
+  const onIncomplete = opts?.markScanIncomplete ?? (() => {
+    throw new Error('[internal] Communication channel privacy scan did not complete')
+  })
+  const markIncomplete = () => {
+    stats.incomplete = true
+    onIncomplete()
+  }
+  const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
+
+  const hashValues = new Set<string>([
+    ...emailSet,
+    ...rawPhones,
+    ...phoneNormalizedSet,
+  ])
+  const candidateHashes = Array.from(
+    new Set(Array.from(hashValues).flatMap((value) => lookupHashCandidates(value))),
+  )
+
+  let timedOut = false
+  if (candidateHashes.length > 0) {
+    let lastIndexedId: string | null = null
+    for (;;) {
+      if (Date.now() >= deadline) {
+        timedOut = true
+        markIncomplete()
+        break
+      }
+      const batch: ExternalMessage[] = await findWithDecryption(
+        targetEm,
+        ExternalMessage,
+        {
+          ...base,
+          senderIdentifierHash: { $in: candidateHashes },
+          ...(lastIndexedId ? { id: { $gt: lastIndexedId } } : {}),
+        },
+        { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+        decryptScope,
+      )
+      if (batch.length === 0) break
+      for (const msg of batch) {
+        lastIndexedId = msg.id
+        stats.hashScanned += 1
+        if (looksLikeEncryptedPayload(msg.senderIdentifier) || isEncryptedPayloadShape(msg.senderIdentifier)) {
+          markIncomplete()
+          continue
+        }
+        if (identifierMatchesLookup(msg.senderIdentifier, emailSet, phoneNormalizedSet, phoneDigitsSet)) {
+          if (!messageMap.has(msg.id)) stats.hashMatched += 1
+          messageMap.set(msg.id, msg)
+        }
+      }
+      if (batch.length < SCAN_BATCH_SIZE) break
+    }
+  }
+
+  // Exhaustive paged fallback decrypt-and-compare scan:
+  // - For email-only lookups, every hashed row has a deterministic hash of `lower(trim(email))`,
+  //   so only rows where `sender_identifier_hash IS NULL` need the fallback scan (unhashed rows
+  //   written without a pepper or prior to backfill).
+  // - When phone lookups are present, phone formatting variants can hash differently even when
+  //   `sender_identifier_hash` is populated, so scan all non-null `sender_identifier` rows and
+  //   skip rows already matched by hash.
+  const hasPhoneLookup = phoneNormalizedSet.size > 0 || phoneDigitsSet.size > 0
+  if (!timedOut) {
+    let lastMsgId: string | null = null
+    for (;;) {
+      if (Date.now() >= deadline) {
+        markIncomplete()
+        break
+      }
+      const batch: ExternalMessage[] = await findWithDecryption(
+        targetEm,
+        ExternalMessage,
+        {
+          ...base,
+          senderIdentifier: { $ne: null },
+          ...(!hasPhoneLookup ? { senderIdentifierHash: null } : {}),
+          ...(lastMsgId ? { id: { $gt: lastMsgId } } : {}),
+        },
+        { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
+        decryptScope,
+      )
+      if (batch.length === 0) break
+      for (const msg of batch) {
+        lastMsgId = msg.id
+        if (messageMap.has(msg.id)) continue
+        stats.fallbackScanned += 1
+        if (looksLikeEncryptedPayload(msg.senderIdentifier) || isEncryptedPayloadShape(msg.senderIdentifier)) {
+          markIncomplete()
+          continue
+        }
+        if (identifierMatchesLookup(msg.senderIdentifier, emailSet, phoneNormalizedSet, phoneDigitsSet)) {
+          messageMap.set(msg.id, msg)
+          stats.fallbackMatched += 1
+        }
+      }
+      if (batch.length < SCAN_BATCH_SIZE) break
+    }
+  }
+
+  logger.info('Completed external_message privacy identifier lookup', {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId ?? null,
+    hashScanned: stats.hashScanned,
+    hashMatched: stats.hashMatched,
+    fallbackScanned: stats.fallbackScanned,
+    fallbackMatched: stats.fallbackMatched,
+    incomplete: stats.incomplete,
+  })
+
+  return { messages: Array.from(messageMap.values()), stats }
 }
 
 export type IntegrationCredentialsDeleter = {
@@ -124,7 +280,7 @@ export function createCommunicationChannelsPrivacyHandler(
       const [userChannels, userReactions, userAssigned] = await Promise.all([
         findWithDecryption(targetEm, CommunicationChannel, { ...base, userId: subject.id }, undefined, decryptScope),
         targetEm.find(MessageReaction, { ...base, reactedByUserId: subject.id }),
-        targetEm.find(ExternalConversation, { ...base, assignedUserId: subject.id }),
+        findWithDecryption(targetEm, ExternalConversation, { ...base, assignedUserId: subject.id }, undefined, decryptScope),
       ])
       channels = userChannels
       assignedConversations = userAssigned
@@ -147,35 +303,14 @@ export function createCommunicationChannelsPrivacyHandler(
         throw new Error('[internal] Communication channel privacy scan did not complete')
       })
       const deadline = opts?.deadlineMs ?? Date.now() + DEFAULT_SCAN_BUDGET_MS
-      let lastMsgId: string | null = null
-      for (;;) {
-        if (Date.now() >= deadline) {
-          markIncomplete()
-          break
-        }
-        const batch: ExternalMessage[] = await findWithDecryption(
-          targetEm,
-          ExternalMessage,
-          {
-            ...base,
-            senderIdentifier: { $ne: null },
-            ...(lastMsgId ? { id: { $gt: lastMsgId } } : {}),
-          },
-          { orderBy: { id: 'asc' }, limit: SCAN_BATCH_SIZE },
-          decryptScope,
-        )
-        if (batch.length === 0) break
-        for (const msg of batch) {
-          lastMsgId = msg.id
-          if (looksLikeEncryptedPayload(msg.senderIdentifier)) {
-            markIncomplete()
-            continue
-          }
-          if (identifierMatchesLookup(msg.senderIdentifier, emailSet, phoneNormalizedSet, phoneDigitsSet)) {
-            messageMap.set(msg.id, msg)
-          }
-        }
-        if (batch.length < SCAN_BATCH_SIZE) break
+      const { messages: matchedMessages } = await findExternalMessagesByLookup(
+        targetEm,
+        request.scope,
+        { emails, phones },
+        { deadlineMs: deadline, markScanIncomplete: markIncomplete },
+      )
+      for (const msg of matchedMessages) {
+        messageMap.set(msg.id, msg)
       }
 
       let lastReactionId: string | null = null
@@ -295,10 +430,12 @@ export function createCommunicationChannelsPrivacyHandler(
 
       const personIds = getLookupValuesByKind(lookup, 'person_id').filter((id) => UUID_RE.test(id))
       if (personIds.length > 0) {
-        const convs = await em.find(
+        const convs = await findWithDecryption(
+          em,
           ExternalConversation,
           { ...base, contactPersonId: { $in: personIds } },
           { fields: ['contactPersonId'] },
+          { tenantId: scope.tenantId, organizationId: scope.organizationId },
         )
         for (const conv of convs) {
           if (conv.contactPersonId) add('customers:person', conv.contactPersonId)
@@ -509,6 +646,7 @@ export function createCommunicationChannelsPrivacyHandler(
 
         for (const msg of records.externalMessages) {
           msg.senderIdentifier = null
+          msg.senderIdentifierHash = null
           msg.senderDisplayName = null
         }
 

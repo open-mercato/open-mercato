@@ -121,7 +121,7 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
     // a small fixed shape regardless of how much traffic the channel saw in the
     // window. `delivery_status`, `external_conversation_id`, `tenant_id` and
     // `created_at` are plaintext columns (see encryption.ts — only
-    // `channel_ingest_dead_letter.raw_body` is encrypted on this module), so a
+    // `channel_payload` is encrypted on `message_channel_links`), so a
     // grouped count is safe without the decryption helpers.
     const db = em.getKysely<any>() as any
     const statusRows = (await db
