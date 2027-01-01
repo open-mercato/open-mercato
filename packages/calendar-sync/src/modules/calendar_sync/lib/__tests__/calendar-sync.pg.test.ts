@@ -12,6 +12,7 @@ import {
 } from '../../data/entities'
 import { createCalendarSyncPrivacyHandler } from '../actorPrivacy'
 import { Migration20261215123000_calendar_sync } from '../../migrations/Migration20261215123000_calendar_sync'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { createAutoCreatePeopleHandler } from '../auto-create-people'
 import type { HubCommandRunner } from '../demotion'
@@ -157,7 +158,7 @@ describePostgres('calendar sync on PostgreSQL', () => {
     const scopedOrm = await MikroORM.init({
       clientUrl: postgresUrl,
       schema: localSchema,
-      entities: [CalendarSyncSettings, CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity, CommunicationChannel],
+      entities: [CalendarSyncSettings, CalendarChannelSetup, CalendarConnection, CalendarEventLink, CalendarExternalEvent, CalendarSeriesIdentity, CommunicationChannel, User],
     })
     try {
       const f = scopedOrm.em.fork()
@@ -193,12 +194,36 @@ describePostgres('calendar sync on PostgreSQL', () => {
         deleted_at timestamptz null
       )`)
 
+      await f.execute(`create table "${localSchema}".users (
+        id uuid primary key,
+        tenant_id uuid null,
+        organization_id uuid null,
+        email text not null,
+        email_hash text null,
+        name text null,
+        password_hash text null,
+        is_confirmed boolean not null default true,
+        kind varchar(20) not null default 'human',
+        timezone text null,
+        last_login_at timestamptz null,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz null,
+        deleted_at timestamptz null,
+        anonymized_at timestamptz null
+      )`)
+
       const tenantId = randomUUID()
       const organizationId = randomUUID()
       const userId = randomUUID()
       const channelId = randomUUID()
       const connectionId = randomUUID()
       const linkId = randomUUID()
+
+      await f.execute(
+        `insert into "${localSchema}".users (id, tenant_id, organization_id, email, is_confirmed)
+         values (?, ?, ?, 'owner@example.com', true)`,
+        [userId, tenantId, organizationId],
+      )
 
       await f.execute(
         `insert into "${localSchema}".communication_channels (id, tenant_id, organization_id, user_id, provider_key, status, is_active, lifecycle_generation)

@@ -875,7 +875,7 @@ export function createCredentialsService(
 }
 
 type BuiltInCredentialsService = ReturnType<typeof createCredentialsService>
-type CredentialExtensions = 'withLockedEdit' | 'resolveForList'
+type CredentialExtensions = 'withLockedEdit' | 'resolveForList' | 'deleteById'
 
 export type CredentialsService = Omit<BuiltInCredentialsService, CredentialExtensions>
   & Partial<Pick<BuiltInCredentialsService, CredentialExtensions>>
