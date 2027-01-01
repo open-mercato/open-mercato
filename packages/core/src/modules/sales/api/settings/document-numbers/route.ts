@@ -3,7 +3,11 @@ import { z } from 'zod'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
+import {
+  assertExplicitBodyScopeMatches,
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '@open-mercato/core/modules/sales/lib/authorizedOrgScope'
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
@@ -39,24 +43,29 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
   const { translate } = await resolveTranslations()
-  if (!auth || !auth.tenantId) {
+  if (!auth) {
     throw new CrudHttpError(401, { error: translate('sales.settings.errors.unauthorized', 'Unauthorized') })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, {
-      error: translate('sales.settings.errors.organization_required', 'Organization context is required'),
-    })
-  }
+  const resolved = await resolveAuthorizedSingleOrgScope({
+    container,
+    scope,
+    auth,
+    request: req,
+    translate,
+    messages: {
+      unauthorizedKey: 'sales.settings.errors.unauthorized',
+      organizationRequiredKey: 'sales.settings.errors.organization_required',
+    },
+  })
 
   const ctx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
 
@@ -68,8 +77,8 @@ async function resolveSettingsContext(req: Request): Promise<SettingsRouteContex
     em,
     generator,
     translate,
-    tenantId: auth.tenantId,
-    organizationId,
+    tenantId: resolved.tenantId,
+    organizationId: resolved.organizationId,
   }
 }
 
@@ -87,7 +96,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const { translate } = await resolveTranslations()
     logger.error('sales.settings.document-numbers.get failed', { err })
@@ -101,7 +110,12 @@ export async function GET(req: Request) {
 export async function PUT(req: Request) {
   try {
     const { ctx, translate, generator, organizationId, tenantId } = await resolveSettingsContext(req)
-    const payload = await readJsonSafe(req, {})
+    const rawPayload = await readJsonSafe(req, {})
+    const payload = assertExplicitBodyScopeMatches(
+      rawPayload,
+      { tenantId, organizationId },
+      { translate },
+    ) as Record<string, unknown>
     const scoped = withScopedPayload(payload, ctx, translate)
     let input = salesSettingsUpsertSchema.parse(scoped)
 
@@ -152,7 +166,7 @@ export async function PUT(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -195,7 +209,9 @@ export const openApi: OpenApiRouteDoc = {
       responses: [
         { status: 200, description: 'Current numbering formats and counters', schema: settingsResponseSchema },
         { status: 401, description: 'Unauthorized', schema: settingsErrorSchema },
+        { status: 403, description: 'Forbidden', schema: settingsErrorSchema },
         { status: 400, description: 'Missing scope', schema: settingsErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }) },
       ],
     },
     PUT: {
@@ -209,10 +225,11 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: settingsErrorSchema },
         {
           status: 403,
-          description: 'Changing a counter requires sales.documents.number.edit',
+          description: 'Changing a counter requires sales.documents.number.edit or target scope is forbidden',
           schema: settingsErrorSchema,
         },
         { status: 400, description: 'Invalid payload', schema: settingsErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: z.object({ error: z.string(), code: z.literal('organization_selection_invalid') }) },
       ],
     },
   },

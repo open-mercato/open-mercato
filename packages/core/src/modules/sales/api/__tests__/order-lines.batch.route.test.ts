@@ -104,7 +104,10 @@ describe('batch order-line organization context', () => {
       const response = await POST(makeRequest())
 
       expect(response.status).toBe(400)
-      expect(await response.json()).toEqual({ error: 'Organization context is required' })
+      expect(await response.json()).toEqual({
+        error: 'Organization context is required',
+        code: 'organization_scope_required',
+      })
       expect(bridgeLegacyGuard).not.toHaveBeenCalled()
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
     },
@@ -114,7 +117,10 @@ describe('batch order-line organization context', () => {
     const response = await POST(makeRequest(HOME_ORGANIZATION_ID))
 
     expect(response.status).toBe(400)
-    expect(await response.json()).toEqual({ error: 'Organization context is required' })
+    expect(await response.json()).toEqual({
+      error: 'Organization context is required',
+      code: 'organization_scope_required',
+    })
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
@@ -156,7 +162,7 @@ describe('batch order-line organization context', () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
       selectedId: null,
       filterIds: [],
-      allowedIds: [],
+      allowedIds: null,
       tenantId: TENANT_ID,
       selectionRejected: true,
     })
@@ -165,6 +171,21 @@ describe('batch order-line organization context', () => {
 
     expect(response.status).toBe(422)
     expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 when selection is rejected for an explicitly empty allowed organization scope', async () => {
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: [],
+      allowedIds: [],
+      tenantId: TENANT_ID,
+      selectionRejected: true,
+    })
+
+    const response = await POST(makeRequest(undefined, STALE_ORGANIZATION_ID))
+
+    expect(response.status).toBe(403)
     expect(mockCommandBus.execute).not.toHaveBeenCalled()
   })
 
