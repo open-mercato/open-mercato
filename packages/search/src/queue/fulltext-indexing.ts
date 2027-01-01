@@ -35,6 +35,12 @@ export type FulltextBatchIndexPayload = {
   jobType: 'batch-index'
   tenantId: string
   organizationId?: string | null
+<<<<<<< HEAD
+=======
+  /** null for standalone batches. An absent field indicates a legacy payload. */
+  reindexGeneration?: string | null
+  batchIndex?: number
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
   records: FulltextBatchRecord[]
 }
 

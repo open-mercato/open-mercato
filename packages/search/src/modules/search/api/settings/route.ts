@@ -138,7 +138,6 @@ export async function GET(req: Request) {
     if (auth.tenantId && em && (organizationIds === null || organizationIds.length > 0)) {
       const db = em.getKysely()
 
-      // Check fulltext lock (auto-cleans stale locks based on heartbeat)
       const fulltextLockStatus = await getReindexLockStatus(db, auth.tenantId, { type: 'fulltext' })
       if (fulltextLockStatus && canReadReindexProgress(organizationIds, fulltextLockStatus.organizationId)) {
         const startedAt = new Date(fulltextLockStatus.startedAt)
@@ -152,7 +151,6 @@ export async function GET(req: Request) {
         }
       }
 
-      // Check vector lock (auto-cleans stale locks based on heartbeat)
       const vectorLockStatus = await getReindexLockStatus(db, auth.tenantId, { type: 'vector' })
       if (vectorLockStatus && canReadReindexProgress(organizationIds, vectorLockStatus.organizationId)) {
         const startedAt = new Date(vectorLockStatus.startedAt)

@@ -19,9 +19,9 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 
 const columnsCapture: { current: Array<Record<string, unknown>> | null } = { current: null }
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: (props: { columns: Array<Record<string, unknown>> }) => {
+  DataTable: (props: { columns: Array<Record<string, unknown>>; actions: React.ReactNode }) => {
     columnsCapture.current = props.columns
-    return <div data-testid="data-table-mock" />
+    return <div data-testid="data-table-mock">{props.actions}</div>
   },
 }))
 
@@ -32,6 +32,7 @@ jest.mock('@open-mercato/ui/primitives/button', () => ({
 
 jest.mock('@open-mercato/ui/backend/utils/apiCall', () => ({
   apiCall: jest.fn(),
+  readApiResultOrThrow: async () => ({ items: [], total: 51, totalPages: 2 }),
   withScopedApiRequestHeaders: (_headers: unknown, run: () => unknown) => run(),
 }))
 
@@ -44,6 +45,7 @@ jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
 }))
 
 import UsersListPage from '../page'
+import RolesListPage from '../../roles/page'
 
 const USERS_RESULT = {
   ok: true,
@@ -90,6 +92,16 @@ describe('users list page — column header i18n', () => {
       }
       return Promise.resolve({ ok: true, status: 200, result: { items: [] } })
     })
+  })
+
+  it.each([UsersListPage, RolesListPage])('marks sorting as local to the current page on %p', async (PageComponent) => {
+    ;(apiCall as jest.Mock).mockResolvedValue({
+      ...USERS_RESULT, result: { ...USERS_RESULT.result, total: 51, totalPages: 2 },
+    })
+    const { findByText } = renderWithProviders(<PageComponent />, {
+      dict: { 'auth.lists.pageSort': 'Sorting applies only to this page.' },
+    })
+    await findByText('Sorting applies only to this page.')
   })
 
   it('resolves every column header from the active locale dictionary', async () => {

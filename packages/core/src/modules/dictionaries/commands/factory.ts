@@ -13,7 +13,8 @@ import {
 import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { buildChanges, requireId } from '@open-mercato/shared/lib/commands/helpers'
 import { ensureOrganizationScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
-import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { getUniqueViolationConstraint } from '@open-mercato/shared/lib/db/pg-errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { z } from 'zod'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
@@ -309,6 +310,50 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
   },
 }
 
+  const restoreEntry: NonNullable<CommandHandler['undo']> = async ({ logEntry, ctx }) => {
+    const undo = extractUndoPayload<DictionaryEntryUndoPayload>(logEntry)
+    const before =
+      undo?.before ??
+      (logEntry?.snapshotBefore as DictionaryEntrySnapshot | null | undefined) ??
+      null
+    if (!before) return
+    const em = (ctx.container.resolve('em') as EntityManager).fork()
+    scopeEnsurer(ctx, { tenantId: before.tenantId, organizationId: before.organizationId })
+    const dictionary = await ensureDictionaryForUndo({ em, ctx, snapshot: before })
+    if (!dictionary) return
+    let entry = await findOneWithDecryption(em, DictionaryEntry, {
+      id: before.id, tenantId: before.tenantId, organizationId: before.organizationId,
+    }, undefined, { tenantId: before.tenantId, organizationId: before.organizationId })
+    if (!entry) {
+      entry = em.create(DictionaryEntry, {
+        id: before.id,
+        dictionary,
+        tenantId: before.tenantId,
+        organizationId: before.organizationId,
+        value: before.value,
+        normalizedValue: normalizeDictionaryValue(before.value),
+        label: before.label,
+        color: before.color,
+        icon: before.icon,
+        position: before.position ?? 0,
+        isDefault: before.isDefault ?? false,
+        createdAt: new Date(before.createdAt),
+        updatedAt: new Date(before.updatedAt),
+      })
+      em.persist(entry)
+    } else {
+      entry.dictionary = dictionary
+      applySnapshot(entry, before)
+    }
+    try {
+      await em.flush()
+    } catch (error) {
+      if (getUniqueViolationConstraint(error) !== 'dictionary_entries_one_default_per_dict') throw error
+      const { translate } = await resolveTranslations()
+      throw conflict(translate('dictionaries.entries.errors.defaultConflict'))
+    }
+  }
+
   const updateCommand: CommandHandler<
     ReturnType<typeof config.updateSchema['parse']>,
     { entryId: string }
@@ -343,12 +388,10 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
           if (duplicate) {
             throw new CrudHttpError(409, { error: duplicateMessage })
           }
-          entry.value = updates.value
           entry.normalizedValue = updates.normalized
-          if (updates.label === undefined) {
-            entry.label = entry.value
-          }
         }
+        if (updates.label === undefined && entry.label === entry.value) entry.label = updates.value
+        entry.value = updates.value
       }
       if (updates.label !== undefined) {
         entry.label = updates.label || entry.value
@@ -395,39 +438,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
         },
       }
     },
-    undo: async ({ logEntry, ctx }) => {
-      const undo = extractUndoPayload<DictionaryEntryUndoPayload>(logEntry)
-      const before =
-        undo?.before ??
-        (logEntry?.snapshotBefore as DictionaryEntrySnapshot | null | undefined) ??
-        null
-      if (!before) return
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      scopeEnsurer(ctx, { tenantId: before.tenantId, organizationId: before.organizationId })
-      const dictionary = await ensureDictionaryForUndo({ em, ctx, snapshot: before })
-      if (!dictionary) return
-      let entry = await em.findOne(DictionaryEntry, before.id)
-      if (!entry) {
-        entry = em.create(DictionaryEntry, {
-          id: before.id,
-          dictionary,
-          tenantId: before.tenantId,
-          organizationId: before.organizationId,
-          value: before.value,
-          normalizedValue: normalizeDictionaryValue(before.value),
-          label: before.label,
-          color: before.color,
-          icon: before.icon,
-          createdAt: new Date(before.createdAt),
-          updatedAt: new Date(before.updatedAt),
-        })
-        em.persist(entry)
-      } else {
-        entry.dictionary = dictionary
-        applySnapshot(entry, before)
-      }
-      await em.flush()
-    },
+    undo: restoreEntry,
   }
 
   const deleteCommand: CommandHandler<
@@ -469,39 +480,7 @@ export function registerDictionaryEntryCommands<TCreate, TUpdate>(
         },
       }
     },
-    undo: async ({ logEntry, ctx }) => {
-      const undo = extractUndoPayload<DictionaryEntryUndoPayload>(logEntry)
-      const before =
-        undo?.before ??
-        (logEntry?.snapshotBefore as DictionaryEntrySnapshot | null | undefined) ??
-        null
-      if (!before) return
-      const em = (ctx.container.resolve('em') as EntityManager).fork()
-      scopeEnsurer(ctx, { tenantId: before.tenantId, organizationId: before.organizationId })
-      const dictionary = await ensureDictionaryForUndo({ em, ctx, snapshot: before })
-      if (!dictionary) return
-      let entry = await em.findOne(DictionaryEntry, before.id)
-      if (!entry) {
-        entry = em.create(DictionaryEntry, {
-          id: before.id,
-          dictionary,
-          tenantId: before.tenantId,
-          organizationId: before.organizationId,
-          value: before.value,
-          normalizedValue: normalizeDictionaryValue(before.value),
-          label: before.label,
-          color: before.color,
-          icon: before.icon,
-          createdAt: new Date(before.createdAt),
-          updatedAt: new Date(before.updatedAt),
-        })
-        em.persist(entry)
-      } else {
-        entry.dictionary = dictionary
-        applySnapshot(entry, before)
-      }
-      await em.flush()
-    },
+    undo: restoreEntry,
   }
 
   registerCommand(createCommand)

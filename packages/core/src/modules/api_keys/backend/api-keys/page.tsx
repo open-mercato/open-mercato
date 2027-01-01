@@ -9,7 +9,10 @@ import { ListEmptyState } from '@open-mercato/ui/backend/filters/ListEmptyState'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import { Button } from '@open-mercato/ui/primitives/button'
 import { RowActions } from '@open-mercato/ui/backend/RowActions'
-import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { apiCall, apiCallOrThrow, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
+import { ErrorMessage } from '@open-mercato/ui/backend/detail'
+import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
+import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { buildOptimisticLockHeader } from '@open-mercato/ui/backend/utils/optimisticLock'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
@@ -53,58 +56,56 @@ function formatDate(value: string | null, t: (key: string, params?: Record<strin
 }
 
 export default function ApiKeysListPage() {
-  const [rows, setRows] = React.useState<Row[]>([])
   const [page, setPage] = React.useState(1)
-  const [total, setTotal] = React.useState(0)
-  const [totalPages, setTotalPages] = React.useState(1)
-  const [totalIsCapped, setTotalIsCapped] = React.useState(false)
   const [search, setSearch] = useUrlSearchState()
-  const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
   const t = useT()
   const locale = useLocale()
   const { confirm, ConfirmDialogElement } = useConfirmDialog()
+  const query = React.useMemo(() => ({ page, search, scopeVersion, reloadToken }), [page, search, scopeVersion, reloadToken])
+  const [result, setResult] = React.useState<{ query: typeof query; data?: ResponsePayload; error?: string }>()
+  const current = result?.query === query ? result : undefined
+  const { items = [], total = 0, totalPages = 1, totalIsCapped = false } = current?.data ?? {}
+  const reload = React.useCallback(() => setReloadToken((token) => token + 1), [])
+  const contextId = 'api-keys-list:single-delete'
+  const { runMutation, retryLastMutation } = useGuardedMutation({
+    contextId,
+    blockedMessage: t('ui.forms.flash.saveBlocked'),
+  })
 
   React.useEffect(() => {
     let cancelled = false
     async function load() {
-      setIsLoading(true)
       try {
         const params = new URLSearchParams()
-        params.set('page', String(page))
+        params.set('page', String(query.page))
         params.set('pageSize', '20')
-        if (search) params.set('search', search)
-        const fallback: ResponsePayload = { items: [], total: 0, page, totalPages: 1 }
-        const call = await apiCall<ResponsePayload>(
+        if (query.search) params.set('search', query.search)
+        const call = await apiCall<ResponsePayload & { error?: string }>(
           `/api/api_keys/keys?${params.toString()}`,
           undefined,
-          { fallback },
+          { fallback: null },
         )
-        if (!call.ok) {
-          const errorPayload = call.result as { error?: string } | undefined
-          const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('api_keys.list.error.loadFailed')
+        if (cancelled) return
+        if (!call.ok || !call.result || !Array.isArray(call.result.items)) {
+          const message = typeof call.result?.error === 'string' && call.result.error || t('api_keys.list.error.loadFailed')
+          setResult({ query, error: message })
           flash(message, 'error')
           return
         }
-        const payload = call.result ?? fallback
-        if (!cancelled) {
-          setRows(Array.isArray(payload.items) ? payload.items : [])
-          setTotal(payload.total || 0)
-          setTotalPages(payload.totalPages || 1)
-          setTotalIsCapped(payload?.totalIsCapped === true)
-        }
+        setResult({ query, data: call.result })
       } catch {
         if (!cancelled) {
-          flash(t('api_keys.list.error.loadFailed'), 'error')
+          const message = t('api_keys.list.error.loadFailed')
+          setResult({ query, error: message })
+          flash(message, 'error')
         }
-      } finally {
-        if (!cancelled) setIsLoading(false)
       }
     }
     load()
     return () => { cancelled = true }
-  }, [page, search, reloadToken, scopeVersion, t])
+  }, [query, t])
 
   const handleDelete = React.useCallback(async (row: Row) => {
     const confirmed = await confirm({
@@ -113,27 +114,27 @@ export default function ApiKeysListPage() {
     })
     if (!confirmed) return
     try {
-      const call = await withScopedApiRequestHeaders(
-        buildOptimisticLockHeader(row.updatedAt),
-        () => apiCall<{ error?: string }>(
-          `/api/api_keys/keys?id=${encodeURIComponent(row.id)}`,
-          { method: 'DELETE' },
-          { fallback: null },
+      await runMutation({
+        operation: () => withScopedApiRequestHeaders(
+          buildOptimisticLockHeader(row.updatedAt),
+          () => apiCallOrThrow(
+            `/api/api_keys/keys?id=${encodeURIComponent(row.id)}`,
+            { method: 'DELETE' },
+            { errorMessage: t('api_keys.list.error.deleteFailed') },
+          ),
         ),
-      )
-      if (!call.ok) {
-        const errorPayload = call.result as { error?: string } | undefined
-        const message = typeof errorPayload?.error === 'string' ? errorPayload.error : t('api_keys.list.error.deleteFailed')
-        flash(message, 'error')
-        return
-      }
-      flash(t('api_keys.list.success.deleted'), 'success')
-      setReloadToken((token) => token + 1)
+        context: { formId: contextId, resourceKind: 'api_keys.key', resourceId: row.id, retryLastMutation },
+        onSuccess: () => {
+          flash(t('api_keys.list.success.deleted'), 'success')
+          reload()
+        },
+      })
     } catch (error) {
+      if (surfaceRecordConflict(error, t, { onRefresh: reload })) return
       const message = error instanceof Error ? error.message : t('api_keys.list.error.deleteFailed')
       flash(message, 'error')
     }
-  }, [confirm, t])
+  }, [confirm, reload, retryLastMutation, runMutation, t])
 
   const columns = React.useMemo<ColumnDef<Row>[]>(() => [
     { accessorKey: 'name', header: t('api_keys.list.columns.name') },
@@ -188,7 +189,7 @@ export default function ApiKeysListPage() {
             </Button>
           )}
           columns={columns}
-          data={rows}
+          data={items}
           searchValue={search}
           onSearchChange={(value) => { setSearch(value); setPage(1) }}
           perspective={{ tableId: extensionPoints.hosts.apiKeysTable.tableId }}
@@ -205,7 +206,13 @@ export default function ApiKeysListPage() {
             />
           )}
           pagination={{ page, pageSize: 20, total, totalPages, totalIsCapped, onPageChange: setPage }}
-          isLoading={isLoading}
+          isLoading={!current}
+          error={current?.error ? (
+            <ErrorMessage
+              label={current.error}
+              action={<Button type="button" variant="outline" onClick={reload}>{t('ui.forms.actions.retry')}</Button>}
+            />
+          ) : null}
         />
       </PageBody>
       {ConfirmDialogElement}

@@ -238,10 +238,13 @@ export function DictionariesManager() {
     }
     setSubmitting(true)
     try {
+      const description = form.description.trim()
       const payload = {
         key: trimmedKey,
         name: trimmedName,
-        description: form.description.trim() || undefined,
+        description: dialog.mode === 'create'
+          ? description || undefined
+          : description === (dialog.dictionary?.description ?? '') ? undefined : description || null,
         entrySortMode: form.entrySortMode,
       }
       if (dialog.mode === 'create') {

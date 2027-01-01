@@ -28,7 +28,7 @@ function listFixture(organizationIds: string[] | null, allowedIds: string[] | nu
     orderBy: jest.fn().mockReturnThis(),
     limit: jest.fn().mockReturnThis(),
     offset: jest.fn().mockReturnThis(),
-    getResultAndCount: jest.fn(async () => [[], 0]),
+    getResultAndCount: jest.fn(async (): Promise<[Record<string, unknown>[], number]> => [[], 0]),
   }
   const createQueryBuilder = jest.fn(() => queryBuilder)
   const context = {
@@ -66,6 +66,18 @@ describe('API-key list organization policy', () => {
     ])
     expect(queryBuilder.limit).toHaveBeenCalledWith(1)
     expect(queryBuilder.offset).toHaveBeenCalledWith(1)
+  })
+
+  it('returns the management version, falling back to creation time until the first edit', async () => {
+    const { queryBuilder, context } = listFixture(null, null, selectedOrganization)
+    const createdAt = new Date('2026-01-01T00:00:00Z')
+    const updatedAt = new Date('2026-01-02T00:00:00Z')
+    queryBuilder.getResultAndCount.mockResolvedValueOnce([[{ createdAt }, { createdAt, updatedAt }], 2])
+    const response = await Promise.resolve(beforeList?.({}, context)).catch((error: unknown) => error)
+    if (!(response instanceof Response)) throw new Error('[internal] Missing list response')
+    expect(await response.json()).toMatchObject({
+      items: [{ updatedAt: createdAt.toISOString() }, { updatedAt: updatedAt.toISOString() }],
+    })
   })
 
   it('uses the authenticated organization when no selected filter exists', async () => {

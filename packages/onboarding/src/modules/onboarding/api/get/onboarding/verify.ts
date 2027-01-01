@@ -147,6 +147,7 @@ async function handleGet(req: Request) {
   }
 
   const container = await createRequestContainer()
+<<<<<<< HEAD
   const em = (container.resolve('em') as EntityManager)
   const service = new OnboardingService(em)
   const request = await service.findByToken(parsed.data.token)
@@ -174,6 +175,23 @@ async function handleGet(req: Request) {
             err: error,
           })
         })
+=======
+  const em = container.resolve('em') as EntityManager
+  const resolution = await resolveOnboardingVerifyTokenState(em, parsed.data.token)
+
+  switch (resolution.kind) {
+    case 'invalid':
+      return redirectWithStatus(baseUrl, 'invalid')
+    case 'preparing':
+      if (!resolution.tenantId) return redirectToVerify(baseUrl, parsed.data.token)
+      return redirectToPreparing(baseUrl, resolution.tenantId, resolution.requestId)
+    case 'login':
+      return redirectToLogin(baseUrl, resolution.tenantId)
+    case 'pending': {
+      const screening = await screenOnboardingJurisdiction({
+        email: resolution.request.email,
+        phase: 'verify',
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
       })
     }
     return redirectToLogin(baseUrl, request.tenantId)

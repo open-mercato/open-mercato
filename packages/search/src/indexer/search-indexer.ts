@@ -202,6 +202,15 @@ export type ReindexAllParams = {
   useQueue?: boolean
 }
 
+<<<<<<< HEAD
+=======
+type ReindexRun = {
+  generation: string
+  isActive: () => Promise<boolean>
+  enqueue: (publish: (batchIndex?: number) => Promise<unknown>) => Promise<boolean>
+}
+
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 /**
  * Progress information during reindex.
  */
@@ -932,7 +941,18 @@ export class SearchIndexer {
    * When `useQueue` is true, batches are enqueued for background processing by workers.
    * When `useQueue` is false (default), batches are indexed directly (blocking).
    */
+<<<<<<< HEAD
   async reindexEntityToFulltext(params: ReindexEntityParams): Promise<ReindexResult> {
+=======
+  async reindexEntityToFulltext(params: ReindexEntityParams & { run?: ReindexRun }): Promise<ReindexResult> {
+    return this.reindexFulltextPages(params)
+  }
+
+  private async reindexFulltextPages(
+    params: ReindexEntityParams & { run?: ReindexRun },
+    resetTenantIndex?: () => Promise<void>,
+  ): Promise<ReindexResult> {
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -978,13 +998,10 @@ export class SearchIndexer {
         processed: 0,
       })
 
-      if (params.recreateIndex !== false) {
-        if (!canScopedPurge(fulltext)) {
-          result.success = false
-          result.errors.push({ entityId: params.entityId, error: scopedPurgeUnsupportedError(fulltext) })
-          return result
-        }
-        await fulltext.purge(params.entityId, params.tenantId, params.organizationId ?? null)
+      if (params.recreateIndex !== false && !canScopedPurge(fulltext)) {
+        result.success = false
+        result.errors.push({ entityId: params.entityId, error: scopedPurgeUnsupportedError(fulltext) })
+        return result
       }
 
       // Fetch and index records with pagination
@@ -1011,6 +1028,13 @@ export class SearchIndexer {
             accessSubject: searchIndexAccessSubject(params.tenantId),
           })
 
+          if (batchNumber === 1) {
+            if (params.run && !await params.run.isActive()) break
+            if (resetTenantIndex) await resetTenantIndex()
+            else if (params.recreateIndex !== false && canScopedPurge(fulltext)) {
+              await fulltext.purge(params.entityId, params.tenantId, params.organizationId ?? null)
+            }
+          }
           if (!queryResult.items.length) {
             break
           }
@@ -1033,6 +1057,7 @@ export class SearchIndexer {
           )
           result.recordsDropped = (result.recordsDropped ?? 0) + dropped
 
+<<<<<<< HEAD
           // Index to fulltext - either via queue or directly
           if (indexableRecords.length > 0) {
             if (params.useQueue && this.fulltextQueue) {
@@ -1043,6 +1068,40 @@ export class SearchIndexer {
                 tenantId: params.tenantId,
                 organizationId: params.organizationId,
                 records: indexableRecords.map((r) => ({ entityId: r.entityId, recordId: r.recordId })),
+=======
+          params.onProgress?.({
+            entityId: params.entityId,
+            phase: 'indexing',
+            processed: totalProcessed,
+          })
+
+          if (useQueue && queue) {
+            // Enqueue batch for background processing - only pass minimal references.
+            // Worker will load fresh data from the database and evaluate callbacks/gates.
+            const batchRecords: Array<{ entityId: EntityId; recordId: string }> = []
+            for (const item of queryResult.items) {
+              const rawId = item && typeof item === 'object' ? item.id : undefined
+              const recordId = rawId != null ? String(rawId) : ''
+              if (!recordId) {
+                searchDebugWarn('SearchIndexer', 'Skipping item without id', {
+                  entityId: params.entityId,
+                  itemKeys: item && typeof item === 'object' ? Object.keys(item) : [],
+                })
+                result.recordsDropped = (result.recordsDropped ?? 0) + 1
+                continue
+              }
+              batchRecords.push({ entityId: params.entityId, recordId })
+            }
+
+            if (batchRecords.length > 0) {
+              const publish = (batchIndex?: number) => queue.enqueue({
+                jobType: 'batch-index',
+                tenantId: params.tenantId,
+                organizationId: params.organizationId,
+                records: batchRecords,
+                reindexGeneration: params.run?.generation ?? null,
+                batchIndex,
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
               })
               jobsEnqueued += 1
               totalProcessed += indexableRecords.length
@@ -1052,7 +1111,8 @@ export class SearchIndexer {
                 await fulltext.bulkIndex(indexableRecords)
                 totalProcessed += indexableRecords.length
               } catch (indexError) {
-                // Log error but continue with remaining batches
+                result.success = false
+                reportSearchError('SearchIndexer', indexError, 'search.reindex_write_failed', { entityId: params.entityId, strategy: 'fulltext' })
                 const errorMsg = indexError instanceof Error ? indexError.message : String(indexError)
                 result.errors.push({
                   entityId: params.entityId,
@@ -1072,6 +1132,9 @@ export class SearchIndexer {
             break
           }
         } catch (queryError) {
+          result.success = false
+          reportSearchError('SearchIndexer', queryError, 'search.reindex_batch_failed', { entityId: params.entityId, strategy: 'fulltext' })
+          if (batchNumber === 1) throw queryError
           const errorMsg = queryError instanceof Error ? queryError.message : String(queryError)
           result.errors.push({
             entityId: params.entityId,
@@ -1108,7 +1171,11 @@ export class SearchIndexer {
    * When `useQueue` is true, batches are enqueued for background processing by workers.
    * When `useQueue` is false (default), batches are indexed directly (blocking).
    */
+<<<<<<< HEAD
   async reindexAllToFulltext(params: ReindexAllParams): Promise<ReindexResult> {
+=======
+  async reindexAllToFulltext(params: ReindexAllParams & { run?: ReindexRun }): Promise<ReindexResult> {
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -1127,26 +1194,50 @@ export class SearchIndexer {
 
     const clearIndex = params.recreateIndex !== false
     const organizationScoped = typeof params.organizationId === 'string' && params.organizationId.trim().length > 0
+<<<<<<< HEAD
     if (clearIndex && !organizationScoped) {
       await fulltext.recreateIndex(params.tenantId)
     }
     if (clearIndex && organizationScoped && !canScopedPurge(fulltext)) {
+=======
+    let resetTenantIndex: (() => Promise<void>) | undefined
+    if (clearIndex && !organizationScoped) {
+      if (!fulltext.capabilities || fulltext.capabilities.supportsRecreateIndex) {
+        resetTenantIndex = () => fulltext.recreateIndex(params.tenantId)
+      } else if (fulltext.capabilities.supportsClearIndex) {
+        resetTenantIndex = () => fulltext.clearIndex(params.tenantId)
+      }
+    }
+    const purgeEachEntity = clearIndex && !resetTenantIndex
+    if (purgeEachEntity && !canScopedPurge(fulltext)) {
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
       result.success = false
       result.errors.push({ entityId: 'all' as EntityId, error: scopedPurgeUnsupportedError(fulltext) })
       return result
     }
 
-    const entities = this.listEnabledEntities()
+    const entities = this.listEnabledEntities().filter((entityId) => this.isEntityStrategyAllowed(entityId, 'fulltext'))
+    if (!entities.length && resetTenantIndex) await resetTenantIndex()
 
     for (const entityId of entities) {
+<<<<<<< HEAD
       const entityResult = await this.reindexEntityToFulltext({
+=======
+      if (params.run && !await params.run.isActive()) break
+      const entityResult = await this.reindexFulltextPages({
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
         entityId,
         tenantId: params.tenantId,
         organizationId: params.organizationId,
         recreateIndex: clearIndex && organizationScoped,
         onProgress: params.onProgress,
         useQueue: params.useQueue,
+<<<<<<< HEAD
       })
+=======
+        run: params.run,
+      }, resetTenantIndex)
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 
       result.entitiesProcessed += entityResult.entitiesProcessed
       result.recordsIndexed += entityResult.recordsIndexed
@@ -1156,7 +1247,9 @@ export class SearchIndexer {
 
       if (!entityResult.success) {
         result.success = false
+        if (resetTenantIndex && !entityResult.entitiesProcessed) break
       }
+      if (entityResult.entitiesProcessed) resetTenantIndex = undefined
     }
 
     return result
@@ -1169,7 +1262,7 @@ export class SearchIndexer {
    * When `useQueue` is true (default), record IDs are enqueued for background processing by workers.
    * When `useQueue` is false, records are indexed directly (blocking).
    */
-  async reindexEntityToVector(params: ReindexEntityParams & { purgeFirst?: boolean }): Promise<ReindexResult> {
+  async reindexEntityToVector(params: ReindexEntityParams & { purgeFirst?: boolean; run?: ReindexRun }): Promise<ReindexResult> {
     searchDebug('SearchIndexer', 'reindexEntityToVector called', {
       entityId: params.entityId,
       tenantId: params.tenantId,
@@ -1187,6 +1280,7 @@ export class SearchIndexer {
       errors: [],
     }
 
+    if (params.run && !await params.run.isActive()) return result
     if (!isEntityIndexStrategyAllowed(params.entityId, 'vector', this.moduleConfigs)) return result
 
     // If useQueue is requested but no queue is available, return error
@@ -1276,15 +1370,25 @@ export class SearchIndexer {
 
         // Enqueue batch for background processing or index directly
         if (batchRecords.length > 0) {
-          if (params.useQueue !== false && this.vectorQueue) {
-            await this.vectorQueue.enqueue({
+          const queue = this.vectorQueue
+          if (params.useQueue !== false && queue) {
+            const publish = (batchIndex?: number) => queue.enqueue({
               jobType: 'batch-index',
               tenantId: params.tenantId,
               organizationId: params.organizationId ?? null,
               records: batchRecords,
+              reindexGeneration: params.run?.generation ?? null,
+              batchIndex,
             })
+            if (params.run) {
+              if (!await params.run.enqueue(publish)) break
+            } else {
+              await publish()
+            }
             jobsEnqueued += 1
             totalProcessed += batchRecords.length
+            result.jobsEnqueued = jobsEnqueued
+            result.recordsIndexed = totalProcessed
             searchDebug('SearchIndexer', 'Enqueued batch for vector indexing', {
               entityId: params.entityId,
               batchSize: batchRecords.length,
@@ -1362,7 +1466,7 @@ export class SearchIndexer {
    * When `useQueue` is true (default), batches are enqueued for background processing by workers.
    * When `useQueue` is false, batches are indexed directly (blocking).
    */
-  async reindexAllToVector(params: ReindexAllParams & { purgeFirst?: boolean }): Promise<ReindexResult> {
+  async reindexAllToVector(params: ReindexAllParams & { purgeFirst?: boolean; run?: ReindexRun }): Promise<ReindexResult> {
     const result: ReindexResult = {
       success: true,
       entitiesProcessed: 0,
@@ -1374,7 +1478,9 @@ export class SearchIndexer {
 
     const entities = this.listEnabledEntities()
     for (const entityId of entities) {
+      if (params.run && !await params.run.isActive()) break
       const entityResult = await this.reindexEntityToVector({
+        run: params.run,
         entityId,
         tenantId: params.tenantId,
         organizationId: params.organizationId,

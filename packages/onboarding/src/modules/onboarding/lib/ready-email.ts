@@ -7,6 +7,7 @@ import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import { createFallbackTranslator } from '@open-mercato/shared/lib/i18n/translate'
 import { sendEmail } from '@open-mercato/shared/lib/email/send'
 import { getSecurityEmailBaseUrl } from '@open-mercato/shared/lib/url'
+import type { OnboardingRequest } from '../data/entities'
 import { OnboardingService } from '@open-mercato/onboarding/modules/onboarding/lib/service'
 import WorkspaceReadyEmail from '@open-mercato/onboarding/modules/onboarding/emails/WorkspaceReadyEmail'
 
@@ -35,12 +36,12 @@ export async function sendWorkspaceReadyEmail(args: {
         if (!current || current.tokenHash !== request.tokenHash || current.tenantId !== args.tenantId
           || current.organizationId !== request.organizationId || current.status !== 'completed'
           || !current.preparationCompletedAt || current.readyEmailSentAt) return false
-        return deliver(current, service)
+        return service.deliverReadyEmailOnce(current, deliver)
       })
     } finally {
       await container.dispose()
     }
-    async function deliver(request: NonNullable<Awaited<ReturnType<OnboardingService['findById']>>>, service: OnboardingService) {
+    async function deliver(request: OnboardingRequest) {
       const locale = resolveLocale(request.locale)
       const dict = await loadDictionary(locale)
       const translate = createFallbackTranslator(dict)
@@ -68,8 +69,6 @@ export async function sendWorkspaceReadyEmail(args: {
         tenantId: args.tenantId,
         organizationId: request.organizationId ?? null,
       })
-      await service.markReadyEmailSent(request, new Date())
-      return true
     }
   })
 }

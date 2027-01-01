@@ -14,8 +14,9 @@ import { resolveEmbeddingRuntimeConfig } from '../lib/embedding-config'
 import { UnsafeOllamaBaseUrlError } from '../../../vector/lib/ollama-url-safety'
 import { searchDebugWarn, searchWarn } from '../../../lib/debug'
 import { evaluateVectorPreflight, type VectorPreflightResult } from '../../../vector/lib/preflight'
-import { clearReindexLock, getActiveVectorReindexGeneration, updateReindexProgress } from '../lib/reindex-lock'
-import { failReindexProgress, findActiveReindexProgressJob, hasActiveReindexProgress, incrementReindexProgress } from '../lib/reindex-progress'
+import { creditReindexBatch } from '../lib/reindex-batch'
+import { clearReindexLock, getActiveReindexLock, getActiveVectorReindexGeneration, REINDEX_HEARTBEAT_MS, updateReindexProgress } from '../lib/reindex-lock'
+import { failReindexProgress, findActiveReindexProgressJob, incrementReindexProgress } from '../lib/reindex-progress'
 
 // Worker metadata for auto-discovery
 const DEFAULT_CONCURRENCY = 2
@@ -115,54 +116,6 @@ async function runVectorPreflight(
   })
 }
 
-async function advanceVectorReindexProgress(params: {
-  db: Kysely<any> | null
-  em: EntityManager | null
-  progressService: ProgressService | null
-  tenantId: string
-  organizationId?: string | null
-  delta: number
-}): Promise<void> {
-  if (!Number.isFinite(params.delta) || params.delta <= 0) return
-
-  if (params.progressService && params.em) {
-    const hasActiveProgress = await hasActiveReindexProgress({
-      em: params.em,
-      type: 'vector',
-      tenantId: params.tenantId,
-      organizationId: params.organizationId ?? null,
-    })
-
-    if (!hasActiveProgress) {
-      if (params.db) {
-        await clearReindexLock(params.db, params.tenantId, 'vector', params.organizationId ?? null)
-      }
-      return
-    }
-
-    if (params.db) {
-      await updateReindexProgress(params.db, params.tenantId, 'vector', params.delta, params.organizationId ?? null)
-    }
-
-    const completed = await incrementReindexProgress({
-      em: params.em,
-      progressService: params.progressService,
-      type: 'vector',
-      tenantId: params.tenantId,
-      organizationId: params.organizationId ?? null,
-      delta: params.delta,
-    })
-    if (completed && params.db) {
-      await clearReindexLock(params.db, params.tenantId, 'vector', params.organizationId ?? null)
-    }
-    return
-  }
-
-  if (params.db) {
-    await updateReindexProgress(params.db, params.tenantId, 'vector', params.delta, params.organizationId ?? null)
-  }
-}
-
 /**
  * Process a vector index job.
  *
@@ -224,6 +177,33 @@ export async function handleVectorIndexJob(
       eventBus = null
     }
 
+    const { reindexGeneration, batchIndex } = job.payload
+    if (reindexGeneration && (!db || await getActiveReindexLock(db, tenantId, 'vector', organizationId) !== reindexGeneration)) return
+
+    const advanceProgress = async () => {
+      if (!db || !em || reindexGeneration === null) return
+      if (reindexGeneration) {
+        await creditReindexBatch({
+          em, progressService, type: 'vector', tenantId, organizationId,
+          generation: reindexGeneration, batchIndex, count: records.length,
+        })
+        return
+      }
+      const generation = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+      if (!generation) return
+      const progressJob = progressService ? await findActiveReindexProgressJob(em, 'vector', tenantId, organizationId) : null
+      if (progressService && !progressJob) {
+        await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
+        return
+      }
+      const counts = await updateReindexProgress(db, tenantId, 'vector', records.length, organizationId, generation)
+      if (!counts || !progressService || !progressJob) return
+      const completed = await incrementReindexProgress({
+        em, progressService, type: 'vector', tenantId, organizationId, delta: records.length, progressJobId: progressJob.id,
+      })
+      if (completed) await clearReindexLock(db, tenantId, 'vector', organizationId, generation)
+    }
+
     // Load saved embedding config to use the correct provider/model
     try {
       const { config: embeddingConfig, source } = await resolveEmbeddingRuntimeConfig(ctx, { defaultValue: null, scope: { tenantId } })
@@ -238,13 +218,15 @@ export async function handleVectorIndexJob(
           tenantId,
           reason: configErr.reason,
         })
-        if (!db) return
-        const generation = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+        if (!db || reindexGeneration === null) return
+        const generation = reindexGeneration ?? await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
         if (!generation) return
         if (em && progressService) {
-          const progressJob = await findActiveReindexProgressJob(em, 'vector', tenantId, organizationId)
+          const progressJob = await findActiveReindexProgressJob(em, 'vector', tenantId, organizationId, reindexGeneration)
           if (progressJob) {
-            const activeGeneration = await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
+            const activeGeneration = reindexGeneration
+              ? await getActiveReindexLock(db, tenantId, 'vector', organizationId)
+              : await getActiveVectorReindexGeneration(db, tenantId, organizationId, job.createdAt)
             if (activeGeneration !== generation) return
             await failReindexProgress({
               em,
@@ -277,21 +259,20 @@ export async function handleVectorIndexJob(
         totalRecords: records.length,
         tenantId,
       })
-      await advanceVectorReindexProgress({
-        db,
-        em,
-        progressService,
-        tenantId,
-        organizationId,
-        delta: records.length,
-      })
+      await advanceProgress()
       return
     }
 
     // Process each record in the batch
     let successCount = 0
     let failCount = 0
+    let heartbeatAt = Date.now()
     for (const { entityId, recordId: recId } of records) {
+      if (db && reindexGeneration && Date.now() - heartbeatAt >= REINDEX_HEARTBEAT_MS) {
+        const active = await updateReindexProgress(db, tenantId, 'vector', 0, organizationId, reindexGeneration)
+        if (!active && await getActiveReindexLock(db, tenantId, 'vector', organizationId) !== reindexGeneration) return
+        heartbeatAt = Date.now()
+      }
       try {
         const result = await searchIndexer.indexRecordById({
           entityId: entityId as Parameters<typeof searchIndexer.indexRecordById>[0]['entityId'],
@@ -313,14 +294,7 @@ export async function handleVectorIndexJob(
     }
 
     // Update heartbeat to signal worker is still processing
-    await advanceVectorReindexProgress({
-      db,
-      em,
-      progressService,
-      tenantId,
-      organizationId,
-      delta: records.length,
-    })
+    await advanceProgress()
 
     const touchedEntities = new Set(records.map((record) => record.entityId).filter(Boolean))
     await Promise.all(

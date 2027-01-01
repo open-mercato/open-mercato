@@ -4,6 +4,7 @@ const userId = '33333333-3333-4333-8333-333333333333'
 
 const getRecordMock = jest.fn()
 const setValueMock = jest.fn()
+const mutateScopedRecordMock = jest.fn()
 const userTimeZoneLookupMock = jest.fn()
 
 const commandBusExecuteMock = jest.fn()
@@ -18,6 +19,7 @@ const container = {
       return {
         getRecord: (...args: unknown[]) => getRecordMock(...args),
         setValue: (...args: unknown[]) => setValueMock(...args),
+        mutateScopedRecord: mutateScopedRecordMock.getMockImplementation() ? mutateScopedRecordMock : undefined,
       }
     }
     if (name === 'userTimeZoneLookup') return (...args: unknown[]) => userTimeZoneLookupMock(...args)
@@ -56,6 +58,7 @@ jest.mock('@open-mercato/shared/lib/telemetry/runtime', () => ({
   getTelemetryRuntime: () => ({ reportError: (...args: unknown[]) => reportErrorMock(...args) }),
 }))
 
+import { OPTIMISTIC_LOCK_HEADER_NAME, OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { CommandInterceptorError } from '@open-mercato/shared/lib/commands/errors'
@@ -103,6 +106,7 @@ describe('configs date-locale route', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
+    mutateScopedRecordMock.mockReset()
     validationLocale = undefined
     process.env = { ...originalEnv }
     delete process.env.OM_DEFAULT_TIMEZONE
@@ -303,6 +307,20 @@ describe('configs date-locale route', () => {
     const response = await put(makePut({ currency: 'EUR' }))
     expect(response.status).toBe(400)
     expect(setValueMock).not.toHaveBeenCalled()
+  })
+
+  it('rejects a second first save even when the earlier cache lookup missed the winning insert', async () => {
+    const winner = storedRecord({ timeZone: 'Europe/Warsaw' })
+    mutateScopedRecordMock.mockImplementation((_module, _name, _scope, mutate) => mutate(winner))
+    const response = await put(makePut({ dateFormat: 'yyyy-MM-dd' }, {
+      [OPTIMISTIC_LOCK_HEADER_NAME]: OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION,
+    }))
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({
+      code: 'optimistic_lock_conflict', currentUpdatedAt: winner.updatedAt,
+    })
+    expect(setValueMock).not.toHaveBeenCalled()
+    expect(guardAfterSuccessMock).not.toHaveBeenCalled()
   })
 
   it('returns 409 when the settings changed since they were loaded', async () => {

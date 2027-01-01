@@ -231,7 +231,23 @@ async function runReindex(container: AwilixContainer, {
           ? `Reindex ${entityId} (${useQueue ? 'queued' : 'sync'})`
           : `Reindex all entities (${useQueue ? 'queued' : 'sync'})`,
         supersededMessage: t('search.api.errors.reindexSuperseded', 'Superseded by a newer reindex.'),
+<<<<<<< HEAD
       })
+=======
+      })) ?? null
+
+      let nextBatchIndex = 0
+      const run = {
+        generation,
+        isActive: async () => (await getActiveFulltextReindexLock(db, tenantId, organizationId)) === generation,
+        enqueue: async (publish: (batchIndex?: number) => Promise<unknown>) => (await withinRun(async (transaction) => {
+          const active = await updateReindexProgress(transaction.getKysely(), tenantId, 'fulltext', 0, organizationId, generation)
+          if (!active) return false
+          await publish(nextBatchIndex++)
+          return true
+        })) ?? false,
+      }
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
 
       // Debug: List enabled entities
       const enabledEntities = searchIndexer.listEnabledEntities()
@@ -408,6 +424,43 @@ async function runReindex(container: AwilixContainer, {
         })
       }
 
+<<<<<<< HEAD
+=======
+      keepLockForQueuedWorkers = await withinRun(async (transaction) => {
+        const jobsEnqueued = result.jobsEnqueued ?? 0
+        const lockCounts = useQueue && jobsEnqueued > 0
+          ? await setReindexLockTotal(transaction.getKysely(), tenantId, 'fulltext', result.recordsIndexed, organizationId, generation)
+          : null
+        if (useQueue && jobsEnqueued > 0 && !lockCounts) throw new Error('[internal] Fulltext reindex total unavailable')
+        if (progressService && progressJobId) {
+          await progressService.updateProgress(progressJobId, {
+            totalCount: result.recordsIndexed,
+            ...(lockCounts ? { processedCount: lockCounts.processedCount } : {}),
+          }, progressScope)
+        }
+        const draining = useQueue && jobsEnqueued > 0 && !isReindexLockDrained(lockCounts)
+
+        const progress = { em: transaction, progressService, type: 'fulltext' as const, tenantId, organizationId, progressJobId }
+        if (!result.success) {
+          await failReindexProgress({
+            ...progress,
+            errorMessage: genericReindexError,
+          })
+        } else if (!draining) {
+          await completeReindexProgress({
+            ...progress,
+            resultSummary: {
+              entitiesProcessed: result.entitiesProcessed,
+              recordsIndexed: result.recordsIndexed,
+              jobsEnqueued,
+              errors: result.errors.length,
+            },
+          })
+        }
+        return draining
+      }) ?? false
+
+>>>>>>> 78be099a12 (fix(platform): prevent unintended upgrades, lost edits and premature job completion (#14517) (#14527))
       // Get updated stats from all strategies
       const stats = organizationIds === null ? await collectStrategyStats(searchStrategies, tenantId) : {}
 
