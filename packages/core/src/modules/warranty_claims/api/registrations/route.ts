@@ -20,6 +20,7 @@ import {
   type RegistrationUpdateInput,
 } from '../../data/validators'
 import { addWarrantyMonths } from '../../lib/warrantyPreview'
+import { resolveCrudWriteOrganizationScope } from '../../lib/authorizedOrgScope'
 import {
   createPagedListResponseSchema,
   createWarrantyClaimsCrudOpenApi,
@@ -62,12 +63,7 @@ const routeMetadata = {
 export const metadata = routeMetadata
 
 function scopeFromContext(ctx: CrudCtx): { organizationId: string; tenantId: string } {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!organizationId || !tenantId) {
-    throw new CrudHttpError(400, { error: '[internal] warranty registration scope is missing' })
-  }
-  return { organizationId, tenantId }
+  return resolveCrudWriteOrganizationScope(ctx)
 }
 
 function parseCreateInput(input: RawRegistrationInput, ctx: CrudCtx): RegistrationCreateInput {

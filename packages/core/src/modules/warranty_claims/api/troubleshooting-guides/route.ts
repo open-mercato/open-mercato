@@ -18,6 +18,7 @@ import {
   type TroubleshootingGuideUpdateInput,
 } from '../../data/validators'
 import { parseGuideSteps, type TroubleshootingNode } from '../../lib/troubleshooting'
+import { resolveCrudWriteOrganizationScope } from '../../lib/authorizedOrgScope'
 import {
   createPagedListResponseSchema,
   createWarrantyClaimsCrudOpenApi,
@@ -88,12 +89,7 @@ const baseListFields = [
 const detailFields = [...baseListFields, F.steps]
 
 function scopeFromContext(ctx: CrudCtx): { organizationId: string; tenantId: string } {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!organizationId || !tenantId) {
-    throw new CrudHttpError(400, { error: '[internal] warranty troubleshooting guide scope is missing' })
-  }
-  return { organizationId, tenantId }
+  return resolveCrudWriteOrganizationScope(ctx)
 }
 
 function parseCreateInput(input: RawTroubleshootingGuideInput, ctx: CrudCtx): TroubleshootingGuideCreateInput {

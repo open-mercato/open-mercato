@@ -9,6 +9,10 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveAssigneeDisplayNames } from '../../lib/assigneeNames'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgReadScope,
+} from '../../lib/authorizedOrgScope'
 
 const logger = createLogger('warranty_claims')
 
@@ -50,10 +54,17 @@ export async function GET(req: Request) {
       throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
     }
 
-    const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const tenantId = scope.tenantId ?? auth.tenantId
-    if (!tenantId) {
-      throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
+    const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    const authorizedScope = resolveAuthorizedMultiOrgReadScope({
+      scope: rawScope,
+      auth,
+      request: req,
+      translate,
+    })
+    if (authorizedScope.isEmpty) return NextResponse.json({ items: [] })
+    const scope = {
+      selectedId: authorizedScope.selectedOrganizationId,
+      filterIds: authorizedScope.organizationIds,
     }
 
     const requestedIds = parseRequestedIds(parsedQuery.ids)
@@ -61,7 +72,7 @@ export async function GET(req: Request) {
 
     const displayNames = await resolveAssigneeDisplayNames({
       container,
-      tenantId,
+      tenantId: authorizedScope.tenantId,
       organizationId: scope.selectedId,
       organizationIds: scope.filterIds,
     }, requestedIds)
@@ -72,7 +83,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ items })
   } catch (error) {
     if (isCrudHttpError(error)) {
-      return NextResponse.json(error.body, { status: error.status })
+      return buildCrudErrorResponse(error, translate)
     }
     if (error instanceof z.ZodError) {
       return NextResponse.json({ error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })

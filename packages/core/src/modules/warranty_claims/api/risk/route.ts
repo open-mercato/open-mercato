@@ -4,14 +4,17 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { WarrantyClaimLine } from '../../data/entities'
 import { requireScopedClaim, type WarrantyClaimScope } from '../../commands/shared'
 import { evaluateClaimRisk } from '../../lib/risk'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedSingleOrgScope,
+} from '../../lib/authorizedOrgScope'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('warranty_claims')
@@ -56,15 +59,17 @@ async function resolveRiskContext(req: Request): Promise<RiskRouteContext> {
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const organizationScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const organizationId = resolveSingleOrganizationIdOrDeny(organizationScope, auth) ?? null
-  if (!organizationId) {
-    throw new CrudHttpError(400, { error: translate('warranty_claims.errors.organization_required', 'Organization context is required') })
-  }
+  const { tenantId, organizationId } = resolveAuthorizedSingleOrgScope({
+    scope: organizationScope,
+    auth,
+    request: req,
+    translate,
+  })
   const em = container.resolve('em') as EntityManager
   return {
-    tenantId: auth.tenantId,
+    tenantId,
     organizationId,
-    scope: { tenantId: auth.tenantId, organizationId },
+    scope: { tenantId, organizationId },
     translate,
     em,
   }
@@ -87,7 +92,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: true, result })
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
     }

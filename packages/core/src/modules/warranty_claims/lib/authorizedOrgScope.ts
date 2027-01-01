@@ -1,0 +1,370 @@
+import { NextResponse } from 'next/server'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isSuperAdminAuth } from '@open-mercato/shared/lib/auth/superAdmin'
+import {
+  ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  isExplicitlyEmptyOrganizationScope,
+  resolveActiveOrganizationId,
+} from '@open-mercato/shared/lib/auth/organizationScope'
+import {
+  SELECTED_ORGANIZATION_COOKIE,
+  parseSelectedOrganizationCookie,
+} from '@open-mercato/shared/lib/scope/cookies'
+import { CrudHttpError, forbidden, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import type { CrudCtx } from '@open-mercato/shared/lib/crud/factory'
+import {
+  isSelectionRejectedByFeatureScope,
+  type OrganizationScope,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
+
+const CLEAR_SELECTED_ORG_COOKIE = `${SELECTED_ORGANIZATION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`
+const DEFAULT_SELECTION_INVALID_MESSAGE =
+  'Your selected organization is no longer available. Please re-select an organization and try again.'
+
+export type ScopeTranslateFn = (key: string, fallback?: string) => string
+
+export type AuthorizedSingleOrgScope = {
+  tenantId: string
+  organizationId: string
+  scopedAuth: NonNullable<AuthContext>
+}
+
+export type AuthorizedMultiOrgReadScope = {
+  tenantId: string
+  selectedOrganizationId: string | null
+  organizationIds: string[] | null
+  isEmpty: boolean
+}
+
+export type AuthorizedCrudReadScope = {
+  tenantId: string
+  organizationIds: string[] | null
+}
+
+export function normalizeScopeId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeScopeIds(values: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(values)) return null
+  return Array.from(
+    new Set(
+      values
+        .map((value) => normalizeScopeId(value))
+        .filter((value): value is string => value !== null),
+    ),
+  )
+}
+
+function intersectOrganizationIds(
+  primary: readonly string[] | null,
+  secondary: readonly string[] | null,
+): string[] | null {
+  if (primary === null) return secondary ? [...secondary] : null
+  if (secondary === null) return [...primary]
+  const allowed = new Set(secondary)
+  return primary.filter((id) => allowed.has(id))
+}
+
+export function isOrganizationAllowedByScope(
+  scope: OrganizationScope | null | undefined,
+  organizationId: string,
+): boolean {
+  if (!scope) return true
+  if (Array.isArray(scope.allowedIds) && !scope.allowedIds.includes(organizationId)) {
+    return false
+  }
+  if (Array.isArray(scope.filterIds) && !scope.filterIds.includes(organizationId)) {
+    return false
+  }
+  return true
+}
+
+function isFeatureRejectedSelection(scope: OrganizationScope): boolean {
+  return (Array.isArray(scope.allowedIds) && scope.allowedIds.length === 0)
+    || (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope))
+}
+
+export function throwIfSelectionRejected(
+  scope: OrganizationScope | null | undefined,
+  request?: Request,
+  translate?: ScopeTranslateFn,
+): void {
+  if (scope?.selectionRejected !== true) return
+  if (isFeatureRejectedSelection(scope)) {
+    throw forbidden()
+  }
+  const headers = request?.method?.toUpperCase() === 'GET'
+    ? { 'set-cookie': CLEAR_SELECTED_ORG_COOKIE }
+    : undefined
+  throw new CrudHttpError(
+    422,
+    {
+      error: translate
+        ? translate('directory.errors.organizationSelectionInvalid', DEFAULT_SELECTION_INVALID_MESSAGE)
+        : DEFAULT_SELECTION_INVALID_MESSAGE,
+      code: 'organization_selection_invalid',
+    },
+    headers ? { headers } : undefined,
+  )
+}
+
+function assertAuthorizedTenantId(
+  scope: OrganizationScope | null | undefined,
+  auth: AuthContext | null | undefined,
+  translate?: ScopeTranslateFn,
+): string {
+  const authTenantId = normalizeScopeId(auth?.tenantId)
+  const scopeTenantId = normalizeScopeId(scope?.tenantId)
+  if (scopeTenantId && authTenantId && scopeTenantId !== authTenantId && !isSuperAdminAuth(auth)) {
+    throw forbidden()
+  }
+  const tenantId = scopeTenantId ?? authTenantId
+  if (!tenantId) {
+    throw new CrudHttpError(401, {
+      error: translate ? translate('warranty_claims.errors.unauthorized', 'Unauthorized') : 'Unauthorized',
+    })
+  }
+  return tenantId
+}
+
+function isUnrestrictedAllOrganizationsScope(
+  scope: OrganizationScope | null | undefined,
+  auth: AuthContext | null | undefined,
+): boolean {
+  if (!scope) return false
+  return scope.selectedId === null
+    && scope.filterIds === null
+    && scope.allowedIds === null
+    && (normalizeScopeId(scope.tenantId) !== null || isSuperAdminAuth(auth))
+}
+
+function hasSelectedOrganizationCookie(request?: Request): boolean {
+  if (!request) return false
+  const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
+  return Boolean(parseSelectedOrganizationCookie(cookieHeader))
+}
+
+function resolveSuperAdminDefaultOrganizationId(
+  scope: OrganizationScope,
+  auth: NonNullable<AuthContext>,
+  tenantId: string,
+  request?: Request,
+): string | null {
+  if (!isSuperAdminAuth(auth)) return null
+  if (!isUnrestrictedAllOrganizationsScope(scope, auth)) return null
+  if (hasSelectedOrganizationCookie(request)) return null
+  const actorTenantId = auth.actorTenantId === undefined
+    ? normalizeScopeId(auth.tenantId)
+    : normalizeScopeId(auth.actorTenantId)
+  if (!actorTenantId || actorTenantId !== tenantId) return null
+  return resolveActiveOrganizationId(auth)
+}
+
+export function resolveAuthorizedSingleOrgScope(input: {
+  scope: OrganizationScope | null | undefined
+  auth: AuthContext | null | undefined
+  request?: Request
+  translate: ScopeTranslateFn
+}): AuthorizedSingleOrgScope {
+  const { scope, auth, request, translate } = input
+  if (!auth || !normalizeScopeId(auth.tenantId)) {
+    throw new CrudHttpError(401, {
+      error: translate('warranty_claims.errors.unauthorized', 'Unauthorized'),
+    })
+  }
+  if (!scope) {
+    throw new CrudHttpError(400, {
+      error: translate('warranty_claims.errors.organization_required', 'Organization context is required.'),
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
+  }
+  throwIfSelectionRejected(scope, request, translate)
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    throw forbidden()
+  }
+  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
+  const selectedId = normalizeScopeId(scope.selectedId)
+  if (selectedId) {
+    if (!isOrganizationAllowedByScope(scope, selectedId)) {
+      throw forbidden()
+    }
+    return {
+      tenantId,
+      organizationId: selectedId,
+      scopedAuth: { ...auth, tenantId, orgId: selectedId },
+    }
+  }
+  const superAdminDefaultOrgId = resolveSuperAdminDefaultOrganizationId(scope, auth, tenantId, request)
+  if (superAdminDefaultOrgId) {
+    return {
+      tenantId,
+      organizationId: superAdminDefaultOrgId,
+      scopedAuth: { ...auth, tenantId, orgId: superAdminDefaultOrgId },
+    }
+  }
+  throw new CrudHttpError(400, {
+    error: translate('warranty_claims.errors.organization_required', 'Organization context is required.'),
+    code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+  })
+}
+
+export function resolveAuthorizedMultiOrgReadScope(input: {
+  scope: OrganizationScope | null | undefined
+  auth: AuthContext | null | undefined
+  request?: Request
+  translate: ScopeTranslateFn
+}): AuthorizedMultiOrgReadScope {
+  const { scope, auth, request, translate } = input
+  if (!auth || !normalizeScopeId(auth.tenantId)) {
+    throw new CrudHttpError(401, {
+      error: translate('warranty_claims.errors.unauthorized', 'Unauthorized'),
+    })
+  }
+  if (!scope) {
+    return {
+      tenantId: normalizeScopeId(auth.tenantId)!,
+      selectedOrganizationId: null,
+      organizationIds: [],
+      isEmpty: true,
+    }
+  }
+  throwIfSelectionRejected(scope, request, translate)
+  const tenantId = assertAuthorizedTenantId(scope, auth, translate)
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    return { tenantId, selectedOrganizationId: null, organizationIds: [], isEmpty: true }
+  }
+  const selectedId = normalizeScopeId(scope.selectedId)
+  const filterIds = normalizeScopeIds(scope.filterIds)
+  const allowedIds = normalizeScopeIds(scope.allowedIds)
+  if (selectedId) {
+    if (!isOrganizationAllowedByScope(scope, selectedId)) {
+      throw forbidden()
+    }
+    const effectiveIds = intersectOrganizationIds(filterIds, allowedIds) ?? [selectedId]
+    if (effectiveIds.length === 0) {
+      return { tenantId, selectedOrganizationId: null, organizationIds: [], isEmpty: true }
+    }
+    return {
+      tenantId,
+      selectedOrganizationId: selectedId,
+      organizationIds: effectiveIds,
+      isEmpty: false,
+    }
+  }
+  if (isUnrestrictedAllOrganizationsScope(scope, auth)) {
+    return { tenantId, selectedOrganizationId: null, organizationIds: null, isEmpty: false }
+  }
+  const effectiveIds = intersectOrganizationIds(filterIds, allowedIds)
+  if (!effectiveIds || effectiveIds.length === 0) {
+    return { tenantId, selectedOrganizationId: null, organizationIds: [], isEmpty: true }
+  }
+  return {
+    tenantId,
+    selectedOrganizationId: null,
+    organizationIds: effectiveIds,
+    isEmpty: false,
+  }
+}
+
+export function resolveCrudWriteOrganizationScope(ctx: CrudCtx): { organizationId: string; tenantId: string } {
+  if (!ctx.auth) {
+    throw new CrudHttpError(401, { error: 'Unauthorized' })
+  }
+  const scope = ctx.organizationScope
+  throwIfSelectionRejected(scope, ctx.request)
+  if (
+    isExplicitlyEmptyOrganizationScope(scope)
+    || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
+  ) {
+    throw forbidden()
+  }
+  const tenantId = assertAuthorizedTenantId(scope, ctx.auth)
+  const ctxSelectedId = normalizeScopeId(ctx.selectedOrganizationId)
+  const scopeSelectedId = normalizeScopeId(scope?.selectedId)
+  if (ctxSelectedId && scopeSelectedId && ctxSelectedId !== scopeSelectedId) {
+    throw forbidden()
+  }
+  const organizationId = ctxSelectedId ?? scopeSelectedId
+  if (!organizationId) {
+    throw new CrudHttpError(400, {
+      error: 'warranty_claims.errors.organization_required',
+      code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+    })
+  }
+  if (!isOrganizationAllowedByScope(scope, organizationId)) {
+    throw forbidden()
+  }
+  if (Array.isArray(ctx.organizationIds) && !ctx.organizationIds.includes(organizationId)) {
+    throw forbidden()
+  }
+  return { organizationId, tenantId }
+}
+
+export function resolveCrudReadOrganizationScope(ctx: CrudCtx): AuthorizedCrudReadScope | null {
+  if (!ctx.auth) return null
+  const scope = ctx.organizationScope
+  if (scope?.selectionRejected === true) return null
+  if (
+    isExplicitlyEmptyOrganizationScope(scope)
+    || (Array.isArray(ctx.organizationIds) && ctx.organizationIds.length === 0)
+  ) {
+    return null
+  }
+  const authTenantId = normalizeScopeId(ctx.auth.tenantId)
+  const scopeTenantId = normalizeScopeId(scope?.tenantId)
+  if (scopeTenantId && authTenantId && scopeTenantId !== authTenantId && !isSuperAdminAuth(ctx.auth)) {
+    return null
+  }
+  const tenantId = scopeTenantId ?? authTenantId
+  if (!tenantId) return null
+
+  const ctxSelectedId = normalizeScopeId(ctx.selectedOrganizationId)
+  const scopeSelectedId = normalizeScopeId(scope?.selectedId)
+  if (ctxSelectedId && scopeSelectedId && ctxSelectedId !== scopeSelectedId) {
+    return null
+  }
+  const selectedId = ctxSelectedId ?? scopeSelectedId
+  const ctxOrgIds = normalizeScopeIds(ctx.organizationIds)
+  const scopeFilterIds = normalizeScopeIds(scope?.filterIds)
+  const scopeAllowedIds = normalizeScopeIds(scope?.allowedIds)
+  const scopeEffectiveIds = intersectOrganizationIds(scopeFilterIds, scopeAllowedIds)
+
+  if (selectedId) {
+    if (!isOrganizationAllowedByScope(scope, selectedId)) return null
+    if (ctxOrgIds && !ctxOrgIds.includes(selectedId)) return null
+    const narrowed = intersectOrganizationIds(ctxOrgIds, scopeEffectiveIds)
+    return {
+      tenantId,
+      organizationIds: narrowed && narrowed.length > 0 ? narrowed : [selectedId],
+    }
+  }
+
+  if (ctxOrgIds !== null) {
+    const narrowed = intersectOrganizationIds(ctxOrgIds, scopeEffectiveIds)
+    if (!narrowed || narrowed.length === 0) return null
+    return { tenantId, organizationIds: narrowed }
+  }
+
+  if (isUnrestrictedAllOrganizationsScope(scope, ctx.auth)) {
+    return { tenantId, organizationIds: null }
+  }
+
+  if (scopeEffectiveIds && scopeEffectiveIds.length > 0) {
+    return { tenantId, organizationIds: scopeEffectiveIds }
+  }
+
+  return null
+}
+
+export function buildCrudErrorResponse(
+  err: CrudHttpError,
+  translate: ScopeTranslateFn,
+): NextResponse {
+  return NextResponse.json(translateCrudErrorBody(err.body, translate), {
+    status: err.status,
+    ...(err.headers ? { headers: err.headers } : {}),
+  })
+}

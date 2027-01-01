@@ -18,6 +18,10 @@ import {
   type VendorPolicyUpdateInput,
 } from '../../data/validators'
 import {
+  resolveCrudReadOrganizationScope,
+  resolveCrudWriteOrganizationScope,
+} from '../../lib/authorizedOrgScope'
+import {
   createPagedListResponseSchema,
   createWarrantyClaimsCrudOpenApi,
   defaultOkResponseSchema,
@@ -87,12 +91,7 @@ const baseListFields = [
 const detailFields = [...baseListFields, F.contact_email]
 
 function scopeFromContext(ctx: CrudCtx): { organizationId: string; tenantId: string } {
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  const tenantId = ctx.auth?.tenantId ?? null
-  if (!organizationId || !tenantId) {
-    throw new CrudHttpError(400, { error: '[internal] warranty vendor policy scope is missing' })
-  }
-  return { organizationId, tenantId }
+  return resolveCrudWriteOrganizationScope(ctx)
 }
 
 function parseCreateInput(input: RawVendorPolicyInput, ctx: CrudCtx): VendorPolicyCreateInput {
@@ -229,18 +228,35 @@ async function hydrateDetailContactEmail(
 ): Promise<void> {
   const ids = detailIds(ctx.query)
   if (!ids.length || !Array.isArray(payload.items) || !payload.items.length) return
-  const tenantId = ctx.auth?.tenantId ?? null
-  const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-  if (!tenantId || !organizationId) return
+  const readScope = resolveCrudReadOrganizationScope(ctx)
+  if (!readScope) return
+  const allowedSet = readScope.organizationIds ? new Set(readScope.organizationIds) : null
+  const idsByOrg = new Map<string, string[]>()
+  for (const item of payload.items) {
+    const record = toRecord(item)
+    const id = readString(record, 'id', 'id')
+    const itemOrgId = readString(record, 'organization_id', 'organizationId')
+    if (!id || !ids.includes(id) || !itemOrgId) continue
+    if (allowedSet && !allowedSet.has(itemOrgId)) continue
+    const list = idsByOrg.get(itemOrgId)
+    if (list) list.push(id)
+    else idsByOrg.set(itemOrgId, [id])
+  }
+  if (!idsByOrg.size) return
   const em = (ctx.container.resolve('em') as EntityManager).fork()
-  const policies = await findWithDecryption(
-    em,
-    WarrantyVendorPolicy,
-    { id: { $in: ids }, tenantId, organizationId, deletedAt: null },
-    {},
-    { tenantId, organizationId },
-  )
-  const contactEmailById = new Map(policies.map((policy) => [policy.id, policy.contactEmail ?? null]))
+  const contactEmailById = new Map<string, string | null>()
+  for (const [organizationId, orgPolicyIds] of idsByOrg.entries()) {
+    const policies = await findWithDecryption(
+      em,
+      WarrantyVendorPolicy,
+      { id: { $in: orgPolicyIds }, tenantId: readScope.tenantId, organizationId, deletedAt: null },
+      {},
+      { tenantId: readScope.tenantId, organizationId },
+    )
+    for (const policy of policies) {
+      contactEmailById.set(policy.id, policy.contactEmail ?? null)
+    }
+  }
   for (const item of payload.items) {
     const record = toRecord(item)
     const id = readString(record, 'id', 'id')

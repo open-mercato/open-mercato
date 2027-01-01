@@ -5,10 +5,13 @@ import { sql, type SelectQueryBuilder } from 'kysely'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveOrganizationScopeFilter } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
-import { CrudHttpError, isCrudHttpError, translateCrudErrorBody } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
+import {
+  buildCrudErrorResponse,
+  resolveAuthorizedMultiOrgReadScope,
+} from '../../lib/authorizedOrgScope'
 import { loadSlaPolicies } from '../../lib/slaPolicies'
 import { SLA_EXCLUDED_STATUSES, slaRiskWindows } from '../../lib/deskFilters'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -129,10 +132,10 @@ async function resolveStatsContext(req: Request): Promise<StatsRouteContext> {
     throw new CrudHttpError(401, { error: translate('warranty_claims.errors.unauthorized', 'Unauthorized') })
   }
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-  const { organizationIds } = resolveOrganizationScopeFilter(scope, auth)
+  const authorizedScope = resolveAuthorizedMultiOrgReadScope({ scope, auth, request: req, translate })
   return {
-    tenantId: auth.tenantId,
-    organizationIds,
+    tenantId: authorizedScope.tenantId,
+    organizationIds: authorizedScope.organizationIds ?? undefined,
     userId: typeof auth.sub === 'string' ? auth.sub : null,
     em: (container.resolve('em') as EntityManager).fork(),
   }
@@ -264,7 +267,7 @@ export async function GET(req: Request) {
     })
   } catch (err) {
     const { translate } = await resolveTranslations()
-    if (isCrudHttpError(err)) return NextResponse.json(translateCrudErrorBody(err.body, translate), { status: err.status })
+    if (isCrudHttpError(err)) return buildCrudErrorResponse(err, translate)
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: translate('warranty_claims.errors.invalidInput', 'Invalid input') }, { status: 400 })
     }
