@@ -687,6 +687,66 @@ describe('createPaymentCommand.execute — allocation orderId/invoiceId are tena
       organizationId: TEST_ORG_ID,
     })
   })
+
+  it.each([
+    ['one allocation exceeds the payment', [{ orderId: TEST_ORDER_ID, amount: '1.01', currencyCode: 'USD' }]],
+    ['allocations exceed the payment together', [
+      { orderId: TEST_ORDER_ID, amount: '0.6', currencyCode: 'USD' },
+      { orderId: TEST_ORDER_ID, amount: '0.6', currencyCode: 'USD' },
+    ]],
+    ['an allocation currency differs from the payment', [{ orderId: TEST_ORDER_ID, amount: '1', currencyCode: 'JPY' }]],
+  ])('rejects create when %s', async (_label, allocations) => {
+    const execute = commandRegistry.get('sales.payments.create')!.execute
+    const { ctx } = buildCommandCtx()
+    await expect(execute({
+      orderId: TEST_ORDER_ID,
+      tenantId: TEST_TENANT_ID,
+      organizationId: TEST_ORG_ID,
+      amount: '1',
+      currencyCode: 'USD',
+      allocations,
+    }, ctx as any)).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('rejects create when an allocation currency differs from its target order', async () => {
+    const execute = commandRegistry.get('sales.payments.create')!.execute
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(
+      async (_em: unknown, _entity: unknown, filter: Record<string, unknown>) => {
+        if (filter?.id === TEST_ORDER_ID) return buildScopedOrder()
+        if (filter?.id === SECOND_ORDER_ID) return buildScopedOrder({ id: SECOND_ORDER_ID, currencyCode: 'JPY' })
+        return null
+      },
+    )
+    const { ctx } = buildCommandCtx()
+    await expect(execute({
+      orderId: TEST_ORDER_ID,
+      tenantId: TEST_TENANT_ID,
+      organizationId: TEST_ORG_ID,
+      amount: '1',
+      currencyCode: 'USD',
+      allocations: [{ orderId: SECOND_ORDER_ID, amount: '1', currencyCode: 'USD' }],
+    }, ctx as any)).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('accepts create allocations that exactly sum to the payment', async () => {
+    const execute = commandRegistry.get('sales.payments.create')!.execute
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(
+      async (_em: unknown, _entity: unknown, filter: Record<string, unknown>) =>
+        filter?.id === TEST_ORDER_ID ? buildScopedOrder() : null,
+    )
+    const { ctx } = buildCommandCtx()
+    await expect(execute({
+      orderId: TEST_ORDER_ID,
+      tenantId: TEST_TENANT_ID,
+      organizationId: TEST_ORG_ID,
+      amount: '0.3',
+      currencyCode: 'USD',
+      allocations: [
+        { orderId: TEST_ORDER_ID, amount: '0.1', currencyCode: 'USD' },
+        { orderId: TEST_ORDER_ID, amount: '0.2', currencyCode: 'USD' },
+      ],
+    }, ctx as any)).resolves.toBeDefined()
+  })
 })
 
 describe('updatePaymentCommand.execute — allocation orderId/invoiceId are tenant-scoped (S-01)', () => {
@@ -830,6 +890,58 @@ describe('updatePaymentCommand.execute — allocation orderId/invoiceId are tena
 
     expect(created).toHaveLength(1)
     expect(created[0]).toMatchObject({ order: { id: expectedOrderId }, invoice: null, amount: expectedAmount, currencyCode: 'USD' })
+  })
+
+  it.each([
+    ['one allocation exceeds the payment', [{ orderId: TEST_ORDER_ID, amount: '1.01', currencyCode: 'USD' }]],
+    ['allocations exceed the payment together', [
+      { orderId: TEST_ORDER_ID, amount: '0.6', currencyCode: 'USD' },
+      { orderId: TEST_ORDER_ID, amount: '0.6', currencyCode: 'USD' },
+    ]],
+    ['an allocation currency differs from the payment', [{ orderId: TEST_ORDER_ID, amount: '1', currencyCode: 'JPY' }]],
+  ])('rejects update when %s', async (_label, allocations) => {
+    const execute = commandRegistry.get('sales.payments.update')!.execute
+    const payment = buildScopedPayment()
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(
+      async (_em: unknown, _entity: unknown, filter: Record<string, unknown>) => {
+        if (filter?.id === TEST_PAYMENT_ID) return payment
+        if (filter?.id === TEST_ORDER_ID) return payment.order
+        return null
+      },
+    )
+    const { ctx } = buildCommandCtx()
+    await expect(execute({
+      id: TEST_PAYMENT_ID,
+      tenantId: TEST_TENANT_ID,
+      organizationId: TEST_ORG_ID,
+      amount: '1',
+      currencyCode: 'USD',
+      allocations,
+    }, ctx as any)).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('accepts update allocations that exactly sum to the payment', async () => {
+    const execute = commandRegistry.get('sales.payments.update')!.execute
+    const payment = buildScopedPayment()
+    ;(findOneWithDecryption as jest.Mock).mockImplementation(
+      async (_em: unknown, _entity: unknown, filter: Record<string, unknown>) => {
+        if (filter?.id === TEST_PAYMENT_ID) return payment
+        if (filter?.id === TEST_ORDER_ID) return payment.order
+        return null
+      },
+    )
+    const { ctx } = buildCommandCtx({ nativeUpdate: jest.fn().mockResolvedValue(0) })
+    await expect(execute({
+      id: TEST_PAYMENT_ID,
+      tenantId: TEST_TENANT_ID,
+      organizationId: TEST_ORG_ID,
+      amount: '0.3',
+      currencyCode: 'USD',
+      allocations: [
+        { orderId: TEST_ORDER_ID, amount: '0.1', currencyCode: 'USD' },
+        { orderId: TEST_ORDER_ID, amount: '0.2', currencyCode: 'USD' },
+      ],
+    }, ctx as any)).resolves.toBeDefined()
   })
 })
 

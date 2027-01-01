@@ -146,6 +146,49 @@ function resolveAllocationInputs<T extends object>(allocations: T[] | null | und
   )
 }
 
+type PaymentAllocationAmountInput = {
+  amount: unknown
+  amountExact?: unknown
+  currencyCode: string
+}
+
+function assertAllocationCurrencyMatches(
+  allocationCurrencyCode: string,
+  targetCurrencyCode: string,
+  translate: (key: string, fallback: string) => string,
+) {
+  if (allocationCurrencyCode.trim().toUpperCase() === targetCurrencyCode.trim().toUpperCase()) return
+  throw new CrudHttpError(400, {
+    error: translate(
+      'sales.payments.allocation_currency_mismatch',
+      'Payment allocation currency must match the payment and the allocated order or invoice currency.',
+    ),
+  })
+}
+
+function assertPaymentAllocationsValid(
+  allocations: readonly PaymentAllocationAmountInput[],
+  paymentAmount: unknown,
+  paymentCurrencyCode: string,
+  translate: (key: string, fallback: string) => string,
+) {
+  let allocatedAmount = toDecimal(0)
+  for (const allocation of allocations) {
+    assertAllocationCurrencyMatches(allocation.currencyCode, paymentCurrencyCode, translate)
+    const exactAmount = exactAmountString(allocation.amountExact, allocation.amount)
+    allocatedAmount = allocatedAmount.plus(parseDecimal(exactAmount ?? '0') ?? toDecimal(0))
+  }
+  const exactPaymentAmount = parseDecimal(paymentAmount)
+  if (exactPaymentAmount && allocatedAmount.gt(exactPaymentAmount)) {
+    throw new CrudHttpError(400, {
+      error: translate(
+        'sales.payments.allocations_exceed_amount',
+        'Total payment allocations cannot exceed the payment amount.',
+      ),
+    })
+  }
+}
+
 const toNumber = (value: unknown): number => {
   if (typeof value === 'number' && Number.isFinite(value)) return value
   if (typeof value === 'string' && value.trim().length) {
@@ -685,6 +728,12 @@ const createPaymentCommand: CommandHandler<
 
     const scope: PaymentScope = { tenantId: input.tenantId, organizationId: input.organizationId }
     const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
+    assertPaymentAllocationsValid(
+      allocationInputs,
+      exactAmountString(input.amountExact, input.amount) ?? '0',
+      input.currencyCode,
+      translate,
+    )
     const operationKey = input.operationKey ?? null
     const operationKeyRequest: OperationKeyRequest | null = operationKey
       ? {
@@ -862,6 +911,9 @@ const createPaymentCommand: CommandHandler<
             orderCache.set(allocation.orderId, allocationOrder)
           }
         }
+        if (allocationOrder) {
+          assertAllocationCurrencyMatches(allocation.currencyCode, allocationOrder.currencyCode, translate)
+        }
         let allocationInvoice: SalesInvoice | null = null
         if (allocation.invoiceId) {
           allocationInvoice = invoiceCache.get(allocation.invoiceId) ?? null
@@ -879,6 +931,9 @@ const createPaymentCommand: CommandHandler<
             ensureSameScope(allocationInvoice, input.organizationId, input.tenantId)
             invoiceCache.set(allocation.invoiceId, allocationInvoice)
           }
+        }
+        if (allocationInvoice) {
+          assertAllocationCurrencyMatches(allocation.currencyCode, allocationInvoice.currencyCode, translate)
         }
         const entity = tx.create(SalesPaymentAllocation, {
           id: randomUUID(),
@@ -1270,6 +1325,17 @@ const updatePaymentCommand: CommandHandler<
         }
       }
       const currentOrder = payment.order
+      const nextPaymentCurrencyCode = input.currencyCode ?? payment.currencyCode
+      if (
+        input.currencyCode !== undefined &&
+        currentOrder &&
+        currentOrder.currencyCode &&
+        currentOrder.currencyCode.trim().toUpperCase() !== nextPaymentCurrencyCode.trim().toUpperCase()
+      ) {
+        throw new CrudHttpError(400, {
+          error: translate('sales.payments.currency_mismatch', 'Payment currency must match the order currency.'),
+        })
+      }
       if ((input.documentStatusEntryId !== undefined || input.lineStatusEntryId !== undefined) && !currentOrder) {
         throw new CrudHttpError(400, { error: translate('sales.payments.order_required', 'Order is required for payments.') })
       }
@@ -1350,6 +1416,13 @@ const updatePaymentCommand: CommandHandler<
       await tx.flush()
 
       if (input.allocations !== undefined) {
+        const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
+        assertPaymentAllocationsValid(
+          allocationInputs,
+          exactAmountString(payment.amount, payment.amount) ?? '0',
+          payment.currencyCode,
+          translate,
+        )
         const existingAllocations = await findWithDecryption(tx, SalesPaymentAllocation, { payment }, {}, { tenantId: payment.tenantId, organizationId: payment.organizationId })
         await purgeRecordCustomFieldValues(
           tx,
@@ -1358,7 +1431,6 @@ const updatePaymentCommand: CommandHandler<
           payment.tenantId,
         )
         existingAllocations.forEach((allocation) => tx.remove(allocation))
-        const allocationInputs = resolveAllocationInputs(input.allocations, rawInput)
         const paymentOrderId =
           (typeof payment.order === 'string' ? payment.order : payment.order?.id) ?? null
         const orderCache = new Map<string, SalesOrder>()
@@ -1403,6 +1475,8 @@ const updatePaymentCommand: CommandHandler<
               invoiceCache.set(allocation.invoiceId, invoice)
             }
           }
+          if (order) assertAllocationCurrencyMatches(allocation.currencyCode, order.currencyCode, translate)
+          if (invoice) assertAllocationCurrencyMatches(allocation.currencyCode, invoice.currencyCode, translate)
           const entity = tx.create(SalesPaymentAllocation, {
             id: randomUUID(),
             payment,
@@ -1434,6 +1508,7 @@ const updatePaymentCommand: CommandHandler<
           })
         }
         if (!allocationInputs.length && currentOrder) {
+          assertAllocationCurrencyMatches(payment.currencyCode, currentOrder.currencyCode, translate)
           const entity = tx.create(SalesPaymentAllocation, {
             payment,
             order: currentOrder,
@@ -1467,7 +1542,63 @@ const updatePaymentCommand: CommandHandler<
           const [allocation] = existingAllocations
           allocation.amount = toNumericString(payment.amount) ?? '0'
           allocation.currencyCode = payment.currencyCode
+          if (currentOrder) {
+            assertAllocationCurrencyMatches(allocation.currencyCode, currentOrder.currencyCode, translate)
+          }
+          assertPaymentAllocationsValid(
+            [{ amount: allocation.amount, amountExact: allocation.amount, currencyCode: allocation.currencyCode }],
+            exactAmountString(payment.amount, payment.amount) ?? '0',
+            payment.currencyCode,
+            translate,
+          )
           tx.persist(allocation)
+        } else {
+          assertPaymentAllocationsValid(
+            existingAllocations.map((allocation) => ({
+              amount: allocation.amount,
+              amountExact: allocation.amount,
+              currencyCode: allocation.currencyCode,
+            })),
+            exactAmountString(payment.amount, payment.amount) ?? '0',
+            payment.currencyCode,
+            translate,
+          )
+          for (const allocation of existingAllocations) {
+            const allocationOrderId =
+              typeof allocation.order === 'string' ? allocation.order : allocation.order?.id ?? null
+            const allocationInvoiceId =
+              typeof allocation.invoice === 'string' ? allocation.invoice : allocation.invoice?.id ?? null
+            if (allocationOrderId) {
+              const order = allocationOrderId === currentOrder?.id
+                ? currentOrder
+                : assertFound(
+                    await findOneWithDecryption(
+                      tx,
+                      SalesOrder,
+                      { id: allocationOrderId },
+                      {},
+                      { tenantId: payment.tenantId, organizationId: payment.organizationId },
+                    ),
+                    'sales.payments.order_not_found',
+                  )
+              ensureSameScope(order, payment.organizationId, payment.tenantId)
+              assertAllocationCurrencyMatches(allocation.currencyCode, order.currencyCode, translate)
+            }
+            if (allocationInvoiceId) {
+              const invoice = assertFound(
+                await findOneWithDecryption(
+                  tx,
+                  SalesInvoice,
+                  { id: allocationInvoiceId },
+                  {},
+                  { tenantId: payment.tenantId, organizationId: payment.organizationId },
+                ),
+                'sales.payments.invoice_not_found',
+              )
+              ensureSameScope(invoice, payment.organizationId, payment.tenantId)
+              assertAllocationCurrencyMatches(allocation.currencyCode, invoice.currencyCode, translate)
+            }
+          }
         }
       }
       const orderTotals = await recomputeLockedOrders(tx, lockedOrders)

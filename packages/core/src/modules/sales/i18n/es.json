@@ -1428,6 +1428,8 @@
   "sales.paymentMethods.defaults.card": "Tarjeta de crédito",
   "sales.paymentMethods.defaults.cod": "Contra reembolso",
   "sales.payments.currency_mismatch": "La moneda del pago no coincide con la moneda del pedido.",
+  "sales.payments.allocation_currency_mismatch": "La moneda de la asignación de pago debe coincidir con la moneda del pago y de la orden o factura asignada.",
+  "sales.payments.allocations_exceed_amount": "El total de las asignaciones de pago no puede superar el importe del pago.",
   "sales.payments.not_found": "Pago no encontrado.",
   "sales.payments.operation_key_conflict": "Esta clave de operación ya se usó para un pago con otro importe u otra moneda.",
   "sales.payments.operation_key_currency_unresolved": "La moneda del pago no está configurada para esta organización.",
