@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslationsRouteContext, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildCrudErrorResponse } from '../../lib/authorizedOrgScope'
 import { requireTenantWideWriteAccess } from '@open-mercato/shared/lib/auth/tenantWideWriteAccess'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { isValidIso639 } from '@open-mercato/shared/lib/i18n/iso639'
@@ -26,7 +27,7 @@ export const metadata = {
 
 async function PUT(req: Request) {
   try {
-    const context = await resolveTranslationsRouteContext(req)
+    const context = await resolveTranslationsRouteContext(req, { allowAllOrganizations: true })
     const body = bodySchema.parse(await req.json())
     const normalizeLocales = (locales: string[]) => [...new Set(locales.map((locale) => locale.toLowerCase().trim()))]
     let uniqueLocales = normalizeLocales(body.locales)
@@ -79,7 +80,7 @@ async function PUT(req: Request) {
     return NextResponse.json({ locales: uniqueLocales })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: 'Invalid request', details: err.issues }, { status: 400 })
@@ -104,6 +105,9 @@ const putDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 400, description: 'Invalid request body' },
+    { status: 401, description: 'Authentication required' },
+    { status: 403, description: 'Forbidden' },
+    { status: 422, description: 'Selected organization is no longer available' },
     { status: 503, description: 'Settings storage unavailable (configs module disabled)' },
   ],
 }

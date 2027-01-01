@@ -176,11 +176,17 @@ test('TC-TRANS-019: dictionary translations reject aggregate and unauthorized AP
     })
     expect(seeded.ok()).toBe(true)
     const aggregateScope = { Cookie: 'om_selected_org=__all__' }
-    expect((await apiRequest(request, 'GET', translationPath, { token, headers: aggregateScope })).status()).toBe(404)
-    expect((await apiRequest(request, 'PUT', translationPath, {
+    const aggregateGet = await apiRequest(request, 'GET', translationPath, { token, headers: aggregateScope })
+    expect(aggregateGet.status()).toBe(400)
+    expect((await readJsonSafe<{ code?: string }>(aggregateGet))?.code).toBe('organization_scope_required')
+    const aggregatePut = await apiRequest(request, 'PUT', translationPath, {
       token, headers: aggregateScope, data: { de: { label: 'A refused edit' } },
-    })).status()).toBe(404)
-    expect((await apiRequest(request, 'DELETE', translationPath, { token, headers: aggregateScope })).status()).toBe(404)
+    })
+    expect(aggregatePut.status()).toBe(400)
+    expect((await readJsonSafe<{ code?: string }>(aggregatePut))?.code).toBe('organization_scope_required')
+    const aggregateDelete = await apiRequest(request, 'DELETE', translationPath, { token, headers: aggregateScope })
+    expect(aggregateDelete.status()).toBe(400)
+    expect((await readJsonSafe<{ code?: string }>(aggregateDelete))?.code).toBe('organization_scope_required')
 
     const email = `qa-trans-dictionary-${unique}@example.com`
     const password = `Translation1!${unique}`

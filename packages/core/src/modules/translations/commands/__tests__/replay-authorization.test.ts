@@ -459,4 +459,55 @@ describe('translations replay authorization', () => {
     )
     expect(twRbac.resolveFeatureOrganizationAccess).not.toHaveBeenCalled()
   })
+
+  it.each(['translations.translation.save', 'translations.translation.delete'])(
+    '%s prepare() enforces organization scope and denies cross-org or tenant-wide writes by restricted callers',
+    async (commandId) => {
+      const handler = commandRegistry.get(commandId)!
+      const ORG_B = '66666666-6666-4666-8666-666666666666'
+      const ctx = makeCtx(['translations.manage'])
+
+      // Authorized org A succeeds
+      await expect(
+        handler.prepare!(
+          {
+            entityType: 'catalog:catalog_product',
+            entityId: ENTITY_ID,
+            translations: { en: { title: 'Allowed' } },
+            organizationId: ORG_A,
+            tenantId: TENANT_A,
+          } as never,
+          ctx,
+        ),
+      ).resolves.toEqual({})
+
+      // Cross-org B is rejected with 403
+      await expect(
+        handler.prepare!(
+          {
+            entityType: 'catalog:catalog_product',
+            entityId: ENTITY_ID,
+            translations: { en: { title: 'Blocked' } },
+            organizationId: ORG_B,
+            tenantId: TENANT_A,
+          } as never,
+          ctx,
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+
+      // Null organizationId (tenant-wide) is rejected for org-restricted non-superadmin
+      await expect(
+        handler.prepare!(
+          {
+            entityType: 'catalog:catalog_product',
+            entityId: ENTITY_ID,
+            translations: { en: { title: 'Blocked tenant-wide' } },
+            organizationId: null,
+            tenantId: TENANT_A,
+          } as never,
+          ctx,
+        ),
+      ).rejects.toMatchObject({ status: 403 })
+    },
+  )
 })

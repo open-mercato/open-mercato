@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { resolveTranslationsRouteContext } from '@open-mercato/core/modules/translations/api/context'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildCrudErrorResponse } from '../../lib/authorizedOrgScope'
 import { locales as shippedLocales } from '@open-mercato/shared/lib/i18n/config'
 import { getSupportedLocales } from '@open-mercato/shared/lib/i18n/locale-set'
 import type { ModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
@@ -18,7 +19,7 @@ export const metadata = {
 
 async function GET(req: Request) {
   try {
-    const context = await resolveTranslationsRouteContext(req)
+    const context = await resolveTranslationsRouteContext(req, { allowAllOrganizations: true })
 
     const configService = tryResolve<ModuleConfigService>(context.container, 'moduleConfigService')
     const servable = [...getSupportedLocales()]
@@ -41,7 +42,7 @@ async function GET(req: Request) {
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     logger.error('Failed to load locales', { err })
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
@@ -58,6 +59,11 @@ const getDoc: OpenApiMethodDoc = {
   tags: ['Translations'],
   responses: [
     { status: 200, description: 'Supported locales list', schema: responseSchema },
+  ],
+  errors: [
+    { status: 401, description: 'Authentication required' },
+    { status: 403, description: 'Forbidden' },
+    { status: 422, description: 'Selected organization is no longer available' },
   ],
 }
 
