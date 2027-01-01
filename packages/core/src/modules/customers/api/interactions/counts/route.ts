@@ -50,6 +50,11 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [
         {
+          status: 400,
+          description: 'Query parameters are missing or invalid',
+          schema: z.object({ error: z.string(), details: z.array(z.unknown()) }),
+        },
+        {
           status: 200,
           description: 'Counts by interaction type',
           schema: responseSchema,
@@ -60,12 +65,12 @@ export const openApi: OpenApiRouteDoc = {
 }
 
 export async function GET(req: Request) {
+  const { translate } = await resolveTranslations()
   try {
     const queryUrl = new URL(req.url)
     const query = querySchema.parse(Object.fromEntries(queryUrl.searchParams))
     const container = await createRequestContainer()
     const auth = await getAuthFromRequest(req)
-    const { translate } = await resolveTranslations()
 
     if (!auth || !auth.tenantId) {
       throw new CrudHttpError(401, {
@@ -159,6 +164,12 @@ export async function GET(req: Request) {
 
     return NextResponse.json({ ok: true, result: { ...counts, total } })
   } catch (err) {
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({
+        error: translate('customers.errors.validationFailed', 'Validation failed'),
+        details: err.issues,
+      }, { status: 400 })
+    }
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }

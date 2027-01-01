@@ -61,6 +61,11 @@ export const openApi: OpenApiRouteDoc = {
       query: querySchema,
       responses: [
         {
+          status: 400,
+          description: 'Query parameters are missing or invalid',
+          schema: z.object({ error: z.string(), details: z.array(z.unknown()) }),
+        },
+        {
           status: 200,
           description: 'Conflict detection result',
           schema: responseSchema,
@@ -222,6 +227,12 @@ export async function GET(req: Request) {
       result: { hasConflicts: conflicts.length > 0, conflicts },
     })
   } catch (err) {
+    if (err instanceof z.ZodError) {
+      return NextResponse.json({
+        error: translate('customers.errors.validationFailed', 'Validation failed'),
+        details: err.issues,
+      }, { status: 400 })
+    }
     if (isCrudHttpError(err)) {
       return NextResponse.json(err.body, { status: err.status })
     }
