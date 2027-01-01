@@ -66,7 +66,7 @@ import type {
   DealTimelineStageMeta,
 } from '../../../lib/dealsTimelineTypes'
 import { E } from '#generated/entities.ids.generated'
-import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { resolveRouteRecordReadGuard, type RecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
 
 export const metadata = {
@@ -500,6 +500,7 @@ async function loadItems(
   scope: QueryScope,
   decryptionScope: { tenantId: string; organizationId: string | undefined },
   ctx: CrudCtx,
+  recordAccess: RecordReadGuard,
 ): Promise<Map<string, DealTimelineItem>> {
   const byId = new Map<string, DealTimelineItem>()
   if (!ids.length) return byId
@@ -520,15 +521,19 @@ async function loadItems(
       getTelemetryRuntime()?.reportError(error, { module: 'customers', code: 'customers.timeline_association_load_failed' })
       return { people: [], companies: [] }
     })
+  const [visibleCompanies, visiblePeople] = await Promise.all([
+    recordAccess.filterRows(E.customers.customer_entity, links.companies, (link) => readRefId(link.company) ?? ''),
+    recordAccess.filterRows(E.customers.customer_entity, links.people, (link) => readRefId(link.person) ?? ''),
+  ])
   const companies = new Map<string, DealTimelineAssociation>()
-  for (const link of links.companies) {
+  for (const link of visibleCompanies) {
     const dealId = readRefId(link.deal)
     const entityId = readRefId(link.company)
     if (!dealId || !entityId || companies.has(dealId)) continue
     companies.set(dealId, { id: entityId, label: readRefLabel(link.company) })
   }
   const people = new Map<string, DealTimelineAssociation>()
-  for (const link of links.people) {
+  for (const link of visiblePeople) {
     const dealId = readRefId(link.deal)
     const entityId = readRefId(link.person)
     if (!dealId || !entityId || people.has(dealId)) continue
@@ -849,7 +854,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       pageSize: query.pageSize,
     })
     const ids = res.rows.map((row) => toStringOrNull(row.id)).filter((id): id is string => id !== null)
-    const byId = await loadItems(em, ids, queryScope, decryptionScope, ctx)
+    const byId = await loadItems(em, ids, queryScope, decryptionScope, ctx, recordAccess)
     return NextResponse.json({
       lane: query.cellLane,
       column: column.index,
@@ -1041,7 +1046,7 @@ export async function GET(req: Request, context?: { auth: AuthContext }) {
       }
     }
   }
-  const itemsById = await loadItems(em, selectedIds, queryScope, decryptionScope, ctx)
+  const itemsById = await loadItems(em, selectedIds, queryScope, decryptionScope, ctx, recordAccess)
 
   const lanes: DealTimelineLane[] = laneDefinitions.map((lane) => {
     const laneCells = cellIds.get(lane.key)

@@ -1,13 +1,14 @@
 import { z } from 'zod'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
-import { CrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
-import { findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerComment, CustomerDeal } from '../../data/entities'
+import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { resolveRouteRecordReadGuard } from '@open-mercato/shared/lib/access/route'
+import { CustomerComment } from '../../data/entities'
 import { commentCreateSchema, commentUpdateSchema } from '../../data/validators'
 import { E } from '#generated/entities.ids.generated'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { withScopedPayload } from '../utils'
+import { loadDealTitles, projectReadableDealTitles, type DealTitleReference } from '../../lib/dealTitles'
 import {
   createCustomersCrudOpenApi,
   createPagedListResponseSchema,
@@ -38,6 +39,18 @@ const routeMetadata = {
 }
 
 export const metadata = routeMetadata
+
+function readText(value: unknown): string | null {
+  return typeof value === 'string' && value.trim().length > 0 ? value : null
+}
+
+function readDealReference(item: unknown): DealTitleReference | null {
+  if (!item || typeof item !== 'object') return null
+  const record = item as Record<string, unknown>
+  const dealId = readText(record.deal_id) ?? readText(record.dealId)
+  if (!dealId) return null
+  return { dealId, organizationId: readText(record.organization_id) ?? readText(record.organizationId) }
+}
 
 const crud = makeCrudRoute({
   metadata: routeMetadata,
@@ -124,65 +137,34 @@ const crud = makeCrudRoute({
     afterList: async (payload, ctx) => {
       const items = Array.isArray(payload.items) ? payload.items : []
       if (!items.length) return
-      const dealIds = Array.from(
-        new Set<string>(
-          items
-            .map((item: unknown) => {
-              if (!item || typeof item !== 'object') return null
-              const record = item as Record<string, unknown>
-              const raw =
-                typeof record.deal_id === 'string'
-                  ? record.deal_id
-                  : typeof record.dealId === 'string'
-                    ? record.dealId
-                    : null
-              return raw && raw.trim().length ? raw : null
-            })
-            .filter(
-              (value: string | null): value is string =>
-                typeof value === 'string' && value.length > 0,
-            ),
-        ),
-      )
-      if (!dealIds.length) return
+      const references: DealTitleReference[] = items.flatMap((item: unknown) => {
+        const reference = readDealReference(item)
+        return reference ? [reference] : []
+      })
+      if (!references.length) return
       const tenantId = ctx.auth?.tenantId ?? null
       const organizationId = ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? null
-      if (!tenantId || !organizationId) {
-        const { translate } = await resolveTranslations()
-        throw new CrudHttpError(400, {
-          error: translate('customers.errors.tenant_required', 'Tenant context is required'),
-        })
-      }
       try {
         const em = (ctx.container.resolve('em') as EntityManager)
-        const deals = await findWithDecryption(
-          em,
-          CustomerDeal,
-          { id: { $in: dealIds }, tenantId, organizationId },
-          undefined,
-          { tenantId, organizationId },
-        )
-        const map = new Map<string, string>()
-        deals.forEach((deal: CustomerDeal) => {
-          if (deal.id) map.set(deal.id, deal.title ?? '')
-        })
+        const loadedTitle = await loadDealTitles(em, { tenantId, organizationId }, references)
+        const loadedTitles = new Map(references.flatMap((reference) => {
+          const title = loadedTitle(reference)
+          return title ? [[reference.dealId, title] as const] : []
+        }))
+        const recordAccess = resolveRouteRecordReadGuard(ctx.container, { request: ctx.request, auth: ctx.auth })
+        const readableTitles = tenantId
+          ? await projectReadableDealTitles(em, recordAccess, tenantId, loadedTitles)
+          : new Map<string, string | null>()
         items.forEach((item: unknown) => {
-          if (!item || typeof item !== 'object') return
+          const reference = readDealReference(item)
+          if (!reference) return
           const record = item as Record<string, unknown>
-          const raw =
-            typeof record.deal_id === 'string'
-              ? record.deal_id
-              : typeof record.dealId === 'string'
-                ? record.dealId
-                : null
-          if (!raw) return
-          const title = map.get(raw) ?? null
-          ;(record as Record<string, unknown>).dealTitle = title
-          if (!('deal_title' in record)) {
-            ;(record as Record<string, unknown>).deal_title = title
-          }
+          const title = loadedTitle(reference) === null ? null : readableTitles.get(reference.dealId) ?? null
+          record.dealTitle = title
+          if (!('deal_title' in record)) record.deal_title = title
         })
       } catch (err) {
+        if (isCrudHttpError(err)) throw err
         logger.warn('failed to enrich deal titles', { component: 'comments', err })
       }
     },

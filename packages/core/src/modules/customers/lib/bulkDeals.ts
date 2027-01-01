@@ -21,6 +21,7 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { buildAccessSubject, systemAccessSubject } from '@open-mercato/shared/lib/access/subject'
 import { createRecordReadGuard } from '@open-mercato/shared/lib/access/route'
 import type { AccessSubject } from '@open-mercato/shared/lib/access/types'
+import type { AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { E } from '#generated/entities.ids.generated'
 
 const logger = createLogger('customers')
@@ -128,13 +129,28 @@ export function resolveBulkDealsAccessSubject(
   return principal ?? systemAccessSubject(scope.tenantId, 'customers-deals-bulk-update')
 }
 
+function buildCommandAuth(
+  scope: CustomersDealsBulkScope,
+  subject: AccessSubject,
+): AuthContext {
+  if (subject.kind !== 'principal') return null
+  return {
+    sub: subject.apiKeyId ? `api_key:${subject.apiKeyId}` : subject.userId,
+    tenantId: subject.tenantId,
+    orgId: subject.effectiveOrganizationId ?? scope.organizationId,
+    userId: subject.userId,
+    ...(subject.apiKeyId ? { isApiKey: true, keyId: subject.apiKeyId } : {}),
+  }
+}
+
 function buildCommandContext(
   scope: CustomersDealsBulkScope,
   container: AwilixContainer,
+  subject: AccessSubject,
 ): CommandRuntimeContext {
   return {
     container,
-    auth: null,
+    auth: buildCommandAuth(scope, subject),
     organizationScope: {
       selectedId: scope.organizationId,
       filterIds: [scope.organizationId],
@@ -172,11 +188,12 @@ async function runBulkDealUpdate(params: {
     progressContext,
   )
 
-  const commandContext = buildCommandContext(scope, container)
+  const accessSubject = resolveBulkDealsAccessSubject(scope, params.accessSubject)
+  const commandContext = buildCommandContext(scope, container, accessSubject)
   const updatedIds = new Set<string>()
   const failedItems: CustomersDealsBulkFailedItem[] = []
   let affectedCount = 0
-  const recordAccess = createRecordReadGuard(container, () => resolveBulkDealsAccessSubject(scope, params.accessSubject))
+  const recordAccess = createRecordReadGuard(container, () => accessSubject)
   const readableIds = new Set(await recordAccess.filterIds(E.customers.customer_deal, ids))
 
   for (const [index, id] of ids.entries()) {

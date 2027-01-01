@@ -633,7 +633,12 @@ export const TEMPLATE_CONTENT_TRANSFORMS: Record<string, (content: string) => st
     ),
   // Scaffolds ship the example and design-system source but keep both runtime-disabled;
   // Optional providers keep their activation instructions beside the commented registration.
-  'modules.ts': (content) => commentOutTemplateModules(stripTemplateDisabledModules(content, 'modules.ts'), 'modules.ts'),
+  // Test-only fixture modules stay out of standalone scaffolds.
+  'modules.ts': (content) =>
+    commentOutTemplateModules(stripTemplateDisabledModules(content, 'modules.ts'), 'modules.ts').replace(
+      `\n  if (parseBooleanWithDefault(process.env.OM_ENABLE_TEST_ACCESS_SCOPES_FIXTURE, false)) {\n    enabledModules.push({ id: 'access_scope_fixtures', from: '@open-mercato/enterprise' })\n  }`,
+      '',
+    ),
   'scripts/dev-cache-purge.mjs': (content) =>
     content
       .replaceAll("['apps', 'mercato', '.mercato', 'next'", "['.mercato', 'next'")

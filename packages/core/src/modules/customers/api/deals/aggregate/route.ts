@@ -52,7 +52,11 @@ import {
   type PositionalSqlFragment,
   type RecordReadGuard,
 } from '@open-mercato/shared/lib/access/route'
-import { ACCESS_FIELD_QUERY_DENIED_CODE, isAccessFieldQueryDeniedError } from '@open-mercato/shared/lib/access/errors'
+import {
+  ACCESS_FIELD_QUERY_DENIED_CODE,
+  isAccessFieldQueryDeniedError,
+  resolveAccessFieldQueryDeniedCode,
+} from '@open-mercato/shared/lib/access/errors'
 import { fieldHookAppliesTo, type RowAccessTerm } from '@open-mercato/shared/lib/access/types'
 
 const logger = createLogger('customers')
@@ -521,21 +525,46 @@ export const openApi: OpenApiRouteDoc = {
   },
 }
 
-async function canAggregateDealFields(recordAccess: RecordReadGuard, query: AggregateQuery): Promise<boolean> {
+const LEGACY_SEARCH_FIELDS = [
+  'title',
+  'description',
+  'status',
+  'pipeline_stage',
+  'source',
+  'value_amount',
+  'value_currency',
+  'cf:competitive_risk',
+  'cf:implementation_complexity',
+] as const
+
+async function validateAggregateDealFields(
+  recordAccess: RecordReadGuard,
+  query: AggregateQuery,
+  dealTypeTokens: readonly string[] = [],
+): Promise<string | null> {
   const fieldHook = recordAccess.access.fieldHook
-  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return true
-  if (!recordAccess.subject) return false
+  if (!recordAccess.isActive || !fieldHook || !fieldHookAppliesTo(fieldHook, E.customers.customer_deal)) return null
+  if (!recordAccess.subject) return ACCESS_FIELD_QUERY_DENIED_CODE
+  const filterFields: string[] = []
+  const filtersByAttention = query.needsAttention === true
+  if (query.pipelineId) filterFields.push('pipeline_id')
+  if (query.status?.length || query.isOverdue === true || filtersByAttention) filterFields.push('status')
+  if (dealTypeTokens.length > 0 || query.dealTypeEmpty !== undefined) filterFields.push('deal_type')
+  if (query.ownerUserId?.length) filterFields.push('owner_user_id')
+  if (query.expectedCloseAtFrom || query.expectedCloseAtTo || query.isOverdue === true || filtersByAttention) filterFields.push('expected_close_at')
+  if (query.closedAtFrom || query.closedAtTo) filterFields.push('closed_at')
+  if (query.isStuck === true || filtersByAttention) filterFields.push('created_at')
   try {
     await fieldHook.validateQuery(E.customers.customer_deal, recordAccess.subject, {
-      filter: query.closedAtFrom || query.closedAtTo ? ['closed_at'] : [],
+      filter: filterFields,
       sort: [],
       group: ['pipeline_stage_id', 'value_currency'],
-      aggregate: ['value_amount'],
-      search: [],
+      aggregate: ['value_amount', 'status'],
+      search: query.search?.trim() ? [...LEGACY_SEARCH_FIELDS] : [],
     })
-    return true
+    return null
   } catch (err) {
-    if (isAccessFieldQueryDeniedError(err)) return false
+    if (isAccessFieldQueryDeniedError(err)) return resolveAccessFieldQueryDeniedCode(err)
     throw err
   }
 }
@@ -621,10 +650,11 @@ export async function GET(req: Request) {
   const { vocabulary } = await resolveDealStatusVocabulary(container, effectiveTenantId)
   const orgFilterIds = await resolveDealsOrganizationIds({ em, scope, auth, tenantId: effectiveTenantId })
   const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
-  if (!(await canAggregateDealFields(recordAccess, parsed.data))) {
+  const fieldDeniedCode = await validateAggregateDealFields(recordAccess, parsed.data, dealTypes.tokens)
+  if (fieldDeniedCode) {
     const { translate } = await resolveTranslations()
     return NextResponse.json(
-      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: ACCESS_FIELD_QUERY_DENIED_CODE },
+      { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: fieldDeniedCode },
       { status: 403 },
     )
   }
@@ -673,6 +703,14 @@ export async function GET(req: Request) {
     effectiveRawQuery = parsedEffective.rawQuery
     useListFilters = parsedEffective.useListFilters
     interceptorRewroteQuery = true
+    const rewrittenDeniedCode = await validateAggregateDealFields(recordAccess, effectiveQuery, effectiveDealTypeTokens)
+    if (rewrittenDeniedCode) {
+      const { translate } = await resolveTranslations()
+      return NextResponse.json(
+        { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: rewrittenDeniedCode },
+        { status: 403 },
+      )
+    }
   }
 
   const isPerStage = interceptorResolution.kind === 'perStage'
@@ -760,6 +798,14 @@ export async function GET(req: Request) {
         return { response: NextResponse.json(
           { error: translate(parsedStage.errorKey, parsedStage.errorFallback) },
           { status: parsedStage.status },
+        ) }
+      }
+      const stageFieldDeniedCode = await validateAggregateDealFields(recordAccess, parsedStage.query, parsedStage.dealTypeTokens)
+      if (stageFieldDeniedCode) {
+        const { translate } = await resolveTranslations()
+        return { response: NextResponse.json(
+          { error: translate('api.errors.fieldQueryDenied', 'You are not allowed to filter, sort or search by this field'), code: stageFieldDeniedCode },
+          { status: 403 },
         ) }
       }
       const stageWhere: string[] = []

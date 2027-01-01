@@ -39,7 +39,7 @@
     "portal": ["portal", "customer_accounts"],
     "workflows": ["workflows", "business_rules", "forms", "resources", "staff", "availability"],
     "ai": ["ai_assistant", "agent_orchestrator"],
-    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups", "maintenance", "tenant_boundaries", "database_usage", "data_exit", "encryption_keys", "branding_profiles", "privacy", "apm"]
+    "enterprise": ["sso", "security", "record_locks", "system_status_overlays", "backups", "maintenance", "tenant_boundaries", "database_usage", "data_exit", "encryption_keys", "branding_profiles", "privacy", "apm", "access_scopes", "access_scope_fixtures"]
   },
   "ignoredLabels": ["ci-monitoring"],
   "fullSuitePatterns": [
@@ -109,7 +109,7 @@
       ],
       "modules": {
         "@open-mercato/core": ["api_keys", "attachments", "audit_logs", "auth", "business_rules", "catalog", "communication_channels", "configs", "currencies", "customer_accounts", "customers", "data_sync", "devices", "directory", "entities", "eudr", "forms", "integrations", "messages", "notifications", "payment_gateways", "phone_calls", "progress", "query_index", "sales", "shipping_carriers", "staff", "translations", "warranty_claims", "wms", "wms_sales", "workflows"],
-        "@open-mercato/enterprise": ["agent_orchestrator", "backups", "data_exit", "record_locks", "security", "sso"]
+        "@open-mercato/enterprise": ["access_scope_fixtures", "access_scopes", "agent_orchestrator", "backups", "data_exit", "record_locks", "security", "sso"]
       },
       "paths": [
         ".github/actions/setup-yarn-deps/action.yml",

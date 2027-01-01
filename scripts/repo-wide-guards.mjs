@@ -476,6 +476,10 @@ export const REPO_WIDE_GUARDS = [
         path: 'src/modules/privacy/__tests__/tenant-purge-inventory.test.ts',
         scans: 'packages/shared/src/lib/db/tableInventory.generated.ts — every database table in the shared inventory must be explicitly classified for whole-tenant purge (#11961)',
       },
+      {
+        path: 'src/modules/access_scopes/__tests__/accessScopeCoverage.test.ts',
+        scans: 'every packages/* and apps/* module route, command, search and entity file — ensures routes, commands and indexed children of access-scope-bound entities are declared or exempted',
+      },
     ],
   },
   {

@@ -12,6 +12,7 @@ import { createTenantCacheRecordSealer } from '@open-mercato/shared/lib/cache/te
 import { resolveAuthFromRequestDetailed, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { resolveFeatureCheckContext } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { AccessFieldQueryDeniedError, ACCESS_FIELD_QUERY_DENIED_CODE } from '@open-mercato/shared/lib/access/errors'
 import { createApiDispatcher } from '../dispatcher'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => {
@@ -379,5 +380,36 @@ describe('API dispatcher cache tenant binding around checkAuthorization', () => 
     } finally {
       await cache.close?.()
     }
+  })
+})
+
+describe('API dispatcher field query denial', () => {
+  it('answers 403 when a route handler throws a field query denial', async () => {
+    resolveAuthMock.mockResolvedValue({ auth: null, status: 'missing' })
+    const dispatcher = createApiDispatcher({
+      bootstrap: jest.fn(),
+      apiRouteFacades: [
+        {
+          moduleId: 'customers',
+          kind: 'route-file',
+          path: '/customers/deals/timeline',
+          methods: ['GET'],
+          load: async () => ({
+            metadata: { GET: { requireAuth: false } },
+            GET: async () => { throw new AccessFieldQueryDeniedError('customers:customer_deal', ['expected_close_at']) },
+          }),
+        },
+      ],
+    })
+
+    const response = await dispatcher.GET(new NextRequest('http://localhost/api/customers/deals/timeline'), {
+      params: Promise.resolve({ slug: ['customers', 'deals', 'timeline'] }),
+    })
+
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({
+      error: 'You are not allowed to filter, sort or search by this field',
+      code: ACCESS_FIELD_QUERY_DENIED_CODE,
+    })
   })
 })

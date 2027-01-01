@@ -357,6 +357,10 @@ if (enterpriseModulesEnabled && enterpriseAgentsEnabled && parseBooleanWithDefau
   enabledModules.push({ id: 'elevenlabs', from: '@open-mercato/enterprise-elevenlabs' })
 }
 
+if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_ACCESS_SCOPES, false)) {
+  enabledModules.push({ id: 'access_scopes', from: '@open-mercato/enterprise' })
+}
+
 if (enterpriseModulesEnabled && parseBooleanWithDefault(process.env.OM_ENABLE_ENTERPRISE_MODULES_BACKUPS, false)) {
   enabledModules.push({ id: 'backups', from: '@open-mercato/enterprise' })
 }

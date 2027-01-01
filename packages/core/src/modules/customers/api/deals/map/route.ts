@@ -319,6 +319,7 @@ export async function GET(req: Request) {
     request: req,
   }
 
+  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const filters = await buildDealListFilters(query, ctx)
   const existingAllowlist = readFilterIdAllowlist(filters)
 
@@ -343,7 +344,7 @@ export async function GET(req: Request) {
       }],
     })
     const locatedMatchIds = await fetchLocatedContactIds(em, locationScope, nameMatchedEntityIds ?? [])
-    const visibleMatches = locatedMatchIds.length
+    const rawVisibleMatches = locatedMatchIds.length
       ? await findWithDecryption<CustomerEntity>(
         em,
         CustomerEntity,
@@ -352,6 +353,11 @@ export async function GET(req: Request) {
         decryptionScope,
       )
       : []
+    const visibleMatches = await recordAccess.filterRows(
+      E.customers.customer_entity,
+      rawVisibleMatches,
+      (contact) => contact.id,
+    )
     const companyMatchIds = visibleMatches.flatMap((contact) => (contact.kind === 'company' ? [contact.id] : []))
     const personMatchIds = visibleMatches.flatMap((contact) => (contact.kind === 'person' ? [contact.id] : []))
     if (companyMatchIds.length || personMatchIds.length) {
@@ -397,7 +403,6 @@ export async function GET(req: Request) {
   delete (filters as Record<string, unknown>).id
   applyEntityIdRestriction(filters, restrictedDealIds)
 
-  const recordAccess = resolveRouteRecordReadGuard(container, { request: req, auth })
   const sortColumn = query.sortField ? sortFieldMap[query.sortField] : 'id'
   const sortDir = query.sortDir === 'desc' ? SortDir.Desc : SortDir.Asc
   // Always append `id` as a stable tiebreaker — non-unique sort columns (title, value,

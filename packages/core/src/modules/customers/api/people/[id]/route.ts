@@ -45,6 +45,7 @@ import type { EntityId } from '@open-mercato/shared/modules/entities'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findWithDecryption, findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { parseBooleanFromUnknown, parseBooleanToken } from '@open-mercato/shared/lib/boolean'
+import { countReadableInteractions, countReadablePersonDeals } from '../../../lib/readableCounts'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { loadPersonCompanyLinks, summarizePersonCompanies } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
@@ -688,14 +689,21 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           )
         : Promise.resolve<CustomerInteraction[]>([]),
     ])
-    const canonicalInteractionRows = await recordAccess.filterRows(
-      E.customers.customer_interaction,
-      loadedInteractionRows,
-      (interaction) => interaction.id,
-    )
+    const [filteredComments, canonicalInteractionRows] = await Promise.all([
+      recordAccess.filterRows(
+        E.customers.customer_comment,
+        commentsResult,
+        (comment) => comment.id,
+      ),
+      recordAccess.filterRows(
+        E.customers.customer_interaction,
+        loadedInteractionRows,
+        (interaction) => interaction.id,
+      ),
+    ])
     addresses = addressesResult
     tagAssignments = tagAssignmentsResult
-    comments = commentsResult
+    comments = filteredComments
     profiler.mark('addresses_loaded', { count: addresses.length })
     profiler.mark('tags_loaded', { count: tagAssignments.length })
     profiler.mark('labels_loaded', { count: labelAssignments.length })
@@ -846,7 +854,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         E.customers.customer_deal,
         dealLinks
           .map((link) => (link.deal as CustomerDeal | string | null) ?? null)
-          .filter((deal): deal is CustomerDeal => !!deal && typeof deal !== 'string'),
+          .filter((deal): deal is CustomerDeal => !!deal && typeof deal !== 'string' && !deal.deletedAt),
         (deal) => deal.id,
       )
       profiler.mark('deals_loaded', { count: deals.length })
@@ -908,13 +916,25 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       dealsCount,
     ] = await Promise.all([
       view.activities && !includeComments
-        ? em.count(CustomerComment, {
-            entity: person.id,
-            organizationId: person.organizationId,
-            tenantId: person.tenantId,
-          })
+        ? (recordAccess.isActive
+            ? em.find(
+                CustomerComment,
+                {
+                  entity: person.id,
+                  organizationId: person.organizationId,
+                  tenantId: person.tenantId,
+                },
+                { fields: ['id'] },
+              ).then((rows) =>
+                recordAccess.filterIds(E.customers.customer_comment, rows.map((row) => row.id)).then((ids) => ids.length),
+              )
+            : em.count(CustomerComment, {
+                entity: person.id,
+                organizationId: person.organizationId,
+                tenantId: person.tenantId,
+              }))
         : comments.length,
-      view.activities ? em.count(CustomerInteraction, {
+      view.activities ? countReadableInteractions(em, recordAccess, {
         entity: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
@@ -922,7 +942,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         interactionType: { $ne: 'task' },
         ...emailVisibilityFilter,
       }) : 0,
-      view.interactions ? em.count(CustomerInteraction, {
+      view.interactions ? countReadableInteractions(em, recordAccess, {
         entity: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
@@ -933,7 +953,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
         entityId: person.id,
         organizationId: person.organizationId,
         tenantId: person.tenantId,
-      }, interactionFlags.unified) : 0,
+      }, interactionFlags.unified, (where) => countReadableInteractions(em, recordAccess, where)) : 0,
       view.activities && !includeAddresses
         ? em.count(CustomerAddress, {
             entity: person.id,
@@ -942,7 +962,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
           })
         : addresses.length,
       view.deals && !includeDeals
-        ? em.count(CustomerDealPersonLink, { person: person.id })
+        ? countReadablePersonDeals(em, recordAccess, person.id)
         : deals.length,
     ])
     const counts = {
@@ -1182,10 +1202,18 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     }
 
     payload.person = await recordAccess.projectRecord(E.customers.customer_entity, payload.person)
-    payload.profile = payload.profile
-      ? await recordAccess.projectRecord(E.customers.customer_person_profile, payload.profile)
-      : null
-    payload.deals = await recordAccess.projectRows(E.customers.customer_deal, payload.deals)
+    if (payload.profile) {
+      const { organizationId: _profileOrgId, ...projectedProfile } = await recordAccess.projectRecord(
+        E.customers.customer_person_profile,
+        { ...payload.profile, organizationId: profile?.organizationId ?? person.organizationId },
+      )
+      payload.profile = projectedProfile
+    }
+    const dealOrganizationById = new Map(deals.map((deal) => [deal.id, deal.organizationId]))
+    payload.deals = (await recordAccess.projectRows(
+      E.customers.customer_deal,
+      payload.deals.map((deal) => ({ ...deal, organizationId: dealOrganizationById.get(deal.id) ?? person.organizationId })),
+    )).map(({ organizationId: _dealOrgId, ...deal }) => deal)
     payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 
     if (personDetailCache && personDetailCacheKey) {

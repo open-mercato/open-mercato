@@ -15,6 +15,7 @@ import { lockUserRoleWriterAuthorizationState } from '@open-mercato/core/modules
 import { isSsoUserDeactivated } from '../lib/deactivation'
 import type { SsoAuthorizationService } from './ssoAuthorizationService'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import type { SsoRoleAssignmentSyncHook } from '../lib/role-assignment-sync-hook'
 
 const logger = createLogger('sso').child({ component: 'account-linking' })
 
@@ -35,6 +36,7 @@ export class AccountLinkingService {
   constructor(
     private em: EntityManager,
     private ssoAuthorizationService?: SsoAuthorizationService,
+    private roleAssignmentSyncHook?: SsoRoleAssignmentSyncHook,
   ) {}
 
   async resolveUser(
@@ -45,6 +47,10 @@ export class AccountLinkingService {
   ): Promise<{ user: User; identity: SsoIdentity }> {
     const authorization = this.requireAuthorizationService()
     const pendingEvents: PendingIdentityEvent[] = []
+    const afterCommitCallbacks: Array<() => void | Promise<void>> = []
+    const onCommit = (callback: () => void | Promise<void>) => {
+      afterCommitCallbacks.push(callback)
+    }
     const result = await this.em.transactional(async (em) => {
       const currentConfig = await findOneWithDecryption(
         em,
@@ -65,7 +71,7 @@ export class AccountLinkingService {
       }
       const existing = await this.findExistingLink(em, currentConfig, idpPayload.subject, resolvedTenantId)
       if (existing) {
-        return this.synchronizeExistingUser(em, existing, currentConfig, resolvedTenantId, idpPayload.groups)
+        return this.synchronizeExistingUser(em, existing, currentConfig, resolvedTenantId, idpPayload.groups, onCommit)
       }
 
       if (idpPayload.emailVerified !== true) {
@@ -81,7 +87,7 @@ export class AccountLinkingService {
         ? await this.linkByEmail(em, currentConfig, idpPayload, resolvedTenantId, pendingEvents)
         : null
       if (emailLinked) {
-        return this.synchronizeExistingUser(em, emailLinked, currentConfig, resolvedTenantId, idpPayload.groups)
+        return this.synchronizeExistingUser(em, emailLinked, currentConfig, resolvedTenantId, idpPayload.groups, onCommit)
       }
 
       await authorization.assertConfiguration(em, currentConfig)
@@ -90,11 +96,23 @@ export class AccountLinkingService {
         if (scimActive) {
           throw new Error('[internal] JIT provisioning is disabled because SCIM directory sync is active')
         }
-        return this.jitProvision(em, currentConfig, idpPayload, resolvedTenantId, pendingEvents)
+        return this.jitProvision(em, currentConfig, idpPayload, resolvedTenantId, pendingEvents, onCommit)
       }
 
       throw new Error('[internal] No matching user found and JIT provisioning is disabled')
     })
+    for (const callback of afterCommitCallbacks) {
+      try {
+        await callback()
+      } catch (callbackError) {
+        logger.error('SSO post-commit callback failed', { err: callbackError })
+        try {
+          getTelemetryRuntime()?.reportError(callbackError, { module: 'sso', code: 'sso.after_commit_failed' })
+        } catch (telemetryError) {
+          logger.warn('SSO telemetry reporting failed', { err: telemetryError })
+        }
+      }
+    }
     for (const identityEvent of pendingEvents) {
       const { eventId, ...payload } = identityEvent
       void emitSsoEvent(eventId, payload, organizationEventScope(identityEvent)).catch((eventError) => {
@@ -116,9 +134,10 @@ export class AccountLinkingService {
     config: SsoConfig,
     tenantId: string,
     idpGroups?: string[],
+    onCommit?: (callback: () => void | Promise<void>) => void,
   ): Promise<{ user: User; identity: SsoIdentity } | SsoRolesRevokedError> {
     try {
-      await this.assignRolesFromSso(em, existing.user, config, tenantId, idpGroups, existing.authorizedRoleIds)
+      await this.assignRolesFromSso(em, existing.user, config, tenantId, idpGroups, existing.authorizedRoleIds, onCommit)
       return { user: existing.user, identity: existing.identity }
     } catch (error) {
       if (isSsoRolesRevokedError(error)) return error
@@ -252,6 +271,7 @@ export class AccountLinkingService {
     idpPayload: SsoIdentityPayload,
     tenantId: string,
     pendingEvents: PendingIdentityEvent[],
+    onCommit?: (callback: () => void | Promise<void>) => void,
   ): Promise<{ user: User; identity: SsoIdentity }> {
     const user = em.create(User, {
       tenantId,
@@ -266,7 +286,7 @@ export class AccountLinkingService {
     await em.persist(user).flush()
 
     const authorization = await this.requireAuthorizationService().authorizeAccount(em, config, user)
-    await this.assignRolesFromSso(em, user, config, tenantId, idpPayload.groups, new Set(authorization.mappedRoleIds))
+    await this.assignRolesFromSso(em, user, config, tenantId, idpPayload.groups, new Set(authorization.mappedRoleIds), onCommit)
 
     const now = new Date()
     const identity = em.create(SsoIdentity, {
@@ -303,24 +323,43 @@ export class AccountLinkingService {
     tenantId: string,
     idpGroups: string[] | undefined,
     authorizedRoleIds: ReadonlySet<string>,
+    onCommit?: (callback: () => void | Promise<void>) => void,
   ): Promise<void> {
     const hasMappings = config.appRoleMappings && Object.keys(config.appRoleMappings).length > 0
     if (!hasMappings) return
+
+    const localCallbacks: Array<() => void | Promise<void>> = []
+    const isOuterTx = typeof em.isInTransaction === 'function' && em.isInTransaction()
+    const effectiveOnCommit = onCommit ?? (isOuterTx ? undefined : (callback: () => void | Promise<void>) => {
+      localCallbacks.push(callback)
+    })
 
     const synchronize = async (transactionalEm: EntityManager): Promise<boolean> => {
       const managedUser = typeof transactionalEm.getReference === 'function'
         ? transactionalEm.getReference(User, String(user.id))
         : user
-      await this.syncMappedRoles(transactionalEm, managedUser, config, tenantId, idpGroups, authorizedRoleIds)
+      await this.syncMappedRoles(transactionalEm, managedUser, config, tenantId, idpGroups, authorizedRoleIds, effectiveOnCommit)
       const remainingGrant = await transactionalEm.findOne(SsoRoleGrant, {
         userId: user.id,
         ssoConfigId: config.id,
       })
       return remainingGrant !== null
     }
-    const hasAnySsoRole = typeof em.isInTransaction === 'function' && em.isInTransaction()
+    const hasAnySsoRole = isOuterTx
       ? await synchronize(em)
       : await em.transactional(synchronize)
+    for (const callback of localCallbacks) {
+      try {
+        await callback()
+      } catch (callbackError) {
+        logger.error('SSO post-commit callback failed', { err: callbackError })
+        try {
+          getTelemetryRuntime()?.reportError(callbackError, { module: 'sso', code: 'sso.after_commit_failed' })
+        } catch (telemetryError) {
+          logger.warn('SSO telemetry reporting failed', { err: telemetryError })
+        }
+      }
+    }
     if (!hasAnySsoRole) {
       throw new SsoRolesRevokedError(
         String(user.id),
@@ -340,6 +379,7 @@ export class AccountLinkingService {
     tenantId: string,
     idpGroups: string[] | undefined,
     authorizedRoleIds: ReadonlySet<string>,
+    onCommit?: (callback: () => void | Promise<void>) => void,
   ): Promise<void> {
     const resolvedTenantId = tenantId || user.tenantId || ''
     if (!resolvedTenantId) return
@@ -413,6 +453,8 @@ export class AccountLinkingService {
       em.persist(grant)
     }
 
+    const removedRoleIds: string[] = []
+
     // Remove stale SSO-sourced roles
     for (const grant of toRemove) {
       const userRole = await em.findOne(UserRole, {
@@ -421,6 +463,7 @@ export class AccountLinkingService {
         deletedAt: null,
       } as FilterQuery<UserRole>)
       if (userRole) {
+        removedRoleIds.push(grant.roleId)
         em.remove(userRole)
       }
       em.remove(grant)
@@ -428,11 +471,22 @@ export class AccountLinkingService {
 
     // Clean up orphaned soft-deleted UserRole rows (ghost rows from previous soft-delete logic)
     for (const userRole of softDeletedUserRoles) {
+      removedRoleIds.push(String(userRole.role?.id ?? userRole.role))
       em.remove(userRole)
     }
 
     if (toAdd.length > 0 || toRemove.length > 0 || softDeletedUserRoles.length > 0) {
       await em.flush()
+    }
+
+    if (removedRoleIds.length > 0 && this.roleAssignmentSyncHook) {
+      await this.roleAssignmentSyncHook.syncSsoGrants({
+        em,
+        tenantId: resolvedTenantId,
+        userId: String(user.id),
+        removedRoleIds,
+        ...(onCommit ? { onCommit } : {}),
+      })
     }
   }
 

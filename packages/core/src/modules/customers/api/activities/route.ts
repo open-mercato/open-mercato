@@ -15,7 +15,8 @@ import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import { findAndCountWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
-import { CustomerActivity, CustomerDeal, CustomerInteraction } from '../../data/entities'
+import { CustomerActivity, CustomerInteraction } from '../../data/entities'
+import { loadDealTitles, projectReadableDealTitles } from '../../lib/dealTitles'
 import { interactionUserKey, loadInteractionAuthors } from '../../lib/interactionUsers'
 import {
   activityCreateSchema,
@@ -41,7 +42,7 @@ import { buildEmailVisibilityMikroFilter } from '../../lib/visibilityFilter'
 import { buildInteractionOccurredAtOrderBy } from '../../lib/interactionOrderBy'
 import { listGrantsForViewer, listSharedChannelIds } from '../../lib/conversationShares'
 import { createLogger } from '@open-mercato/shared/lib/logger'
-import { resolveRouteRecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
+import { resolveRouteRecordReadGuard, type RecordReadGuard, type RecordReadOrmScope } from '@open-mercato/shared/lib/access/route'
 import { applyRecordReadOrmScope, filterRowsByCustomerParents, filterRowsForRecordReadOrmScope } from '../../lib/recordAccess'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 
@@ -258,58 +259,58 @@ export async function decorateActivityItems(
   em: EntityManager,
   items: ActivityItem[],
   decryptionScope?: { tenantId: string; organizationId: string },
-  authorScopesById?: ReadonlyMap<string, { tenantId: string; organizationId: string }>,
+  recordScopesById?: ReadonlyMap<string, { tenantId: string; organizationId: string }>,
 ): Promise<ActivityItem[]> {
   if (items.length === 0) return items
 
-  const resolveAuthorScope = (itemId: string) => authorScopesById
-    ? authorScopesById.get(itemId) ?? {}
+  const resolveRecordScope = (itemId: string): { tenantId?: string; organizationId?: string } => recordScopesById
+    ? recordScopesById.get(itemId) ?? {}
     : decryptionScope ?? {}
-  const dealIds = Array.from(
-    new Set(
-      items
-        .map((item) => (typeof item.dealId === 'string' ? item.dealId : null))
-        .filter((value): value is string => !!value),
-    ),
-  )
-
-  if (dealIds.length > 0 && (!decryptionScope?.tenantId || !decryptionScope?.organizationId)) {
-    const { translate } = await resolveTranslations()
-    throw new CrudHttpError(400, {
-      error: translate('customers.errors.tenant_required', 'Tenant context is required'),
-    })
-  }
-
-  const [userMap, deals] = await Promise.all([
+  const dealReference = (item: ActivityItem, dealId: string) => ({
+    dealId,
+    organizationId: resolveRecordScope(item.id).organizationId ?? null,
+  })
+  const dealReferences = items.flatMap((item) => (item.dealId ? [dealReference(item, item.dealId)] : []))
+  const [userMap, dealTitle] = await Promise.all([
     loadInteractionAuthors(em, items.map((item) => ({
-      ...resolveAuthorScope(item.id),
+      ...resolveRecordScope(item.id),
       authorUserId: item.authorUserId,
     }))),
-    dealIds.length > 0 && decryptionScope
-      ? findWithDecryption(
-          em,
-          CustomerDeal,
-          { id: { $in: dealIds }, tenantId: decryptionScope.tenantId, organizationId: decryptionScope.organizationId },
-          undefined,
-          decryptionScope,
-        )
-      : Promise.resolve([]),
+    loadDealTitles(
+      em,
+      {
+        tenantId: decryptionScope ? decryptionScope.tenantId : resolveRecordScope(items[0].id).tenantId,
+        organizationId: decryptionScope?.organizationId,
+      },
+      dealReferences,
+    ),
   ])
-
-  const dealMap = new Map(deals.map((deal) => [deal.id, deal.title]))
 
   return items.map((item) => {
     const author = item.authorUserId
-      ? userMap.get(interactionUserKey(resolveAuthorScope(item.id), item.authorUserId))
+      ? userMap.get(interactionUserKey(resolveRecordScope(item.id), item.authorUserId))
       : null
     return {
       ...item,
       activityTypeLabel: item.activityType,
       authorName: author?.name ?? null,
       authorEmail: author?.email ?? null,
-      dealTitle: item.dealId ? dealMap.get(item.dealId) ?? null : null,
+      dealTitle: item.dealId ? dealTitle(dealReference(item, item.dealId)) : null,
     }
   })
+}
+
+async function projectDealTitles(
+  em: EntityManager,
+  recordAccess: RecordReadGuard,
+  tenantId: string,
+  items: ActivityItem[],
+): Promise<ActivityItem[]> {
+  if (!recordAccess.isActive || !recordAccess.access.fieldHook) return items
+  const titles = new Map(items.flatMap((item) => (item.dealId && item.dealTitle ? [[item.dealId, item.dealTitle] as const] : [])))
+  if (titles.size === 0) return items
+  const readableTitles = await projectReadableDealTitles(em, recordAccess, tenantId, titles)
+  return items.map((item) => (item.dealId ? { ...item, dealTitle: readableTitles.get(item.dealId) ?? null } : item))
 }
 
 function mapLegacyActivity(activity: CustomerActivity): ActivityItem {
@@ -616,7 +617,7 @@ export async function GET(request: Request): Promise<Response> {
 
     return withAdapterHeaders(
       NextResponse.json({
-        items: readableItems,
+        items: await projectDealTitles(em, recordAccess, auth.tenantId, readableItems),
         total,
         page: query.page,
         pageSize: query.pageSize,

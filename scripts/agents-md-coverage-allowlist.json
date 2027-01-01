@@ -87,6 +87,7 @@
     "packages/enterprise-rate-limit-google-memorystore": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/enterprise-rate-limit-kit": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
     "packages/enterprise-rate-limit-vercel-upstash": "Pre-existing gap on main when this check was brought up to date (#5866); write the package sheet the next time this package is worked on.",
+    "packages/enterprise/src/modules/access_scope_fixtures": "Test-only fixture module gated behind OM_ENABLE_TEST_ACCESS_SCOPES_FIXTURE; documented in packages/enterprise/src/modules/access_scopes/AGENTS.md.",
     "packages/enterprise/src/modules/backups": "Pre-existing gap on main when this check was brought up to date (#5866); write the sheet the next time this module is worked on.",
     "packages/enterprise/src/modules/branding_profiles": "Pre-existing gap on main when this check was brought up to date (#5866); write the sheet the next time this module is worked on.",
     "packages/enterprise/src/modules/data_exit": "Pre-existing gap on main when this check was brought up to date (#5866); write the sheet the next time this module is worked on.",

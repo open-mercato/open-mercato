@@ -1,5 +1,6 @@
 /** @jest-environment node */
 
+import { Kysely, PostgresAdapter, PostgresIntrospector, PostgresQueryCompiler, type CompiledQuery, type DatabaseConnection, type Driver, type QueryResult } from 'kysely'
 import { createRecordAccessFixture, type RecordAccessFixture } from '@open-mercato/shared/lib/access/__fixtures__/recordAccessFixture'
 
 const mockGetAuthFromRequest = jest.fn()
@@ -15,6 +16,9 @@ const mockEm = {
   findOne: jest.fn(),
   find: jest.fn(),
   count: jest.fn(),
+  createQueryBuilder: jest.fn(() => ({ select: () => ({ where: () => ({}) }) })),
+  getKysely: jest.fn(),
+  getMetadata: jest.fn(),
 }
 
 const mockContainer = {
@@ -23,6 +27,12 @@ const mockContainer = {
     if (token === 'accessScopeQueryHook') return mockFixture?.queryHook ?? null
     if (token === 'accessScopeFieldHook') return mockFixture?.fieldHook ?? null
     if (token === 'queryEngine') return { query: jest.fn(async () => ({ items: [] })) }
+    if (token === 'rbacService') {
+      return {
+        getGrantedFeatures: jest.fn(async () => ['customers.companies.view', 'customers.activities.view', 'customers.interactions.view', 'customers.deals.view']),
+        userHasAllFeatures: jest.fn(async () => false),
+      }
+    }
     return null
   }),
 }
@@ -98,10 +108,38 @@ function buildCompany(id: string) {
   }
 }
 
-async function callDetail(id: string) {
+function createIdDatabase(allowedIds: string[]) {
+  const connection: DatabaseConnection = {
+    async executeQuery<R>(_compiled: CompiledQuery): Promise<QueryResult<R>> {
+      return { rows: allowedIds.map((id) => ({ id })) as R[] }
+    },
+    async *streamQuery() {
+      throw new Error('not supported')
+    },
+  }
+  const driver: Driver = {
+    async init() {},
+    async acquireConnection() { return connection },
+    async beginTransaction() {},
+    async commitTransaction() {},
+    async rollbackTransaction() {},
+    async releaseConnection() {},
+    async destroy() {},
+  }
+  return new Kysely<Record<string, Record<string, unknown>>>({
+    dialect: {
+      createAdapter: () => new PostgresAdapter(),
+      createDriver: () => driver,
+      createIntrospector: (instance) => new PostgresIntrospector(instance),
+      createQueryCompiler: () => new PostgresQueryCompiler(),
+    },
+  })
+}
+
+async function callDetail(id: string, query = '') {
   const { GET } = await import('../route')
   const response = await GET(
-    new Request(`http://localhost/api/customers/companies/${id}`),
+    new Request(`http://localhost/api/customers/companies/${id}${query}`),
     { params: { id } },
   )
   const body = await response.json()
@@ -139,5 +177,84 @@ describe('GET /api/customers/companies/[id] — record access', () => {
     expect(denied.body).toEqual(missing.body)
     expect(mockFixture.decideCalls[0]?.subject).toMatchObject({ kind: 'principal', userId: 'user-1', tenantId: 'tenant-1' })
     expect(mockFindWithDecryption).not.toHaveBeenCalled()
+  })
+
+  it('filters comments and comment counts through customer_comment record access', async () => {
+    const allowedCommentId = '40000000-0000-4000-8000-000000000001'
+    const deniedCommentId = '40000000-0000-4000-8000-000000000002'
+    const createdAt = new Date('2026-04-10T08:00:00.000Z')
+    const commentRows = [
+      { id: allowedCommentId, body: 'Own deal note', authorUserId: 'user-1', deal: 'deal-own', createdAt },
+      { id: deniedCommentId, body: 'Colleague deal note', authorUserId: 'user-2', deal: 'deal-other', createdAt },
+    ]
+    mockEm.getMetadata.mockReturnValue({
+      find: (name: string) => (name === 'CustomerComment' ? { tableName: 'customer_comments' } : undefined),
+      getAll: () => new Map([['CustomerComment', { tableName: 'customer_comments' }]]),
+    })
+    mockEm.getKysely.mockReturnValue(createIdDatabase([allowedCommentId]))
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => {
+      if (entity?.name === 'CustomerComment') return commentRows
+      return []
+    })
+    mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+      if (entity?.name === 'CustomerComment') return commentRows.map((row) => ({ id: row.id }))
+      return []
+    })
+    mockFixture = createRecordAccessFixture({
+      decisions: {
+        'customers:customer_entity': { kind: 'unrestricted' },
+        'customers:customer_comment': { kind: 'terms', terms: [{ op: 'eq', column: 'id', value: allowedCommentId }], fingerprint: 'own-comments' },
+      },
+    })
+
+    const withComments = await callDetail(EXISTING_ID, '?include=comments')
+    expect(withComments.status).toBe(200)
+    expect(withComments.body.comments).toEqual([
+      expect.objectContaining({ id: allowedCommentId, body: 'Own deal note', dealId: 'deal-own' }),
+    ])
+    expect(withComments.body.counts.comments).toBe(1)
+
+    const countsOnly = await callDetail(EXISTING_ID)
+    expect(countsOnly.status).toBe(200)
+    expect(countsOnly.body.counts.comments).toBe(1)
+  })
+
+  it('counts only the interactions and deals the caller may read', async () => {
+    const [ownId, hiddenId] = ['50000000-0000-4000-8000-000000000001', '50000000-0000-4000-8000-000000000002']
+    const occurredAt = new Date('2020-01-01T00:00:00.000Z')
+    const tables = new Map([
+      ['CustomerInteraction', { tableName: 'customer_interactions' }],
+      ['CustomerDeal', { tableName: 'customer_deals' }],
+    ])
+    mockEm.getMetadata.mockReturnValue({
+      find: (name: unknown) => (typeof name === 'string' ? tables.get(name) : undefined),
+      getAll: () => tables,
+    })
+    mockEm.count.mockResolvedValue(2)
+    mockEm.find.mockImplementation(async (entity: { name?: string }) => {
+      if (entity?.name === 'CustomerInteraction') return [{ id: ownId }, { id: hiddenId }]
+      if (entity?.name === 'CustomerDealPersonLink') return [{ deal: { id: ownId } }, { deal: { id: hiddenId } }]
+      return []
+    })
+    mockFindWithDecryption.mockImplementation(async (_em: unknown, entity: { name?: string }) => (
+      entity?.name === 'CustomerInteraction'
+        ? [{ id: hiddenId, interactionType: 'call', status: 'done', occurredAt, createdAt: occurredAt, deletedAt: null }]
+        : []
+    ))
+    const onlyOwn = { kind: 'terms' as const, terms: [{ op: 'eq' as const, column: 'id', value: ownId }], fingerprint: 'own' }
+    mockFixture = createRecordAccessFixture({
+      decisions: {
+        'customers:customer_entity': { kind: 'unrestricted' },
+        'customers:customer_interaction': onlyOwn,
+        'customers:customer_deal': onlyOwn,
+      },
+    })
+    mockEm.getKysely.mockReturnValue(createIdDatabase([ownId]))
+
+    const result = await callDetail(EXISTING_ID)
+    expect(result.status).toBe(200)
+    expect(result.body.counts.interactions).toBe(1)
+    expect(result.body.counts.activities).toBe(1)
+    expect(result.body.kpis.clientTenureYears).toBeNull()
   })
 })

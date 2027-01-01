@@ -1,6 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { sql, type Kysely, type RawBuilder, type SqlBool } from 'kysely'
-import { raw, type FindOptions } from '@mikro-orm/core'
+import { raw, type FilterQuery, type FindOptions } from '@mikro-orm/core'
 import type { QueryEngine } from '@open-mercato/shared/lib/query/types'
 import type { EntityId } from '@open-mercato/shared/modules/entities'
 import { isValidEntityIdShape } from '@open-mercato/shared/lib/query/engine'
@@ -37,6 +37,7 @@ export async function countCustomerTodos(
   em: EntityManager,
   scope: { entityId: string; tenantId: string; organizationId: string },
   unified: boolean,
+  countInteractions: (where: FilterQuery<CustomerInteraction>) => Promise<number> = (where) => em.count(CustomerInteraction, where),
 ): Promise<number> {
   const entityScope = {
     entity: scope.entityId,
@@ -44,7 +45,7 @@ export async function countCustomerTodos(
     organizationId: scope.organizationId,
   }
   if (unified) {
-    return em.count(CustomerInteraction, { ...entityScope, interactionType: 'task', deletedAt: null })
+    return countInteractions({ ...entityScope, interactionType: 'task', deletedAt: null })
   }
 
   const adapterScope = {
@@ -55,7 +56,7 @@ export async function countCustomerTodos(
   const adapterIds = em.createQueryBuilder(CustomerInteraction).select('id').where(adapterScope)
   const [legacyCount, adapterCount] = await Promise.all([
     em.count(CustomerTodoLink, { ...entityScope, todoId: { $nin: adapterIds } }),
-    em.count(CustomerInteraction, { ...adapterScope, deletedAt: null }),
+    countInteractions({ ...adapterScope, deletedAt: null }),
   ])
   return legacyCount + adapterCount
 }

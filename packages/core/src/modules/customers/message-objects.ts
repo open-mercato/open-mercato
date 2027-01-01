@@ -2,6 +2,7 @@ import type { MessageObjectTypeDefinition } from '@open-mercato/shared/modules/m
 import clientMessageObjectTypes from './message-objects.client'
 
 type PreviewLoader = NonNullable<MessageObjectTypeDefinition['loadPreview']>
+type AuthorizedPreviewLoader = NonNullable<MessageObjectTypeDefinition['loadAuthorizedPreview']>
 
 const previewLoaders: Record<string, PreviewLoader | undefined> = {
   person: async (entityId, ctx) => {
@@ -18,15 +19,28 @@ const previewLoaders: Record<string, PreviewLoader | undefined> = {
   },
 }
 
+const authorizedPreviewLoaders: Record<string, AuthorizedPreviewLoader | undefined> = {
+  deal: async (entityId, ctx) => {
+    const { loadAuthorizedCustomerDealPreview } = await import('./lib/messageObjectPreviews')
+    return loadAuthorizedCustomerDealPreview(entityId, ctx)
+  },
+}
+
 export const messageObjectTypes: MessageObjectTypeDefinition[] = clientMessageObjectTypes.map((type) => {
   const loadServerPreview = previewLoaders[type.entityType]
-  if (!loadServerPreview) return type
+  const loadAuthorizedPreview = authorizedPreviewLoaders[type.entityType]
+  if (!loadServerPreview && !loadAuthorizedPreview) return type
   return {
     ...type,
-    loadPreview: (entityId, ctx) => {
-      if (typeof window !== 'undefined' && type.loadPreview) return type.loadPreview(entityId, ctx)
-      return loadServerPreview(entityId, ctx)
-    },
+    ...(loadServerPreview
+      ? {
+        loadPreview: (entityId, ctx) => {
+          if (typeof window !== 'undefined' && type.loadPreview) return type.loadPreview(entityId, ctx)
+          return loadServerPreview(entityId, ctx)
+        },
+      }
+      : {}),
+    ...(loadAuthorizedPreview ? { loadAuthorizedPreview } : {}),
   }
 })
 

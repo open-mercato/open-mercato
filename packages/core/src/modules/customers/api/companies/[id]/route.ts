@@ -63,6 +63,7 @@ import {
 } from '../../../lib/personCompanies'
 import { normalizeCustomerDetailCustomFields } from '../../detailCustomFields'
 import { companyRefSchema, serializeCompanyRef } from '../payload'
+import { countReadableInteractions } from '../../../lib/readableCounts'
 import { denyCustomerDetailReadAsNotFound } from '../../../lib/detailReadAccess'
 import { resolveOptionalBaseCurrencyCode } from '../../../lib/optionalBaseCurrency'
 import { normalizeCreatorDisplayName } from '../../../lib/creatorName'
@@ -592,7 +593,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   // These reads only depend on the resolved company + scope + email visibility
   // filter, so dispatch them together to avoid a server-side request waterfall
   // before the detail surface can render (issue #3203).
-  const [profile, addresses, tagAssignments, labelAssignments, comments, loadedInteractionRows, relationshipTypes] = await Promise.all([
+  const [profile, addresses, tagAssignments, labelAssignments, loadedComments, loadedInteractionRows, relationshipTypes] = await Promise.all([
     company.companyProfile
       ? findOneWithDecryption(
           em,
@@ -692,11 +693,18 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       organizationId: company.organizationId,
     }),
   ])
-  const canonicalInteractionRows = await recordAccess.filterRows(
-    E.customers.customer_interaction,
-    loadedInteractionRows,
-    (interaction) => interaction.id,
-  )
+  const [comments, canonicalInteractionRows] = await Promise.all([
+    recordAccess.filterRows(
+      E.customers.customer_comment,
+      loadedComments,
+      (comment) => comment.id,
+    ),
+    recordAccess.filterRows(
+      E.customers.customer_interaction,
+      loadedInteractionRows,
+      (interaction) => interaction.id,
+    ),
+  ])
   const canonicalActiveInteractions = canonicalInteractionRows.filter((interaction) => !interaction.deletedAt)
   const canonicalInteractions = shouldLoadCanonicalInteractions
     ? await hydrateCanonicalInteractions({
@@ -937,7 +945,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
     peopleCount,
     kpiInteractionRows,
   ] = await Promise.all([
-    view.activities ? em.count(CustomerInteraction, {
+    view.activities ? countReadableInteractions(em, recordAccess, {
       entity: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
@@ -945,7 +953,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       interactionType: { $ne: 'task' },
       ...emailVisibilityFilter,
     }) : 0,
-    view.interactions ? em.count(CustomerInteraction, {
+    view.interactions ? countReadableInteractions(em, recordAccess, {
       entity: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
@@ -956,13 +964,25 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       entityId: company.id,
       organizationId: company.organizationId,
       tenantId: company.tenantId,
-    }, interactionFlags.unified) : 0,
+    }, interactionFlags.unified, (where) => countReadableInteractions(em, recordAccess, where)) : 0,
     view.activities && !includeComments
-      ? em.count(CustomerComment, {
-          entity: company.id,
-          organizationId: company.organizationId,
-          tenantId: company.tenantId,
-        })
+      ? (recordAccess.isActive
+          ? em.find(
+              CustomerComment,
+              {
+                entity: company.id,
+                organizationId: company.organizationId,
+                tenantId: company.tenantId,
+              },
+              { fields: ['id'] },
+            ).then((rows) =>
+              recordAccess.filterIds(E.customers.customer_comment, rows.map((row) => row.id)).then((ids) => ids.length),
+            )
+          : em.count(CustomerComment, {
+              entity: company.id,
+              organizationId: company.organizationId,
+              tenantId: company.tenantId,
+            }))
       : comments.length,
     view.activities && !includeAddresses
       ? em.count(CustomerAddress, {
@@ -988,7 +1008,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
             orderBy: { createdAt: 'DESC' },
           },
           companyScope,
-        )
+        ).then((rows) => recordAccess.filterRows(E.customers.customer_interaction, rows, (row) => row.id))
       : canonicalActiveInteractions,
   ])
   const activityTrend = computeActivityTrend(
@@ -998,8 +1018,9 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       .filter((value) => value.length > 0),
   )
   const { vocabulary } = await resolveDealStatusVocabulary(container, company.tenantId)
-  const visibleDeals = await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
+  const visibleDeals = (await recordAccess.projectRows(E.customers.customer_deal, deals.map((deal) => ({
     id: deal.id,
+    organizationId: deal.organizationId,
     status: deal.status,
     closureOutcome: deal.closureOutcome ?? null,
     valueAmount: deal.valueAmount,
@@ -1017,7 +1038,7 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
       createdAt: deal.createdAt.toISOString(),
       updatedAt: deal.updatedAt.toISOString(),
     } : {}),
-  })))
+  })))).map(({ organizationId: _organizationId, ...deal }) => deal)
   const earliestInteractionTime = kpiInteractionRows.reduce<number | null>((earliest, interaction) => {
     const candidate = interaction.occurredAt ?? interaction.scheduledAt ?? interaction.createdAt
     const time = candidate instanceof Date ? candidate.getTime() : new Date(candidate).getTime()
@@ -1254,9 +1275,13 @@ export async function GET(_req: Request, ctx: { params?: { id?: string } }) {
   }
 
   payload.company = await recordAccess.projectRecord(E.customers.customer_entity, payload.company)
-  payload.profile = payload.profile
-    ? await recordAccess.projectRecord(E.customers.customer_company_profile, payload.profile)
-    : null
+  if (payload.profile) {
+    const { organizationId: _profileOrgId, ...projectedProfile } = await recordAccess.projectRecord(
+      E.customers.customer_company_profile,
+      { ...payload.profile, organizationId: profile?.organizationId ?? company.organizationId },
+    )
+    payload.profile = projectedProfile
+  }
   payload.people = await recordAccess.projectRows(E.customers.customer_entity, payload.people)
   payload.interactions = await recordAccess.projectRows(E.customers.customer_interaction, payload.interactions)
 

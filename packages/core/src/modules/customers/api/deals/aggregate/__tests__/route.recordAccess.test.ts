@@ -108,7 +108,53 @@ describe('customers deals aggregate route — record access', () => {
     expect(response.status).toBe(403)
     expect(body.code).toBe('ACCESS_FIELD_QUERY_DENIED')
     expect(executeMock).not.toHaveBeenCalled()
-    expect(mockFixture.validateCalls[0]?.use.aggregate).toEqual(['value_amount'])
+    expect(mockFixture.validateCalls[0]?.use.aggregate).toEqual(['value_amount', 'status'])
+  })
+
+  it('validates status, pipeline_id, deal_type, owner_user_id, expected_close_at, and legacy search fields', async () => {
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_deal': { status: 'masked' } },
+    })
+
+    const response = await GET(new Request('http://localhost/api/customers/deals/aggregate'))
+    expect(response.status).toBe(403)
+    expect(executeMock).not.toHaveBeenCalled()
+
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_deal': { owner_user_id: 'hidden' } },
+    })
+    mockContainer = createContainer()
+    const ownerResponse = await GET(
+      new Request(`http://localhost/api/customers/deals/aggregate?ownerUserId=${userId}`),
+    )
+    expect(ownerResponse.status).toBe(403)
+    expect(mockFixture.validateCalls.at(-1)?.use.filter).toContain('owner_user_id')
+
+    mockFixture = createRecordAccessFixture({
+      fieldLevels: { 'customers:customer_deal': { source: 'hidden' } },
+    })
+    mockContainer = createContainer()
+    const searchResponse = await GET(
+      new Request('http://localhost/api/customers/deals/aggregate?search=acme'),
+    )
+    expect(searchResponse.status).toBe(403)
+    expect(mockFixture.validateCalls.at(-1)?.use.search).toEqual(
+      expect.arrayContaining(['title', 'description', 'status', 'pipeline_stage', 'source', 'cf:competitive_risk']),
+    )
+  })
+
+  it.each([
+    ['needsAttention', ['status', 'expected_close_at', 'created_at']],
+    ['isStuck', ['created_at']],
+  ])('validates the fields behind the %s filter', async (param, fields) => {
+    for (const field of fields) {
+      mockFixture = createRecordAccessFixture({ fieldLevels: { 'customers:customer_deal': { [field]: 'hidden' } } })
+      mockContainer = createContainer()
+      const response = await GET(new Request(`http://localhost/api/customers/deals/aggregate?${param}=true`))
+      expect(response.status).toBe(403)
+      expect(mockFixture.validateCalls.at(-1)?.use.filter).toEqual(expect.arrayContaining(fields))
+    }
+    expect(executeMock).not.toHaveBeenCalled()
   })
 
   it('aggregates normally when the field hook allows value_amount', async () => {

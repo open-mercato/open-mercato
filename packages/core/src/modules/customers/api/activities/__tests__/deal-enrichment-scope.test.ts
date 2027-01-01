@@ -116,6 +116,35 @@ describe('activities decorateActivityItems deal scope (#2117)', () => {
     expect(result[0].dealTitle).toBe('Acme expansion')
   })
 
+  it('reads each deal in the company of its activity when no company is selected', async () => {
+    const otherDeal = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    mockFindWithDecryption.mockResolvedValue([
+      { id: DEAL_ID, organizationId: 'org-1', title: 'Acme expansion' },
+      { id: otherDeal, organizationId: 'org-2', title: 'Other company deal' },
+    ])
+    const em = { find: jest.fn() }
+
+    const result = await decorateActivityItems(
+      em as never,
+      [makeItem(), makeItem({ id: 'activity-2', dealId: otherDeal }), makeItem({ id: 'activity-3', dealId: otherDeal })],
+      undefined,
+      new Map([
+        ['activity-1', { tenantId: 'tenant-1', organizationId: 'org-1' }],
+        ['activity-2', { tenantId: 'tenant-1', organizationId: 'org-2' }],
+        ['activity-3', { tenantId: 'tenant-1', organizationId: 'org-1' }],
+      ]),
+    )
+
+    expect(mockFindWithDecryption).toHaveBeenCalledWith(
+      em,
+      CustomerDeal,
+      { id: { $in: [DEAL_ID, otherDeal] }, tenantId: 'tenant-1', organizationId: { $in: ['org-1', 'org-2'] } },
+      undefined,
+      { tenantId: 'tenant-1', organizationId: null },
+    )
+    expect(result.map((item) => item.dealTitle)).toEqual(['Acme expansion', 'Other company deal', null])
+  })
+
   it('does not require scope when no item references a deal', async () => {
     const em = { find: jest.fn().mockResolvedValue([]) }
 
