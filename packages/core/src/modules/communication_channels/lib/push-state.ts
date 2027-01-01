@@ -1,3 +1,5 @@
+import { isCredentialCleanupLeaseKey } from './credential-revocation-fence'
+
 /**
  * Channel-state keys owned by the push-delivery lifecycle (Spec C), written by the
  * push register/renew commands rather than the sync cursor. They must survive a
@@ -19,8 +21,6 @@ export function isPushStateKey(
   if (extraPushStateKeys && extraPushStateKeys.includes(key)) return true
   return false
 }
-
-import { isCredentialCleanupLeaseKey } from './credential-revocation-fence'
 
 /**
  * Replace the channel sync-cursor state with the adapter's freshly decoded cursor

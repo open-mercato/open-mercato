@@ -181,7 +181,7 @@ export const openApi = {
         { status: 401, description: 'Unauthorized' },
         { status: 403, description: 'Organization access denied or provider is tenant-scoped' },
         { status: 404, description: 'Unknown provider' },
-        { status: 409, description: 'Mailbox already connected via another provider' },
+        { status: 409, description: 'Mailbox already connected via another provider or credential revocation is in progress' },
         { status: 422, description: 'Invalid body or credential validation failed' },
       ],
     },

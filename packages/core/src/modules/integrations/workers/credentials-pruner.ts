@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type {
   PruneInBatchesResult,
   RetentionContinuationQueue,
@@ -48,14 +49,6 @@ const lazyContinuationQueue: RetentionContinuationQueue<IntegrationCredentialsPr
     getIntegrationCredentialsPrunerContinuationQueue().enqueue(payload, enqueueOptions),
 }
 
-function tryResolveOptional<T>(ctx: HandlerContext, key: string): T | null {
-  try {
-    return (ctx.resolve<T | undefined>(key, { allowUnregistered: true }) ?? null) as T | null
-  } catch {
-    return null
-  }
-}
-
 export async function handleIntegrationCredentialsPrunerJob(
   job: QueuedJob<IntegrationCredentialsPrunerPayload>,
   ctx: HandlerContext,
@@ -63,6 +56,7 @@ export async function handleIntegrationCredentialsPrunerJob(
 ): Promise<PruneInBatchesResult> {
   integrationLogPrunerSystemPayloadSchema.parse(job.payload ?? {})
   const rawEm = ctx.resolve<EntityManager>('em')
+  // Fork a job-scoped EM so multi-batch retention runs keep an isolated identity map.
   const em = typeof rawEm.fork === 'function' ? rawEm.fork() : rawEm
 
   const continuationQueue = options?.continuationQueue !== undefined
@@ -70,10 +64,10 @@ export async function handleIntegrationCredentialsPrunerJob(
     : lazyContinuationQueue
   const credentialsService = options?.credentialsService !== undefined
     ? options.credentialsService
-    : tryResolveOptional<CredentialsService>(ctx, 'integrationCredentialsService')
+    : (tryResolve<CredentialsService>(ctx, 'integrationCredentialsService') ?? null)
   const purgeOrphanedChannelCredentials = options?.purgeOrphanedChannelCredentials !== undefined
     ? options.purgeOrphanedChannelCredentials
-    : tryResolveOptional<OrphanedChannelCredentialsPurger>(ctx, 'communicationChannelsPurgeOrphanedCredentials')
+    : (tryResolve<OrphanedChannelCredentialsPurger>(ctx, 'communicationChannelsPurgeOrphanedCredentials') ?? null)
 
   return pruneOrphanedIntegrationCredentials({
     em,

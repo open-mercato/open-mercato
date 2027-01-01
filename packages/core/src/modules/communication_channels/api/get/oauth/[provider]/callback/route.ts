@@ -3,6 +3,7 @@ import { hasEnabledModulesRegistry, isModuleEnabled } from '@open-mercato/shared
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { getAppBaseUrl, toAbsoluteUrl } from '@open-mercato/shared/lib/url'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import {
   ChannelSubjectMismatchError,
@@ -324,14 +325,11 @@ export async function GET(req: Request, context: RouteContext): Promise<Response
   // Resolve the EM up front for optional OAuth reconnect fencing (serialized
   // against concurrent disconnect/delete credential revocation so an in-flight
   // provider revoke never kills a newly exchanged OAuth grant).
-  const emForFence = (() => {
-    try {
-      const raw = container.resolve('em') as EntityManager | null | undefined
-      return raw && typeof raw.fork === 'function' ? raw.fork() : (raw ?? null)
-    } catch {
-      return null
-    }
-  })()
+  const rawEmForFence = tryResolve<EntityManager>(container, 'em')
+  // Fork per-request EM so fence transactions stay isolated from any shared request identity map.
+  const emForFence = rawEmForFence && typeof rawEmForFence.fork === 'function'
+    ? rawEmForFence.fork()
+    : (rawEmForFence ?? null)
 
   let channel
   let persistedRef: string | null = null

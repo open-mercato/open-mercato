@@ -1,6 +1,7 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
 import { withAdvisoryXactLock } from '@open-mercato/shared/lib/db/advisoryLock'
+import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { extractAffectedRowCount, type RetentionMutationResult } from '@open-mercato/shared/lib/retention/prune'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -43,6 +44,11 @@ const MAX_UNDO_WINDOW_MINUTES = 7 * 24 * 60 // 7 days
 const MAX_ORPHANED_PURGE_SLICE = 25
 const NON_NEGATIVE_INTEGER_RE = /^\d+$/
 const CHANNEL_INTEGRATION_PREFIX = 'channel_'
+const RESERVED_OAUTH_GRANT_SUFFIX = '__oauth_grant'
+
+function isReservedOAuthGrantId(value: string): boolean {
+  return value.trim().toLowerCase().endsWith(RESERVED_OAUTH_GRANT_SUFFIX)
+}
 
 export const CHANNEL_CREDENTIAL_UNDO_WINDOW_ENV_VAR =
   'OM_COMMUNICATION_CHANNELS_CREDENTIAL_UNDO_WINDOW_MINUTES'
@@ -53,7 +59,10 @@ const GLOBAL_WARNED_KEY = Symbol.for('@open-mercato/communication_channels.undoW
 export const channelCredentialCleanupPayloadSchema = z.object({
   channelId: z.string().uuid(),
   credentialsRef: z.string().uuid(),
-  providerKey: z.string().min(1),
+  providerKey: z
+    .string()
+    .min(1)
+    .refine((value) => !isReservedOAuthGrantId(value), 'Reserved OAuth grant provider key is not permitted'),
   tenantId: z.string().uuid(),
   organizationId: z.string().uuid().nullable(),
   userId: z.string().uuid(),
@@ -73,10 +82,16 @@ export type ChannelCredentialCleanupResult =
   | { status: 'skipped'; reason: 'channel_active' | 'credentials_in_use' | 'lifecycle_changed' | 'credentials_referenced' }
   | { status: 'deleted' | 'absent'; revocation: CredentialRevocationOutcome }
 
+export interface OrphanedChannelCredentialsCursor {
+  updatedAt: string
+  id: string
+}
+
 export type PurgeOrphanedChannelCredentialsResult = {
   affected: number
   scanned: number
   hasMore: boolean
+  nextCursor?: OrphanedChannelCredentialsCursor | null
 }
 
 function reportCleanupError(
@@ -240,7 +255,8 @@ async function hasActivePeerSharingProviderGrant(
   },
   getAdapter: (providerKey: string) => ChannelAdapter | undefined,
 ): Promise<boolean> {
-  const peers = await em.find(
+  const peers = await findWithDecryption(
+    em,
     CommunicationChannel,
     {
       tenantId: input.tenantId,
@@ -253,6 +269,7 @@ async function hasActivePeerSharingProviderGrant(
     {
       fields: ['id', 'providerKey', 'externalIdentifier', 'credentialsRef'],
     },
+    { tenantId: input.tenantId, organizationId: null },
   )
   return peers.some((peer) => {
     const peerAdapter = getAdapter(peer.providerKey)
@@ -397,7 +414,7 @@ const CHANNEL_CLEANUP_FIELDS = [
 
 type ChannelCleanupGuardRow = Pick<
   CommunicationChannel,
-  'status' | 'deletedAt' | 'credentialsRef' | 'lifecycleGeneration'
+  'status' | 'deletedAt' | 'credentialsRef' | 'lifecycleGeneration' | 'userId'
 >
 
 function evaluateChannelCleanupGuard(
@@ -405,6 +422,9 @@ function evaluateChannelCleanupGuard(
   payload: ChannelCredentialCleanupPayload,
 ): ChannelCleanupGuardReason | null {
   if (!channel) return null
+  if (channel.userId !== undefined && channel.userId !== payload.userId) {
+    return 'lifecycle_changed'
+  }
   if (channel.deletedAt === null && channel.status !== 'disconnected') {
     return 'channel_active'
   }
@@ -446,12 +466,16 @@ async function hardDeleteCredentialRowIfUnreferenced(
     userId: string
   },
 ): Promise<boolean> {
+  if (isReservedOAuthGrantId(row.integrationId)) {
+    return false
+  }
   // Atomic SQL guard inside the owner advisory-lock transaction: never deletes a
   // row that a concurrent undo or reconnect re-attached to an active channel.
   const result = await txEm.execute(
     `delete from integration_credentials ic
      where ic.id = ?
        and ic.integration_id = ?
+       and ic.integration_id not like '%\\_\\_oauth\\_grant' escape '\\'
        and ic.tenant_id = ?
        and ic.organization_id = ?
        and ic.user_id = ?
@@ -502,10 +526,12 @@ export async function cleanupDisconnectedChannelCredentials(
   const pollIntervalMs = Math.max(1, deps.pollIntervalMs ?? DEFAULT_REVOCATION_FENCE_POLL_MS)
 
   // Fast unlocked precheck so already-restored / superseded jobs avoid KMS I/O.
-  const precheckChannel = await em.findOne(
+  const precheckChannel = await findOneWithDecryption(
+    em,
     CommunicationChannel,
     { id: payload.channelId, tenantId: payload.tenantId },
     { fields: [...CHANNEL_CLEANUP_FIELDS] },
+    { tenantId: payload.tenantId, organizationId: null },
   )
   const precheckSkip = evaluateChannelCleanupGuard(precheckChannel, payload)
   if (precheckSkip) {
@@ -561,10 +587,12 @@ export async function cleanupDisconnectedChannelCredentials(
   for (;;) {
     const forceSkipRevocationOnReconnect = clock() >= reconnectDeadlineAt
     phase1 = await withAdvisoryXactLock(em, lockKey, async (txEm): Promise<CleanupPhase1Outcome> => {
-      const currentChannel = await txEm.findOne(
+      const currentChannel = await findOneWithDecryption(
+        txEm,
         CommunicationChannel,
         { id: payload.channelId, tenantId: payload.tenantId },
         { fields: [...CHANNEL_CLEANUP_FIELDS] },
+        { tenantId: payload.tenantId, organizationId: null },
       )
       const lockedSkip = evaluateChannelCleanupGuard(currentChannel, payload)
       if (lockedSkip) {
@@ -738,10 +766,12 @@ export async function cleanupDisconnectedChannelCredentials(
         if (phase2Error) {
           return {}
         }
-        const currentChannel = await txEm.findOne(
+        const currentChannel = await findOneWithDecryption(
+          txEm,
           CommunicationChannel,
           { id: payload.channelId, tenantId: payload.tenantId },
           { fields: [...CHANNEL_CLEANUP_FIELDS] },
+          { tenantId: payload.tenantId, organizationId: null },
         )
         const lockedSkip = evaluateChannelCleanupGuard(currentChannel, payload)
         if (lockedSkip) {
@@ -793,8 +823,26 @@ interface OrphanedCredentialCandidateRow {
   organization_id: string
   user_id: string
   credential_key: string | null
+  updated_at?: Date | string | null
   channel_id: string | null
   channel_external_identifier: string | null
+}
+
+function toCursorFromCandidateRow(
+  row: OrphanedCredentialCandidateRow,
+): OrphanedChannelCredentialsCursor | null {
+  if (!row.updated_at || !row.id) return null
+  const date = row.updated_at instanceof Date ? row.updated_at : new Date(row.updated_at)
+  if (Number.isNaN(date.getTime())) return null
+  return { updatedAt: date.toISOString(), id: row.id }
+}
+
+function cursorsEqual(
+  left: OrphanedChannelCredentialsCursor | null | undefined,
+  right: OrphanedChannelCredentialsCursor | null | undefined,
+): boolean {
+  if (!left || !right) return false
+  return left.updatedAt === right.updatedAt && left.id === right.id
 }
 
 async function isOrphanedCredentialStillEligibleForPurge(
@@ -897,6 +945,7 @@ export async function purgeOrphanedChannelCredentials(options: {
   cutoff: Date
   batchSize: number
   now: Date
+  cursor?: OrphanedChannelCredentialsCursor | null
   remainingBudgetMs?: number
   clock?: () => number
   credentialsService?: ChannelCredentialsService | null
@@ -905,7 +954,7 @@ export async function purgeOrphanedChannelCredentials(options: {
   leaseTtlMs?: number
 }): Promise<PurgeOrphanedChannelCredentialsResult> {
   const { em, batchSize, now, credentialsService } = options
-  if (batchSize <= 0) return { affected: 0, scanned: 0, hasMore: false }
+  if (batchSize <= 0) return { affected: 0, scanned: 0, hasMore: false, nextCursor: null }
 
   const clock = options.clock ?? (() => Date.now())
   const resolveAdapter = options.getAdapter ?? getChannelAdapter
@@ -920,6 +969,23 @@ export async function purgeOrphanedChannelCredentials(options: {
     ? options.cutoff
     : undoCutoff
 
+  const parsedCursorDate = options.cursor?.updatedAt ? new Date(options.cursor.updatedAt) : null
+  const activeCursor = parsedCursorDate && !Number.isNaN(parsedCursorDate.getTime()) && options.cursor?.id
+    ? { updatedAt: parsedCursorDate, id: options.cursor.id }
+    : null
+  const cursorClause = activeCursor
+    ? '\n       and (ic.updated_at > ? or (ic.updated_at = ? and ic.id > ?))'
+    : ''
+  const queryParams: unknown[] = [
+    effectiveCutoff,
+    effectiveCutoff,
+    effectiveCutoff,
+    effectiveCutoff,
+    effectiveCutoff,
+    ...(activeCursor ? [activeCursor.updatedAt, activeCursor.updatedAt, activeCursor.id] : []),
+    effectiveLimit,
+  ]
+
   const candidates = await em.execute<OrphanedCredentialCandidateRow[]>(
     `select
        ic.id,
@@ -928,6 +994,7 @@ export async function purgeOrphanedChannelCredentials(options: {
        ic.organization_id,
        ic.user_id,
        ic.credential_key,
+       ic.updated_at,
        cc.id as channel_id,
        cc.external_identifier as channel_external_identifier
      from integration_credentials ic
@@ -974,28 +1041,23 @@ export async function purgeOrphanedChannelCredentials(options: {
                and coalesce(recent_legacy.deleted_at, recent_legacy.updated_at) >= ?
            )
          )
-       )
+       )${cursorClause}
      order by ic.updated_at asc, ic.id asc
      limit ?`,
-    [
-      effectiveCutoff,
-      effectiveCutoff,
-      effectiveCutoff,
-      effectiveCutoff,
-      effectiveCutoff,
-      effectiveLimit,
-    ],
+    queryParams,
   )
 
   let deletedCount = 0
   let scanned = 0
   let budgetStopped = false
+  let lastScannedCursor: OrphanedChannelCredentialsCursor | null = null
   for (const row of candidates) {
     if (deadlineMs !== null && scanned > 0 && clock() >= deadlineMs) {
       budgetStopped = true
       break
     }
     scanned += 1
+    lastScannedCursor = toCursorFromCandidateRow(row) ?? lastScannedCursor
     const providerKey = row.integration_id.startsWith(CHANNEL_INTEGRATION_PREFIX)
       ? row.integration_id.slice(CHANNEL_INTEGRATION_PREFIX.length)
       : ''
@@ -1213,9 +1275,14 @@ export async function purgeOrphanedChannelCredentials(options: {
     }
   }
 
+  const cursorAdvanced = Boolean(
+    lastScannedCursor && !cursorsEqual(lastScannedCursor, options.cursor),
+  )
+  const hasMore = budgetStopped || (candidates.length >= effectiveLimit && (cursorAdvanced || deletedCount > 0))
   return {
     affected: deletedCount,
     scanned,
-    hasMore: budgetStopped || candidates.length >= effectiveLimit,
+    hasMore,
+    ...(hasMore && lastScannedCursor ? { nextCursor: lastScannedCursor } : {}),
   }
 }

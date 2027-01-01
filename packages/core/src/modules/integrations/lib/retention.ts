@@ -209,15 +209,26 @@ export function resetIntegrationCredentialsPrunerContinuationQueueForTests(): vo
   credentialsContinuationQueue = null
 }
 
+export interface OrphanedChannelCredentialsCursor {
+  updatedAt: string
+  id: string
+}
+
 export type OrphanedChannelCredentialsPurgeResult =
   | number
-  | { affected: number; scanned: number; hasMore: boolean }
+  | {
+      affected: number
+      scanned: number
+      hasMore: boolean
+      nextCursor?: OrphanedChannelCredentialsCursor | null
+    }
 
 export type OrphanedChannelCredentialsPurger = (options: {
   em: EntityManager
   cutoff: Date
   batchSize: number
   now: Date
+  cursor?: OrphanedChannelCredentialsCursor | null
   remainingBudgetMs?: number
   clock?: () => number
   credentialsService?: CredentialsService | null
@@ -284,6 +295,8 @@ export async function pruneOrphanedIntegrationCredentials(
       }
     : undefined
 
+  let orphanCursor: OrphanedChannelCredentialsCursor | null = null
+
   return pruneInBatches({
     moduleId: INTEGRATIONS_MODULE_ID,
     table: INTEGRATION_CREDENTIALS_TABLE,
@@ -316,22 +329,31 @@ export async function pruneOrphanedIntegrationCredentials(
           hasMore: softDeleted >= batchSize,
         }
       }
+      const previousCursor = orphanCursor
       const orphanedRaw = await options.purgeOrphanedChannelCredentials({
         em: options.em,
         cutoff: activeCutoff,
         batchSize: remaining,
         now,
+        cursor: previousCursor,
         remainingBudgetMs,
         clock: options.clock,
         credentialsService: options.credentialsService ?? null,
       })
       const orphaned = typeof orphanedRaw === 'number'
-        ? { affected: orphanedRaw, scanned: orphanedRaw, hasMore: orphanedRaw >= remaining }
+        ? { affected: orphanedRaw, scanned: orphanedRaw, hasMore: orphanedRaw >= remaining, nextCursor: null }
         : orphanedRaw
+      const nextCursor = orphaned.nextCursor ?? null
+      const cursorAdvanced = Boolean(
+        nextCursor
+        && (!previousCursor || nextCursor.updatedAt !== previousCursor.updatedAt || nextCursor.id !== previousCursor.id),
+      )
+      orphanCursor = nextCursor
+      const orphanedHasMore = orphaned.hasMore && (orphaned.affected > 0 || cursorAdvanced)
       return {
         affected: softDeleted + orphaned.affected,
         scanned: softDeleted + orphaned.scanned,
-        hasMore: softDeleted >= batchSize || orphaned.hasMore,
+        hasMore: softDeleted >= batchSize || orphanedHasMore,
       }
     },
   })

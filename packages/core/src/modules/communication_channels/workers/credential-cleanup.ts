@@ -1,5 +1,6 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
+import { tryResolve } from '@open-mercato/shared/lib/di/tryResolve'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 import type { ChannelCredentialsService } from '../lib/channel-credentials'
@@ -24,24 +25,17 @@ type HandlerContext = JobContext & {
   resolve: <T = unknown>(name: string, options?: { allowUnregistered?: boolean }) => T
 }
 
-function tryResolveOptional<T>(ctx: HandlerContext, key: string): T | null {
-  try {
-    return (ctx.resolve<T | undefined>(key, { allowUnregistered: true }) ?? null) as T | null
-  } catch {
-    return null
-  }
-}
-
 export async function handleChannelCredentialCleanupJob(
   job: QueuedJob<ChannelCredentialCleanupPayload>,
   ctx: HandlerContext,
 ): Promise<ChannelCredentialCleanupResult> {
   const rawEm = ctx.resolve<EntityManager>('em')
+  // Fork a job-scoped EM so advisory-lock transactions do not leak identity-map state across jobs.
   const em = typeof rawEm.fork === 'function' ? rawEm.fork() : rawEm
-  const credentialsService = tryResolveOptional<ChannelCredentialsService>(
+  const credentialsService = tryResolve<ChannelCredentialsService>(
     ctx,
     'integrationCredentialsService',
-  )
+  ) ?? null
   return cleanupDisconnectedChannelCredentials({ em, credentialsService }, job.payload)
 }
 
@@ -53,10 +47,14 @@ export default async function handle(
     await handleChannelCredentialCleanupJob(job, ctx)
   } catch (error) {
     logger.error('Channel credential cleanup worker failed', { err: error })
-    reportTelemetryError(error, {
-      module: 'communication_channels',
-      code: 'communication_channels.credential_cleanup_failed',
-    })
+    try {
+      reportTelemetryError(error, {
+        module: 'communication_channels',
+        code: 'communication_channels.credential_cleanup_failed',
+      })
+    } catch (telemetryErr) {
+      logger.warn('Failed to report credential cleanup worker telemetry error', { err: telemetryErr })
+    }
     throw error
   }
 }

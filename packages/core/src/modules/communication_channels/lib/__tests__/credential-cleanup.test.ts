@@ -797,5 +797,143 @@ describe('channel credential cleanup', () => {
       expect(result).toEqual({ affected: 1, scanned: 1, hasMore: true })
       expect(adapter.revokeCredentials).toHaveBeenCalledTimes(1)
     })
+
+    it('advances keyset cursor past deferred rows without spinning or starving later eligible rows', async () => {
+      const now = new Date('2026-12-27T12:00:00.000Z')
+      const deferredAt = new Date('2026-12-27T10:00:00.000Z')
+      const laterAt = new Date('2026-12-27T10:05:00.000Z')
+      const laterCredId = '66666666-6666-4666-8666-666666666666'
+      const laterChannelId = '77777777-7777-4777-8777-777777777777'
+      const activeReconnectLease = {
+        leaseId: 'reconnect-1',
+        providerKey: 'gmail',
+        providerFamilyKeys: ['gmail'],
+        externalIdentifier: 'a@example.com',
+        credentialsRef: null,
+        startedAt: new Date(now.getTime() - 1_000).toISOString(),
+        expiresAt: new Date(now.getTime() + 29_000).toISOString(),
+      }
+      const execute = jest.fn(async (sql: string, params?: unknown[]) => {
+        if (sql.includes('from integration_credentials ic')) {
+          if (sql.includes('where ic.id = ?')) {
+            return [{ id: String(params?.[0]) }]
+          }
+          if (sql.includes('(ic.updated_at > ? or (ic.updated_at = ? and ic.id > ?))')) {
+            return [
+              {
+                id: laterCredId,
+                integration_id: 'channel_gmail',
+                tenant_id: TENANT_ID,
+                organization_id: ORG_ID,
+                user_id: USER_ID,
+                credential_key: laterChannelId,
+                updated_at: laterAt,
+                channel_id: laterChannelId,
+                channel_external_identifier: 'b@example.com',
+              },
+            ]
+          }
+          return [
+            {
+              id: CRED_ID,
+              integration_id: 'channel_gmail',
+              tenant_id: TENANT_ID,
+              organization_id: ORG_ID,
+              user_id: USER_ID,
+              credential_key: CHANNEL_ID,
+              updated_at: deferredAt,
+              channel_id: CHANNEL_ID,
+              channel_external_identifier: 'a@example.com',
+            },
+          ]
+        }
+        if (sql.includes('from communication_channels') && sql.includes('channel_state is not null')) {
+          return [
+            {
+              id: CHANNEL_ID,
+              provider_key: 'gmail',
+              external_identifier: 'a@example.com',
+              channel_state: { [CREDENTIAL_RECONNECT_LEASES_KEY]: { 'reconnect-1': activeReconnectLease } },
+            },
+          ]
+        }
+        if (sql.includes('delete from integration_credentials')) {
+          return { affectedRows: 1 }
+        }
+        return { affectedRows: 0 }
+      })
+      const em = { execute, find: jest.fn(async () => []), count: jest.fn(async () => 0) } as unknown as EntityManager
+      const adapter = makeAdapter()
+      const credentialsService = {
+        resolve: jest.fn(async () => ({ clientId: 'c1', clientSecret: 's1' })),
+        resolveById: jest.fn(async () => ({ refreshToken: 'rt-1' })),
+      }
+
+      const first = await purgeOrphanedChannelCredentials({
+        em,
+        cutoff: new Date('2026-12-27T11:00:00.000Z'),
+        batchSize: 1,
+        now,
+        clock: () => now.getTime(),
+        credentialsService,
+        env: {},
+        getAdapter: () => adapter,
+      })
+      expect(first).toEqual({
+        affected: 0,
+        scanned: 1,
+        hasMore: true,
+        nextCursor: { updatedAt: deferredAt.toISOString(), id: CRED_ID },
+      })
+
+      const second = await purgeOrphanedChannelCredentials({
+        em,
+        cutoff: new Date('2026-12-27T11:00:00.000Z'),
+        batchSize: 2,
+        cursor: first.nextCursor,
+        now,
+        clock: () => now.getTime(),
+        credentialsService,
+        env: {},
+        getAdapter: () => adapter,
+      })
+      expect(second).toEqual({ affected: 1, scanned: 1, hasMore: false })
+      expect(adapter.revokeCredentials).toHaveBeenCalledTimes(1)
+    })
+
+    it('rejects reserved __oauth_grant providerKey and skips channels owned by another user or tenant-wide channels', async () => {
+      const execute = jest.fn(async () => ({ affectedRows: 1 }))
+      const em = {
+        findOne: jest.fn(async () => ({
+          id: CHANNEL_ID,
+          userId: '99999999-9999-4999-8999-999999999999',
+          status: 'disconnected',
+          isActive: false,
+          deletedAt: null,
+          credentialsRef: null,
+          lifecycleGeneration: '6',
+        })),
+        find: jest.fn(async () => []),
+        count: jest.fn(async () => 0),
+        execute,
+      } as unknown as EntityManager
+      const adapter = makeAdapter()
+
+      await expect(
+        cleanupDisconnectedChannelCredentials(
+          { em, getAdapter: () => adapter },
+          makePayload({ providerKey: 'gmail__oauth_grant' }),
+        ),
+      ).rejects.toThrow()
+
+      await expect(
+        cleanupDisconnectedChannelCredentials(
+          { em, getAdapter: () => adapter },
+          makePayload(),
+        ),
+      ).resolves.toEqual({ status: 'skipped', reason: 'lifecycle_changed' })
+      expect(execute).not.toHaveBeenCalled()
+      expect(adapter.revokeCredentials).not.toHaveBeenCalled()
+    })
   })
 })

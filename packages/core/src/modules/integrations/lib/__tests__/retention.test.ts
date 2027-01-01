@@ -455,6 +455,68 @@ describe('integrations operational retention helpers', () => {
         }),
       )
     })
+
+    it('threads keyset cursor across batches and halts cleanly when deferred rows make zero forward progress', async () => {
+      const now = new Date('2026-12-27T12:00:00.000Z')
+      const { em } = createTransactionalEmStub([0, 0, 0])
+      const continuationQueue = { enqueue: jest.fn(async () => undefined) }
+      const cursor1 = { updatedAt: '2026-12-27T10:00:00.000Z', id: '11111111-1111-4111-8111-111111111111' }
+      const purgeOrphanedChannelCredentials = jest
+        .fn()
+        .mockResolvedValueOnce({ affected: 0, scanned: 25, hasMore: true, nextCursor: cursor1 })
+        .mockResolvedValueOnce({ affected: 2, scanned: 2, hasMore: false })
+
+      const result = await pruneOrphanedIntegrationCredentials({
+        em,
+        now,
+        batchSize: 25,
+        env: {},
+        purgeOrphanedChannelCredentials,
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+
+      expect(result).toMatchObject({
+        affected: 2,
+        scanned: 27,
+        batches: 2,
+        hasMore: false,
+        continuationQueued: false,
+      })
+      expect(purgeOrphanedChannelCredentials).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ cursor: null }),
+      )
+      expect(purgeOrphanedChannelCredentials).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ cursor: cursor1 }),
+      )
+      expect(continuationQueue.enqueue).not.toHaveBeenCalled()
+
+      // Non-advancing cursor with zero deletions must stop immediately instead of spinning.
+      const stuckPurger = jest.fn(async () => ({
+        affected: 0,
+        scanned: 25,
+        hasMore: true,
+        nextCursor: null,
+      }))
+      const stuckResult = await pruneOrphanedIntegrationCredentials({
+        em,
+        now,
+        batchSize: 25,
+        env: {},
+        purgeOrphanedChannelCredentials: stuckPurger,
+        continuationQueue,
+        logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      })
+      expect(stuckResult).toMatchObject({
+        affected: 0,
+        batches: 1,
+        hasMore: false,
+        continuationQueued: false,
+      })
+      expect(stuckPurger).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('Migration20261214220000_integrations', () => {
