@@ -316,7 +316,32 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
       if (existing) return buildComposeResultFromExisting(em, existing)
     }
 
+<<<<<<< HEAD
     if (!input.isDraft && (input.sendViaEmail || input.externalEmailRecipients?.length) && input.externalEmail) {
+=======
+    const scheduledAt = input.scheduledAt ?? null
+    if (scheduledAt) assertSchedulingScope(input.organizationId)
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+        {
+          allowDeleted: input.inboundFromChannel === true,
+          allowInactive: input.inboundFromChannel === true,
+        },
+      )
+    }
+
+    // A scheduled message stays a draft until the release worker sends it, so every draft-hiding read path hides it too.
+    const storesAsDraft = input.isDraft || scheduledAt !== null
+    const externalAddressing = planComposeExternalParticipants({ ...input, isDraft: storesAsDraft })
+
+    // Every external addressee (all "to", cc and bcc participants) counts against the budget. A scheduled message is charged at release instead.
+    if (!input.isDraft && scheduledAt === null && (input.sendViaEmail || input.externalEmailRecipients?.length) && externalAddressing.externalEmail) {
+      const participantEmails = externalAddressing.participants.map((participant) => participant.email)
+>>>>>>> 2476e2e1a8 (fix(messages): stop sending messages and e-mails to deactivated staff (#14968) (#14998))
       await assertExternalEmailBudget(
         ctx.container,
         { tenantId: input.tenantId, userId: input.userId },
