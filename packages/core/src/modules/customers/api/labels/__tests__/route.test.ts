@@ -17,11 +17,17 @@ const commandBus = {
   execute: (...args: unknown[]) => commandBusExecuteMock(...args),
 }
 
+const userHasAllFeaturesMock = jest.fn()
+const rbacService = {
+  userHasAllFeatures: (...args: unknown[]) => userHasAllFeaturesMock(...args),
+}
+
 const container = {
   resolve: jest.fn((name: string) => {
     if (name === 'crudMutationGuardService') return mutationGuard
     if (name === 'em') return em
     if (name === 'commandBus') return commandBus
+    if (name === 'rbacService') return rbacService
     throw new Error(`Unexpected container resolve: ${name}`)
   }),
 }
@@ -102,6 +108,7 @@ describe('customer labels route', () => {
     em.flush.mockResolvedValue(undefined)
     mutationGuard.validateMutation.mockResolvedValue({ ok: true, shouldRunAfterSuccess: true, metadata: { token: 'guard' } })
     mutationGuard.afterMutationSuccess.mockResolvedValue(undefined)
+    userHasAllFeaturesMock.mockResolvedValue(true)
     commandBusExecuteMock.mockResolvedValue({
       result: {
         labelId: '44444444-4444-4444-8444-444444444444',

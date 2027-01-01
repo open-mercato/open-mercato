@@ -297,9 +297,9 @@ describe('customers authorizedOrgScope helper', () => {
     expect(resolved.scopedAuth.orgId).toBe(orgA)
   })
 
-  it('rewrites scopedAuth.orgId and organizationIds to authorized Org B instead of home auth.orgId Org A', async () => {
+  it('rewrites scopedAuth.orgId, organizationIds, and narrowed organizationScope.allowedIds to authorized Org B', async () => {
     const resolved = await resolveAuthorizedSingleOrgScope({
-      scope: { tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: [orgB] },
+      scope: { tenantId, selectedId: orgB, filterIds: [orgB], allowedIds: [orgA, orgB] },
       auth: { sub: userId, tenantId, orgId: orgA },
       request: makeRequest('http://localhost/api/customers/pipelines', {
         method: 'POST',
@@ -316,6 +316,8 @@ describe('customers authorizedOrgScope helper', () => {
     expect(ctx.auth?.orgId).toBe(orgB)
     expect(ctx.selectedOrganizationId).toBe(orgB)
     expect(ctx.organizationIds).toEqual([orgB])
+    expect(ctx.organizationScope?.allowedIds).toEqual([orgB])
+    expect(ctx.organizationScope?.filterIds).toEqual([orgB])
   })
 
   it('rejects mismatched explicit body organizationId / tenantId', () => {
@@ -734,4 +736,88 @@ describe('13 customers action & settings routes enforce authorized organization 
       expect(mockCommandBus.execute).not.toHaveBeenCalled()
     },
   )
+
+  it('prevents cross-org dictionary color/icon bleed on multi-org GET /api/customers/pipeline-stages', async () => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: null,
+      filterIds: [orgA, orgB],
+      allowedIds: [orgA, orgB],
+    })
+    mockEm.find
+      .mockResolvedValueOnce([
+        {
+          id: '10000000-0000-4000-8000-000000000001',
+          pipelineId,
+          label: 'Qualified',
+          order: 0,
+          defaultProbability: 25,
+          organizationId: orgA,
+          tenantId,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+        {
+          id: '10000000-0000-4000-8000-000000000002',
+          pipelineId,
+          label: 'Qualified',
+          order: 1,
+          defaultProbability: 50,
+          organizationId: orgB,
+          tenantId,
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ])
+      .mockResolvedValueOnce([
+        { organizationId: orgA, normalizedValue: 'qualified', color: '#111111', icon: 'lucide:a' },
+        { organizationId: orgB, normalizedValue: 'qualified', color: '#222222', icon: 'lucide:b' },
+      ])
+
+    const response = await getPipelineStages(
+      makeRequest('http://localhost/api/customers/pipeline-stages', { method: 'GET', cookie: 'om_selected_org=__all__' }),
+    )
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { items: Array<{ organizationId: string; color: string | null; icon: string | null }> }
+    expect(body.items.find((item) => item.organizationId === orgA)).toMatchObject({ color: '#111111', icon: 'lucide:a' })
+    expect(body.items.find((item) => item.organizationId === orgB)).toMatchObject({ color: '#222222', icon: 'lucide:b' })
+  })
+
+  it.each([
+    ['POST /api/customers/labels', createLabel, 'http://localhost/api/customers/labels'],
+    ['POST /api/customers/labels/assign', assignLabel, 'http://localhost/api/customers/labels/assign'],
+    ['POST /api/customers/labels/unassign', unassignLabel, 'http://localhost/api/customers/labels/unassign'],
+  ] as const)('%s returns 422 before Zod validation when selection is rejected', async (_name, handler, url) => {
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      tenantId,
+      selectedId: orgA,
+      filterIds: [orgA],
+      allowedIds: [orgA],
+      selectionRejected: true,
+    })
+
+    const response = await handler(makeRequest(url, { method: 'POST', body: {} }))
+    expect(response.status).toBe(422)
+    expect(await response.json()).toMatchObject({ code: 'organization_selection_invalid' })
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['POST /api/customers/labels/assign', assignLabel, 'http://localhost/api/customers/labels/assign'],
+    ['POST /api/customers/labels/unassign', unassignLabel, 'http://localhost/api/customers/labels/unassign'],
+  ] as const)('%s returns 403 before querying CustomerEntity when caller lacks both manage features', async (_name, handler, url) => {
+    mockRbacService.userHasAllFeatures.mockResolvedValue(false)
+
+    const response = await handler(
+      makeRequest(url, {
+        method: 'POST',
+        cookie: `om_selected_org=${orgB}`,
+        body: { labelId, entityId },
+      }),
+    )
+    expect(response.status).toBe(403)
+    expect(mockEm.findOne).not.toHaveBeenCalled()
+    expect(mockCommandBus.execute).not.toHaveBeenCalled()
+  })
 })

@@ -41,6 +41,16 @@ const labelAssignmentRequestSchema = labelAssignmentSchema.extend({
   organizationId: z.string().uuid().optional(),
 })
 
+const uuidSchema = z.string().uuid()
+
+function extractRequestedOrganizationId(rawBody: unknown): string | undefined {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return undefined
+  const candidate = (rawBody as Record<string, unknown>).organizationId
+  if (typeof candidate !== 'string') return undefined
+  const trimmed = candidate.trim()
+  return uuidSchema.safeParse(trimmed).success ? trimmed : undefined
+}
+
 function resolveResourceKind(kind: 'person' | 'company' | null | undefined): string {
   if (kind === 'company') return 'customers.company'
   return 'customers.person'
@@ -61,23 +71,42 @@ export async function POST(req: Request) {
     }
 
     const rawBody = await readJsonSafe(req, {})
-    let body = labelAssignmentRequestSchema.parse(rawBody)
+    const requestedOrganizationId = extractRequestedOrganizationId(rawBody)
     const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request: req,
-      selectedId: body.organizationId ?? undefined,
+      selectedId: requestedOrganizationId,
     })
     const resolved = await resolveAuthorizedSingleOrgScope({
       container,
       scope,
       auth,
       request: req,
-      requestedOrganizationId: body.organizationId,
+      requestedOrganizationId,
       translate,
     })
+    let body = labelAssignmentRequestSchema.parse(rawBody)
     assertExplicitBodyScopeMatches(rawBody, resolved, translate)
     const { tenantId, organizationId } = resolved
+
+    const rbac = container.resolve('rbacService') as RbacService | undefined
+    if (!rbac) {
+      throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
+    }
+    const [canManagePeople, canManageCompanies] = await Promise.all([
+      rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.manage'], {
+        tenantId,
+        organizationId,
+      }),
+      rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.companies.manage'], {
+        tenantId,
+        organizationId,
+      }),
+    ])
+    if (!canManagePeople && !canManageCompanies) {
+      throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
+    }
 
     const em = (container.resolve('em') as EntityManager).fork()
     const targetEntity = await findOneWithDecryption(
@@ -97,16 +126,9 @@ export async function POST(req: Request) {
     }
     const entityKind = targetEntity.kind === 'person' || targetEntity.kind === 'company' ? targetEntity.kind : null
     const resourceKind = resolveResourceKind(entityKind)
-
-    const rbac = container.resolve('rbacService') as RbacService | undefined
-    if (!rbac) {
-      throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
-    }
-    const requiredFeature = resolveRequiredFeature(entityKind)
-    const hasFeature = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, [requiredFeature], {
-      tenantId,
-      organizationId,
-    })
+    const hasFeature = resolveRequiredFeature(entityKind) === 'customers.companies.manage'
+      ? canManageCompanies
+      : canManagePeople
     if (!hasFeature) {
       throw new CrudHttpError(403, { error: translate('customers.errors.access_denied', 'Access denied') })
     }

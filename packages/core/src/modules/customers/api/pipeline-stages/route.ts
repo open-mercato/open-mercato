@@ -118,11 +118,17 @@ export async function GET(req: Request) {
           normalizedValue: { $in: stageLabels },
         })
       : []
-    const dictByNormalized = new Map<string, CustomerDictionaryEntry>()
-    dictEntries.forEach((entry) => dictByNormalized.set(entry.normalizedValue, entry))
+    const dictByOrgAndNormalized = new Map<string, CustomerDictionaryEntry>()
+    dictEntries.forEach((entry) => {
+      const orgKey = typeof entry.organizationId === 'string' ? entry.organizationId : ''
+      dictByOrgAndNormalized.set(`${orgKey}:${entry.normalizedValue}`, entry)
+    })
 
     const items = stages.map((stage) => {
-      const dictEntry = dictByNormalized.get(stage.label.trim().toLowerCase())
+      const normalized = stage.label.trim().toLowerCase()
+      const dictEntry =
+        dictByOrgAndNormalized.get(`${stage.organizationId}:${normalized}`)
+        ?? dictByOrgAndNormalized.get(`:${normalized}`)
       return {
         id: stage.id,
         pipelineId: stage.pipelineId,

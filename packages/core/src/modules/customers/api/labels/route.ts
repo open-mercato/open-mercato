@@ -35,12 +35,30 @@ import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
 
-function resolveOptionalRbacService(container: { resolve: (name: string) => unknown }): Partial<RbacService> | null {
+function resolveRequiredRbacService(
+  container: { resolve: (name: string) => unknown },
+  translate: (key: string, fallback?: string) => string,
+): Pick<RbacService, 'userHasAllFeatures'> {
+  let rbac: Partial<RbacService> | null | undefined
   try {
-    return (container.resolve('rbacService') as Partial<RbacService> | null | undefined) ?? null
+    rbac = container.resolve('rbacService') as Partial<RbacService> | null | undefined
   } catch {
-    return null
+    rbac = null
   }
+  if (!rbac || typeof rbac.userHasAllFeatures !== 'function') {
+    throw new CrudHttpError(500, { error: translate('customers.errors.internal', 'Internal error') })
+  }
+  return rbac as Pick<RbacService, 'userHasAllFeatures'>
+}
+
+const uuidSchema = z.string().uuid()
+
+function extractRequestedOrganizationId(rawBody: unknown): string | undefined {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) return undefined
+  const candidate = (rawBody as Record<string, unknown>).organizationId
+  if (typeof candidate !== 'string') return undefined
+  const trimmed = candidate.trim()
+  return uuidSchema.safeParse(trimmed).success ? trimmed : undefined
 }
 
 const logger = createLogger('customers')
@@ -104,15 +122,13 @@ export async function GET(req: Request) {
     })
     const { tenantId, organizationId } = resolved
     if (query.organizationId && resolved.scopedAuth.sub) {
-      const rbac = resolveOptionalRbacService(container)
-      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-        const allowed = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.view'], {
-          tenantId,
-          organizationId,
-        })
-        if (!allowed) {
-          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-        }
+      const rbac = resolveRequiredRbacService(container, translate)
+      const allowed = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.view'], {
+        tenantId,
+        organizationId,
+      })
+      if (!allowed) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
     }
 
@@ -232,33 +248,32 @@ export async function POST(req: Request) {
     }
 
     const rawBody = await readJsonSafe(req, {})
-    let body = createLabelRequestSchema.parse(rawBody)
+    const requestedOrganizationId = extractRequestedOrganizationId(rawBody)
     const scope = await resolveOrganizationScopeForRequest({
       container,
       auth,
       request: req,
-      selectedId: body.organizationId ?? undefined,
+      selectedId: requestedOrganizationId,
     })
     const resolved = await resolveAuthorizedSingleOrgScope({
       container,
       scope,
       auth,
       request: req,
-      requestedOrganizationId: body.organizationId,
+      requestedOrganizationId,
       translate,
     })
+    let body = createLabelRequestSchema.parse(rawBody)
     assertExplicitBodyScopeMatches(rawBody, resolved, translate)
     const { tenantId, organizationId } = resolved
     if (body.organizationId && resolved.scopedAuth.sub) {
-      const rbac = resolveOptionalRbacService(container)
-      if (rbac && typeof rbac.userHasAllFeatures === 'function') {
-        const allowed = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.manage'], {
-          tenantId,
-          organizationId,
-        })
-        if (!allowed) {
-          throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
-        }
+      const rbac = resolveRequiredRbacService(container, translate)
+      const allowed = await rbac.userHasAllFeatures(resolved.scopedAuth.sub, ['customers.people.manage'], {
+        tenantId,
+        organizationId,
+      })
+      if (!allowed) {
+        throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
       }
     }
     function resolveSlug(label: string, requestedSlug?: string | null) {

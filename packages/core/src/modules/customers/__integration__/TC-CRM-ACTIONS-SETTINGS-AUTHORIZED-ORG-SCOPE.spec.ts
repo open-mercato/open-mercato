@@ -361,8 +361,11 @@ test.describe('TC-CRM-ACTIONS-SETTINGS-AUTHORIZED-ORG-SCOPE: Authorized organiza
       const roleOrgBCrm = await createScopedRole('orgb-crm', customerFeatures, [orgB])
       const roleEmptyScope = await createScopedRole('empty-crm', customerFeatures, [])
 
-      // userOrgBOnly has home orgA (no customers features) and customers permissions ONLY in orgB.
+      // userOrgBOnly has home orgA (non-CRM role only) and customers permissions ONLY in orgB.
       const userOrgBOnly = await createScopedUser('orgb-only', orgA, [roleHomeNonCrm, roleOrgBCrm])
+      // userOrgBNoHomeRole has home orgA (no role on orgA) and customers permissions ONLY in orgB,
+      // so __all__ multi-org list routes resolve strictly to [orgB] without leaking orgA.
+      const userOrgBNoHomeRole = await createScopedUser('orgb-no-home', orgA, [roleOrgBCrm])
       const userEmptyScope = await createScopedUser('empty-scope', orgA, [roleEmptyScope])
 
       // 1. Valid Org B operations succeed across all 13 routes for userOrgBOnly.
@@ -543,10 +546,15 @@ test.describe('TC-CRM-ACTIONS-SETTINGS-AUTHORIZED-ORG-SCOPE: Authorized organiza
         { method: 'POST', path: LABELS_ASSIGN_PATH, data: { labelId: labelB, entityId: personA }, allowedStatuses: [403, 404] },
         { method: 'POST', path: LABELS_ASSIGN_PATH, data: { labelId: labelB, entityId: personB, organizationId: orgA }, allowedStatuses: [403, 422] },
         { method: 'POST', path: LABELS_UNASSIGN_PATH, data: { labelId: labelB, entityId: personA }, allowedStatuses: [403, 404] },
+        { method: 'POST', path: LABELS_UNASSIGN_PATH, data: { labelId: labelB, entityId: personB, organizationId: orgA }, allowedStatuses: [403, 422] },
         { method: 'PUT', path: PIPELINES_PATH, data: { id: pipelineA, name: 'Tampered' }, allowedStatuses: [403, 404] },
+        { method: 'PUT', path: PIPELINES_PATH, data: { id: pipelineB, name: 'Tampered', organizationId: orgA }, allowedStatuses: [403, 404] },
         { method: 'DELETE', path: PIPELINES_PATH, data: { id: pipelineA }, allowedStatuses: [403, 404] },
+        { method: 'DELETE', path: PIPELINES_PATH, data: { id: pipelineB, organizationId: orgA }, allowedStatuses: [403, 404] },
         { method: 'PUT', path: PIPELINE_STAGES_PATH, data: { id: stageA1, label: 'Tampered' }, allowedStatuses: [403, 404] },
+        { method: 'PUT', path: PIPELINE_STAGES_PATH, data: { id: stageB1, label: 'Tampered', organizationId: orgA }, allowedStatuses: [403, 404] },
         { method: 'DELETE', path: PIPELINE_STAGES_PATH, data: { id: stageA1 }, allowedStatuses: [403, 404] },
+        { method: 'DELETE', path: PIPELINE_STAGES_PATH, data: { id: stageB1, organizationId: orgA }, allowedStatuses: [403, 404] },
         { method: 'POST', path: PIPELINE_STAGES_REORDER_PATH, data: { stages: [{ id: stageA1, order: 9 }], organizationId: orgA }, allowedStatuses: [403] },
         { method: 'PUT', path: ADDRESS_FORMAT_PATH, data: { addressFormat: 'line_first', organizationId: orgA }, allowedStatuses: [403] },
         { method: 'PATCH', path: DICTIONARY_SORT_MODES_PATH, data: { dictionarySortModes: { statuses: 'label_asc' }, organizationId: orgA }, allowedStatuses: [403] },
@@ -554,6 +562,7 @@ test.describe('TC-CRM-ACTIONS-SETTINGS-AUTHORIZED-ORG-SCOPE: Authorized organiza
         { method: 'POST', path: TAGS_ASSIGN_PATH, data: { tagId: tagA, entityId: personA }, allowedStatuses: [403, 404] },
         { method: 'POST', path: TAGS_ASSIGN_PATH, data: { tagId: tagB, entityId: personB, organizationId: orgA }, allowedStatuses: [403] },
         { method: 'POST', path: TAGS_UNASSIGN_PATH, data: { tagId: tagA, entityId: personA }, allowedStatuses: [403, 404] },
+        { method: 'POST', path: TAGS_UNASSIGN_PATH, data: { tagId: tagB, entityId: personB, organizationId: orgA }, allowedStatuses: [403] },
       ]
 
       for (const attempt of crossOrgTargets) {
@@ -669,8 +678,22 @@ test.describe('TC-CRM-ACTIONS-SETTINGS-AUTHORIZED-ORG-SCOPE: Authorized organiza
         expect((await readJsonSafe<{ code?: string }>(res))?.code).toBe('organization_scope_required')
       }
 
-      const allOrgsPipelinesForUserB = await apiRequestWithSelectedOrg(request, 'GET', PIPELINES_PATH, {
+      // userOrgBOnly holds a non-CRM role on home orgA, so __all__ fails closed (403) before reading orgA.
+      const allOrgsPipelinesForSplitUser = await apiRequestWithSelectedOrg(request, 'GET', PIPELINES_PATH, {
         token: userOrgBOnly.token,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(allOrgsPipelinesForSplitUser.status()).toBe(403)
+
+      const allOrgsStagesForSplitUser = await apiRequestWithSelectedOrg(request, 'GET', PIPELINE_STAGES_PATH, {
+        token: userOrgBOnly.token,
+        selectedOrgId: ALL_ORGS,
+      })
+      expect(allOrgsStagesForSplitUser.status()).toBe(403)
+
+      // userOrgBNoHomeRole has home orgA with CRM access only in orgB: __all__ returns 200 scoped strictly to orgB.
+      const allOrgsPipelinesForUserB = await apiRequestWithSelectedOrg(request, 'GET', PIPELINES_PATH, {
+        token: userOrgBNoHomeRole.token,
         selectedOrgId: ALL_ORGS,
       })
       expect(allOrgsPipelinesForUserB.status()).toBe(200)
@@ -681,7 +704,7 @@ test.describe('TC-CRM-ACTIONS-SETTINGS-AUTHORIZED-ORG-SCOPE: Authorized organiza
       expect(allOrgsPipelinesBody?.items?.some((item) => item.id === pipelineA)).toBe(false)
 
       const allOrgsStagesForUserB = await apiRequestWithSelectedOrg(request, 'GET', PIPELINE_STAGES_PATH, {
-        token: userOrgBOnly.token,
+        token: userOrgBNoHomeRole.token,
         selectedOrgId: ALL_ORGS,
       })
       expect(allOrgsStagesForUserB.status()).toBe(200)

@@ -479,12 +479,19 @@ export function buildScopedCommandContext(input: {
   request: Request
 }): CommandRuntimeContext {
   const { container, resolved, request } = input
+  const narrowedScope: OrganizationScope = {
+    ...resolved.organizationScope,
+    tenantId: resolved.tenantId,
+    selectedId: resolved.organizationId,
+    filterIds: [...resolved.organizationIds],
+    allowedIds: [...resolved.organizationIds],
+  }
   return {
     container,
     auth: resolved.scopedAuth,
-    organizationScope: resolved.organizationScope,
+    organizationScope: narrowedScope,
     selectedOrganizationId: resolved.organizationId,
-    organizationIds: resolved.organizationIds,
+    organizationIds: [...resolved.organizationIds],
     request,
   }
 }
