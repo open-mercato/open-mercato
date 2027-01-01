@@ -1,12 +1,18 @@
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { resolveSingleOrganizationIdOrDeny } from '@open-mercato/core/modules/directory/utils/organizationScopeFilter'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { AwilixContainer } from 'awilix'
 import type { Kysely } from 'kysely'
+import {
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+  resolveAuthorizedTenantWideScope,
+  type ScopeTranslateFn,
+} from '../lib/authorizedOrgScope'
 
 export type TranslationsRouteContext = {
   container: AwilixContainer
@@ -18,6 +24,14 @@ export type TranslationsRouteContext = {
   commandCtx: CommandRuntimeContext
 }
 
+export type SingleOrgTranslationsRouteContext = Omit<TranslationsRouteContext, 'organizationId'> & {
+  organizationId: string
+}
+
+export type ResolveTranslationsRouteContextOptions = {
+  allowAllOrganizations?: boolean
+}
+
 export function resolveTranslationsActorId(auth: TranslationsRouteContext['auth']): string {
   if (typeof auth.sub === 'string' && auth.sub.trim().length > 0) return auth.sub
   if (typeof auth.userId === 'string' && auth.userId.trim().length > 0) return auth.userId
@@ -25,35 +39,58 @@ export function resolveTranslationsActorId(auth: TranslationsRouteContext['auth'
   return 'system'
 }
 
-export async function resolveTranslationsRouteContext(req: Request): Promise<TranslationsRouteContext> {
+async function loadScopeTranslate(): Promise<ScopeTranslateFn> {
+  try {
+    const { translate } = await resolveTranslations()
+    return translate
+  } catch {
+    return (_key, fallback) => fallback ?? _key
+  }
+}
+
+export async function resolveTranslationsRouteContext(
+  req: Request,
+  options?: { allowAllOrganizations?: false },
+): Promise<SingleOrgTranslationsRouteContext>
+export async function resolveTranslationsRouteContext(
+  req: Request,
+  options: { allowAllOrganizations: true },
+): Promise<TranslationsRouteContext>
+export async function resolveTranslationsRouteContext(
+  req: Request,
+  options?: ResolveTranslationsRouteContextOptions,
+): Promise<TranslationsRouteContext> {
   const container = await createRequestContainer()
   const auth = await getAuthFromRequest(req)
-  if (!auth || !auth.tenantId) {
+  if (!auth || !normalizeScopeId(auth.sub)) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
   }
 
   const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+  const translate = await loadScopeTranslate()
+  const resolved = options?.allowAllOrganizations === true
+    ? resolveAuthorizedTenantWideScope({ scope, auth, request: req, translate })
+    : await resolveAuthorizedSingleOrgScope({ container, scope, auth, request: req, translate })
+
   const em = container.resolve('em') as EntityManager
   const db = em.getKysely<any>()
-  const tenantId: string = scope?.tenantId ?? auth.tenantId
-  const organizationId = resolveSingleOrganizationIdOrDeny(scope, auth) ?? null
 
   const commandCtx: CommandRuntimeContext = {
     container,
-    auth,
-    organizationScope: scope,
-    selectedOrganizationId: organizationId,
-    organizationIds: scope?.filterIds ?? (auth.orgId ? [auth.orgId] : null),
+    auth: resolved.scopedAuth,
+    organizationScope: resolved.organizationScope,
+    selectedOrganizationId: resolved.organizationId,
+    organizationIds: resolved.organizationIds,
     request: req,
   }
 
   return {
     container,
-    auth,
+    auth: resolved.scopedAuth,
     em,
     db,
-    organizationId,
-    tenantId,
+    organizationId: resolved.organizationId,
+    tenantId: resolved.tenantId,
     commandCtx,
   }
 }
@@ -63,7 +100,7 @@ export async function requireTranslationFeatures(
   requiredFeatures: string[],
 ): Promise<void> {
   if (!requiredFeatures.length) return
-  const subject = context.auth.sub
+  const subject = normalizeScopeId(context.auth.sub)
   if (!subject) {
     throw new CrudHttpError(401, { error: 'Unauthorized' })
   }
@@ -73,6 +110,23 @@ export async function requireTranslationFeatures(
       required: string[],
       scope: { tenantId: string | null; organizationId: string | null },
     ): Promise<boolean>
+    resolveFeatureOrganizationAccess?: (
+      userId: string,
+      required: readonly string[],
+      scope: { tenantId: string | null },
+    ) => Promise<{ unrestricted: boolean }>
+  }
+  if (context.organizationId === null) {
+    if (typeof rbacService.resolveFeatureOrganizationAccess !== 'function') {
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    const access = await rbacService.resolveFeatureOrganizationAccess(subject, requiredFeatures, {
+      tenantId: context.tenantId,
+    })
+    if (access?.unrestricted !== true) {
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
+    return
   }
   const hasFeatures = await rbacService.userHasAllFeatures(subject, requiredFeatures, {
     tenantId: context.tenantId,

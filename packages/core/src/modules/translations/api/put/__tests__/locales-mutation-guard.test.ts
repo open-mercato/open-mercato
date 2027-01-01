@@ -38,6 +38,8 @@ jest.mock('@open-mercato/shared/lib/i18n/server', () => ({
   })),
 }))
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { resolveTranslationsRouteContext } from '@open-mercato/core/modules/translations/api/context'
 import PUT from '../locales'
 
 const makeRequest = () =>
@@ -120,5 +122,20 @@ describe('translations locales route mutation guard', () => {
     expect(response.status).toBe(400)
     expect(container.resolve).not.toHaveBeenCalled()
     expect(mutationGuard.validateMutation).not.toHaveBeenCalled()
+  })
+
+  it('requests tenant-wide scope and returns 422 without clearing cookie on selectionRejected', async () => {
+    const req = makeRequest()
+    await PUT(req)
+    expect(resolveTranslationsRouteContext).toHaveBeenCalledWith(req, { allowAllOrganizations: true })
+
+    jest.mocked(resolveTranslationsRouteContext).mockRejectedValueOnce(
+      new CrudHttpError(422, { error: 'Invalid selection', code: 'organization_selection_invalid' }),
+    )
+
+    const response = await PUT(makeRequest())
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toBeNull()
   })
 })

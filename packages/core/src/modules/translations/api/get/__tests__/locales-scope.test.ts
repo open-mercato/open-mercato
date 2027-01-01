@@ -22,8 +22,10 @@ jest.mock('@open-mercato/core/modules/translations/api/context', () => ({
   resolveTranslationsRouteContext: jest.fn(async () => context),
 }))
 
+import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { locales as defaultLocales } from '@open-mercato/shared/lib/i18n/config'
 import { clearRegisteredLocales, registerLocales, restrictLocales } from '@open-mercato/shared/lib/i18n/locale-registry'
+import { resolveTranslationsRouteContext } from '@open-mercato/core/modules/translations/api/context'
 import GET from '../locales'
 
 const makeRequest = () =>
@@ -133,5 +135,24 @@ describe('translations locales route scope', () => {
         expect.objectContaining({ defaultValue: [...defaultLocales] }),
       )
     })
+  })
+
+  it('requests tenant-wide scope and preserves Set-Cookie headers on 422 selectionRejected', async () => {
+    const req = makeRequest()
+    await GET(req)
+    expect(resolveTranslationsRouteContext).toHaveBeenCalledWith(req, { allowAllOrganizations: true })
+
+    jest.mocked(resolveTranslationsRouteContext).mockRejectedValueOnce(
+      new CrudHttpError(
+        422,
+        { error: 'Invalid selection', code: 'organization_selection_invalid' },
+        { headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' } },
+      ),
+    )
+
+    const response = await GET(makeRequest())
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
   })
 })

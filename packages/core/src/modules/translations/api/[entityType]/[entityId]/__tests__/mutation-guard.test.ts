@@ -265,4 +265,24 @@ describe('translations entity write routes mutation guard', () => {
     expect(response.status).toBe(500)
     await expect(response.json()).resolves.toEqual({ error: 'Internal server error' })
   })
+
+  it('preserves CrudHttpError headers (Set-Cookie clear) on GET 422 selectionRejected', async () => {
+    const contextMod = jest.requireMock('@open-mercato/core/modules/translations/api/context') as {
+      resolveTranslationsRouteContext: jest.Mock
+    }
+    contextMod.resolveTranslationsRouteContext.mockRejectedValueOnce(
+      new CrudHttpError(
+        422,
+        { error: 'Invalid selection', code: 'organization_selection_invalid' },
+        { headers: { 'set-cookie': 'om_selected_org=; Path=/; Max-Age=0; SameSite=Lax' } },
+      ),
+    )
+
+    const response = await GET(new Request('http://localhost/api/translations', { method: 'GET' }), routeParams)
+
+    expect(response.status).toBe(422)
+    await expect(response.json()).resolves.toMatchObject({ code: 'organization_selection_invalid' })
+    expect(response.headers.get('set-cookie')).toContain('om_selected_org=;')
+    expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
+  })
 })

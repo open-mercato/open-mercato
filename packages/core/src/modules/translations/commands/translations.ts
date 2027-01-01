@@ -383,6 +383,11 @@ const saveTranslationCommand: CommandHandler<SaveInput, { rowId: string; before:
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
+    if (input.organizationId !== null) {
+      ensureOrganizationScope(ctx, input.organizationId)
+    } else if (ctx.auth?.isSuperAdmin !== true && Array.isArray(ctx.organizationScope?.allowedIds)) {
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
     return {}
   },
 
@@ -513,6 +518,11 @@ const deleteTranslationCommand: CommandHandler<DeleteInput, { deleted: boolean; 
 
   async prepare(input, ctx) {
     ensureTenantScope(ctx, input.tenantId)
+    if (input.organizationId !== null) {
+      ensureOrganizationScope(ctx, input.organizationId)
+    } else if (ctx.auth?.isSuperAdmin !== true && Array.isArray(ctx.organizationScope?.allowedIds)) {
+      throw new CrudHttpError(403, { error: 'Forbidden' })
+    }
     return {}
   },
 

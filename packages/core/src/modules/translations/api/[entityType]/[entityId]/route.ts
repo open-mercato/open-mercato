@@ -5,7 +5,8 @@ import { translationEditorVersion, TRANSLATION_EDITOR_VERSION_HEADER } from '@op
 import { sql } from 'kysely'
 import { resolveTranslationsRouteContext, requireTranslationFeatures, resolveTranslationsActorId } from '@open-mercato/core/modules/translations/api/context'
 import { translationBodySchema, entityTypeParamSchema, entityIdParamSchema } from '@open-mercato/core/modules/translations/data/validators'
-import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { buildCrudErrorResponse } from '@open-mercato/core/modules/translations/lib/authorizedOrgScope'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { CommandBus } from '@open-mercato/shared/lib/commands'
 import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/operationMetadata'
@@ -107,7 +108,7 @@ export async function GET(req: Request, ctx: { params?: { entityType?: string; e
     })
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     if (err instanceof z.ZodError) {
       return NextResponse.json({ error: 'Invalid parameters', details: err.issues }, { status: 400 })
@@ -239,7 +240,7 @@ export async function PUT(req: Request, ctx: { params?: { entityType?: string; e
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -342,7 +343,7 @@ export async function DELETE(req: Request, ctx: { params?: { entityType?: string
     return response
   } catch (err) {
     if (isCrudHttpError(err)) {
-      return NextResponse.json(err.body, { status: err.status })
+      return buildCrudErrorResponse(err)
     }
     const interceptorRejection = getCommandInterceptorHttpRejection(err)
     if (interceptorRejection) {
@@ -366,10 +367,11 @@ const getDoc: OpenApiMethodDoc = {
     { status: 200, description: 'Translation record found.' },
   ],
   errors: [
-    { status: 400, description: 'Entity type is not registered for translation' },
+    { status: 400, description: 'Entity type is not registered for translation or single organization scope is required' },
     { status: 401, description: 'Authentication required' },
-    { status: 403, description: 'Target record view feature required' },
+    { status: 403, description: 'Target record view feature or organization access required' },
     { status: 404, description: 'Record or translations not found in the effective scope' },
+    { status: 422, description: 'Selected organization is no longer available' },
   ],
 }
 
@@ -385,10 +387,11 @@ const putDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 409, description: 'Editor version or field visibility changed' },
-    { status: 400, description: 'Invalid payload, unregistered type, or unregistered field' },
+    { status: 400, description: 'Invalid payload, unregistered type, unregistered field, or single organization scope required' },
     { status: 401, description: 'Authentication required' },
-    { status: 403, description: 'Target record manage feature required' },
+    { status: 403, description: 'Target record manage feature or organization access required' },
     { status: 404, description: 'Record not found in the effective scope' },
+    { status: 422, description: 'Selected organization is no longer available' },
   ],
 }
 
@@ -402,10 +405,11 @@ const deleteDoc: OpenApiMethodDoc = {
   ],
   errors: [
     { status: 409, description: 'Editor version changed or full deletion would remove hidden fields' },
-    { status: 400, description: 'Entity type is not registered for translation' },
+    { status: 400, description: 'Entity type is not registered for translation or single organization scope is required' },
     { status: 401, description: 'Authentication required' },
-    { status: 403, description: 'Target record manage feature required' },
+    { status: 403, description: 'Target record manage feature or organization access required' },
     { status: 404, description: 'Record not found in the effective scope' },
+    { status: 422, description: 'Selected organization is no longer available' },
   ],
 }
 
