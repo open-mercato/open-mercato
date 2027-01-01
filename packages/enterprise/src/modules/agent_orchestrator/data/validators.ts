@@ -2,6 +2,7 @@ import { z, type ZodTypeAny } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { AGENT_ICON_NAMES } from './agentIcons'
 import { AGENT_TAG_MAX_LENGTH, AGENT_TAGS_MAX_COUNT } from './agentTags'
+import { caseMocksSchema } from '../lib/eval/caseMocks'
 import { isValidIntegrityPath } from '../lib/guardrails/integrity/paths'
 import { KPI_INDICATORS, KPI_STATISTICS, KPI_WINDOWS, VALUE_MODEL_KINDS } from '../lib/processes/kpis/indicators'
 import { aiAgentHttpCallSettingsSchema } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
@@ -413,6 +414,12 @@ export const agentRunRequestSchema = z.object({
   input: z.unknown(),
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
   lifecycle: z.enum(['published', 'draft']).optional(),
+  /**
+   * Caller-chosen correlation id. Asks for `agent_orchestrator.run.progress`
+   * events addressed to the calling user that echo it; honoured by
+   * POST /agents/{id}/run only.
+   */
+  clientRunId: z.string().uuid().optional(),
 })
 export type AgentRunRequest = z.infer<typeof agentRunRequestSchema>
 
@@ -888,6 +895,7 @@ export type EvalCaseExportItem = {
   input: unknown
   expected: unknown | null
   assertions: unknown | null
+  mocks?: unknown
   approvedByUserId: string | null
   createdAt: string
 }
@@ -2590,6 +2598,8 @@ export const evalCaseCreateSchema = z.object({
   processType: z.string().max(100).nullable().optional(),
   /** Per-case overrides of the suite-level assertion set. */
   assertions: z.array(evalCaseAssertionRefSchema).nullable().optional(),
+  /** Tool mocks used instead of live tools in an eval run. Null = none. */
+  mocks: caseMocksSchema.nullable().optional(),
 })
 export type EvalCaseCreateInput = z.infer<typeof evalCaseCreateSchema>
 
@@ -2695,6 +2705,21 @@ export const agentDefinitionSlugSchema = z
   .trim()
   .regex(/^[a-z][a-z0-9_-]{1,56}$/, 'Slug must start with a lowercase letter and be 2-57 characters (a-z, 0-9, _, -)')
 
+export const agentDefinitionAcceptedMediaTypeSchema = z.enum(['image', 'pdf', 'file'])
+export type AgentDefinitionAcceptedMediaTypeValue = z.infer<typeof agentDefinitionAcceptedMediaTypeSchema>
+
+export const agentDefinitionAttachmentLimitsSchema = z
+  .object({
+    maxCount: z.number().int().min(1).max(20).optional(),
+    maxImageBytes: z.number().int().min(1).max(20 * 1024 * 1024).optional(),
+    maxPdfBytes: z.number().int().min(1).max(25 * 1024 * 1024).optional(),
+    maxTextBytes: z.number().int().min(1).max(2 * 1024 * 1024).optional(),
+    maxTextChars: z.number().int().min(1).max(512_000).optional(),
+    maxTotalBytes: z.number().int().min(1).max(32 * 1024 * 1024).optional(),
+  })
+  .strict()
+export type AgentDefinitionAttachmentLimitsValue = z.infer<typeof agentDefinitionAttachmentLimitsSchema>
+
 export const agentDefinitionBaseFieldsSchema = z.object({
   label: z.string().trim().min(1, 'Label is required').max(160),
   description: z.string().trim().max(4000).default(''),
@@ -2712,6 +2737,8 @@ export const agentDefinitionBaseFieldsSchema = z.object({
   maxSteps: z.number().int().min(1).max(25).nullable().optional(),
   sampleInput: z.unknown().nullable().optional(),
   requiredFeatures: z.array(z.string().trim().min(1).max(160)).max(20).optional(),
+  acceptedMediaTypes: z.array(agentDefinitionAcceptedMediaTypeSchema).max(3).nullable().optional(),
+  attachmentLimits: agentDefinitionAttachmentLimitsSchema.nullable().optional(),
 })
 
 export const agentDefinitionCreateSchema = agentDefinitionBaseFieldsSchema.extend({

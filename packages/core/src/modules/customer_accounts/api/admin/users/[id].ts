@@ -208,7 +208,7 @@ const getMethodDoc: OpenApiMethodDoc = {
 
 const putMethodDoc: OpenApiMethodDoc = {
   summary: 'Update customer user (admin)',
-  description: 'Updates a customer user. Staff can update status, lock, CRM links, and roles. Role assignment bypasses customer_assignable check.',
+  description: 'Updates a customer user. Staff can update status, lock, CRM links, and roles. Setting isActive to false revokes all active sessions. Role assignment bypasses customer_assignable check.',
   tags: ['Customer Accounts Admin'],
   requestBody: { schema: adminUpdateUserSchema },
   responses: [{ status: 200, description: 'User updated', schema: successSchema }],

@@ -64,9 +64,12 @@ import { getTelemetryRuntime } from '../telemetry/runtime'
 import { runBeforeQueryPipeline, runAfterQueryPipeline, type QueryExtensionContext } from './query-extension-runner'
 import {
   buildCustomFieldDefinitionIndexFromRows,
+  isCustomFieldDefinitionInOrganizationScope,
   normalizeDefinitionKey,
   resolveCfDefIndexOrgCandidates,
+  resolveCustomFieldQueryOrganizationScope,
   resolveCustomFieldSearchMetaFromDefinitions,
+  stripInvisibleCustomFieldKeysFromRecords,
   type CustomFieldDefinitionRow,
   type CustomFieldDefinitionSummary,
   type ResolvedCustomFieldDefinitions,
@@ -1265,6 +1268,11 @@ export class BasicQueryEngine implements QueryEngine {
       && !requestedFields.includes('id')
       && (encryptedFieldNames === null || encryptedFieldNames.length > 0)
       && await this.columnExists(table, 'id')
+    const injectsOrganizationIdForCfStrip =
+      opts.includeCustomFields === true
+      && requestedFields != null
+      && !requestedFields.includes('organization_id')
+      && await this.columnExists(table, 'organization_id')
 
     const tenantId = opts.tenantId
     const sanitize = (s: string) => s.replace(/[^a-zA-Z0-9_]/g, '_')
@@ -1428,6 +1436,9 @@ export class BasicQueryEngine implements QueryEngine {
         }
         if (injectsTenantIdForDecrypt) cols.add('tenant_id')
         if (injectsIdForDecrypt) cols.add('id')
+        if (injectsOrganizationIdForCfStrip) {
+          cols.add('organization_id')
+        }
         for (const c of cols) {
           // Qualify and alias to base names to avoid ambiguity
           q = q.select(sql.ref(qualify(c)).as(c))
@@ -1475,6 +1486,7 @@ export class BasicQueryEngine implements QueryEngine {
       }
       if (!isSortKeysProjection) for (const key of requestedCustomFieldKeys) cfKeys.add(key)
       const expandsCustomFieldProjection = projection === 'full' && opts.includeCustomFields === true
+      const cfDefOrgCandidates = resolveCustomFieldQueryOrganizationScope(opts.organizationIds, opts.organizationId ?? null)
       if (expandsCustomFieldProjection || cfFilters.some((filter) => filter.op === 'not_ilike')) {
         if (entityIdToSource.size > 0) {
           const entityIdList = Array.from(entityIdToSource.keys())
@@ -1500,6 +1512,14 @@ export class BasicQueryEngine implements QueryEngine {
               eb('tenant_id' as any, '=', tenantId),
               eb('tenant_id' as any, 'is', null),
             ]))
+            .where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => cfDefOrgCandidates == null
+              ? eb.val(true)
+              : cfDefOrgCandidates.length
+                ? eb.or([
+                    eb('organization_id', 'is', null),
+                    eb('organization_id', 'in', cfDefOrgCandidates),
+                  ])
+                : eb('organization_id', 'is', null))
             .execute() as Array<{
               key: string
               entity_id: string
@@ -1513,8 +1533,14 @@ export class BasicQueryEngine implements QueryEngine {
           // Build the decoration index from the same rows, scoped exactly like the
           // factory's loadCustomFieldDefinitionIndex (tenant + is_active already
           // applied in SQL; org + soft-delete applied in the shared builder).
-          const orgCandidates = resolveCfDefIndexOrgCandidates(opts.organizationIds, opts.organizationId ?? null)
-          const definitionRows: CustomFieldDefinitionRow[] = rows.map((row) => ({
+          const scopedRows = rows.filter((row) =>
+            isCustomFieldDefinitionInOrganizationScope(row.organization_id, cfDefOrgCandidates))
+          const orgCandidates = cfDefOrgCandidates ?? Array.from(new Set(
+            scopedRows
+              .map((row) => (row.organization_id == null ? null : String(row.organization_id)))
+              .filter((id): id is string => typeof id === 'string' && id.length > 0),
+          ))
+          const definitionRows: CustomFieldDefinitionRow[] = scopedRows.map((row) => ({
             key: String(row.key),
             entityId: String(row.entity_id),
             kind: row.kind == null ? null : String(row.kind),
@@ -1538,7 +1564,7 @@ export class BasicQueryEngine implements QueryEngine {
             kind: string
             config: Record<string, unknown>
           }
-          const sorted: ScoredCustomFieldRow[] = rows.map((row) => {
+          const sorted: ScoredCustomFieldRow[] = scopedRows.map((row) => {
             const raw = row.config_json
             let cfg: Record<string, any> = {}
             if (raw && typeof raw === 'string') {
@@ -1583,7 +1609,7 @@ export class BasicQueryEngine implements QueryEngine {
       if (unresolvedKeys.length > 0 && entityIdToSource.size > 0) {
         const rows = await db
           .selectFrom('custom_field_defs' as any)
-          .select(['key' as any, 'entity_id' as any])
+          .select(['key' as any, 'entity_id' as any, 'organization_id'])
           .where('entity_id' as any, 'in', Array.from(entityIdToSource.keys()))
           .where('key' as any, 'in', unresolvedKeys)
           .where('is_active' as any, '=', true)
@@ -1591,8 +1617,17 @@ export class BasicQueryEngine implements QueryEngine {
             eb('tenant_id' as any, '=', tenantId),
             eb('tenant_id' as any, 'is', null),
           ]))
-          .execute() as Array<{ key: string; entity_id: string }>
+          .where((eb: ExpressionBuilder<Record<string, Record<string, unknown>>, string>) => cfDefOrgCandidates == null
+            ? eb.val(true)
+            : cfDefOrgCandidates.length
+              ? eb.or([
+                  eb('organization_id', 'is', null),
+                  eb('organization_id', 'in', cfDefOrgCandidates),
+                ])
+              : eb('organization_id', 'is', null))
+          .execute() as Array<{ key: string; entity_id: string; organization_id: string | null }>
         for (const row of rows) {
+          if (!isCustomFieldDefinitionInOrganizationScope(row.organization_id, cfDefOrgCandidates)) continue
           const source = entityIdToSource.get(String(row.entity_id))
           if (!source || (opts.authorizedCustomFields && !opts.authorizedCustomFields[String(row.entity_id)]?.includes(row.key))) continue
           if (!keySource.has(row.key)) keySource.set(row.key, source)
@@ -2172,6 +2207,24 @@ export class BasicQueryEngine implements QueryEngine {
     }
     if (injectsIdForDecrypt) {
       for (const row of pagedItems) delete row.id
+    }
+
+    if (resolvedCustomFieldDefinitions) {
+      const retainedKeys = new Set(
+        (opts.fields || [])
+          .filter((field) => typeof field === 'string' && field.startsWith('cf:'))
+          .map((field) => String(field).slice(3)),
+      )
+      stripInvisibleCustomFieldKeysFromRecords(
+        pagedItems,
+        resolvedCustomFieldDefinitions.index,
+        fallbackOrgId,
+        tenantId ?? null,
+        { dropUnknownKeys: true, retainedKeys },
+      )
+    }
+    if (injectsOrganizationIdForCfStrip) {
+      for (const row of pagedItems) delete row.organization_id
     }
 
     const items = pagedItems as unknown as T[]

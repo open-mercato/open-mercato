@@ -365,4 +365,44 @@ describe('connected-mailbox recipient batches', () => {
     expect(Number(response?.headers.get('Retry-After'))).toBeGreaterThan(0)
     expect(context.rows).toHaveLength(1)
   })
+
+  it('charges custom windowCost atomically and rejects batches that exceed remaining hourly points without persisting recipients', async () => {
+    const context = createContext({
+      configuredLimit: 50,
+      windowRows: [windowFixture('user', 18), windowFixture('tenant', 18)],
+    })
+
+    const rejected = await checkExternalEmailBudget(
+      context.container,
+      { tenantId, userId },
+      ['a@example.com', 'b@example.com', 'c@example.com'],
+      { now, windowCost: 3 },
+    )
+    expect(rejected?.status).toBe(429)
+    expect(context.rows).toHaveLength(0)
+    expect(context.windowRows.map((row) => row.count)).toEqual([18, 18])
+
+    const allowed = await checkExternalEmailBudget(
+      context.container,
+      { tenantId, userId },
+      ['a@example.com', 'a@example.com'],
+      { now, windowCost: 2 },
+    )
+    expect(allowed).toBeNull()
+    expect(context.rows).toHaveLength(1)
+    expect(context.windowRows.map((row) => row.count)).toEqual([20, 20])
+  })
+
+  it.each([0, -1, 1.5, Number.NaN])('fails closed with 503 for invalid windowCost %s', async (windowCost) => {
+    const context = createContext({ configuredLimit: 10 })
+    const response = await checkExternalEmailBudget(
+      context.container,
+      { tenantId, userId },
+      ['a@example.com'],
+      { now, windowCost },
+    )
+    expect(response?.status).toBe(503)
+    expect(context.rows).toHaveLength(0)
+    expect(context.windowRows).toHaveLength(0)
+  })
 })

@@ -4,10 +4,13 @@ import { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import type { CustomFieldSnapshot } from '@open-mercato/shared/lib/commands/customFieldSnapshots'
 import { resolveExactDecimal } from '@open-mercato/shared/lib/decimal'
+import { MoneyColumns } from '@open-mercato/shared/lib/db/moneyColumns'
+import type { MoneySnapshot } from '@open-mercato/shared/lib/money'
 import { CheckoutLink, CheckoutLinkTemplate } from '../data/entities'
 import { findUncollectedPayerFields, resolveRequiredPayerFields } from '../lib/payerFieldRequirements'
 import { requireCheckoutScope, type CheckoutScope } from '../lib/utils'
 import { serializeTemplateOrLink } from '../lib/utils'
+import type { CheckoutCartTemplateLineSnapshot } from './cartTemplates'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -38,6 +41,7 @@ export type CheckoutTemplateSnapshot = CheckoutRecordView & {
   organizationId: string
   tenantId: string
   passwordHash: string | null
+  flatRateShippingSnapshot?: MoneySnapshot | null
   custom?: CustomFieldSnapshot
 }
 
@@ -47,6 +51,7 @@ export type CheckoutLinkSnapshot = CheckoutTemplateSnapshot & {
   completionCount: number
   activeReservationCount: number
   isLocked: boolean
+  cartTemplateLines?: CheckoutCartTemplateLineSnapshot[]
 }
 
 const PROPAGATED_TEMPLATE_FIELD_KEYS = [
@@ -94,6 +99,10 @@ const PROPAGATED_TEMPLATE_FIELD_KEYS = [
   'passwordHash',
   'maxCompletions',
   'checkoutType',
+  'salesChannelId',
+  'flatRateShipping',
+  'flatRateShippingLabel',
+  'flatRateShippingTaxRate',
 ] as const satisfies ReadonlyArray<keyof CheckoutTemplateSnapshot>
 
 type PropagatedTemplateFieldKey = (typeof PROPAGATED_TEMPLATE_FIELD_KEYS)[number]
@@ -190,8 +199,20 @@ export function captureTemplateSnapshot(
     organizationId: record.organizationId,
     tenantId: record.tenantId,
     passwordHash: record.passwordHash ?? null,
+    flatRateShippingSnapshot: record.flatRateShipping
+      ? {
+          amount: record.flatRateShipping.amount,
+          currencyCode: record.flatRateShipping.currencyCode,
+          currencyDecimalPlaces: record.flatRateShipping.currencyDecimalPlaces,
+        }
+      : null,
     custom: custom ? cloneJson(custom) : undefined,
   }
+}
+
+function restoreFlatRateShippingColumns(snapshot: CheckoutTemplateSnapshot): MoneyColumns | null {
+  const stored = snapshot.flatRateShippingSnapshot
+  return stored ? Object.assign(new MoneyColumns(), stored) : null
 }
 
 export function captureLinkSnapshot(
@@ -221,6 +242,7 @@ export function buildSelectiveLinkedLinkSnapshot(
     if (valuesEqual(currentValue, readPropagatedTemplateField(nextTemplate, key))) continue
     copyPropagatedTemplateField(snapshot, nextTemplate, key)
     if (isPropagatedTemplateMoneyField(key)) copyPropagatedExactMoneyField(snapshot, nextTemplate, key)
+    if (key === 'flatRateShipping') snapshot.flatRateShippingSnapshot = cloneJson(nextTemplate.flatRateShippingSnapshot ?? null)
   }
 
   const missingPayerFields = findUncollectedPayerFields({
@@ -320,6 +342,10 @@ function buildTemplateSnapshotData(snapshot: CheckoutTemplateSnapshot) {
     maxCompletions: snapshot.maxCompletions ?? null,
     status: snapshot.status,
     checkoutType: snapshot.checkoutType,
+    salesChannelId: snapshot.salesChannelId ?? null,
+    flatRateShipping: restoreFlatRateShippingColumns(snapshot),
+    flatRateShippingLabel: snapshot.flatRateShippingLabel ?? null,
+    flatRateShippingTaxRate: snapshot.flatRateShippingTaxRate ?? null,
     deletedAt: null,
   }
 }

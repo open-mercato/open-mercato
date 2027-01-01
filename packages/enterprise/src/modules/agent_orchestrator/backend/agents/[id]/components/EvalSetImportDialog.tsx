@@ -24,6 +24,7 @@ import {
   evalSetImportFormatFromName,
   peekEvalSetAgentId,
   peekEvalSetFileOnlyFields,
+  peekEvalSetMocks,
   readEvalSetImportResponse,
   type EvalSetImportIssue,
   type EvalSetImportOmitted,
@@ -77,28 +78,13 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
   const text = picked ? picked.text : pasted
   const format = evalSetImportFormatFromName(picked?.name)
   const fileOnlyFields = React.useMemo(() => peekEvalSetFileOnlyFields(text, format), [format, text])
-  const hasFileOnlyFields = fileOnlyFields.fixtures.length > 0 || fileOnlyFields.mocks.length > 0
+  const hasFileOnlyFields = fileOnlyFields.fixtures.length > 0
+  const mocksPreview = React.useMemo(() => peekEvalSetMocks(text, format), [format, text])
   const canSubmit = !busy && !reading && text.trim().length > 0
 
   const formatFileOnlyWarning = React.useCallback(
-    (omitted: EvalSetImportOmitted): string => {
-      const hasFixtures = omitted.fixtures.length > 0
-      const hasMocks = omitted.mocks.length > 0
-      if (hasFixtures && hasMocks) {
-        return t('agent_orchestrator.evalSets.import.fileOnlyBothWarning', {
-          fixtureCount: omitted.fixtures.length,
-          mockCount: omitted.mocks.length,
-        })
-      }
-      if (hasFixtures) {
-        return t('agent_orchestrator.evalSets.import.fileOnlyFixturesWarning', {
-          count: omitted.fixtures.length,
-        })
-      }
-      return t('agent_orchestrator.evalSets.import.fileOnlyMocksWarning', {
-        count: omitted.mocks.length,
-      })
-    },
+    (omitted: EvalSetImportOmitted): string =>
+      t('agent_orchestrator.evalSets.import.fileOnlyFixturesWarning', { count: omitted.fixtures.length }),
     [t],
   )
 
@@ -159,11 +145,12 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
           createdAssertions: outcome.created.assertions,
           updatedAssertions: outcome.updated.assertions,
         })
-        if (outcome.omitted && (outcome.omitted.fixtures.length > 0 || outcome.omitted.mocks.length > 0)) {
-          flash(`${summaryMessage} ${formatFileOnlyWarning(outcome.omitted)}`, 'warning')
-        } else {
-          flash(summaryMessage, 'success')
-        }
+        const kept = outcome.warnings?.find((warning) => warning.code === 'mocks_kept')
+        const notes = [
+          ...(outcome.omitted ? [formatFileOnlyWarning(outcome.omitted)] : []),
+          ...(kept ? [t('agent_orchestrator.evalSets.import.mocksKept', { caseKeys: kept.caseKeys.join(', ') })] : []),
+        ]
+        flash([summaryMessage, ...notes].join(' '), outcome.omitted ? 'warning' : 'success')
         onImported()
         onOpenChange(false)
         return
@@ -254,6 +241,25 @@ export function EvalSetImportDialog({ open, onOpenChange, agentId, onImported }:
             description={t('agent_orchestrator.evalSets.import.approveHint')}
             disabled={busy}
           />
+          {mocksPreview.length > 0 ? (
+            <Alert status="information" style="light" size="sm" data-testid="eval-set-import-mocks">
+              <AlertTitle>
+                {t('agent_orchestrator.evalSets.import.mocksPreview', {
+                  caseCount: mocksPreview.length,
+                  mockCount: mocksPreview.reduce((total, entry) => total + entry.tools.length, 0),
+                })}
+              </AlertTitle>
+              <AlertDescription>
+                <ul className="mt-1 max-h-32 space-y-1 overflow-auto">
+                  {mocksPreview.map((entry, index) => (
+                    <li key={`${entry.caseKey}-${index}`} className="text-xs">
+                      <span className="font-mono">{entry.caseKey}</span>: {entry.tools.join(', ')}
+                    </li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {hasFileOnlyFields ? (
             <Alert status="warning" style="light" size="sm" data-testid="eval-set-import-warning">
               <AlertTitle>{t('agent_orchestrator.evalSets.import.fileOnlyWarningTitle')}</AlertTitle>

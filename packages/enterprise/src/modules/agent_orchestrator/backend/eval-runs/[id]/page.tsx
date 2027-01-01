@@ -45,6 +45,7 @@ import { useDateLocaleSettings } from '@open-mercato/ui/primitives/date-locale-s
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { cn } from '@open-mercato/shared/lib/utils'
 import { useCoalescedReload } from '../../../components/useCoalescedReload'
+import { EvalCaseLabel } from '../../../components/EvalCaseLabel'
 import { formatDateTime, formatDurationMs } from '../../../components/types'
 import { agentLabelFor, useAgentLabelMap } from '../../../components/useAgentLabels'
 import { compareRunsHref } from '../../../components/evalRegression'
@@ -963,20 +964,13 @@ export default function AgentEvalRunDetailPage({ params }: { params?: { id?: str
                                 </IconButton>
                               </TableCell>
                               <TableCell className="max-w-64">
-                                {caseRun.evalCaseName ? (
-                                  <span
-                                    className="block truncate font-medium text-foreground"
-                                    title={caseRun.evalCaseName}
-                                  >
-                                    {caseRun.evalCaseName}
-                                  </span>
-                                ) : isFileSet ? (
-                                  <span className="text-sm text-muted-foreground">—</span>
-                                ) : (
-                                  <span className="text-sm text-muted-foreground">
-                                    {t('agent_orchestrator.evalCases.col.unnamed')}
-                                  </span>
-                                )}
+                                <EvalCaseLabel
+                                  caseId={caseRun.evalCaseId}
+                                  name={caseRun.evalCaseName}
+                                  caseKey={caseRun.evalCaseKey}
+                                  deleted={caseRun.evalCaseDeleted}
+                                  layout="stacked"
+                                />
                               </TableCell>
                               <TableCell>
                                 <div className="flex flex-wrap items-center gap-1">

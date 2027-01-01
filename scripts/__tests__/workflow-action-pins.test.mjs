@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { environments } from '../ci/sync-1password-environments.mjs'
 
 const workflowsDirectory = '.github/workflows'
 const actionsDirectory = '.github/actions'
@@ -117,16 +118,22 @@ test('CONTRIBUTING.md lists every environment and the secrets its jobs read', ()
   )
 })
 
-const vaultTable = [...readFileSync('CONTRIBUTING.md', 'utf8')
-  .split('| Vault | Environments | Items and fields |')[1]
-  .split('\n\n')[0]
-  .matchAll(/^ *\| `([^`]+)` \| ([^|]+) \| ([^|]+) \|/gm)]
-  .map(([, vault, environments, fields]) => {
-    const names = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map(([, name]) => name)
-    return { vault, environments: names(environments), fields: names(fields) }
-  })
+const brokerInputs = {
+  OP_WORKLOAD_ID: '${{ vars.OP_WORKLOAD_ID }}',
+  OP_ENVIRONMENT_ID: '${{ vars.OP_ENVIRONMENT_ID }}',
+  OP_INTEGRATION_KEY: '${{ secrets.OP_INTEGRATION_KEY }}',
+}
+const loadsSecrets = (step) => step.uses?.startsWith('1password/load-secrets-action@') ?? false
+const brokerTable = new Map(
+  [...readFileSync('CONTRIBUTING.md', 'utf8')
+    .split('| GitHub environment | 1Password Environment | Secrets in it |')[1]
+    .split('\n\n')[0]
+    .matchAll(/^ *\| `([^`]+)` \| `([^`]+)` \| ([^|]+) \|/gm)]
+    .map(([, environment, opEnvironment, secrets]) =>
+      [environment, { opEnvironment, secrets: [...secrets.matchAll(/`(\w+)`/g)].map(([, name]) => name).sort() }]),
+)
 
-test('1Password service account tokens are the only secrets and reach only the load step', () => {
+test('the 1Password integration key is the only secret and reaches only the load step', () => {
   for (const { file, workflow } of workflows) {
     for (const [jobName, job] of Object.entries(workflow.jobs)) {
       const { steps = [], ...jobSettings } = job
@@ -135,27 +142,40 @@ test('1Password service account tokens are the only secrets and reach only the l
         const source = `${file}:${jobName}:${step.name}`
         assert.doesNotMatch(JSON.stringify(step), unnamedSecretExpression, `${source} must name each secret as secrets.<NAME>`)
         const secrets = [...JSON.stringify(step).matchAll(/\bsecrets\.(\w+)/g)].map(([, name]) => name)
-        const loadsSecrets = step.uses?.startsWith('1password/load-secrets-action@') ?? false
-        assert.deepEqual(secrets.filter((name) => name !== 'GITHUB_TOKEN'), loadsSecrets ? ['OP_SERVICE_ACCOUNT_TOKEN'] : [], source)
-        if (loadsSecrets) assert.equal(step.with['export-env'], false, `${source} must return step outputs only`)
+        assert.deepEqual(secrets.filter((name) => name !== 'GITHUB_TOKEN'), loadsSecrets(step) ? ['OP_INTEGRATION_KEY'] : [], source)
+        if (loadsSecrets(step)) {
+          assert.deepEqual(step.env, brokerInputs, `${source} must load through Credential Broker`)
+          assert.equal(step.with['export-env'], false, `${source} must return step outputs only`)
+          assert.deepEqual(job.permissions, { contents: 'read', 'id-token': 'write' }, `${file}:${jobName} must prove its identity to 1Password`)
+        }
       }
     }
   }
 })
 
-test('each environment loads exactly the 1Password fields CONTRIBUTING.md lists for its vault', () => {
-  const loaded = new Map()
+test('each environment uses exactly the secrets CONTRIBUTING.md lists for its 1Password Environment', () => {
+  const used = new Map()
   for (const { file, jobName, job, environment } of environmentJobs) {
-    for (const [, vault, field] of JSON.stringify(job).matchAll(/"op:\/\/([^/"]+)\/([^"]+)"/g)) {
-      const entry = vaultTable.find((candidate) => candidate.vault === vault)
-      assert.ok(entry?.environments.includes(environment), `${file}:${jobName} must not read vault ${vault} from ${environment}`)
-      loaded.set(vault, new Set([...(loaded.get(vault) ?? []), field]))
+    const loadSteps = (job.steps ?? []).filter(loadsSecrets)
+    if (loadSteps.length === 0) continue
+    assert.ok(brokerTable.has(environment), `${file}:${jobName} loads secrets in ${environment}, which has no 1Password Environment`)
+    const names = used.get(environment) ?? new Set()
+    for (const { id } of loadSteps) {
+      for (const [, name] of JSON.stringify(job).matchAll(new RegExp(`\\bsteps\\.${id}\\.outputs\\.(\\w+)`, 'g'))) names.add(name)
     }
+    used.set(environment, names)
   }
 
   assert.deepEqual(
-    [...loaded].map(([vault, fields]) => [vault, [...fields].sort()]).sort(),
-    vaultTable.map(({ vault, fields }) => [vault, [...fields].sort()]).sort(),
+    [...used].map(([environment, names]) => [environment, [...names].sort()]).sort(),
+    [...brokerTable].map(([environment, { secrets }]) => [environment, secrets]).sort(),
+  )
+})
+
+test('the sync script fills exactly the 1Password Environments CONTRIBUTING.md lists', () => {
+  assert.deepEqual(
+    Object.entries(environments).map(([name, secrets]) => [name, Object.keys(secrets).sort()]).sort(),
+    [...brokerTable.values()].map(({ opEnvironment, secrets }) => [opEnvironment, secrets]).sort(),
   )
 })
 

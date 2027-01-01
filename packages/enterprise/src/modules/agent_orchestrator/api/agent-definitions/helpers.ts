@@ -20,6 +20,8 @@ import {
   translateAuthoringValidationMessage,
 } from '../../lib/authoring/validationMessages'
 import {
+  agentDefinitionAcceptedMediaTypeSchema,
+  agentDefinitionAttachmentLimitsSchema,
   agentDefinitionLifecycleSchema,
   agentDefinitionResultKindSchema,
   agentFactSchema,
@@ -154,6 +156,8 @@ export const agentDefinitionRecordSchema = z.object({
   maxSteps: z.number().int().nullable(),
   sampleInput: z.unknown().nullable(),
   requiredFeatures: z.array(z.string()),
+  acceptedMediaTypes: z.array(agentDefinitionAcceptedMediaTypeSchema).nullable().optional(),
+  attachmentLimits: agentDefinitionAttachmentLimitsSchema.nullable().optional(),
   publishedAt: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
