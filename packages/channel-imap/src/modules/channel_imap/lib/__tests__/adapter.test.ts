@@ -938,4 +938,107 @@ describe('ImapChannelAdapter permanent MIME parse failure recovery (#14650)', ()
       nowSpy.mockRestore()
     }
   })
+
+  it('yields mid-page in importHistory when page parse budget expires and resumes deferred UIDs on the next call', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 3 ? now + 25 : now
+    })
+    const allByUid = new Map<number, Buffer>([
+      [12, buildSimpleMime('imp-12@example.com', 'Import 12')],
+      [11, buildSimpleMime('imp-11@example.com', 'Import 11')],
+      [10, buildSimpleMime('imp-10@example.com', 'Import 10')],
+    ])
+    try {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 20 }),
+        searchUidsByFromAndSince: async () => [10, 11, 12],
+        fetchUidRange: async (_conn, range) =>
+          range.split(',').map((token) => {
+            const uid = Number.parseInt(token, 10)
+            return { uid, rawBody: allByUid.get(uid)! }
+          }),
+        appendSent: async () => undefined,
+      })
+
+      const first = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['imp-12@example.com'])
+      expect(first.hasMore).toBe(true)
+      expect(first.nextCursor).toBeDefined()
+
+      // Resume with fresh budget: imports remaining UIDs 11 and 10 cleanly.
+      now = 2_000_000
+      tick = -100
+      const second = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        cursor: first.nextCursor,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['imp-11@example.com', 'imp-10@example.com'])
+      expect(second.hasMore).toBe(false)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
+  it('yields mid-page in selected-mailbox importHistory when page parse budget expires and resumes deferred UIDs', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 3 ? now + 25 : now
+    })
+    const allByUid = new Map<number, Buffer>([
+      [22, buildSimpleMime('offers-imp-22@example.com', 'Offers 22')],
+      [21, buildSimpleMime('offers-imp-21@example.com', 'Offers 21')],
+    ])
+    try {
+      setImapClient({
+        connectAndValidate: async () => ({ capabilities: [] }),
+        selectInbox: async () => ({ uidValidity: 42, uidNext: 30 }),
+        statusMailboxes: async () => [{ path: 'Offers', state: { uidValidity: 7, uidNext: 30 } }],
+        searchUidsByFromAndSince: async () => [21, 22],
+        fetchUidRange: async (_conn, range) =>
+          range.split(',').map((token) => {
+            const uid = Number.parseInt(token, 10)
+            return { uid, rawBody: allByUid.get(uid)! }
+          }),
+        appendSent: async () => undefined,
+      })
+
+      const first = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        inboundSources: ['Offers'],
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['offers-imp-22@example.com'])
+      expect(first.hasMore).toBe(true)
+      expect(first.nextCursor).toBeDefined()
+
+      now = 2_000_000
+      tick = -100
+      const second = await getImapChannelAdapter().importHistory!({
+        credentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        inboundSources: ['Offers'],
+        cursor: first.nextCursor,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['offers-imp-21@example.com'])
+      expect(second.hasMore).toBe(false)
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })

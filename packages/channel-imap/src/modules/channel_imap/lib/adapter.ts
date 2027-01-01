@@ -678,7 +678,15 @@ class ImapChannelAdapter implements ChannelAdapter {
 
     const messages: NormalizedInboundMessage[] = []
     const failedMessages: FailedInboundMessage[] = []
-    for (const item of fetched) {
+    const parseBudget = createPageParseBudget()
+    let processedCount = 0
+    let deferredUids: number[] = []
+    for (let index = 0; index < fetched.length; index += 1) {
+      if (processedCount > 0 && parseBudget.exceeded()) {
+        deferredUids = fetched.slice(index).map((entry) => entry.uid)
+        break
+      }
+      const item = fetched[index]
       try {
         const normalized = await normalizeInboundImapMessage({
           rawMessage: item.rawBody,
@@ -713,12 +721,14 @@ class ImapChannelAdapter implements ChannelAdapter {
           channelMetadata: { uid: item.uid },
         }))
       }
+      processedCount += 1
     }
 
+    const nextRemaining = deferredUids.length > 0 ? [...deferredUids, ...stillRemaining] : stillRemaining
     const newCollected = collectedSoFar + messages.length
-    const hasMore = stillRemaining.length > 0 && newCollected < maxMessages
+    const hasMore = nextRemaining.length > 0 && newCollected < maxMessages
     const nextCursor = hasMore
-      ? encodeImportCursor({ remaining: stillRemaining, collected: newCollected, total: totalCandidates, uidValidity })
+      ? encodeImportCursor({ remaining: nextRemaining, collected: newCollected, total: totalCandidates, uidValidity })
       : undefined
 
     return {
@@ -824,7 +834,16 @@ class ImapChannelAdapter implements ChannelAdapter {
     const messages: NormalizedInboundMessage[] = []
     const failedMessages: FailedInboundMessage[] = []
     const droppedFolders = new Set<number>()
+    const parseBudget = createPageParseBudget()
+    const deferredGroups: FolderImportCursor['remaining'] = []
+    let totalProcessed = 0
+    let budgetExceeded = false
     for (const batch of batches) {
+      if (budgetExceeded || (totalProcessed > 0 && parseBudget.exceeded())) {
+        budgetExceeded = true
+        deferredGroups.push({ folder: batch.folder, uids: batch.uids })
+        continue
+      }
       const folder = cursor.folders[batch.folder]
       if (!folder) continue
       // The UIDs were found under this UIDVALIDITY; a mailbox rebuilt (or
@@ -856,7 +875,16 @@ class ImapChannelAdapter implements ChannelAdapter {
         droppedFolders.add(batch.folder)
         continue
       }
-      for (const item of fetched) {
+      for (let itemIndex = 0; itemIndex < fetched.length; itemIndex += 1) {
+        if (totalProcessed > 0 && parseBudget.exceeded()) {
+          const remainingUidsInBatch = fetched.slice(itemIndex).map((entry) => entry.uid)
+          if (remainingUidsInBatch.length > 0) {
+            deferredGroups.push({ folder: batch.folder, uids: remainingUidsInBatch })
+          }
+          budgetExceeded = true
+          break
+        }
+        const item = fetched[itemIndex]
         try {
           messages.push(
             await normalizeInboundImapMessage({
@@ -893,11 +921,13 @@ class ImapChannelAdapter implements ChannelAdapter {
             channelMetadata: { uid: item.uid, mailbox: folder.path },
           }))
         }
+        totalProcessed += 1
       }
     }
 
     const collected = cursor.collected + messages.length
-    const remainingGroups = droppedFolders.size > 0 ? rest.filter((group) => !droppedFolders.has(group.folder)) : rest
+    const allRemaining = deferredGroups.length > 0 ? [...deferredGroups, ...rest] : rest
+    const remainingGroups = droppedFolders.size > 0 ? allRemaining.filter((group) => !droppedFolders.has(group.folder)) : allRemaining
     const hasMore = remainingGroups.length > 0 && collected < cursor.maxMessages
     const nextCursor = hasMore ? encodeCursor({ ...cursor, remaining: remainingGroups, collected } satisfies FolderImportCursor) : undefined
     return {

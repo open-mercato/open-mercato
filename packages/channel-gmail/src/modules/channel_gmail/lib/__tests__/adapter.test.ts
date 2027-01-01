@@ -1997,4 +1997,66 @@ describe('GmailChannelAdapter permanent MIME parse failure recovery (#14650)', (
       nowSpy.mockRestore()
     }
   })
+
+  it('yields mid-page in importHistory when page parse budget expires and resumes without re-fetching consumed messages', async () => {
+    process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS = '10'
+    process.env.OM_CHANNEL_GMAIL_IMPORT_CONCURRENCY = '1'
+    let now = 1_000_000
+    let tick = 0
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => {
+      tick += 1
+      return tick >= 3 ? now + 25 : now
+    })
+    const fetchedIds: string[] = []
+    try {
+      setGmailApiClient({
+        listHistory: async () => ({ historyId: '300' }),
+        listMessages: async () => ({
+          messages: [
+            { id: 'gm-imp-1', threadId: 't1' },
+            { id: 'gm-imp-2', threadId: 't2' },
+          ],
+        }),
+        getMessageRaw: async (_auth, id) => {
+          fetchedIds.push(id)
+          return {
+            id,
+            threadId: `t-${id}`,
+            labelIds: ['INBOX'],
+            raw: encodeBase64Url(buildRawMime(`${id}@example.com`, `Body ${id}`)),
+          }
+        },
+        sendRawMessage: async () => ({ id: 'x', threadId: 'x' }),
+        getProfile: async () => ({ emailAddress: 'alice@gmail.com', historyId: '300' }),
+        trashMessage: async () => undefined,
+        watchInbox: async () => ({ historyId: '300', expiration: '0' }),
+        stopWatch: async () => undefined,
+      })
+
+      const first = await getGmailChannelAdapter().importHistory!({
+        credentials: userCredentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+      })
+      expect(first.messages.map((m) => m.externalMessageId)).toEqual(['gm-imp-1@example.com'])
+      expect(first.hasMore).toBe(true)
+      expect(first.nextCursor).toBeDefined()
+
+      now = 2_000_000
+      tick = -100
+      const second = await getGmailChannelAdapter().importHistory!({
+        credentials: userCredentials,
+        scope: { tenantId: 't', organizationId: 'o' },
+        sinceDays: 30,
+        cursor: first.nextCursor,
+      })
+      expect(second.messages.map((m) => m.externalMessageId)).toEqual(['gm-imp-2@example.com'])
+      expect(second.hasMore).toBe(false)
+      expect(fetchedIds).toEqual(['gm-imp-1', 'gm-imp-2'])
+    } finally {
+      delete process.env.OM_CHANNEL_PAGE_PARSE_BUDGET_MS
+      delete process.env.OM_CHANNEL_GMAIL_IMPORT_CONCURRENCY
+      nowSpy.mockRestore()
+    }
+  })
 })

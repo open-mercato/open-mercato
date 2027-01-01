@@ -291,48 +291,61 @@ export function parseMailStreamWithTimeout(
     const reader = () => {
       if (settled) return
       reading = true
-      const data = parser.read() as RawAttachmentNode | null
-      if (data === null) {
-        reading = false
-        return
-      }
-      if (data.type === 'text') {
-        const record = mail as Record<string, unknown>
-        for (const key of ['text', 'html', 'textAsHtml'] as const) {
-          if (key in data) record[key] = data[key]
+      try {
+        const data = parser.read() as RawAttachmentNode | null
+        if (data === null) {
+          reading = false
+          return
+        }
+        if (data.type === 'text') {
+          const record = mail as Record<string, unknown>
+          for (const key of ['text', 'html', 'textAsHtml'] as const) {
+            if (key in data) record[key] = data[key]
+          }
+          reader()
+          return
+        }
+        if (data.type === 'attachment' && data.content) {
+          const attachment = data as unknown as ParsedAttachment & {
+            content: RawAttachmentNode['content'] | Buffer
+            release?: () => void
+          }
+          mail.attachments!.push(attachment as unknown as ParsedAttachment)
+          const chunks: Buffer[] = []
+          let chunkLen = 0
+          const contentStream = data.content
+          activeContentStream = contentStream
+          contentStream.on('error', (err) => fail(err, 'mime_parse_failed'))
+          contentStream.on('readable', () => {
+            if (settled) return
+            try {
+              let chunk: Buffer | null
+              while ((chunk = contentStream.read()) !== null) {
+                chunks.push(chunk)
+                chunkLen += chunk.length
+              }
+            } catch (err) {
+              fail(err, 'mime_parse_failed')
+            }
+          })
+          contentStream.on('end', () => {
+            if (activeContentStream === contentStream) activeContentStream = undefined
+            if (settled) return
+            try {
+              attachment.content = Buffer.concat(chunks, chunkLen)
+              data.release?.()
+            } catch (err) {
+              fail(err, 'mime_parse_failed')
+              return
+            }
+            reader()
+          })
+          return
         }
         reader()
-        return
+      } catch (err) {
+        fail(err, 'mime_parse_failed')
       }
-      if (data.type === 'attachment' && data.content) {
-        const attachment = data as unknown as ParsedAttachment & {
-          content: RawAttachmentNode['content'] | Buffer
-          release?: () => void
-        }
-        mail.attachments!.push(attachment as unknown as ParsedAttachment)
-        const chunks: Buffer[] = []
-        let chunkLen = 0
-        const contentStream = data.content
-        activeContentStream = contentStream
-        contentStream.on('error', (err) => fail(err, 'mime_parse_failed'))
-        contentStream.on('readable', () => {
-          if (settled) return
-          let chunk: Buffer | null
-          while ((chunk = contentStream.read()) !== null) {
-            chunks.push(chunk)
-            chunkLen += chunk.length
-          }
-        })
-        contentStream.on('end', () => {
-          if (activeContentStream === contentStream) activeContentStream = undefined
-          if (settled) return
-          attachment.content = Buffer.concat(chunks, chunkLen)
-          data.release?.()
-          reader()
-        })
-        return
-      }
-      reader()
     }
 
     parser.on('readable', () => {
@@ -341,39 +354,43 @@ export function parseMailStreamWithTimeout(
 
     parser.on('end', () => {
       if (settled) return
-      const headers = mail.headers
-      if (headers instanceof Map) {
-        for (const key of SIMPLE_PARSER_PROMOTED_HEADERS) {
-          if (headers.has(key)) {
-            const camelKey = key.replace(/-([a-z])/g, (_match, char: string) => char.toUpperCase())
-            mail[camelKey] = headers.get(key)
+      try {
+        const headers = mail.headers
+        if (headers instanceof Map) {
+          for (const key of SIMPLE_PARSER_PROMOTED_HEADERS) {
+            if (headers.has(key)) {
+              const camelKey = key.replace(/-([a-z])/g, (_match, char: string) => char.toUpperCase())
+              mail[camelKey] = headers.get(key)
+            }
           }
         }
+        if (typeof parser.updateImageLinks === 'function') {
+          parser.updateImageLinks(
+            (attachment, done) => {
+              try {
+                const content = Buffer.isBuffer(attachment.content)
+                  ? attachment.content
+                  : Buffer.from(attachment.content)
+                done(false, `data:${attachment.contentType ?? 'application/octet-stream'};base64,${content.toString('base64')}`)
+              } catch (err) {
+                done(err)
+              }
+            },
+            (err, html) => {
+              if (err) {
+                fail(err, 'mime_parse_failed')
+                return
+              }
+              mail.html = html
+              succeed(mail)
+            },
+          )
+          return
+        }
+        succeed(mail)
+      } catch (err) {
+        fail(err, 'mime_parse_failed')
       }
-      if (typeof parser.updateImageLinks === 'function') {
-        parser.updateImageLinks(
-          (attachment, done) => {
-            try {
-              const content = Buffer.isBuffer(attachment.content)
-                ? attachment.content
-                : Buffer.from(attachment.content)
-              done(false, `data:${attachment.contentType ?? 'application/octet-stream'};base64,${content.toString('base64')}`)
-            } catch (err) {
-              done(err)
-            }
-          },
-          (err, html) => {
-            if (err) {
-              fail(err, 'mime_parse_failed')
-              return
-            }
-            mail.html = html
-            succeed(mail)
-          },
-        )
-        return
-      }
-      succeed(mail)
     })
 
     try {

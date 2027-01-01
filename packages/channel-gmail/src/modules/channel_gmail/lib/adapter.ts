@@ -823,6 +823,7 @@ class GmailChannelAdapter implements ChannelAdapter {
 
     const perPage = Math.min(cursor?.window?.remainingRefs ?? pageSize, budget)
     const batch: GmailInboundBatch = { messages: [], failedMessages: [], bytes: 0 }
+    const parseBudget = createPageParseBudget()
     const seen = new Set(cursor?.window?.seenIds)
     let refsRead = 0
     let listCalls = 0
@@ -872,7 +873,7 @@ class GmailChannelAdapter implements ChannelAdapter {
       const consumed = refs.filter((ref) => previouslyConsumed.has(ref.id) || seen.has(ref.id))
       const pending = refs.filter((ref) => !previouslyConsumed.has(ref.id) && !seen.has(ref.id))
       const count = await this.fetchAndNormalizeForImport(
-        api, auth, pending.slice(0, perPage - refsRead), accountIdentifier, concurrency, labels, batch,
+        api, auth, pending.slice(0, perPage - refsRead), accountIdentifier, concurrency, labels, batch, parseBudget,
       )
       const processed = pending.slice(0, count)
       refsRead += count
@@ -890,6 +891,9 @@ class GmailChannelAdapter implements ChannelAdapter {
       } else {
         advanceLabel()
       }
+      if ((refsRead > 0 || batch.messages.length > 0 || batch.failedMessages.length > 0) && parseBudget.exceeded()) {
+        break
+      }
     }
 
     const messages = batch.messages
@@ -897,7 +901,7 @@ class GmailChannelAdapter implements ChannelAdapter {
     const exhausted = pageToken === undefined && queryIndex >= queries.length
     const hasMore = !exhausted && collected < maxMessages
     const remainingRefs = perPage - refsRead
-    const window = remainingRefs > 0 && (progress || batch.bytes >= GMAIL_INBOUND_PAGE_BYTES)
+    const window = remainingRefs > 0 && (progress || batch.bytes >= GMAIL_INBOUND_PAGE_BYTES || parseBudget.exceeded())
       ? { remainingRefs, ...(labels ? { seenIds: [...seen] } : {}) }
       : undefined
     const nextCursor = hasMore
@@ -931,12 +935,16 @@ class GmailChannelAdapter implements ChannelAdapter {
     concurrency: number,
     sources: string[] | null,
     batch: GmailInboundBatch,
+    parseBudget: PageParseBudget,
   ): Promise<number> {
     let count = 0
     // At most two capped RAW responses can be in flight, regardless of the
     // configured import concurrency. Commit results in listing order.
     const width = Math.min(concurrency, GMAIL_MAX_INBOUND_IMPORT_CONCURRENCY)
     while (count < refs.length && batch.bytes < GMAIL_INBOUND_PAGE_BYTES) {
+      if ((count > 0 || batch.messages.length > 0 || batch.failedMessages.length > 0) && parseBudget.exceeded()) {
+        break
+      }
       const results = await Promise.allSettled(refs.slice(count, count + width).map(async (ref) => {
         let raw: GmailGetMessageRawResponse
         try {

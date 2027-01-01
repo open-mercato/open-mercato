@@ -449,16 +449,6 @@ export default async function handle(
 
       if ((page.messages.length > 0 || failedMessages.length > 0) && processedCount < maxMessages) {
         const fenced = await withInboundSourcesFence(em, channel, startingInboundSourcesVersion, async () => {
-          for (const failed of failedMessages) {
-            if (processedCount >= maxMessages) break
-            logger.warn('permanent inbound parse failure; skipping message during history import', {
-              channelId: channel.id,
-              externalUid: failed.externalUid ?? null,
-              errorClass: failed.errorClass,
-              ...(failed.reason ? { reason: failed.reason } : {}),
-            })
-            processedCount += 1
-          }
           for (const message of page.messages) {
             if (processedCount >= maxMessages) break
             try {
@@ -489,6 +479,16 @@ export default async function handle(
               }
               logger.warn('permanent ingest failure; skipping message', { channelId: channel.id, externalMessageId: message.externalMessageId, reason: classification.message })
             }
+            processedCount += 1
+          }
+          for (const failed of failedMessages) {
+            if (processedCount >= maxMessages) break
+            logger.warn('permanent inbound parse failure; skipping message during history import', {
+              channelId: channel.id,
+              externalUid: failed.externalUid ?? null,
+              errorClass: failed.errorClass,
+              ...(failed.reason ? { reason: failed.reason } : {}),
+            })
             processedCount += 1
           }
         })

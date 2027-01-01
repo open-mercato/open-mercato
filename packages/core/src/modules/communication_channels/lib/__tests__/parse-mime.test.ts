@@ -190,7 +190,6 @@ describe('parseMailStreamWithTimeout', () => {
       private emittedAttachment = false
       constructor() {
         super()
-        // eslint-disable-next-line @typescript-eslint/no-this-alias
         instance = this
       }
       read() {
@@ -262,6 +261,36 @@ describe('parseMailStreamWithTimeout', () => {
       transient: false,
     })
     expect(destroySplitter).toHaveBeenCalledTimes(1)
+    expect(destroy).toHaveBeenCalledTimes(1)
+  })
+
+  it('catches synchronous throws inside EventEmitter callbacks and rejects with MimeParseError', async () => {
+    const destroy = jest.fn()
+    class SyncThrowReadParser extends EventEmitter {
+      hasFailed = false
+      splitter = new EventEmitter()
+      read(): never {
+        throw new RangeError('Invalid buffer length')
+      }
+      end() {
+        setImmediate(() => this.emit('readable'))
+      }
+      destroy() {
+        destroy()
+      }
+    }
+
+    await expect(
+      parseMailStreamWithTimeout(
+        Buffer.from('raw', 'utf-8'),
+        SyncThrowReadParser as unknown as MailParserConstructor,
+        { timeoutMs: 5_000 },
+      ),
+    ).rejects.toMatchObject({
+      name: 'MimeParseError',
+      code: 'mime_parse_failed',
+      transient: false,
+    })
     expect(destroy).toHaveBeenCalledTimes(1)
   })
 })
