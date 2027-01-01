@@ -309,7 +309,8 @@ test('the workflow listens only to pull_request_target label changes', () => {
 test('GITHUB_TOKEN stays read-only and the app token is scoped to issues and pull requests', () => {
   const workflow = readGuardWorkflow()
   assert.deepEqual(workflow.permissions, { contents: 'read' })
-  for (const job of Object.values(workflow.jobs)) assert.equal(job.permissions, undefined)
+  assert.deepEqual(Object.keys(workflow.jobs), ['guard'])
+  assert.deepEqual(workflow.jobs.guard.permissions, { contents: 'read', 'id-token': 'write' })
   assert.equal(workflow.jobs.guard.environment, 'release-automation')
   const tokenStep = workflow.jobs.guard.steps.find((step) => step.uses?.startsWith('actions/create-github-app-token@'))
   assert.ok(tokenStep, 'the job mints the release app token')

@@ -232,16 +232,19 @@ function replayHandlers(operation: Operation): Pick<CommandHandler<unknown, Deal
 
 registerCommand({
   id: 'customers.deal_line_items.create',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   ...replayHandlers('create'),
   execute: (input, ctx) => writeDealLine({ operation: 'create', input: dealLineCreateSchema.parse(input) }, ctx),
 })
 registerCommand({
   id: 'customers.deal_line_items.update',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   ...replayHandlers('update'),
   execute: (input, ctx) => writeDealLine({ operation: 'update', input: dealLineUpdateSchema.parse(input) }, ctx),
 })
 registerCommand({
   id: 'customers.deal_line_items.delete',
+  replayAuthorization: { features: ['customers.deals.manage'] },
   ...replayHandlers('delete'),
   execute: (input, ctx) => writeDealLine({ operation: 'delete', input: dealLineDeleteSchema.parse(input) }, ctx),
 })

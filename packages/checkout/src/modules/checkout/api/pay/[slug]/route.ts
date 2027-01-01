@@ -4,6 +4,7 @@ import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CheckoutLink } from '../../../data/entities'
+import { checkoutPublicSlugSchema } from '../../../data/validators'
 import { CHECKOUT_ENTITY_IDS } from '../../../lib/constants'
 import { resolveCheckoutPublicCustomFields } from '../../../lib/customFields'
 import { resolveTenantLegalEntityName } from '../../../lib/optionalLegalServices'
@@ -26,6 +27,7 @@ export const metadata = {
 export async function GET(req: Request, { params }: { params: Promise<{ slug: string }> | { slug: string } }) {
   try {
     const resolvedParams = await params
+    const parsedSlug = checkoutPublicSlugSchema.safeParse(resolvedParams.slug)
     const url = new URL(req.url)
     const previewRequested = url.searchParams.get('preview') === 'true'
     const previewContext = previewRequested ? await requirePreviewContext(req) : null
@@ -35,11 +37,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
       organizationId: previewContext.auth.orgId,
     } : undefined
     let linkLookup: Promise<CheckoutLink | null> | undefined
-    const loadLink = () => linkLookup ??= findOneWithDecryption(container.resolve('em'), CheckoutLink, {
-      slug: resolvedParams.slug,
-      deletedAt: null,
-      ...previewScope,
-    }, undefined, previewScope)
+    const loadLink = () => linkLookup ??= parsedSlug.success
+      ? findOneWithDecryption(container.resolve('em'), CheckoutLink, {
+        slug: parsedSlug.data,
+        deletedAt: null,
+        ...previewScope,
+      }, undefined, previewScope)
+      : Promise.resolve(null)
     if (!previewRequested) {
       // Fail-open: this endpoint is read-only.
       const rateLimitResponse = await enforceCheckoutRateLimit({
@@ -58,7 +62,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
     }
     const em = container.resolve('em')
     const link = await loadLink()
-    if (!link || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
+    if (!link || link.checkoutType === 'simple_checkout' || (!previewRequested && !isCheckoutLinkPublic(link.status))) {
       const { t } = await resolveTranslations()
       return NextResponse.json({ error: t('checkout.errors.links.notFound', 'Payment link not found') }, { status: 404 })
     }

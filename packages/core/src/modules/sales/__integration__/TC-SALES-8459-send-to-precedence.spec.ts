@@ -18,6 +18,7 @@ import { login } from '@open-mercato/core/helpers/integration/auth'
 import { createPersonFixture, deleteEntityIfExists } from '@open-mercato/core/helpers/integration/crmFixtures'
 import { deleteSalesEntityIfExists } from '@open-mercato/core/helpers/integration/salesFixtures'
 import { readJsonSafe } from '@open-mercato/core/helpers/integration/generalFixtures'
+import { useRaisedExternalEmailBudget } from '@open-mercato/core/helpers/integration/externalEmailBudgetFixtures'
 import {
   clearCapturedSystemEmails,
   isChannelSeedingAvailable,
@@ -25,7 +26,7 @@ import {
   waitForCapturedSystemEmail,
 } from '@open-mercato/core/helpers/integration/communicationChannelsFixtures'
 
-export const integrationMeta = { dependsOnModules: ['sales', 'customers'] }
+export const integrationMeta = { dependsOnModules: ['sales', 'customers', 'messages', 'configs'] }
 
 async function openSendAction(page: Page): Promise<Locator> {
   const sendAction = page.getByRole('menuitem', { name: 'Send to customer', exact: true })
@@ -75,6 +76,7 @@ async function saveCustomerCard(page: Page): Promise<void> {
 }
 
 test.describe('TC-SALES-8459: Send to precedence', () => {
+  useRaisedExternalEmailBudget()
   test('the API reports the document address and the quote e-mail goes there', async ({ page, request }) => {
     test.slow()
     const token = await getAuthToken(request, 'admin')

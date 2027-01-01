@@ -17,12 +17,14 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useT } from '@open-mercato/shared/lib/i18n/context'
 import { extractCustomFieldEntries } from '@open-mercato/shared/lib/crud/custom-fields-client'
+import { hasFeature } from '@open-mercato/shared/security/features'
 import { formatPasswordRequirements, getPasswordPolicy } from '@open-mercato/shared/lib/auth/passwordPolicy'
 import { UserConsentsPanel } from '@open-mercato/core/modules/auth/components/UserConsentsPanel'
 import { RecordNotFoundState, ErrorMessage } from '@open-mercato/ui/backend/detail'
 import { buildRecordInjectionContext, useSetCurrentRecordInjectionContext } from '@open-mercato/ui/backend/injection/recordContext'
 import { normalizeDisplayNameInput } from '@open-mercato/core/modules/auth/lib/displayName'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('auth').child({ component: 'users-edit-page' })
 
@@ -78,6 +80,7 @@ type RoleLookupResponse = {
 
 type FeatureCheckResponse = {
   ok?: boolean
+  granted?: string[]
 }
 
 type TenantAwareOrganizationSelectProps = {
@@ -153,6 +156,7 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
   const [error, setError] = React.useState<string | null>(null)
   const [isNotFound, setIsNotFound] = React.useState(false)
   const [canEditOrgs, setCanEditOrgs] = React.useState(false)
+  const [canManageAcl, setCanManageAcl] = React.useState(false)
   const [aclData, setAclData] = React.useState<AclData>({ isSuperAdmin: false, features: [], organizations: null })
   const [aclUpdatedAt, setAclUpdatedAt] = React.useState<string | null>(null)
   // AclEditor reports a fresh load via onVersionChange immediately before the
@@ -266,6 +270,24 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
       setError(null)
       setIsNotFound(false)
       setCustomFieldValues({})
+      setCanEditOrgs(false)
+      setCanManageAcl(false)
+      aclBaselineRef.current = null
+      aclBaselinePendingRef.current = false
+      setAclUpdatedAt(null)
+      const featureCheckPromise = apiCall<FeatureCheckResponse>(
+        '/api/auth/feature-check',
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ features: ['directory.organizations.view', 'auth.acl.manage'] }),
+        },
+        { fallback: { ok: false, granted: [] } },
+      ).catch((err) => {
+        logger.error('Failed to check features', { err })
+        reportTelemetryError(err, { module: 'auth', code: 'auth.users_edit_feature_check_failed' })
+        return null
+      })
       try {
         const { ok, result } = await apiCall<UserListResponse>(
           `/api/auth/users?id=${encodeURIComponent(String(id))}&page=1&pageSize=1`,
@@ -318,20 +340,15 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
         if (!cancelled) setCustomFieldValues({})
         if (!cancelled) setActorResolved(true)
       }
-      if (!cancelled) setLoading(false)
-      try {
-        const featureCheck = await apiCall<FeatureCheckResponse>(
-          '/api/auth/feature-check',
-          {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ features: ['directory.organizations.view'] }),
-          },
-          { fallback: { ok: false } },
-        )
-        if (!cancelled) setCanEditOrgs(Boolean(featureCheck.result?.ok))
-      } catch (err) {
-        logger.error('Failed to check features', { err })
+      const featureCheck = await featureCheckPromise
+      if (!cancelled) {
+        const granted = Array.isArray(featureCheck?.result?.granted)
+          ? featureCheck.result.granted
+          : []
+        const allGranted = Boolean(featureCheck?.result?.ok)
+        setCanEditOrgs(allGranted || hasFeature(granted, 'directory.organizations.view'))
+        setCanManageAcl(allGranted || hasFeature(granted, 'auth.acl.manage'))
+        setLoading(false)
       }
     }
     load()
@@ -398,6 +415,9 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
                 setValue(resolved)
                 setSelectedTenantId(resolved)
                 setAclData({ isSuperAdmin: false, features: [], organizations: null })
+                aclBaselineRef.current = null
+                aclBaselinePendingRef.current = false
+                setAclUpdatedAt(null)
               }}
               includeEmptyOption
               className="w-full h-9 rounded border pl-2 pr-7 text-sm truncate"
@@ -451,52 +471,59 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
     return base
   }, [actorIsSuperAdmin])
 
-  const groups: CrudFormGroup[] = React.useMemo(() => [
-    { id: 'details', title: t('auth.users.form.group.details', 'Details'), column: 1, fields: detailFieldIds },
-    { id: 'custom', title: t('auth.users.form.group.customFields', 'Custom Data'), column: 2, kind: 'customFields' },
-    {
-      id: 'acl',
-      title: t('auth.users.form.group.access', 'Access'),
-      column: 1,
-      component: () => (id
-        ? (
-          <AclEditor
-            kind="user"
-            targetId={String(id)}
-            canEditOrganizations={canEditOrgs}
-            value={aclData}
-            onChange={handleAclChange}
-            onVersionChange={handleAclVersionChange}
-            userRoles={initialUser?.roles || []}
-            currentUserIsSuperAdmin={actorIsSuperAdmin}
-            tenantId={selectedTenantId ?? null}
-          />
-        )
-        : null),
-    },
-    {
-      id: 'dashboardWidgets',
-      title: t('auth.users.form.group.widgets', 'Dashboard Widgets'),
-      column: 2,
-      component: () => (id && initialUser
-        ? (
-          <WidgetVisibilityEditor
-            kind="user"
-            targetId={String(id)}
-            tenantId={selectedTenantId ?? null}
-            organizationId={initialUser?.organizationId ?? null}
-            ref={widgetEditorRef}
-          />
-        ) : null
-      ),
-    },
-    {
-      id: 'consents',
-      title: t('auth.users.form.group.consents', 'Consents'),
-      column: 2,
-      component: () => (id ? <UserConsentsPanel userId={String(id)} /> : null),
-    },
-  ], [aclData, actorIsSuperAdmin, canEditOrgs, detailFieldIds, id, initialUser, selectedTenantId, t])
+  const groups: CrudFormGroup[] = React.useMemo(() => {
+    const list: CrudFormGroup[] = [
+      { id: 'details', title: t('auth.users.form.group.details', 'Details'), column: 1, fields: detailFieldIds },
+      { id: 'custom', title: t('auth.users.form.group.customFields', 'Custom Data'), column: 2, kind: 'customFields' },
+    ]
+    if (canManageAcl) {
+      list.push({
+        id: 'acl',
+        title: t('auth.users.form.group.access', 'Access'),
+        column: 1,
+        component: () => (id
+          ? (
+            <AclEditor
+              kind="user"
+              targetId={String(id)}
+              canEditOrganizations={canEditOrgs}
+              value={aclData}
+              onChange={handleAclChange}
+              onVersionChange={handleAclVersionChange}
+              userRoles={initialUser?.roles || []}
+              currentUserIsSuperAdmin={actorIsSuperAdmin}
+              tenantId={selectedTenantId ?? null}
+            />
+          )
+          : null),
+      })
+    }
+    list.push(
+      {
+        id: 'dashboardWidgets',
+        title: t('auth.users.form.group.widgets', 'Dashboard Widgets'),
+        column: 2,
+        component: () => (id && initialUser
+          ? (
+            <WidgetVisibilityEditor
+              kind="user"
+              targetId={String(id)}
+              tenantId={selectedTenantId ?? null}
+              organizationId={initialUser?.organizationId ?? null}
+              ref={widgetEditorRef}
+            />
+          ) : null
+        ),
+      },
+      {
+        id: 'consents',
+        title: t('auth.users.form.group.consents', 'Consents'),
+        column: 2,
+        component: () => (id ? <UserConsentsPanel userId={String(id)} /> : null),
+      },
+    )
+    return list
+  }, [aclData, actorIsSuperAdmin, canEditOrgs, canManageAcl, detailFieldIds, handleAclChange, handleAclVersionChange, id, initialUser, selectedTenantId, t])
 
   const initialValues = React.useMemo(() => {
     if (initialUser) {
@@ -605,11 +632,12 @@ export default function EditUserPage({ params }: { params?: { id?: string } }) {
               ...(typeof values.isConfirmed === 'boolean' ? { isConfirmed: values.isConfirmed } : {}),
               ...(Object.keys(customFields).length ? { customFields } : {}),
             }
-            // Only write the ACL panel when the operator actually touched it — an
-            // org-scoped editor saving an untouched, inherited ACL (`organizations:
-            // null`) would otherwise be refused by the scoped-grant check on every
-            // save, regardless of what else changed (#8714).
-            if (!aclDataEqual(aclBaselineRef.current, aclData)) {
+            // Only write the ACL panel when the operator holds `auth.acl.manage`,
+            // the panel finished loading its baseline, and the operator actually
+            // touched it — otherwise a user without `auth.acl.manage` (#14996) or
+            // an org-scoped editor saving an untouched inherited ACL (#8714) would
+            // be refused by `PUT /api/auth/users/acl` on every save.
+            if (canManageAcl && aclBaselineRef.current !== null && !aclDataEqual(aclBaselineRef.current, aclData)) {
               // Attempt the ACL write *before* the primary user update so a scoped-
               // grant refusal never leaves the user record already persisted.
               // Optimistic lock the ACL save against the loaded UserAcl version so a
