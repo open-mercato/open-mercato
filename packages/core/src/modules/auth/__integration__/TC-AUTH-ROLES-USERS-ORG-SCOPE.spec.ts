@@ -62,6 +62,17 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         organizations: [orgB],
       })
 
+      const roleAllOrgsLimited = await createRoleFixture(request, superadmin, {
+        tenantId,
+        name: `qa-users-scope-allorgs-lim-${suffix}`,
+      })
+      roles.push(roleAllOrgsLimited)
+      await setRoleAclFeatures(request, superadmin, {
+        roleId: roleAllOrgsLimited,
+        features: ['auth.users.list', 'auth.users.create', 'auth.users.edit', 'auth.users.delete'],
+        organizations: null,
+      })
+
       const roleEmptyScope = await createRoleFixture(request, superadmin, {
         tenantId,
         name: `qa-roles-scope-empty-${suffix}`,
@@ -348,6 +359,17 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         organizations: [orgB],
       })
 
+      const roleAllOrgsLimited = await createRoleFixture(request, superadmin, {
+        tenantId,
+        name: `qa-users-scope-allorgs-lim-${suffix}`,
+      })
+      roles.push(roleAllOrgsLimited)
+      await setRoleAclFeatures(request, superadmin, {
+        roleId: roleAllOrgsLimited,
+        features: ['auth.users.list', 'auth.users.create', 'auth.users.edit', 'auth.users.delete'],
+        organizations: null,
+      })
+
       const roleEmptyScope = await createRoleFixture(request, superadmin, {
         tenantId,
         name: `qa-users-scope-empty-${suffix}`,
@@ -388,6 +410,15 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
       })
       users.push(dualActorId)
 
+      const allOrgsActorEmail = `qa-users-actor-allorgs-${suffix}@example.test`
+      const allOrgsActorId = await createUserFixture(request, superadmin, {
+        email: allOrgsActorEmail,
+        password,
+        organizationId: orgA,
+        roles: [roleAllOrgsLimited, roleEscalationOrgA],
+      })
+      users.push(allOrgsActorId)
+
       const emptyActorEmail = `qa-users-actor-empty-${suffix}@example.test`
       const emptyActorId = await createUserFixture(request, superadmin, {
         email: emptyActorEmail,
@@ -399,6 +430,9 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
 
       const dualActorToken = await withCredentialIsolatedRequest((isolated) =>
         getAuthToken(isolated, dualActorEmail, password),
+      )
+      const allOrgsActorToken = await withCredentialIsolatedRequest((isolated) =>
+        getAuthToken(isolated, allOrgsActorEmail, password),
       )
       const emptyActorToken = await withCredentialIsolatedRequest((isolated) =>
         getAuthToken(isolated, emptyActorEmail, password),
@@ -466,9 +500,11 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
           'POST /api/auth/users in org B must reject granting orgB-scoped api_keys.create role',
         ).toBe(403)
 
-        // Under __all__, creating in org B must evaluate against destination org B, not merge org A
+        // Under __all__ (unrestricted org visibility -> selectedId: null, allowedIds: null),
+        // creating or editing a user in org B must evaluate the grant ceiling in org B rather than
+        // merging org A's api_keys.create under organizationId: null.
         const escalateCreateAllOrgsRes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
-          token: dualActorToken,
+          token: allOrgsActorToken,
           selectedOrgId: '__all__',
           data: {
             email: `qa-users-escalate-create-all-${suffix}@example.test`,
@@ -482,6 +518,19 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         expect(
           escalateCreateAllOrgsRes.status(),
           'POST /api/auth/users under __all__ targeting org B must evaluate grant ceiling in org B',
+        ).toBe(403)
+
+        const escalateUpdateAllOrgsRes = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/users', {
+          token: allOrgsActorToken,
+          selectedOrgId: '__all__',
+          data: {
+            id: targetOrgBId,
+            roles: [roleEscalationOrgA],
+          },
+        })
+        expect(
+          escalateUpdateAllOrgsRes.status(),
+          'PUT /api/auth/users under __all__ on org B user must evaluate grant ceiling in target user org B',
         ).toBe(403)
 
         const safeCreateRes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
