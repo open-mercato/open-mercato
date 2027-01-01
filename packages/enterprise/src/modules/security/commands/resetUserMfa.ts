@@ -1,6 +1,9 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { assertActorCanModifySuperAdminUserTarget } from '@open-mercato/core/modules/auth/lib/grantChecks'
+import {
+  assertActorCanManageUserTarget,
+  assertActorCanModifySuperAdminUserTarget,
+} from '@open-mercato/core/modules/auth/lib/grantChecks'
 import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { z } from 'zod'
@@ -49,6 +52,7 @@ registerCommand({
     const tenantId = (ctx.auth.tenantId as string | null | undefined) ?? null
     const organizationId = (ctx.auth.orgId as string | null | undefined) ?? null
     const em = ctx.container.resolve<EntityManager>('em')
+    const rbacService = ctx.container.resolve<RbacService>('rbacService')
     let allowedOrganizationIds: string[] | null | undefined = undefined
     if (!isSuperAdmin) {
       const target = tenantId
@@ -82,12 +86,22 @@ registerCommand({
       : { tenantId, organizationId: null, isSuperAdmin: false, allowedOrganizationIds }
     await assertActorCanModifySuperAdminUserTarget({
       em,
-      rbacService: ctx.container.resolve<RbacService>('rbacService'),
+      rbacService,
       requireBoundRbac: true,
       actorUserId: ctx.auth.sub,
       tenantId: ctx.auth.tenantId ?? null,
       organizationId: ctx.auth.orgId ?? null,
       targetUserId: parsed.data.userId,
+    })
+    await assertActorCanManageUserTarget({
+      em,
+      rbacService,
+      requireBoundRbac: true,
+      actorUserId: ctx.auth.sub,
+      targetUserId: parsed.data.userId,
+      targetWhere: !isSuperAdmin && tenantId
+        ? { id: parsed.data.userId, tenantId, deletedAt: null }
+        : undefined,
     })
     try {
       await mfaAdminService.resetUserMfa(

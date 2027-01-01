@@ -192,6 +192,79 @@ describe('parseInboundEmail', () => {
     expect(result.threadMessages[0].from.email).toBe('john@example.com')
   })
 
+  it('preserves pre-header lines, inner headers, and separator lines in splitThread', () => {
+    const text = [
+      'Please review this forwarded thread.',
+      '',
+      '---------- Forwarded message ----------',
+      'PRE_HEADER_MARKER_14658',
+      'From: Alice Buyer <alice@buyer.example>',
+      'To: Bob Sales <bob@sales.example>',
+      'CC: Carol Audit <carol@audit.example>',
+      'Date: Mon, 15 Jan 2026 10:00:00 +0000',
+      'Subject: INNER_SUBJECT_MARKER_14658',
+      '',
+      'We would like to proceed with the order.',
+      '',
+      'On Jan 14, 2026, SEPARATOR_MARKER_14658 wrote:',
+      '> Earlier quoted reply text.',
+    ].join('\n')
+
+    const result = parseInboundEmail({
+      from: 'forwarder@company.example',
+      to: 'ops@inbox.example',
+      subject: 'Fwd: Order request',
+      text,
+    })
+
+    expect(result.threadMessages).toHaveLength(3)
+    expect(result.threadMessages[0]).toMatchObject({
+      from: { email: 'forwarder@company.example' },
+      to: [{ email: 'ops@inbox.example' }],
+      subject: 'Fwd: Order request',
+      isForwarded: false,
+    })
+    expect(result.threadMessages[1]).toMatchObject({
+      from: { name: 'Alice Buyer', email: 'alice@buyer.example' },
+      to: [{ name: 'Bob Sales', email: 'bob@sales.example' }],
+      cc: [{ name: 'Carol Audit', email: 'carol@audit.example' }],
+      subject: 'INNER_SUBJECT_MARKER_14658',
+      isForwarded: true,
+    })
+    expect(result.threadMessages[1].body).toContain('---------- Forwarded message ----------')
+    expect(result.threadMessages[1].body).toContain('PRE_HEADER_MARKER_14658')
+    expect(result.threadMessages[1].body).toContain('We would like to proceed with the order.')
+
+    expect(result.threadMessages[2].isForwarded).toBe(true)
+    expect(result.threadMessages[2].body).toContain('On Jan 14, 2026, SEPARATOR_MARKER_14658 wrote:')
+    expect(result.threadMessages[2].body).toContain('> Earlier quoted reply text.')
+  })
+
+  it('preserves duplicate headers, commented Date headers, and inner subjects when mail starts with a forwarded block', () => {
+    const text = [
+      '---------- Forwarded message ----------',
+      'From: Alice <alice@example.com>',
+      'Date: Mon, 15 Jan 2026 10:00:00 +0000 (COMMENTED_DATE_MARKER)',
+      'Subject: FIRST_INNER_SUBJECT',
+      'Subject: SECOND_INNER_SUBJECT',
+      '',
+      'Body content.',
+    ].join('\n')
+
+    const result = parseInboundEmail({
+      from: 'outer@example.com',
+      subject: 'Outer subject',
+      text,
+    })
+
+    expect(result.threadMessages).toHaveLength(1)
+    expect(result.threadMessages[0].isForwarded).toBe(true)
+    expect(result.threadMessages[0].subject).toBe('FIRST_INNER_SUBJECT')
+    expect(result.threadMessages[0].body).toContain('COMMENTED_DATE_MARKER')
+    expect(result.threadMessages[0].body).toContain('SECOND_INNER_SUBJECT')
+    expect(result.threadMessages[0].body).toContain('Body content.')
+  })
+
   it('normalizes whitespace', () => {
     const result = parseInboundEmail({
       from: 'john@example.com',

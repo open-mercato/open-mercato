@@ -12,10 +12,16 @@ import { rateLimitErrorSchema } from '@open-mercato/shared/lib/ratelimit/helpers
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { CommunicationChannel } from '../../../../../data/entities'
-import { channelOrgScopeWhereFromFilter } from '../../../../../lib/access-control'
+import {
+  ChannelAccessDeniedError,
+  assertCanManageChannel,
+  channelOrgScopeWhereFromFilter,
+} from '../../../../../lib/access-control'
 import {
   buildChannelCommandOrgContext,
+  hasTenantWideChannelWriteAccess,
   isOutOfScopeOrglessPersonalChannel,
+  organizationAccessDeniedResponse,
   resolveChannelRequestOrgScope,
   withScopedAuthOrg,
 } from '../../../../../lib/request-org-scope'
@@ -142,6 +148,41 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   }
   const channelOrgId = (channel as { organizationId?: string | null }).organizationId ?? null
   const targetOrganizationId = channelOrgId ?? organizationId
+  const userFeatures = await loadInboundSourcesUserFeatures(
+    container,
+    auth.sub as string,
+    auth.tenantId as string,
+    targetOrganizationId,
+  )
+  if ((channel as { userId?: string | null }).userId == null && channelOrgId === null) {
+    try {
+      assertCanManageChannel(
+        { userId: null },
+        auth.sub as string,
+        userFeatures,
+        'communication_channels.channel.inbound_sources.manage',
+      )
+    } catch (err) {
+      if (err instanceof ChannelAccessDeniedError) {
+        const { translate } = await resolveTranslations()
+        return NextResponse.json(
+          { error: translate('communication_channels.inboundSources.errors.notFound', 'Channel not found') },
+          { status: 404 },
+        )
+      }
+      throw err
+    }
+    if (
+      !(await hasTenantWideChannelWriteAccess({
+        container,
+        auth,
+        orgScope,
+        requiredFeatures: ['communication_channels.channel.inbound_sources.manage'],
+      }))
+    ) {
+      return organizationAccessDeniedResponse()
+    }
+  }
 
   const guard = await validateRouteMutationGuard({
     container,
@@ -156,7 +197,6 @@ export async function PUT(req: Request, context: RouteContext): Promise<Response
   })
   if ('response' in guard) return guard.response
 
-  const userFeatures = await loadInboundSourcesUserFeatures(container, auth.sub as string, auth.tenantId as string, targetOrganizationId)
   const commandBus = container.resolve('commandBus') as CommandBus
   try {
     const { result } = await commandBus.execute<SetInboundSourcesCommandInput, SetInboundSourcesResult>(
@@ -212,6 +252,7 @@ export const openApi = {
         { status: 200, description: 'Setting saved (or already at that value)', schema: responseSchema },
         { status: 400, description: 'Invalid channel id, organization scope, or the provider cannot read selected sources' },
         { status: 401, description: 'Unauthorized' },
+        { status: 403, description: 'Organization access is denied for a tenant-wide channel' },
         { status: 404, description: 'Channel not found or not manageable by the caller' },
         { status: 409, description: 'Stale version (optimistic lock), `channel_not_connected`, or `inbound_sources_changed` (another save changed the selection between validation and the lock)' },
         { status: 422, description: 'Invalid, unknown or non-inbound sources' },

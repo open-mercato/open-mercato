@@ -2,6 +2,7 @@ import { z, type ZodTypeAny } from 'zod'
 import { parseBooleanToken } from '@open-mercato/shared/lib/boolean'
 import { AGENT_ICON_NAMES } from './agentIcons'
 import { AGENT_TAG_MAX_LENGTH, AGENT_TAGS_MAX_COUNT } from './agentTags'
+import { caseMocksSchema } from '../lib/eval/caseMocks'
 import { isValidIntegrityPath } from '../lib/guardrails/integrity/paths'
 import { KPI_INDICATORS, KPI_STATISTICS, KPI_WINDOWS, VALUE_MODEL_KINDS } from '../lib/processes/kpis/indicators'
 import { aiAgentHttpCallSettingsSchema } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
@@ -281,8 +282,25 @@ export const normalizeRunIdPrefix = normalizeUuidPrefix
 /** The run-list spelling of the same uuid range (`GET /runs?idPrefix=`). */
 export const runIdPrefixRange = uuidPrefixRange
 
-export const runSourceSchema = z.enum(['runtime', 'eval'])
+export const runSourceSchema = z.enum(['runtime', 'eval', 'draft'])
 export type RunSource = z.infer<typeof runSourceSchema>
+
+export const agentFactSourceSchema = z.enum(['input', 'payload', 'output'])
+export const agentFactFormatSchema = z.enum(['text', 'number', 'boolean', 'percent'])
+
+/**
+ * Shared Caseload fact declaration schema, matching `AgentFact` in `defineAgent.ts`.
+ * Reused by `compileAgentDefinition.ts`, `defineFileAgent.ts`, and authoring APIs.
+ */
+export const agentFactSchema = z
+  .object({
+    label: z.string().trim().min(1).max(160),
+    source: agentFactSourceSchema,
+    path: z.string().trim().min(1).max(200),
+    format: agentFactFormatSchema.optional(),
+  })
+  .strict()
+export type AgentFactInput = z.infer<typeof agentFactSchema>
 
 /** Run-level integrity outcome stamped on `agent_runs.integrity_outcome`. */
 export const runIntegrityOutcomeSchema = z.enum(['clean', 'repaired', 'flagged', 'not_applicable', 'needs_review'])
@@ -364,6 +382,10 @@ export const runListQuerySchema = z
     createdBefore: z.string().datetime({ offset: true }).optional(),
     /** Only runs that belong to this workflow / process instance. */
     workflowInstanceId: z.string().uuid().optional(),
+    /** Only direct child runs delegated by this parent run (`agent_runs.parent_run_id`). */
+    parentRunId: z.string().uuid().optional(),
+    /** When true, return only top-level runs (`agent_runs.parent_run_id IS NULL`). */
+    topLevelOnly: optionalBooleanQueryParam,
     /** The door the run came through (`agent_runs.entry_point`, e.g. `run_api`, `workflow`, `tool`). */
     entryPoint: z.string().min(1).max(32).optional(),
     /** Caller-supplied correlation id (`agent_runs.correlation_id`). */
@@ -391,6 +413,13 @@ export type RunListQuery = z.infer<typeof runListQuerySchema>
 export const agentRunRequestSchema = z.object({
   input: z.unknown(),
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
+  lifecycle: z.enum(['published', 'draft']).optional(),
+  /**
+   * Caller-chosen correlation id. Asks for `agent_orchestrator.run.progress`
+   * events addressed to the calling user that echo it; honoured by
+   * POST /agents/{id}/run only.
+   */
+  clientRunId: z.string().uuid().optional(),
 })
 export type AgentRunRequest = z.infer<typeof agentRunRequestSchema>
 
@@ -866,6 +895,7 @@ export type EvalCaseExportItem = {
   input: unknown
   expected: unknown | null
   assertions: unknown | null
+  mocks?: unknown
   approvedByUserId: string | null
   createdAt: string
 }
@@ -2449,6 +2479,8 @@ export const evalRunCreateSchema = z.object({
    * case run. HTTP caps apply and `providerOptions` is rejected.
    */
   callSettings: aiAgentHttpCallSettingsSchema.optional(),
+  /** Optional minimum pass score (0..1); runs finishing below it resolve to `outcome: 'failed'`. */
+  minPassScore: z.number().finite().min(0).max(1).nullable().optional(),
 }).superRefine((value, ctx) => {
   if (!value.snapshot && !value.evalCaseIds) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['evalCaseIds'], message: 'evalCaseIds is required without snapshot' })
@@ -2566,6 +2598,8 @@ export const evalCaseCreateSchema = z.object({
   processType: z.string().max(100).nullable().optional(),
   /** Per-case overrides of the suite-level assertion set. */
   assertions: z.array(evalCaseAssertionRefSchema).nullable().optional(),
+  /** Tool mocks used instead of live tools in an eval run. Null = none. */
+  mocks: caseMocksSchema.nullable().optional(),
 })
 export type EvalCaseCreateInput = z.infer<typeof evalCaseCreateSchema>
 
@@ -2655,3 +2689,75 @@ export const pricingHistoryQuerySchema = z.object({
   provider: z.string().trim().min(1).max(64),
   model: pricingModelIdSchema,
 })
+
+// ---------------------------------------------------------------------------
+// UI-defined agent definitions (spec 2026-12-24-ui-defined-agents)
+// ---------------------------------------------------------------------------
+
+export const agentDefinitionLifecycleSchema = z.enum(['draft', 'published', 'archived'])
+export type AgentDefinitionLifecycleValue = z.infer<typeof agentDefinitionLifecycleSchema>
+
+export const agentDefinitionResultKindSchema = z.enum(['research', 'proposal'])
+export type AgentDefinitionResultKindValue = z.infer<typeof agentDefinitionResultKindSchema>
+
+export const agentDefinitionSlugSchema = z
+  .string()
+  .trim()
+  .regex(/^[a-z][a-z0-9_-]{1,56}$/, 'Slug must start with a lowercase letter and be 2-57 characters (a-z, 0-9, _, -)')
+
+export const agentDefinitionAcceptedMediaTypeSchema = z.enum(['image', 'pdf', 'file'])
+export type AgentDefinitionAcceptedMediaTypeValue = z.infer<typeof agentDefinitionAcceptedMediaTypeSchema>
+
+export const agentDefinitionAttachmentLimitsSchema = z
+  .object({
+    maxCount: z.number().int().min(1).max(20).optional(),
+    maxImageBytes: z.number().int().min(1).max(20 * 1024 * 1024).optional(),
+    maxPdfBytes: z.number().int().min(1).max(25 * 1024 * 1024).optional(),
+    maxTextBytes: z.number().int().min(1).max(2 * 1024 * 1024).optional(),
+    maxTextChars: z.number().int().min(1).max(512_000).optional(),
+    maxTotalBytes: z.number().int().min(1).max(32 * 1024 * 1024).optional(),
+  })
+  .strict()
+export type AgentDefinitionAttachmentLimitsValue = z.infer<typeof agentDefinitionAttachmentLimitsSchema>
+
+export const agentDefinitionBaseFieldsSchema = z.object({
+  label: z.string().trim().min(1, 'Label is required').max(160),
+  description: z.string().trim().max(4000).default(''),
+  agentType: agentTypeSchema,
+  resultKind: agentDefinitionResultKindSchema,
+  instructions: z.string().min(1, 'Instructions are required').max(32_768),
+  tools: z.array(z.string().trim().min(1).max(160)).max(50).default([]),
+  skills: z.array(z.string().trim().min(1).max(160)).max(20).default([]),
+  allowedActions: z.array(z.string().trim().min(1).max(160)).max(50).nullable().optional(),
+  facts: z.array(agentFactSchema).max(30).nullable().optional(),
+  outcomeSchema: z.record(z.string(), z.unknown()),
+  defaultProvider: z.string().trim().min(1).max(64).nullable().optional(),
+  defaultModel: z.string().trim().min(1).max(160).nullable().optional(),
+  modelSettings: z.record(z.string(), z.unknown()).nullable().optional(),
+  maxSteps: z.number().int().min(1).max(25).nullable().optional(),
+  sampleInput: z.unknown().nullable().optional(),
+  requiredFeatures: z.array(z.string().trim().min(1).max(160)).max(20).optional(),
+  acceptedMediaTypes: z.array(agentDefinitionAcceptedMediaTypeSchema).max(3).nullable().optional(),
+  attachmentLimits: agentDefinitionAttachmentLimitsSchema.nullable().optional(),
+})
+
+export const agentDefinitionCreateSchema = agentDefinitionBaseFieldsSchema.extend({
+  slug: agentDefinitionSlugSchema,
+})
+export type AgentDefinitionCreateInput = z.infer<typeof agentDefinitionCreateSchema>
+
+export const agentDefinitionUpdateSchema = agentDefinitionBaseFieldsSchema
+export type AgentDefinitionUpdateInput = z.infer<typeof agentDefinitionUpdateSchema>
+
+export const agentDefinitionArchiveSchema = z.object({
+  includeDraft: z.boolean().optional().default(false),
+})
+export type AgentDefinitionArchiveInput = z.infer<typeof agentDefinitionArchiveSchema>
+
+export const agentDefinitionListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(50),
+  lifecycle: agentDefinitionLifecycleSchema.optional(),
+  search: z.string().trim().max(200).optional(),
+})
+export type AgentDefinitionListQuery = z.infer<typeof agentDefinitionListQuerySchema>

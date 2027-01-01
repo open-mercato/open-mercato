@@ -8,6 +8,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-libra
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { apiCallOrThrow } from '@open-mercato/ui/backend/utils/apiCall'
+import { raiseCrudError } from '@open-mercato/ui/backend/utils/serverErrors'
 import type { InjectionRowActionWidget } from '@open-mercato/shared/modules/widgets/injection'
 import { InjectionPosition } from '@open-mercato/shared/modules/widgets/injection-position'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
@@ -609,5 +610,125 @@ describe('AuditLogsActions row controls', () => {
       expect.objectContaining({ body: JSON.stringify({ undoToken: 'other-record' }) }),
       expect.anything(),
     )
+  })
+
+  it('selects the newest done entry by createdAt even when items are sorted ascending', async () => {
+    const items: ActionLogItem[] = [
+      { ...baseItem, id: 'log-older', actionLabel: 'Older edit', undoToken: 'token-older', createdAt: '2025-01-01T10:00:00.000Z' },
+      { ...baseItem, id: 'log-latest', actionLabel: 'Latest edit', undoToken: 'token-latest', createdAt: '2025-01-02T10:00:00.000Z' },
+    ]
+    renderWithProviders(<AuditLogsActions items={items} onRefresh={jest.fn()} />, {
+      dict: { 'audit_logs.actions.undo_record': 'Undo {action}', 'audit_logs.actions.undo': 'Undo header' },
+    })
+
+    expect(await screen.findByRole('button', { name: 'Undo Latest edit' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Undo Older edit' })).not.toBeInTheDocument()
+  })
+
+  it('picks the newer resource entry for the header Undo button when items across resources are sorted ascending', async () => {
+    ;(apiCallOrThrow as jest.Mock).mockResolvedValue({ ok: true })
+    const onRefresh = jest.fn().mockResolvedValue(undefined)
+    const items: ActionLogItem[] = [
+      {
+        ...baseItem,
+        id: 'log-older-resource',
+        resourceId: 'product-1',
+        actionLabel: 'Older product edit',
+        undoToken: 'token-older-resource',
+        createdAt: '2025-01-01T10:00:00.000Z',
+      },
+      {
+        ...baseItem,
+        id: 'log-newer-resource',
+        resourceId: 'product-2',
+        actionLabel: 'Newer product edit',
+        undoToken: 'token-newer-resource',
+        createdAt: '2025-01-02T10:00:00.000Z',
+      },
+    ]
+    renderWithProviders(<AuditLogsActions items={items} onRefresh={onRefresh} />, {
+      dict: { 'audit_logs.actions.undo': 'Undo header' },
+    })
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo header' }))
+
+    await waitFor(() => expect(apiCallOrThrow).toHaveBeenCalledWith(
+      '/api/audit_logs/audit-logs/actions/undo',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ undoToken: 'token-newer-resource' }) }),
+      expect.anything(),
+    ))
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+  })
+
+  it('passes translated forbidden messages when undo or redo returns 403 Forbidden', async () => {
+    jest.mocked(apiCallOrThrow)
+      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+      .mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { status: 403 }))
+    const onUndoError = jest.fn()
+    const onRedoError = jest.fn()
+    const dict = {
+      'audit_logs.actions.undo_record': 'Undo row',
+      'audit_logs.actions.redo_record': 'Redo row',
+      'audit_logs.error.undo_forbidden': "You don't have permission to undo this change.",
+      'audit_logs.error.redo_forbidden': "You don't have permission to redo this change.",
+    }
+    const view = renderWithProviders(
+      <AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} onUndoError={onUndoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Undo row'))
+    await waitFor(() => expect(onUndoError).toHaveBeenCalledWith("You don't have permission to undo this change."))
+    view.unmount()
+
+    renderWithProviders(
+      <AuditLogsActions items={[{ ...baseItem, executionState: 'undone', undoToken: null }]} onRefresh={jest.fn()} onRedoError={onRedoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Redo row'))
+    await waitFor(() => expect(onRedoError).toHaveBeenCalledWith("You don't have permission to redo this change."))
+  })
+
+  it('maps empty-body 403 raised via raiseCrudError to the translated forbidden message for undo and redo (m7)', async () => {
+    jest.mocked(apiCallOrThrow)
+      .mockImplementationOnce(async (_url, _init, opts) =>
+        raiseCrudError(new Response('', { status: 403 }), opts?.errorMessage),
+      )
+      .mockImplementationOnce(async (_url, _init, opts) =>
+        raiseCrudError(new Response('', { status: 403 }), opts?.errorMessage),
+      )
+      .mockImplementationOnce(async () => raiseCrudError(new Response('', { status: 403 })))
+    const onUndoError = jest.fn()
+    const onRedoError = jest.fn()
+    const dict = {
+      'audit_logs.actions.undo_record': 'Undo row',
+      'audit_logs.actions.redo_record': 'Redo row',
+      'audit_logs.error.undo': 'Unable to undo action',
+      'audit_logs.error.redo': 'Unable to redo action',
+      'audit_logs.error.undo_forbidden': "You don't have permission to undo this change.",
+      'audit_logs.error.redo_forbidden': "You don't have permission to redo this change.",
+    }
+    const undoView = renderWithProviders(
+      <AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} onUndoError={onUndoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Undo row'))
+    await waitFor(() => expect(onUndoError).toHaveBeenCalledWith("You don't have permission to undo this change."))
+    undoView.unmount()
+
+    const redoView = renderWithProviders(
+      <AuditLogsActions items={[{ ...baseItem, executionState: 'undone', undoToken: null }]} onRefresh={jest.fn()} onRedoError={onRedoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Redo row'))
+    await waitFor(() => expect(onRedoError).toHaveBeenCalledWith("You don't have permission to redo this change."))
+    redoView.unmount()
+
+    onUndoError.mockClear()
+    renderWithProviders(
+      <AuditLogsActions items={[baseItem]} onRefresh={jest.fn()} onUndoError={onUndoError} />,
+      { dict },
+    )
+    fireEvent.click(await findRowButton('Undo row'))
+    await waitFor(() => expect(onUndoError).toHaveBeenCalledWith("You don't have permission to undo this change."))
   })
 })

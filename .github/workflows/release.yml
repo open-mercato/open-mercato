@@ -38,6 +38,9 @@ jobs:
     # workflow_dispatch reads this file from the ref it runs on: dispatch from the line's BRANCH.
     if: startsWith(github.ref, 'refs/heads/release/v')
     environment: release-automation
+    permissions:
+      contents: read
+      id-token: write # proves this run to 1Password; npm trusts release-publish.yml, not this file
     env:
       HUSKY: '0'
 
@@ -55,6 +58,16 @@ jobs:
         with:
           node-version: '24.19.0'
 
+      - name: Load the release app key
+        id: release_app
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5.0.2
+        with:
+          export-env: false
+        env:
+          OP_WORKLOAD_ID: ${{ vars.OP_WORKLOAD_ID }}
+          OP_ENVIRONMENT_ID: ${{ vars.OP_ENVIRONMENT_ID }}
+          OP_INTEGRATION_KEY: ${{ secrets.OP_INTEGRATION_KEY }}
+
       # Commits and tags through the GitHub API as the release app, which sits on the `release/v*`
       # ruleset's bypass list. A tag the app creates triggers release-publish.yml; one created with
       # GITHUB_TOKEN would not.
@@ -62,8 +75,8 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_ENV_APP_PRIVATE_KEY }}
+          client-id: ${{ steps.release_app.outputs.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ steps.release_app.outputs.RELEASE_APP_PRIVATE_KEY }}
 
       - name: Bump and tag the release line
         id: prepare

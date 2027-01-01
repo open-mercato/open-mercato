@@ -136,8 +136,7 @@ export async function resolveRequestStoreScope(
 
 /**
  * §7.1 check 5 (D-R5-CH9): the cart's own sales channel, else for a storefront cart the store's
- * default channel binding. The pay-link fallback (the link's `sales_channel_id`) joins with link
- * sessions.
+ * default channel binding. A link session's cart is created with the link's `sales_channel_id`.
  */
 export function resolveCheckoutSalesChannelId(
   cart: Pick<CartChannelSnapshot, 'channel' | 'salesChannelId'>,

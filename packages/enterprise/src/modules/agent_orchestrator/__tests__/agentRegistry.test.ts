@@ -25,6 +25,7 @@ const mockFindWithDecryption = jest.fn()
 const mockWriteAgentSettingAtomically = jest.fn()
 
 jest.mock('../lib/sdk/defineAgent', () => ({
+  resolveAgentEffectiveTools: (entry: { tools?: string[] }) => entry.tools ?? [],
   ensureAgentsLoaded: () => mockEnsureAgentsLoaded(),
   getAgentEntry: (id: string) => mockGetAgentEntry(id),
   listAgentEntries: () => mockListAgentEntries(),
@@ -154,14 +155,14 @@ describe('AgentRegistryService (Phase 0 static wrapper)', () => {
 })
 
 describe('resolveAgentDefinitionSource', () => {
-  it('supports code, file, and ui definition sources and legacy opencode fallback', () => {
+  it('supports code, file, and ui definition sources and sourceFiles fallback', () => {
     expect(resolveAgentDefinitionSource({ definitionSource: 'ui', runtime: 'native' })).toBe('ui')
     expect(resolveAgentDefinitionSource({ definitionSource: 'file', runtime: 'native' })).toBe('file')
     expect(resolveAgentDefinitionSource({ definitionSource: 'code', runtime: 'native' })).toBe('code')
     expect(
       resolveAgentDefinitionSource({
         definitionSource: undefined,
-        runtime: 'opencode',
+        runtime: 'native',
         sourceFiles: [{ path: 'AGENT.md', content: '' }],
       }),
     ).toBe('file')

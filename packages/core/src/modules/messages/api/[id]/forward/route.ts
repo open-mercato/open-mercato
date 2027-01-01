@@ -7,6 +7,7 @@ import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi/types'
 import { errorResponseSchema, forwardResponseSchema, forwardMessageSchema as forwardSchema } from '../../openapi'
 import { MessageCommandExecuteResult } from '../../../commands/shared'
 import { getCommandInterceptorHttpRejection } from '@open-mercato/shared/lib/commands/errors'
+import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { getExternalEmailBudgetErrorResponse } from '../../../lib/externalEmailBudget'
 import { getOutboundPolicyErrorResponse } from '../../../lib/outboundPolicy'
 
@@ -69,6 +70,9 @@ export async function POST(req: Request, { params }: { params: { id: string } })
     if (budgetResponse) return budgetResponse
     const policyResponse = getOutboundPolicyErrorResponse(error)
     if (policyResponse) return policyResponse
+    if (isCrudHttpError(error)) {
+      return Response.json(error.body, { status: error.status })
+    }
     const interceptorRejection = getCommandInterceptorHttpRejection(error)
     if (interceptorRejection) {
       return Response.json(interceptorRejection.body, { status: interceptorRejection.status })
@@ -121,6 +125,7 @@ export const openApi: OpenApiRouteDoc = {
           description: 'Message forwarded',
           schema: forwardResponseSchema,
         },
+        { status: 400, description: 'Forward payload failed validation (including invalid recipients)', schema: errorResponseSchema },
         { status: 403, description: 'Access denied' },
         { status: 404, description: 'Message not found' },
         { status: 409, description: 'Forward not allowed for message type' },

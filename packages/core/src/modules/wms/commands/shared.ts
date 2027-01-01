@@ -21,6 +21,7 @@ import {
   PutawayTask,
   ReceivingLine,
   Warehouse,
+  WarehouseLocation,
   WarehouseZone,
 } from '../data/entities'
 
@@ -319,6 +320,14 @@ export const warehouseZoneCrudIndexer: CrudIndexerConfig<WarehouseZone> = {
 // were never indexed (empty combobox on the same integration shard).
 export const warehouseCrudIndexer: CrudIndexerConfig<Warehouse> = {
   entityType: E.wms.warehouse,
+}
+
+// Location list and picker search (`GET /api/wms/locations?search=...`) run
+// through the hybrid query engine and `search_tokens`. Without this indexer,
+// newly created or updated locations are missing from `entity_indexes` and
+// `search_tokens` until a full reindex (#15000).
+export const warehouseLocationCrudIndexer: CrudIndexerConfig<WarehouseLocation> = {
+  entityType: E.wms.warehouse_location,
 }
 
 export const inventoryBalanceCrudEvents: CrudEventsConfig<InventoryBalance> = {
