@@ -284,6 +284,7 @@ function resolveCodeActorScope(ctx: CommandRuntimeContext): PromotionsCodeScope 
 
 const createCodeCommand: CommandHandler<PromotionCodeCreateInput, { codeId: string }> = {
   id: 'promotions.code.create',
+  replayAuthorization: { features: ['promotions.codes.manage'] },
   outputSchema: codeCommandOutputSchema,
   async execute(rawInput, ctx) {
     const parsed = promotionCodeCreateSchema.parse(rawInput)
@@ -468,6 +469,7 @@ async function executeCodeUpdate(
 
 const updateCodeCommand: CommandHandler<PromotionCodeUpdateInput, { codeId: string }> = {
   id: 'promotions.code.update',
+  replayAuthorization: { features: ['promotions.codes.manage'] },
   outputSchema: codeCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const parsed = promotionCodeUpdateSchema.parse(rawInput)
@@ -567,6 +569,7 @@ const updateCodeCommand: CommandHandler<PromotionCodeUpdateInput, { codeId: stri
 
 const deleteCodeCommand: CommandHandler<PromotionCodeDeleteInput, { codeId: string }> = {
   id: 'promotions.code.delete',
+  replayAuthorization: { features: ['promotions.codes.manage'] },
   outputSchema: codeCommandOutputSchema,
   async prepare(rawInput, ctx) {
     const parsed = promotionCodeDeleteSchema.parse(rawInput)

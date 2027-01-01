@@ -2,6 +2,7 @@ import { recoverInterruptedOperations } from '../recovery'
 import { interactionCreateSchema } from '@open-mercato/core/modules/customers/data/validators'
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import {
   CalendarConnection,
   CalendarEventLink,
@@ -30,6 +31,7 @@ const USER_B = '44444444-4444-4444-8444-444444444444'
 const PERSON_1 = '55555555-5555-4555-8555-555555555555'
 
 type InMemoryStore = {
+  users: Array<{ id: string; tenantId: string; organizationId: string | null; isConfirmed: boolean; deletedAt: Date | null }>
   connections: CalendarConnection[]
   links: CalendarEventLink[]
   externals: CalendarExternalEvent[]
@@ -74,6 +76,7 @@ function matchesFilter(row: Record<string, unknown>, where: Record<string, unkno
 
 function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
   const store: InMemoryStore = {
+    users: [],
     connections: [],
     links: [],
     externals: [],
@@ -83,6 +86,7 @@ function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
   }
 
   function collectionFor(entity: unknown): unknown[] {
+    if (entity === User) return store.users
     if (entity === CalendarConnection) return store.connections
     if (entity === CalendarEventLink) return store.links
     if (entity === CalendarExternalEvent) return store.externals
@@ -231,6 +235,15 @@ function createInMemoryHarness(nowDate = new Date('2026-12-15T12:00:00.000Z')) {
   }
 
   function addConnection(userId: string, id = randomUUID()): CalendarConnection {
+    if (!store.users.some((user) => user.id === userId && user.tenantId === TENANT_ID)) {
+      store.users.push({
+        id: userId,
+        tenantId: TENANT_ID,
+        organizationId: ORG_ID,
+        isConfirmed: true,
+        deletedAt: null,
+      })
+    }
     const conn = Object.assign(new CalendarConnection(), {
       id,
       tenantId: TENANT_ID,
@@ -948,5 +961,50 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
     const result = await demoteInteractionToExternal(harness.deps, { ...scope, interactionId: first.interactionId! })
     expect(result.demoted).toBe(true)
     expect(harness.store.links.every(link => link.placement === 'external' && !link.isPrimary)).toBe(true)
+  })
+
+  it('sets bodyFormat to text on initial import and subsequent provider description updates', async () => {
+    const harness = createInMemoryHarness()
+    const connection = harness.addConnection(USER_A)
+    harness.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const initial = await applyNormalizedEvent(harness.deps, {
+      connection,
+      rawEvent: makeEvent({
+        externalId: 'evt-html-1',
+        icalUid: 'uid-html-1@example.com',
+        description: {
+          format: 'html',
+          value: '<p>Agenda</p>&lt;div id="marker" title="scan"&gt;m&lt;/div&gt;',
+        },
+      }),
+      runMode: 'incremental',
+    })
+    expect(initial.action).toBe('created_interaction')
+    const createCall = harness.executedCommands.find((c) => c.commandId === 'customers.interactions.create')
+    expect(createCall).toBeDefined()
+    expect(createCall!.input.body).toContain('<div id="marker" title="scan">m</div>')
+    expect(createCall!.input.bodyFormat).toBe('text')
+    expect(interactionCreateSchema.parse(createCall!.input).bodyFormat).toBe('text')
+
+    const updated = await applyNormalizedEvent(harness.deps, {
+      connection,
+      rawEvent: makeEvent({
+        externalId: 'evt-html-1',
+        icalUid: 'uid-html-1@example.com',
+        version: 'v2',
+        updatedAt: '2026-12-15T13:00:00.000Z',
+        description: {
+          format: 'html',
+          value: '<p>Updated</p>&lt;iframe srcdoc="x"&gt;&lt;/iframe&gt;',
+        },
+      }),
+      runMode: 'incremental',
+    })
+    expect(updated.action).toBe('updated_interaction')
+    const updateCall = harness.executedCommands.find((c) => c.commandId === 'customers.interactions.update')
+    expect(updateCall).toBeDefined()
+    expect(updateCall!.input.body).toContain('<iframe srcdoc="x"></iframe>')
+    expect(updateCall!.input.bodyFormat).toBe('text')
   })
 })

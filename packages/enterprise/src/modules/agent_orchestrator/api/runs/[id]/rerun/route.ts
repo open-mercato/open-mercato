@@ -16,7 +16,7 @@ import { type AgentRunCtx, type AgentRuntimeService } from '../../../../lib/runt
 import {
   AGENT_DEFINITION_STALE_CODE,
   AgentGuardrailBlockedError,
-  AgentNotFoundError,
+  isAgentNotFoundError,
   AgentOutputInvalidError,
   AgentRunTimeoutError,
   isAgentAttachmentError,
@@ -169,7 +169,7 @@ export async function POST(req: Request, ctx: RouteContext) {
     if (isAgentAttachmentError(err)) {
       return agentAttachmentErrorResponse(err)
     }
-    if (err instanceof AgentNotFoundError) {
+    if (isAgentNotFoundError(err)) {
       return NextResponse.json({ error: 'Agent not found' }, { status: 404 })
     }
     if (isAgentInvokeDeniedError(err)) {

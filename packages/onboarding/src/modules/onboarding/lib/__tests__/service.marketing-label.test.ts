@@ -48,7 +48,7 @@ test('client wording alone cannot create a grant', async () => {
   expect(em.persist).not.toHaveBeenCalled()
 })
 
-test('resending a legacy pending request preserves its original consent and locale', async () => {
+test('resending a legacy pending request without a wording hash clears marketing consent while preserving locale', async () => {
   const existing = {
     status: 'pending',
     expiresAt: new Date(Date.now() + 60_000),
@@ -62,7 +62,47 @@ test('resending a legacy pending request preserves its original consent and loca
   const { request } = await service.createOrUpdateRequest(input, { renderedMarketingLabel: 'New wording' })
 
   expect(request).toBe(existing)
-  expect(request).toMatchObject({ marketingLabelHash: null, marketingConsent: true, locale: 'en' })
+  expect(request).toMatchObject({ marketingLabelHash: null, marketingConsent: false, locale: 'en' })
   expect(request.tokenHash).not.toBe('old-token-hash')
+  expect(em.persist).not.toHaveBeenCalled()
+})
+
+test('resending with the same marketing consent wording hash preserves consent', async () => {
+  const renderedMarketingLabel = 'Zgoda dla administratora'
+  const expectedHash = createHash('sha256').update(renderedMarketingLabel).digest('hex')
+  const existing = {
+    status: 'pending',
+    expiresAt: new Date(Date.now() + 60_000),
+    createdAt: new Date(Date.now() - 15 * 60_000),
+    tokenHash: 'old-token-hash',
+    marketingLabelHash: expectedHash,
+    marketingConsent: true,
+    locale: 'pl',
+  }
+  const { em, service } = setup(existing)
+  const { request } = await service.createOrUpdateRequest(input, { renderedMarketingLabel })
+
+  expect(request).toBe(existing)
+  expect(request).toMatchObject({ marketingLabelHash: expectedHash, marketingConsent: true, locale: 'pl' })
+  expect(request.tokenHash).not.toBe('old-token-hash')
+  expect(em.persist).not.toHaveBeenCalled()
+})
+
+test('resending with a different marketing consent wording hash clears consent', async () => {
+  const existingHash = createHash('sha256').update('Original wording').digest('hex')
+  const existing = {
+    status: 'pending',
+    expiresAt: new Date(Date.now() + 60_000),
+    createdAt: new Date(Date.now() - 15 * 60_000),
+    tokenHash: 'old-token-hash',
+    marketingLabelHash: existingHash,
+    marketingConsent: true,
+    locale: 'de',
+  }
+  const { em, service } = setup(existing)
+  const { request } = await service.createOrUpdateRequest(input, { renderedMarketingLabel: 'Different wording' })
+
+  expect(request).toBe(existing)
+  expect(request).toMatchObject({ marketingLabelHash: null, marketingConsent: false, locale: 'de' })
   expect(em.persist).not.toHaveBeenCalled()
 })

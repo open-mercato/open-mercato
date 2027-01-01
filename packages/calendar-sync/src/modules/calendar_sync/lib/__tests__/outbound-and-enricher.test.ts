@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { EntityManager } from '@mikro-orm/postgresql'
+import { User } from '@open-mercato/core/modules/auth/data/entities'
 import { CommunicationChannel } from '@open-mercato/core/modules/communication_channels/data/entities'
 import { commandRegistry, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { OPTIMISTIC_LOCK_HEADER_NAME } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
@@ -31,16 +32,30 @@ const ORG_ID = '22222222-2222-4222-8222-222222222222'
 const USER_ID = '33333333-3333-4333-8333-333333333333'
 const INTERACTION_ID = '44444444-4444-4444-8444-444444444444'
 
-function createMockDb(conn: CalendarConnection, initialLinks: CalendarEventLink[] = []) {
+function createMockDb(
+  conn: CalendarConnection,
+  initialLinks: CalendarEventLink[] = [],
+  options: { ownerActive?: boolean } = {},
+) {
   const store = {
     connections: [conn],
     links: [...initialLinks],
     statuses: [] as CalendarInteractionStatus[],
+    users: [
+      {
+        id: conn.userId,
+        tenantId: conn.tenantId,
+        organizationId: conn.organizationId,
+        isConfirmed: options.ownerActive !== false,
+        deletedAt: null,
+      },
+    ],
   }
   const listFor = (entity: unknown): unknown[] => {
     if (entity === CalendarConnection) return store.connections
     if (entity === CalendarEventLink) return store.links
     if (entity === CalendarInteractionStatus) return store.statuses
+    if (entity === User) return store.users
     return []
   }
   const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean => {
@@ -494,6 +509,53 @@ describe('runOutboundSync', () => {
       { linkId: link.id, tenantId: TENANT_ID },
     )
     expect(res.action).toBe(action)
+    expect(insertEvent).not.toHaveBeenCalled()
+  })
+
+  it('returns noop without calling provider when the connection owner is deactivated (#13938)', async () => {
+    const conn = Object.assign(new CalendarConnection(), {
+      id: randomUUID(),
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      providerKey: 'fake_calendar',
+      userId: USER_ID,
+      status: 'active',
+      leaseEpoch: '1',
+      channelGeneration: '1',
+    })
+    const link = Object.assign(new CalendarEventLink(), {
+      id: randomUUID(),
+      tenantId: TENANT_ID,
+      organizationId: ORG_ID,
+      connection: conn,
+      providerKey: 'fake_calendar',
+      placement: 'interaction',
+      isPrimary: true,
+      interactionId: INTERACTION_ID,
+      state: 'linked',
+      pushEnabled: true,
+    })
+    const { em } = createMockDb(conn, [link], { ownerActive: false })
+    const fake = new FakeCalendarProviderAdapter()
+    const insertEvent = jest.spyOn(fake, 'insertEvent')
+
+    const res = await runOutboundSync(
+      {
+        em,
+        getAdapter: () => fake,
+        applyDeps: {
+          em,
+          interactions: {
+            findById: jest.fn(async () => ({ id: INTERACTION_ID, updatedAt: new Date(), deletedAt: null })),
+            toStoredSyncedFields: (r) => r,
+          },
+          queues: { enqueueReplace: jest.fn(), enqueueOutbound: jest.fn(), enqueueDemote: jest.fn() },
+        },
+        demotionDeps: {} as never,
+      },
+      { linkId: link.id, tenantId: TENANT_ID },
+    )
+    expect(res).toEqual({ action: 'noop' })
     expect(insertEvent).not.toHaveBeenCalled()
   })
 })

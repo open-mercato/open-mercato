@@ -282,6 +282,12 @@ export interface AiAgentPageContextInput {
    * always populates it.
    */
   userId?: string | null
+  /**
+   * Optional server-supplied conversation/session identifier for this turn.
+   * Allows `resolvePageContext` resolvers to hydrate conversation-scoped state
+   * without trusting browser-supplied JSON payloads.
+   */
+  conversationId?: string | null
 }
 
 export interface AiAgentStructuredOutput<TSchema = ZodTypeAny> {
@@ -345,6 +351,15 @@ export interface AiAgentDefinition {
   allowedTools: string[]
   suggestions?: AiAgentSuggestion[]
   executionMode?: AiAgentExecutionMode
+  /**
+   * Controls whether this agent appears in the global topbar
+   * `AiAssistantLauncher` (`Cmd/Ctrl+L`) picker. Defaults to `true` when
+   * omitted. Setting `false` hides editor-bound or surface-specific assistants
+   * from the global picker while preserving direct `<AiChat>` mounts,
+   * `/backend/config/ai-assistant/agents`, Playground, `POST /api/ai_assistant/ai/chat`,
+   * and `openAiConversation` deep links.
+   */
+  showInLauncher?: boolean
   /**
    * Selects the underlying Vercel AI SDK dispatch strategy for this agent.
    * Defaults to `'stream-text'` — the existing behavior and the only engine

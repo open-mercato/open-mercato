@@ -12,6 +12,7 @@ describe('CommandBus undo audit trace', () => {
 
     registerCommand({
       id: 'customers.people.update',
+      replayAuthorization: { features: ['customers.people.manage'] },
       execute: jest.fn(),
       undo: undoMock,
     })
@@ -47,6 +48,7 @@ describe('CommandBus undo audit trace', () => {
         markUndone: markUndoneMock,
       }),
       dataEngine: asValue({ flushOrmEntityChanges: jest.fn(async () => undefined) }),
+      rbacService: asValue({ userHasAllFeatures: jest.fn(async () => true) }),
     })
 
     const bus = new CommandBus()

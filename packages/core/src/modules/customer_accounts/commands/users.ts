@@ -127,6 +127,10 @@ const updateUser: CommandHandler<unknown, AdminMutationResult> = {
       if (customerEntityId !== undefined && customerEntityId !== user.customerEntityId) updates.customerEntityId = customerEntityId
       await tx.nativeUpdate(CustomerUser, { ...scope, id }, updates)
 
+      if (isActive === false) {
+        await ctx.container.resolve<CustomerSessionService>('customerSessionService').revokeAllUserSessions(id, tx)
+      }
+
       if (roleIds !== undefined) {
         await tx.nativeDelete(CustomerUserRole, { user: id })
         assignRoles(tx, user, roles)
@@ -135,8 +139,8 @@ const updateUser: CommandHandler<unknown, AdminMutationResult> = {
       return { email: user.email, updatedAt }
     })
 
-    if (roleIds !== undefined) {
-      await ctx.container.resolve<CustomerRbacService>('customerRbacService').invalidateUserCache(id, scope.tenantId)
+    if (roleIds !== undefined || isActive === false) {
+      await ctx.container.resolve<CustomerRbacService>('customerRbacService')?.invalidateUserCache(id, scope.tenantId)
     }
     void emitCustomerAccountsEvent('customer_accounts.user.updated', {
       id, recipientUserId: id, email, ...scope, updatedBy: actorId,

@@ -11,6 +11,7 @@
 const getAuthFromRequestMock = jest.fn()
 const findOneWithDecryptionMock = jest.fn()
 const loadAclMock = jest.fn()
+const resolveFeatureOrganizationAccessMock = jest.fn()
 const assertCanManageChannelMock = jest.fn()
 const getChannelAdapterMock = jest.fn()
 const validateRouteMutationGuardMock = jest.fn()
@@ -33,7 +34,12 @@ let externalEmailBudgetService: { reserve: jest.Mock } | null = {
 const container = {
   resolve: jest.fn((name: string, options?: { allowUnregistered?: boolean }) => {
     if (name === 'em') return em
-    if (name === 'rbacService') return { loadAcl: loadAclMock }
+    if (name === 'rbacService') {
+      return {
+        loadAcl: loadAclMock,
+        resolveFeatureOrganizationAccess: resolveFeatureOrganizationAccessMock,
+      }
+    }
     if (name === 'integrationCredentialsService' && credentialsService) return credentialsService
     if (name === 'externalEmailBudget') {
       if (externalEmailBudgetService) return externalEmailBudgetService
@@ -154,6 +160,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — recipient
       email: 'caller@example.com',
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     assertCanManageChannelMock.mockImplementation(() => {})
     findOneWithDecryptionMock.mockResolvedValue(emailChannel)
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
@@ -462,6 +469,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — credentia
       email: 'caller@example.com',
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: true, features: ['*'], organizations: null })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     assertCanManageChannelMock.mockImplementation(() => {})
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
     refreshCredentialsIfNeededMock.mockImplementation(async ({ credentials }) => ({ credentials }))
@@ -585,6 +593,7 @@ describe('POST /api/communication_channels/channels/[id]/test-send — external 
       email: 'caller@example.com',
     })
     loadAclMock.mockResolvedValue({ isSuperAdmin: false, features: ['communication_channels.manage'], organizations: null })
+    resolveFeatureOrganizationAccessMock.mockResolvedValue({ unrestricted: true })
     assertCanManageChannelMock.mockImplementation(() => {})
     findOneWithDecryptionMock.mockResolvedValue(emailChannel)
     validateRouteMutationGuardMock.mockResolvedValue({ afterSuccess: afterSuccessMock })
