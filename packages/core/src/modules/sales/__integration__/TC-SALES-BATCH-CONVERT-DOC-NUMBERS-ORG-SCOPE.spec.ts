@@ -220,7 +220,7 @@ test.describe('TC-SALES-BATCH-CONVERT-DOC-NUMBERS-ORG-SCOPE: Sales authorized or
       })
       await setRoleAclFeatures(request, superadminToken, {
         roleId: unrelatedAllRoleId,
-        features: ['customers.people.view'],
+        features: ['directory.organizations.view'],
         organizations: null,
       })
 

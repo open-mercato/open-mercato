@@ -263,6 +263,28 @@ describe('/api/sales/settings/document-numbers authorized organization scope', (
     })
   })
 
+  it('rejects superadmin switched to a foreign tenant without an explicit organization selection (400 organization_scope_required)', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: 'super-1',
+      tenantId: FOREIGN_TENANT_ID,
+      actorTenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+      isSuperAdmin: true,
+    } as never)
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: FOREIGN_TENANT_ID,
+    })
+
+    const getRes = await GET(makeGetRequest())
+
+    expect(getRes.status).toBe(400)
+    expect(await getRes.json()).toMatchObject({ code: 'organization_scope_required' })
+    expect(loadSalesSettings).not.toHaveBeenCalled()
+  })
+
   it('scopes GET and PUT to the authorized selected organization without falling back to raw auth.orgId', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
       selectedId: SELECTED_ORG_ID,

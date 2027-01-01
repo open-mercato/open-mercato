@@ -189,15 +189,39 @@ describe('POST /api/sales/document-numbers authorized organization scope', () =>
     expect(mockGenerate).not.toHaveBeenCalled()
   })
 
-  it('rejects snake_case organization_id targeting another allowed organization when camelCase organizationId is omitted', async () => {
+  it('rejects snake_case organization_id targeting another allowed organization when camelCase organizationId is omitted or null', async () => {
     jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
       selectedId: SELECTED_ORG_ID,
       filterIds: [SELECTED_ORG_ID],
-      allowedIds: [SELECTED_ORG_ID, OTHER_ORG_ID],
+      allowedIds: null,
       tenantId: TENANT_ID,
     })
 
-    const response = await POST(makeRequest({ organization_id: OTHER_ORG_ID }))
+    const omittedRes = await POST(makeRequest({ organization_id: OTHER_ORG_ID }))
+    expect(omittedRes.status).toBe(403)
+
+    const nullCamelRes = await POST(makeRequest({ organizationId: null, organization_id: OTHER_ORG_ID }))
+    expect(nullCamelRes.status).toBe(403)
+
+    expect(mockResolveAncestorIds).not.toHaveBeenCalled()
+    expect(mockGenerate).not.toHaveBeenCalled()
+  })
+
+  it('rejects snake_case tenant_id targeting another tenant when camelCase tenantId is null even for superadmin', async () => {
+    jest.mocked(getAuthFromRequest).mockResolvedValue({
+      sub: 'super-1',
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+      isSuperAdmin: true,
+    })
+    jest.mocked(resolveOrganizationScopeForRequest).mockResolvedValue({
+      selectedId: SELECTED_ORG_ID,
+      filterIds: [SELECTED_ORG_ID],
+      allowedIds: null,
+      tenantId: TENANT_ID,
+    })
+
+    const response = await POST(makeRequest({ tenantId: null, tenant_id: FOREIGN_TENANT_ID }))
 
     expect(response.status).toBe(403)
     expect(mockResolveAncestorIds).not.toHaveBeenCalled()

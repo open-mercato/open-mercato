@@ -178,8 +178,7 @@ function readSelectedOrganizationCookie(request?: Request): string | null {
   if (!request) return null
   const cookieCapable = request as CookieCapableRequest
   if (cookieCapable.cookies && typeof cookieCapable.cookies.get === 'function') {
-    const cookieVal = normalizeScopeId(cookieCapable.cookies.get(SELECTED_ORGANIZATION_COOKIE)?.value)
-    if (cookieVal) return cookieVal
+    return normalizeScopeId(cookieCapable.cookies.get(SELECTED_ORGANIZATION_COOKIE)?.value)
   }
   const cookieHeader = typeof request.headers?.get === 'function' ? request.headers.get('cookie') : null
   return normalizeScopeId(parseSelectedOrganizationCookie(cookieHeader))
@@ -274,6 +273,7 @@ export function assertExplicitBodyScopeMatches(
           error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
         })
       }
+      const hadCamelCaseOrganizationId = seenOrganizationId !== null
       if (seenOrganizationId && seenOrganizationId !== requested) {
         throw new CrudHttpError(400, {
           error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
@@ -282,7 +282,7 @@ export function assertExplicitBodyScopeMatches(
       seenOrganizationId = requested
 
       if (allowAuthorizedScopeTargets) {
-        if (key === 'organization_id' && !Object.prototype.hasOwnProperty.call(record, 'organizationId')) {
+        if (key === 'organization_id' && !hadCamelCaseOrganizationId) {
           if (requested !== resolved.organizationId) {
             throw forbidden()
           }
@@ -318,6 +318,7 @@ export function assertExplicitBodyScopeMatches(
           error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
         })
       }
+      const hadCamelCaseTenantId = seenTenantId !== null
       if (seenTenantId && seenTenantId !== requested) {
         throw new CrudHttpError(400, {
           error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
@@ -326,7 +327,7 @@ export function assertExplicitBodyScopeMatches(
       seenTenantId = requested
 
       if (allowAuthorizedScopeTargets) {
-        if (key === 'tenant_id' && !Object.prototype.hasOwnProperty.call(record, 'tenantId')) {
+        if (key === 'tenant_id' && !hadCamelCaseTenantId) {
           if (requested !== resolved.tenantId) {
             throw forbidden()
           }
