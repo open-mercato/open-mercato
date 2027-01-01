@@ -98,7 +98,7 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         getAuthToken(isolated, actorEmptyEmail, password),
       )
 
-      // Authorized selected org B allows list, create, update, delete
+      // Authorized selected org B allows list, create, update
       let createdRoleId: string | null = null
       await withCredentialIsolatedRequest(async (isolated) => {
         const listRes = await apiRequestWithSelectedOrg(isolated, 'GET', '/api/auth/roles?page=1&pageSize=20', {
@@ -126,36 +126,112 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         expect(updateRes.status(), 'PUT /api/auth/roles in authorized org B should return 200').toBe(200)
       })
 
-      // Unauthorized home org A selection must fail closed on GET/POST/PUT/DELETE
-      const deadOrgId = randomUUID()
+      // Unauthorized home org A selection must fail closed across GET/POST/PUT/DELETE
       await withCredentialIsolatedRequest(async (isolated) => {
-        const getDenied = await apiRequestWithSelectedOrg(isolated, 'GET', '/api/auth/roles?page=1&pageSize=20', {
+        const getDeniedHome = await apiRequestWithSelectedOrg(isolated, 'GET', '/api/auth/roles?page=1&pageSize=20', {
           token: actorOrgBToken,
           selectedOrgId: orgA,
         })
-        expect([403, 422]).toContain(getDenied.status())
+        expect(getDeniedHome.status(), 'GET /api/auth/roles in unauthorized home org A must fail closed').toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(getDeniedHome))?.code).toBe('organization_selection_invalid')
+        expect(getDeniedHome.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
-        const postUnavailable = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/roles', {
+        const postDeniedHome = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/roles', {
+          token: actorOrgBToken,
+          selectedOrgId: orgA,
+          data: { name: `qa-roles-blocked-home-${suffix}` },
+        })
+        const unexpectedRoleId = (await readJsonSafe<{ id?: string }>(postDeniedHome))?.id
+        if (unexpectedRoleId) roles.push(unexpectedRoleId)
+        expect(postDeniedHome.status(), 'POST /api/auth/roles in unauthorized home org A must fail closed').toBe(422)
+        expect(postDeniedHome.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+
+        const putDeniedHome = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/roles', {
+          token: actorOrgBToken,
+          selectedOrgId: orgA,
+          data: { id: createdRoleId, name: `qa-roles-blocked-home-put-${suffix}` },
+        })
+        expect(putDeniedHome.status(), 'PUT /api/auth/roles in unauthorized home org A must fail closed').toBe(422)
+        expect(putDeniedHome.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+
+        const deleteDeniedHome = await apiRequestWithSelectedOrg(
+          isolated,
+          'DELETE',
+          `/api/auth/roles?id=${encodeURIComponent(createdRoleId!)}`,
+          { token: actorOrgBToken, selectedOrgId: orgA },
+        )
+        expect(deleteDeniedHome.status(), 'DELETE /api/auth/roles in unauthorized home org A must fail closed').toBe(422)
+        expect(deleteDeniedHome.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+      })
+
+      // Unavailable/non-existent org selection must fail closed with 422 organization_selection_invalid
+      const deadOrgId = randomUUID()
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const getDead = await apiRequestWithSelectedOrg(isolated, 'GET', '/api/auth/roles?page=1&pageSize=20', {
           token: actorOrgBToken,
           selectedOrgId: deadOrgId,
-          data: { name: `qa-roles-blocked-${suffix}` },
         })
-        expect([403, 422]).toContain(postUnavailable.status())
+        expect(getDead.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(getDead))?.code).toBe('organization_selection_invalid')
+        expect(getDead.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
-        const putUnavailable = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/roles', {
+        const postDead = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/roles', {
+          token: actorOrgBToken,
+          selectedOrgId: deadOrgId,
+          data: { name: `qa-roles-blocked-dead-${suffix}` },
+        })
+        const deadBody = await readJsonSafe<{ id?: string; code?: string }>(postDead)
+        if (deadBody?.id) roles.push(deadBody.id)
+        expect(postDead.status()).toBe(422)
+        expect(deadBody?.code).toBe('organization_selection_invalid')
+        expect(postDead.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
+
+        const putDead = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/roles', {
           token: actorOrgBToken,
           selectedOrgId: deadOrgId,
           data: { id: createdRoleId, name: `qa-roles-blocked-put-${suffix}` },
         })
-        expect([403, 422]).toContain(putUnavailable.status())
+        expect(putDead.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(putDead))?.code).toBe('organization_selection_invalid')
 
-        const deleteUnavailable = await apiRequestWithSelectedOrg(
+        const deleteDead = await apiRequestWithSelectedOrg(
           isolated,
           'DELETE',
           `/api/auth/roles?id=${encodeURIComponent(createdRoleId!)}`,
           { token: actorOrgBToken, selectedOrgId: deadOrgId },
         )
-        expect([403, 422]).toContain(deleteUnavailable.status())
+        expect(deleteDead.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(deleteDead))?.code).toBe('organization_selection_invalid')
+      })
+
+      // Empty organization scope actor fails closed with 403 across GET/POST/PUT/DELETE
+      await withCredentialIsolatedRequest(async (isolated) => {
+        const getEmpty = await apiRequest(isolated, 'GET', '/api/auth/roles?page=1&pageSize=20', {
+          token: actorEmptyToken,
+        })
+        expect(getEmpty.status(), 'GET /api/auth/roles with empty org scope should return 403').toBe(403)
+
+        const postEmpty = await apiRequest(isolated, 'POST', '/api/auth/roles', {
+          token: actorEmptyToken,
+          data: { name: `qa-roles-empty-${suffix}` },
+        })
+        const postEmptyBody = await readJsonSafe<{ id?: string }>(postEmpty)
+        if (postEmptyBody?.id) roles.push(postEmptyBody.id)
+        expect(postEmpty.status(), 'POST /api/auth/roles with empty org scope should return 403').toBe(403)
+
+        const putEmpty = await apiRequest(isolated, 'PUT', '/api/auth/roles', {
+          token: actorEmptyToken,
+          data: { id: createdRoleId, name: `qa-roles-empty-put-${suffix}` },
+        })
+        expect(putEmpty.status(), 'PUT /api/auth/roles with empty org scope should return 403').toBe(403)
+
+        const deleteEmpty = await apiRequest(
+          isolated,
+          'DELETE',
+          `/api/auth/roles?id=${encodeURIComponent(createdRoleId!)}`,
+          { token: actorEmptyToken },
+        )
+        expect(deleteEmpty.status(), 'DELETE /api/auth/roles with empty org scope should return 403').toBe(403)
       })
 
       // Delete succeeds when back in authorized org B
@@ -167,20 +243,6 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
           { token: actorOrgBToken, selectedOrgId: orgB },
         )
         expect(deleteRes.status(), 'DELETE /api/auth/roles in authorized org B should return 200').toBe(200)
-      })
-
-      // Empty organization scope actor fails closed with 403 across all methods
-      await withCredentialIsolatedRequest(async (isolated) => {
-        const getEmpty = await apiRequest(isolated, 'GET', '/api/auth/roles?page=1&pageSize=20', {
-          token: actorEmptyToken,
-        })
-        expect(getEmpty.status(), 'GET /api/auth/roles with empty org scope should return 403').toBe(403)
-
-        const postEmpty = await apiRequest(isolated, 'POST', '/api/auth/roles', {
-          token: actorEmptyToken,
-          data: { name: `qa-roles-empty-${suffix}` },
-        })
-        expect(postEmpty.status(), 'POST /api/auth/roles with empty org scope should return 403').toBe(403)
       })
     } finally {
       for (const id of users.reverse()) await deleteUserIfExists(request, superadmin, id)
@@ -251,9 +313,22 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         organizations: [orgB],
       })
 
+      // Scoped to [orgA] specifically so home-org fallback (auth.orgId = orgA) would pass both
+      // assertActorCanGrantAclSnapshot and assertActorHoldsFeaturesWhereGranted if unpatched.
+      const roleEscalationOrgA = await createRoleFixture(request, superadmin, {
+        tenantId,
+        name: `qa-users-scope-escalate-orga-${suffix}`,
+      })
+      roles.push(roleEscalationOrgA)
+      await setRoleAclFeatures(request, superadmin, {
+        roleId: roleEscalationOrgA,
+        features: ['api_keys.create'],
+        organizations: [orgA],
+      })
+
       const roleEscalationOrgB = await createRoleFixture(request, superadmin, {
         tenantId,
-        name: `qa-users-scope-escalate-${suffix}`,
+        name: `qa-users-scope-escalate-orgb-${suffix}`,
       })
       roles.push(roleEscalationOrgB)
       await setRoleAclFeatures(request, superadmin, {
@@ -357,19 +432,56 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
 
       // 2. POST and PUT in selected org B must enforce org B's grant ceiling (not home org A's api_keys.create)
       await withCredentialIsolatedRequest(async (isolated) => {
-        const escalateCreateRes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
+        const escalateCreateOrgARes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
           token: dualActorToken,
           selectedOrgId: orgB,
           data: {
-            email: `qa-users-escalate-create-${suffix}@example.test`,
+            email: `qa-users-escalate-create-orga-${suffix}@example.test`,
+            password,
+            organizationId: orgB,
+            roles: [roleEscalationOrgA],
+          },
+        })
+        const unexpectedOrgAUserId = (await readJsonSafe<{ id?: string }>(escalateCreateOrgARes))?.id
+        if (unexpectedOrgAUserId) users.push(unexpectedOrgAUserId)
+        expect(
+          escalateCreateOrgARes.status(),
+          'POST /api/auth/users in org B must reject granting orgA-scoped api_keys.create role via home auth.orgId',
+        ).toBe(403)
+
+        const escalateCreateOrgBRes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
+          token: dualActorToken,
+          selectedOrgId: orgB,
+          data: {
+            email: `qa-users-escalate-create-orgb-${suffix}@example.test`,
             password,
             organizationId: orgB,
             roles: [roleEscalationOrgB],
           },
         })
+        const unexpectedOrgBUserId = (await readJsonSafe<{ id?: string }>(escalateCreateOrgBRes))?.id
+        if (unexpectedOrgBUserId) users.push(unexpectedOrgBUserId)
         expect(
-          escalateCreateRes.status(),
-          'POST /api/auth/users in org B must reject granting api_keys.create held only in home org A',
+          escalateCreateOrgBRes.status(),
+          'POST /api/auth/users in org B must reject granting orgB-scoped api_keys.create role',
+        ).toBe(403)
+
+        // Under __all__, creating in org B must evaluate against destination org B, not merge org A
+        const escalateCreateAllOrgsRes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
+          token: dualActorToken,
+          selectedOrgId: '__all__',
+          data: {
+            email: `qa-users-escalate-create-all-${suffix}@example.test`,
+            password,
+            organizationId: orgB,
+            roles: [roleEscalationOrgA],
+          },
+        })
+        const unexpectedAllUserId = (await readJsonSafe<{ id?: string }>(escalateCreateAllOrgsRes))?.id
+        if (unexpectedAllUserId) users.push(unexpectedAllUserId)
+        expect(
+          escalateCreateAllOrgsRes.status(),
+          'POST /api/auth/users under __all__ targeting org B must evaluate grant ceiling in org B',
         ).toBe(403)
 
         const safeCreateRes = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
@@ -386,7 +498,20 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         const createdUserId = expectId((await readJsonSafe<{ id?: string }>(safeCreateRes))?.id, 'created user id')
         users.push(createdUserId)
 
-        const escalateUpdateRes = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/users', {
+        const escalateUpdateOrgARes = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/users', {
+          token: dualActorToken,
+          selectedOrgId: orgB,
+          data: {
+            id: targetOrgBId,
+            roles: [roleEscalationOrgA],
+          },
+        })
+        expect(
+          escalateUpdateOrgARes.status(),
+          'PUT /api/auth/users in org B must reject granting orgA-scoped api_keys.create role via home auth.orgId',
+        ).toBe(403)
+
+        const escalateUpdateOrgBRes = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/users', {
           token: dualActorToken,
           selectedOrgId: orgB,
           data: {
@@ -395,8 +520,8 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
           },
         })
         expect(
-          escalateUpdateRes.status(),
-          'PUT /api/auth/users in org B must reject granting api_keys.create held only in home org A',
+          escalateUpdateOrgBRes.status(),
+          'PUT /api/auth/users in org B must reject granting orgB-scoped api_keys.create role',
         ).toBe(403)
 
         const safeUpdateRes = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/users', {
@@ -410,14 +535,16 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
         expect(safeUpdateRes.status(), 'PUT /api/auth/users in org B with grantable role should return 200').toBe(200)
       })
 
-      // 3. Unavailable/rejected organization selection fails closed on GET/POST/PUT/DELETE
+      // 3. Unavailable/rejected organization selection fails closed with 422 on GET/POST/PUT/DELETE
       const deadOrgId = randomUUID()
       await withCredentialIsolatedRequest(async (isolated) => {
         const getDead = await apiRequestWithSelectedOrg(isolated, 'GET', '/api/auth/users?page=1&pageSize=20', {
           token: dualActorToken,
           selectedOrgId: deadOrgId,
         })
-        expect([403, 422]).toContain(getDead.status())
+        expect(getDead.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(getDead))?.code).toBe('organization_selection_invalid')
+        expect(getDead.headers()['set-cookie'] ?? '').toContain('om_selected_org=;')
 
         const postDead = await apiRequestWithSelectedOrg(isolated, 'POST', '/api/auth/users', {
           token: dualActorToken,
@@ -429,14 +556,20 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
             roles: [],
           },
         })
-        expect([403, 422]).toContain(postDead.status())
+        const postDeadBody = await readJsonSafe<{ id?: string; code?: string }>(postDead)
+        if (postDeadBody?.id) users.push(postDeadBody.id)
+        expect(postDead.status()).toBe(422)
+        expect(postDeadBody?.code).toBe('organization_selection_invalid')
+        expect(postDead.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
 
         const putDead = await apiRequestWithSelectedOrg(isolated, 'PUT', '/api/auth/users', {
           token: dualActorToken,
           selectedOrgId: deadOrgId,
           data: { id: targetOrgBId, name: 'Should fail' },
         })
-        expect([403, 422]).toContain(putDead.status())
+        expect(putDead.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(putDead))?.code).toBe('organization_selection_invalid')
+        expect(putDead.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
 
         const deleteDead = await apiRequestWithSelectedOrg(
           isolated,
@@ -444,20 +577,17 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
           `/api/auth/users?id=${encodeURIComponent(targetOrgBId)}`,
           { token: dualActorToken, selectedOrgId: deadOrgId },
         )
-        expect([403, 422]).toContain(deleteDead.status())
+        expect(deleteDead.status()).toBe(422)
+        expect((await readJsonSafe<{ code?: string }>(deleteDead))?.code).toBe('organization_selection_invalid')
+        expect(deleteDead.headers()['set-cookie'] ?? '').not.toContain('om_selected_org=;')
       })
 
-      // 4. Empty organization scope fails closed across GET/POST/PUT/DELETE
+      // 4. Empty organization scope fails closed with 403 across GET/POST/PUT/DELETE
       await withCredentialIsolatedRequest(async (isolated) => {
         const getEmpty = await apiRequest(isolated, 'GET', '/api/auth/users?page=1&pageSize=20', {
           token: emptyActorToken,
         })
-        if (getEmpty.status() === 200) {
-          const body = await readJsonSafe<{ items?: unknown[] }>(getEmpty)
-          expect(body?.items ?? []).toEqual([])
-        } else {
-          expect(getEmpty.status()).toBe(403)
-        }
+        expect(getEmpty.status(), 'GET /api/auth/users with empty org scope should return 403').toBe(403)
 
         const postEmpty = await apiRequest(isolated, 'POST', '/api/auth/users', {
           token: emptyActorToken,
@@ -468,13 +598,15 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
             roles: [],
           },
         })
-        expect(postEmpty.status()).toBe(403)
+        const postEmptyBody = await readJsonSafe<{ id?: string }>(postEmpty)
+        if (postEmptyBody?.id) users.push(postEmptyBody.id)
+        expect(postEmpty.status(), 'POST /api/auth/users with empty org scope should return 403').toBe(403)
 
         const putEmpty = await apiRequest(isolated, 'PUT', '/api/auth/users', {
           token: emptyActorToken,
           data: { id: targetOrgAId, name: 'Blocked' },
         })
-        expect(putEmpty.status()).toBe(403)
+        expect(putEmpty.status(), 'PUT /api/auth/users with empty org scope should return 403').toBe(403)
 
         const deleteEmpty = await apiRequest(
           isolated,
@@ -482,7 +614,7 @@ test.describe('TC-AUTH-ROLES-USERS-ORG-SCOPE: authorized organization scope on r
           `/api/auth/users?id=${encodeURIComponent(targetOrgAId)}`,
           { token: emptyActorToken },
         )
-        expect(deleteEmpty.status()).toBe(403)
+        expect(deleteEmpty.status(), 'DELETE /api/auth/users with empty org scope should return 403').toBe(403)
       })
     } finally {
       for (const id of users.reverse()) await deleteUserIfExists(request, superadmin, id)

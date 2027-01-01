@@ -268,7 +268,12 @@ describe('roles route — cross-tenant tenant guard wiring (finding #3)', () => 
       },
       request: undefined,
       selectedOrganizationId: null,
-      organizationScope: null,
+      organizationScope: {
+        selectedId: null,
+        filterIds: null,
+        allowedIds: null,
+        tenantId,
+      },
       organizationIds: null,
     } as any
   }
@@ -422,6 +427,10 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
       tenantId: actorTenantId,
       organizationId: authorizedOrganizationId,
     })
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+    }))
   })
 
   test('GET fails closed with 403 on explicitly empty organization scope', async () => {
@@ -504,9 +513,13 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
     }
   })
 
-  test.each(['create', 'update', 'delete'] as const)(
-    '%s fails closed with 403 on explicitly empty organization scope',
-    async (actionName) => {
+  test.each([
+    ['create', 'POST'],
+    ['update', 'PUT'],
+    ['delete', 'DELETE'],
+  ] as const)(
+    '%s fails closed with 403 on explicitly empty or missing organization scope',
+    async (actionName, method) => {
       const action = mockCapturedCrudOpts?.actions?.[actionName]
       const parsed = actionName === 'delete'
         ? { body: {}, query: { id: roleIdTarget } }
@@ -518,7 +531,7 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
         parsed,
         raw: parsed,
         ctx: {
-          request: new Request('https://auth.test/api/auth/roles', { method: 'POST' }),
+          request: new Request('https://auth.test/api/auth/roles', { method }),
           auth: { sub: 'user-1', tenantId: actorTenantId, orgId: homeOrganizationId },
           container: mockContainer,
           selectedOrganizationId: null,
@@ -530,13 +543,29 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
           },
         },
       })).rejects.toMatchObject({ status: 403 })
+
+      await expect(action!.mapInput({
+        parsed,
+        raw: parsed,
+        ctx: {
+          request: undefined,
+          auth: { sub: 'user-1', tenantId: actorTenantId, orgId: homeOrganizationId },
+          container: mockContainer,
+          selectedOrganizationId: null,
+          organizationScope: null,
+        },
+      })).rejects.toMatchObject({ status: 403 })
       expect(mockLoadAcl).not.toHaveBeenCalled()
     },
   )
 
-  test.each(['create', 'update', 'delete'] as const)(
+  test.each([
+    ['create', 'POST'],
+    ['update', 'PUT'],
+    ['delete', 'DELETE'],
+  ] as const)(
     '%s fails closed with 422 on unavailable/rejected organization selection',
-    async (actionName) => {
+    async (actionName, method) => {
       const action = mockCapturedCrudOpts?.actions?.[actionName]
       const parsed = actionName === 'delete'
         ? { body: {}, query: { id: roleIdTarget } }
@@ -548,7 +577,7 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
         parsed,
         raw: parsed,
         ctx: {
-          request: new Request('https://auth.test/api/auth/roles', { method: 'POST' }),
+          request: new Request('https://auth.test/api/auth/roles', { method }),
           auth: { sub: 'user-1', tenantId: actorTenantId, orgId: homeOrganizationId },
           container: mockContainer,
           selectedOrganizationId: null,

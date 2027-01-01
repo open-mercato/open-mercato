@@ -1970,14 +1970,22 @@ describe('GET /api/auth/users', () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
       selectedId: secondaryOrganizationId,
       filterIds: [secondaryOrganizationId],
-      allowedIds: [secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
       tenantId,
     })
     mockLoadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
       if (scope.organizationId === organizationId) {
-        return { isSuperAdmin: false, features: ['*'], organizations: [organizationId] }
+        return {
+          isSuperAdmin: false,
+          features: ['auth.users.create', 'api_keys.create'],
+          organizations: [organizationId, secondaryOrganizationId],
+        }
       }
-      return { isSuperAdmin: false, features: ['auth.users.create'], organizations: [secondaryOrganizationId] }
+      return {
+        isSuperAdmin: false,
+        features: ['auth.users.create'],
+        organizations: [organizationId, secondaryOrganizationId],
+      }
     })
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
       if (entity === Organization) return { id: secondaryOrganizationId, tenant: { id: tenantId } }
@@ -1986,7 +1994,7 @@ describe('GET /api/auth/users', () => {
         return {
           isSuperAdmin: false,
           featuresJson: ['api_keys.create'],
-          organizationsJson: [secondaryOrganizationId],
+          organizationsJson: [organizationId],
           tenantId,
         }
       }
@@ -2008,10 +2016,67 @@ describe('GET /api/auth/users', () => {
     }))
 
     expect(response.status).toBe(403)
-    expect(mockLoadAcl).toHaveBeenCalled()
-    for (const call of mockLoadAcl.mock.calls) {
-      expect(call[1].organizationId).not.toBe(organizationId)
-    }
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+  })
+
+  test('POST under __all__ (selectedId: null, allowedIds: null) evaluates role grant ceiling in destination organizationId instead of null', async () => {
+    const privilegedRoleId = '323e4567-e89b-12d3-a456-426614174885'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId,
+    })
+    mockLoadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === null || scope.organizationId === organizationId) {
+        return {
+          isSuperAdmin: false,
+          features: ['auth.users.create', 'api_keys.create'],
+          organizations: null,
+        }
+      }
+      return {
+        isSuperAdmin: false,
+        features: ['auth.users.create'],
+        organizations: null,
+      }
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Organization) return { id: secondaryOrganizationId, tenant: { id: tenantId } }
+      if (entity === Role) return { id: privilegedRoleId, name: 'OrgA Privileged', tenantId }
+      if (entity === RoleAcl) {
+        return {
+          isSuperAdmin: false,
+          featuresJson: ['api_keys.create'],
+          organizationsJson: [organizationId],
+          tenantId,
+        }
+      }
+      return null
+    })
+
+    const response = await POST(new Request('http://localhost/api/auth/users', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        cookie: 'om_selected_org=__all__',
+      },
+      body: JSON.stringify({
+        email: 'all-orgs-escalate@example.com',
+        password: 'StrongSecret123!',
+        organizationId: secondaryOrganizationId,
+        roles: [privilegedRoleId],
+      }),
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
   })
 
   test('PUT evaluates target, role-grant, and destination checks in authorized selected org rather than raw home auth.orgId', async () => {
@@ -2020,17 +2085,21 @@ describe('GET /api/auth/users', () => {
     mockResolveOrganizationScopeForRequest.mockResolvedValue({
       selectedId: secondaryOrganizationId,
       filterIds: [secondaryOrganizationId, descendantOrganizationId],
-      allowedIds: [secondaryOrganizationId, descendantOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId, descendantOrganizationId],
       tenantId,
     })
     mockLoadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
       if (scope.organizationId === organizationId) {
-        return { isSuperAdmin: false, features: ['*'], organizations: [organizationId] }
+        return {
+          isSuperAdmin: false,
+          features: ['auth.users.edit', 'api_keys.create'],
+          organizations: [organizationId, secondaryOrganizationId, descendantOrganizationId],
+        }
       }
       return {
         isSuperAdmin: false,
         features: ['auth.users.edit'],
-        organizations: [secondaryOrganizationId, descendantOrganizationId],
+        organizations: [organizationId, secondaryOrganizationId, descendantOrganizationId],
       }
     })
     mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown, where: unknown) => {
@@ -2043,7 +2112,7 @@ describe('GET /api/auth/users', () => {
         return {
           isSuperAdmin: false,
           featuresJson: ['api_keys.create'],
-          organizationsJson: [descendantOrganizationId],
+          organizationsJson: [organizationId],
           tenantId,
         }
       }
@@ -2064,10 +2133,161 @@ describe('GET /api/auth/users', () => {
     }))
 
     expect(response.status).toBe(403)
-    expect(mockLoadAcl).toHaveBeenCalled()
-    for (const call of mockLoadAcl.mock.calls) {
-      expect(call[1].organizationId).not.toBe(organizationId)
-    }
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+  })
+
+  test('PUT in-place role edit with selectedId: null evaluates grant ceiling in target user organization rather than filterIds[0]', async () => {
+    const userId = '523e4567-e89b-12d3-a456-426614174886'
+    const privilegedRoleId = '323e4567-e89b-12d3-a456-426614174886'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [organizationId, secondaryOrganizationId],
+      allowedIds: [organizationId, secondaryOrganizationId],
+      tenantId,
+    })
+    mockLoadAcl.mockImplementation(async (_sub: string, scope: { organizationId?: string | null }) => {
+      if (scope.organizationId === organizationId) {
+        return {
+          isSuperAdmin: false,
+          features: ['auth.users.edit', 'api_keys.create'],
+          organizations: [organizationId, secondaryOrganizationId],
+        }
+      }
+      return {
+        isSuperAdmin: false,
+        features: ['auth.users.edit'],
+        organizations: [organizationId, secondaryOrganizationId],
+      }
+    })
+    mockFindOneWithDecryption.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === User) return { id: userId, tenantId, organizationId: secondaryOrganizationId }
+      if (entity === Role) return { id: privilegedRoleId, name: 'OrgA Privileged', tenantId }
+      if (entity === RoleAcl) {
+        return {
+          isSuperAdmin: false,
+          featuresJson: ['api_keys.create'],
+          organizationsJson: [organizationId],
+          tenantId,
+        }
+      }
+      return null
+    })
+
+    const response = await PUT(new Request('http://localhost/api/auth/users', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: userId,
+        roles: [privilegedRoleId],
+      }),
+    }))
+
+    expect(response.status).toBe(403)
+    expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
+      tenantId,
+      organizationId: secondaryOrganizationId,
+    })
+  })
+
+  test('GET scopeToActiveOrganization=1 preserves superadmin active home org when no org cookie is set and respects __all__ and foreign tenant switches', async () => {
+    // 1. Superadmin default session (no om_selected_org cookie): scopes to active auth.orgId
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId,
+      orgId: organizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    const defaultRes = await GET(makeRequest('/api/auth/users?page=1&pageSize=100&scopeToActiveOrganization=1'))
+    expect(defaultRes.status).toBe(200)
+    const defaultWhere = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(defaultWhere.$and).toEqual(expect.arrayContaining([{ organizationId }]))
+
+    // 2. Superadmin with om_selected_org=__all__ (auth.orgId is null): scopes to organizationId: null
+    mockEm.findAndCount.mockClear()
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId,
+      orgId: null,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    const allOrgsRes = await GET(makeRequest('/api/auth/users?page=1&pageSize=100&scopeToActiveOrganization=1', {
+      cookie: 'om_selected_org=__all__',
+    }))
+    expect(allOrgsRes.status).toBe(200)
+    const allOrgsWhere = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(allOrgsWhere.$and).toEqual(expect.arrayContaining([{ organizationId: null }]))
+
+    // 3. Superadmin switched to foreign tenant without org cookie: does NOT leak home orgId
+    const foreignTenantId = '123e4567-e89b-12d3-a456-426614174999'
+    mockEm.findAndCount.mockClear()
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId: foreignTenantId,
+      actorTenantId: tenantId,
+      orgId: organizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: foreignTenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    const foreignRes = await GET(makeRequest('/api/auth/users?page=1&pageSize=100&scopeToActiveOrganization=1', {
+      cookie: `om_selected_tenant=${encodeURIComponent(foreignTenantId)}`,
+    }))
+    expect(foreignRes.status).toBe(200)
+    const foreignWhere = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(foreignWhere.$and).toEqual(expect.arrayContaining([
+      { tenantId: foreignTenantId },
+      { organizationId: null },
+    ]))
+    expect(foreignWhere.$and).not.toEqual(expect.arrayContaining([{ organizationId }]))
+  })
+
+  test('GET logCrudAccess does not fall back to raw home auth.orgId on ?ids= lookup', async () => {
+    const lookedUpUserId = '423e4567-e89b-12d3-a456-426614174089'
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: secondaryOrganizationId,
+      filterIds: [secondaryOrganizationId],
+      allowedIds: [secondaryOrganizationId],
+      tenantId,
+    })
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+
+    await GET(makeRequest(`/api/auth/users?ids=${lookedUpUserId}`))
+
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: null }),
+      organizationId: null,
+    }))
   })
 
   test('POST, PUT, and DELETE fail closed on empty (403) and rejected (422) organization scopes', async () => {

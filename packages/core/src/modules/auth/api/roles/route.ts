@@ -111,7 +111,7 @@ async function resolveRoleWriteContext(ctx: {
   scopedAuth: NonNullable<AuthContext>
   effectiveOrganizationId: string | null
 }> {
-  const auth = ctx.auth ?? (ctx.request ? await getAuthFromRequest(ctx.request) : null)
+  const auth = ctx.auth
   if (!auth?.sub) {
     const { translate } = await resolveTranslations()
     throw new CrudHttpError(401, { error: translate('auth.delete.errors.unauthorized', 'Unauthorized') })
@@ -124,12 +124,12 @@ async function resolveRoleWriteContext(ctx: {
           request: ctx.request,
         })
       : null)
-  if (organizationScope) {
-    await assertAuthorizedWriteOrganizationScope(organizationScope)
+  if (!organizationScope) {
+    const { translate } = await resolveTranslations()
+    throw new CrudHttpError(403, { error: translate('api.errors.forbidden', 'Forbidden') })
   }
-  const effectiveOrganizationId = organizationScope
-    ? resolveScopedOrganizationId(organizationScope)
-    : (ctx.selectedOrganizationId ?? null)
+  await assertAuthorizedWriteOrganizationScope(organizationScope)
+  const effectiveOrganizationId = resolveScopedOrganizationId(organizationScope)
   const scopedAuth = { ...auth, orgId: effectiveOrganizationId }
   return { auth, scopedAuth, effectiveOrganizationId }
 }
@@ -196,7 +196,7 @@ const roleListResponseSchema = z.object({
 
 const okResponseSchema = z.object({ ok: z.literal(true) })
 
-const errorResponseSchema = z.object({ error: z.string() })
+const errorResponseSchema = z.object({ error: z.string(), code: z.string().optional() })
 
 const routeMetadata = {
   GET: { requireAuth: true, requireFeatures: ['auth.roles.list'] },
@@ -440,7 +440,7 @@ export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
   const totalPages = Math.max(1, Math.ceil(count / pageSize))
   await logCrudAccess({
     container,
-    auth,
+    auth: { ...auth, orgId: null },
     request: req,
     items,
     idField: 'id',
