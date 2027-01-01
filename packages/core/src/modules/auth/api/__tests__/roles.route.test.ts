@@ -420,7 +420,7 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
     })
   })
 
-  test('GET evaluates loadAcl in the authorized selected organization rather than raw home auth.orgId', async () => {
+  test('GET evaluates loadAcl and logCrudAccess in the authorized selected organization rather than raw home auth.orgId', async () => {
     const response = await GET(makeRequest('/api/auth/roles'))
     expect(response.status).toBe(200)
     expect(mockLoadAcl).toHaveBeenCalledWith('user-1', {
@@ -428,8 +428,61 @@ describe('roles route — authorized organization scope enforcement (GHSA-gc7f-6
       organizationId: authorizedOrganizationId,
     })
     expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: authorizedOrganizationId }),
+      organizationId: authorizedOrganizationId,
+      tenantId: actorTenantId,
+    }))
+  })
+
+  test('GET logCrudAccess preserves superadmin active home org and never leaks home org across foreign tenants', async () => {
+    // 1. Superadmin on home tenant without selected org cookie keeps active auth.orgId
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId: actorTenantId,
+      orgId: homeOrganizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: actorTenantId,
+    })
+
+    const homeRes = await GET(makeRequest('/api/auth/roles'))
+    expect(homeRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
+      auth: expect.objectContaining({ orgId: homeOrganizationId }),
+      organizationId: homeOrganizationId,
+      tenantId: actorTenantId,
+    }))
+
+    // 2. Superadmin switched to foreign tenant without selected org cookie does NOT leak home auth.orgId
+    mockLogCrudAccess.mockClear()
+    mockGetAuthFromRequest.mockResolvedValueOnce({
+      sub: 'sa-1',
+      tenantId: requestedTenantId,
+      actorTenantId,
+      orgId: homeOrganizationId,
+      isSuperAdmin: true,
+      roles: ['superadmin'],
+    })
+    mockLoadAcl.mockResolvedValueOnce({ isSuperAdmin: true })
+    mockResolveOrganizationScopeForRequest.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: null,
+      allowedIds: null,
+      tenantId: requestedTenantId,
+    })
+
+    const foreignRes = await GET(makeRequest('/api/auth/roles'))
+    expect(foreignRes.status).toBe(200)
+    expect(mockLogCrudAccess).toHaveBeenCalledWith(expect.objectContaining({
       auth: expect.objectContaining({ orgId: null }),
       organizationId: null,
+      tenantId: requestedTenantId,
     }))
   })
 

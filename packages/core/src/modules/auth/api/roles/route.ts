@@ -438,15 +438,29 @@ export async function GET(req: Request, routeCtx?: { auth?: AuthContext }) {
     }
   })
   const totalPages = Math.max(1, Math.ceil(count / pageSize))
+  const rawActorTenantId = (auth as { actorTenantId?: unknown }).actorTenantId
+  const actorHomeTenantId = 'actorTenantId' in auth
+    ? (typeof rawActorTenantId === 'string' && rawActorTenantId.trim().length > 0
+        ? rawActorTenantId.trim()
+        : null)
+    : actorTenantId
+  const accessLogTenantId = tenantFilter ?? effectiveScopeTenantId ?? auth.tenantId ?? null
+  const scopeMatchesAccessLogTenant = !accessLogTenantId || !effectiveScopeTenantId || effectiveScopeTenantId === accessLogTenantId
+  const superAdminOnHomeTenant = isSuperAdmin
+    && (!accessLogTenantId || accessLogTenantId === actorHomeTenantId)
+  const accessLogOrganizationId = isSuperAdmin
+    ? ((scopeMatchesAccessLogTenant ? effectiveScopeOrganizationId : null)
+        ?? (superAdminOnHomeTenant && auth.orgId ? String(auth.orgId) : null))
+    : effectiveScopeOrganizationId
   await logCrudAccess({
     container,
-    auth: { ...auth, orgId: null },
+    auth: { ...auth, orgId: accessLogOrganizationId },
     request: req,
     items,
     idField: 'id',
     resourceKind: 'auth.role',
-    organizationId: null,
-    tenantId: auth.tenantId ?? null,
+    organizationId: accessLogOrganizationId,
+    tenantId: accessLogTenantId,
     query: parsed.data,
     accessType: id ? 'read:item' : undefined,
   })
