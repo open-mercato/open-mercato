@@ -377,6 +377,32 @@ describe('webhooks CRUD route authorized organization scope (GHSA-gc7f-6wj9-chc2
       expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
       expect(resolve).not.toHaveBeenCalled()
     })
+
+    it('fails fast with 400 organization_scope_required before DB lookup when selectedOrganizationId is null', async () => {
+      const resolve = jest.fn()
+
+      const thrown = await captured.hooks?.beforeDelete?.(VALID_ID, {
+        auth: { sub: 'user-1', tenantId: TENANT_ID, orgId: HOME_ORG_ID },
+        organizationIds: [TARGET_ORG_ID],
+        selectedOrganizationId: null,
+        organizationScope: {
+          tenantId: TENANT_ID,
+          selectedId: null,
+          filterIds: [TARGET_ORG_ID],
+          allowedIds: [TARGET_ORG_ID],
+        },
+        container: { resolve },
+      }).catch((err: unknown) => err)
+
+      expect(thrown).toBeInstanceOf(Response)
+      const response = thrown as Response
+      expect(response.status).toBe(400)
+      await expect(response.json()).resolves.toMatchObject({
+        code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+      })
+      expect(mockFindOneWithDecryption).not.toHaveBeenCalled()
+      expect(resolve).not.toHaveBeenCalled()
+    })
   })
 
   describe('PUT /api/webhooks (beforeUpdate) and tenant mismatch defense-in-depth', () => {

@@ -189,7 +189,7 @@ test.describe('TC-WEBHOOK-023: webhooks authorized organization scope', () => {
         return { userId, token }
       }
 
-      const roleHomeNonWebhook = await createScopedRole('home-nonwh', ['customers.people.view'], [orgA])
+      const roleHomeNonWebhook = await createScopedRole('home-nonwh', ['directory.organizations.view'], [orgA])
       const roleOrgBFull = await createScopedRole(
         'orgb-full',
         ['webhooks.view', 'webhooks.manage', 'webhooks.test', 'webhooks.secrets'],
@@ -335,6 +335,7 @@ test.describe('TC-WEBHOOK-023: webhooks authorized organization scope', () => {
       for (const [method, path, data] of [
         ['GET', `/api/webhooks/${webhookOrgAId}`, undefined],
         ['PUT', `/api/webhooks/${webhookOrgAId}`, { name: 'Must not update' }],
+        ['PUT', '/api/webhooks/webhooks', { id: webhookOrgAId, name: 'Must not update' }],
         ['DELETE', `/api/webhooks/${webhookOrgAId}`, undefined],
         ['DELETE', `/api/webhooks/webhooks?id=${encodeURIComponent(webhookOrgAId)}`, undefined],
         ['POST', `/api/webhooks/${webhookOrgAId}/rotate-secret`, {}],
@@ -348,15 +349,21 @@ test.describe('TC-WEBHOOK-023: webhooks authorized organization scope', () => {
         expect(res.status(), `${method} ${path} targeting orgA from orgB must return 404`).toBe(404)
       }
 
-      // 5. Superadmin with om_selected_org=__all__ cannot create without selecting a single org (400).
-      const allOrgsCreateRes = await apiRequestWithSelectedOrg(request, 'POST', '/api/webhooks', {
-        token: superadminToken,
-        selectedOrgId: ALL_ORGS,
-        data: webhookPayload(`AllOrgs Denied ${stamp}`),
-      })
-      expect(allOrgsCreateRes.status(), 'POST /api/webhooks with __all__ must fail closed with 400').toBe(400)
-      const allOrgsCreateBody = await readJsonSafe<WebhookCreateBody>(allOrgsCreateRes)
-      expect(allOrgsCreateBody?.code).toBe('organization_scope_required')
+      // 5. Superadmin with om_selected_org=__all__ cannot create, collection-update, or collection-delete without selecting a single org (400).
+      for (const [method, path, data] of [
+        ['POST', '/api/webhooks', webhookPayload(`AllOrgs Denied ${stamp}`)],
+        ['PUT', '/api/webhooks/webhooks', { id: webhookOrgAId, name: 'AllOrgs Update Denied' }],
+        ['DELETE', `/api/webhooks/webhooks?id=${encodeURIComponent(webhookOrgAId)}`, undefined],
+      ] as const) {
+        const allOrgsRes = await apiRequestWithSelectedOrg(request, method, path, {
+          token: superadminToken,
+          selectedOrgId: ALL_ORGS,
+          data,
+        })
+        expect(allOrgsRes.status(), `${method} ${path} with __all__ must fail closed with 400`).toBe(400)
+        const allOrgsBody = await readJsonSafe<WebhookCreateBody>(allOrgsRes)
+        expect(allOrgsBody?.code).toBe('organization_scope_required')
+      }
 
       // 6. Unauthorized/stale om_selected_org (orgC) fails closed with 422 on collection AND [id] routes.
       // GET responses clear the invalid cookie; write responses preserve it.
@@ -380,6 +387,7 @@ test.describe('TC-WEBHOOK-023: webhooks authorized organization scope', () => {
       for (const [method, path, data] of [
         ['POST', '/api/webhooks', webhookPayload(`Rejected OrgC ${stamp}`)],
         ['PUT', `/api/webhooks/${webhookOrgAId}`, { name: 'Must not update via orgC' }],
+        ['PUT', '/api/webhooks/webhooks', { id: webhookOrgAId, name: 'Must not update via orgC' }],
         ['DELETE', `/api/webhooks/${webhookOrgAId}`, undefined],
         ['DELETE', `/api/webhooks/webhooks?id=${encodeURIComponent(webhookOrgAId)}`, undefined],
         ['POST', `/api/webhooks/${webhookOrgAId}/rotate-secret`, {}],

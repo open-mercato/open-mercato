@@ -96,6 +96,12 @@ describeWithPostgres('webhook delivery list paging against PostgreSQL', () => {
       )
       expect(plan.map((row) => row['QUERY PLAN']).join('\n')).toMatch(/Sort Key: \S*created_at DESC/)
       mockGetAuth.mockResolvedValue({ sub: randomUUID(), tenantId, orgId: organizationId, roles: ['admin'] })
+      mockResolveScope.mockResolvedValue({
+        tenantId,
+        selectedId: organizationId,
+        filterIds: [organizationId],
+        allowedIds: [organizationId],
+      })
       mockResolve.mockImplementation((key: string) => {
         if (key === 'em') return activeOrm.em.fork({ clear: true })
         if (key === 'rbacService') return { userHasAllFeatures: async () => false }
@@ -117,6 +123,7 @@ describeWithPostgres('webhook delivery list paging against PostgreSQL', () => {
       expect([...walkedIds].sort()).toEqual(seededIds)
     } finally {
       await em.nativeDelete(WebhookDeliveryEntity, { organizationId, tenantId })
+      mockResolveScope.mockResolvedValue(null)
     }
   }, 30_000)
 

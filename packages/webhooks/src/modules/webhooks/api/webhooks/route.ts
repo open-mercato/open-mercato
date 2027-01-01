@@ -385,6 +385,15 @@ const crud = makeCrudRoute<WebhookCreateInput, WebhookUpdateInput, z.infer<typeo
       if (deleteScope.kind === 'empty') {
         throw json({ error: translate('webhooks.errors.notFound', 'Webhook not found') }, { status: 404 })
       }
+      if (!deleteScope.selectedOrganizationId) {
+        throw json(
+          {
+            error: translate('webhooks.errors.orgRequired', 'Organization context required'),
+            code: ORGANIZATION_SCOPE_REQUIRED_ERROR_CODE,
+          },
+          { status: 400 },
+        )
+      }
 
       const scopedOrganizationIds = deleteScope.organizationIds
       const em = ctx.container.resolve('em') as EntityManager
@@ -461,6 +470,7 @@ export const openApi: OpenApiRouteDoc = {
       query: z.object({ id: z.string().uuid().describe('Webhook ID to delete') }),
       responses: [{ status: 200, description: 'Deleted', schema: successResponseSchema }],
       errors: [
+        { status: 400, description: 'Missing single organization scope', schema: errorSchema },
         { status: 404, description: 'Not found', schema: errorSchema },
         { status: 403, description: 'Forbidden', schema: errorSchema },
         { status: 422, description: 'Selected organization is unavailable', schema: errorSchema },

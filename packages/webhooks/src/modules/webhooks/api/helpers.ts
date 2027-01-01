@@ -258,8 +258,9 @@ export async function resolveWebhookRequestScope(
     if (isScopeRejectedByFeature(scope)) {
       return json({ error: translate('api.errors.forbidden', 'Forbidden') }, { status: 403 })
     }
+    const method = request.method.toUpperCase()
     return buildOrganizationSelectionInvalidResponse(translate, {
-      clearCookie: request.method.toUpperCase() === 'GET',
+      clearCookie: method === 'GET' || method === 'HEAD',
     })
   }
 
