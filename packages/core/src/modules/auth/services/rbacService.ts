@@ -1201,12 +1201,13 @@ export class RbacService {
           isTenantWide,
         ))
       }
-      if (!key.sessionUserId) return keyAcls
-      if (!key.tenantId || key.tenantId !== tenantId) {
+      const delegatedOwner = resolveDelegatedKeyOwner(key)
+      if (!delegatedOwner.bound) return keyAcls
+      if (!delegatedOwner.ownerId || !key.tenantId || key.tenantId !== tenantId) {
         return new Map(targets.map((target) => [target, noAccessAcl()]))
       }
       const owner = await findOneWithDecryption(em, User, {
-        id: key.sessionUserId,
+        id: delegatedOwner.ownerId,
         tenantId: key.tenantId,
         deletedAt: null,
       }, undefined, { tenantId, organizationId: null })
@@ -1216,7 +1217,7 @@ export class RbacService {
       const ownerTargets = Array.from(new Set(targets.map((target) => (
         target === null ? null : (target || keyOrganizationId)
       ))))
-      const ownerAcls = await this.loadAclsForOrganizationsWithEntityManagerAndSealedReads(em, key.sessionUserId, {
+      const ownerAcls = await this.loadAclsForOrganizationsWithEntityManagerAndSealedReads(em, delegatedOwner.ownerId, {
         tenantId,
         organizationIds: ownerTargets,
         includeDeletedOrganization: scope.includeDeletedOrganization,

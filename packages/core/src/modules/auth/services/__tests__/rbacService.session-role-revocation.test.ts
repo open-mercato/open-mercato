@@ -294,4 +294,40 @@ describe('RbacService session API-key role revocation', () => {
       scope,
     )).resolves.toEqual([])
   })
+
+  it('intersects actingUserId-bound API keys with the acting user ACL in loadAclsForOrganizationsWithEntityManager and fails closed on invalid bindings', async () => {
+    const state = createFixture()
+    state.key.sessionTokenHash = null
+    state.key.sessionUserId = null
+    state.key.actingUserId = ownerId
+    state.memberships = state.memberships.filter((membership) => membership.role.id === 'role-read')
+    const manager = createMockEntityManager(state)
+    const service = new RbacService(asEntityManager(manager), createMemoryStrategy())
+
+    const batched = await service.loadAclsForOrganizationsWithEntityManager(asEntityManager(manager), principalId, {
+      tenantId,
+      organizationIds: ['org-1', 'org-2'],
+    })
+    expect(batched.get('org-1')?.features).toEqual([readFeature])
+    expect(batched.get('org-2')?.features).toEqual([readFeature])
+
+    // Blank actingUserId fails closed with empty features and empty organizations.
+    state.key.actingUserId = '   '
+    const blank = await service.loadAclsForOrganizationsWithEntityManager(asEntityManager(manager), principalId, {
+      tenantId,
+      organizationIds: ['org-1', 'org-2'],
+    })
+    expect(blank.get('org-1')).toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+    expect(blank.get('org-2')).toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+
+    // Mismatched sessionUserId !== actingUserId also fails closed.
+    state.key.sessionUserId = ownerId
+    state.key.actingUserId = 'other-user'
+    const mismatched = await service.loadAclsForOrganizationsWithEntityManager(asEntityManager(manager), principalId, {
+      tenantId,
+      organizationIds: ['org-1', 'org-2'],
+    })
+    expect(mismatched.get('org-1')).toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+    expect(mismatched.get('org-2')).toEqual({ isSuperAdmin: false, features: [], organizations: [] })
+  })
 })

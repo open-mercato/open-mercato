@@ -28,7 +28,8 @@ import {
   resolveLoginTokenTtlSeconds,
 } from '@open-mercato/core/modules/auth/lib/loginTokens'
 import type { RbacService } from '@open-mercato/core/modules/auth/services/rbacService'
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
 import { emitAuthEvent } from '@open-mercato/core/modules/auth/events'
 import { withBasePath } from '@open-mercato/shared/lib/url/basePath'
 
@@ -52,6 +53,44 @@ function jsonError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: noStoreHeaders })
 }
 
+function resolveScopedOrganizationId(scope: OrganizationScope): string | null {
+  if (scope.selectedId) return scope.selectedId
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds[0] ?? null
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds[0] ?? null
+  }
+  return null
+}
+
+function resolveScopedOrganizationIdsForGrantCheck(scope: OrganizationScope): Array<string | null> {
+  if (scope.selectedId) return [scope.selectedId]
+  if (Array.isArray(scope.filterIds) && scope.filterIds.length > 0) {
+    return scope.filterIds
+  }
+  if (Array.isArray(scope.allowedIds) && scope.allowedIds.length > 0) {
+    return scope.allowedIds
+  }
+  return [null]
+}
+
+function hasExplicitLoginTokenIssueGrant(features: readonly string[] | undefined | null): boolean {
+  const explicitGrants = (features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
+  return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
+}
+
+function aclAllowsScopedOrganization(
+  acl: { isSuperAdmin?: boolean; organizations?: readonly string[] | null } | null | undefined,
+  organizationId: string | null,
+): boolean {
+  if (!acl) return false
+  if (acl.isSuperAdmin || !acl.organizations) return true
+  if (acl.organizations.includes('__all__')) return true
+  if (!organizationId) return acl.organizations.length > 0
+  return acl.organizations.includes(organizationId)
+}
+
 async function apiKeyHasExplicitIssueGrant(
   auth: NonNullable<AuthContext>,
   rbac: RbacService,
@@ -59,14 +98,45 @@ async function apiKeyHasExplicitIssueGrant(
 ): Promise<boolean> {
   if (!auth.sub) return false
   const acl = await rbac.loadAcl(auth.sub, scope)
-  const explicitGrants = (acl?.features ?? []).filter((grant) => grant !== '*' && !grant.endsWith('.*'))
-  return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
+  return aclAllowsScopedOrganization(acl, scope.organizationId) && hasExplicitLoginTokenIssueGrant(acl?.features)
 }
 
-async function resolveCallerIsSuperAdmin(auth: NonNullable<AuthContext>, rbac: RbacService): Promise<boolean> {
+async function apiKeyHasExplicitIssueGrantInScope(
+  em: EntityManager,
+  auth: NonNullable<AuthContext>,
+  rbac: RbacService,
+  tenantId: string | null,
+  organizationScope: OrganizationScope,
+): Promise<boolean> {
+  if (!auth.sub) return false
+  const organizationIds = resolveScopedOrganizationIdsForGrantCheck(organizationScope)
+  if (organizationIds.length === 1) {
+    return apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId, organizationId: organizationIds[0] })
+  }
+  const loadBatch = rbac.loadAclsForOrganizationsWithEntityManager
+  if (typeof loadBatch === 'function') {
+    const acls = await loadBatch.call(rbac, em, auth.sub, { tenantId, organizationIds })
+    for (const [orgId, acl] of acls.entries()) {
+      if (aclAllowsScopedOrganization(acl, orgId) && hasExplicitLoginTokenIssueGrant(acl?.features)) {
+        return true
+      }
+    }
+    return false
+  }
+  const grants = await Promise.all(
+    organizationIds.map((organizationId) => apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId, organizationId })),
+  )
+  return grants.some(Boolean)
+}
+
+async function resolveCallerIsSuperAdmin(
+  auth: NonNullable<AuthContext>,
+  rbac: RbacService,
+  scope: { tenantId: string | null; organizationId: string | null },
+): Promise<boolean> {
   if (isSuperAdminAuth(auth)) return true
   if (auth.isApiKey || !auth.sub) return false
-  const acl = await rbac.loadAcl(auth.sub, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null })
+  const acl = await rbac.loadAcl(auth.sub, scope)
   return acl?.isSuperAdmin === true
 }
 
@@ -75,7 +145,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (!isLoginTokenFeatureEnabled()) return jsonError(translate('auth.loginTokens.errors.disabled', 'Not found'), 404)
 
   const auth = ctx?.auth ?? await getAuthFromRequest(req)
-  if (!auth) return jsonError(translate('auth.loginTokens.errors.unauthorized', 'Unauthorized'), 401)
+  if (!auth?.sub) return jsonError(translate('auth.loginTokens.errors.unauthorized', 'Unauthorized'), 401)
 
   const { error: rateLimitError } = await checkAuthRateLimit({ req, ipConfig: issueRateLimitConfig })
   if (rateLimitError) return rateLimitError
@@ -100,7 +170,34 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const rbac = container.resolve('rbacService') as RbacService
-  const callerIsSuperAdmin = await resolveCallerIsSuperAdmin(auth, rbac)
+  const organizationScope = await resolveOrganizationScopeForRequest({
+    container,
+    auth,
+    request: req,
+    tenantId: auth.tenantId ?? null,
+  })
+  if (isExplicitlyEmptyOrganizationScope(organizationScope)) {
+    return jsonError(translate('api.errors.forbidden', 'Forbidden'), 403)
+  }
+  if (organizationScope.selectionRejected) {
+    return NextResponse.json(
+      {
+        error: translate(
+          'api.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        ),
+        code: 'organization_selection_invalid',
+      },
+      { status: 422, headers: noStoreHeaders },
+    )
+  }
+
+  const effectiveTenantId = organizationScope.tenantId ?? auth.tenantId ?? null
+  const effectiveOrganizationId = resolveScopedOrganizationId(organizationScope)
+  const callerIsSuperAdmin = await resolveCallerIsSuperAdmin(auth, rbac, {
+    tenantId: effectiveTenantId,
+    organizationId: effectiveOrganizationId,
+  })
 
   // Interactive (cookie/bearer) sessions of regular users are refused even when a
   // wildcard grant such as `auth.*` covers the feature: issuing sign-in links is a
@@ -115,7 +212,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (
     auth.isApiKey
     && !callerIsSuperAdmin
-    && !(await apiKeyHasExplicitIssueGrant(auth, rbac, { tenantId: auth.tenantId ?? null, organizationId: auth.orgId ?? null }))
+    && !(await apiKeyHasExplicitIssueGrantInScope(em, auth, rbac, effectiveTenantId, organizationScope))
   ) {
     return jsonError(translate('auth.loginTokens.errors.explicitGrantRequired', 'This API key needs an explicit auth.login_tokens.issue grant'), 403)
   }
@@ -124,7 +221,14 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   if (!callerIsSuperAdmin && !auth.tenantId) return notFound()
   const userWhere = callerIsSuperAdmin
     ? { id: input.userId, deletedAt: null }
-    : { id: input.userId, tenantId: auth.tenantId!, deletedAt: null }
+    : {
+        id: input.userId,
+        tenantId: auth.tenantId!,
+        deletedAt: null,
+        ...(Array.isArray(organizationScope.allowedIds)
+          ? { organizationId: { $in: organizationScope.allowedIds } }
+          : {}),
+      }
   const userDecryptionScope = callerIsSuperAdmin
     ? { tenantId: null, organizationId: null }
     : { tenantId: auth.tenantId!, organizationId: null }
@@ -154,10 +258,10 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
         rbacService: rbac,
         actorUserId: auth.sub,
         tenantId: auth.tenantId ?? null,
-        organizationId: auth.orgId ?? null,
+        organizationId: effectiveOrganizationId,
         targetUserId: String(user.id),
         actorIsSuperAdmin: false,
-        organizationScope: await resolveOrganizationScopeForRequest({ container, auth, request: req, tenantId: auth.tenantId ?? null }),
+        organizationScope,
       })
     } catch (err) {
       if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status, headers: noStoreHeaders })
@@ -177,19 +281,18 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
     return jsonError(translate('auth.loginTokens.errors.superAdminTarget', 'Login tokens cannot be issued for super administrators'), 403)
   }
 
+  const guardOrganizationId = targetOrganizationId ?? effectiveOrganizationId
   const callerFeatures = callerIsSuperAdmin
     ? ['*']
-    : auth.sub
-      ? (typeof rbac.getGrantedFeatures === 'function'
-        ? await rbac.getGrantedFeatures(auth.sub, {
-            tenantId: auth.tenantId ?? null,
-            organizationId: auth.orgId ?? null,
-          })
-        : (await rbac.loadAcl(auth.sub, {
-            tenantId: auth.tenantId ?? null,
-            organizationId: auth.orgId ?? null,
-          }))?.features ?? [])
-      : []
+    : (typeof rbac.getGrantedFeatures === 'function'
+      ? await rbac.getGrantedFeatures(auth.sub, {
+          tenantId: targetTenantId,
+          organizationId: guardOrganizationId,
+        })
+      : (await rbac.loadAcl(auth.sub, {
+          tenantId: targetTenantId,
+          organizationId: guardOrganizationId,
+        }))?.features ?? [])
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -197,6 +300,7 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
     auth: {
       tenantId: targetTenantId,
       organizationId: targetOrganizationId,
+      organizationScope,
       userId: auth.sub ?? '',
       userFeatures: callerFeatures,
     },
@@ -261,6 +365,12 @@ const issueResponseSchema = z.object({
 
 const errorSchema = z.object({ error: z.string() })
 
+const validationErrorSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+  fieldErrors: z.record(z.string(), z.array(z.string())).optional(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Authentication & Accounts',
   summary: 'Issue a one-time staff login token',
@@ -275,7 +385,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthenticated', schema: errorSchema },
         { status: 403, description: 'Caller not allowed or super-administrator target', schema: errorSchema },
         { status: 404, description: 'Feature disabled or user not found in caller scope', schema: errorSchema },
-        { status: 422, description: 'Validation failed', schema: errorSchema },
+        { status: 422, description: 'Validation failed or selected organization is unavailable', schema: validationErrorSchema },
         { status: 429, description: 'Rate limited', schema: rateLimitErrorSchema },
       ],
     },
