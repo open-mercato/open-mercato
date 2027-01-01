@@ -458,6 +458,47 @@ describe('POST /api/auth/login-tokens', () => {
     })
   })
 
+  test('refuses API key when ACL organizations exclude the evaluated organization even if features include auth.login_tokens.issue', async () => {
+    getAuthMock.mockResolvedValue({
+      sub: 'api_key:pinned',
+      keyId: 'key-pinned',
+      isApiKey: true,
+      tenantId: TENANT_ID,
+      orgId: HOME_ORG_ID,
+    })
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: ORG_ID,
+      filterIds: [ORG_ID],
+      allowedIds: [ORG_ID],
+      tenantId: TENANT_ID,
+    })
+    rbacMock.loadAcl.mockResolvedValueOnce({
+      isSuperAdmin: false,
+      features: ['auth.login_tokens.issue'],
+      organizations: [HOME_ORG_ID],
+    })
+
+    const singleRes = await issue(issueRequest({ userId: USER_ID }))
+    expect(singleRes.status).toBe(403)
+    expect(mockFindOne).not.toHaveBeenCalled()
+
+    const loadBatchMock = jest.fn(async () => new Map([
+      [HOME_ORG_ID, { isSuperAdmin: false, features: ['auth.*'], organizations: [HOME_ORG_ID] }],
+      [ORG_ID, { isSuperAdmin: false, features: ['auth.login_tokens.issue'], organizations: [HOME_ORG_ID] }],
+    ]))
+    rbacMock.loadAclsForOrganizationsWithEntityManager = loadBatchMock
+    resolveOrgScopeMock.mockResolvedValueOnce({
+      selectedId: null,
+      filterIds: [HOME_ORG_ID, ORG_ID],
+      allowedIds: [HOME_ORG_ID, ORG_ID],
+      tenantId: TENANT_ID,
+    })
+
+    const batchedRes = await issue(issueRequest({ userId: USER_ID }))
+    expect(batchedRes.status).toBe(403)
+    expect(mockFindOne).not.toHaveBeenCalled()
+  })
+
   test('loads mutation guard callerFeatures in effective org (not raw home auth.orgId) when target user has null organizationId', async () => {
     getAuthMock.mockResolvedValue({
       sub: 'api_key:tenant-wide',

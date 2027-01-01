@@ -80,6 +80,17 @@ function hasExplicitLoginTokenIssueGrant(features: readonly string[] | undefined
   return authorizeFeatures([LOGIN_TOKEN_ISSUE_FEATURE], { grantedFeatures: explicitGrants })
 }
 
+function aclAllowsScopedOrganization(
+  acl: { isSuperAdmin?: boolean; organizations?: readonly string[] | null } | null | undefined,
+  organizationId: string | null,
+): boolean {
+  if (!acl) return false
+  if (acl.isSuperAdmin || !acl.organizations) return true
+  if (acl.organizations.includes('__all__')) return true
+  if (!organizationId) return acl.organizations.length > 0
+  return acl.organizations.includes(organizationId)
+}
+
 async function apiKeyHasExplicitIssueGrant(
   auth: NonNullable<AuthContext>,
   rbac: RbacService,
@@ -87,7 +98,7 @@ async function apiKeyHasExplicitIssueGrant(
 ): Promise<boolean> {
   if (!auth.sub) return false
   const acl = await rbac.loadAcl(auth.sub, scope)
-  return hasExplicitLoginTokenIssueGrant(acl?.features)
+  return aclAllowsScopedOrganization(acl, scope.organizationId) && hasExplicitLoginTokenIssueGrant(acl?.features)
 }
 
 async function apiKeyHasExplicitIssueGrantInScope(
@@ -105,8 +116,10 @@ async function apiKeyHasExplicitIssueGrantInScope(
   const loadBatch = rbac.loadAclsForOrganizationsWithEntityManager
   if (typeof loadBatch === 'function') {
     const acls = await loadBatch.call(rbac, em, auth.sub, { tenantId, organizationIds })
-    for (const acl of acls.values()) {
-      if (hasExplicitLoginTokenIssueGrant(acl?.features)) return true
+    for (const [orgId, acl] of acls.entries()) {
+      if (aclAllowsScopedOrganization(acl, orgId) && hasExplicitLoginTokenIssueGrant(acl?.features)) {
+        return true
+      }
     }
     return false
   }
@@ -271,17 +284,15 @@ export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
   const guardOrganizationId = targetOrganizationId ?? effectiveOrganizationId
   const callerFeatures = callerIsSuperAdmin
     ? ['*']
-    : auth.sub
-      ? (typeof rbac.getGrantedFeatures === 'function'
-        ? await rbac.getGrantedFeatures(auth.sub, {
-            tenantId: targetTenantId,
-            organizationId: guardOrganizationId,
-          })
-        : (await rbac.loadAcl(auth.sub, {
-            tenantId: targetTenantId,
-            organizationId: guardOrganizationId,
-          }))?.features ?? [])
-      : []
+    : (typeof rbac.getGrantedFeatures === 'function'
+      ? await rbac.getGrantedFeatures(auth.sub, {
+          tenantId: targetTenantId,
+          organizationId: guardOrganizationId,
+        })
+      : (await rbac.loadAcl(auth.sub, {
+          tenantId: targetTenantId,
+          organizationId: guardOrganizationId,
+        }))?.features ?? [])
 
   const guardResult = await runRouteMutationGuards({
     container,
@@ -354,6 +365,12 @@ const issueResponseSchema = z.object({
 
 const errorSchema = z.object({ error: z.string() })
 
+const validationErrorSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+  fieldErrors: z.record(z.string(), z.array(z.string())).optional(),
+})
+
 export const openApi: OpenApiRouteDoc = {
   tag: 'Authentication & Accounts',
   summary: 'Issue a one-time staff login token',
@@ -368,7 +385,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthenticated', schema: errorSchema },
         { status: 403, description: 'Caller not allowed or super-administrator target', schema: errorSchema },
         { status: 404, description: 'Feature disabled or user not found in caller scope', schema: errorSchema },
-        { status: 422, description: 'Validation failed or selected organization is unavailable', schema: errorSchema },
+        { status: 422, description: 'Validation failed or selected organization is unavailable', schema: validationErrorSchema },
         { status: 429, description: 'Rate limited', schema: rateLimitErrorSchema },
       ],
     },

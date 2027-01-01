@@ -540,4 +540,12 @@ describe('POST /api/auth/users/resend-invite', () => {
     const whereArg = mockFindOne.mock.calls[0]?.[1] as Record<string, unknown>
     expect(whereArg).not.toHaveProperty('organizationId')
   })
+
+  test('reuses dispatcher-supplied ctx.auth without calling getAuthFromRequest', async () => {
+    const res = await POST(makeRequest({ id: userId }), {
+      auth: { sub: actorId, tenantId: tenantA, orgId },
+    })
+    expect(res.status).toBe(200)
+    expect(mockGetAuthFromRequest).not.toHaveBeenCalled()
+  })
 })

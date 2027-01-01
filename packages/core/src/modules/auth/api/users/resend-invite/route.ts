@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
-import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
+import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
 import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import { User, PasswordReset } from '@open-mercato/core/modules/auth/data/entities'
@@ -23,6 +23,7 @@ import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/aut
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { LockMode, type EntityManager } from '@mikro-orm/postgresql'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { reportTelemetryError } from '@open-mercato/shared/lib/telemetry/runtime'
 
 const logger = createLogger('auth').child({ component: 'users-resend-invite' })
 
@@ -44,6 +45,7 @@ const errorSchema = z.object({
 
 const validationErrorSchema = z.object({
   error: z.string(),
+  code: z.string().optional(),
   fieldErrors: z.record(z.string(), z.array(z.string())).optional(),
 })
 
@@ -62,8 +64,8 @@ function resolveScopedOrganizationId(scope: OrganizationScope): string | null {
   return null
 }
 
-export async function POST(req: Request) {
-  const auth = await getAuthFromRequest(req)
+export async function POST(req: Request, ctx?: { auth?: AuthContext }) {
+  const auth = ctx?.auth ?? await getAuthFromRequest(req)
   if (!auth?.sub) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
   const { error: rateLimitError } = await checkAuthRateLimit({
@@ -113,33 +115,30 @@ export async function POST(req: Request) {
 
   let isSuperAdmin = false
   try {
-    if (auth.sub) {
-      const acl = await rbacService.loadAcl(auth.sub, {
-        tenantId: effectiveTenantId,
-        organizationId: effectiveOrganizationId,
-      })
-      isSuperAdmin = !!acl?.isSuperAdmin
-    }
+    const acl = await rbacService.loadAcl(auth.sub, {
+      tenantId: effectiveTenantId,
+      organizationId: effectiveOrganizationId,
+    })
+    isSuperAdmin = !!acl?.isSuperAdmin
   } catch (err) {
     logger.error('Failed to resolve rbac', { err })
+    reportTelemetryError(err, { module: 'auth', code: 'auth.resend_invite_rbac_failed' })
   }
 
-  if (auth.sub) {
-    try {
-      await assertActorCanAccessUserTarget({
-        em,
-        rbacService,
-        actorUserId: auth.sub,
-        tenantId: auth.tenantId ?? null,
-        organizationId: effectiveOrganizationId,
-        targetUserId: parsed.data.id,
-        actorIsSuperAdmin: isSuperAdmin,
-        organizationScope,
-      })
-    } catch (err) {
-      if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
-      throw err
-    }
+  try {
+    await assertActorCanAccessUserTarget({
+      em,
+      rbacService,
+      actorUserId: auth.sub,
+      tenantId: auth.tenantId ?? null,
+      organizationId: effectiveOrganizationId,
+      targetUserId: parsed.data.id,
+      actorIsSuperAdmin: isSuperAdmin,
+      organizationScope,
+    })
+  } catch (err) {
+    if (isCrudHttpError(err)) return NextResponse.json(err.body, { status: err.status })
+    throw err
   }
 
   const where: Record<string, unknown> = { id: parsed.data.id, deletedAt: null }

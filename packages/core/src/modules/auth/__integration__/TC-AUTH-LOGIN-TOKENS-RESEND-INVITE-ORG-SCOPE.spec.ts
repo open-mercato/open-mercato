@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type APIRequestContext } from '@playwright/test'
-import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken, withCredentialIsolatedRequest } from '@open-mercato/core/helpers/integration/api'
 import {
   apiRequestWithSelectedOrg,
   createOrganizationFixture,
@@ -40,9 +40,10 @@ async function createTenantWideApiKey(
   })
   expect(response.ok(), `creating tenant-wide API key ${name} should succeed (got ${response.status()})`).toBeTruthy()
   const body = await readJsonSafe<{ id?: string; secret?: string }>(response)
+  expect(typeof body?.secret === 'string' && body.secret.length > 0, `API key ${name} response should include secret`).toBeTruthy()
   return {
     id: expectId(body?.id, `API key ${name} response should include id`),
-    secret: body?.secret ?? '',
+    secret: body!.secret!,
   }
 }
 
@@ -101,7 +102,7 @@ test.describe('TC-AUTH-LOGIN-TOKENS-RESEND-INVITE-ORG-SCOPE: authorized org scop
         roles: assignedRoles,
       })
       users.push(id)
-      const token = await getAuthToken(request, email, password)
+      const token = await withCredentialIsolatedRequest((isolated) => getAuthToken(isolated, email, password))
       return { id, email, token }
     }
 
@@ -304,14 +305,14 @@ test.describe('TC-AUTH-LOGIN-TOKENS-RESEND-INVITE-ORG-SCOPE: authorized org scop
         apiKeySecret: string,
         data: Record<string, unknown>,
         selectedOrgId?: string,
-      ) => request.post(`${baseUrl()}${LOGIN_TOKENS_PATH}`, {
+      ) => withCredentialIsolatedRequest((isolated) => isolated.post(`${baseUrl()}${LOGIN_TOKENS_PATH}`, {
         headers: {
           'X-Api-Key': apiKeySecret,
           'Content-Type': 'application/json',
           ...(selectedOrgId ? { Cookie: `om_selected_org=${encodeURIComponent(selectedOrgId)}` } : {}),
         },
         data,
-      })
+      }))
 
       try {
         const orgA = await createOrg('OrgA')
