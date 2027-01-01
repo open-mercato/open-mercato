@@ -1174,6 +1174,27 @@ describe('GET /api/auth/users', () => {
     ]))
   })
 
+  test('isConfirmed query parameter filters users by active status when supplied (#14968)', async () => {
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+    await GET(makeRequest('/api/auth/users?page=1&pageSize=100&isConfirmed=true'))
+    const activeWhere = mockEm.findAndCount.mock.calls[0][1] as { $and: Array<Record<string, unknown>> }
+    expect(activeWhere.$and).toEqual(expect.arrayContaining([{ isConfirmed: true }]))
+
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+    await GET(makeRequest('/api/auth/users?page=1&pageSize=100&isConfirmed=false'))
+    const inactiveWhere = mockEm.findAndCount.mock.calls[1][1] as { $and: Array<Record<string, unknown>> }
+    expect(inactiveWhere.$and).toEqual(expect.arrayContaining([{ isConfirmed: false }]))
+
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+    await GET(makeRequest('/api/auth/users?page=1&pageSize=100'))
+    const unfilteredWhere = mockEm.findAndCount.mock.calls[2][1] as { $and: Array<Record<string, unknown>> }
+    expect(unfilteredWhere.$and).not.toEqual(expect.arrayContaining([{ isConfirmed: expect.anything() }]))
+
+    mockEm.findAndCount.mockResolvedValueOnce([[], 0])
+    await GET(makeRequest('/api/auth/users?format=csv&exportScope=full&isConfirmed=false'))
+    expect(mockLogDataExport).toHaveBeenCalledWith(expect.objectContaining({ format: 'csv', filtered: true, rowCount: 0 }))
+  })
+
   test('allows assigning a role whose wildcard ACL is covered by actor wildcard ACL', async () => {
     const employeeRoleId = '323e4567-e89b-12d3-a456-426614174776'
     mockLoadAcl.mockResolvedValueOnce({
