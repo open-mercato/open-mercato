@@ -12,6 +12,7 @@ import { serializeOperationMetadata } from '@open-mercato/shared/lib/commands/op
 import type { CommandBus, CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { CrudHttpError, isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
+import { readJsonSafe } from '@open-mercato/shared/lib/http/readJsonSafe'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
 import { withScopedPayload } from '../../utils'
@@ -76,7 +77,7 @@ async function resolveRequestContext(req: Request): Promise<RequestContext> {
 export async function POST(req: Request) {
   try {
     const { ctx, translate, resolvedScope } = await resolveRequestContext(req)
-    const rawPayload = await req.json().catch(() => ({}))
+    const rawPayload = await readJsonSafe(req, {})
     const payload = assertExplicitBodyScopeMatches(rawPayload, resolvedScope, { translate }) as Record<string, unknown>
     const scoped = withScopedPayload(payload ?? {}, ctx, translate)
     const input = convertSchema.parse(scoped)

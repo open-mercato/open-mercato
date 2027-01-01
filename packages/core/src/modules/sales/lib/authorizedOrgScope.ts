@@ -270,6 +270,46 @@ export function assertExplicitBodyScopeMatches(
     return normalized
   }
 
+  let seenTenantId: string | null = null
+  for (const key of ['tenantId', 'tenant_id'] as const) {
+    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
+      if (typeof record[key] !== 'string') {
+        throw new CrudHttpError(400, {
+          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
+        })
+      }
+      const requested = normalizeScopeId(record[key])
+      if (!requested) {
+        throw new CrudHttpError(400, {
+          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
+        })
+      }
+      const hadCamelCaseTenantId = seenTenantId !== null
+      if (seenTenantId && seenTenantId !== requested) {
+        throw new CrudHttpError(400, {
+          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
+        })
+      }
+      seenTenantId = requested
+
+      if (allowAuthorizedScopeTargets) {
+        if (key === 'tenant_id' && !hadCamelCaseTenantId) {
+          if (requested !== resolved.tenantId) {
+            throw tenantForbidden(translate)
+          }
+        } else if (!superAdmin && requested !== resolved.tenantId) {
+          throw tenantForbidden(translate)
+        }
+      } else if (requested !== resolved.tenantId) {
+        throw tenantForbidden(translate)
+      }
+
+      if (record[key] !== requested) {
+        ensureCopy()[key] = requested
+      }
+    }
+  }
+
   let seenOrganizationId: string | null = null
   for (const key of ['organizationId', 'organization_id'] as const) {
     if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
@@ -307,46 +347,6 @@ export function assertExplicitBodyScopeMatches(
         }
       } else if (requested !== resolved.organizationId) {
         throw forbidden()
-      }
-
-      if (record[key] !== requested) {
-        ensureCopy()[key] = requested
-      }
-    }
-  }
-
-  let seenTenantId: string | null = null
-  for (const key of ['tenantId', 'tenant_id'] as const) {
-    if (Object.prototype.hasOwnProperty.call(record, key) && record[key] !== undefined && record[key] !== null) {
-      if (typeof record[key] !== 'string') {
-        throw new CrudHttpError(400, {
-          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
-        })
-      }
-      const requested = normalizeScopeId(record[key])
-      if (!requested) {
-        throw new CrudHttpError(400, {
-          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
-        })
-      }
-      const hadCamelCaseTenantId = seenTenantId !== null
-      if (seenTenantId && seenTenantId !== requested) {
-        throw new CrudHttpError(400, {
-          error: translate ? translate('errors.invalid_input', 'Invalid input') : 'Invalid input',
-        })
-      }
-      seenTenantId = requested
-
-      if (allowAuthorizedScopeTargets) {
-        if (key === 'tenant_id' && !hadCamelCaseTenantId) {
-          if (requested !== resolved.tenantId) {
-            throw tenantForbidden(translate)
-          }
-        } else if (!superAdmin && requested !== resolved.tenantId) {
-          throw tenantForbidden(translate)
-        }
-      } else if (requested !== resolved.tenantId) {
-        throw tenantForbidden(translate)
       }
 
       if (record[key] !== requested) {
