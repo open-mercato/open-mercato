@@ -3,6 +3,7 @@ import { CALENDAR_CONNECTION_LOG_SCOPE } from '../lib/log-scope'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import type { JobContext, QueuedJob, WorkerMeta } from '@open-mercato/queue'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
+import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import {
   CalendarConnection,
@@ -38,6 +39,24 @@ export const metadata: WorkerMeta = {
 }
 
 type HandlerContext = JobContext & ResolverLike
+
+const MAX_CONFERENCE_POLLS = 5
+
+async function failPendingConference(em: EntityManager, fence: WorkFenceSpec, payload: InboundWorkJobPayload) {
+  if (!payload.linkId || !payload.externalId) return
+  await runHubReadCommittedTx(em.fork(), async trx => {
+    const { connection } = await checkHubFence(trx, fence)
+    const link = await trx.findOne(CalendarEventLink, {
+      id: payload.linkId, connection: connection.id, tenantId: connection.tenantId,
+      organizationId: connection.organizationId!, externalEventId: payload.externalId,
+      state: 'linked', conferencePending: true, deletedAt: null,
+    }, { lockMode: LockMode.PESSIMISTIC_WRITE })
+    if (!link) return
+    link.conferencePending = false
+    link.lastError = 'outbound_sync_failed'
+    await trx.flush()
+  })
+}
 
 async function recordIntentFailure(
   em: EntityManager,
@@ -94,8 +113,10 @@ export default async function handle(
 
   const config = readCalendarSyncConfig()
   const attempt = payload.attempt ?? 1
+  const conferencePoll = payload.kind === 'confirm' && payload.conferencePoll
+  const maxAttempts = conferencePoll ? MAX_CONFERENCE_POLLS : config.inboundRetryMaxAttempts
   const pauseStateless = async () => {
-    if ((payload.kind === 'apply' || payload.kind === 'confirm') && attempt < config.inboundRetryMaxAttempts) {
+    if (!conferencePoll && (payload.kind === 'apply' || payload.kind === 'confirm') && attempt < maxAttempts) {
       await enqueueInboundWork({ ...payload, attempt: attempt + 1 }, { delayMs: config.errorRetryMinutes * 60_000 })
     }
   }
@@ -165,6 +186,7 @@ export default async function handle(
             : null
 
         if (payload.linkId && !link) return
+        if (conferencePoll && (!link?.conferencePending || link.state !== 'linked' || link.externalEventId !== payload.externalId)) return
         if (payload.kind === 'replace' && (!link?.replaceRequestedAt || link.replaceFailedAt)) return
         if (payload.kind === 'recheck' && link) {
           if (
@@ -196,6 +218,21 @@ export default async function handle(
         if (!extId) return
 
         const fetched = await adapter.getEvent(providerCtx, extId)
+        if (conferencePoll && link) {
+          const current = await em.fork().findOne(CalendarEventLink, {
+            id: link.id, connection: conn.id, tenantId: conn.tenantId, organizationId: conn.organizationId,
+            externalEventId: extId, state: 'linked', conferencePending: true, deletedAt: null,
+          })
+          if (!current) return
+        }
+        if (conferencePoll && fetched && fetched.status !== 'cancelled' && 'conference' in fetched && !fetched.conference?.url) {
+          if (fetched.conference?.pending && attempt < maxAttempts) {
+            await enqueueInboundWork({ ...payload, attempt: attempt + 1 }, { delayMs: calculateBackoffDelayMs(attempt + 1) })
+          } else {
+            await failPendingConference(em, fence, payload)
+          }
+          return
+        }
         if (payload.kind === 'recheck' && link) {
           const current = await em.fork().findOne(CalendarEventLink, {
             id: link.id, connection: conn.id, tenantId: conn.tenantId, deletedAt: null,
@@ -406,12 +443,14 @@ export default async function handle(
       return
     }
 
-    const failures = await recordIntentFailure(em, fence, payload, config.inboundRetryMaxAttempts)
+    const failures = await recordIntentFailure(em, fence, payload, maxAttempts)
     if (failures === null) return
-    if (failures < config.inboundRetryMaxAttempts) {
+    if (failures < maxAttempts) {
       await enqueueInboundWork({ ...payload, attempt: failures + 1 }, { delayMs: inboundRetryDelay(failures) })
       return
     }
+
+    if (conferencePoll) await failPendingConference(em, fence, payload)
 
     // Give up: log via integrationLogService and report throttled failure
     const logService = resolveIntegrationLogService(ctx)

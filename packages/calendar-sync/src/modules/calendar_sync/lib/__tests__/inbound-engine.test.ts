@@ -522,6 +522,27 @@ describe('applyNormalizedEvent — placement & shared meetings', () => {
     expect(echo.action).toBe('echo_skipped')
   })
 
+  it('clears the pending flag when the provider delivers the meeting URL', async () => {
+    const { addConnection, store, deps, matchedEmails } = createInMemoryHarness()
+    const connection = addConnection(USER_A)
+    matchedEmails.set('client@customer.com', PERSON_1)
+    const rawEvent = makeEvent({ description: null })
+    const created = await applyNormalizedEvent(deps, { connection, rawEvent, runMode: 'incremental' })
+    const primary = store.links[0]
+    primary.conferencePending = true
+    const url = 'https://meet.fake.example/ready'
+    await applyNormalizedEvent(deps, {
+      connection,
+      rawEvent: {
+        ...rawEvent, version: 'v2', updatedAt: '2026-12-15T12:15:00.000Z',
+        conference: { url, provider: 'fake_meet', details: null, pending: false },
+      },
+      runMode: 'incremental',
+    })
+    expect(store.interactions.get(created.interactionId!)?.meetingUrl).toBe(url)
+    expect(primary.conferencePending).toBe(false)
+  })
+
   it('attaches the organizer as primary without overwriting a CRM edit on first sync', async () => {
     const h = createInMemoryHarness()
     const attendeeConn = h.addConnection(USER_A)

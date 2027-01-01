@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test'
-import { getAuthToken } from '@open-mercato/core/helpers/integration/api'
+import { apiRequest, getAuthToken } from '@open-mercato/core/helpers/integration/api'
 import { deleteEntityByPathIfExists } from '@open-mercato/core/helpers/integration/generalFixtures'
 import {
   DICTIONARY_ENTRY_RESOURCE_KIND,
   createAuditableDictionaryEntry,
   exportActionLogs,
+  listActionLogs,
   parseCsv,
 } from './helpers/auditLogsApi'
 
@@ -22,6 +23,35 @@ const EXPECTED_HEADER = 'When,User,Action,Field,Old Value,New Value,Source'
  * without depending on unrelated logs in the shared database.
  */
 test.describe('TC-AUD-007: Export action logs as CSV', () => {
+  test('matches any changed field once per action before expanding CSV rows', async ({ request }) => {
+    const token = await getAuthToken(request, 'admin')
+    const { dictionaryId, entryId } = await createAuditableDictionaryEntry(request, token, { keyPrefix: 'aud007-fields' })
+    try {
+      for (const data of [{ label: 'First edit', value: 'changed' }, { label: 'Second edit' }]) {
+        const response = await apiRequest(request, 'PATCH', `/api/dictionaries/${dictionaryId}/entries/${entryId}`, { token, data })
+        expect(response.status()).toBe(200)
+      }
+      for (const fieldName of ['value', 'label', 'label,value']) {
+        const query = { resourceKind: DICTIONARY_ENTRY_RESOURCE_KIND, resourceId: entryId, actionType: 'edit', fieldName }
+        const expectedActions = fieldName === 'value' ? 1 : 2
+        const { status, body } = await listActionLogs(request, token, query)
+        expect(status).toBe(200)
+        expect(body?.total).toBe(expectedActions)
+        expect(body?.items).toHaveLength(expectedActions)
+        expect(new Set(body?.items.map((item) => item.id)).size).toBe(expectedActions)
+
+        const csv = await exportActionLogs(request, token, query)
+        expect(csv.status()).toBe(200)
+        const { dataLines } = parseCsv(await csv.text())
+        expect(dataLines).toHaveLength(expectedActions + 1)
+        expect(dataLines.filter((row) => row.includes(',label,'))).toHaveLength(expectedActions)
+        expect(dataLines.filter((row) => row.includes(',value,'))).toHaveLength(1)
+      }
+    } finally {
+      await deleteEntityByPathIfExists(request, token, `/api/dictionaries/${dictionaryId}`)
+    }
+  })
+
   test('exports a well-formed CSV and honors actionType / resource filters', async ({ request }) => {
     let token: string | null = null
     let dictionaryId: string | null = null

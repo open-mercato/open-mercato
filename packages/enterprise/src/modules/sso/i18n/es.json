@@ -21,6 +21,7 @@
   "settings.sections.auth": "Autenticación",
   "sso.admin.action.activate": "Activar",
   "sso.admin.action.deactivate": "Desactivar",
+  "sso.admin.action.retry": "Reintentar",
   "sso.admin.action.test": "Verificar descubrimiento",
   "sso.admin.activated": "Configuración SSO activada",
   "sso.admin.activity.empty": "Aún no hay actividad de inicio de sesión SSO. La actividad aparecerá aquí cuando los usuarios comiencen a iniciar sesión a través de SSO.",

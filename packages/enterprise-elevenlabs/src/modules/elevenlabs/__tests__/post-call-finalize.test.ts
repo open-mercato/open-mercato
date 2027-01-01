@@ -12,6 +12,7 @@ import {
 } from '../lib/postCall/finalize'
 import { runPostCallFallbackWithDeps } from '../lib/postCall/fallback'
 import { planConversationFinalize, resolveFinalizeTarget } from '../commands/conversation-finalize'
+import { isActiveConversationStatus } from '../lib/conversation-settings'
 import { voiceConversationResultSchema } from '../data/validators'
 import { commandRegistry } from '@open-mercato/shared/lib/commands'
 
@@ -272,6 +273,18 @@ describe('runPostCallFallbackWithDeps', () => {
     const result = await runPostCallFallbackWithDeps(deps, payload)
     expect(client.getConversation).toHaveBeenCalledWith('conv_remote_1')
     expect(result).toEqual(expect.objectContaining({ status: 'finalized', conversationStatus: 'completed' }))
+  })
+
+  it('frees capacity once when recovery wins and the webhook arrives late', async () => {
+    store.conversations[0].status = 'ending'
+    const { deps } = makeDeps()
+    const recovered = await runPostCallFallbackWithDeps(deps, payload)
+    expect(recovered).toMatchObject({ transitioned: true, run: 'settled', conversationStatus: 'completed' })
+    expect(isActiveConversationStatus(String(store.conversations[0].status))).toBe(false)
+    expect(await runPostCallFallbackWithDeps(deps, payload)).toMatchObject({ reason: 'already_final' })
+    const late = makeDeps({ runSettled: true })
+    const result = await finalizeWithDeps(late.deps, { ...scope, remoteConversationId: 'conv_remote_1', source: 'webhook' })
+    expect(result).toMatchObject({ transitioned: false, run: 'already_settled', conversationStatus: 'completed' })
   })
 
   it('skips when the webhook already arrived, the call never connected, or the conversation is final', async () => {

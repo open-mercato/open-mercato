@@ -15,6 +15,7 @@ import { executeWorkflow, startWorkflow } from '@open-mercato/core/modules/workf
 import { startProcessExecutionCommand } from '../commands/processes'
 import { ProcessDefinition, ProcessInstance } from '../data/entities'
 import { sweepProcessStarts, tryPublishProcessStart } from '../lib/processes/startPublication'
+import { activeProcessSchedules } from '../lib/tasks/schedule'
 import type { ProcessExecutionJobPayload } from '../lib/queue'
 import handleStarter from '../workers/process-execution-starter'
 
@@ -199,6 +200,7 @@ describeWithPostgres.each(strategies)('process start recovery with PostgreSQL an
         startPublishAfter: null, startEventPublishedAt: expect.any(Date), starterEnqueuedAt: expect.any(Date),
       })
 
+      await em.nativeUpdate(ProcessDefinition, { id: input.processDefinitionId, ...scope }, { workflowId: 'rebound' })
       interruptBeforeLink = true
       await expect(startJob({ executionId: id })).rejects.toThrow('worker interrupted before linking')
       expect(await em.count(WorkflowInstance, scope)).toBe(0)
@@ -212,6 +214,7 @@ describeWithPostgres.each(strategies)('process start recovery with PostgreSQL an
       })
       const instance = await em.findOneOrFail(WorkflowInstance, scope)
       expect(instance.status).toBe('COMPLETED')
+      expect(instance.workflowId).toBe('process-start-test')
       expect(await em.count(WorkflowInstance, scope)).toBe(1)
       expect(await em.count(WorkflowEvent, { ...scope, eventType: 'WORKFLOW_STARTED' })).toBe(1)
       expect(await em.findOneOrFail(ProcessInstance, { id }, { refresh: true })).toMatchObject({
@@ -220,6 +223,31 @@ describeWithPostgres.each(strategies)('process start recovery with PostgreSQL an
     },
     15_000,
   )
+
+  test('ignores a queued tick when the schedule is replaced between validation and admission', async () => {
+    const em = orm.em.fork()
+    const scope = { tenantId: input.tenantId, organizationId: input.organizationId }
+    const definition = await em.findOneOrFail(ProcessDefinition, { ...scope, id: input.processDefinitionId })
+    const first = { kind: 'schedule' as const, cron: '0 7 * * *', timezone: 'UTC', enabled: true }
+    const second = { ...first, cron: '0 8 * * *' }
+    definition.triggers = [first, second]
+    await em.flush()
+    const { scheduleId, scheduleRevision } = activeProcessSchedules(definition)[0]
+    const payload = {
+      ...scope, scheduledProcessDefinitionId: definition.id, scheduleId, scheduleRevision, _idempotencyKey: randomUUID(),
+    }
+    const execute = jest.fn(async (_name: string, args: { input: typeof input }) => {
+      definition.triggers = [second]
+      definition.workflowId = 'rebound'
+      await em.flush()
+      return startProcessExecutionCommand.execute(args.input, ctx)
+    })
+    container.register({ commandBus: asValue({ execute }) })
+    await handleStarter({ payload } as Parameters<typeof handleStarter>[0], {} as Parameters<typeof handleStarter>[1])
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(await em.count(ProcessInstance, scope)).toBe(0)
+    expect((await starterQueue.getJobCounts()).waiting).toBe(0)
+  })
 
   test('publishes a start that a pre-upgrade starter can consume', async () => {
     const { executionId } = await startProcessExecutionCommand.execute(input, ctx)

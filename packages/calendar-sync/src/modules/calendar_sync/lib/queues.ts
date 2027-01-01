@@ -41,6 +41,7 @@ export type InboundWorkJobPayload = {
   seriesExternalId?: string
   afterLinkId?: string
   recheckVersion?: number
+  conferencePoll?: boolean
   attempt?: number
 }
 

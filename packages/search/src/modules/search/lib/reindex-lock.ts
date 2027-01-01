@@ -19,22 +19,28 @@ const LOCK_ENTITY_TYPES: Record<ReindexLockType, string> = {
 
 // Heartbeat staleness threshold (30 seconds)
 const HEARTBEAT_STALE_MS = 30 * 1000
-export const FULLTEXT_REINDEX_HEARTBEAT_MS = HEARTBEAT_STALE_MS / 3
+export const REINDEX_HEARTBEAT_MS = HEARTBEAT_STALE_MS / 3
 // Keep the generation on the existing lock row. Legacy rows still use their original start timestamp.
-const FULLTEXT_GENERATION_PREFIX = 'reindexing:'
+const REINDEX_GENERATION_PREFIX = 'reindexing:'
 
-export function fulltextReindexGeneration(id: string): string {
-  return `${FULLTEXT_GENERATION_PREFIX}${id}`
+export function reindexGeneration(id: string): string {
+  return `${REINDEX_GENERATION_PREFIX}${id}`
 }
 
-export function isManagedFulltextReindex(generation: string): boolean {
-  return generation.startsWith(FULLTEXT_GENERATION_PREFIX)
+export function isManagedReindex(generation: string): boolean {
+  return generation.startsWith(REINDEX_GENERATION_PREFIX)
 }
 
-function fulltextGenerationMatches(generation: string) {
-  return isManagedFulltextReindex(generation)
+export {
+  REINDEX_HEARTBEAT_MS as FULLTEXT_REINDEX_HEARTBEAT_MS,
+  reindexGeneration as fulltextReindexGeneration,
+  isManagedReindex as isManagedFulltextReindex,
+}
+
+function generationMatches(generation: string) {
+  return isManagedReindex(generation)
     ? sql<boolean>`status = ${generation}`
-    : sql<boolean>`status not like ${`${FULLTEXT_GENERATION_PREFIX}%`} and started_at = ${generation}`
+    : sql<boolean>`status not like ${`${REINDEX_GENERATION_PREFIX}%`} and started_at = ${generation}`
 }
 
 export function withFulltextReindexTransaction<Result>(
@@ -42,8 +48,17 @@ export function withFulltextReindexTransaction<Result>(
   tenantId: string,
   run: (transaction: EntityManager) => Promise<Result>,
 ): Promise<Result> {
+  return withReindexTransaction(em, tenantId, 'fulltext', run)
+}
+
+export function withReindexTransaction<Result>(
+  em: EntityManager,
+  tenantId: string,
+  type: ReindexLockType,
+  run: (transaction: EntityManager) => Promise<Result>,
+): Promise<Result> {
   return em.transactional(async (transaction) => {
-    const key = `search:fulltext-reindex:${tenantId.toLowerCase()}`
+    const key = `search:${type}-reindex:${tenantId.toLowerCase()}`
     await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(transaction.getKysely())
     return run(transaction)
   })
@@ -103,6 +118,7 @@ export async function getActiveVectorReindexGeneration(
       and tenant_id is not distinct from ${tenantId}
       and organization_id is not distinct from ${organizationId}
       and partition_index is null and partition_count is null
+      and status not like ${`${REINDEX_GENERATION_PREFIX}%`}
       and finished_at is null and started_at <= ${queuedAt}::timestamptz
   `.execute(db)
   return lock?.generation ?? null
@@ -114,11 +130,21 @@ export async function getActiveFulltextReindexLock(
   organizationId: string | null,
   options?: { forUpdate: true },
 ): Promise<string | null> {
+  return getActiveReindexLock(db, tenantId, 'fulltext', organizationId, options)
+}
+
+export async function getActiveReindexLock(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  type: ReindexLockType,
+  organizationId: string | null,
+  options?: { forUpdate: true },
+): Promise<string | null> {
   const { rows: [lock] } = await sql<{ generation: string; active: boolean }>`
-    select case when status like ${`${FULLTEXT_GENERATION_PREFIX}%`} then status
+    select case when status like ${`${REINDEX_GENERATION_PREFIX}%`} then status
                 else started_at::text end as generation, finished_at is null as active
     from entity_index_jobs
-    where entity_type = ${LOCK_ENTITY_TYPES.fulltext}
+    where entity_type = ${LOCK_ENTITY_TYPES[type]}
       and tenant_id is not distinct from ${tenantId}
       and organization_id is not distinct from ${organizationId}
       and partition_index is null and partition_count is null
@@ -131,12 +157,13 @@ export async function getActiveFulltextReindexLock(
  * Check if a reindex operation is currently in progress for a specific type.
  * Returns the lock status if active, null if no lock or lock is stale.
  *
- * Automatically cleans up stale locks (heartbeat older than 60 seconds).
+ * A delayed queue may still own a stale generation. Only a replacement run
+ * under the tenant lock can retire it, never a status read.
  */
 export async function getReindexLockStatus(
   db: Kysely<any>,
   tenantId: string,
-  options?: { type?: ReindexLockType },
+  options?: { type?: ReindexLockType; reclaimStale?: boolean },
 ): Promise<ReindexLockStatus | null> {
   const typesToCheck: ReindexLockType[] = options?.type
     ? [options.type]
@@ -146,13 +173,14 @@ export async function getReindexLockStatus(
     const entityType = LOCK_ENTITY_TYPES[lockType]
 
     try {
-      const job = await db
-        .selectFrom('entity_index_jobs' as any)
+      const jobs = await db
+        .selectFrom('entity_index_jobs')
         .selectAll()
-        .where('entity_type' as any, '=', entityType)
+        .where('entity_type', '=', entityType)
         .where(sql<boolean>`tenant_id is not distinct from ${tenantId}`)
-        .where('finished_at' as any, 'is', null)
-        .executeTakeFirst() as {
+        .where('finished_at', 'is', null)
+        .where(sql<boolean>`partition_index is null and partition_count is null`)
+        .execute() as Array<{
           id: string
           status?: string | null
           started_at?: Date | string | null
@@ -160,46 +188,46 @@ export async function getReindexLockStatus(
           organization_id?: string | null
           processed_count?: number | null
           total_count?: number | null
-        } | undefined
+        }>
 
-      if (!job) continue
+      for (const job of jobs) {
+        // Check heartbeat staleness
+        const heartbeatAt = job.heartbeat_at
+          ? new Date(job.heartbeat_at as string | Date).getTime()
+          : 0
+        const elapsed = Date.now() - heartbeatAt
 
-      // Check heartbeat staleness
-      const heartbeatAt = job.heartbeat_at
-        ? new Date(job.heartbeat_at as string | Date).getTime()
-        : 0
-      const elapsed = Date.now() - heartbeatAt
-
-      if (elapsed > HEARTBEAT_STALE_MS) {
-        // Auto-cleanup stale lock
-        await db
-          .updateTable('entity_index_jobs' as any)
-          .set({ finished_at: sql`now()` } as any)
-          .where('id' as any, '=', job.id)
-          .$if(lockType === 'fulltext', (query) => query
+        if (elapsed > HEARTBEAT_STALE_MS) {
+          if (!options?.reclaimStale) continue
+          const retired = await db
+            .updateTable('entity_index_jobs')
+            .set({ finished_at: sql`now()` })
+            .where('id', '=', job.id)
             .where('status', '=', job.status)
             .where('finished_at', 'is', null)
-            .where(sql<boolean>`heartbeat_at is null or heartbeat_at < clock_timestamp() - ${HEARTBEAT_STALE_MS} * interval '1 millisecond'`))
-          .execute()
-        continue
-      }
+            .where(sql<boolean>`(heartbeat_at is null or heartbeat_at < clock_timestamp() - ${HEARTBEAT_STALE_MS} * interval '1 millisecond')`)
+            .executeTakeFirst()
+          if (retired.numUpdatedRows > 0) continue
+        }
 
-      // started_at comes as string from Kysely, convert if needed
-      const startedAtStr = job.started_at
-        ? (typeof job.started_at === 'string' ? job.started_at : new Date(job.started_at).toISOString())
-        : new Date().toISOString()
+        // started_at comes as string from Kysely, convert if needed
+        const startedAtStr = job.started_at
+          ? (typeof job.started_at === 'string' ? job.started_at : new Date(job.started_at).toISOString())
+          : new Date().toISOString()
 
-      const result = {
-        type: lockType,
-        action: job.status && (lockType !== 'fulltext' || !isManagedFulltextReindex(job.status)) ? job.status : 'reindexing',
-        startedAt: startedAtStr,
-        tenantId,
-        organizationId: job.organization_id ?? null,
-        processedCount: job.processed_count ?? null,
-        totalCount: job.total_count ?? null,
+        const result = {
+          type: lockType,
+          action: job.status && !isManagedReindex(job.status) ? job.status : 'reindexing',
+          startedAt: startedAtStr,
+          tenantId,
+          organizationId: job.organization_id ?? null,
+          processedCount: job.processed_count ?? null,
+          totalCount: job.total_count ?? null,
+        }
+        return result
       }
-      return result
-    } catch {
+    } catch (error) {
+      if (options?.reclaimStale) throw error
       continue
     }
   }
@@ -220,26 +248,26 @@ export async function acquireReindexLock(
     organizationId?: string | null
     totalCount?: number | null
     fulltextGeneration?: string
+    generation?: string
   },
 ): Promise<{ acquired: boolean; jobId?: string }> {
-  // Check existing active lock
-  const existing = await getReindexLockStatus(db, options.tenantId, {
-    type: options.type,
-  })
-  if (existing) {
-    return { acquired: false }
-  }
-
   try {
+    const existing = await getReindexLockStatus(db, options.tenantId, {
+      type: options.type,
+      reclaimStale: true,
+    })
+    if (existing) return { acquired: false }
     const scope = buildScope(
       options.type,
       options.tenantId,
       options.organizationId,
     )
-    if (options.type === 'fulltext' && options.fulltextGeneration) {
+    const generation = options.generation ?? options.fulltextGeneration
+    if (generation) {
+      await clearBatchCredits(db, options.tenantId, options.type, options.organizationId ?? null)
       // Managed starts hold the tenant advisory lock, including on schemas where the scope index is absent.
       const state = {
-        status: options.fulltextGeneration,
+        status: generation,
         started_at: sql`clock_timestamp()`,
         heartbeat_at: sql`clock_timestamp()`,
         finished_at: null,
@@ -271,6 +299,56 @@ export async function acquireReindexLock(
   }
 }
 
+async function clearBatchCredits(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  type: ReindexLockType,
+  organizationId: string | null,
+  generation?: string,
+) {
+  await sql`delete from entity_index_jobs
+    where entity_type = ${LOCK_ENTITY_TYPES[type]}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is not null and partition_count is null
+      and finished_at is not null
+      and ${generation ? sql`status = ${generation}` : sql`status like ${`${REINDEX_GENERATION_PREFIX}%`}`}`.execute(db)
+}
+
+export async function claimReindexBatch(
+  db: QueryExecutorProvider,
+  tenantId: string,
+  type: ReindexLockType,
+  organizationId: string | null,
+  generation: string,
+  batchIndex: number,
+  count: number,
+): Promise<boolean> {
+  const { rows } = await sql`
+    insert into entity_index_jobs (
+      entity_type, tenant_id, organization_id, partition_index, status,
+      processed_count, total_count, started_at, heartbeat_at, finished_at
+    )
+    select entity_type, tenant_id, organization_id, ${batchIndex}, status,
+      ${count}, ${count}, started_at, clock_timestamp(), clock_timestamp()
+    from entity_index_jobs as run
+    where entity_type = ${LOCK_ENTITY_TYPES[type]}
+      and tenant_id is not distinct from ${tenantId}
+      and organization_id is not distinct from ${organizationId}
+      and partition_index is null and partition_count is null
+      and status = ${generation} and finished_at is null
+      and not exists (
+        select 1 from entity_index_jobs as batch
+        where batch.entity_type = run.entity_type
+          and batch.tenant_id = run.tenant_id
+          and batch.organization_id is not distinct from run.organization_id
+          and batch.status = run.status and batch.partition_index = ${batchIndex} and batch.partition_count is null
+      )
+    on conflict do nothing returning id
+  `.execute(db)
+  return rows.length === 1
+}
+
 /**
  * Release the reindex lock for a specific type.
  */
@@ -289,8 +367,9 @@ export async function clearReindexLock(
       .where(sql<boolean>`organization_id is not distinct from ${organizationId ?? null}`)
       .where(sql<boolean>`partition_index is null and partition_count is null`)
       .where('finished_at', 'is', null)
-      .where(fulltextGenerationMatches(generation))
+      .where(generationMatches(generation))
       .execute()
+    if (isManagedReindex(generation)) await clearBatchCredits(db, tenantId, type, organizationId ?? null, generation)
     return
   }
   try {
@@ -336,7 +415,7 @@ export async function updateReindexProgress(
       ? update
       : update
         .where(sql<boolean>`partition_index is null and partition_count is null`)
-        .where(fulltextGenerationMatches(generation))
+        .where(generationMatches(generation))
     const rows = await scopedUpdate
       .returning(['processed_count' as any, 'total_count' as any])
       .execute() as LockCountRow[]
@@ -347,8 +426,8 @@ export async function updateReindexProgress(
     // If no active lock exists, recreate it
     await prepareJob(db, scope, 'reindexing')
     return null
-  } catch {
-    // Ignore errors when updating progress
+  } catch (error) {
+    if (generation && isManagedReindex(generation) && processedDelta > 0) throw error
     return null
   }
 }
@@ -383,7 +462,7 @@ export async function setReindexLockTotal(
       ? update
       : update
         .where(sql<boolean>`partition_index is null and partition_count is null`)
-        .where(fulltextGenerationMatches(generation))
+        .where(generationMatches(generation))
     const rows = await scopedUpdate
       .returning(['processed_count' as any, 'total_count' as any])
       .execute() as LockCountRow[]

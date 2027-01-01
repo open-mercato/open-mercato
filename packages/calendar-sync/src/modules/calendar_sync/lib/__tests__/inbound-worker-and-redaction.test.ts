@@ -265,6 +265,30 @@ describe('runInboundSync', () => {
     }
   })
 
+  it.each(['disabled', 'paused'])('resumes overdue conference checks after a %s connection returns', async mode => {
+    const conn = createConnection()
+    const { em, store } = createMockEm(conn)
+    const link = Object.assign(new CalendarEventLink(), {
+      id: randomUUID(), connection: conn, tenantId: TENANT_ID, organizationId: ORG_ID,
+      externalEventId: 'pending', conferencePending: true, lastSyncedAt: new Date(0),
+    })
+    store.links.push(link)
+    const payload = {
+      connectionId: conn.id, tenantId: TENANT_ID, kind: 'confirm', conferencePoll: true,
+      linkId: link.id, externalId: 'pending', attempt: 5,
+    }
+    if (mode === 'paused') conn.status = 'paused'
+    const services = { em, integrationStateService: { isEnabled: async () => false } }
+    await inboundWork({ payload } as never, { resolve: (key: keyof typeof services) => services[key] } as never)
+    expect(link.conferencePending).toBe(true)
+    conn.status = 'active'
+    const enqueueWork = jest.fn()
+    await runInboundSync({
+      em, applyDeps: { em } as ApplyEventDeps, getAdapter: () => new FakeCalendarProviderAdapter(), enqueueWork,
+    }, { connectionId: conn.id, tenantId: TENANT_ID })
+    expect(enqueueWork).toHaveBeenCalledWith({ ...payload, attempt: 1 })
+  })
+
   it('hands off a resolved identity to a durable expansion', async () => {
     const conn = createConnection()
     const { em, store } = createMockEm(conn)

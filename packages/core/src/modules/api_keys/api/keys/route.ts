@@ -35,6 +35,7 @@ const apiKeyListItemSchema = z.object({
   organizationId: z.string().uuid().nullable().describe('Organization scope of the key'),
   organizationName: z.string().nullable().describe('Resolved organization display name'),
   createdAt: z.string().describe('Creation timestamp (ISO 8601)'),
+  updatedAt: z.string().nullable().optional().describe('Version for deletion, initially the creation time (ISO 8601)'),
   lastUsedAt: z.string().nullable().describe('Last time the key was observed in use (ISO 8601)'),
   expiresAt: z.string().nullable().describe('When the key expires (ISO 8601)'),
   roles: z.array(apiKeyRoleSchema).describe('Effective roles applied when this key authenticates'),
@@ -271,6 +272,7 @@ const crud = makeCrudRoute<
           organizationId: item.organizationId ?? null,
           organizationName: item.organizationId ? orgMap.get(String(item.organizationId)) ?? null : null,
           createdAt: item.createdAt,
+          updatedAt: item.updatedAt ?? item.createdAt ?? null,
           lastUsedAt: item.lastUsedAt ?? null,
           expiresAt: item.expiresAt ?? null,
           roles: Array.isArray(item.rolesJson)
@@ -353,6 +355,7 @@ export const openApi: OpenApiRouteDoc = {
         { status: 401, description: 'Unauthorized', schema: errorSchema },
         { status: 403, description: 'Organization outside allowed scope', schema: errorSchema },
         { status: 404, description: 'Key not found within scope', schema: errorSchema },
+        { status: 409, description: 'The key has changed since it was loaded', schema: errorSchema },
       ],
     },
   },

@@ -4,7 +4,7 @@ import { parseModuleCliOptions } from '@open-mercato/shared/lib/cli/parseModuleC
 import type { DrainReport, MaintenanceExpectedProcesses } from '@open-mercato/shared/lib/maintenance/types'
 import { parseExpectedProcesses, resolveMaintenanceConfig, type MaintenanceConfig } from './lib/config'
 import { createMaintenanceStore, type MaintenanceStateStore } from './lib/store'
-import { activateState, deactivateState, deactivationBlock, mutateState } from './lib/transitions'
+import { activateState, deactivateState, deactivationBlock, mutateState, resolveStoredState } from './lib/transitions'
 import { collectDrainReport, isHoldOwnerProvablyStopped, waitForDrain } from './lib/coordinator'
 import { checkReopenBarrier, type ReopenCheck } from './lib/reopen'
 import { isHeartbeatStale } from './lib/drain'
@@ -299,9 +299,9 @@ export function createMaintenanceCliCommands(deps: MaintenanceCliDeps): ModuleCl
       const store = await openStore(deps)
       if (!store) return
       const read = await store.readState()
-      const state = read.kind === 'ok' ? read.state : createInitialState()
+      const state = resolveStoredState(read)
       const report = await collectDrainReport(store, state.gateRevision, state.expectedProcesses, deps.config.heartbeatMs)
-      const source = deps.config.force ? 'env' : 'store'
+      const source = deps.config.force ? 'env' : read.kind === 'unsupported' ? 'failsafe' : 'store'
       const hosts = new Set(report.processes.filter((entry) => !entry.stale).map((entry) => entry.host))
       const warnings: string[] = []
       if (read.kind === 'unsupported') warnings.push(`State document is unreadable (${read.reason}); gates fail safe and treat the instance as in maintenance.`)
@@ -311,6 +311,7 @@ export function createMaintenanceCliCommands(deps: MaintenanceCliDeps): ModuleCl
           version: JSON_VERSION,
           active: deps.config.force || state.active,
           source,
+          stateStatus: read.kind,
           store: store.kind,
           windowId: state.windowId,
           epoch: state.epoch,
@@ -331,7 +332,7 @@ export function createMaintenanceCliCommands(deps: MaintenanceCliDeps): ModuleCl
         return
       }
       output.log(`Maintenance: ${deps.config.force || state.active ? 'ON' : 'OFF'} (source: ${source}, store: ${store.kind})`)
-      if (state.active) {
+      if (state.active && read.kind === 'ok') {
         output.log(`Window ${state.windowId} since ${state.startedAt}${state.until ? `, until ${state.until}` : ''}`)
         if (state.reason) output.log(`Reason: ${state.reason}`)
         output.log(`Bypass: ${state.bypass.enabled ? `enabled until ${state.bypass.expiresAt ?? 'window end'}` : 'disabled'}`)

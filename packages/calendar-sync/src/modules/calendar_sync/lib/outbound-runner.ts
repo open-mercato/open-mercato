@@ -4,6 +4,7 @@ import type { EntityManager } from '@mikro-orm/postgresql'
 import { allDayEndInstant, allDaySpanDays } from '@open-mercato/core/helpers/calendar/interactionTiming'
 import { calendarInstantToWallTime, isCalendarTimezone } from '@open-mercato/core/helpers/calendar/timezone'
 import { createLogger } from '@open-mercato/shared/lib/logger'
+import { calculateBackoffDelayMs } from '@open-mercato/shared/lib/delivery/retry'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import {
   CalendarConnection,
@@ -117,7 +118,7 @@ function buildOutboundPayload(
 
   return {
     icalUid: link.icalUid ?? null,
-    status: row.status === 'canceled' ? 'cancelled' : 'confirmed',
+    status: row.status === 'canceled' ? 'cancelled' : link.externalStatus === 'tentative' ? 'tentative' : 'confirmed',
     title: row.title ?? null,
     description: row.body ? { format: 'text', value: row.body } : null,
     location: row.location ?? null,
@@ -441,6 +442,15 @@ export async function runOutboundSync(
 
     // (6) Insert when no externalEventId yet
     const outboundPayload = buildOutboundPayload(row, link)
+    const alreadyPending = link.conferencePending
+    const requestConference = link.conferenceRequested && Boolean(adapter.capabilities.conference) &&
+      !row.meetingUrl && !alreadyPending
+    const pollConference = async (externalId: string) => {
+      await enqueueWorkFn({
+        kind: 'confirm', conferencePoll: true, connectionId: conn.id, tenantId: conn.tenantId,
+        linkId: link.id, externalId, attempt: 1,
+      }, { delayMs: calculateBackoffDelayMs(1) })
+    }
     if (!link.externalEventId) {
       const idempotencyKey = computeIdempotencyKey(link.id, link.insertGeneration)
       const predictedExternalId = adapter.predictExternalId?.(idempotencyKey) ?? null
@@ -458,9 +468,11 @@ export async function runOutboundSync(
       const created = await adapter.insertEvent(providerCtx, {
         event: outboundPayload,
         idempotencyKey,
-        requestConference: link.conferenceRequested && Boolean(adapter.capabilities.conference),
+        requestConference,
         notifyAttendees: link.notifyAttendees,
       })
+
+      if (created.status === 'cancelled') throw new Error('[internal] Calendar provider returned a cancelled event for a live interaction')
 
       let mergeDuplicateId: string | null = null
       const providerUid = created.icalUid?.trim() || link.icalUid || null
@@ -513,6 +525,8 @@ export async function runOutboundSync(
         })
       }
 
+      if (created.conference?.pending) await pollConference(created.externalId)
+
       // Write back conference link/details to CRM interaction if created
       if (created.conference?.url && created.conference.url !== row.meetingUrl) {
         const conference = sanitizeConferenceData(created)
@@ -535,8 +549,13 @@ export async function runOutboundSync(
         externalId: link.externalEventId,
         expectedVersion: link.externalVersion ?? '',
         event: outboundPayload,
+        requestConference,
         notifyAttendees: link.notifyAttendees,
       })
+      if (patched.status === 'cancelled') throw new Error('[internal] Calendar provider returned a cancelled event for a live interaction')
+      if (requestConference && !patched.conference?.url && !patched.conference?.pending) {
+        throw new Error('[internal] Calendar provider did not accept the requested conference')
+      }
 
       await commit(async (trx, persisted) => {
         persisted.externalVersion = patched.version
@@ -546,7 +565,7 @@ export async function runOutboundSync(
         persisted.externalUpdatedAt = new Date(patched.updatedAt)
         persisted.externalStatus = patched.status
         persisted.htmlLink = sanitizeExternalHttpUrl(patched.htmlLink ?? persisted.htmlLink)
-        persisted.conferencePending = Boolean(patched.conference?.pending)
+        if (patched.conference || !alreadyPending) persisted.conferencePending = Boolean(patched.conference?.pending)
         persisted.lastSyncedAt = nowFn()
         persisted.lastError = null
         await trx.flush()
@@ -561,6 +580,7 @@ export async function runOutboundSync(
         })
       })
 
+      if (patched.conference?.pending && !alreadyPending) await pollConference(patched.externalId)
       if (patched.conference?.url && patched.conference.url !== row.meetingUrl) {
         const conference = sanitizeConferenceData(patched)
         await executeInteractionUpdateWithWatermark(deps.applyDeps, {

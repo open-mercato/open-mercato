@@ -829,6 +829,14 @@ async function recoverInboundIntents(
       ...links, recheckNextAt: overdue, recheckFailedAt: null, cancelledKeptSince: { $ne: null },
     }, { fields: ['id', 'recheckVersion'], orderBy: { recheckNextAt: 'asc' }, limit: scheduledPageSize })
     for (const link of rechecks) pending.push({ ...target, kind: 'recheck', linkId: link.id, recheckVersion: link.recheckVersion })
+    const conferences = await trx.find(CalendarEventLink, {
+      ...links, state: 'linked', conferencePending: true, externalEventId: { $ne: null }, lastSyncedAt: overdue,
+    }, { fields: ['id', 'externalEventId'], orderBy: { lastSyncedAt: 'asc' }, limit: scheduledPageSize })
+    for (const link of conferences) {
+      if (link.externalEventId) pending.push({
+        ...target, kind: 'confirm', conferencePoll: true, linkId: link.id, externalId: link.externalEventId, attempt: 1,
+      })
+    }
     const retirements = await trx.find(CalendarEventLink, {
       ...links, retireNextAt: overdue, retireFailedAt: null, retiredAt: { $ne: null },
     }, { fields: ['id'], orderBy: { retireNextAt: 'asc' }, limit: scheduledPageSize })
