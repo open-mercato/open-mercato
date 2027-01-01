@@ -305,14 +305,20 @@ test.describe('TC-AUTH-LOGIN-TOKENS-RESEND-INVITE-ORG-SCOPE: authorized org scop
         apiKeySecret: string,
         data: Record<string, unknown>,
         selectedOrgId?: string,
-      ) => withCredentialIsolatedRequest((isolated) => isolated.post(`${baseUrl()}${LOGIN_TOKENS_PATH}`, {
-        headers: {
-          'X-Api-Key': apiKeySecret,
-          'Content-Type': 'application/json',
-          ...(selectedOrgId ? { Cookie: `om_selected_org=${encodeURIComponent(selectedOrgId)}` } : {}),
-        },
-        data,
-      }))
+      ) => withCredentialIsolatedRequest(async (isolated) => {
+        const res = await isolated.post(`${baseUrl()}${LOGIN_TOKENS_PATH}`, {
+          headers: {
+            'X-Api-Key': apiKeySecret,
+            'Content-Type': 'application/json',
+            ...(selectedOrgId ? { Cookie: `om_selected_org=${encodeURIComponent(selectedOrgId)}` } : {}),
+          },
+          data,
+        })
+        return {
+          status: res.status(),
+          body: await readJsonSafe<Record<string, unknown>>(res),
+        }
+      })
 
       try {
         const orgA = await createOrg('OrgA')
@@ -348,36 +354,36 @@ test.describe('TC-AUTH-LOGIN-TOKENS-RESEND-INVITE-ORG-SCOPE: authorized org scop
 
         // 1. Split key selecting org B succeeds for org B target, fails for org A (wildcard only) and org C (out of scope).
         const selectedOrgBOk = await issueWithKey(splitKey.secret, { userId: userOrgB, redirect: '/backend' }, orgB)
-        expect(selectedOrgBOk.status(), 'split key selecting org B should issue token for org B user').toBe(201)
+        expect(selectedOrgBOk.status, 'split key selecting org B should issue token for org B user').toBe(201)
 
         const selectedOrgBTargetA = await issueWithKey(splitKey.secret, { userId: userOrgA, redirect: '/backend' }, orgB)
-        expect(selectedOrgBTargetA.status(), 'split key must not issue token for wildcard-only org A user').toBe(403)
+        expect(selectedOrgBTargetA.status, 'split key must not issue token for wildcard-only org A user').toBe(403)
 
         const selectedOrgBTargetC = await issueWithKey(splitKey.secret, { userId: userOrgC, redirect: '/backend' }, orgB)
-        expect([403, 404], 'split key must not issue token for out-of-scope org C user').toContain(selectedOrgBTargetC.status())
+        expect([403, 404], 'split key must not issue token for out-of-scope org C user').toContain(selectedOrgBTargetC.status)
 
         // 2. Split key selecting org A (wildcard-only org) is refused with 403 even when targeting org B user.
         const selectedOrgARefused = await issueWithKey(splitKey.secret, { userId: userOrgB, redirect: '/backend' }, orgA)
-        expect(selectedOrgARefused.status(), 'split key selecting wildcard-only org A must be refused with 403').toBe(403)
+        expect(selectedOrgARefused.status, 'split key selecting wildcard-only org A must be refused with 403').toBe(403)
 
         // 3. Split key selecting unauthorized org C fails closed with 422 organization_selection_invalid.
         const selectedOrgCRejected = await issueWithKey(splitKey.secret, { userId: userOrgB, redirect: '/backend' }, orgC)
-        expect(selectedOrgCRejected.status(), 'selecting unauthorized org C must fail closed with 422').toBe(422)
-        expect(await readJsonSafe(selectedOrgCRejected)).toMatchObject({ code: 'organization_selection_invalid' })
+        expect(selectedOrgCRejected.status, 'selecting unauthorized org C must fail closed with 422').toBe(422)
+        expect(selectedOrgCRejected.body).toMatchObject({ code: 'organization_selection_invalid' })
 
         // 4. Split key without selection cookie can issue for org B and is refused for org A and org C.
         const noCookieOrgBOk = await issueWithKey(splitKey.secret, { userId: userOrgB, redirect: '/backend' })
-        expect(noCookieOrgBOk.status(), 'multi-org key without cookie should issue token for org B user').toBe(201)
+        expect(noCookieOrgBOk.status, 'multi-org key without cookie should issue token for org B user').toBe(201)
 
         const noCookieOrgARefused = await issueWithKey(splitKey.secret, { userId: userOrgA, redirect: '/backend' })
-        expect(noCookieOrgARefused.status(), 'multi-org key without cookie must refuse wildcard-only org A user').toBe(403)
+        expect(noCookieOrgARefused.status, 'multi-org key without cookie must refuse wildcard-only org A user').toBe(403)
 
         const noCookieOrgCRefused = await issueWithKey(splitKey.secret, { userId: userOrgC, redirect: '/backend' })
-        expect([403, 404], 'multi-org key without cookie must refuse out-of-scope org C user').toContain(noCookieOrgCRefused.status())
+        expect([403, 404], 'multi-org key without cookie must refuse out-of-scope org C user').toContain(noCookieOrgCRefused.status)
 
         // 5. Empty-scope API key fails closed with 403.
         const emptyScopeRefused = await issueWithKey(emptyScopeKey.secret, { userId: userOrgB, redirect: '/backend' })
-        expect(emptyScopeRefused.status(), 'API key with empty org allowlist must be refused with 403').toBe(403)
+        expect(emptyScopeRefused.status, 'API key with empty org allowlist must be refused with 403').toBe(403)
       } finally {
         for (const id of apiKeys.reverse()) {
           await apiRequest(request, 'DELETE', `/api/api_keys/keys?id=${encodeURIComponent(id)}`, { token: superadmin }).catch(() => {})
