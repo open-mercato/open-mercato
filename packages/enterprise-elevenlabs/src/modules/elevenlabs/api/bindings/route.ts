@@ -5,8 +5,10 @@ import { makeCrudRoute } from '@open-mercato/shared/lib/crud/factory'
 import type { OpenApiRouteDoc } from '@open-mercato/shared/lib/openapi'
 import { findAndCountWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { escapeLikePattern } from '@open-mercato/shared/lib/db/escapeLikePattern'
+import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { ElevenLabsAgentBinding } from '../../data/entities'
 import { bindingCreateSchema, bindingListQuerySchema, bindingUpdateSchema } from '../../data/validators'
+import { assertExplicitBodyScopeMatches, resolveCrudWriteOrganizationScope } from '../../lib/authorizedOrgScope'
 import { readSnapshotMirror } from '../../lib/mirror'
 import { jsonError, resolveElevenLabsRouteContext } from '../../lib/route-context'
 import {
@@ -47,26 +49,40 @@ const crud = makeCrudRoute<CrudInput, CrudInput, Record<string, unknown>>({
     create: {
       commandId: 'elevenlabs.binding.create',
       schema: rawBodySchema,
-      mapInput: ({ parsed, ctx }) => ({
-        ...parsed,
-        tenantId: ctx.auth?.tenantId ?? undefined,
-        organizationId: ctx.selectedOrganizationId ?? ctx.auth?.orgId ?? undefined,
-      }),
+      mapInput: async ({ parsed, raw, ctx }) => {
+        const { translate } = await resolveTranslations()
+        const { tenantId, organizationId } = await resolveCrudWriteOrganizationScope(ctx, translate, raw)
+        return {
+          ...parsed,
+          tenantId,
+          organizationId,
+        }
+      },
       response: ({ result }) => ({ id: String(result.bindingId) }),
       status: 201,
     },
     update: {
       commandId: 'elevenlabs.binding.update',
       schema: rawBodySchema,
-      mapInput: ({ parsed }) => parsed,
+      mapInput: async ({ parsed, raw, ctx }) => {
+        const { translate } = await resolveTranslations()
+        await resolveCrudWriteOrganizationScope(ctx, translate, raw)
+        return parsed
+      },
       response: () => ({ ok: true }),
     },
     delete: {
       commandId: 'elevenlabs.binding.delete',
       schema: rawBodySchema,
-      mapInput: ({ raw }) => ({
-        id: ((raw as Record<string, unknown>).query as Record<string, unknown> | undefined)?.id as string | undefined,
-      }),
+      mapInput: async ({ raw, ctx }) => {
+        const { translate } = await resolveTranslations()
+        const rawRecord = raw as Record<string, unknown> | undefined
+        const resolved = await resolveCrudWriteOrganizationScope(ctx, translate, rawRecord?.body)
+        assertExplicitBodyScopeMatches(rawRecord?.query, resolved, translate)
+        return {
+          id: (rawRecord?.query as Record<string, unknown> | undefined)?.id as string | undefined,
+        }
+      },
       response: () => ({ ok: true }),
     },
   },

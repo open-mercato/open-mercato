@@ -3,7 +3,7 @@ import type { AwilixContainer } from 'awilix'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest } from '@open-mercato/shared/lib/auth/server'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { resolveActiveOrganizationId, organizationScopeRequiredResponse } from '@open-mercato/shared/lib/auth/organizationScope'
+import { resolveOrganizationScopeForRequest, type OrganizationScope } from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 import { isCrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { createLogger } from '@open-mercato/shared/lib/logger'
@@ -16,6 +16,11 @@ import { ELEVENLABS_BINDING_RESOURCE_KIND, ELEVENLABS_INTEGRATION_ID } from './c
 import { isElevenLabsEnterpriseEnabled } from './enterprise'
 import { isElevenLabsApiError } from './client'
 import { isElevenLabsNotConfiguredError, type ElevenLabsClientFactory, type ElevenLabsCredentialsStore } from './credentials'
+import {
+  buildCrudErrorResponse,
+  normalizeScopeId,
+  resolveAuthorizedSingleOrgScope,
+} from './authorizedOrgScope'
 
 const logger = createLogger('elevenlabs').child({ component: 'routes' })
 
@@ -25,6 +30,8 @@ export type ElevenLabsRouteContext = {
   auth: AuthContext
   container: AwilixContainer
   scope: IntegrationScope
+  organizationScope: OrganizationScope
+  organizationIds: string[]
   em: EntityManager
   credentialsService: ElevenLabsCredentialsStore
   clientFactory: ElevenLabsClientFactory
@@ -51,14 +58,29 @@ export async function resolveElevenLabsRouteContext(
     }
   }
   const auth = await getAuthFromRequest(req)
-  if (!auth?.tenantId) {
+  if (!auth || !normalizeScopeId(auth.sub)) {
     return { ok: false, response: jsonError(401, 'unauthorized', translate('elevenlabs.errors.unauthorized', 'Unauthorized')) }
   }
-  const organizationId = resolveActiveOrganizationId(auth)
-  if (!organizationId) return { ok: false, response: organizationScopeRequiredResponse() }
 
   const container = (await createRequestContainer()) as AwilixContainer
-  const scope: IntegrationScope = { tenantId: auth.tenantId, organizationId }
+  let authorized: Awaited<ReturnType<typeof resolveAuthorizedSingleOrgScope>>
+  try {
+    const rawScope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
+    authorized = await resolveAuthorizedSingleOrgScope({
+      container,
+      scope: rawScope,
+      auth,
+      request: req,
+      translate,
+    })
+  } catch (error) {
+    if (isCrudHttpError(error)) {
+      return { ok: false, response: buildCrudErrorResponse(error) }
+    }
+    throw error
+  }
+
+  const scope: IntegrationScope = { tenantId: authorized.tenantId, organizationId: authorized.organizationId }
   if (options.requireIntegrationEnabled !== false) {
     const stateService = container.resolve('integrationStateService') as IntegrationStateServiceLike
     const enabled = await stateService.isEnabled(ELEVENLABS_INTEGRATION_ID, scope)
@@ -72,9 +94,11 @@ export async function resolveElevenLabsRouteContext(
   return {
     ok: true,
     ctx: {
-      auth,
+      auth: authorized.scopedAuth,
       container,
       scope,
+      organizationScope: authorized.organizationScope,
+      organizationIds: authorized.organizationIds,
       em: container.resolve('em') as EntityManager,
       credentialsService: container.resolve('integrationCredentialsService') as ElevenLabsCredentialsStore,
       clientFactory: container.resolve('elevenLabsClientFactory') as ElevenLabsClientFactory,
@@ -87,9 +111,9 @@ export function buildCommandContext(ctx: ElevenLabsRouteContext, req: Request): 
   return {
     container: ctx.container,
     auth: ctx.auth,
-    organizationScope: null,
+    organizationScope: ctx.organizationScope,
     selectedOrganizationId: ctx.scope.organizationId,
-    organizationIds: [ctx.scope.organizationId],
+    organizationIds: [...ctx.organizationIds],
     request: req,
   } as CommandRuntimeContext
 }
@@ -104,7 +128,7 @@ export function handleElevenLabsRouteError(
   operation: string,
 ): Response {
   if (isCrudHttpError(error)) {
-    return NextResponse.json(error.body, { status: error.status })
+    return buildCrudErrorResponse(error)
   }
   if (isElevenLabsNotConfiguredError(error)) {
     return jsonError(409, 'not_configured', translate('elevenlabs.errors.notConfigured', 'Add the ElevenLabs API key in the Credentials tab first.'))

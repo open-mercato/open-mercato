@@ -41,6 +41,7 @@ import { resolvePublicBaseUrl } from '../lib/preset'
 import { isElevenLabsApiError, type RemoteAgent } from '../lib/client'
 import { bindingCrudEvents } from './bindings'
 import { buildBindingCommandWhere, ensureBindingCommandScope, integrationScopeOf } from './scope'
+import { resolveCommandOrganizationId } from '../lib/authorizedOrgScope'
 
 const logger = createLogger('elevenlabs').child({ component: 'provisioning-commands' })
 
@@ -190,7 +191,7 @@ const refreshSnapshotCommand: CommandHandler<{ id: string }, RefreshResult> = {
       resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
       resourceId: result.bindingId,
       tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? null,
+      organizationId: resolveCommandOrganizationId(ctx),
     }
   },
 }
@@ -331,7 +332,7 @@ const provisionToolsCommand: CommandHandler<ProvisionToolsInput, ProvisionResult
       resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
       resourceId: result.bindingId,
       tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? null,
+      organizationId: resolveCommandOrganizationId(ctx),
       snapshotAfter: { provisionedTools: result.provisionedTools, diff: result.diff, failedRemovals: result.failedRemovals },
     }
   },
@@ -398,7 +399,7 @@ const deprovisionToolsCommand: CommandHandler<{ id: string }, DeprovisionResult>
       resourceKind: ELEVENLABS_BINDING_RESOURCE_KIND,
       resourceId: result.bindingId,
       tenantId: ctx.auth?.tenantId ?? null,
-      organizationId: ctx.selectedOrganizationId ?? null,
+      organizationId: resolveCommandOrganizationId(ctx),
       snapshotAfter: { removedToolIds: result.removedToolIds, failedRemovals: result.failedRemovals },
     }
   },

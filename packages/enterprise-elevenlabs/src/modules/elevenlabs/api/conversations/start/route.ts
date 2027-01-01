@@ -12,6 +12,7 @@ import { ElevenLabsAgentBinding, ElevenLabsConversation } from '../../../data/en
 import { CONVERSATION_RESOURCE_KIND } from '../../../commands/conversations'
 import { reissueLink, type ServiceResolver } from '../../../lib/conversation-service'
 import { isElevenLabsRunnerError, voiceConversationInputSchema } from '../../../lib/runtime-runner'
+import { assertExplicitBodyScopeMatches } from '../../../lib/authorizedOrgScope'
 import { handleElevenLabsRouteError, jsonError, resolveElevenLabsRouteContext } from '../../../lib/route-context'
 import { conversationStatusSchema, ELEVENLABS_OPENAPI_TAG, elevenLabsErrors } from '../../openapi'
 
@@ -41,7 +42,13 @@ export async function POST(req: Request) {
   const gate = await resolveElevenLabsRouteContext(req)
   if (!gate.ok) return gate.response
   const { ctx } = gate
-  const parsed = startBodySchema.safeParse((await readJsonSafe<unknown>(req, {})) ?? {})
+  const rawBody = (await readJsonSafe<unknown>(req, {})) ?? {}
+  try {
+    assertExplicitBodyScopeMatches(rawBody, ctx.scope, ctx.translate)
+  } catch (error) {
+    return handleElevenLabsRouteError(error, ctx.translate, 'conversation_start')
+  }
+  const parsed = startBodySchema.safeParse(rawBody)
   if (!parsed.success) {
     return jsonError(400, 'invalid_payload', ctx.translate('elevenlabs.errors.invalidPayload', 'Invalid request payload.'), {
       issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), code: issue.code })),
