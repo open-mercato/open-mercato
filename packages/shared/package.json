@@ -53,6 +53,14 @@
       "types": "./src/lib/commands/index.ts",
       "default": "./dist/lib/commands/index.js"
     },
+    "./lib/commands/actor-subject": {
+      "types": "./src/lib/commands/actor-subject.ts",
+      "default": "./dist/lib/commands/actor-subject.js"
+    },
+    "./lib/commands/replay-authorization": {
+      "types": "./src/lib/commands/replay-authorization.ts",
+      "default": "./dist/lib/commands/replay-authorization.js"
+    },
     "./lib/access": {
       "types": "./src/lib/access/index.ts",
       "default": "./dist/lib/access/index.js"
@@ -132,6 +140,14 @@
     "./lib/webhooks": {
       "types": "./src/lib/webhooks/index.ts",
       "default": "./dist/lib/webhooks/index.js"
+    },
+    "./lib/embedded/mode": {
+      "types": "./src/lib/embedded/mode.ts",
+      "default": "./dist/lib/embedded/mode.js"
+    },
+    "./lib/url/basePath": {
+      "types": "./src/lib/url/basePath.ts",
+      "default": "./dist/lib/url/basePath.js"
     },
     "./lib/url/meetingEntryPoint": {
       "types": "./src/lib/url/meetingEntryPoint.ts",

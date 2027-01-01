@@ -27,6 +27,7 @@ import type { CacheStrategy } from '@open-mercato/cache'
 import {
   ConsentEvent,
   ConsentSubject,
+  LoginToken,
   PasswordReset,
   Role,
   Session,
@@ -315,12 +316,13 @@ export function createAuthPrivacyHandler(
             : []),
         ],
       }
-      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
+      const [roles, acls, consents, sessions, resets, loginTokens, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
         em.count(UserRole, { user: userId }),
         em.count(UserAcl, { user: userId, tenantId }),
         em.count(UserConsent, consentWhere),
         em.count(Session, { user: userId }),
         em.count(PasswordReset, { user: userId }),
+        em.count(LoginToken, { user: userId }),
         em.count(UserSidebarPreference, sidebarPrefWhere),
         em.count(SidebarVariant, sidebarVariantWhere),
         findOneWithDecryption(
@@ -351,6 +353,7 @@ export function createAuthPrivacyHandler(
         ...(consentEvents > 0 ? [{ key: 'consent_events', records: consentEvents }] : []),
         ...(sessions > 0 ? [{ key: 'sessions', records: sessions }] : []),
         ...(resets > 0 ? [{ key: 'password_resets', records: resets }] : []),
+        ...(loginTokens > 0 ? [{ key: 'login_tokens', records: loginTokens }] : []),
         ...(sidebarPrefs > 0 ? [{ key: 'user_sidebar_preferences', records: sidebarPrefs }] : []),
         ...(sidebarVariants > 0 ? [{ key: 'sidebar_variants', records: sidebarVariants }] : []),
       ]
@@ -389,12 +392,13 @@ export function createAuthPrivacyHandler(
         ],
       }
 
-      const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
+      const [roles, acls, consents, sessions, resets, loginTokens, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
         findWithDecryption(em, UserRole, { user: userId }, { populate: ['role'] }, decryptScope),
         findWithDecryption(em, UserAcl, { user: userId, tenantId }, undefined, decryptScope),
         findWithDecryption(em, UserConsent, consentWhere, undefined, decryptScope),
         findWithDecryption(em, Session, { user: userId }, undefined, decryptScope),
         findWithDecryption(em, PasswordReset, { user: userId }, undefined, decryptScope),
+        findWithDecryption(em, LoginToken, { user: userId }, undefined, decryptScope),
         findWithDecryption(em, UserSidebarPreference, sidebarPrefWhere, undefined, decryptScope),
         findWithDecryption(em, SidebarVariant, sidebarVariantWhere, undefined, decryptScope),
         findOneWithDecryption(em, ConsentSubject, { userId, tenantId } as FilterQuery<ConsentSubject>, undefined, decryptScope),
@@ -534,6 +538,24 @@ export function createAuthPrivacyHandler(
         })
       }
 
+      if (loginTokens.length > 0) {
+        sections.push({
+          key: 'login_tokens',
+          records: loginTokens.map((entry) => ({
+            id: entry.id,
+            tenantId: entry.tenantId,
+            organizationId: entry.organizationId ?? null,
+            expiresAt: toIso(entry.expiresAt),
+            usedAt: toIso(entry.usedAt),
+            sessionExpiresAt: toIso(entry.sessionExpiresAt),
+            embedded: entry.embedded,
+            redirectPath: entry.redirectPath ?? null,
+            issuedBy: entry.issuedBy ?? null,
+            createdAt: toIso(entry.createdAt),
+          })),
+        })
+      }
+
       if (sidebarPrefs.length > 0) {
         sections.push({
           key: 'user_sidebar_preferences',
@@ -583,6 +605,7 @@ export function createAuthPrivacyHandler(
         if (blockers.length > 0) return { locked: false, blockers }
 
         await tx.nativeDelete(Session, { user: user.id })
+        await tx.nativeDelete(LoginToken, { user: user.id, usedAt: null })
         await tx.nativeUpdate(User, { id: user.id, ...userErasureScopeWhere(request.scope) }, { isConfirmed: false })
         return { locked: true }
       }
@@ -648,12 +671,13 @@ export function createAuthPrivacyHandler(
         }
 
         const normalizedUserId = userId.toLowerCase()
-        const [roles, acls, consents, sessions, resets, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
+        const [roles, acls, consents, sessions, resets, loginTokens, sidebarPrefs, sidebarVariants, consentSubject] = await Promise.all([
           ownerEm.count(UserRole, { user: userId }),
           ownerEm.count(UserAcl, { user: userId, tenantId }),
           ownerEm.count(UserConsent, consentWhere),
           ownerEm.count(Session, { user: userId }),
           ownerEm.count(PasswordReset, { user: userId }),
+          ownerEm.count(LoginToken, { user: userId }),
           ownerEm.count(UserSidebarPreference, sidebarPrefWhere),
           ownerEm.count(SidebarVariant, sidebarVariantWhere),
           findOneWithDecryption(
@@ -679,6 +703,7 @@ export function createAuthPrivacyHandler(
         const childCounts: Array<[string, number]> = [
           ['sessions', sessions],
           ['password_resets', resets],
+          ['login_tokens', loginTokens],
           ['user_acls', acls],
           ['user_roles', roles],
           ['user_sidebar_preferences', sidebarPrefs],
@@ -768,6 +793,7 @@ export function createAuthPrivacyHandler(
 
           await tx.nativeDelete(Session, { user: userId })
           await tx.nativeDelete(PasswordReset, { user: userId })
+          await tx.nativeDelete(LoginToken, { user: userId })
           await tx.nativeDelete(UserAcl, { user: userId, tenantId })
           await tx.nativeDelete(UserRole, { user: userId })
           await tx.nativeDelete(UserSidebarPreference, sidebarPrefWhere)

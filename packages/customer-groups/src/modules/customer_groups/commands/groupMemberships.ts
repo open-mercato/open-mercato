@@ -336,11 +336,15 @@ export async function publishMembershipChange(
   })
 }
 
-function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<RawCustomerGroupMembershipInput, MembershipWriteResult>, 'id'> {
+function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<RawCustomerGroupMembershipInput, MembershipWriteResult>, 'id' | 'replayAuthorization'> {
   return {
     atomicWrite: true,
     atomicReplay: true,
-    authorizeReplay: ({ ctx }) => assertCustomerGroupReplayFeature(ctx, membershipManageFeature),
+    authorizeReplay: ({ ctx, logEntry }) => assertCustomerGroupReplayFeature(ctx, membershipManageFeature, {
+      tenantId: logEntry.tenantId ?? ctx.auth?.tenantId ?? null,
+      organizationId: logEntry.organizationId ?? null,
+      tenantWide: !logEntry.organizationId,
+    }),
     async execute(raw, ctx) {
       const scope = membershipScopeFromContext(ctx)
       const { translate } = await resolveTranslations()
@@ -447,9 +451,21 @@ function membershipCommand(operation: MembershipOperation): Omit<CommandHandler<
 }
 
 // Keep the factory's historical customer.group.membership resource key for guards and list caches.
-export const createCustomerGroupMembership = { id: 'customer_group.memberships.create', ...membershipCommand('create') }
-export const updateCustomerGroupMembership = { id: 'customer_group.memberships.update', ...membershipCommand('update') }
-export const deleteCustomerGroupMembership = { id: 'customer_group.memberships.delete', ...membershipCommand('delete') }
+export const createCustomerGroupMembership: CommandHandler<RawCustomerGroupMembershipInput, MembershipWriteResult> = {
+  id: 'customer_group.memberships.create',
+  replayAuthorization: { features: ['customer_groups.memberships.manage'] },
+  ...membershipCommand('create'),
+}
+export const updateCustomerGroupMembership: CommandHandler<RawCustomerGroupMembershipInput, MembershipWriteResult> = {
+  id: 'customer_group.memberships.update',
+  replayAuthorization: { features: ['customer_groups.memberships.manage'] },
+  ...membershipCommand('update'),
+}
+export const deleteCustomerGroupMembership: CommandHandler<RawCustomerGroupMembershipInput, MembershipWriteResult> = {
+  id: 'customer_group.memberships.delete',
+  replayAuthorization: { features: ['customer_groups.memberships.manage'] },
+  ...membershipCommand('delete'),
+}
 
 registerCommand(createCustomerGroupMembership)
 registerCommand(updateCustomerGroupMembership)

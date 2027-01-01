@@ -557,6 +557,17 @@ it.each(['duplicate', 'limit', 'purge'])('validates %s on undo before restoring 
   if (failure !== 'purge') expect(setup.rows.get(child.id)!.deletedAt).toBeTruthy()
 })
 
+it('declares both parent permission pairs for contact point undo and redo', () => {
+  for (const op of ['create', 'update', 'delete'] as const) {
+    expect(handler(op).replayAuthorization).toEqual({
+      features: [
+        ['customers.people.view', 'customers.people.manage'],
+        ['customers.companies.view', 'customers.companies.manage'],
+      ],
+    })
+  }
+})
+
 it('reauthorizes execute, undo and redo with both parent features', async () => {
   const setup = fixture('company')
   const result = await setup.create('new@example.org')

@@ -3,8 +3,9 @@ import { parseCommaSeparatedList } from '@open-mercato/shared/lib/string'
 import { isQueryIndexExcludedEntityType } from './excluded-entity-types'
 
 /**
- * High-churn operational/log tables, M:N join tables, and `customers:customer_interaction`
- * excluded from `entity_indexes` and PostgreSQL `search_tokens` by default.
+ * High-churn operational/log tables, append-only price history, M:N join tables, and
+ * `customers:customer_interaction` excluded from `entity_indexes` and PostgreSQL
+ * `search_tokens` by default.
  *
  * Operators can add extra entity IDs or opt back into a default-excluded entity via
  * `OM_QUERY_INDEX_ENTITY_BLOCKLIST` (e.g. `-customers:customer_interaction,custom:extra`).
@@ -19,7 +20,8 @@ export const DEFAULT_EXCLUDED_QUERY_INDEX_ENTITY_TYPES: ReadonlySet<string> = ne
   'customers:customer_person_company_link',
   'customers:customer_tag_assignment',
 
-  // Catalog / Sales / Resources: M:N join tables
+  // Catalog / Sales / Resources: append-only price history and M:N join tables
+  'catalog:catalog_price_history_entry',
   'catalog:catalog_product_category_assignment',
   'catalog:catalog_product_tag_assignment',
   'catalog:catalog_product_variant_relation',

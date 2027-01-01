@@ -16,6 +16,7 @@ import { ActionLogService } from '@open-mercato/core/modules/audit_logs/services
 import {
   ConsentEvent,
   ConsentSubject,
+  LoginToken,
   PasswordReset,
   Role,
   RoleAcl,
@@ -132,6 +133,7 @@ const REPLAY_FIXTURE_ENTITIES = [
   UserAcl,
   Session,
   PasswordReset,
+  LoginToken,
   UserSidebarPreference,
   SidebarVariant,
   UserConsent,

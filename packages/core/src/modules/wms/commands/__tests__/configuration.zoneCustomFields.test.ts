@@ -189,6 +189,7 @@ function createZoneHarness(options: { zone?: ZoneRecord | null; customFieldValue
         if (name === 'em') return { fork: () => em }
         if (name === 'dataEngine') return dataEngine
         if (name === 'rbacService') return { userHasAllFeatures: async () => true }
+        if (name === 'organizationHierarchyService') return { resolveAncestorIds: async () => [] }
         throw new Error(`unexpected resolve: ${name}`)
       },
     },

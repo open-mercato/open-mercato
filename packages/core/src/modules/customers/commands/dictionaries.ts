@@ -297,6 +297,7 @@ function contactTypeAudit(scope: DictionaryScope, snapshots: CustomerDictionaryE
 
 const createDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryCreateInput, CreateResult> = {
   id: 'customers.dictionaryEntries.create',
+  replayAuthorization: { features: ['customers.settings.manage'] },
   async execute(rawInput, ctx) {
     const parsed = customerDictionaryEntryCreateSchema.parse(rawInput)
     return withDictionaryWrite<CreateResult>(ctx, parsed, async (em) => {
@@ -562,6 +563,7 @@ type UpdateResult = DictionaryWriteAudit & {
 
 const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdateInput, UpdateResult> = {
   id: 'customers.dictionaryEntries.update',
+  replayAuthorization: { features: ['customers.settings.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = customerDictionaryEntryUpdateSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -749,6 +751,7 @@ const updateDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryUpdate
 
 const deleteDictionaryEntryCommand: CommandHandler<CustomerDictionaryEntryDeleteInput, DictionaryWriteAudit & { entryId: string }> = {
   id: 'customers.dictionaryEntries.delete',
+  replayAuthorization: { features: ['customers.settings.manage'] },
   async prepare(rawInput, ctx) {
     const parsed = customerDictionaryEntryDeleteSchema.parse(rawInput)
     ensureTenantScope(ctx, parsed.tenantId)

@@ -504,6 +504,13 @@ function childCommand(op: Mutation['op']): Omit<CommandHandler<unknown, Logged<M
   return {
     isUndoable: true,
     atomicReplay: true,
+    // The bus accepts either pair. scopedParent checks the actual parent under lock during replay.
+    replayAuthorization: {
+      features: [
+        ['customers.people.view', 'customers.people.manage'],
+        ['customers.companies.view', 'customers.companies.manage'],
+      ],
+    },
     async execute(raw, ctx) {
       const tenantId = await trustedTenant(ctx)
       const mutation = parseMutation(op, raw)

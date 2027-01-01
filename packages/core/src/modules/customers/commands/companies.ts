@@ -874,6 +874,7 @@ const createCompanyCommand: CommandHandler<
   { entityId: string; companyId: string; relationshipTypes: CompanyRelationshipTypeChange }
 > = {
   id: 'customers.companies.create',
+  replayAuthorization: { features: ['customers.companies.manage'] },
   atomicReplay: true,
   async execute(rawInput, ctx) {
     const { parsed: parsedInput, custom } = parseWithCustomFields(companyCreateSchema, rawInput)
@@ -1166,6 +1167,7 @@ const createCompanyCommand: CommandHandler<
 
 const updateCompanyCommand = {
   id: 'customers.companies.update',
+  replayAuthorization: { features: ['customers.companies.manage'] },
   atomicReplay: true,
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(companyUpdateSchema, rawInput)
@@ -1603,6 +1605,7 @@ async function expectedIdentifiersForDeleteRedo(
 const deleteCompanyCommand =
   {
     id: 'customers.companies.delete',
+    replayAuthorization: { features: ['customers.companies.manage'] },
     atomicReplay: true,
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {

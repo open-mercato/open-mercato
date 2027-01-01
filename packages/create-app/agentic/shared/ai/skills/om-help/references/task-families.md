@@ -16,6 +16,7 @@ Load this reference only when the root router does not make the task family obvi
 | Exact installed contract/source/module instructions | `om-framework-context` | use only after generated facts |
 | Unsupported installed customization | `om-eject-and-customize` | only after extension/override rejection |
 | Remove unused built-ins | `om-trim-unused-modules` | architecture/dependency facts |
+| Set up or refresh CI, GitHub Actions, or security scanning (SAST/DAST/audit/secrets) | `om-setup-ci` | `docs/ci/README.md` once generated |
 | New recurring agent failure/use case | `om-evolve-harness` | target owner skill/guide after failing case |
 
 Always add the shared spec/review/integration/PR automation skill named by the requested delivery. Local skills own standalone domain knowledge; shared skills own generic delivery orchestration.

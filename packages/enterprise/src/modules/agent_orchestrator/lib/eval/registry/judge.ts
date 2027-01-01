@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { ScorerDefinition } from '../types'
 import { skipped } from '../types'
-import { judgeRubricSchema } from '../judgeRubric'
+import { judgeMaxInputCharsSchema, judgeRubricSchema } from '../judgeRubric'
 import { rubricKeySchema, rubricTuningShape } from '../rubrics'
 import { baseConfigSchema } from './shared'
 
@@ -19,7 +19,13 @@ const I18N = 'agent_orchestrator.evalAssertions.scorer'
 const noRubricRef = z.object({ rubricRef: z.never().optional() })
 const judgeConfig = z.union([
   baseConfigSchema.extend({ rubricRef: rubricKeySchema, ...rubricTuningShape }).strict(),
-  baseConfigSchema.extend({ rubric: z.string().min(1) }).and(noRubricRef),
+  baseConfigSchema
+    .extend({
+      rubric: z.string().min(1),
+      includeInput: z.boolean().optional(),
+      maxInputChars: judgeMaxInputCharsSchema.optional(),
+    })
+    .and(noRubricRef),
   judgeRubricSchema.and(baseConfigSchema).and(noRubricRef),
 ])
 export type JudgeConfig = z.infer<typeof judgeConfig>

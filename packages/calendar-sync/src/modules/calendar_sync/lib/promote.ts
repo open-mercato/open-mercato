@@ -394,6 +394,7 @@ async function promoteWithPeople(
     interactionType: connection.importInteractionType || 'meeting',
     title: externalEvent.title?.trim().slice(0, 500) || null,
     body: externalEvent.description?.trim().slice(0, 10000) || null,
+    bodyFormat: 'text',
     status: ended ? 'done' : 'planned',
     scheduledAt: externalEvent.startsAt.toISOString(),
     ...(ended ? { occurredAt: externalEvent.startsAt.toISOString() } : {}),

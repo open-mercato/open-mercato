@@ -871,6 +871,7 @@ function buildPersonGraph(
 
 const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string; personId: string }> = {
   id: 'customers.people.create',
+  replayAuthorization: { features: ['customers.people.manage'] },
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(personCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1192,6 +1193,7 @@ const createPersonCommand: CommandHandler<PersonCreateInput, { entityId: string;
 
 const updatePersonCommand = {
   id: 'customers.people.update',
+  replayAuthorization: { features: ['customers.people.manage'] },
   async prepare(rawInput, ctx) {
     const { parsed } = parseWithCustomFields(personUpdateSchema, rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1581,6 +1583,7 @@ type PersonDeleteResult = {
 
 const deletePersonCommand = {
     id: 'customers.people.delete',
+    replayAuthorization: { features: ['customers.people.manage'] },
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Person id required')

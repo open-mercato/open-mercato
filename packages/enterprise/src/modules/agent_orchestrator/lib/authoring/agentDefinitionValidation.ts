@@ -6,7 +6,7 @@ import { CrudHttpError } from '@open-mercato/shared/lib/crud/errors'
 import { parseDecryptedFieldValue } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { getModules } from '@open-mercato/shared/lib/i18n/server'
 import { authorizeFeatures } from '@open-mercato/shared/security/featurePolicy'
-import { resolveAclFeatureCatalogProviders } from '@open-mercato/shared/lib/auth/featureCatalog'
+import { resolveAclFeatureCatalogProviders, type AclFeatureCatalogItem } from '@open-mercato/shared/lib/auth/featureCatalog'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
 import { llmProviderRegistry } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/llm-registry'
 import { AiTenantModelAllowlistRepository } from '@open-mercato/ai-assistant/modules/ai_assistant/data/repositories/AiTenantModelAllowlistRepository'
@@ -25,9 +25,10 @@ import {
 import { OPTIMISTIC_LOCK_ENV_VAR } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { readOptimisticLockExpected } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
 import type { AiAgentHttpCallSettings } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/agent-call-contract'
+import type { AiAgentAcceptedMediaType } from '@open-mercato/ai-assistant/modules/ai_assistant/lib/ai-agent-definition'
 import type { AgentDefinition, AgentDefinitionLifecycle, AgentDefinitionResultKind } from '../../data/entities'
 import type { AgentType } from '../../data/validators'
-import type { AgentFact } from '../sdk/defineAgent'
+import type { AgentAttachmentLimits, AgentFact } from '../sdk/defineAgent'
 import type { JsonSchemaNode } from '../sdk/outcomeSchema'
 import {
   AgentDefinitionCompileError,
@@ -37,9 +38,11 @@ import {
   type CompiledAgentDefinition,
 } from '../sdk/compileAgentDefinition'
 import { features as aoFeatures } from '../../acl'
+import { AGENTS_AUTHOR_FEATURE } from './authoringConstants'
+
+export { AGENTS_AUTHOR_FEATURE }
 
 export const AGENT_DEFINITION_RESOURCE_KIND = 'agent_orchestrator.agent_definition' as const
-export const AGENTS_AUTHOR_FEATURE = 'agent_orchestrator.agents.author' as const
 
 export interface AgentDefinitionRecord {
   id: string
@@ -64,6 +67,8 @@ export interface AgentDefinitionRecord {
   maxSteps: number | null
   sampleInput: unknown | null
   requiredFeatures: string[]
+  acceptedMediaTypes: AiAgentAcceptedMediaType[] | null
+  attachmentLimits: AgentAttachmentLimits | null
   publishedAt: string | null
   createdAt: string
   updatedAt: string
@@ -179,6 +184,14 @@ export function serializeAgentDefinitionRecord(row: AgentDefinition): AgentDefin
     maxSteps: row.maxSteps ?? null,
     sampleInput: normalizeStoredSampleInput(row.sampleInput),
     requiredFeatures: Array.isArray(row.requiredFeatures) ? [...row.requiredFeatures] : [],
+    acceptedMediaTypes:
+      Array.isArray(row.acceptedMediaTypes) && row.acceptedMediaTypes.length > 0
+        ? ([...row.acceptedMediaTypes] as AiAgentAcceptedMediaType[])
+        : null,
+    attachmentLimits:
+      row.attachmentLimits && typeof row.attachmentLimits === 'object' && Object.keys(row.attachmentLimits).length > 0
+        ? ({ ...row.attachmentLimits } as AgentAttachmentLimits)
+        : null,
     publishedAt: toIsoOrNull(row.publishedAt),
     createdAt: toIso(row.createdAt),
     updatedAt: toIso(row.updatedAt),
@@ -357,6 +370,36 @@ export async function assertModelAllowlist(params: {
   }
 }
 
+/** Tenant-scoped ACL features contributed at runtime by registered catalog providers. */
+export async function listProviderAclFeatures(params: {
+  container: AwilixContainer
+  tenantId: string
+}): Promise<AclFeatureCatalogItem[]> {
+  const items: AclFeatureCatalogItem[] = []
+  let providers: ReturnType<typeof resolveAclFeatureCatalogProviders> = []
+  try {
+    providers = resolveAclFeatureCatalogProviders(params.container as never)
+  } catch (error) {
+    reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_resolve_failed')
+  }
+  for (const provider of providers) {
+    try {
+      const listed = await provider.listFeatures({
+        tenantId: params.tenantId,
+        container: params.container as never,
+      })
+      for (const entry of Array.isArray(listed) ? listed : []) {
+        if (typeof entry?.id === 'string' && entry.id.trim()) {
+          items.push({ ...entry, id: entry.id.trim() })
+        }
+      }
+    } catch (error) {
+      reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_provider_failed')
+    }
+  }
+  return items
+}
+
 export async function loadDeclaredAclFeatures(params: {
   container: AwilixContainer
   em: EntityManager
@@ -378,26 +421,8 @@ export async function loadDeclaredAclFeatures(params: {
   } catch {
     // Module registry may not be hydrated in isolated unit tests; AO features remain present.
   }
-  let providers: ReturnType<typeof resolveAclFeatureCatalogProviders> = []
-  try {
-    providers = resolveAclFeatureCatalogProviders(params.container as never)
-  } catch (error) {
-    reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_resolve_failed')
-  }
-  for (const provider of providers) {
-    try {
-      const listed = await provider.listFeatures({
-        tenantId: params.tenantId,
-        container: params.container as never,
-      })
-      for (const entry of Array.isArray(listed) ? listed : []) {
-        if (typeof entry?.id === 'string' && entry.id.trim()) {
-          declared.add(entry.id.trim())
-        }
-      }
-    } catch (error) {
-      reportValidationFallbackError(error, 'agent_orchestrator.acl_feature_catalog_provider_failed')
-    }
+  for (const feature of await listProviderAclFeatures(params)) {
+    declared.add(feature.id)
   }
   return declared
 }
@@ -477,6 +502,12 @@ export interface ValidateAndCompileDefinitionParams {
   tenantId: string
   organizationId: string
   input: AgentDefinitionCompileInput
+  /**
+   * Optional pre-resolved caller ACL snapshot. When supplied (for example by
+   * in-process authoring tools that already verified org membership and
+   * `agent_orchestrator.agents.author`), skips re-querying `rbacService` via `auth`.
+   */
+  callerAcl?: CallerAclSnapshot
   transactionalEm?: EntityManager | null
   compileDeps?: CompileAgentDefinitionDeps
   declaredFeatures?: ReadonlySet<string>
@@ -520,13 +551,15 @@ export async function validateAndCompileAgentDefinition(
     env: params.env,
   })
 
-  const callerAcl = await loadCallerAcl({
-    container: params.container,
-    auth: params.auth,
-    tenantId: params.tenantId,
-    organizationId: params.organizationId,
-    transactionalEm: params.transactionalEm,
-  })
+  const callerAcl =
+    params.callerAcl ??
+    (await loadCallerAcl({
+      container: params.container,
+      auth: params.auth,
+      tenantId: params.tenantId,
+      organizationId: params.organizationId,
+      transactionalEm: params.transactionalEm,
+    }))
 
   assertToolAclAntiEscalation(compiled, callerAcl)
 

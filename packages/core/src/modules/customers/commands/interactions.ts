@@ -1,7 +1,14 @@
+import { isDeepStrictEqual } from 'node:util'
 import { organizationEventScope } from '@open-mercato/shared/lib/events/organization-scope'
 import { z } from 'zod'
-import { registerCommand } from '@open-mercato/shared/lib/commands'
-import type { CommandHandler } from '@open-mercato/shared/lib/commands'
+import { actionLogBelongsToAuth, registerCommand } from '@open-mercato/shared/lib/commands'
+import type {
+  CommandHandler,
+  CommandReplayAuthorizationArgs,
+  CommandReplayOperation,
+  CommandUndoLogEntry,
+  ReplayRbacService,
+} from '@open-mercato/shared/lib/commands'
 import {
   parseWithCustomFields,
   setCustomFieldsIfAny,
@@ -159,6 +166,297 @@ const INTERACTION_SNAPSHOT_DATE_FIELDS = ['scheduledAt', 'occurredAt', 'recurren
 
 const INTERACTION_UNDO_DATE_OPTIONS = {
   datePaths: INTERACTION_SNAPSHOT_DATE_FIELDS.map((field) => `before.interaction.${field}`),
+}
+
+export type InteractionReplayPolicyKind = 'create' | 'update' | 'delete' | 'activity_bridge'
+
+const INTERACTION_INBOX_OPS_SOURCE = 'inbox_ops'
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function resolveReplayEm(ctx: CommandRuntimeContext, explicitEm?: unknown): EntityManager {
+  if (explicitEm && typeof explicitEm === 'object') {
+    return explicitEm as EntityManager
+  }
+  if (ctx.transactionalEm) return ctx.transactionalEm
+  const baseEm = ctx.container.resolve('em') as EntityManager
+  return typeof baseEm.fork === 'function' ? baseEm.fork() : baseEm
+}
+
+async function hasLiveInteractionReplayFeatures(
+  ctx: CommandRuntimeContext,
+  em: EntityManager,
+  required: string[],
+  scope: { tenantId: string; organizationId: string },
+): Promise<boolean> {
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const userId = readNonEmptyString(ctx.auth?.sub)
+  if (!userId) return false
+  let rbac: ReplayRbacService | null = null
+  try {
+    rbac = (ctx.container.resolve('rbacService') as ReplayRbacService | undefined) ?? null
+  } catch {
+    rbac = null
+  }
+  if (!rbac) return false
+  if (typeof rbac.userHasAllFeaturesWithEntityManager === 'function') {
+    return rbac.userHasAllFeaturesWithEntityManager(em, userId, required, scope)
+  }
+  if (typeof rbac.userHasAllFeatures === 'function') {
+    return rbac.userHasAllFeatures(userId, required, scope)
+  }
+  return false
+}
+
+function normalizeForDeepComparison(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString()
+  if (Array.isArray(value)) return value.map((item) => normalizeForDeepComparison(item))
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entryValue]) => entryValue !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entryValue]) => [key, normalizeForDeepComparison(entryValue)])
+    return Object.fromEntries(entries)
+  }
+  return value
+}
+
+function interactionNonVisibilityFieldsEqual(left: InteractionSnapshot, right: InteractionSnapshot): boolean {
+  if (!left?.interaction || !right?.interaction) return false
+  const { visibility: _leftVisibility, ...leftRest } = left.interaction
+  const { visibility: _rightVisibility, ...rightRest } = right.interaction
+  if (!isDeepStrictEqual(normalizeForDeepComparison(leftRest), normalizeForDeepComparison(rightRest))) {
+    return false
+  }
+  return isDeepStrictEqual(
+    normalizeForDeepComparison(left.custom ?? {}),
+    normalizeForDeepComparison(right.custom ?? {}),
+  )
+}
+
+function isVisibilityOnlyInteractionDiff(before: InteractionSnapshot, after: InteractionSnapshot): boolean {
+  if (!before?.interaction || !after?.interaction) return false
+  if ((before.interaction.visibility ?? null) === (after.interaction.visibility ?? null)) return false
+  return interactionNonVisibilityFieldsEqual(before, after)
+}
+
+function resolveInteractionRedoInput(
+  logEntry: CommandUndoLogEntry,
+  input?: unknown,
+): Record<string, unknown> | null {
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    const record = input as Record<string, unknown>
+    const keys = Object.keys(record)
+    if (keys.length > 0) {
+      if ('__redoInput' in record) {
+        const nested = record.__redoInput
+        if (nested && typeof nested === 'object' && !Array.isArray(nested) && Object.keys(nested).length > 0) {
+          return nested as Record<string, unknown>
+        }
+      } else if (!(keys.length === 1 && keys[0] === 'undo')) {
+        return record
+      }
+    }
+  }
+  const commandPayload = logEntry.commandPayload
+  if (commandPayload && typeof commandPayload === 'object' && !Array.isArray(commandPayload)) {
+    const stored = (commandPayload as Record<string, unknown>).__redoInput
+    if (stored && typeof stored === 'object' && !Array.isArray(stored) && Object.keys(stored).length > 0) {
+      return stored as Record<string, unknown>
+    }
+  }
+  return null
+}
+
+function isVisibilityOnlyRedoInput(
+  redoInput: Record<string, unknown> | null,
+  expectedId: string,
+): boolean {
+  if (!redoInput) return false
+  for (const [key, value] of Object.entries(redoInput)) {
+    if (value === undefined) continue
+    if (key !== 'id' && key !== 'visibility') return false
+  }
+  if (redoInput.id !== undefined && redoInput.id !== expectedId) return false
+  return true
+}
+
+type ReplayInteractionState = {
+  source: string | null
+  interactionType: string
+  authorUserId: string | null
+}
+
+async function evaluateInteractionReplayAccess(
+  kind: InteractionReplayPolicyKind,
+  params: {
+    operation: CommandReplayOperation
+    input?: unknown
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em: EntityManager
+  },
+): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em } = params
+  if (ctx.systemActor === true && !ctx.auth) return true
+  const actorSub = readNonEmptyString(ctx.auth?.sub)
+  if (!ctx.auth || !actorSub) return false
+
+  let payload: InteractionUndoPayload | null = null
+  try {
+    payload = extractUndoPayload<InteractionUndoPayload>(logEntry)
+  } catch {
+    payload = null
+  }
+  const beforeSnapshot = (payload?.before ?? (logEntry.snapshotBefore as InteractionSnapshot | null | undefined)) ?? null
+  const afterSnapshot = (payload?.after ?? (logEntry.snapshotAfter as InteractionSnapshot | null | undefined)) ?? null
+  const beforeState = beforeSnapshot?.interaction ?? null
+  const afterState = afterSnapshot?.interaction ?? null
+
+  const tenantId =
+    readNonEmptyString(beforeState?.tenantId) ??
+    readNonEmptyString(afterState?.tenantId) ??
+    readNonEmptyString(logEntry.tenantId) ??
+    readNonEmptyString(ctx.auth.tenantId)
+  const organizationId =
+    readNonEmptyString(beforeState?.organizationId) ??
+    readNonEmptyString(afterState?.organizationId) ??
+    readNonEmptyString(logEntry.organizationId)
+
+  if (!tenantId || !organizationId) return false
+  if (
+    beforeState &&
+    afterState &&
+    (beforeState.tenantId !== afterState.tenantId || beforeState.organizationId !== afterState.organizationId)
+  ) {
+    return false
+  }
+  try {
+    ensureTenantScope(ctx, tenantId)
+    ensureOrganizationScope(ctx, organizationId)
+  } catch {
+    return false
+  }
+
+  const scope = { tenantId, organizationId }
+  if (await hasLiveInteractionReplayFeatures(ctx, em, ['customers.interactions.manage'], scope)) {
+    return true
+  }
+
+  const interactionId =
+    readNonEmptyString(beforeState?.id) ??
+    readNonEmptyString(afterState?.id) ??
+    readNonEmptyString(logEntry.resourceId)
+  const liveRow = interactionId
+    ? await findOneWithDecryption(
+        em,
+        CustomerInteraction,
+        { id: interactionId, tenantId, organizationId },
+        { populate: ['entity'] },
+        scope,
+      )
+    : null
+
+  const states: ReplayInteractionState[] = []
+  if (liveRow) {
+    states.push({
+      source: liveRow.source ?? null,
+      interactionType: liveRow.interactionType,
+      authorUserId: liveRow.authorUserId ?? null,
+    })
+  }
+  if (beforeState) {
+    states.push({
+      source: beforeState.source ?? null,
+      interactionType: beforeState.interactionType,
+      authorUserId: beforeState.authorUserId ?? null,
+    })
+  }
+  if (afterState) {
+    states.push({
+      source: afterState.source ?? null,
+      interactionType: afterState.interactionType,
+      authorUserId: afterState.authorUserId ?? null,
+    })
+  }
+  if (states.length === 0) return false
+
+  const isAdapterActivity = states.every(
+    (state) =>
+      state.source === CUSTOMER_INTERACTION_ACTIVITY_ADAPTER_SOURCE &&
+      !isTaskInteractionType(state.interactionType),
+  )
+  if (isAdapterActivity && (await hasLiveInteractionReplayFeatures(ctx, em, ['customers.activities.manage'], scope))) {
+    return true
+  }
+
+  if (
+    kind === 'update' &&
+    ctx.auth.isApiKey !== true &&
+    liveRow !== null &&
+    liveRow.deletedAt == null &&
+    beforeSnapshot !== null &&
+    afterSnapshot !== null &&
+    beforeState !== null &&
+    afterState !== null &&
+    states.every((state) => state.interactionType === 'email' && state.authorUserId === actorSub) &&
+    isVisibilityOnlyInteractionDiff(beforeSnapshot, afterSnapshot) &&
+    (operation !== 'redo' || isVisibilityOnlyRedoInput(resolveInteractionRedoInput(logEntry, input), liveRow.id)) &&
+    (await hasLiveInteractionReplayFeatures(ctx, em, ['customers.email.compose'], scope))
+  ) {
+    const liveSnapshot = await buildInteractionSnapshot(em, liveRow)
+    if (
+      interactionNonVisibilityFieldsEqual(liveSnapshot, beforeSnapshot) &&
+      interactionNonVisibilityFieldsEqual(liveSnapshot, afterSnapshot)
+    ) {
+      return true
+    }
+  }
+
+  if (
+    kind === 'create' &&
+    actionLogBelongsToAuth(logEntry, ctx.auth) &&
+    states.every(
+      (state) =>
+        state.source === INTERACTION_INBOX_OPS_SOURCE &&
+        !isTaskInteractionType(state.interactionType) &&
+        state.authorUserId === actorSub,
+    )
+  ) {
+    if (await hasLiveInteractionReplayFeatures(ctx, em, ['customers.activities.manage'], scope)) {
+      return true
+    }
+    if (
+      states.every((state) => state.interactionType === 'email') &&
+      (await hasLiveInteractionReplayFeatures(ctx, em, ['inbox_ops.replies.send'], scope))
+    ) {
+      return true
+    }
+  }
+
+  return false
+}
+
+
+export async function authorizeInteractionReplay(
+  params: CommandReplayAuthorizationArgs<unknown>,
+  kind: InteractionReplayPolicyKind,
+): Promise<void> {
+  const allowed = await evaluateInteractionReplayAccess(kind, {
+    operation: params.operation,
+    input: params.input,
+    ctx: params.ctx,
+    logEntry: params.logEntry,
+    em: resolveReplayEm(params.ctx),
+  })
+  if (!allowed) {
+    const { translate } = await resolveTranslations()
+    throw forbidden(translate('api.errors.forbidden', 'Forbidden'))
+  }
 }
 
 function interactionParentId(entity: CustomerEntity | string | null | undefined): string | null {
@@ -330,22 +628,10 @@ async function prepareInteractionSnapshot(id: string, ctx: CommandRuntimeContext
   return snapshot ? { before: snapshot } : {}
 }
 
-async function loadInteractionSnapshot(
+async function buildInteractionSnapshot(
   em: EntityManager,
-  id: string,
-  ctx?: CommandRuntimeContext,
-  lockForUpdate = false,
-): Promise<InteractionSnapshot | null> {
-  const interaction = lockForUpdate && ctx
-    ? await findInteractionForWrite(em, ctx, { id }, true)
-    : await findOneWithDecryption(
-      em,
-      CustomerInteraction,
-      { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
-      { populate: ['entity'] },
-    )
-  if (!interaction) return null
-  if (ctx) await ensureInteractionMutationAccess(ctx, em, interaction)
+  interaction: CustomerInteraction,
+): Promise<InteractionSnapshot> {
   const custom = await loadCustomFieldSnapshot(em, {
     entityId: INTERACTION_ENTITY_ID,
     recordId: interaction.id,
@@ -394,6 +680,25 @@ async function loadInteractionSnapshot(
     },
     custom,
   }
+}
+
+async function loadInteractionSnapshot(
+  em: EntityManager,
+  id: string,
+  ctx?: CommandRuntimeContext,
+  lockForUpdate = false,
+): Promise<InteractionSnapshot | null> {
+  const interaction = lockForUpdate && ctx
+    ? await findInteractionForWrite(em, ctx, { id }, true)
+    : await findOneWithDecryption(
+      em,
+      CustomerInteraction,
+      { id, ...(ctx ? commandScopeWhere(ctx) : {}) },
+      { populate: ['entity'] },
+    )
+  if (!interaction) return null
+  if (ctx) await ensureInteractionMutationAccess(ctx, em, interaction)
+  return buildInteractionSnapshot(em, interaction)
 }
 
 async function setInteractionCustomFields(
@@ -744,6 +1049,10 @@ function buildInteractionGraph(em: EntityManager, values: InteractionGraphValues
 
 const createInteractionCommand: CommandHandler<InteractionCreateInput, { interactionId: string; entityId: string | null }> = {
   id: 'customers.interactions.create',
+  replayAuthorization: {
+    features: [['customers.interactions.manage'], ['customers.activities.manage'], ['inbox_ops.replies.send']],
+  },
+  authorizeReplay: (params) => authorizeInteractionReplay(params, 'create'),
   async execute(rawInput, ctx) {
     const { parsed, custom } = parseWithCustomFields(interactionCreateSchema, rawInput)
     ensureTenantScope(ctx, parsed.tenantId)
@@ -1052,6 +1361,10 @@ async function prepareUpdateInteractionSnapshot(rawInput: InteractionUpdateInput
 
 const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interactionId: string }> = {
   id: 'customers.interactions.update',
+  replayAuthorization: {
+    features: [['customers.interactions.manage'], ['customers.activities.manage'], ['customers.email.compose']],
+  },
+  authorizeReplay: (params) => authorizeInteractionReplay(params, 'update'),
   prepare: prepareUpdateInteractionSnapshot,
   prepareSnapshotInsideTransaction: true,
   async execute(rawInput, ctx) {
@@ -1186,8 +1499,12 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
       if (parsed.interactionType !== undefined) interaction.interactionType = parsed.interactionType
       if (parsed.title !== undefined) interaction.title = parsed.title ?? null
       if (parsed.body !== undefined) {
-        if (!parsed.body || parsed.bodyFormat !== undefined || parsed.body !== interaction.body) {
-          interaction.bodyFormat = parsed.body ? parsed.bodyFormat ?? null : null
+        if (!parsed.body) {
+          interaction.bodyFormat = null
+        } else if (parsed.bodyFormat !== undefined) {
+          interaction.bodyFormat = parsed.bodyFormat ?? null
+        } else if (parsed.body !== interaction.body && interaction.bodyFormat !== 'text') {
+          interaction.bodyFormat = null
         }
         interaction.body = parsed.body
       }
@@ -1433,6 +1750,7 @@ const updateInteractionCommand: CommandHandler<InteractionUpdateInput, { interac
 
 const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { interactionId: string }> = {
   id: 'customers.interactions.complete',
+  replayAuthorization: { features: ['customers.interactions.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCompleteSchema.parse(rawInput)
@@ -1571,6 +1889,7 @@ const completeInteractionCommand: CommandHandler<InteractionCompleteInput, { int
 
 const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interactionId: string }> = {
   id: 'customers.interactions.cancel',
+  replayAuthorization: { features: ['customers.interactions.manage'] },
   prepareSnapshotInsideTransaction: true,
   async prepare(rawInput, ctx) {
     const parsed = interactionCancelSchema.parse(rawInput)
@@ -1707,6 +2026,10 @@ const cancelInteractionCommand: CommandHandler<InteractionCancelInput, { interac
 const deleteInteractionCommand: CommandHandler<{ body?: Record<string, unknown>; query?: Record<string, unknown> }, { interactionId: string }> =
   {
     id: 'customers.interactions.delete',
+    replayAuthorization: {
+      features: [['customers.interactions.manage'], ['customers.activities.manage']],
+    },
+    authorizeReplay: (params) => authorizeInteractionReplay(params, 'delete'),
     prepareSnapshotInsideTransaction: true,
     async prepare(input, ctx) {
       const id = requireId(input, 'Interaction id required')

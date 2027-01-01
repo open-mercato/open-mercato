@@ -4,7 +4,12 @@ import { CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/cru
 import { buildScopedWhere } from '@open-mercato/shared/lib/api/crud'
 import { isUnrestrictedOrganizationScope } from '@open-mercato/shared/lib/auth/organizationAccess'
 import type { CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
-import { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+import {
+  ensureOrganizationBelongsToTenant as ensureOrganizationBelongsToTenantShared,
+  ensureOrganizationScope,
+  ensureSameScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
 import { loadEntityRecordScope } from '@open-mercato/shared/lib/db/recordScope'
 import { findOneWithDecryption, findWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import type { EventBus } from '@open-mercato/events'
@@ -14,25 +19,21 @@ import { invalidateDictionaryCache } from '../api/dictionaries/cache'
 import { z } from 'zod'
 import { isPipelineStageColorTone } from '../lib/pipelineStageColors'
 import { CONTACT_POINT_RESERVED_DICTIONARY_KINDS } from '../lib/contactPoints/constants'
-import { Organization } from '@open-mercato/core/modules/directory/data/entities'
 import { resolveTranslations } from '@open-mercato/shared/lib/i18n/server'
 
 const logger = createLogger('customers')
-export { ensureOrganizationScope, ensureSameScope, ensureTenantScope } from '@open-mercato/shared/lib/commands/scope'
+export {
+  ensureOrganizationScope,
+  ensureSameScope,
+  ensureTenantScope,
+} from '@open-mercato/shared/lib/commands/scope'
 export { extractUndoPayload } from '@open-mercato/shared/lib/commands/undo'
 
 export async function ensureOrganizationBelongsToTenant(
   em: EntityManager,
-  { tenantId, organizationId }: { tenantId: string; organizationId: string },
+  scope: { tenantId: string; organizationId: string },
 ): Promise<void> {
-  const organization = await findOneWithDecryption(
-    em,
-    Organization,
-    { id: organizationId, tenant: tenantId, deletedAt: null },
-    { fields: ['id'] },
-    { tenantId, organizationId },
-  )
-  if (!organization) throw forbidden()
+  return ensureOrganizationBelongsToTenantShared(em, scope)
 }
 
 export const CUSTOMER_ENTITY_UNDO_DATE_OPTIONS = {

@@ -156,6 +156,14 @@ async function logEntryFor(result: ImportEvalSetCommandResult, em: EntityManager
   return { commandPayload: log?.payload }
 }
 
+async function runUndo(em: EntityManager, undo: ImportEvalSetCommandResult['undo']) {
+  await importEvalSetCommand.undo!({
+    input: { tenantId: TENANT, organizationId: ORG, file: null },
+    ctx: makeCtx(em),
+    logEntry: { commandPayload: { undo } },
+  })
+}
+
 describe('agent_orchestrator.evalSets.import command', () => {
   beforeEach(() => jest.clearAllMocks())
 
@@ -242,32 +250,64 @@ describe('agent_orchestrator.evalSets.import command', () => {
     expect(cases.find((row) => row.name === null)!.assertions).toBeNull()
   })
 
-  it('imports a file whose cases declare fixtures or mocks without storing them and reports omitted warnings', async () => {
-    const { em, storeFor } = createFakeEm()
+  function mockedFile(mocks: unknown) {
     const file = sampleFile()
+    if (mocks !== undefined) (file.cases[1] as Record<string, unknown>).mocks = mocks
+    return file
+  }
+
+  const MOCKS = { match: 'any', tools: [{ tool: 'customers.search_companies', output: [], required: true }] }
+  const STORED = {
+    tools: [{ id: 'customers.search_companies#0', tool: 'customers.search_companies', match: 'any', output: [], required: true }],
+  }
+  const mockedRow = (rows: Array<Record<string, unknown>>) => rows.find((row) => row.externalKey === 'clean-01')!
+
+  it('stores mocks, reports only fixtures as omitted and keeps stored mocks when a file has none', async () => {
+    const { em, storeFor, flush } = createFakeEm()
+    const file = mockedFile(MOCKS)
     ;(file.cases[0] as Record<string, unknown>).fixtures = { tools: 'fixtures/banned-01.tools.json' }
-    ;(file.cases[1] as Record<string, unknown>).mocks = {
-      match: 'any',
-      tools: [{ tool: 'customers.search_companies', output: [], required: true }],
-    }
-    const result = await runImport(em, file)
-    expect(result.created).toEqual({ cases: 2, assertions: 2 })
-    expect(result.omitted).toEqual({ fixtures: ['banned-01'], mocks: ['clean-01'] })
-    expect(result.warnings).toEqual([
-      expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['banned-01'] }),
-      expect.objectContaining({ code: 'mocks_omitted', caseKeys: ['clean-01'] }),
-    ])
-    for (const row of storeFor(AgentEvalCase)) {
-      expect(JSON.stringify(row)).not.toContain('customers.search_companies')
-      expect(row).not.toHaveProperty('mocks')
-      expect(row).not.toHaveProperty('fixtures')
-    }
+    const result = await runImport(em, file, true)
+    expect(result.omitted).toEqual({ fixtures: ['banned-01'] })
+    expect(result.warnings).toEqual([expect.objectContaining({ code: 'fixtures_omitted', caseKeys: ['banned-01'] })])
+    expect(mockedRow(storeFor(AgentEvalCase))).toMatchObject({ mocks: STORED, mockCount: 1 })
+
+    flush.mockClear()
+    const again = await runImport(em, mockedFile(undefined))
+    expect(again.unchanged.cases).toBe(2)
+    expect(again.warnings).toEqual([expect.objectContaining({ code: 'mocks_kept', caseKeys: ['clean-01'] })])
+    expect(flush).not.toHaveBeenCalled()
+    expect(mockedRow(storeFor(AgentEvalCase))).toMatchObject({ mocks: STORED, status: 'approved' })
+  })
+
+  it('returns an approved case to draft when a file changes its mocks, and undo restores them', async () => {
+    const { em, storeFor } = createFakeEm()
+    await runImport(em, mockedFile(MOCKS), true)
+    const changed = await runImport(em, mockedFile({ tools: [{ tool: 'other', match: 'any', output: 1 }] }))
+    expect(changed.updated.cases).toBe(1)
+    expect(mockedRow(storeFor(AgentEvalCase))).toMatchObject({ status: 'draft', mockCount: 1 })
+
+    await runUndo(em, changed.undo)
+    expect(mockedRow(storeFor(AgentEvalCase))).toMatchObject({ mocks: STORED, mockCount: 1, status: 'approved' })
+
+    const { mocks: _mocks, mockCount: _mockCount, ...legacy } = changed.undo.updatedCases[0]
+    mockedRow(storeFor(AgentEvalCase)).mocks = STORED
+    await runUndo(em, { ...changed.undo, updatedCases: [legacy] })
+    expect(mockedRow(storeFor(AgentEvalCase)).mocks).toEqual(STORED)
+  })
+
+  it('refuses mocks above the per-case limit with the case path', async () => {
+    const { em } = createFakeEm()
+    const oversized = { tools: [{ tool: 'a', match: 'any', output: 'x'.repeat(262144) }] }
+    await expect(runImport(em, mockedFile(oversized))).rejects.toMatchObject({
+      status: 422,
+      body: { issues: [expect.objectContaining({ path: 'cases.1.mocks' })] },
+    })
   })
 
   it('reports empty omitted lists and no warnings when cases declare neither fixtures nor mocks', async () => {
     const { em } = createFakeEm()
     const result = await runImport(em, sampleFile())
-    expect(result.omitted).toEqual({ fixtures: [], mocks: [] })
+    expect(result.omitted).toEqual({ fixtures: [] })
     expect(result.warnings).toEqual([])
   })
 
