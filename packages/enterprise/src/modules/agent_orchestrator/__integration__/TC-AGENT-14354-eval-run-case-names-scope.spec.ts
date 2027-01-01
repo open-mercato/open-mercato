@@ -26,7 +26,7 @@ import { deleteEvalSuiteRunsByIds, firstRegisteredAgentId } from './helpers/eval
  * - unnamed DB cases return `null`;
  * - cases outside the selected organization (another org in the same tenant)
  *   and cases in another tenant stay `null`;
- * - file-backed suite runs skip the `agent_eval_cases` lookup completely;
+ * - file-backed suite runs return the case key and skip the `agent_eval_cases` lookup completely;
  * - statement counts stay within a tight budget and prove a single batched
  *   `agent_eval_cases` fetch across multiple case runs (no N+1).
  */
@@ -35,6 +35,7 @@ import { deleteEvalSuiteRunsByIds, firstRegisteredAgentId } from './helpers/eval
 // - DB-backed suite run (5 case runs): 13 = 4 route reads (suite run, case runs, snapshot, 1 batched
 //   `agent_eval_cases`) + 8 auth/RBAC/organization-scope reads + 1 MFA enforcement read, which only
 //   runs with the `security` module (on in CI; 12 without it).
+//   The frozen manifest is read once per process and then cached; the unmeasured request warms it.
 // - File-backed suite run: 12, the same without the `agent_eval_cases` read.
 // - `encryptionPolicyReads` is the highest count seen: 3-4 without `security`, 6 in CI.
 const DETAIL_BUDGETS = {
@@ -65,6 +66,8 @@ type EvalRunDetailResponse = {
     id: string
     eval_case_id: string
     eval_case_name: string | null
+    eval_case_key: string | null
+    eval_case_deleted: boolean
   }>
 }
 
@@ -239,6 +242,11 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
       expect(namesByCaseId.get(crossOrgCase), 'case from another organization must not leak its name').toBeNull()
       expect(namesByCaseId.get(crossTenantCase), 'case from another tenant must not leak its name').toBeNull()
 
+      const deletedByCaseId = new Map((dbBody?.caseRuns ?? []).map((row) => [row.eval_case_id, row.eval_case_deleted]))
+      expect(deletedByCaseId.get(selectedUnnamedCase)).toBe(false)
+      expect(deletedByCaseId.get(crossOrgCase), 'an out-of-scope case is indistinguishable from a deleted one').toBe(true)
+      expect(deletedByCaseId.get(crossTenantCase)).toBe(true)
+
       // 2. Querying the selected-org suite run from the actor's home organization returns 404.
       const wrongOrgRes = await apiRequest(request, 'GET', dbDetailPath, {
         token: actor.token,
@@ -258,6 +266,7 @@ test.describe('TC-AGENT-14354: eval-runs detail case-name scope and statement bu
       const fileNamesByCaseId = new Map((fileBody?.caseRuns ?? []).map((row) => [row.eval_case_id, row.eval_case_name]))
       expect(fileNamesByCaseId.get(selectedNamedCaseA)).toBeNull()
       expect(fileNamesByCaseId.get(fileManifestCaseId)).toBe(fileManifestCaseLabel)
+      expect(fileBody?.caseRuns?.find((row) => row.eval_case_id === fileManifestCaseId)?.eval_case_key).toBe('file-manifest-case')
 
       // 4. Statement-count budget verifies single batched `agent_eval_cases` query (not N+1) and 0 for file sets.
       const dbCost = await measureOrSkip('GET /api/agent_orchestrator/eval-runs/[id] (db)', () =>

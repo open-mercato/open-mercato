@@ -28,6 +28,7 @@ import {
   lockCategoryHierarchyForOrganization,
   rebuildCategoryHierarchyForOrganization,
 } from '../lib/categoryHierarchy'
+import { nextCatalogVersion } from '../lib/recordVersion'
 import type { CrudEventsConfig } from '@open-mercato/shared/lib/crud/types'
 import type { DataEngine } from '@open-mercato/shared/lib/data/engine'
 import { E } from '#generated/entities.ids.generated'
@@ -457,6 +458,9 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
             record.description = parsed.description?.trim()?.length ? parsed.description.trim() : null
           }
           if (parsed.isActive !== undefined) record.isActive = parsed.isActive
+          if (custom && Object.keys(custom).length > 0) {
+            record.updatedAt = record.updatedAt instanceof Date ? nextCatalogVersion(record.updatedAt) : new Date()
+          }
         },
         async () => {
           if (record.parentId && record.parentId !== previousParentId) {
@@ -570,6 +574,9 @@ const updateCategoryCommand: CommandHandler<CategoryUpdateInput, { categoryId: s
             record.deletedAt = null
           }
           restoredRecord = record
+          if (Object.keys(resetValues).length > 0) {
+            restoredRecord.updatedAt = restoredRecord.updatedAt instanceof Date ? nextCatalogVersion(restoredRecord.updatedAt) : new Date()
+          }
           parentRestored = !!restoredRecord.parentId && restoredRecord.parentId !== currentParentId
         },
         async () => {

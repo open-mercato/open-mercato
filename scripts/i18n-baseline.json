@@ -4457,7 +4457,7 @@
     },
     "de": {
       "app": {
-        "count": 269,
+        "count": 267,
         "identical": [
           "api.docs.title",
           "app.metadata.title",
@@ -4670,8 +4670,6 @@
           "ui.dataTable.pagination.cache.title",
           "ui.dataTable.pagination.perPage",
           "ui.dataTable.pagination.rowsPerPage",
-          "ui.dataTable.perspectives.allViews",
-          "ui.dataTable.perspectives.noView",
           "ui.filters.select.placeholder",
           "ui.forms.optionsUnavailable",
           "ui.inputs.eventPatternInput.placeholder",

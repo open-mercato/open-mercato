@@ -6,12 +6,21 @@ import type { GuardrailKindInput, GuardrailPhaseInput } from '../../data/validat
  * circular module edge.
  */
 
+export const AGENT_NOT_FOUND_CODE = 'agent_not_found' as const
+
 export class AgentNotFoundError extends Error {
-  readonly code = 'agent_not_found'
+  readonly code = AGENT_NOT_FOUND_CODE
   constructor(agentId: string) {
     super(`[internal] unknown agent id "${agentId}"`)
     this.name = 'AgentNotFoundError'
   }
+}
+
+/** Structural match, like {@link isAgentInvokeDeniedError}. */
+export function isAgentNotFoundError(err: unknown): err is { code: typeof AGENT_NOT_FOUND_CODE } {
+  if (err instanceof AgentNotFoundError) return true
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === AGENT_NOT_FOUND_CODE
 }
 
 export const AGENT_DEFINITION_STALE_CODE = 'agent_definition_stale_reference' as const

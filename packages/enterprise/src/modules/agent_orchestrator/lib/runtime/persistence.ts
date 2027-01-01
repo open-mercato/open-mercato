@@ -90,6 +90,12 @@ export type AgentRunCtx = {
    */
   onRunPersisted?: (runId: string) => void
   /**
+   * Set by an interactive caller that wants `agent_orchestrator.run.progress`
+   * events for this run, addressed to `userId` only. Native runner only; not
+   * inherited by delegated sub-agent runs.
+   */
+  progressClientRunId?: string
+  /**
    * Marks the whole run tree as production traffic, an eval replay, or a draft
    * dry-run. Threaded into BOTH the AgentRun and any AgentProposal the run
    * produces, so non-production records are born tagged rather than patched

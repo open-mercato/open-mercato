@@ -155,10 +155,12 @@ describe('grants are authorized in the organizations where they take effect', ()
     },
   )
 
-  test('treats an organization-less role as effective wherever its holder already reaches', async () => {
+  test('treats an empty-organization deny-all role as effective nowhere', async () => {
     const { addRole, context } = createFixture(homeManagerWithOtherAccess)
-    const role = addRole({ features: [manageRates], organizations: [] })
-    await expect(assertActorCanGrantRoles({ ...context, roles: [role] })).rejects.toMatchObject(forbidden)
+    const heldRole = addRole({ features: [manageRates], organizations: [] })
+    const unheldRole = addRole({ features: ['customers.companies.view'], organizations: [] })
+    await expect(assertActorCanGrantRoles({ ...context, roles: [heldRole] })).resolves.toBeUndefined()
+    await expect(assertActorCanGrantRoles({ ...context, roles: [unheldRole] })).rejects.toMatchObject(forbidden)
   })
 
   test('keeps a deny-all user override within reach of a restricted administrator', async () => {
@@ -189,7 +191,10 @@ describe('grants are authorized in the organizations where they take effect', ()
       ...context, features: [manageRates], organizations: [homeOrgId],
     })).resolves.toBeUndefined()
     await expect(assertActorCanGrantAcl({
-      ...context, features: [manageRates], organizations: [],
+      ...context, features: [manageRates], organizations: [otherOrgId],
+    })).rejects.toMatchObject(forbidden)
+    await expect(assertActorCanGrantAcl({
+      ...context, features: [manageRates], organizations: null,
     })).rejects.toMatchObject(forbidden)
   })
 

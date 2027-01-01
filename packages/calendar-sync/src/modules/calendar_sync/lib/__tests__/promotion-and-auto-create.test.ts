@@ -111,6 +111,7 @@ describe('calendar_sync.external_event.promote command', () => {
     shareEventDetails?: boolean
     viewerUserId?: string
     onCreate?: (id: string) => void
+    description?: string | null
   }) {
     const conn = Object.assign(new CalendarConnection(), {
       id: randomUUID(),
@@ -151,6 +152,7 @@ describe('calendar_sync.external_event.promote command', () => {
       startsAt: new Date('2026-12-16T10:00:00.000Z'),
       endsAt: new Date('2026-12-16T11:00:00.000Z'),
       title: 'Customer Sync',
+      description: opts.description ?? null,
       attendees: [{ email: 'client@acme.com', name: 'Client', status: 'accepted', isOrganizer: false, isResource: false }],
     })
 
@@ -201,6 +203,7 @@ describe('calendar_sync.external_event.promote command', () => {
     em.fork.mockReturnValue(em)
 
     const executed: string[] = []
+    const executedInputs: Array<{ cmdId: string; input: Record<string, unknown> }> = []
     const ctx: CommandRuntimeContext = {
       container: {
         resolve: (key: string) => {
@@ -211,9 +214,10 @@ describe('calendar_sync.external_event.promote command', () => {
           }
           if (key === 'commandBus') {
             return {
-              execute: jest.fn(async (cmdId: string, payload: { input: { id?: string } }) => {
+              execute: jest.fn(async (cmdId: string, payload: { input: Record<string, unknown> & { id?: string } }) => {
                 executed.push(cmdId)
                 if (cmdId === 'customers.interactions.create' && payload.input.id) opts.onCreate?.(payload.input.id)
+                executedInputs.push({ cmdId, input: payload.input })
                 return { result: { interactionId: payload.input.id ?? randomUUID() } }
               }),
             }
@@ -231,7 +235,7 @@ describe('calendar_sync.external_event.promote command', () => {
       organizationIds: [ORG_ID],
     }
 
-    return { conn, link, ext, ctx, executed, store }
+    return { conn, link, ext, ctx, executed, executedInputs, store }
   }
 
   it('rejects non-owner on private/unshared event with 403 details_hidden', async () => {
@@ -337,6 +341,23 @@ describe('calendar_sync.external_event.promote command', () => {
     expect(f.executed).toContain('customers.interactions.delete')
     expect(f.link.placement).toBe('external')
     expect(f.link.autoPromoteSuppressedAt).toBeInstanceOf(Date)
+  })
+
+  it('sets bodyFormat to text when promoting an external event containing HTML-like text', async () => {
+    const description = 'Agenda\n<div id="marker" title="scan">m</div>'
+    const f = setupPromoteFixture({ description })
+    const res = (await promoteCmd.execute(
+      { externalEventId: f.ext.id, entityId: PERSON_ID },
+      f.ctx,
+    )) as { interactionId: string; created: boolean }
+
+    expect(res.created).toBe(true)
+    const createCall = f.executedInputs.find((entry) => entry.cmdId === 'customers.interactions.create')
+    expect(createCall).toBeDefined()
+    expect(createCall!.input).toMatchObject({
+      body: description,
+      bodyFormat: 'text',
+    })
   })
 })
 

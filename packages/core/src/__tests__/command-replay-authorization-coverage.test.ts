@@ -25,7 +25,7 @@ const CUSTOM_POLICY_CEILING = 6
 const CORE_PARITY_ALLOWLIST_CEILING = 14
 const NON_CORE_PARITY_ALLOWLIST_CEILING = 0
 const MULTI_ROUTE_OR_CEILING = 25
-const ROUTELESS_COMMAND_CEILING = 10
+const ROUTELESS_COMMAND_CEILING = 14
 const UNRESOLVED_API_COMMAND_BUS_DISPATCH_CEILING = 13
 
 type FeatureGroups = readonly (readonly string[])[]
@@ -461,6 +461,18 @@ const CORE_PARITY_ALLOWLIST_SET = new Set(CORE_MAKE_CRUD_PARITY_ALLOWLIST.map(([
  * another handler's .undo()/.redo() MUST declare authorizeReplay.
  */
 const ROUTELESS_COMMAND_INVENTORY: Record<string, RoutelessExpectation> = {
+  'checkout.cartTemplate.create': {
+    policy: { kind: 'declarative', features: [['checkout.edit']] },
+  },
+  'checkout.cartTemplate.delete': {
+    policy: { kind: 'declarative', features: [['checkout.edit']] },
+  },
+  'checkout.cartTemplate.reorder': {
+    policy: { kind: 'declarative', features: [['checkout.edit']] },
+  },
+  'checkout.cartTemplate.update': {
+    policy: { kind: 'declarative', features: [['checkout.edit']] },
+  },
   'customers.activities.create': {
     requiresAuthorizeReplay: true,
     policy: { kind: 'declarative', features: [['customers.interactions.manage'], ['customers.activities.manage']] },
@@ -588,6 +600,7 @@ const CUSTOM_ROUTE_SOURCE_INVENTORY: Record<string, readonly CustomSourceEntry[]
   ],
   'cart.lines.add': [
     { path: 'packages/cart/src/modules/cart/api/current/lines/route.ts', method: 'POST', kind: 'public-route' },
+    { path: 'packages/checkout/src/modules/checkout/lib/payLinkCartSeed.ts', kind: 'indirect-dispatcher' },
   ],
   'cart.lines.bulkAdd': [
     { path: 'packages/cart/src/modules/cart/api/current/lines/bulk/route.ts', method: 'POST', kind: 'public-route' },

@@ -975,4 +975,49 @@ describe('conflict rule, cancel/restore, privacy demotion, and delete/undo', () 
     expect(result.demoted).toBe(true)
     expect(harness.store.links.every(link => link.placement === 'external' && !link.isPrimary)).toBe(true)
   })
+
+  it('sets bodyFormat to text on initial import and subsequent provider description updates', async () => {
+    const harness = createInMemoryHarness()
+    const connection = harness.addConnection(USER_A)
+    harness.matchedEmails.set('client@customer.com', PERSON_1)
+
+    const initial = await applyNormalizedEvent(harness.deps, {
+      connection,
+      rawEvent: makeEvent({
+        externalId: 'evt-html-1',
+        icalUid: 'uid-html-1@example.com',
+        description: {
+          format: 'html',
+          value: '<p>Agenda</p>&lt;div id="marker" title="scan"&gt;m&lt;/div&gt;',
+        },
+      }),
+      runMode: 'incremental',
+    })
+    expect(initial.action).toBe('created_interaction')
+    const createCall = harness.executedCommands.find((c) => c.commandId === 'customers.interactions.create')
+    expect(createCall).toBeDefined()
+    expect(createCall!.input.body).toContain('<div id="marker" title="scan">m</div>')
+    expect(createCall!.input.bodyFormat).toBe('text')
+    expect(interactionCreateSchema.parse(createCall!.input).bodyFormat).toBe('text')
+
+    const updated = await applyNormalizedEvent(harness.deps, {
+      connection,
+      rawEvent: makeEvent({
+        externalId: 'evt-html-1',
+        icalUid: 'uid-html-1@example.com',
+        version: 'v2',
+        updatedAt: '2026-12-15T13:00:00.000Z',
+        description: {
+          format: 'html',
+          value: '<p>Updated</p>&lt;iframe srcdoc="x"&gt;&lt;/iframe&gt;',
+        },
+      }),
+      runMode: 'incremental',
+    })
+    expect(updated.action).toBe('updated_interaction')
+    const updateCall = harness.executedCommands.find((c) => c.commandId === 'customers.interactions.update')
+    expect(updateCall).toBeDefined()
+    expect(updateCall!.input.body).toContain('<iframe srcdoc="x"></iframe>')
+    expect(updateCall!.input.bodyFormat).toBe('text')
+  })
 })

@@ -2,7 +2,7 @@
 import { GET } from '../api/eval-runs/[id]/route'
 import { AgentEvalCase, AgentEvalSetSnapshot } from '../data/entities'
 import { mapEvalCaseRun } from '../components/evalRunTypes'
-import { resetEvalSetSnapshotCaseNameCache } from '../lib/eval/manifest'
+import { resetEvalSetSnapshotCaseLabelCache } from '../lib/eval/manifest'
 
 jest.mock('@open-mercato/shared/lib/auth/server', () => ({
   getAuthFromRequest: jest.fn(),
@@ -38,7 +38,7 @@ const snapshotFindOne = jest.fn()
 
 beforeEach(() => {
   jest.clearAllMocks()
-  resetEvalSetSnapshotCaseNameCache()
+  resetEvalSetSnapshotCaseLabelCache()
   getAuthFromRequest.mockResolvedValue({ sub: 'user-1', tenantId: TENANT, orgId: ORG })
   const em = { fork: () => em, findOne: snapshotFindOne }
   createRequestContainer.mockResolvedValue({
@@ -191,6 +191,8 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
       { id: 'cr-3', eval_case_name: null },
       { id: 'cr-4', eval_case_name: null },
     ])
+    expect(payload.caseRuns.map((row) => row.eval_case_deleted)).toEqual([false, false, false, true])
+    expect(payload.caseRuns.map((row) => row.eval_case_key)).toEqual([null, null, null, null])
 
     expect(findWithDecryption).toHaveBeenCalledTimes(2)
     expect(findWithDecryption.mock.calls[1]).toEqual([
@@ -323,6 +325,13 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
       { id: 'cr-file-3', eval_case_name: null },
       { id: 'cr-file-4', eval_case_name: null },
     ])
+    expect(payload.caseRuns.map((row) => row.eval_case_key)).toEqual([
+      'refund_window',
+      FILE_CASE_BY_KEY,
+      'unnamed_case',
+      null,
+    ])
+    expect(payload.caseRuns.every((row) => row.eval_case_deleted === false)).toBe(true)
 
     // Must never query AgentEvalCase for file-backed runs, and must load the
     // frozen snapshot through scoped decryption without leaking the manifest.
@@ -399,6 +408,59 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
     expect(findWithDecryption).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the case names frozen with a DB-backed run and only looks up cases the manifest lacks', async () => {
+    const CASE_RENAMED = '77777777-7777-4777-8777-777777777771'
+    const CASE_NAMED_LATER = '77777777-7777-4777-8777-777777777772'
+    const CASE_NOT_FROZEN = '77777777-7777-4777-8777-777777777773'
+    snapshotFindOne.mockResolvedValueOnce({ id: SNAPSHOT_ID, version: 'sha256:abc', source: 'db', caseCount: 3, assertionCount: 0 })
+    findOneWithDecryption
+      .mockResolvedValueOnce({
+        id: SUITE_RUN_ID,
+        agentDefinitionId: 'deals.health_check',
+        trigger: 'manual',
+        status: 'completed',
+        evalSetSnapshotId: SNAPSHOT_ID,
+        summary: {},
+        createdAt: new Date('2026-10-26T10:00:00.000Z'),
+      })
+      .mockResolvedValueOnce({
+        id: SNAPSHOT_ID,
+        manifest: {
+          source: 'db',
+          cases: [
+            { id: CASE_RENAMED, key: CASE_RENAMED, name: 'Name at run time', input: 'DO_NOT_LEAK' },
+            { id: CASE_NAMED_LATER, key: CASE_NAMED_LATER, name: null, input: 'DO_NOT_LEAK' },
+          ],
+        },
+      })
+    findWithDecryption
+      .mockResolvedValueOnce(
+        [CASE_RENAMED, CASE_NAMED_LATER, CASE_NOT_FROZEN].map((evalCaseId) => ({
+          id: `run-of-${evalCaseId}`,
+          evalCaseId,
+          trialIndex: 0,
+          status: 'passed',
+          passed: true,
+          score: 1,
+          createdAt: new Date('2026-10-26T10:01:00.000Z'),
+        })),
+      )
+      .mockResolvedValueOnce([{ id: CASE_NOT_FROZEN, name: 'Live name' }])
+
+    const response = await GET(new Request(`http://localhost/api/agent_orchestrator/eval-runs/${SUITE_RUN_ID}`), {
+      params: Promise.resolve({ id: SUITE_RUN_ID }),
+    })
+    const payload = (await response.json()) as { caseRuns: Array<Record<string, unknown>> }
+    expect(payload.caseRuns.map((row) => row.eval_case_name)).toEqual(['Name at run time', null, 'Live name'])
+    expect(payload.caseRuns.map((row) => row.eval_case_deleted)).toEqual([false, false, false])
+    expect(findWithDecryption.mock.calls[1][2]).toEqual({
+      id: { $in: [CASE_NOT_FROZEN] },
+      tenantId: TENANT,
+      organizationId: ORG,
+    })
+    expect(JSON.stringify(payload)).not.toContain('DO_NOT_LEAK')
+  })
+
   it('maps eval_case_name in mapEvalCaseRun (G25)', () => {
     const named = mapEvalCaseRun({
       id: 'cr-1',
@@ -415,5 +477,9 @@ describe('GET /api/agent_orchestrator/eval-runs/:id', () => {
       status: 'passed',
     })
     expect(unnamed?.evalCaseName).toBeNull()
+    expect(unnamed).toMatchObject({ evalCaseKey: null, evalCaseDeleted: false })
+    expect(
+      mapEvalCaseRun({ id: 'cr-3', eval_case_id: 'case-3', eval_case_key: 'refund_window', eval_case_deleted: true, status: 'passed' }),
+    ).toMatchObject({ evalCaseKey: 'refund_window', evalCaseDeleted: true })
   })
 })

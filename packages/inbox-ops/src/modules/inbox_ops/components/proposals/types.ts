@@ -55,6 +55,7 @@ export type EmailDetail = {
   subject: string
   forwardedByAddress: string
   forwardedByName?: string
+  rawText?: string | null
   cleanedText?: string
   threadMessages?: ThreadMessage[]
   status: string

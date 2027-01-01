@@ -1,5 +1,3 @@
-import { resolveOrganizationScopeForRequest } from '@open-mercato/core/modules/directory/utils/organizationScope'
-import { calendarOrganizationId } from '../../../lib/organization'
 import { reportCalendarRouteError } from '../../../lib/route-errors'
 import { readEndpointRateLimitConfig } from '@open-mercato/shared/lib/ratelimit/config'
 import type { RateLimiterService } from '@open-mercato/shared/lib/ratelimit/service'
@@ -9,10 +7,16 @@ import { z } from 'zod'
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { getAuthFromRequest, type AuthContext } from '@open-mercato/shared/lib/auth/server'
+import { isExplicitlyEmptyOrganizationScope } from '@open-mercato/shared/lib/auth/organizationScope'
+import type { OrganizationScope } from '@open-mercato/shared/lib/auth/principal-service'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
-import { CrudHttpError, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { crudHttpErrorResponse } from '@open-mercato/shared/lib/crud/http-error-response'
 import { runRouteMutationGuards } from '@open-mercato/shared/lib/crud/route-mutation-guard'
+import {
+  isSelectionRejectedByFeatureScope,
+  resolveOrganizationScopeForRequest,
+} from '@open-mercato/core/modules/directory/utils/organizationScope'
 import { CalendarChannelSetup, CalendarConnection } from '../../../data/entities'
 import { calendarSetupRetrySchema } from '../../../data/validators'
 import { readChannelRow } from '../../../lib/channel-reader'
@@ -28,17 +32,175 @@ const retryRateLimit = readEndpointRateLimitConfig('CALENDAR_SYNC_SETUP_RETRY', 
   points: 1, duration: 60, keyPrefix: 'calendar_sync_setup_retry',
 })
 
+function normalizeNonEmptyId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function normalizeIdList(ids: readonly string[] | null | undefined): string[] | null {
+  if (!Array.isArray(ids)) return null
+  return Array.from(
+    new Set(
+      ids
+        .map((id) => normalizeNonEmptyId(id))
+        .filter((id): id is string => id !== null),
+    ),
+  )
+}
+
+function isOrganizationAllowed(
+  organizationId: string | null | undefined,
+  scopedOrganizationIds: readonly string[] | null,
+): boolean {
+  const normalized = normalizeNonEmptyId(organizationId)
+  if (normalized === null) return true
+  if (scopedOrganizationIds === null) return true
+  return scopedOrganizationIds.includes(normalized)
+}
+
+async function resolveRetryOrganizationScope(params: {
+  scope: OrganizationScope
+  tenantId: string
+}): Promise<{
+  effectiveOrganizationId: string | null
+  scopedOrganizationIds: string[] | null
+}> {
+  const { scope, tenantId } = params
+  const allowedIds = normalizeIdList(scope.allowedIds)
+  if (
+    normalizeNonEmptyId(scope.tenantId) !== tenantId
+    || (allowedIds !== null && allowedIds.length === 0)
+  ) {
+    throw forbidden()
+  }
+
+  if (scope.selectionRejected === true) {
+    if (typeof isSelectionRejectedByFeatureScope === 'function' && isSelectionRejectedByFeatureScope(scope)) {
+      throw forbidden()
+    }
+    const translations = await resolveTranslations()
+    const error = typeof translations.translate === 'function'
+      ? translations.translate(
+          'directory.errors.organizationSelectionInvalid',
+          'Your selected organization is no longer available. Please re-select an organization and try again.',
+        )
+      : translations.t('directory.errors.organizationSelectionInvalid')
+    throw new CrudHttpError(422, {
+      error,
+      code: 'organization_selection_invalid',
+    })
+  }
+
+  if (isExplicitlyEmptyOrganizationScope(scope)) {
+    throw forbidden()
+  }
+
+  const filterIds = normalizeIdList(scope.filterIds)
+  const selectedOrganizationId = normalizeNonEmptyId(scope.selectedId)
+  if (
+    selectedOrganizationId !== null
+    && (
+      (allowedIds !== null && !allowedIds.includes(selectedOrganizationId))
+      || (filterIds !== null && !filterIds.includes(selectedOrganizationId))
+    )
+  ) {
+    throw forbidden()
+  }
+
+  const allowedSet = allowedIds !== null ? new Set(allowedIds) : null
+  const rawScopedOrganizationIds = filterIds !== null
+    ? filterIds
+    : selectedOrganizationId !== null
+      ? [selectedOrganizationId]
+      : allowedIds
+  const scopedOrganizationIds = rawScopedOrganizationIds !== null
+    ? (allowedSet
+        ? rawScopedOrganizationIds.filter((id) => allowedSet.has(id))
+        : rawScopedOrganizationIds)
+    : null
+  if (scopedOrganizationIds !== null && scopedOrganizationIds.length === 0) {
+    throw forbidden()
+  }
+
+  const effectiveOrganizationId = selectedOrganizationId
+    ?? (scopedOrganizationIds && scopedOrganizationIds.length === 1 ? scopedOrganizationIds[0] : null)
+
+  return { effectiveOrganizationId, scopedOrganizationIds }
+}
+
 export async function POST(req: Request, context?: { auth?: AuthContext }) {
   try {
     const auth = context?.auth ?? await getAuthFromRequest(req)
     if (!auth?.tenantId || !auth.sub) {
       throw new CrudHttpError(401, { error: (await resolveTranslations()).t('calendar_sync.errors.unauthorized') })
     }
-    const parsed = calendarSetupRetrySchema.parse(await req.json())
+    let rawBody: unknown
+    try {
+      rawBody = await req.json()
+    } catch {
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.validation') })
+    }
+    const parsed = calendarSetupRetrySchema.parse(rawBody)
     const container = await createRequestContainer()
     const scope = await resolveOrganizationScopeForRequest({ container, auth, request: req })
-    const organizationId = calendarOrganizationId(scope, auth)
-    if (!organizationId) throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+    const { effectiveOrganizationId, scopedOrganizationIds: allowedScope } = await resolveRetryOrganizationScope({
+      scope,
+      tenantId: auth.tenantId,
+    })
+
+    const scopedOrganizationIds = effectiveOrganizationId ? [effectiveOrganizationId] : allowedScope
+    const em = (container.resolve('em') as EntityManager).fork()
+    const ownedChannel = await readChannelRow(em, parsed.channelId, auth.tenantId)
+    if (
+      !ownedChannel
+      || ownedChannel.userId !== auth.sub
+      || !isOrganizationAllowed(ownedChannel.organizationId, scopedOrganizationIds)
+    ) {
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+    }
+
+    const existingConnPreview = await em.findOne(
+      CalendarConnection,
+      { channelId: parsed.channelId, tenantId: auth.tenantId, deletedAt: null },
+      { fields: ['id', 'userId', 'organizationId'] },
+    )
+    if (
+      existingConnPreview
+      && (
+        (existingConnPreview.userId && existingConnPreview.userId !== auth.sub)
+        || !isOrganizationAllowed(existingConnPreview.organizationId, scopedOrganizationIds)
+      )
+    ) {
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+    }
+
+    const existingSetupPreview = existingConnPreview
+      ? null
+      : await em.findOne(
+          CalendarChannelSetup,
+          { channelId: parsed.channelId, tenantId: auth.tenantId },
+          { fields: ['channelId', 'userId', 'organizationId'] },
+        )
+    if (
+      existingSetupPreview
+      && (
+        (existingSetupPreview.userId && existingSetupPreview.userId !== auth.sub)
+        || !isOrganizationAllowed(existingSetupPreview.organizationId, scopedOrganizationIds)
+      )
+    ) {
+      throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+    }
+
+    const guardOrganizationId =
+      normalizeNonEmptyId(ownedChannel.organizationId)
+      ?? normalizeNonEmptyId(existingConnPreview?.organizationId)
+      ?? normalizeNonEmptyId(existingSetupPreview?.organizationId)
+      ?? effectiveOrganizationId
+
+    if (!guardOrganizationId) {
+      throw new CrudHttpError(400, { error: (await resolveTranslations()).t('calendar_sync.errors.organizationRequired') })
+    }
 
     const guardResult = await runRouteMutationGuards({
       container,
@@ -46,7 +208,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       auth: {
         userId: auth.sub,
         tenantId: auth.tenantId,
-        organizationId,
+        organizationId: guardOrganizationId,
         organizationScope: scope,
       },
       input: {
@@ -75,11 +237,13 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       })
     }
 
-    const em = (container.resolve('em') as EntityManager).fork()
-
     const outcome = await runHubReadCommittedTx(em, async (trx) => {
       const channel = await readChannelRow(trx, channelId, auth.tenantId!, LockMode.PESSIMISTIC_WRITE)
-      if (!channel || channel.userId !== auth.sub || (channel.organizationId && channel.organizationId !== organizationId)) {
+      if (
+        !channel
+        || channel.userId !== auth.sub
+        || !isOrganizationAllowed(channel.organizationId, [guardOrganizationId])
+      ) {
         throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
       }
 
@@ -90,6 +254,12 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       })
 
       if (existingConn) {
+        if (
+          (existingConn.userId && existingConn.userId !== auth.sub)
+          || !isOrganizationAllowed(existingConn.organizationId, [guardOrganizationId])
+        ) {
+          throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+        }
         if (!existingConn.organizationId || existingConn.lastError === 'organization_required') {
           return { queued: true as const, retryAfterAt: null as string | null }
         }
@@ -117,7 +287,10 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       )
 
       if (setup) {
-        if ((setup.organizationId && setup.organizationId !== organizationId) || (setup.userId && setup.userId !== auth.sub)) {
+        if (
+          (setup.userId && setup.userId !== auth.sub)
+          || !isOrganizationAllowed(setup.organizationId, [guardOrganizationId])
+        ) {
           throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
         }
         setup.attempts = 0
@@ -138,6 +311,12 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
         deletedAt: null,
       })
       if (connRecheck) {
+        if (
+          (connRecheck.userId && connRecheck.userId !== auth.sub)
+          || !isOrganizationAllowed(connRecheck.organizationId, [guardOrganizationId])
+        ) {
+          throw notFound((await resolveTranslations()).t('calendar_sync.errors.notFound'))
+        }
         if (!connRecheck.organizationId || connRecheck.lastError === 'organization_required') {
           return { queued: true as const, retryAfterAt: null as string | null }
         }
@@ -164,7 +343,7 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
       ? Math.max(0, new Date(outcome.retryAfterAt).getTime() - nowMs)
       : undefined
     await enqueueLifecycleReconcile(
-      { channelId, tenantId: auth.tenantId, organizationId },
+      { channelId, tenantId: auth.tenantId, organizationId: guardOrganizationId },
       delayMs && delayMs > 0 ? { delayMs } : undefined,
     )
     await guardResult.runAfterSuccess()
@@ -186,6 +365,11 @@ export async function POST(req: Request, context?: { auth?: AuthContext }) {
   }
 }
 
+const retryErrorSchema = z.object({
+  error: z.string(),
+  code: z.string().optional(),
+})
+
 export const openApi = {
   tag: 'Calendar Sync',
   summary: 'Retry pending calendar discovery or organization pinning',
@@ -204,6 +388,15 @@ export const openApi = {
           description: 'Connection already active',
           schema: z.object({ queued: z.literal(false) }),
         },
+      ],
+      errors: [
+        { status: 400, description: 'Invalid payload or unsupported provider', schema: retryErrorSchema },
+        { status: 401, description: 'Unauthorized', schema: retryErrorSchema },
+        { status: 403, description: 'Forbidden or empty organization scope', schema: retryErrorSchema },
+        { status: 404, description: 'Calendar channel not found in authorized scope', schema: retryErrorSchema },
+        { status: 409, description: 'Calendar channel is not connected', schema: retryErrorSchema },
+        { status: 422, description: 'Selected organization is no longer available', schema: retryErrorSchema },
+        { status: 429, description: 'Retry rate limit exceeded', schema: retryErrorSchema },
       ],
     },
   },

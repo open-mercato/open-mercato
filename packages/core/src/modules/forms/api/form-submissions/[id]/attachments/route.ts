@@ -16,11 +16,12 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
+import { findOneWithDecryption } from '@open-mercato/shared/lib/encryption/find'
 import { getCustomerAuthFromRequest } from '@open-mercato/core/modules/customer_accounts/lib/customerAuth'
 import type { AttachmentService } from '../../../../services/attachment-service'
 import type { FormVersionCompiler } from '../../../../services/form-version-compiler'
 import type { RolePolicyService } from '../../../../services/role-policy-service'
-import { FormSubmissionActor } from '../../../../data/entities'
+import { FormSubmission, FormSubmissionActor } from '../../../../data/entities'
 import {
   mapAttachmentError,
   parseUploadBody,
@@ -37,7 +38,7 @@ export async function POST(
   context: { params: { id: string } | Promise<{ id: string }> },
 ) {
   const auth = await getCustomerAuthFromRequest(req)
-  if (!auth) {
+  if (!auth || !auth.orgId || !auth.tenantId) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 })
   }
   const params = await Promise.resolve(context.params)
@@ -52,22 +53,46 @@ export async function POST(
   const container = await createRequestContainer()
   const em = container.resolve('em') as EntityManager
   const service = container.resolve('formsAttachmentService') as AttachmentService
+  const scope = { organizationId: auth.orgId, tenantId: auth.tenantId }
 
-  const actor = await em.findOne(FormSubmissionActor, {
-    submissionId,
-    organizationId: auth.orgId,
-    userId: auth.sub,
-    revokedAt: null,
-    deletedAt: null,
-  })
+  // FormSubmissionActor is keyed by (submissionId, organizationId) and carries no
+  // tenant_id column, so verify the parent FormSubmission under org+tenant scope
+  // before resolving the caller's active actor row.
+  const submission = await findOneWithDecryption(
+    em,
+    FormSubmission,
+    {
+      id: submissionId,
+      ...scope,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
+  if (!submission) {
+    return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 })
+  }
+
+  const actor = await findOneWithDecryption(
+    em,
+    FormSubmissionActor,
+    {
+      submissionId: submission.id,
+      organizationId: auth.orgId,
+      userId: auth.sub,
+      revokedAt: null,
+      deletedAt: null,
+    },
+    undefined,
+    scope,
+  )
   if (!actor) {
     return NextResponse.json({ error: 'FORBIDDEN' }, { status: 403 })
   }
 
   const policy = await resolveAttachmentRolePolicy(em, {
-    organizationId: auth.orgId,
-    tenantId: auth.tenantId,
-    submissionId,
+    ...scope,
+    submissionId: submission.id,
     role: actor.role ?? null,
   }, container.resolve('formVersionCompiler') as FormVersionCompiler,
   container.resolve('formsRolePolicyService') as RolePolicyService)
@@ -76,9 +101,8 @@ export async function POST(
   }
 
   const config = await resolveFieldUploadConfig(em, {
-    organizationId: auth.orgId,
-    tenantId: auth.tenantId,
-    submissionId,
+    ...scope,
+    submissionId: submission.id,
     fieldKey: parsed.fieldKey,
   })
   if (!config) {
@@ -87,9 +111,8 @@ export async function POST(
 
   try {
     const stored = await service.storeUpload({
-      organizationId: auth.orgId,
-      tenantId: auth.tenantId,
-      submissionId,
+      ...scope,
+      submissionId: submission.id,
       fieldKey: parsed.fieldKey,
       filename: parsed.filename,
       contentType: parsed.contentType,

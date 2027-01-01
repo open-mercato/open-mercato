@@ -14,6 +14,8 @@ import { Button } from '@open-mercato/ui/primitives/button'
 import { BooleanIcon } from '@open-mercato/ui/backend/ValueIcons'
 import { Plus, Star } from 'lucide-react'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
+import { hasFeature } from '@open-mercato/shared/security/features'
+import { useBackendChromePolicy } from '@open-mercato/ui/backend/BackendChromeProvider'
 import { formatDisplayDateTime } from '@open-mercato/ui/primitives/date-format'
 import { apiCall, withScopedApiRequestHeaders } from '@open-mercato/ui/backend/utils/apiCall'
 import { buildOptimisticLockHeader, extractOptimisticLockConflict } from '@open-mercato/ui/backend/utils/optimisticLock'
@@ -21,8 +23,11 @@ import { surfaceRecordConflict } from '@open-mercato/ui/backend/conflicts'
 import { useGuardedMutation } from '@open-mercato/ui/backend/injection/useGuardedMutation'
 import { flash } from '@open-mercato/ui/backend/FlashMessages'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
+import { getCurrentOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/organizationEvents'
+import { useIsomorphicLayoutEffect } from '@open-mercato/ui/hooks/useIsomorphicLayoutEffect'
 import { useConfirmDialog } from '@open-mercato/ui/backend/confirm-dialog'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
+import { surfaceForbiddenMutationError } from '../../lib/mutationErrors'
 
 type CurrencyRow = {
   id: string
@@ -49,6 +54,9 @@ type ResponsePayload = {
 export default function CurrenciesPage() {
   const t = useT()
   const locale = useLocale()
+  const { state: policyState, features } = useBackendChromePolicy()
+  const canManage = policyState === 'ready' && hasFeature(features, 'currencies.manage')
+  const canManageRef = React.useRef(canManage)
   const { confirm: confirmDialog, ConfirmDialogElement } = useConfirmDialog()
   const [rows, setRows] = React.useState<CurrencyRow[]>([])
   const [page, setPage] = React.useState(1)
@@ -60,6 +68,18 @@ export default function CurrenciesPage() {
   const [isLoading, setIsLoading] = React.useState(true)
   const [reloadToken, setReloadToken] = React.useState(0)
   const scopeVersion = useOrganizationScopeVersion()
+  const mountedRef = React.useRef(true)
+  const scopeVersionRef = React.useRef(scopeVersion)
+  useIsomorphicLayoutEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  useIsomorphicLayoutEffect(() => {
+    canManageRef.current = canManage
+    scopeVersionRef.current = scopeVersion
+  }, [canManage, scopeVersion])
   const mutationContextId = 'currencies-list:mutation'
   const { runMutation, retryLastMutation } = useGuardedMutation<{
     formId: string
@@ -120,8 +140,18 @@ export default function CurrenciesPage() {
 
   const handleSetBase = React.useCallback(
     async (row: CurrencyRow) => {
+      if (!mountedRef.current || !canManageRef.current) return
+      const requestScopeVersion = scopeVersion
+      const requestLiveScopeVersion = getCurrentOrganizationScopeVersion()
+      const isCurrent = () => (
+        mountedRef.current
+        && canManageRef.current
+        && scopeVersionRef.current === requestScopeVersion
+        && getCurrentOrganizationScopeVersion() === requestLiveScopeVersion
+      )
       try {
         await runMutation({
+          isCurrent,
           operation: async () => {
             const call = await withScopedApiRequestHeaders(
               buildOptimisticLockHeader(row.updatedAt),
@@ -148,26 +178,39 @@ export default function CurrenciesPage() {
           mutationPayload: { id: row.id, isBase: true },
         })
 
+        if (!isCurrent()) return
         flash(t('currencies.flash.baseSet'), 'success')
         setReloadToken((token) => token + 1)
       } catch (error) {
+        if (!isCurrent()) return
         if (extractOptimisticLockConflict(error)) return
+        if (surfaceForbiddenMutationError(error, t)) return
         flash(t('currencies.flash.baseSetError'), 'error')
       }
     },
-    [mutationContextId, retryLastMutation, runMutation, t]
+    [mutationContextId, retryLastMutation, runMutation, scopeVersion, t]
   )
 
   const handleDelete = React.useCallback(
     async (row: CurrencyRow) => {
+      if (!mountedRef.current || !canManageRef.current) return
+      const requestScopeVersion = scopeVersion
+      const requestLiveScopeVersion = getCurrentOrganizationScopeVersion()
+      const isCurrent = () => (
+        mountedRef.current
+        && canManageRef.current
+        && scopeVersionRef.current === requestScopeVersion
+        && getCurrentOrganizationScopeVersion() === requestLiveScopeVersion
+      )
       const confirmed = await confirmDialog({
         title: t('currencies.list.confirmDelete', { code: row.code }),
         variant: 'destructive',
       })
-      if (!confirmed) return
+      if (!confirmed || !isCurrent()) return
 
       try {
         await runMutation({
+          isCurrent,
           operation: async () => {
             const call = await withScopedApiRequestHeaders(
               buildOptimisticLockHeader(row.updatedAt),
@@ -194,14 +237,17 @@ export default function CurrenciesPage() {
           mutationPayload: { id: row.id },
         })
 
+        if (!isCurrent()) return
         flash(t('currencies.flash.deleted'), 'success')
         setReloadToken((token) => token + 1)
       } catch (error) {
+        if (!isCurrent()) return
         if (surfaceRecordConflict(error, t, { onRefresh: () => setReloadToken((token) => token + 1) })) return
+        if (surfaceForbiddenMutationError(error, t)) return
         flash(t('currencies.flash.deleteError'), 'error')
       }
     },
-    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation]
+    [t, confirmDialog, mutationContextId, retryLastMutation, runMutation, scopeVersion]
   )
 
   const columns = React.useMemo<ColumnDef<CurrencyRow>[]>(
@@ -306,48 +352,54 @@ export default function CurrenciesPage() {
             setPage(1)
           }}
           actions={
-            <Button asChild>
-              <Link href="/backend/currencies/create">
-                <Plus className="mr-2 h-4 w-4" />
-                {t('currencies.list.actions.create')}
-              </Link>
-            </Button>
+            canManage ? (
+              <Button asChild>
+                <Link href="/backend/currencies/create">
+                  <Plus className="mr-2 h-4 w-4" />
+                  {t('currencies.list.actions.create')}
+                </Link>
+              </Button>
+            ) : undefined
           }
-          rowActions={(row) => (
-            <RowActions
-              items={[
-                {
-                  id: 'edit',
-                  label: t('common.edit'),
-                  href: `/backend/currencies/${row.id}`,
-                },
-                ...(!row.isBase
-                  ? [
+          rowActions={
+            canManage
+              ? (row) => (
+                  <RowActions
+                    items={[
                       {
-                        id: 'set-base',
-                        label: t('currencies.list.actions.setBase'),
-                        onSelect: () => handleSetBase(row),
+                        id: 'edit',
+                        label: t('common.edit'),
+                        href: `/backend/currencies/${row.id}`,
                       },
-                    ]
-                  : []),
-                ...(!row.isBase
-                  ? [
-                      {
-                        id: 'delete',
-                        label: t('common.delete'),
-                        destructive: true,
-                        onSelect: () => handleDelete(row),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          )}
+                      ...(!row.isBase
+                        ? [
+                            {
+                              id: 'set-base',
+                              label: t('currencies.list.actions.setBase'),
+                              onSelect: () => handleSetBase(row),
+                            },
+                          ]
+                        : []),
+                      ...(!row.isBase
+                        ? [
+                            {
+                              id: 'delete',
+                              label: t('common.delete'),
+                              destructive: true,
+                              onSelect: () => handleDelete(row),
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                )
+              : undefined
+          }
           emptyState={(
             <ListEmptyState
               entityName={t('currencies.list.title')}
-              createHref="/backend/currencies/create"
-              createLabel={t('currencies.list.actions.create')}
+              createHref={canManage ? '/backend/currencies/create' : undefined}
+              createLabel={canManage ? t('currencies.list.actions.create') : undefined}
             />
           )}
           pagination={{ page, pageSize: 50, total, totalPages, totalIsCapped, onPageChange: setPage }}
