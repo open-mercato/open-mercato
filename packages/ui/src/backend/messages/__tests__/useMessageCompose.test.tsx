@@ -3,7 +3,7 @@
  */
 
 import * as React from 'react'
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { I18nProvider } from '@open-mercato/shared/lib/i18n/context'
 import { useMessageCompose } from '../useMessageCompose'
@@ -74,6 +74,124 @@ describe('useMessageCompose recipient suggestions', () => {
     expect(requestedUrl.searchParams.get('scopeToActiveOrganization')).toBe('1')
     expect(requestedUrl.searchParams.get('isConfirmed')).toBe('true')
     expect(suggestions.map((option) => option.value)).toEqual(['active-1', 'legacy-1'])
+  })
+
+  it('hydrates recipient labels immediately from defaultValues.recipientOptions without fetching /api/auth/users (#15023)', async () => {
+    const recipientId = '73e275c2-c263-4e52-a297-03d4334074e4'
+    const { result } = renderHook(
+      () => useMessageCompose({
+        variant: 'compose',
+        open: true,
+        messageId: 'draft-1',
+        defaultValues: {
+          recipients: [recipientId],
+          recipientOptions: [{ value: recipientId, label: 'employee@acme.com', description: 'Employee' }],
+        },
+      }),
+      { wrapper: createWrapper() },
+    )
+
+    await waitFor(() => {
+      expect(result.current.resolveRecipientLabel(recipientId)).toBe('employee@acme.com')
+    })
+    expect(result.current.selectedRecipientOptions).toEqual([
+      { value: recipientId, label: 'employee@acme.com', description: 'Employee' },
+    ])
+    const authUsersCalls = (apiCall as jest.Mock).mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/api/auth/users'),
+    )
+    expect(authUsersCalls).toHaveLength(0)
+  })
+
+  it('auto-hydrates unresolved defaultValues.recipients via /api/auth/users once on open (#15023)', async () => {
+    const recipientId = '73e275c2-c263-4e52-a297-03d4334074e4'
+    ;(apiCall as jest.Mock).mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/auth/users')) {
+        return {
+          ok: true,
+          status: 200,
+          result: {
+            items: [{ id: recipientId, email: 'employee@acme.com', name: 'Employee' }],
+          },
+          response: { status: 200 },
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        result: { items: [] },
+        response: { status: 200 },
+      }
+    })
+
+    const { result } = renderHook(
+      () => useMessageCompose({
+        variant: 'compose',
+        open: true,
+        messageId: 'scheduled-1',
+        defaultValues: {
+          recipients: [recipientId],
+          scheduledAt: '2030-01-01T10:00:00.000Z',
+        },
+      }),
+      { wrapper: createWrapper() },
+    )
+
+    await waitFor(() => {
+      expect(result.current.resolveRecipientLabel(recipientId)).toBe('employee@acme.com')
+    })
+    expect(result.current.selectedRecipientOptions).toEqual([
+      { value: recipientId, label: 'employee@acme.com', description: 'Employee' },
+    ])
+    const authUsersCalls = (apiCall as jest.Mock).mock.calls.filter(
+      ([url]) => typeof url === 'string' && url.startsWith('/api/auth/users'),
+    )
+    expect(authUsersCalls).toHaveLength(1)
+  })
+
+  it('ignores a stale in-flight recipient suggestions response after the composer closes', async () => {
+    const recipientId = '73e275c2-c263-4e52-a297-03d4334074e4'
+    let resolveUsers: ((value: unknown) => void) | null = null
+    ;(apiCall as jest.Mock).mockImplementation((url: string) => {
+      if (url.startsWith('/api/auth/users')) {
+        return new Promise((resolve) => {
+          resolveUsers = resolve
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        result: { items: [] },
+        response: { status: 200 },
+      })
+    })
+
+    const { result, rerender } = renderHook(
+      ({ open }: { open: boolean }) => useMessageCompose({
+        variant: 'compose',
+        open,
+        messageId: 'draft-stale',
+        defaultValues: { recipients: [recipientId] },
+      }),
+      { initialProps: { open: true }, wrapper: createWrapper() },
+    )
+
+    await waitFor(() => {
+      expect(resolveUsers).not.toBeNull()
+    })
+
+    rerender({ open: false })
+
+    await act(async () => {
+      resolveUsers?.({
+        ok: true,
+        status: 200,
+        result: { items: [{ id: recipientId, email: 'stale@acme.com', name: 'Stale' }] },
+        response: { status: 200 },
+      })
+    })
+
+    expect(result.current.resolveRecipientLabel(recipientId)).toBe(recipientId)
   })
 })
 

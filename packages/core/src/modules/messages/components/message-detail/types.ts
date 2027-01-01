@@ -7,6 +7,8 @@ import type { ResolvedMessageAction } from '../../lib/actions'
 
 export type MessageDetailRecipient = {
   userId: string
+  email?: string | null
+  name?: string | null
   type: 'to' | 'cc' | 'bcc'
   status: string
   readAt?: string | null

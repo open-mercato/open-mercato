@@ -2179,4 +2179,176 @@ describe('messages /api/messages/[id] GET — tenant-scoped sender User lookups 
     expect(threadSenderLookup![2]).toEqual({ id: { $in: [foreignSenderId] }, tenantId: detailTenantId })
     expect(threadSenderLookup![2]).not.toHaveProperty('deletedAt')
   })
+
+  it('includes tenant-scoped decrypted recipient email and name on detail without exposing foreign-tenant users or hidden BCC recipients (#15023)', async () => {
+    const authorId = '11111111-1111-4111-8111-111111111111'
+    const toRecipientId = '22222222-2222-4222-8222-222222222222'
+    const foreignRecipientId = '33333333-3333-4333-8333-333333333333'
+    const hiddenBccId = '66666666-6666-4666-8666-666666666666'
+    const draftMessage = {
+      id: detailMsgId,
+      threadId: detailMsgId,
+      parentMessageId: null,
+      senderUserId: authorId,
+      type: 'default',
+      visibility: 'internal',
+      sourceEntityType: null,
+      sourceEntityId: null,
+      externalEmail: null,
+      externalName: null,
+      subject: 'Scheduled draft',
+      body: 'Draft body',
+      bodyFormat: 'text',
+      priority: 'normal',
+      status: 'scheduled',
+      isDraft: true,
+      scheduledAt: new Date('2030-06-01T10:00:00Z'),
+      sentAt: null,
+      updatedAt: new Date('2026-06-01T10:00:00Z'),
+      tenantId: detailTenantId,
+      organizationId: detailOrgId,
+      deletedAt: null,
+    }
+    const em = {
+      fork: jest.fn().mockReturnThis(),
+      find: jest.fn(async (entity: unknown) => {
+        if (entity === MessageRecipient) {
+          return [
+            { messageId: detailMsgId, recipientUserId: toRecipientId, recipientType: 'to', status: 'unread', readAt: null, deletedAt: null },
+            { messageId: detailMsgId, recipientUserId: foreignRecipientId, recipientType: 'cc', status: 'unread', readAt: null, deletedAt: null },
+          ]
+        }
+        if (entity === MessageObject) return []
+        return []
+      }),
+      findOne: jest.fn(async () => null),
+    }
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return draftMessage
+      if (entity === User) {
+        return { id: authorId, tenantId: detailTenantId, name: 'Author', email: 'author@acme.com' }
+      }
+      return null
+    })
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return []
+      if (entity === User) {
+        return [
+          { id: toRecipientId, tenantId: detailTenantId, name: '  Employee One  ', email: ' employee@acme.com ' },
+          { id: foreignRecipientId, tenantId: 'other-tenant', name: 'Foreign', email: 'foreign@other.test' },
+        ]
+      }
+      if (entity === MessageExternalParticipant) return []
+      return []
+    })
+
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: {
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+            return null
+          },
+        },
+        auth: { sub: authorId, tenantId: detailTenantId, orgId: detailOrgId },
+      },
+      scope: { tenantId: detailTenantId, organizationId: detailOrgId, userId: authorId },
+    })
+
+    const response = await GET(
+      new Request(`https://example.test/api/messages/${detailMsgId}?skipMarkRead=1`),
+      { params: { id: detailMsgId } },
+    )
+    expect(response.status).toBe(200)
+    const body = await response.json() as {
+      recipients: Array<{ userId: string; email?: string | null; name?: string | null; type: string }>
+    }
+    expect(body.recipients).toEqual([
+      expect.objectContaining({
+        userId: toRecipientId,
+        email: 'employee@acme.com',
+        name: 'Employee One',
+        type: 'to',
+      }),
+      expect.objectContaining({
+        userId: foreignRecipientId,
+        email: null,
+        name: null,
+        type: 'cc',
+      }),
+    ])
+
+    const recipientLookup = findWithDecryptionMock.mock.calls.find(([, entity]) => entity === User)
+    expect(recipientLookup).toBeDefined()
+    expect(recipientLookup![2]).toEqual({
+      id: { $in: [toRecipientId, foreignRecipientId] },
+      tenantId: detailTenantId,
+    })
+    expect(recipientLookup![2]).not.toHaveProperty('deletedAt')
+
+    // Verify hidden BCC recipients are excluded before User lookup when viewer is not sender.
+    jest.clearAllMocks()
+    const sentMessage = { ...draftMessage, isDraft: false, status: 'sent', scheduledAt: null }
+    em.find = jest.fn(async (entity: unknown, where?: Record<string, unknown>) => {
+      if (entity === MessageRecipient && where?.recipientUserId === toRecipientId) {
+        return [{ messageId: detailMsgId, recipientUserId: toRecipientId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null }]
+      }
+      if (entity === MessageRecipient) {
+        return [
+          { messageId: detailMsgId, recipientUserId: toRecipientId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null },
+          { messageId: detailMsgId, recipientUserId: hiddenBccId, recipientType: 'bcc', status: 'unread', readAt: null, deletedAt: null },
+        ]
+      }
+      return []
+    })
+    em.findOne = jest.fn(async (entity: unknown) => (
+      entity === MessageRecipient
+        ? { messageId: detailMsgId, recipientUserId: toRecipientId, recipientType: 'to', status: 'read', readAt: null, deletedAt: null }
+        : null
+    ))
+    findOneWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return sentMessage
+      if (entity === User) return { id: authorId, tenantId: detailTenantId, name: 'Author', email: 'author@acme.com' }
+      return null
+    })
+    findWithDecryptionMock.mockImplementation(async (_em: unknown, entity: unknown) => {
+      if (entity === Message) return []
+      if (entity === User) return [{ id: toRecipientId, tenantId: detailTenantId, name: 'Employee One', email: 'employee@acme.com' }]
+      return []
+    })
+    resolveMessageContextMock.mockResolvedValue({
+      ctx: {
+        container: {
+          resolve: (name: string) => {
+            if (name === 'em') return em
+            if (name === 'rbacService') return { userHasAllFeatures: jest.fn(async () => true) }
+            return null
+          },
+        },
+        auth: { sub: toRecipientId, tenantId: detailTenantId, orgId: detailOrgId },
+      },
+      scope: { tenantId: detailTenantId, organizationId: detailOrgId, userId: toRecipientId },
+    })
+
+    const recipientView = await GET(
+      new Request(`https://example.test/api/messages/${detailMsgId}?skipMarkRead=1`),
+      { params: { id: detailMsgId } },
+    )
+    expect(recipientView.status).toBe(200)
+    const recipientViewBody = await recipientView.json() as {
+      recipients: Array<{ userId: string; email?: string | null; name?: string | null; type: string }>
+    }
+    expect(recipientViewBody.recipients).toEqual([
+      expect.objectContaining({
+        userId: toRecipientId,
+        email: 'employee@acme.com',
+        name: 'Employee One',
+        type: 'to',
+      }),
+    ])
+    const recipientLookupCalls = findWithDecryptionMock.mock.calls.filter(([, entity]) => entity === User)
+    expect(recipientLookupCalls).toHaveLength(1)
+    expect(recipientLookupCalls[0][2]).toEqual({ id: { $in: [toRecipientId] }, tenantId: detailTenantId })
+  })
 })

@@ -191,6 +191,10 @@ export function useMessageCompose({
   const variant = variantProp
   const isOpen = inline ? true : Boolean(open)
   const recipientSuggestionsCacheRef = React.useRef<TagsInputOption[] | null>(null)
+  const recipientSuggestionsPromiseRef = React.useRef<Promise<TagsInputOption[]> | null>(null)
+  const recipientHydrationAttemptedRef = React.useRef(false)
+  const recipientRequestSessionRef = React.useRef(0)
+  const isMountedRef = React.useRef(true)
 
   const [recipientIds, setRecipientIds] = React.useState<string[]>([])
   const [recipientMap, setRecipientMap] = React.useState<Record<string, TagsInputOption>>({})
@@ -392,10 +396,28 @@ export function useMessageCompose({
     if (isOpenRef.current) return
     isOpenRef.current = true
 
-    const nextRecipients = defaultValues?.recipients?.filter((value) => typeof value === 'string' && value.trim().length > 0) ?? []
+    const nextRecipients = defaultValues?.recipients
+      ?.map((value) => (typeof value === 'string' ? value.trim() : ''))
+      .filter((value) => value.length > 0) ?? []
     const dedupedRecipients = Array.from(new Set(nextRecipients))
 
     setRecipientIds(dedupedRecipients)
+    const initialRecipientOptions = defaultValues?.recipientOptions
+    if (Array.isArray(initialRecipientOptions) && initialRecipientOptions.length > 0) {
+      setRecipientMap((prev) => {
+        const next = { ...prev }
+        for (const option of initialRecipientOptions) {
+          const value = typeof option?.value === 'string' ? option.value.trim() : ''
+          const label = typeof option?.label === 'string' ? option.label.trim() : ''
+          if (!value || !label || label === value) continue
+          const description = typeof option.description === 'string' && option.description.trim().length > 0
+            ? option.description.trim()
+            : undefined
+          next[value] = { value, label, description }
+        }
+        return next
+      })
+    }
     setMessageType(lockedType ?? defaultValues?.type ?? 'default')
     setSubject(defaultValues?.subject ?? '')
     setBody(defaultValues?.body ?? '')
@@ -468,9 +490,13 @@ export function useMessageCompose({
     setSubmitMode('send')
   }, [isOpen])
 
-  React.useEffect(() => () => {
-    submitLockReleaseRef.current?.()
-    submitLockReleaseRef.current = null
+  React.useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      submitLockReleaseRef.current?.()
+      submitLockReleaseRef.current = null
+    }
   }, [])
 
   const [replyAllSource, setReplyAllSource] = React.useState<ReplyAllSource | null>(null)
@@ -590,7 +616,10 @@ export function useMessageCompose({
 
   React.useEffect(() => {
     if (isOpen) return
+    recipientRequestSessionRef.current += 1
     recipientSuggestionsCacheRef.current = null
+    recipientSuggestionsPromiseRef.current = null
+    recipientHydrationAttemptedRef.current = false
   }, [isOpen])
 
   const resolveRecipientLabel = React.useCallback((id: string) => {
@@ -606,64 +635,91 @@ export function useMessageCompose({
     if (cachedOptions) {
       return cachedOptions
     }
+    const inFlight = recipientSuggestionsPromiseRef.current
+    if (inFlight) {
+      return inFlight
+    }
 
-    const params = new URLSearchParams()
-    params.set('page', '1')
-    params.set('pageSize', '100')
-    // Scope suggestions to the composer's active organization: a message is stamped with
-    // that org and its detail endpoint denies cross-org recipients, so a recipient from
-    // another org could never open what they were sent. Exclude deactivated staff accounts
-    // so former employees cannot be addressed (#14968).
-    params.set('scopeToActiveOrganization', '1')
-    params.set('isConfirmed', 'true')
-    // Recipient lookup is filtered in TagsInput because incremental auth user search is unreliable.
+    const requestSession = recipientRequestSessionRef.current
+    const requestPromise = (async () => {
+      const params = new URLSearchParams()
+      params.set('page', '1')
+      params.set('pageSize', '100')
+      // Scope suggestions to the composer's active organization: a message is stamped with
+      // that org and its detail endpoint denies cross-org recipients, so a recipient from
+      // another org could never open what they were sent. Exclude deactivated staff accounts
+      // so former employees cannot be addressed (#14968).
+      params.set('scopeToActiveOrganization', '1')
+      params.set('isConfirmed', 'true')
+      // Recipient lookup is filtered in TagsInput because incremental auth user search is unreliable.
 
-    const call = await apiCall<{ items?: UserListItem[] }>(
-      `/api/auth/users?${params.toString()}`,
-      {
-        headers: {
-          'x-om-forbidden-redirect': '0',
+      const call = await apiCall<{ items?: UserListItem[] }>(
+        `/api/auth/users?${params.toString()}`,
+        {
+          headers: {
+            'x-om-forbidden-redirect': '0',
+          },
         },
-      },
-    ).catch(() => null)
-    if (!call) {
-      return []
-    }
-    if (!call.ok) {
-      return []
-    }
+      ).catch(() => null)
+      if (!call || !call.ok) {
+        return []
+      }
 
-    const rawItems = Array.isArray(call.result?.items) ? call.result?.items ?? [] : []
-    const options: TagsInputOption[] = []
-    for (const item of rawItems) {
-      if (!item || typeof item !== 'object') continue
-      if (item.isConfirmed === false) continue
-      const id = typeof item.id === 'string' ? item.id : ''
-      if (!id) continue
+      const rawItems = Array.isArray(call.result?.items) ? call.result?.items ?? [] : []
+      const options: TagsInputOption[] = []
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue
+        if (item.isConfirmed === false) continue
+        const id = typeof item.id === 'string' ? item.id : ''
+        if (!id) continue
 
-      const email = typeof item.email === 'string' && item.email.trim().length ? item.email.trim() : id
-      const name = typeof item.name === 'string' && item.name.trim().length ? item.name.trim() : undefined
+        const email = typeof item.email === 'string' && item.email.trim().length ? item.email.trim() : id
+        const name = typeof item.name === 'string' && item.name.trim().length ? item.name.trim() : undefined
 
-      options.push({
-        value: id,
-        label: email,
-        description: name,
-      })
-    }
+        options.push({
+          value: id,
+          label: email,
+          description: name,
+        })
+      }
 
-    if (options.length) {
-      setRecipientMap((prev) => {
-        const next = { ...prev }
-        for (const option of options) {
-          next[option.value] = option
-        }
-        return next
-      })
-    }
+      if (!isMountedRef.current || recipientRequestSessionRef.current !== requestSession) {
+        return options
+      }
 
-    recipientSuggestionsCacheRef.current = options
-    return options
+      if (options.length) {
+        setRecipientMap((prev) => {
+          const next = { ...prev }
+          for (const option of options) {
+            next[option.value] = option
+          }
+          return next
+        })
+      }
+
+      recipientSuggestionsCacheRef.current = options
+      return options
+    })().finally(() => {
+      if (recipientSuggestionsPromiseRef.current === requestPromise) {
+        recipientSuggestionsPromiseRef.current = null
+      }
+    })
+
+    recipientSuggestionsPromiseRef.current = requestPromise
+    return requestPromise
   }, [])
+
+  React.useEffect(() => {
+    if (!isOpen) return
+    if (variant !== 'compose' && variant !== 'forward') return
+    if (variant === 'compose' && visibility === 'public') return
+    if (recipientIds.length === 0) return
+    if (recipientHydrationAttemptedRef.current) return
+    const hasUnresolvedRecipient = recipientIds.some((id) => !recipientMap[id])
+    if (!hasUnresolvedRecipient) return
+    recipientHydrationAttemptedRef.current = true
+    void loadRecipientSuggestions()
+  }, [isOpen, loadRecipientSuggestions, recipientIds, recipientMap, variant, visibility])
 
   const handleCancel = React.useCallback(() => {
     if (submitting) return

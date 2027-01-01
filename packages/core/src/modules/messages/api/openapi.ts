@@ -129,6 +129,8 @@ export const messageDetailResponseSchema = z.object({
   actionTakenByUserId: z.string().uuid().nullable().optional(),
   recipients: z.array(z.object({
     userId: z.string().uuid(),
+    email: z.string().nullable().optional(),
+    name: z.string().nullable().optional(),
     type: z.enum(['to', 'cc', 'bcc']),
     status: z.string(),
     readAt: z.string().nullable().optional(),
