@@ -612,9 +612,12 @@ export async function executeSingleRule(
           entityType: context.entityType,
           entityId: context.entityId,
           eventType: context.eventType,
+          data: context.data,
+          ruleId: rule.ruleId,
+          ruleName: rule.ruleName,
           user: context.user,
-          tenant: context.tenant,
-          organization: context.organization,
+          tenant: context.tenant ?? (context.tenantId ? { id: context.tenantId } : undefined),
+          organization: context.organization ?? (context.organizationId ? { id: context.organizationId } : undefined),
         }
 
         // Evaluate rule conditions

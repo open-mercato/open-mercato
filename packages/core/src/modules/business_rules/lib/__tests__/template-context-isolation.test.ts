@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, test, expect, jest } from '@jest/globals'
 import type { EntityManager } from '@mikro-orm/core'
+import type { EntityManager as PostgreSqlEntityManager } from '@mikro-orm/postgresql'
 import { BusinessRule } from '../../data/entities'
+import type { RbacService } from '../../../auth/services/rbacService'
 import { createTransactionalEntityManagerDouble } from '../../../../test-utils/transactionalEntityManagerDouble'
 import {
   buildSafeTemplateContext,
@@ -33,6 +35,19 @@ const TEST_TENANT_ID = '00000000-0000-4000-8000-000000000011'
 const TEST_ORG_ID = '00000000-0000-4000-8000-000000000022'
 const TEST_RULE_UUID = '00000000-0000-4000-8000-000000000033'
 
+interface FixtureApiKeyRecord {
+  id: string
+  [key: string]: unknown
+}
+
+interface FixtureEntityClass {
+  name?: string
+}
+
+interface FixtureQuery {
+  id?: string | { $in?: string[] }
+}
+
 function createRuntimeEmStub() {
   return {
     driver: {
@@ -45,8 +60,8 @@ function createRuntimeEmStub() {
     config: {
       clientUrl: FAKE_DB_URL,
     },
-    find: async () => [],
-    findOne: async () => null,
+    find: async (): Promise<unknown[]> => [],
+    findOne: async (): Promise<unknown> => null,
     create: (_entity: unknown, values: Record<string, unknown>) => ({ id: 'log-1', ...values }),
     persist: function persist(this: unknown) {
       return this
@@ -134,8 +149,8 @@ describe('Business Rules Template Context Isolation', () => {
       today: new Date('2026-08-01T00:00:00.000Z'),
       now: new Date('2026-08-01T10:30:00.000Z'),
       // Legacy runtime services attached directly to ActionContext
-      em: emStub as any,
-      rbacService: { em: emStub } as any,
+      em: emStub as unknown as PostgreSqlEntityManager,
+      rbacService: { em: emStub } as unknown as RbacService,
       container: { env: { DATABASE_URL: FAKE_DB_URL } },
       services: { dbUrl: FAKE_DB_URL },
       ruleAuthorId: 'author-secret',
@@ -252,12 +267,13 @@ describe('Business Rules Template Context Isolation', () => {
           }),
         )
 
-        const createdApiKeys: any[] = []
+        const createdApiKeys: FixtureApiKeyRecord[] = []
         const txEm = Object.assign(
           createTransactionalEntityManagerDouble({
-            findOne: jest.fn(async (Entity: any, query: any) => {
+            findOne: jest.fn(async (Entity?: FixtureEntityClass | null, query?: FixtureQuery | null) => {
+              const queryId = typeof query?.id === 'string' ? query.id : undefined
               if (Entity?.name === 'ApiKey') {
-                return createdApiKeys.find((record) => record.id === query.id) ?? {
+                return createdApiKeys.find((record) => record.id === queryId) ?? {
                   id: apiKeyProfileId,
                   name: 'Automation profile',
                   tenantId: TEST_TENANT_ID,
@@ -267,25 +283,28 @@ describe('Business Rules Template Context Isolation', () => {
                   deletedAt: null,
                 }
               }
-              if (Entity?.name === 'Tenant') return { id: query.id }
-              if (Entity?.name === 'User' && query.id === ruleAuthorId) {
+              if (Entity?.name === 'Tenant') return { id: queryId }
+              if (Entity?.name === 'User' && queryId === ruleAuthorId) {
                 return { id: ruleAuthorId, tenantId: TEST_TENANT_ID, isConfirmed: true, anonymizedAt: null }
               }
               return null
             }),
-            create: jest.fn((_Entity: any, data: any) => {
-              const record = { ...data, id: `onetime-${createdApiKeys.length + 1}` }
+            create: jest.fn((_Entity: unknown, data: Record<string, unknown>) => {
+              const record: FixtureApiKeyRecord = { ...data, id: `onetime-${createdApiKeys.length + 1}` }
               createdApiKeys.push(record)
               return record
             }),
-            persist: jest.fn(function persist(this: any) { return this }),
+            persist: jest.fn(function persist(this: unknown) { return this }),
             flush: jest.fn(async () => undefined),
-            find: jest.fn(async (Entity: any, query: any) => {
-              if (Entity?.name === 'ApiKey' && Array.isArray(query?.id?.$in)) {
-                return createdApiKeys.filter((record) => query.id.$in.includes(record.id))
+            find: jest.fn(async (Entity?: FixtureEntityClass | null, query?: FixtureQuery | null) => {
+              const inIds = query?.id && typeof query.id === 'object' && Array.isArray(query.id.$in)
+                ? query.id.$in
+                : null
+              if (Entity?.name === 'ApiKey' && inIds) {
+                return createdApiKeys.filter((record) => inIds.includes(record.id))
               }
-              if (Entity?.name === 'Role' && Array.isArray(query?.id?.$in)) {
-                return query.id.$in.map((id: string) => ({ id, tenantId: TEST_TENANT_ID }))
+              if (Entity?.name === 'Role' && inIds) {
+                return inIds.map((id: string) => ({ id, tenantId: TEST_TENANT_ID }))
               }
               return []
             }),
@@ -297,8 +316,8 @@ describe('Business Rules Template Context Isolation', () => {
           ...legacyPollutedContext,
           tenantId: TEST_TENANT_ID,
           organizationId: TEST_ORG_ID,
-          em: txEm as any,
-          rbacService: { em: txEm } as any,
+          em: txEm as unknown as PostgreSqlEntityManager,
+          rbacService: { em: txEm } as unknown as RbacService,
           ruleAuthorId,
           openMercatoEndpointOptions: [
             {
@@ -418,6 +437,22 @@ describe('Business Rules Template Context Isolation', () => {
           evalCtx,
         ),
       ).toBe(true)
+
+      expect(
+        evaluateExpression(
+          { field: 'marker', operator: '=', value: '{{data.expected}}' },
+          { marker: 'ready', expected: 'ready' },
+          evalCtx,
+        ),
+      ).toBe(true)
+
+      expect(
+        evaluateExpression(
+          { field: 'marker', operator: '=', value: '{{data.expected}}' },
+          { marker: 'ready', expected: 'different' },
+          evalCtx,
+        ),
+      ).toBe(false)
     })
   })
 
@@ -437,6 +472,9 @@ describe('Business Rules Template Context Isolation', () => {
           rules: [
             { field: 'status', operator: '=', value: 'ACTIVE' },
             { field: 'actorEmail', operator: '=', value: '{{user.email}}' },
+            { field: 'marker', operator: '=', value: '{{data.expected}}' },
+            { field: 'tenantRef', operator: '=', value: '{{tenant.id}}' },
+            { field: 'orgRef', operator: '=', value: '{{organization.id}}' },
           ],
         },
         successActions: [
@@ -472,9 +510,18 @@ describe('Business Rules Template Context Isolation', () => {
     test('executeRules, executeRuleById, and executeRuleByRuleId never expose em or rbacService to templates', async () => {
       const rule = createTestRule()
       const emStub = createRuntimeEmStub()
-      emStub.find = async () => [rule] as any
-      emStub.findOne = async () => rule as any
-      const rbacService = { em: emStub } as any
+      emStub.find = async () => [rule]
+      emStub.findOne = async () => rule
+      const rbacService = { em: emStub } as unknown as RbacService
+      const matchingData = {
+        status: 'ACTIVE',
+        orderNumber: 'ORD-99',
+        actorEmail: 'admin@example.com',
+        marker: 'ready',
+        expected: 'ready',
+        tenantRef: TEST_TENANT_ID,
+        orgRef: TEST_ORG_ID,
+      }
 
       const rulesResult = await executeRules(
         emStub as unknown as EntityManager,
@@ -482,7 +529,7 @@ describe('Business Rules Template Context Isolation', () => {
           entityType: 'sales.order',
           entityId: 'ord-99',
           eventType: 'updated',
-          data: { status: 'ACTIVE', orderNumber: 'ORD-99', actorEmail: 'admin@example.com' },
+          data: matchingData,
           user: { id: 'u-1', email: 'admin@example.com', role: 'admin' },
           tenantId: TEST_TENANT_ID,
           organizationId: TEST_ORG_ID,
@@ -512,7 +559,7 @@ describe('Business Rules Template Context Isolation', () => {
         {
           ruleId: TEST_RULE_UUID,
           entityId: 'ord-99',
-          data: { status: 'ACTIVE', orderNumber: 'ORD-99', actorEmail: 'admin@example.com' },
+          data: matchingData,
           user: { id: 'u-1', email: 'admin@example.com', role: 'admin' },
           tenantId: TEST_TENANT_ID,
           organizationId: TEST_ORG_ID,
@@ -523,12 +570,27 @@ describe('Business Rules Template Context Isolation', () => {
       expect(byIdResult.conditionResult).toBe(true)
       expect(JSON.stringify(byIdResult.actionsExecuted)).not.toContain(FAKE_DB_URL)
 
+      const byIdMismatchResult = await executeRuleById(
+        emStub as unknown as EntityManager,
+        {
+          ruleId: TEST_RULE_UUID,
+          entityId: 'ord-99',
+          data: { ...matchingData, expected: 'other' },
+          user: { id: 'u-1', email: 'admin@example.com', role: 'admin' },
+          tenantId: TEST_TENANT_ID,
+          organizationId: TEST_ORG_ID,
+        },
+        { rbacService },
+      )
+      expect(byIdMismatchResult.success).toBe(true)
+      expect(byIdMismatchResult.conditionResult).toBe(false)
+
       const byRuleIdResult = await executeRuleByRuleId(
         emStub as unknown as EntityManager,
         {
           ruleId: 'RULE-E2E-ISO',
           entityId: 'ord-99',
-          data: { status: 'ACTIVE', orderNumber: 'ORD-99', actorEmail: 'admin@example.com' },
+          data: matchingData,
           user: { id: 'u-1', email: 'admin@example.com', role: 'admin' },
           tenantId: TEST_TENANT_ID,
           organizationId: TEST_ORG_ID,

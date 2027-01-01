@@ -82,6 +82,7 @@ test.describe('TC-BR-TEMPLATE-001: Business rules template context isolation', (
     let actionRuleId: string | null = null
     let emProbeRuleId: string | null = null
     let rbacProbeRuleId: string | null = null
+    let dataTemplateRuleId: string | null = null
 
     try {
       // Rule 1: legitimate {{user.email}} condition + actions referencing both allowed and blocked template keys
@@ -166,6 +167,25 @@ test.describe('TC-BR-TEMPLATE-001: Business rules template context isolation', (
       expect(createRbacProbeRes.status(), 'create rbac probe rule').toBe(201)
       rbacProbeRuleId = expectId((await readJsonSafe<{ id?: string }>(createRbacProbeRes))?.id, 'rbac probe rule id')
 
+      // Rule 4: condition referencing {{data.expected}} against input data.marker
+      const createDataTemplateRes = await apiRequest(request, 'POST', RULES_PATH, {
+        token: adminToken,
+        data: buildBusinessRulePayload(`${stamp}_DATA`, {
+          ruleId: `QA_TPL_ISO_DATA_${stamp}`,
+          ruleName: `QA Template Isolation Data Condition ${stamp}`,
+          ruleType: 'GUARD',
+          entityType,
+          eventType: 'beforeSave',
+          conditionExpression: {
+            field: 'marker',
+            operator: '=',
+            value: '{{data.expected}}',
+          },
+        }),
+      })
+      expect(createDataTemplateRes.status(), 'create data template rule').toBe(201)
+      dataTemplateRuleId = expectId((await readJsonSafe<{ id?: string }>(createDataTemplateRes))?.id, 'data template rule id')
+
       // Execute all matching rules via POST /api/business_rules/execute
       const execRes = await apiRequest(request, 'POST', EXECUTE_PATH, {
         token: adminToken,
@@ -177,6 +197,8 @@ test.describe('TC-BR-TEMPLATE-001: Business rules template context isolation', (
             status: 'ACTIVE',
             orderNumber: 'ORD-500',
             actorEmail: adminEmail,
+            marker: 'ready',
+            expected: 'ready',
             probe: null,
           },
         },
@@ -190,6 +212,7 @@ test.describe('TC-BR-TEMPLATE-001: Business rules template context isolation', (
       const actionEntry = execBody?.executedRules?.find((entry) => entry.ruleId === `QA_TPL_ISO_ACT_${stamp}`)
       const emProbeEntry = execBody?.executedRules?.find((entry) => entry.ruleId === `QA_TPL_ISO_EM_${stamp}`)
       const rbacProbeEntry = execBody?.executedRules?.find((entry) => entry.ruleId === `QA_TPL_ISO_RBAC_${stamp}`)
+      const dataTemplateEntry = execBody?.executedRules?.find((entry) => entry.ruleId === `QA_TPL_ISO_DATA_${stamp}`)
 
       // Legitimate {{user.email}} condition matched and all actions succeeded
       expect(actionEntry?.conditionResult).toBe(true)
@@ -200,6 +223,62 @@ test.describe('TC-BR-TEMPLATE-001: Business rules template context isolation', (
       // Blocked runtime template keys resolved to undefined (which equals null under loose rule equality)
       expect(emProbeEntry?.conditionResult).toBe(true)
       expect(rbacProbeEntry?.conditionResult).toBe(true)
+
+      // Allowlisted {{data.expected}} condition matched equal values on batch execute
+      expect(dataTemplateEntry?.conditionResult).toBe(true)
+
+      // Verify unequal {{data.expected}} returns false on batch execute
+      const batchDataMismatchRes = await apiRequest(request, 'POST', EXECUTE_PATH, {
+        token: adminToken,
+        data: {
+          entityType,
+          eventType: 'beforeSave',
+          entityId,
+          data: {
+            status: 'ACTIVE',
+            orderNumber: 'ORD-500',
+            actorEmail: adminEmail,
+            marker: 'ready',
+            expected: 'different',
+            probe: null,
+          },
+        },
+      })
+      expect(batchDataMismatchRes.status()).toBe(200)
+      const batchDataMismatchBody = await readJsonSafe<{ executedRules?: ExecutionRuleEntry[] }>(batchDataMismatchRes)
+      const batchDataMismatchEntry = batchDataMismatchBody?.executedRules?.find(
+        (entry) => entry.ruleId === `QA_TPL_ISO_DATA_${stamp}`,
+      )
+      expect(batchDataMismatchEntry?.conditionResult).toBe(false)
+
+      // Verify equal and unequal {{data.expected}} via direct POST /api/business_rules/execute/[ruleId]
+      const directDataMatchRes = await apiRequest(request, 'POST', `${EXECUTE_PATH}/${encodeURIComponent(dataTemplateRuleId)}`, {
+        token: adminToken,
+        data: {
+          entityType,
+          eventType: 'beforeSave',
+          entityId,
+          data: { marker: 'ready', expected: 'ready' },
+        },
+      })
+      expect(directDataMatchRes.status()).toBe(200)
+      const directDataMatchBody = await readJsonSafe<{ success?: boolean; conditionResult?: boolean }>(directDataMatchRes)
+      expect(directDataMatchBody?.success).toBe(true)
+      expect(directDataMatchBody?.conditionResult).toBe(true)
+
+      const directDataMismatchRes = await apiRequest(request, 'POST', `${EXECUTE_PATH}/${encodeURIComponent(dataTemplateRuleId)}`, {
+        token: adminToken,
+        data: {
+          entityType,
+          eventType: 'beforeSave',
+          entityId,
+          data: { marker: 'ready', expected: 'different' },
+        },
+      })
+      expect(directDataMismatchRes.status()).toBe(200)
+      const directDataMismatchBody = await readJsonSafe<{ success?: boolean; conditionResult?: boolean }>(directDataMismatchRes)
+      expect(directDataMismatchBody?.success).toBe(true)
+      expect(directDataMismatchBody?.conditionResult).toBe(false)
 
       // Verify negative match on legitimate {{user.email}} via POST /api/business_rules/execute/[ruleId]
       const directMismatchRes = await apiRequest(request, 'POST', `${EXECUTE_PATH}/${encodeURIComponent(actionRuleId)}`, {
@@ -248,6 +327,7 @@ test.describe('TC-BR-TEMPLATE-001: Business rules template context isolation', (
       await deleteBusinessRuleIfExists(request, adminToken, actionRuleId)
       await deleteBusinessRuleIfExists(request, adminToken, emProbeRuleId)
       await deleteBusinessRuleIfExists(request, adminToken, rbacProbeRuleId)
+      await deleteBusinessRuleIfExists(request, adminToken, dataTemplateRuleId)
     }
   })
 
