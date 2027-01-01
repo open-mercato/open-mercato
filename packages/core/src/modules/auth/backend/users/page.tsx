@@ -5,7 +5,7 @@ import { extensionPoints } from '@open-mercato/core/modules/auth/extension-point
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { Page, PageBody } from '@open-mercato/ui/backend/Page'
-import { DataTable, type DataTableExportFormat } from '@open-mercato/ui/backend/DataTable'
+import { DataTable, type DataTableExportConfig } from '@open-mercato/ui/backend/DataTable'
 import type { LegacyColumnDef as ColumnDef } from '@tanstack/react-table/legacy'
 import type { SortingState } from '@tanstack/react-table'
 import type { FilterDef, FilterValues } from '@open-mercato/ui/backend/FilterBar'
@@ -299,50 +299,6 @@ export default function UsersListPage() {
     setPage(1)
   }, [])
 
-  const exportParams = React.useMemo(() => {
-    const name = typeof filterValues.name === 'string' ? filterValues.name.trim() : ''
-    return {
-      page,
-      pageSize: 50,
-      search,
-      name: name.length ? name : undefined,
-      organizationId,
-      roleIds: normalizedRoleIds,
-    }
-  }, [filterValues.name, normalizedRoleIds, organizationId, page, search])
-
-  const exportConfig = React.useMemo(() => ({
-    view: {
-      getUrl: (format: DataTableExportFormat) => {
-        const params = new URLSearchParams()
-        params.set('page', String(exportParams.page))
-        params.set('pageSize', String(exportParams.pageSize))
-        if (exportParams.search) params.set('search', exportParams.search)
-        if (exportParams.name) params.set('name', exportParams.name)
-        if (exportParams.organizationId) params.set('organizationId', exportParams.organizationId)
-        for (const roleId of exportParams.roleIds) params.append('roleId', roleId)
-        params.set('format', format)
-        params.set('exportScope', 'view')
-        return `/api/auth/users?${params.toString()}`
-      },
-    },
-    full: {
-      getUrl: (format: DataTableExportFormat) => {
-        const params = new URLSearchParams()
-        params.set('page', String(exportParams.page))
-        params.set('pageSize', String(exportParams.pageSize))
-        if (exportParams.search) params.set('search', exportParams.search)
-        if (exportParams.name) params.set('name', exportParams.name)
-        if (exportParams.organizationId) params.set('organizationId', exportParams.organizationId)
-        for (const roleId of exportParams.roleIds) params.append('roleId', roleId)
-        params.set('format', format)
-        params.set('exportScope', 'full')
-        params.set('all', 'true')
-        return `/api/auth/users?${params.toString()}`
-      },
-    },
-  }), [exportParams])
-
   const params = React.useMemo(() => {
     const p = new URLSearchParams()
     p.set('page', String(page))
@@ -407,6 +363,33 @@ export default function UsersListPage() {
     return base
   }, [showTenantColumn, t])
 
+  const exportConfig = React.useMemo<DataTableExportConfig>(() => ({
+    view: {
+      disabled: hasLoadError || isLoading || !rows.length,
+      getUrl: (format, view) => {
+        if (!view?.rowIds.length) return ''
+        const fields = view.columns.map(({ field }) => field)
+          .filter((field) => columns.some((column) => 'accessorKey' in column && column.accessorKey === field))
+        if (!fields.length) return ''
+        const query = new URLSearchParams(params)
+        query.set('format', format)
+        query.set('exportScope', 'view')
+        query.set('viewIds', view.rowIds.join(','))
+        query.set('viewFields', fields.join(','))
+        return `/api/auth/users?${query}`
+      },
+    },
+    full: {
+      getUrl: (format) => {
+        const query = new URLSearchParams(params)
+        query.set('format', format)
+        query.set('exportScope', 'full')
+        query.set('all', 'true')
+        return `/api/auth/users?${query}`
+      },
+    },
+  }), [columns, hasLoadError, isLoading, params, rows.length])
+
   const handleDelete = React.useCallback(async (row: Row) => {
     const confirmed = await confirm({
       title: t('auth.users.list.confirmDelete', 'Delete user "{email}"?', { email: row.email }),
@@ -434,12 +417,15 @@ export default function UsersListPage() {
     <Page>
       <PageBody>
         <DataTable
-        title={t('auth.users.list.title', 'Users')}
-        titleHeadingLevel={1}
+          title={t('auth.users.list.title', 'Users')}
+          titleHeadingLevel={1}
           actions={(
-            <Button asChild>
-              <Link href="/backend/users/create">{t('common.create', 'Create')}</Link>
-            </Button>
+            <>
+              {totalPages > 1 && <span className="text-xs text-muted-foreground">{t('auth.lists.pageSort')}</span>}
+              <Button asChild>
+                <Link href="/backend/users/create">{t('common.create', 'Create')}</Link>
+              </Button>
+            </>
           )}
           columns={columns}
           data={rowsWithOrgNames}

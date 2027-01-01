@@ -7,10 +7,11 @@ const seedExamples = jest.fn(async () => {
 })
 const flattenSystemEntityIds = jest.fn(() => ['catalog:product'])
 const sendWorkspaceReadyEmail = jest.fn(async () => true)
-const emitEvent = jest.fn(async () => {})
+const emitEvent = jest.fn(async (_event: string, _payload: unknown, _options: { enqueue: { jobId: string } }) => {})
 
 type ClaimState = {
   status: string
+  processingStartedAt?: Date | null
   preparationStartedAt: Date | null
   preparationCompletedAt: Date | null
 }
@@ -45,6 +46,7 @@ const findById = jest.fn(async (id: string) => ({
   organizationId: '33333333-3333-4333-8333-333333333333',
   userId: 'user-1',
   status: claimState.status,
+  processingStartedAt: claimState.processingStartedAt,
   preparationCompletedAt: claimState.preparationCompletedAt,
 }))
 
@@ -82,6 +84,10 @@ jest.mock('@open-mercato/onboarding/modules/onboarding/lib/ready-email', () => (
 
 jest.mock('@open-mercato/onboarding/modules/onboarding/lib/service', () => ({
   OnboardingService: jest.fn().mockImplementation(() => ({
+    startIndexProcessing: async () => {
+      claimState.processingStartedAt = new Date()
+      return true
+    },
     claimPreparation,
     renewPreparation,
     findById,
@@ -104,6 +110,7 @@ describe('runDeferredProvisioning single-flight claim', () => {
     jest.useFakeTimers({ doNotFake: ['setImmediate'] })
     jest.clearAllMocks()
     claimState.status = 'completed'
+    claimState.processingStartedAt = null
     claimState.preparationStartedAt = null
     claimState.preparationCompletedAt = null
     sendWorkspaceReadyEmail.mockResolvedValue(true)
@@ -246,13 +253,36 @@ describe('runDeferredProvisioning single-flight claim', () => {
       expect(emitEvent).toHaveBeenCalledWith(
         'query_index.reindex',
         expect.objectContaining({ entityType }),
-        { persistent: true, deliverInline: false, tenantId: RUN_ARGS.tenantId },
+        { persistent: true, deliverInline: false, tenantId: RUN_ARGS.tenantId, enqueue: { jobId: expect.stringMatching(/^onboarding-[\w-]+$/) } },
       )
     }
     expect(markPreparationCompleted).toHaveBeenCalledTimes(1)
     expect(emitEvent.mock.invocationCallOrder[0]).toBeLessThan(
       markPreparationCompleted.mock.invocationCallOrder[0],
     )
+  })
+
+  it('retries a failed handoff after the claim expires without repeating the example seeds', async () => {
+    flattenSystemEntityIds.mockReturnValueOnce(REINDEX_ENTITIES).mockReturnValueOnce(REINDEX_ENTITIES)
+    emitEvent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('queue down'))
+    await runDeferredProvisioning(RUN_ARGS)
+    expect(emitEvent).toHaveBeenCalledTimes(3)
+    expect(markPreparationCompleted).not.toHaveBeenCalled()
+    expect(sendWorkspaceReadyEmail).not.toHaveBeenCalled()
+
+    const jobIds = () => emitEvent.mock.calls.map((call) => call[2].enqueue.jobId)
+    const firstAttempt = jobIds()
+    expect(new Set(firstAttempt).size).toBe(3)
+    await jest.advanceTimersByTimeAsync(31_000)
+    emitEvent.mockClear()
+    await runDeferredProvisioning(RUN_ARGS)
+    expect(jobIds()).toEqual(firstAttempt)
+    expect(emitEvent).toHaveBeenCalledWith(
+      'query_index.reindex', expect.objectContaining({ entityType: 'sales:order' }), expect.objectContaining({ persistent: true }),
+    )
+    expect(seedExamples).toHaveBeenCalledTimes(1)
+    expect(markPreparationCompleted).toHaveBeenCalledTimes(1)
+    expect(sendWorkspaceReadyEmail).toHaveBeenCalledTimes(1)
   })
 
   it('enqueues the rebuild and marks ready even when the ready email fails', async () => {

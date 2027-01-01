@@ -22,6 +22,8 @@ import { z } from 'zod'
 import type { OpenApiRouteDoc, OpenApiMethodDoc } from '@open-mercato/shared/lib/openapi'
 import { createRequestContainer } from '@open-mercato/shared/lib/di/container'
 import type { DistributionService } from '../../../../../services/distribution-service'
+import { publicDistributionSlugSchema } from '../../../../../data/validators'
+import { mapDistributionError } from '../../../../runtime-helpers'
 import { buildPublicRateLimitKey, enforcePublicRateLimit } from '../../../rate-limit'
 
 export const metadata = {
@@ -33,7 +35,7 @@ export async function GET(
   context: { params: { slug: string } | Promise<{ slug: string }> },
 ) {
   const params = await Promise.resolve(context.params)
-  const slug = String(params.slug)
+  const slug = typeof params.slug === 'string' ? params.slug : ''
 
   const limited = await enforcePublicRateLimit(
     req,
@@ -41,14 +43,26 @@ export async function GET(
   )
   if (limited) return limited
 
-  const container = await createRequestContainer()
-  const service = container.resolve('formsDistributionService') as DistributionService
+  const parsedSlug = publicDistributionSlugSchema.safeParse(slug)
+  if (!parsedSlug.success) {
+    return NextResponse.json(
+      { frame_ancestors: "frame-ancestors 'none'", embeddable: false },
+      { headers: { 'cache-control': 'public, max-age=60' } },
+    )
+  }
 
-  const { frameAncestors, embeddable } = await service.getEmbedPolicyBySlug(slug)
-  return NextResponse.json(
-    { frame_ancestors: frameAncestors, embeddable },
-    { headers: { 'cache-control': 'public, max-age=60' } },
-  )
+  try {
+    const container = await createRequestContainer()
+    const service = container.resolve('formsDistributionService') as DistributionService
+
+    const { frameAncestors, embeddable } = await service.getEmbedPolicyBySlug(parsedSlug.data)
+    return NextResponse.json(
+      { frame_ancestors: frameAncestors, embeddable },
+      { headers: { 'cache-control': 'public, max-age=60' } },
+    )
+  } catch (error) {
+    return mapDistributionError(error)
+  }
 }
 
 const responseSchema = z.object({

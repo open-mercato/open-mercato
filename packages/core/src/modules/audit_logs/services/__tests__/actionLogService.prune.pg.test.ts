@@ -10,10 +10,19 @@ import { createKmsService, resetKmsServiceForTests } from '@open-mercato/shared/
 import { registerTenantEncryptionSubscriber } from '@open-mercato/shared/lib/encryption/subscriber'
 import { TenantDataEncryptionService } from '@open-mercato/shared/lib/encryption/tenantDataEncryptionService'
 import { EncryptionMap } from '@open-mercato/core/modules/entities/data/entities'
+import { ModuleConfig } from '@open-mercato/core/modules/configs/data/entities'
+import { createModuleConfigService } from '@open-mercato/core/modules/configs/lib/module-config-service'
 import { Organization, Tenant } from '@open-mercato/core/modules/directory/data/entities'
+import { retentionTenantSettingsLockKey } from '@open-mercato/shared/lib/retention/prune'
 import { ActionLog, type ActionLogExecutionState } from '../../data/entities'
 import { defaultEncryptionMaps } from '../../encryption'
 import { createAuditLogsPrivacyHandler } from '../../lib/privacy'
+import {
+  ACTION_LOGS_RETENTION_ENV_VAR,
+  ACTION_LOGS_TENANT_CONFIG_NAME,
+  AUDIT_LOGS_MODULE_ID,
+  pruneAuditLogsOperationalData,
+} from '../../lib/retention'
 import { ActionLogService } from '../actionLogService'
 
 const PG_URL = process.env.OM_AUDIT_PRUNE_PG_URL
@@ -40,7 +49,7 @@ describeWithPostgres('ActionLogService.pruneExpiredActionLogs on PostgreSQL', ()
       ormConfig = {
         clientUrl: PG_URL,
         metadataProvider: ReflectMetadataProvider,
-        entities: [ActionLog, EncryptionMap, Tenant, Organization],
+        entities: [ActionLog, EncryptionMap, ModuleConfig, Tenant, Organization],
       }
     } else {
       const { GenericContainer, Wait } = await import('testcontainers')
@@ -60,7 +69,7 @@ describeWithPostgres('ActionLogService.pruneExpiredActionLogs on PostgreSQL', ()
         user: 'audit_prune_test',
         password: 'audit_prune_test',
         metadataProvider: ReflectMetadataProvider,
-        entities: [ActionLog, EncryptionMap, Tenant, Organization],
+        entities: [ActionLog, EncryptionMap, ModuleConfig, Tenant, Organization],
       }
     }
 
@@ -697,5 +706,155 @@ describeWithPostgres('ActionLogService.pruneExpiredActionLogs on PostgreSQL', ()
     expect(remaining.has(plainOrdinary)).toBe(true)
     expect(remaining.has(encryptedDsr)).toBe(true)
     expect(remaining.has(encryptedOrdinary)).toBe(true)
+  })
+
+  it('preserves remaining tenant rows when opt-out (0) is saved after the first batch on PostgreSQL', async () => {
+    configureEncryptionEnv(false)
+    const { tenantId, orgAId } = await seedTenantWithOrgs({ withEncryptionMap: false })
+
+    const seededIds: string[] = []
+    for (let index = 0; index < 4; index += 1) {
+      seededIds.push(
+        await insertRawLog({
+          tenantId,
+          organizationId: orgAId,
+          commandId: 'customers.people.update',
+          resourceKind: 'customers.person',
+          daysAgo: 200 + index,
+        }),
+      )
+    }
+
+    const configService = createModuleConfigService({
+      resolve: (name: string) => (name === 'em' ? orm.em.fork() : null),
+    } as never)
+    const container = {
+      resolve: (name: string) => (name === 'moduleConfigService' ? configService : undefined),
+    }
+
+    const baseEm = orm.em.fork()
+    const originalTransactional = baseEm.transactional.bind(baseEm)
+    let optOutSaved = false
+    baseEm.transactional = (async <T>(cb: (txEm: typeof baseEm) => Promise<T>): Promise<T> => {
+      const result = await originalTransactional(cb)
+      if (!optOutSaved) {
+        const remainingNow = await listRemainingIds(tenantId)
+        if (remainingNow.size === 2) {
+          optOutSaved = true
+          await configService.updateTenantRecordsAtomic!({
+            tenantId,
+            keys: [{ moduleId: AUDIT_LOGS_MODULE_ID, name: ACTION_LOGS_TENANT_CONFIG_NAME }],
+            mutations: [
+              {
+                moduleId: AUDIT_LOGS_MODULE_ID,
+                name: ACTION_LOGS_TENANT_CONFIG_NAME,
+                value: 0,
+                mode: 'upsert',
+              },
+            ],
+            lockKey: retentionTenantSettingsLockKey(tenantId),
+          })
+        }
+      }
+      return result
+    }) as typeof baseEm.transactional
+
+    const result = await pruneAuditLogsOperationalData({
+      em: baseEm,
+      container,
+      batchSize: 2,
+      env: { [ACTION_LOGS_RETENTION_ENV_VAR]: '30' },
+      logReport: false,
+    })
+
+    expect(optOutSaved).toBe(true)
+    expect(result.skippedTenants).toBe(1)
+    const remaining = await listRemainingIds(tenantId)
+    expect(remaining.size).toBe(2)
+    for (const id of remaining) {
+      expect(seededIds).toContain(id)
+    }
+  })
+
+  it('bounds tenantless page scans across multiple unreadable pages and resumes from cursor to prune an eligible row on PostgreSQL', async () => {
+    configureEncryptionEnv(false)
+    const dek = generateDek()
+    const encryptedCmd = encryptWithAesGcm('system.maintenance.run', dek).value!
+    const baseMs = Date.now() - 400 * 24 * 60 * 60 * 1000
+    const db = orm.em.fork().getKysely<any>()
+
+    const unreadableIds: string[] = []
+    for (let index = 0; index < 210; index += 1) {
+      const id = randomUUID()
+      const createdAt = new Date(baseMs + index * 1_000)
+      await db
+        .insertInto('action_logs')
+        .values({
+          id,
+          tenant_id: null,
+          organization_id: null,
+          command_id: encryptedCmd,
+          action_label: 'Encrypted tenantless fixture',
+          execution_state: 'done',
+          created_at: createdAt,
+          updated_at: createdAt,
+        })
+        .execute()
+      unreadableIds.push(id)
+    }
+
+    const eligibleId = randomUUID()
+    const eligibleCreatedAt = new Date(baseMs + 300_000)
+    await db
+      .insertInto('action_logs')
+      .values({
+        id: eligibleId,
+        tenant_id: null,
+        organization_id: null,
+        command_id: 'system.maintenance.run',
+        action_label: 'Eligible tenantless fixture',
+        execution_state: 'done',
+        created_at: eligibleCreatedAt,
+        updated_at: eligibleCreatedAt,
+      })
+      .execute()
+
+    const service = new ActionLogService(orm.em.fork())
+    const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+
+    const pass1 = await service.pruneExpiredTenantlessActionLogs(cutoff, {
+      dryRun: false,
+      limit: 10,
+      maxScanPages: 1,
+    })
+    expect(pass1.deleted).toBe(0)
+    expect(pass1.done).toBe(false)
+    expect(pass1.nextCursor).toBeTruthy()
+
+    const pass2 = await service.pruneExpiredTenantlessActionLogs(cutoff, {
+      dryRun: false,
+      limit: 10,
+      maxScanPages: 1,
+      cursor: pass1.nextCursor,
+    })
+    expect(pass2.deleted).toBe(0)
+    expect(pass2.done).toBe(false)
+    expect(pass2.nextCursor).toBeTruthy()
+
+    const pass3 = await service.pruneExpiredTenantlessActionLogs(cutoff, {
+      dryRun: false,
+      limit: 10,
+      maxScanPages: 1,
+      cursor: pass2.nextCursor,
+    })
+    expect(pass3).toEqual({ deleted: 1, anonymized: 0, done: true })
+
+    const survivingRows: Array<{ id: string }> = await orm.em.fork().execute(
+      `select id from action_logs where id in (${[...unreadableIds, eligibleId].map(() => '?').join(', ')})`,
+      [...unreadableIds, eligibleId],
+    )
+    const survivingSet = new Set(survivingRows.map((row) => row.id))
+    expect(survivingSet.has(eligibleId)).toBe(false)
+    expect(survivingSet.size).toBe(unreadableIds.length)
   })
 })

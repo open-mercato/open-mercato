@@ -1,4 +1,6 @@
 import type { StatusBadgeVariant } from '@open-mercato/ui/primitives/status-badge'
+import { moneySnapshotSchema, type MoneySnapshot } from '@open-mercato/shared/lib/money'
+import { formatCurrency } from '@open-mercato/ui/utils/format'
 
 /**
  * View models and status mappings for the evaluation-run cockpit pages
@@ -29,6 +31,7 @@ export type EvalRunRow = {
   caseCount: number
   errorCount: number
   passScore: number | null
+  minPassScore: number | null
   scoreVariance: number | null
   repeatCount: number
   judgeMayGate: boolean
@@ -53,6 +56,10 @@ export type EvalRunDetailView = EvalRunRow & {
 export type EvalCaseRunRow = {
   id: string
   evalCaseId: string
+  evalCaseName: string | null
+  /** Case key of an eval-set file run; null for database cases. */
+  evalCaseKey: string | null
+  evalCaseDeleted: boolean
   agentRunId: string | null
   trialIndex: number
   status: EvalCaseRunStatusState
@@ -86,6 +93,19 @@ export type EvalMismatchRow = {
   path: string
   expected: unknown
   actual: unknown
+}
+
+export type JudgeEvidenceTelemetry = {
+  model: string | null
+  provider: string | null
+  samples: number | null
+  inputTokens: number | null
+  outputTokens: number | null
+  reasoningTokens: number | null
+  cachedInputTokens: number | null
+  durationMs: number | null
+  cost: MoneySnapshot | null
+  pricingSource: string | null
 }
 
 export type EvalAssertionResultRow = {
@@ -145,6 +165,7 @@ export function mapEvalRunRow(item: Record<string, unknown>): EvalRunRow | null 
     caseCount: readNumber(item, 'case_count') ?? 0,
     errorCount: readNumber(item, 'error_count') ?? 0,
     passScore: readNumber(item, 'pass_score'),
+    minPassScore: readNumber(item, 'min_pass_score') ?? readNumber(item, 'minPassScore'),
     scoreVariance: readNumber(item, 'score_variance'),
     repeatCount: readNumber(item, 'repeat_count') ?? 1,
     judgeMayGate: readBoolean(item, 'judge_may_gate'),
@@ -182,6 +203,9 @@ export function mapEvalCaseRun(item: Record<string, unknown>): EvalCaseRunRow | 
   return {
     id,
     evalCaseId: readString(item, 'eval_case_id') ?? '',
+    evalCaseName: readString(item, 'eval_case_name'),
+    evalCaseKey: readString(item, 'eval_case_key'),
+    evalCaseDeleted: readBoolean(item, 'eval_case_deleted'),
     agentRunId: readString(item, 'agent_run_id'),
     trialIndex: readNumber(item, 'trial_index') ?? 0,
     status: readUnion(item, 'status', CASE_RUN_STATUSES, 'pending'),
@@ -257,8 +281,48 @@ export function readEvidenceMismatches(evidence: unknown): {
   }
 }
 
-/** Evidence keys already rendered by the mismatch table — not repeated as raw JSON. */
-const RENDERED_EVIDENCE_KEYS = new Set(['mismatches', 'diff', 'diffOmitted'])
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+/** Reads compact LLM judge usage and cost telemetry attached to assertion evidence. */
+export function readJudgeTelemetry(evidence: unknown): JudgeEvidenceTelemetry | null {
+  const record = asRecord(evidence)
+  if (!record) return null
+  const usage = asRecord(record.usage)
+  const cost = asRecord(record.cost)
+  const parsedCost = moneySnapshotSchema.safeParse(cost)
+  if (!usage && !parsedCost.success) return null
+  const telemetry: JudgeEvidenceTelemetry = {
+    model: usage ? readString(usage, 'model') : null,
+    provider: usage ? readString(usage, 'provider') : null,
+    samples: usage ? readNumber(usage, 'samples') : null,
+    inputTokens: usage ? readNumber(usage, 'inputTokens') : null,
+    outputTokens: usage ? readNumber(usage, 'outputTokens') : null,
+    reasoningTokens: usage ? readNumber(usage, 'reasoningTokens') : null,
+    cachedInputTokens: usage ? readNumber(usage, 'cachedInputTokens') : null,
+    durationMs: usage ? readNumber(usage, 'durationMs') : null,
+    cost: parsedCost.success ? parsedCost.data : null,
+    pricingSource: cost ? readString(cost, 'pricingSource') : null,
+  }
+  const hasAny =
+    telemetry.model !== null ||
+    telemetry.inputTokens !== null ||
+    telemetry.outputTokens !== null ||
+    telemetry.durationMs !== null ||
+    telemetry.cost !== null
+  return hasAny ? telemetry : null
+}
+
+export function formatJudgeCost(cost: MoneySnapshot | null, locale?: string): string | null {
+  if (!cost) return null
+  return formatCurrency(cost.amount, cost.currencyCode, locale, cost.currencyDecimalPlaces, { showAllDigits: true })
+}
+
+/** Evidence keys already rendered by dedicated UI blocks — not repeated as raw JSON. */
+const RENDERED_EVIDENCE_KEYS = new Set(['mismatches', 'diff', 'diffOmitted', 'usage', 'cost'])
 
 /** The evidence left over once the mismatch table has consumed its own keys. */
 export function residualEvidence(evidence: unknown): unknown {

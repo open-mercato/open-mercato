@@ -20,6 +20,7 @@ import { hasFeature } from '@open-mercato/shared/security/features'
 import { useOrganizationScopeVersion } from '@open-mercato/shared/lib/frontend/useOrganizationScope'
 import { useLocale, useT } from '@open-mercato/shared/lib/i18n/context'
 import { resolveDateLocaleSettings } from '@open-mercato/shared/lib/date-locale/resolve'
+import { OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION } from '@open-mercato/shared/lib/crud/optimistic-lock-headers'
 import { DATE_LOCALE_AUTO } from '@open-mercato/shared/lib/date-locale/presets'
 import type {
   DateLocaleEnvDefaults,
@@ -85,6 +86,7 @@ export default function DateLocaleSettingsPage() {
 
   const load = React.useCallback(async () => {
     const requestId = ++loadRequestRef.current
+    setData(null)
     setHasLoadError(false)
     try {
       const payload = await readApiResultOrThrow<DateLocaleResponse>(`/api/${API_PATH}`, undefined, {
@@ -94,7 +96,6 @@ export default function DateLocaleSettingsPage() {
       setData(payload)
     } catch {
       if (loadRequestRef.current !== requestId) return
-      setData(null)
       setHasLoadError(true)
     }
   }, [t])
@@ -291,18 +292,22 @@ export default function DateLocaleSettingsPage() {
 
   const handleSubmit = React.useCallback(async (values: DateLocaleFormValues) => {
     if (!canManage) return
+    const requestId = loadRequestRef.current
     try {
-      await updateCrud(API_PATH, buildDateLocalePayload(values), {
+      const saved = await updateCrud<DateLocaleResponse>(API_PATH, buildDateLocalePayload(values), {
         errorMessage: t('configs.dateLocale.errors.save', 'Failed to save date and time settings.'),
       })
+      if (loadRequestRef.current !== requestId) return
+      if (saved?.result?.updatedAt) setData(saved.result)
+      else await load()
     } catch (error) {
+      if (loadRequestRef.current !== requestId) return
       const failure = error as CrudFormError
       const fieldErrors = remapDateLocaleFieldErrors(failure.fieldErrors)
       if (!fieldErrors) throw error
       throw createCrudFormError(failure.message, fieldErrors, { status: failure.status, details: failure.details })
     }
     flash(t('configs.dateLocale.flash.saved', 'Date and time settings saved.'), 'success')
-    await load()
     router.refresh()
   }, [canManage, load, router, t])
 
@@ -336,7 +341,7 @@ export default function DateLocaleSettingsPage() {
               fields={fields}
               groups={groups}
               initialValues={initialValues}
-              optimisticLockUpdatedAt={data.updatedAt}
+              optimisticLockUpdatedAt={data.updatedAt ?? OPTIMISTIC_LOCK_NOT_YET_SAVED_VERSION}
               submitLabel={t('configs.dateLocale.save', 'Save settings')}
               onSubmit={handleSubmit}
               embedded={!canManage}

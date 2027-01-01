@@ -1,7 +1,9 @@
 "use client"
 
 import * as React from 'react'
-import { Bot, ChevronRight, Copy, GanttChart, ListTree, Settings2, Sparkles, Wrench } from 'lucide-react'
+import Link from 'next/link'
+import { ArrowUpRight, Bot, ChevronRight, Copy, GanttChart, GitBranch, ListTree, Settings2, Sparkles, Wrench } from 'lucide-react'
+import { Button } from '@open-mercato/ui/primitives/button'
 import { IconButton } from '@open-mercato/ui/primitives/icon-button'
 import { SearchInput } from '@open-mercato/ui/primitives/search-input'
 import { SegmentedControl, SegmentedControlItem } from '@open-mercato/ui/primitives/segmented-control'
@@ -16,10 +18,12 @@ import {
   formatCost,
   formatDurationMs,
   formatNumber,
+  type RunHierarchySummaryView,
   type RunView,
   type SpanView,
   type ToolCallView,
 } from '../types'
+import { agentLabelFor } from '../useAgentLabels'
 import { runStatusLabelKey, runStatusVariant } from '../cockpitStatus'
 import { buildSpanTimeline } from '../../lib/trace/spanTimeline'
 import { buildSpanTree, flattenSpanTree, splitSpanName } from '../../lib/trace/spanTree'
@@ -33,12 +37,14 @@ type ExplorerView = 'tree' | 'timeline'
 type DetailTab = 'details' | 'input' | 'output'
 
 const RUN_NODE_ID = '__run__'
+const CHILD_RUN_PREFIX = 'child-run:'
 const INDENT_PX = 18
 
 type KindStyle = { icon: React.ComponentType<{ className?: string }>; chip: string; bar: string }
 
 const KIND_STYLE: Record<string, KindStyle> = {
   run: { icon: Bot, chip: 'bg-foreground text-background', bar: 'bg-foreground' },
+  subagent: { icon: GitBranch, chip: 'bg-brand-violet/15 text-brand-violet', bar: 'bg-brand-violet' },
   llm: { icon: Sparkles, chip: 'bg-brand-violet/10 text-brand-violet', bar: 'bg-brand-violet' },
   tool: { icon: Wrench, chip: 'bg-accent-indigo/10 text-accent-indigo', bar: 'bg-accent-indigo' },
   system: { icon: Settings2, chip: 'bg-muted text-muted-foreground', bar: 'bg-muted-foreground' },
@@ -94,6 +100,9 @@ export type TraceExplorerProps = {
   spans: readonly SpanView[]
   toolCalls: readonly ToolCallView[]
   canViewContent: boolean | null
+  parentRun?: RunHierarchySummaryView | null
+  childRuns?: readonly RunHierarchySummaryView[]
+  agentLabels?: Map<string, string>
 }
 
 /**
@@ -194,10 +203,14 @@ function RunDetails({
   run,
   agentLabel,
   reasoningTokens,
+  parentRun,
+  agentLabels,
 }: {
   run: RunView
   agentLabel: string
   reasoningTokens: number | null
+  parentRun?: RunHierarchySummaryView | null
+  agentLabels?: Map<string, string>
 }) {
   const t = useT()
   const locale = useLocale()
@@ -217,6 +230,10 @@ function RunDetails({
           })
         : formattedReasoning
     : null
+  const parentRunId = parentRun?.id ?? run.parentRunId ?? null
+  const parentRunDisplay = parentRun
+    ? `${agentLabels ? agentLabelFor(agentLabels, parentRun.agentId) : parentRun.agentId} (${parentRun.id.slice(0, 8)})`
+    : parentRunId
   return (
     <>
       <DetailSection title={t('agent_orchestrator.traces.explorer.section.agent', 'Agent')}>
@@ -259,8 +276,75 @@ function RunDetails({
         <DetailList
           items={[
             { label: t('agent_orchestrator.traces.explorer.runId', 'Run'), value: run.id, copy: run.id, mono: true },
+            {
+              label: t('agent_orchestrator.traces.explorer.parentRun', 'Parent run'),
+              value: parentRunId ? (
+                <Link
+                  href={`/backend/traces/${encodeURIComponent(parentRunId)}`}
+                  className="text-brand-violet underline-offset-4 hover:underline"
+                  data-testid="trace-explorer-parent-link"
+                >
+                  {parentRunDisplay}
+                </Link>
+              ) : null,
+              copy: parentRunId,
+              mono: !parentRun,
+            },
             { label: t('agent_orchestrator.traces.explorer.externalRunId', 'Runtime run'), value: run.externalRunId, copy: run.externalRunId, mono: true },
             { label: t('agent_orchestrator.traces.explorer.workflowRun', 'Workflow run'), value: run.workflowInstanceId, copy: run.workflowInstanceId, mono: true },
+          ]}
+        />
+      </DetailSection>
+    </>
+  )
+}
+
+function ChildRunDetails({
+  childRun,
+  agentLabel,
+}: {
+  childRun: RunHierarchySummaryView
+  agentLabel: string
+}) {
+  const t = useT()
+  const locale = useLocale()
+  const dateLocaleSettings = useDateLocaleSettings()
+  return (
+    <>
+      <DetailSection title={t('agent_orchestrator.traces.explorer.section.subAgent', 'Sub-agent run')}>
+        <DetailList
+          items={[
+            { label: t('agent_orchestrator.traces.explorer.agent', 'Agent'), value: agentLabel },
+            {
+              label: t('agent_orchestrator.traces.explorer.status', 'Status'),
+              value: <StatusBadge variant={runStatusVariant(childRun.status)}>{t(runStatusLabelKey(childRun.status))}</StatusBadge>,
+            },
+            { label: t('agent_orchestrator.traces.explorer.cost', 'Cost (est.)'), value: formatCost(childRun.costMicros, childRun.costMinor, childRun.currency, locale) },
+          ]}
+        />
+        <div className="pt-1">
+          <Button asChild variant="outline" size="sm">
+            <Link href={`/backend/traces/${encodeURIComponent(childRun.id)}`} data-testid="trace-explorer-open-child-link">
+              {t('agent_orchestrator.traces.hierarchy.openTrace', 'Open trace')}
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          </Button>
+        </div>
+      </DetailSection>
+      <DetailSection title={t('agent_orchestrator.traces.explorer.section.timing', 'Timing')}>
+        <DetailList
+          items={[
+            { label: t('agent_orchestrator.traces.explorer.started', 'Started'), value: formatPreciseTime(childRun.startedAt, locale, dateLocaleSettings) },
+            { label: t('agent_orchestrator.traces.explorer.ended', 'Ended'), value: formatPreciseTime(childRun.completedAt, locale, dateLocaleSettings) },
+            { label: t('agent_orchestrator.traces.explorer.duration', 'Duration'), value: formatDurationMs(childRun.durationMs) },
+          ]}
+        />
+      </DetailSection>
+      <DetailSection title={t('agent_orchestrator.traces.explorer.section.identifiers', 'Identifiers')}>
+        <DetailList
+          items={[
+            { label: t('agent_orchestrator.traces.explorer.runId', 'Run'), value: childRun.id, copy: childRun.id, mono: true },
+            { label: t('agent_orchestrator.traces.explorer.externalRunId', 'Runtime run'), value: childRun.externalRunId, copy: childRun.externalRunId, mono: true },
           ]}
         />
       </DetailSection>
@@ -461,6 +545,14 @@ function SpanName({ name, kind, agentLabel }: { name: string; kind: string; agen
       </span>
     )
   }
+  if (kind === 'subagent') {
+    return (
+      <span className="truncate">
+        <span className="text-muted-foreground">{t('agent_orchestrator.traces.explorer.subAgentNode', 'sub-agent')} › </span>
+        {name}
+      </span>
+    )
+  }
   const { group, label } = splitSpanName(name)
   return (
     <span className="truncate">
@@ -470,7 +562,16 @@ function SpanName({ name, kind, agentLabel }: { name: string; kind: string; agen
   )
 }
 
-export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewContent }: TraceExplorerProps) {
+export function TraceExplorer({
+  run,
+  agentLabel,
+  spans,
+  toolCalls,
+  canViewContent,
+  parentRun,
+  childRuns,
+  agentLabels,
+}: TraceExplorerProps) {
   const t = useT()
   const [view, setView] = React.useState<ExplorerView>('tree')
   const [query, setQuery] = React.useState('')
@@ -493,8 +594,57 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
   const timeline = React.useMemo(() => buildSpanTimeline(allSpans, run.latencyMs), [allSpans, run.latencyMs])
   const barById = React.useMemo(() => new Map((timeline?.bars ?? []).map((bar) => [bar.id, bar])), [timeline])
 
+  const normalizedChildRuns = React.useMemo(() => childRuns ?? [], [childRuns])
+  const childRunByNodeId = React.useMemo(
+    () => new Map(normalizedChildRuns.map((child) => [`${CHILD_RUN_PREFIX}${child.id}`, child])),
+    [normalizedChildRuns],
+  )
+  const childRunBars = React.useMemo(() => {
+    const map = new Map<string, { offsetRatio: number; widthRatio: number }>()
+    if (!timeline || normalizedChildRuns.length === 0) return map
+    for (const child of normalizedChildRuns) {
+      const startedMs = child.startedAt ? Date.parse(child.startedAt) : Number.NaN
+      if (!Number.isFinite(startedMs)) continue
+      const durationMs =
+        child.durationMs != null && child.durationMs >= 0
+          ? child.durationMs
+          : child.completedAt && Number.isFinite(Date.parse(child.completedAt))
+            ? Math.max(0, Date.parse(child.completedAt) - startedMs)
+            : 0
+      const offsetRatio = timeline.ratioAtTime(startedMs)
+      const endRatio = timeline.ratioAtTime(startedMs + durationMs)
+      const widthRatio = Math.max(0, Math.min(1 - offsetRatio, endRatio - offsetRatio))
+      map.set(`${CHILD_RUN_PREFIX}${child.id}`, { offsetRatio, widthRatio })
+    }
+    return map
+  }, [timeline, normalizedChildRuns])
+
   const searching = query.trim().length > 0
   const spanRows = React.useMemo(() => flattenSpanTree(tree, { collapsed, query }), [tree, collapsed, query])
+  const matchingChildRows = React.useMemo<ExplorerRow[]>(() => {
+    const q = query.trim().toLowerCase()
+    return normalizedChildRuns
+      .filter((child) => {
+        if (!q) return true
+        const resolvedLabel = agentLabels ? agentLabelFor(agentLabels, child.agentId) : child.agentId
+        return (
+          resolvedLabel.toLowerCase().includes(q) ||
+          child.agentId.toLowerCase().includes(q) ||
+          child.id.toLowerCase().includes(q) ||
+          (child.stepId?.toLowerCase().includes(q) ?? false)
+        )
+      })
+      .map((child) => ({
+        id: `${CHILD_RUN_PREFIX}${child.id}`,
+        kind: 'subagent',
+        name: agentLabels ? agentLabelFor(agentLabels, child.agentId) : child.agentId,
+        durationMs: child.durationMs,
+        status: child.status,
+        depth: 1,
+        hasChildren: false,
+        expanded: false,
+      }))
+  }, [normalizedChildRuns, query, agentLabels])
   const rootExpanded = searching || !collapsed.has(RUN_NODE_ID)
   const rows = React.useMemo<ExplorerRow[]>(() => {
     const root: ExplorerRow = {
@@ -504,7 +654,7 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
       durationMs: run.latencyMs,
       status: run.status,
       depth: 0,
-      hasChildren: allSpans.length > 0,
+      hasChildren: allSpans.length > 0 || normalizedChildRuns.length > 0,
       expanded: rootExpanded,
     }
     if (!rootExpanded) return [root]
@@ -520,8 +670,9 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
         hasChildren: row.hasChildren,
         expanded: row.expanded,
       })),
+      ...matchingChildRows,
     ]
-  }, [allSpans.length, rootExpanded, run.agentId, run.latencyMs, run.status, spanRows])
+  }, [allSpans.length, normalizedChildRuns.length, matchingChildRows, rootExpanded, run.agentId, run.latencyMs, run.status, spanRows])
 
   const toggle = React.useCallback((id: string, expand?: boolean) => {
     setCollapsed((previous) => {
@@ -560,10 +711,14 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
     }
   }
 
-  const selectedSpan = selectedId === RUN_NODE_ID ? null : spanById.get(selectedId) ?? null
+  const selectedChildRun = selectedId.startsWith(CHILD_RUN_PREFIX) ? childRunByNodeId.get(selectedId) ?? null : null
+  const selectedSpan = selectedId === RUN_NODE_ID || selectedChildRun ? null : spanById.get(selectedId) ?? null
   const selectedLlmRow = selectedSpan ? llmRows.get(selectedSpan.id) ?? null : null
   const selectedToolCall = selectedSpan && selectedSpan.kind === 'tool' ? toolCallFor(selectedSpan, toolCalls) : null
-  const selectedKind = selectedSpan?.kind ?? 'run'
+  const selectedKind = selectedChildRun ? 'subagent' : selectedSpan?.kind ?? 'run'
+  const selectedChildLabel = selectedChildRun
+    ? (agentLabels ? agentLabelFor(agentLabels, selectedChildRun.agentId) : selectedChildRun.agentId)
+    : null
   const SelectedIcon = kindStyle(selectedKind).icon
   const axisTicks = timeline
     ? [0, 0.25, 0.5, 0.75, 1].map((fraction) => formatDurationMs(timeline.timeAtRatio(fraction) - timeline.startMs) ?? '')
@@ -616,7 +771,9 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
               const style = kindStyle(row.kind)
               const Icon = style.icon
               const selected = row.id === selectedId
-              const bar = row.id === RUN_NODE_ID ? { offsetRatio: 0, widthRatio: 1 } : barById.get(row.id)
+              const bar = row.id === RUN_NODE_ID
+                ? { offsetRatio: 0, widthRatio: 1 }
+                : barById.get(row.id) ?? childRunBars.get(row.id)
               const leftPct = bar ? bar.offsetRatio * 100 : 0
               const widthPct = bar ? Math.max(0.75, Math.min(100 - leftPct, bar.widthRatio * 100)) : 0
               return (
@@ -706,7 +863,7 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
                 {t('agent_orchestrator.traces.explorer.noMatches', 'No span matches “{query}”.', { query: query.trim() })}
               </p>
             ) : null}
-            {!searching && allSpans.length === 0 ? (
+            {!searching && allSpans.length === 0 && normalizedChildRuns.length === 0 ? (
               <p className="px-2 py-3 text-sm text-muted-foreground">{t('agent_orchestrator.traces.detail.noSpans')}</p>
             ) : null}
           </div>
@@ -720,6 +877,12 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
               <span className={`size-2 rounded-sm ${KIND_STYLE.tool.bar}`} />
               {t('agent_orchestrator.traces.detail.legend.tool')}
             </span>
+            {normalizedChildRuns.length > 0 ? (
+              <span className="flex items-center gap-1.5">
+                <span className={`size-2 rounded-sm ${KIND_STYLE.subagent.bar}`} />
+                {t('agent_orchestrator.traces.explorer.legend.subAgent', 'Sub-agent run')}
+              </span>
+            ) : null}
             {view === 'timeline' && timeline && timeline.compressedMs > 0 ? (
               <span className="ml-auto">
                 {t('agent_orchestrator.traces.detail.timelineCompressed', undefined, {
@@ -736,24 +899,40 @@ export function TraceExplorer({ run, agentLabel, spans, toolCalls, canViewConten
               <SelectedIcon className="size-3.5" />
             </span>
             <span className="min-w-0 flex-1 truncate text-sm font-semibold text-foreground">
-              <SpanName name={selectedSpan?.name ?? run.agentId} kind={selectedKind === 'run' ? 'run' : selectedKind} agentLabel={agentLabel} />
+              <SpanName
+                name={selectedChildLabel ?? selectedSpan?.name ?? run.agentId}
+                kind={selectedKind}
+                agentLabel={agentLabel}
+              />
             </span>
             <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-              {formatDurationMs(selectedSpan ? selectedSpan.durationMs : run.latencyMs) ?? ''}
+              {formatDurationMs(selectedChildRun ? selectedChildRun.durationMs : selectedSpan ? selectedSpan.durationMs : run.latencyMs) ?? ''}
             </span>
           </div>
-          <Tabs value={tab} onValueChange={(value) => setTab(value === 'input' || value === 'output' ? value : 'details')} variant="underline">
+          <Tabs value={selectedChildRun ? 'details' : tab} onValueChange={(value) => setTab(value === 'input' || value === 'output' ? value : 'details')} variant="underline">
             <TabsList className="px-2">
               <TabsTrigger value="details">{t('agent_orchestrator.traces.explorer.tab.details', 'Details')}</TabsTrigger>
-              <TabsTrigger value="input">{t('agent_orchestrator.traces.explorer.tab.input', 'Input')}</TabsTrigger>
-              <TabsTrigger value="output">{t('agent_orchestrator.traces.explorer.tab.output', 'Output')}</TabsTrigger>
+              {!selectedChildRun ? (
+                <>
+                  <TabsTrigger value="input">{t('agent_orchestrator.traces.explorer.tab.input', 'Input')}</TabsTrigger>
+                  <TabsTrigger value="output">{t('agent_orchestrator.traces.explorer.tab.output', 'Output')}</TabsTrigger>
+                </>
+              ) : null}
             </TabsList>
             <div className="max-h-160 overflow-auto">
               <TabsContent value="details" className="mt-0">
-                {selectedSpan ? (
+                {selectedChildRun ? (
+                  <ChildRunDetails childRun={selectedChildRun} agentLabel={selectedChildLabel ?? selectedChildRun.agentId} />
+                ) : selectedSpan ? (
                   <SpanDetails span={selectedSpan} llmRow={selectedLlmRow} toolCall={selectedToolCall} />
                 ) : (
-                  <RunDetails run={run} agentLabel={agentLabel} reasoningTokens={runReasoningTokens} />
+                  <RunDetails
+                    run={run}
+                    agentLabel={agentLabel}
+                    reasoningTokens={runReasoningTokens}
+                    parentRun={parentRun}
+                    agentLabels={agentLabels}
+                  />
                 )}
               </TabsContent>
               <TabsContent value="input" className="mt-0">

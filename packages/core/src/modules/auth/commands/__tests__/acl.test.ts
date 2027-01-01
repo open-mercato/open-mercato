@@ -59,6 +59,7 @@ import type {
   RoleAclUpdateInput,
   UserAclUpdateInput,
 } from '@open-mercato/core/modules/auth/commands/acl'
+import { getCurrentCacheTenant, runWithCacheTenant } from '@open-mercato/cache'
 
 /**
  * The two ACL PUT routes wrote permissions straight to the ORM and never
@@ -91,7 +92,9 @@ describe('auth ACL audit commands', () => {
     calls: { begin: number; commit: number; rollback: number; flush: number; actorAclLoads: number }
     invalidatedTenants: string[]
     invalidatedUsers: string[]
+    invalidatedUserCalls: Array<{ userId: string; tenantId?: string | null }>
     deletedTags: string[]
+    deletedTagTenants: Array<string | null>
     order: string[]
     findOneFilters: unknown[]
     targetFilters: unknown[]
@@ -127,7 +130,9 @@ describe('auth ACL audit commands', () => {
     const calls = { begin: 0, commit: 0, rollback: 0, flush: 0, actorAclLoads: 0 }
     const invalidatedTenants: string[] = []
     const invalidatedUsers: string[] = []
+    const invalidatedUserCalls: Array<{ userId: string; tenantId?: string | null }> = []
     const deletedTags: string[] = []
+    const deletedTagTenants: Array<string | null> = []
     const prunedChannelStates: Array<{ tenantId: string; userId?: string }> = []
     const order: string[] = []
     const findOneFilters: unknown[] = []
@@ -207,9 +212,10 @@ describe('auth ACL audit commands', () => {
         invalidatedTenants.push(id)
         order.push('invalidateTenant')
       },
-      invalidateUserCache: async (id: string) => {
+      invalidateUserCache: async (id: string, targetTenantId?: string | null) => {
         if (options.failInvalidate) throw new Error('cache adapter unavailable')
         invalidatedUsers.push(id)
+        invalidatedUserCalls.push({ userId: id, tenantId: targetTenantId })
         order.push('invalidateUser')
       },
     }
@@ -218,6 +224,7 @@ describe('auth ACL audit commands', () => {
       deleteByTags: async (tags: string[]) => {
         if (options.failTagPurge) throw new Error('tag purge failed')
         deletedTags.push(...tags)
+        deletedTagTenants.push(getCurrentCacheTenant())
         order.push('deleteByTags')
       },
     }
@@ -259,7 +266,9 @@ describe('auth ACL audit commands', () => {
       calls,
       invalidatedTenants,
       invalidatedUsers,
+      invalidatedUserCalls,
       deletedTags,
+      deletedTagTenants,
       prunedChannelStates,
       order,
       findOneFilters,
@@ -729,12 +738,15 @@ describe('auth ACL audit commands', () => {
       expect(await runAndBuildLog(userHandler(), cleared, harness)).toEqual({ skipLog: true })
     })
 
-    it('invalidates the per-user RBAC caches after the commit', async () => {
+    it('invalidates the per-user RBAC caches after the commit in the target tenant cache context', async () => {
       const harness = makeHarness(null)
-      await userHandler().execute(userInput, harness.ctx)
+      const actorTenantId = '99999999-9999-4999-8999-999999999999'
+      await runWithCacheTenant(actorTenantId, () => userHandler().execute(userInput, harness.ctx))
 
       expect(harness.invalidatedUsers).toEqual([userId])
+      expect(harness.invalidatedUserCalls).toEqual([{ userId, tenantId }])
       expect(harness.deletedTags).toEqual([`rbac:user:${userId}`])
+      expect(harness.deletedTagTenants).toEqual([tenantId])
       expect(harness.order).toEqual(['commit', 'invalidateUser', 'deleteByTags'])
     })
 
@@ -758,12 +770,19 @@ describe('auth ACL audit commands', () => {
       })
     })
 
-    it('allows a restricted admin to edit a deny-all user override (organizations: []) while refusing the same empty list on a role ACL', async () => {
+    it('allows a restricted admin to edit a deny-all user override or role ACL (organizations: []) while refusing an unrestricted role ACL', async () => {
       const existingDenyAll: AclRow = {
         id: 'acl-deny-all',
         isSuperAdmin: false,
         featuresJson: ['audit_logs.view_self'],
         organizationsJson: [],
+        tenantId,
+      }
+      const existingUnrestricted: AclRow = {
+        id: 'acl-unrestricted',
+        isSuperAdmin: false,
+        featuresJson: ['audit_logs.view_self'],
+        organizationsJson: null,
         tenantId,
       }
       const restrictedActor = {
@@ -782,12 +801,22 @@ describe('auth ACL audit commands', () => {
         tenantId,
       })
 
-      const roleHarness = makeHarness(existingDenyAll, restrictedActor)
+      const denyAllRoleHarness = makeHarness(existingDenyAll, restrictedActor)
       await expect(roleHandler().execute({
         ...roleInput,
         features: ['audit_logs.view_self'],
         organizations: [],
-      }, roleHarness.ctx)).rejects.toMatchObject({ status: 403 })
+      }, denyAllRoleHarness.ctx)).resolves.toMatchObject({
+        resourceId: roleId,
+        tenantId,
+      })
+
+      const unrestrictedRoleHarness = makeHarness(existingUnrestricted, restrictedActor)
+      await expect(roleHandler().execute({
+        ...roleInput,
+        features: ['audit_logs.view_self'],
+        organizations: ['org-1'],
+      }, unrestrictedRoleHarness.ctx)).rejects.toMatchObject({ status: 403 })
     })
   })
 

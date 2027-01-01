@@ -1,7 +1,13 @@
 import { LockMode } from '@mikro-orm/core'
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler, type CommandRuntimeContext } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { withAtomicFlush } from '@open-mercato/shared/lib/commands/flush'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import {
@@ -18,7 +24,8 @@ import {
 } from '@open-mercato/shared/modules/messages/compose-payload'
 import { channelTypeRequiresExternalEmail } from '../lib/channel-sender-identity'
 import { resolveComposeSourceChannelType } from '../lib/composeSourceChannelType'
-import { ensureChannelInboxRecipient } from '../lib/channelInboxRecipient'
+import { ensureChannelInboxRecipient, isChannelInboxRecipientEligible } from '../lib/channelInboxRecipient'
+import { User } from '../../auth/data/entities'
 import {
   Message,
   MessageChannelInboxState,
@@ -36,7 +43,7 @@ import {
   resendFailedSchema,
   updateDraftSchema,
 } from '../data/validators'
-import { conflict, CrudHttpError, forbidden, notFound } from '@open-mercato/shared/lib/crud/errors'
+import { conflict, CrudHttpError, forbidden, isCrudHttpError, notFound } from '@open-mercato/shared/lib/crud/errors'
 import { invalidateCrudCache } from '@open-mercato/shared/lib/crud/cache'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 import { getTelemetryRuntime } from '@open-mercato/shared/lib/telemetry/runtime'
@@ -66,7 +73,12 @@ import {
   resolveMessageChannelThreadAccess,
 } from '../lib/channelThreadAccess'
 import { MESSAGE_ENTITY_ID, MESSAGE_OPTIMISTIC_LOCK_RESOURCE_KIND, SYSTEM_SENDER_USER_ID } from '../lib/constants'
-import { canPostToChannelThread, canUseChannelThreadFallback, canUseMessageEmailFeature } from '../lib/routeHelpers'
+import {
+  canPostToChannelThread,
+  canUseChannelThreadFallback,
+  canUseMessageEmailFeature,
+  resolveReplyParentMessage,
+} from '../lib/routeHelpers'
 import { getMessageTypeOrDefault } from '../lib/message-types-registry'
 import { validateMessageObjectsForType } from '../lib/object-validation'
 import { assertExternalEmailBudget, ExternalEmailBudgetError } from '../lib/externalEmailBudget'
@@ -85,9 +97,24 @@ import {
   type PlannedExternalParticipant,
 } from '../lib/externalParticipants'
 import { buildForwardBodyFromLegacyInput, buildForwardPreviewFromThreadSlice, buildForwardThreadSlice } from '../lib/forwarding'
+import { assertTenantRecipientUsers, filterTenantRecipientUserIds } from '../lib/recipientValidation'
 import {
+  asMessageRecord,
   assertOrganizationAccess,
+  ensureMessageReplayScope,
+  hasLiveMessagesEmailFeature,
+  isMessageSenderOwnerForReplay,
   loadMessageAggregateSnapshot,
+  messageReplayForbidden,
+  normalizeMessageOwnerId,
+  readNullableOrgField,
+  readOptionalString,
+  readRedoInputFromLogEntry,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
   restoreMessageAggregateSnapshot,
   type MessageAggregateSnapshot,
   type MessageScopeInput,
@@ -466,6 +493,549 @@ function persistExternalParticipants(
   }
 }
 
+type SenderMessageReplayKind = 'compose' | 'reply' | 'forward' | 'resend_failed'
+
+function parseAggregateSnapshot(value: unknown): MessageAggregateSnapshot | null {
+  const rec = asMessageRecord(value)
+  if (!rec) return null
+  const msg = asMessageRecord(rec.message)
+  if (!msg) return null
+  const id = readOptionalString(msg.id)
+  const senderUserId = readOptionalString(msg.senderUserId)
+  const tenantId = readOptionalString(msg.tenantId)
+  if (!id || !senderUserId || !tenantId) return null
+  return rec as unknown as MessageAggregateSnapshot
+}
+
+function parseDeleteUndoState(value: unknown): MessageDeleteUndoState | null {
+  const rec = asMessageRecord(value)
+  if (!rec) return null
+  const messageId = readOptionalString(rec.messageId)
+  if (!messageId) return null
+  return rec as unknown as MessageDeleteUndoState
+}
+
+function hasScheduledAtValue(value: unknown): boolean {
+  if (value instanceof Date) return !Number.isNaN(value.getTime())
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+async function evaluateSenderMessageReplayAccess(
+  kind: SenderMessageReplayKind,
+  params: {
+    operation: CommandReplayOperation
+    input?: unknown
+    ctx: CommandRuntimeContext
+    logEntry: CommandUndoLogEntry
+    em?: unknown
+  },
+): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const undoPayload = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
+  const after = parseAggregateSnapshot(undoPayload?.after ?? logEntry.snapshotAfter)
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+
+  const createdMessageIdRes = resolveConsistentId([after?.message.id, logEntry.resourceId])
+  if (!createdMessageIdRes.ok) return false
+  const createdMessageId = createdMessageIdRes.value
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    after?.message.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const liveMessage = createdMessageId
+    ? await em.findOne(Message, { id: createdMessageId, tenantId: initialTenantRes.value })
+    : null
+
+  const sourceMessage = kind === 'resend_failed' && operation === 'redo'
+    ? (() => {
+        const sourceId = readOptionalString(redoInput?.messageId)
+        return sourceId
+          ? em.findOne(Message, { id: sourceId, tenantId: initialTenantRes.value })
+          : Promise.resolve(null)
+      })()
+    : Promise.resolve(null)
+  const resolvedSourceMessage = await sourceMessage
+
+  if (operation === 'undo' && !liveMessage && !after) return false
+
+  const tenantRes = resolveConsistentId([
+    initialTenantRes.value,
+    liveMessage?.tenantId,
+    resolvedSourceMessage?.tenantId,
+  ])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    after ? after.message.organizationId : undefined,
+    logEntry.organizationId,
+    liveMessage ? (liveMessage.organizationId ?? null) : undefined,
+    resolvedSourceMessage ? (resolvedSourceMessage.organizationId ?? null) : undefined,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  const scope = { tenantId: tenantRes.value, organizationId: orgRes.value }
+  if (!ensureMessageReplayScope(ctx, scope.tenantId, scope.organizationId)) return false
+
+  if (after) {
+    if (!(await isMessageSenderOwnerForReplay(ctx, em, scope, after.message, actorUserId))) {
+      return false
+    }
+  }
+  if (liveMessage) {
+    if (!(await isMessageSenderOwnerForReplay(ctx, em, scope, liveMessage, actorUserId))) {
+      return false
+    }
+  }
+  if (resolvedSourceMessage) {
+    if (!(await isMessageSenderOwnerForReplay(ctx, em, scope, resolvedSourceMessage, actorUserId))) {
+      return false
+    }
+  }
+
+  if (kind === 'compose') {
+    const requiresEmail =
+      liveMessage?.sendViaEmail === true
+      || liveMessage?.visibility === 'public'
+      || after?.message.sendViaEmail === true
+      || after?.message.visibility === 'public'
+      || redoInput?.sendViaEmail === true
+      || redoInput?.visibility === 'public'
+    if (requiresEmail && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+      return false
+    }
+    if (operation === 'redo') {
+      const parentMessageId = readOptionalString(redoInput?.parentMessageId)
+      if (parentMessageId) {
+        const messageScope = {
+          tenantId: scope.tenantId,
+          organizationId: scope.organizationId,
+          userId: actorUserId,
+        }
+        const resolution = await resolveReplyParentMessage(ctx, messageScope, parentMessageId)
+        if (resolution.status !== 'readable') {
+          return false
+        }
+        const isPublicNonDraft =
+          (redoInput?.visibility === 'public' || after?.message.visibility === 'public')
+          && redoInput?.isDraft !== true
+        if (isPublicNonDraft) {
+          const parentThreadId = resolution.message.threadId ?? resolution.message.id
+          if (!(await canPostToChannelThread(ctx, messageScope, parentThreadId))) {
+            return false
+          }
+        }
+      }
+    }
+  } else if (kind === 'reply' || kind === 'forward') {
+    // Internal replies/forwards in public threads copy `original.visibility` and do NOT require `messages.email`.
+    const requiresEmail =
+      liveMessage?.sendViaEmail === true
+      || after?.message.sendViaEmail === true
+      || redoInput?.sendViaEmail === true
+    if (requiresEmail && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function makeSenderMessageReplayHooks(kind: SenderMessageReplayKind): {
+  authorizeReplay: NonNullable<CommandHandler['authorizeReplay']>
+} {
+  return {
+    authorizeReplay: async ({ operation, input, ctx, logEntry }) => {
+      if (ctx.systemActor === true && !ctx.auth) return
+      const allowed = await evaluateSenderMessageReplayAccess(kind, {
+        operation,
+        input,
+        ctx,
+        logEntry,
+      })
+      if (!allowed) throw await messageReplayForbidden()
+    },
+  }
+}
+
+async function evaluateUpdateDraftReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const undoPayload = extractUndoPayload<UndoPayload<MessageAggregateSnapshot>>(logEntry)
+  const before = parseAggregateSnapshot(undoPayload?.before ?? logEntry.snapshotBefore)
+  const after = parseAggregateSnapshot(undoPayload?.after ?? logEntry.snapshotAfter)
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  const storedPayload = redoInput ?? readRedoInputFromLogEntry(logEntry)
+
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    before?.message.id,
+    after?.message.id,
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    before?.message.tenantId,
+    after?.message.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const liveMessage = await em.findOne(Message, {
+    id: messageIdRes.value,
+    tenantId: initialTenantRes.value,
+  })
+  if (!liveMessage && !before && !after) return false
+  if (liveMessage?.deletedAt != null) return false
+
+  const tenantRes = resolveConsistentId([
+    initialTenantRes.value,
+    liveMessage?.tenantId,
+  ])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    before ? before.message.organizationId : undefined,
+    after ? after.message.organizationId : undefined,
+    logEntry.organizationId,
+    liveMessage ? (liveMessage.organizationId ?? null) : undefined,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  const scope = { tenantId: tenantRes.value, organizationId: orgRes.value }
+  if (!ensureMessageReplayScope(ctx, scope.tenantId, scope.organizationId)) return false
+
+  const statesToVerify = [liveMessage, before?.message, after?.message].filter(
+    (item): item is NonNullable<typeof item> => Boolean(item),
+  )
+  if (statesToVerify.length === 0) return false
+  for (const state of statesToVerify) {
+    if (!(await isMessageSenderOwnerForReplay(ctx, em, scope, state, actorUserId))) {
+      return false
+    }
+  }
+
+  if (before && !before.message.isDraft) return false
+  if (operation === 'redo' && liveMessage && !liveMessage.isDraft) return false
+  if (operation === 'undo' && !before && liveMessage && !liveMessage.isDraft) return false
+
+  // Conditional messages.email parity with PATCH /api/messages/[id] and updateDraftCommand.execute:
+  // required ONLY when sending or scheduling the draft AND (visibility === 'public' || sendViaEmail || senderChannelId).
+  // Unsent/unscheduled draft edits do NOT require messages.email even when senderChannelId is stored on the draft.
+  const messageScope = {
+    tenantId: scope.tenantId,
+    organizationId: scope.organizationId,
+    userId: actorUserId,
+  }
+  if (operation === 'undo') {
+    const beforeScheduled = Boolean(
+      before && (before.message.status === 'scheduled' || hasScheduledAtValue(before.message.scheduledAt)),
+    )
+    const beforeHasEmailDelivery = Boolean(
+      before && (
+        before.message.visibility === 'public'
+        || before.message.sendViaEmail === true
+        || Boolean(before.draftDelivery?.senderChannelId)
+      ),
+    )
+    const beforeNeedsChannelPost = Boolean(
+      before && (
+        before.message.visibility === 'public'
+        || Boolean(before.draftDelivery?.senderChannelId)
+      ),
+    )
+    if (beforeScheduled && beforeHasEmailDelivery) {
+      if (!(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+        return false
+      }
+      if (beforeNeedsChannelPost) {
+        const beforeThreadId = before!.message.threadId ?? before!.message.id
+        if (!(await canPostToChannelThread(ctx, messageScope, beforeThreadId))) {
+          return false
+        }
+      }
+    }
+
+    const switchingToInternal = before?.message.visibility === 'public' && storedPayload?.visibility === 'internal'
+    const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
+      ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
+      : undefined
+    const effectiveAfterSenderChannelId = switchingToInternal
+      ? null
+      : (payloadSenderChannelId !== undefined
+          ? payloadSenderChannelId
+          : (after?.draftDelivery?.senderChannelId ?? before?.draftDelivery?.senderChannelId ?? liveMessage?.senderChannelId ?? null))
+
+    const afterSentOrScheduled = Boolean(
+      storedPayload?.isDraft === false
+      || (after && (
+        after.message.isDraft === false
+        || after.message.status === 'scheduled'
+        || hasScheduledAtValue(after.message.scheduledAt)
+      )),
+    )
+    const afterHasEmailDelivery = Boolean(
+      after?.message.visibility === 'public'
+      || after?.message.sendViaEmail === true
+      || storedPayload?.visibility === 'public'
+      || storedPayload?.sendViaEmail === true
+      || Boolean(effectiveAfterSenderChannelId),
+    )
+    if (afterSentOrScheduled && afterHasEmailDelivery) {
+      if (!(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+        return false
+      }
+    }
+
+    // Legacy snapshot-less undo fallback
+    if (!before && !after) {
+      const fallbackActive = storedPayload?.isDraft === false
+        || hasScheduledAtValue(storedPayload?.scheduledAt)
+        || liveMessage?.status === 'scheduled'
+      if (fallbackActive) {
+        const switchingToInternal = liveMessage?.visibility === 'public' && storedPayload?.visibility === 'internal'
+        const effectiveVisibility = readOptionalString(storedPayload?.visibility) ?? liveMessage?.visibility ?? null
+        const effectiveSendViaEmail = typeof storedPayload?.sendViaEmail === 'boolean'
+          ? storedPayload.sendViaEmail
+          : (liveMessage?.sendViaEmail ?? false)
+        const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
+          ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
+          : undefined
+        const effectiveSenderChannelId = switchingToInternal
+          ? null
+          : (payloadSenderChannelId !== undefined ? payloadSenderChannelId : (liveMessage?.senderChannelId ?? null))
+        if (
+          (effectiveVisibility === 'public' || effectiveSendViaEmail === true || Boolean(effectiveSenderChannelId))
+          && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))
+        ) {
+          return false
+        }
+      }
+    }
+  } else {
+    const isSending = storedPayload?.isDraft === false
+      || (storedPayload === null && after?.message.isDraft === false)
+    const isScheduling = hasScheduledAtValue(storedPayload?.scheduledAt)
+      || (storedPayload?.scheduledAt !== null && (
+        liveMessage?.status === 'scheduled'
+        || (storedPayload === null && (after?.message.status === 'scheduled' || hasScheduledAtValue(after?.message.scheduledAt)))
+      ))
+
+    if (isSending || isScheduling) {
+      const priorVisibility = liveMessage?.visibility ?? before?.message.visibility ?? null
+      const switchingToInternal = priorVisibility === 'public' && storedPayload?.visibility === 'internal'
+      const payloadVisibility = readOptionalString(storedPayload?.visibility)
+      const effectiveVisibility = payloadVisibility
+        ?? (liveMessage?.visibility ?? after?.message.visibility ?? before?.message.visibility ?? null)
+      const payloadSendViaEmail = typeof storedPayload?.sendViaEmail === 'boolean'
+        ? storedPayload.sendViaEmail
+        : undefined
+      const effectiveSendViaEmail = payloadSendViaEmail
+        ?? (liveMessage?.sendViaEmail ?? after?.message.sendViaEmail ?? before?.message.sendViaEmail ?? false)
+      const payloadSenderChannelId = storedPayload && 'senderChannelId' in storedPayload
+        ? (storedPayload.senderChannelId === null ? null : readOptionalString(storedPayload.senderChannelId))
+        : undefined
+      const effectiveSenderChannelId = switchingToInternal
+        ? null
+        : (payloadSenderChannelId !== undefined
+            ? payloadSenderChannelId
+            : (liveMessage?.senderChannelId ?? after?.draftDelivery?.senderChannelId ?? before?.draftDelivery?.senderChannelId ?? null))
+
+      const hasEmailDelivery =
+        effectiveVisibility === 'public'
+        || effectiveSendViaEmail === true
+        || Boolean(effectiveSenderChannelId)
+
+      if (hasEmailDelivery && !(await hasLiveMessagesEmailFeature(ctx, em, actorUserId, scope))) {
+        return false
+      }
+      if (effectiveVisibility === 'public' || Boolean(effectiveSenderChannelId)) {
+        const targetThreadId = liveMessage?.threadId ?? liveMessage?.id ?? after?.message.threadId ?? after?.message.id ?? before?.message.threadId ?? before?.message.id ?? null
+        if (targetThreadId && !(await canPostToChannelThread(ctx, messageScope, targetThreadId))) {
+          return false
+        }
+      }
+    }
+  }
+
+  return true
+}
+
+async function evaluateDeleteForActorReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const undoPayload = extractUndoPayload<UndoPayload<MessageDeleteUndoState>>(logEntry)
+  const before = parseDeleteUndoState(undoPayload?.before ?? logEntry.snapshotBefore)
+  const after = parseDeleteUndoState(undoPayload?.after ?? logEntry.snapshotAfter)
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+  if (operation === 'undo' && !before) return false
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    before?.messageId,
+    after?.messageId,
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+  const messageId = messageIdRes.value
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    before?.channelScope?.tenantId,
+    after?.channelScope?.tenantId,
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const liveMessage = await em.findOne(Message, {
+    id: messageId,
+    tenantId: initialTenantRes.value,
+  })
+  if (!liveMessage) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, liveMessage.tenantId])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    before?.channelScope ? before.channelScope.organizationId : undefined,
+    after?.channelScope ? after.channelScope.organizationId : undefined,
+    logEntry.organizationId,
+    liveMessage.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  const scope = { tenantId: tenantRes.value, organizationId: orgRes.value }
+  if (!ensureMessageReplayScope(ctx, scope.tenantId, scope.organizationId)) return false
+
+  if (before?.channelScope) {
+    if (liveMessage.isDraft) return false
+    if (normalizeMessageOwnerId(before.channelScope.userId) !== normalizedActorUserId) return false
+    if (!before.recipientId) return false
+    const state = await em.findOne(MessageChannelInboxState, {
+      id: before.recipientId,
+      tenantId: scope.tenantId,
+      organizationId: scope.organizationId,
+      messageId,
+    })
+    if (!state || normalizeMessageOwnerId(state.recipientUserId) !== normalizedActorUserId) return false
+    const eligible = await isChannelInboxRecipientEligible(
+      ctx.container,
+      em,
+      {
+        tenantId: scope.tenantId,
+        organizationId: scope.organizationId,
+        userId: actorUserId,
+      },
+      messageId,
+    )
+    if (!eligible) return false
+    return true
+  }
+
+  if (before?.recipientId) {
+    if (liveMessage.isDraft) return false
+    const recipient = await em.findOne(MessageRecipient, {
+      id: before.recipientId,
+      messageId,
+    })
+    if (!recipient || normalizeMessageOwnerId(recipient.recipientUserId) !== normalizedActorUserId) return false
+    return true
+  }
+
+  if (before) {
+    return isMessageSenderOwnerForReplay(ctx, em, scope, liveMessage, actorUserId)
+  }
+
+  // Redo with no `before` snapshot: verify actor is genuine sender or live recipient
+  if (await isMessageSenderOwnerForReplay(ctx, em, scope, liveMessage, actorUserId)) {
+    return true
+  }
+  if (!liveMessage.isDraft) {
+    const recipient = await em.findOne(MessageRecipient, {
+      messageId,
+      recipientUserId: actorUserId,
+      deletedAt: null,
+    })
+    if (recipient) return true
+  }
+  return false
+}
+
+const composeReplayHooks = makeSenderMessageReplayHooks('compose')
+const replyReplayHooks = makeSenderMessageReplayHooks('reply')
+const forwardReplayHooks = makeSenderMessageReplayHooks('forward')
+const resendFailedReplayHooks = makeSenderMessageReplayHooks('resend_failed')
+
+const authorizeUpdateDraftReplay: NonNullable<CommandHandler['authorizeReplay']> = async ({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}) => {
+  if (ctx.systemActor === true && !ctx.auth) return
+  const allowed = await evaluateUpdateDraftReplayAccess({ operation, input, ctx, logEntry })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
+const authorizeDeleteForActorReplay: NonNullable<CommandHandler['authorizeReplay']> = async ({
+  operation,
+  input,
+  ctx,
+  logEntry,
+}) => {
+  if (ctx.systemActor === true && !ctx.auth) return
+  const allowed = await evaluateDeleteForActorReplayAccess({ operation, input, ctx, logEntry })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
 /**
  * `parentMessageId` is trusted: the thread is derived from it without a read
  * check, because the acting `userId` is itself an input and server-side callers
@@ -475,6 +1045,10 @@ function persistExternalParticipants(
  */
 const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: string | null; externalEmail: string | null; isDraft: boolean; recipientUserIds: string[]; deduplicated?: boolean }> = {
   id: 'messages.messages.compose',
+  replayAuthorization: {
+    features: ['messages.compose'],
+  },
+  authorizeReplay: composeReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
     const input = composeCommandSchema.parse(rawInput)
     const { persistMailboxDelivery, composeTransactionGuard } = ctx as CommandRuntimeContext & MailboxComposeTransaction & ComposeTransactionGuard
@@ -506,6 +1080,16 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
 
     const scheduledAt = input.scheduledAt ?? null
     if (scheduledAt) assertSchedulingScope(input.organizationId)
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+        { allowDeleted: input.inboundFromChannel === true },
+      )
+    }
+
     // A scheduled message stays a draft until the release worker sends it, so every draft-hiding read path hides it too.
     const storesAsDraft = input.isDraft || scheduledAt !== null
     const externalAddressing = planComposeExternalParticipants({ ...input, isDraft: storesAsDraft })
@@ -792,7 +1376,11 @@ const composeMessageCommand: CommandHandler<unknown, { id: string; threadId: str
     const after = undo?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await em.findOne(Message, { id: after.message.id })
+    const message = await em.findOne(Message, {
+      id: after.message.id,
+      tenantId: after.message.tenantId,
+      organizationId: after.message.organizationId,
+    })
     if (!message) return
     message.deletedAt = new Date()
     await em.flush()
@@ -897,6 +1485,10 @@ function assertDraftOwner(message: Message, userId: string): void {
 
 const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
   id: 'messages.messages.update_draft',
+  replayAuthorization: {
+    features: ['messages.compose'],
+  },
+  authorizeReplay: authorizeUpdateDraftReplay,
   async prepare(rawInput, ctx) {
     const input = updateDraftCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -981,16 +1573,34 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
       }
     }
 
+    if (input.recipients?.length) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+      )
+    }
+
     const recipientScope = { tenantId: scope.tenantId, organizationId: scope.organizationId }
     const recipientFilter = { messageId: message.id, deletedAt: null }
     if (delivery) {
+      const existingRecipients = !input.recipients
+        ? await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)
+        : undefined
       const recipientCount = input.recipients
         ? input.recipients.length
         : delivery.visibility === 'public'
           ? 0
-          : (await findWithDecryption(em, MessageRecipient, recipientFilter, undefined, recipientScope)).length
+          : (existingRecipients?.length ?? 0)
       if (delivery.visibility !== 'public' && recipientCount === 0) {
         throw new Error('at least one recipient is required')
+      }
+      if (existingRecipients?.length) {
+        await assertTenantRecipientUsers(
+          em,
+          input.tenantId,
+          existingRecipients.map((recipient) => recipient.recipientUserId),
+        )
       }
       const postingToExistingThread = isSending && Boolean(message.threadId)
       if (
@@ -1106,6 +1716,13 @@ const updateDraftCommand: CommandHandler<unknown, { ok: true; id: string }> = {
         : undefined
       if (delivery && delivery.visibility !== 'public' && (input.recipients ?? preloadedRecipients ?? []).length === 0) {
         throw new Error('at least one recipient is required')
+      }
+      if (delivery && !input.recipients && preloadedRecipients?.length) {
+        await assertTenantRecipientUsers(
+          em,
+          input.tenantId,
+          preloadedRecipients.map((recipient) => recipient.recipientUserId),
+        )
       }
 
       if (input.type !== undefined) message.type = input.type
@@ -1321,6 +1938,10 @@ async function canKeepExternalCorrespondent(
 
 const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: string | null; recipientUserIds: string[] }> = {
   id: 'messages.messages.reply',
+  replayAuthorization: {
+    features: ['messages.compose'],
+  },
+  authorizeReplay: replyReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
     const input = replyCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1348,6 +1969,17 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowReply === false) throw new Error('Reply is not allowed for this message type')
 
+    const explicitRecipientIds = (input.recipients ?? [])
+      .map((recipient) => recipient.userId)
+      .filter((userId) => userId !== SYSTEM_SENDER_USER_ID)
+    if (explicitRecipientIds.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        explicitRecipientIds,
+      )
+    }
+
     const originalSenderIsTechnical = originalHasTechnicalSender
       || (original.sourceEntityType === EXTERNAL_CONVERSATION_SOURCE_ENTITY_TYPE
         && await isNonHumanSenderUser(em, input.tenantId, original.senderUserId))
@@ -1373,12 +2005,26 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
       } else if (!isOriginalAuthor && !originalSenderIsTechnical) {
         if (isReplyRecipient(original.senderUserId)) recipientIds.add(original.senderUserId)
       } else if (isOriginalAuthor) {
-        const preferredRecipient = originalRecipients.find(
-          (recipient) => recipient.recipientType !== 'bcc' && isReplyRecipient(recipient.recipientUserId),
-        ) ?? originalRecipients.find((recipient) => isReplyRecipient(recipient.recipientUserId))
+        const eligibleRecipients = originalRecipients.filter((recipient) => isReplyRecipient(recipient.recipientUserId))
+        const tenantRecipientSet = new Set(
+          await filterTenantRecipientUserIds(
+            em,
+            input.tenantId,
+            eligibleRecipients.map((recipient) => recipient.recipientUserId),
+          ),
+        )
+        const tenantRecipients = eligibleRecipients.filter((recipient) => tenantRecipientSet.has(recipient.recipientUserId))
+        const preferredRecipient = tenantRecipients.find((recipient) => recipient.recipientType !== 'bcc')
+          ?? tenantRecipients[0]
         if (preferredRecipient) {
           recipientIds.add(preferredRecipient.recipientUserId)
         }
+      }
+
+      if (recipientIds.size > 0 && !(isOriginalAuthor && !input.replyAll)) {
+        const tenantRecipientIds = await filterTenantRecipientUserIds(em, input.tenantId, Array.from(recipientIds))
+        recipientIds.clear()
+        for (const id of tenantRecipientIds) recipientIds.add(id)
       }
 
       if (recipientIds.size === 0 && isOriginalAuthor) {
@@ -1547,7 +2193,11 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
     const after = undo?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await em.findOne(Message, { id: after.message.id })
+    const message = await em.findOne(Message, {
+      id: after.message.id,
+      tenantId: after.message.tenantId,
+      organizationId: after.message.organizationId,
+    })
     if (!message) return
     message.deletedAt = new Date()
     await em.flush()
@@ -1565,6 +2215,10 @@ const replyMessageCommand: CommandHandler<unknown, { id: string; externalEmail: 
 
 const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail: string | null; recipientUserIds: string[] }> = {
   id: 'messages.messages.forward',
+  replayAuthorization: {
+    features: ['messages.compose'],
+  },
+  authorizeReplay: forwardReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
     const input = forwardCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1586,6 +2240,14 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
 
     const messageType = getMessageTypeOrDefault(original.type)
     if (messageType.allowForward === false) throw new Error('Forward is not allowed for this message type')
+
+    if (input.recipients.length > 0) {
+      await assertTenantRecipientUsers(
+        em,
+        input.tenantId,
+        input.recipients.map((recipient) => recipient.userId),
+      )
+    }
 
     const originalObjects = await em.find(MessageObject, { messageId: input.messageId })
     const forwardThreadSlice = await buildForwardThreadSlice(em, {
@@ -1760,7 +2422,11 @@ const forwardMessageCommand: CommandHandler<unknown, { id: string; externalEmail
     const after = undo?.after
     if (!after) return
     const em = (ctx.container.resolve('em') as EntityManager).fork()
-    const message = await em.findOne(Message, { id: after.message.id })
+    const message = await em.findOne(Message, {
+      id: after.message.id,
+      tenantId: after.message.tenantId,
+      organizationId: after.message.organizationId,
+    })
     if (!message) return
     message.deletedAt = new Date()
     await em.flush()
@@ -1803,6 +2469,10 @@ async function claimRecipientDelete(
 
 const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: MessageDeleteUndoState }> = {
   id: 'messages.messages.delete_for_actor',
+  replayAuthorization: {
+    features: ['messages.view'],
+  },
+  authorizeReplay: authorizeDeleteForActorReplay,
   async execute(rawInput, ctx) {
     const input = deleteForActorCommandSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()
@@ -1923,7 +2593,11 @@ const deleteForActorCommand: CommandHandler<unknown, { ok: true; executed: Messa
       state.status = before.recipientStatus ?? 'unread'
       state.deletedAt = null
     } else if (before.recipientId) {
-      const recipient = await em.findOne(MessageRecipient, { id: before.recipientId })
+      const recipient = await em.findOne(MessageRecipient, {
+        id: before.recipientId,
+        messageId: before.messageId,
+        ...(ctx.auth?.sub ? { recipientUserId: ctx.auth.sub } : {}),
+      })
       if (recipient) {
         recipient.status = (before.recipientStatus ?? 'unread') as MessageRecipient['status']
         recipient.deletedAt = toDate(before.recipientDeletedAt)
@@ -1961,6 +2635,10 @@ const resendFailedCommandSchema = resendFailedSchema.safeExtend({
  */
 const resendFailedCommand: CommandHandler<unknown, { id: string; threadId: string | null; sourceMessageId: string }> = {
   id: 'messages.messages.resend_failed',
+  replayAuthorization: {
+    features: ['messages.compose', 'messages.email'],
+  },
+  authorizeReplay: resendFailedReplayHooks.authorizeReplay,
   async execute(rawInput, ctx) {
     const input = resendFailedCommandSchema.parse(rawInput)
     const { translate } = await resolveTranslations()
@@ -2073,9 +2751,35 @@ const SCHEDULED_SEND_FAILURE_KEYS = {
   invalid: 'messages.notifications.scheduledSendFailed.invalid',
 } as const
 
-type ScheduledSendFailure = keyof typeof SCHEDULED_SEND_FAILURE_KEYS
+type ScheduledSendNotificationFailure = keyof typeof SCHEDULED_SEND_FAILURE_KEYS
+type ScheduledSendFailure = ScheduledSendNotificationFailure | 'authorInactive'
 
 const isEmailAddress = (value: string) => z.string().email().safeParse(value).success
+
+async function isScheduledAuthorActive(
+  em: EntityManager,
+  senderUserId: string | null | undefined,
+  scope: ScheduledReleaseScope,
+  options?: { lockForShare?: boolean },
+): Promise<boolean> {
+  if (!senderUserId) return false
+  const author = await findOneWithDecryption(
+    em,
+    User,
+    {
+      id: senderUserId,
+      tenantId: scope.tenantId,
+      deletedAt: null,
+      isConfirmed: true,
+    },
+    {
+      fields: ['id', 'isConfirmed'],
+      ...(options?.lockForShare ? { lockMode: LockMode.PESSIMISTIC_READ } : {}),
+    },
+    scope,
+  )
+  return Boolean(author && author.isConfirmed !== false)
+}
 
 async function validateScheduledDelivery(
   container: ReleaseContainer,
@@ -2083,13 +2787,25 @@ async function validateScheduledDelivery(
   message: Message,
   scope: ScheduledReleaseScope,
 ): Promise<'ready' | ScheduledSendFailure> {
+  // Isolate read per claimed message so identity-map state never leaks across batch items.
+  if (!(await isScheduledAuthorActive(em.fork(), message.senderUserId, scope))) return 'authorInactive'
   if (!message.subject?.trim() || !message.body?.trim()) return 'invalid'
   const messageId = message.id
-  if (message.visibility !== 'public') {
-    const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, { limit: 1 }, scope)
-    if (!recipients.length) return 'invalid'
-    if (!message.sendViaEmail || !message.externalEmail) return 'ready'
+  const recipients = await findWithDecryption(em.fork(), MessageRecipient, { messageId, deletedAt: null }, undefined, scope)
+  if (message.visibility !== 'public' && !recipients.length) return 'invalid'
+  if (recipients.length > 0) {
+    try {
+      await assertTenantRecipientUsers(
+        em.fork(),
+        scope.tenantId,
+        recipients.map((recipient) => recipient.recipientUserId),
+      )
+    } catch (error) {
+      if (isCrudHttpError(error)) return 'invalid'
+      throw error
+    }
   }
+  if (message.visibility !== 'public' && (!message.sendViaEmail || !message.externalEmail)) return 'ready'
   if (!message.externalEmail) {
     return await requiresExternalAddress(container, scope, message) ? 'invalid' : 'ready'
   }
@@ -2143,7 +2859,10 @@ async function handOffReleasedMessage(
   const markPending = message.senderChannelId
     ? await handOffReleasedToMailbox(container, em, message, message.senderChannelId, claimed, scope)
     : participantsAwaitDelivery(message, route)
-  if (!(await flipReleasedMessage(em, claimed, scope, route, markPending))) return 'superseded'
+  const flipOutcome = await flipReleasedMessage(em, claimed, scope, route, markPending, {
+    recheckAuthorId: message.senderChannelId ? null : message.senderUserId,
+  })
+  if (flipOutcome !== 'flipped') return flipOutcome
   await announceReleasedMessage(container, em, claimed, scope)
   return 'released'
 }
@@ -2154,17 +2873,25 @@ async function flipReleasedMessage(
   scope: ScheduledReleaseScope,
   route: EmailDeliveryRoute | null,
   markPending: boolean,
-): Promise<boolean> {
+  options: { recheckAuthorId: string | null },
+): Promise<'flipped' | 'superseded' | 'authorInactive'> {
+  // Isolated transaction per release flip so a lease miss or author deactivation rolls back cleanly.
   return em.fork().transactional(async (trx) => {
+    // Acquire a FOR SHARE row lock (LockMode.PESSIMISTIC_READ) on the author row inside the flip
+    // transaction so any concurrent `UPDATE users SET is_confirmed = false` (FOR NO KEY UPDATE)
+    // serializes strictly before or after the `releasing -> sent` flip.
+    if (options.recheckAuthorId && !(await isScheduledAuthorActive(trx, options.recheckAuthorId, scope, { lockForShare: true }))) {
+      return 'authorInactive'
+    }
     const flipped = await trx.nativeUpdate(
       Message,
       releaseLeaseFilter(claimed, scope),
       { status: 'sent', isDraft: false, sentAt: new Date(), scheduledAt: null, emailDeliveryRoute: route },
     )
-    if (!flipped) return false
+    if (!flipped) return 'superseded'
     await trx.nativeUpdate(Message, { id: claimed.id, ...scope, threadId: null }, { threadId: claimed.id })
     if (markPending) await markDraftParticipantsPending(trx, { messageId: claimed.id, ...scope })
-    return true
+    return 'flipped'
   })
 }
 
@@ -2259,7 +2986,7 @@ async function notifyScheduledSendFailed(
   em: EntityManager,
   messageId: string,
   scope: ScheduledReleaseScope,
-  reason?: ScheduledSendFailure,
+  reason?: ScheduledSendNotificationFailure,
 ) {
   const typeDef = notificationTypes.find((type) => type.type === 'messages.scheduled_send_failed')
   if (!typeDef) return
@@ -2312,6 +3039,7 @@ async function revertFailedRelease(
   })
   if (!reverted) return 'superseded'
   if (!toDraft) return 'reverted'
+  if (reason === 'authorInactive') return 'returnedToDraft'
   try {
     await notifyScheduledSendFailed(container, em, claimed.id, scope, reason)
   } catch (error) {
@@ -2339,7 +3067,7 @@ const releaseScheduledCommand: CommandHandler<unknown, ReleaseScheduledResult> =
     for (const item of claimed) {
       try {
         const outcome = await handOffReleasedMessage(ctx.container, em, item, scope)
-        const finalOutcome = outcome === 'budgetExceeded' || outcome === 'invalid'
+        const finalOutcome = outcome === 'budgetExceeded' || outcome === 'invalid' || outcome === 'authorInactive'
           ? await revertFailedRelease(ctx.container, em, item, scope, outcome)
           : outcome
         record(finalOutcome, item.id)

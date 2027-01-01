@@ -8,7 +8,7 @@ import { serializeMoney, type MoneyInput } from '@open-mercato/shared/lib/money'
 import { readCheckoutSessionToken, resolveCurrentSession } from '../../../../lib/currentSessionRoute'
 import { checkoutSessionRateLimitMessage } from '../../../../lib/currentSessionWrite'
 import { loadPricingInput, priceDelivery, type DeliveryPrice } from '../../../../lib/deliveryPricing'
-import type { QuotedDeliveryOption } from '../../../../lib/deliveryRateQuote'
+import { resolveDeliveryOptionLabel, type QuotedDeliveryOption } from '../../../../lib/deliveryRateQuote'
 import {
   buildCheckoutSessionScopedRateLimitKey,
   checkoutDeliveryOptionsRateLimitConfig,
@@ -49,7 +49,7 @@ function toResponseOption(
     deliveryMethodCode: option.deliveryMethodCode,
     providerKey: option.providerKey,
     serviceCode: option.serviceCode,
-    label: option.labelKey ? translate(option.labelKey, option.labelKey) : option.label,
+    label: resolveDeliveryOptionLabel(option, translate),
     cost: serializeMoney(option.cost),
     costGross: serializeMoney(price.costGross),
     deliveryDiscount: serializeMoney(price.deliveryDiscount),

@@ -5,8 +5,10 @@ import { QueryClient } from '@tanstack/react-query'
 import { renderWithProviders } from '@open-mercato/shared/lib/testing/renderWithProviders'
 import { apiCall } from '@open-mercato/ui/backend/utils/apiCall'
 import { useBackendChrome } from '@open-mercato/ui/backend/BackendChromeProvider'
+import type { DataTableExportConfig } from '@open-mercato/ui/backend/DataTable'
 
 let mockSearchParams = new URLSearchParams()
+let mockExporter: DataTableExportConfig
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
@@ -20,15 +22,19 @@ jest.mock('@open-mercato/ui/backend/Page', () => ({
 }))
 
 jest.mock('@open-mercato/ui/backend/DataTable', () => ({
-  DataTable: ({ data, filters }: {
+  DataTable: ({ data, filters, exporter }: {
     data: Array<{ id: string; email: string }>
     filters?: Array<{ id: string }>
-  }) => (
-    <div>
-      <ul aria-label="Filters">{(filters ?? []).map((filter) => <li key={filter.id}>{filter.id}</li>)}</ul>
-      {data.map((row) => <div key={row.id}>{row.email}</div>)}
-    </div>
-  ),
+    exporter: DataTableExportConfig
+  }) => {
+    mockExporter = exporter
+    return (
+      <div>
+        <ul aria-label="Filters">{(filters ?? []).map((filter) => <li key={filter.id}>{filter.id}</li>)}</ul>
+        {data.map((row) => <div key={row.id}>{row.email}</div>)}
+      </div>
+    )
+  },
 }))
 
 jest.mock('@open-mercato/ui/backend/confirm-dialog', () => ({
@@ -98,6 +104,33 @@ describe('Users list optional role filter access', () => {
     jest.clearAllMocks()
     mockSearchParams = new URLSearchParams()
     mockApi()
+  })
+
+  it.each([
+    { grants: ['auth.users.list'], expectedRoles: [] },
+    { grants: ['auth.*'], expectedRoles: ['role-1'] },
+  ])('exports visible columns and ordered IDs using the active role filter for $grants', async ({ grants, expectedRoles }) => {
+    mockGrants(grants)
+    mockSearchParams = new URLSearchParams('roleId=role-1')
+    const { queryClient } = renderPage()
+    await screen.findByText('reader-visible@example.com')
+    const snapshot = {
+      columns: [{ field: 'name', header: 'Name' }, { field: 'roles', header: 'Roles' }, { field: 'private', header: 'Private' }],
+      rowIds: ['user-2', 'user-1'],
+      rows: [],
+    }
+    const view = new URL(mockExporter.view?.getUrl?.('csv', snapshot) ?? '', 'http://localhost').searchParams
+    expect(view.getAll('roleId')).toEqual(expectedRoles)
+    expect(view.get('viewFields')).toBe('name,roles')
+    expect(view.get('viewIds')).toBe('user-2,user-1')
+    expect(view.has('ids')).toBe(false)
+    expect(mockExporter.view?.getUrl?.('csv', { ...snapshot, rowIds: [] })).toBe('')
+    const full = new URL(mockExporter.full?.getUrl?.('csv') ?? '', 'http://localhost').searchParams
+    expect(full.getAll('roleId')).toEqual(expectedRoles)
+    expect(full.get('all')).toBe('true')
+    expect(full.has('viewIds')).toBe(false)
+    expect(full.has('viewFields')).toBe(false)
+    queryClient.clear()
   })
 
   it('never requests roles and hides the role filter for a reader without auth.roles.list', async () => {

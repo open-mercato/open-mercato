@@ -1,6 +1,13 @@
 import type { EntityManager } from '@mikro-orm/postgresql'
 import { z } from 'zod'
-import { registerCommand, type CommandHandler, type CommandUndoLogEntry } from '@open-mercato/shared/lib/commands'
+import {
+  registerCommand,
+  type CommandHandler,
+  type CommandReplayAuthorizationArgs,
+  type CommandReplayOperation,
+  type CommandRuntimeContext,
+  type CommandUndoLogEntry,
+} from '@open-mercato/shared/lib/commands'
 import { commandRegistry } from '@open-mercato/shared/lib/commands/registry'
 import { extractUndoPayload, type UndoPayload } from '@open-mercato/shared/lib/commands/undo'
 import { enforceCommandOptimisticLock } from '@open-mercato/shared/lib/crud/optimistic-lock-command'
@@ -26,7 +33,21 @@ import {
   resolveMessageObjectPresentationWithVisibility,
   resolveMessageViewerFeatures,
 } from '../lib/objectPresentation'
-import { assertOrganizationAccess, type MessageScopeInput } from './shared'
+import {
+  asMessageRecord,
+  assertOrganizationAccess,
+  ensureMessageReplayScope,
+  messageReplayForbidden,
+  normalizeMessageOwnerId,
+  readNullableOrgField,
+  readOptionalString,
+  resolveConsistentId,
+  resolveConsistentOrganizationId,
+  resolveMessageRedoInput,
+  resolveMessageReplayActorUserId,
+  resolveMessageReplayEm,
+  type MessageScopeInput,
+} from './shared'
 import { createLogger } from '@open-mercato/shared/lib/logger'
 
 const logger = createLogger('messages').child({ component: 'actions' })
@@ -203,8 +224,100 @@ async function terminalActionNotUndoableError() {
   return conflict(translate('messages.errors.terminalActionNotUndoable', 'This action cannot be undone.'))
 }
 
+async function evaluateRecordTerminalActionReplayAccess(params: {
+  operation: CommandReplayOperation
+  input?: unknown
+  ctx: CommandRuntimeContext
+  logEntry: CommandUndoLogEntry
+  em?: unknown
+}): Promise<boolean> {
+  const { operation, input, ctx, logEntry, em: explicitEm } = params
+  const actorUserId = resolveMessageReplayActorUserId(ctx)
+  const normalizedActorUserId = normalizeMessageOwnerId(actorUserId)
+  if (!actorUserId || !normalizedActorUserId) return false
+  const logActorId = normalizeMessageOwnerId(logEntry.actorUserId)
+  if (logActorId && logActorId !== normalizedActorUserId) return false
+  const em = resolveMessageReplayEm(ctx, explicitEm)
+  if (!em) return false
+
+  const redoInput = resolveMessageRedoInput(operation, input, logEntry)
+  if (operation === 'redo') {
+    if (!redoInput) return false
+    if (normalizeMessageOwnerId(readOptionalString(redoInput.userId)) !== normalizedActorUserId) return false
+  }
+
+  const undoPayload = extractUndoPayload<UndoPayload<ActionStateSnapshot>>(logEntry)
+  const after = asMessageRecord(undoPayload?.after ?? logEntry.snapshotAfter)
+
+  const messageIdRes = resolveConsistentId([
+    readOptionalString(redoInput?.messageId),
+    logEntry.resourceId,
+  ])
+  if (!messageIdRes.ok || !messageIdRes.value) return false
+  const messageId = messageIdRes.value
+
+  const initialTenantRes = resolveConsistentId([
+    readOptionalString(redoInput?.tenantId),
+    logEntry.tenantId,
+  ])
+  if (!initialTenantRes.ok || !initialTenantRes.value) return false
+
+  const message = await em.findOne(Message, {
+    id: messageId,
+    tenantId: initialTenantRes.value,
+    deletedAt: null,
+  })
+  if (!message || message.isDraft) return false
+
+  const tenantRes = resolveConsistentId([initialTenantRes.value, message.tenantId])
+  const orgRes = resolveConsistentOrganizationId([
+    readNullableOrgField(redoInput),
+    logEntry.organizationId,
+    message.organizationId ?? null,
+  ])
+  if (!tenantRes.ok || !tenantRes.value || !orgRes.ok) return false
+  if (!ensureMessageReplayScope(ctx, tenantRes.value, orgRes.value)) return false
+
+  const recipient = await em.findOne(MessageRecipient, {
+    messageId,
+    recipientUserId: actorUserId,
+    deletedAt: null,
+  })
+  if (!recipient) return false
+
+  const afterActor = normalizeMessageOwnerId(readOptionalString(after?.actionTakenByUserId))
+  if (afterActor && afterActor !== normalizedActorUserId) return false
+  const liveActionActor = normalizeMessageOwnerId(message.actionTakenByUserId)
+  if (operation === 'undo' && liveActionActor && liveActionActor !== normalizedActorUserId) {
+    return false
+  }
+  if (operation === 'undo' && !logActorId && !afterActor && !liveActionActor) {
+    return false
+  }
+
+  return true
+}
+
+const authorizeRecordTerminalActionReplay = async (
+  args: CommandReplayAuthorizationArgs<unknown>,
+): Promise<void> => {
+  if (args.ctx.systemActor === true && !args.ctx.auth) return
+  const allowed = await evaluateRecordTerminalActionReplayAccess({
+    operation: args.operation,
+    input: args.input,
+    ctx: args.ctx,
+    logEntry: args.logEntry,
+  })
+  if (!allowed) throw await messageReplayForbidden()
+}
+
+
 const recordTerminalActionCommand: CommandHandler<unknown, { ok: true }> = {
   id: 'messages.actions.record_terminal',
+  replayAuthorization: {
+    features: ['messages.actions'],
+  },
+  authorizeReplay: authorizeRecordTerminalActionReplay,
   async prepare(rawInput, ctx) {
     const input = recordTerminalActionSchema.parse(rawInput)
     const em = (ctx.container.resolve('em') as EntityManager).fork()

@@ -219,6 +219,24 @@ describe('POST /api/checkout/pay/[slug]/submit', () => {
     })
   })
 
+  it.each([
+    { label: 'an unknown slug', link: null },
+    { label: 'a simple checkout link', link: { ...createLink(), checkoutType: 'simple_checkout' } },
+  ])('answers the not-found 404 for $label without creating a transaction', async ({ link }) => {
+    ;(findOneWithDecryption as jest.Mock).mockResolvedValueOnce(link)
+
+    const response = await POST(new Request('https://merchant.example/api/checkout/pay/donate/submit', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'Idempotency-Key': 'simple-checkout-key-123456', origin: 'https://merchant.example' },
+      body: JSON.stringify({ customerData: {}, acceptedLegalConsents: {}, amount: 10 }),
+    }), { params: { slug: 'donate' } })
+
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({ error: 'Payment link not found' })
+    expect(mockCommandExecute).not.toHaveBeenCalled()
+    expect(mockCreatePaymentSession).not.toHaveBeenCalled()
+  })
+
   it('uses the stored transaction amount when replaying an idempotency key before gateway session creation', async () => {
     ;(findOneWithDecryption as jest.Mock)
       .mockResolvedValueOnce(createLink())

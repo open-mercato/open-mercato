@@ -8,9 +8,13 @@ export type RecordedLlmRequest = {
   body: Record<string, unknown>
 }
 
+export type FakeToolCall = { name: string; args: Record<string, unknown> }
+
 export type FakeLlmServerOptions = {
   text?: string
   object?: (request: RecordedLlmRequest) => unknown
+  /** Scripted tool calls for a turn; an empty list or null answers with content instead. */
+  toolCalls?: (request: RecordedLlmRequest) => FakeToolCall[] | null
 }
 
 export type FakeLlmServer = {
@@ -23,7 +27,7 @@ export type FakeLlmServer = {
 const FAKE_PROVIDER_ID = 'litellm'
 const FAKE_MODEL_ID = 'om-fake-model'
 const FAKE_API_KEY = 'om-fake-llm-key'
-const PROVIDER_ENV_PATTERN = /^(OM_AI_|OPENCODE_)|_AI_(MODEL|PROVIDER|BASE_URL)$|^(OPENAI|ANTHROPIC|GOOGLE_GENERATIVE_AI|GOOGLE|GEMINI|AZURE_OPENAI|AZURE|DEEPINFRA|GROQ|TOGETHER|FIREWORKS|LITELLM|OLLAMA|OPENROUTER|REQUESTY|LM_STUDIO|CHEAPER_INFERENCE)_/
+const PROVIDER_ENV_PATTERN = /^OM_AI_|_AI_(MODEL|PROVIDER|BASE_URL)$|^(OPENAI|ANTHROPIC|GOOGLE_GENERATIVE_AI|GOOGLE|GEMINI|AZURE_OPENAI|AZURE|DEEPINFRA|GROQ|TOGETHER|FIREWORKS|LITELLM|OLLAMA|OPENROUTER|REQUESTY|LM_STUDIO|CHEAPER_INFERENCE)_/
 
 function readBody(request: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -71,6 +75,38 @@ function completeChat(response: ServerResponse, content: string): void {
   })
 }
 
+function toolCallPayload(calls: FakeToolCall[]) {
+  return calls.map((call, index) => ({
+    index,
+    id: `call_om_fake_${index}`,
+    type: 'function',
+    function: { name: call.name, arguments: JSON.stringify(call.args) },
+  }))
+}
+
+function sendToolCalls(response: ServerResponse, calls: FakeToolCall[], stream: boolean): void {
+  const base = { id: 'chatcmpl-om-fake', created: Math.floor(Date.now() / 1000), model: FAKE_MODEL_ID }
+  const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  if (!stream) {
+    sendJson(response, 200, {
+      ...base,
+      object: 'chat.completion',
+      choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: toolCallPayload(calls) }, finish_reason: 'tool_calls' }],
+      usage,
+    })
+    return
+  }
+  const chunk = { ...base, object: 'chat.completion.chunk' }
+  const chunks = [
+    { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', tool_calls: toolCallPayload(calls) }, finish_reason: null }] },
+    { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    { ...chunk, choices: [], usage },
+  ]
+  response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
+  for (const entry of chunks) response.write(`data: ${JSON.stringify(entry)}\n\n`)
+  response.end('data: [DONE]\n\n')
+}
+
 /**
  * Local OpenAI-compatible Chat Completions endpoint for in-process runtime specs.
  * Records every request body; streamed calls get `options.text`, non-streamed
@@ -90,6 +126,11 @@ export async function startFakeLlmServer(options: FakeLlmServerOptions = {}): Pr
       }
       if (request.method !== 'POST' || !path.endsWith('/chat/completions')) {
         sendJson(response, 404, { error: { message: `[internal] fake LLM server does not serve ${request.method} ${path}` } })
+        return
+      }
+      const calls = options.toolCalls?.(recorded) ?? []
+      if (calls.length > 0) {
+        sendToolCalls(response, calls, recorded.body.stream === true)
         return
       }
       const text = options.text ?? 'ok'
